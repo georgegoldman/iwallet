@@ -1,3 +1,6 @@
+allowBuilds:
+  blake-hash: true
+  esbuild: true
 onlyBuiltDependencies:
   - blake-hash
   - esbuild

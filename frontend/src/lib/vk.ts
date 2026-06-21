@@ -68,7 +68,9 @@ export type SnarkjsVk = {
 
 export function verificationKeyToBytes(vk: SnarkjsVk): Uint8Array {
   if (vk.protocol !== "groth16" || vk.curve !== "bn128") {
-    throw new Error(`[vk] expected groth16/bn128, got ${vk.protocol}/${vk.curve}`);
+    throw new Error(
+      `[vk] expected groth16/bn128, got ${vk.protocol}/${vk.curve}`,
+    );
   }
 
   const parts: Uint8Array[] = [
@@ -101,4 +103,20 @@ export async function fetchVerificationKeyBytes(
   const vk = (await res.json()) as SnarkjsVk;
   cached = verificationKeyToBytes(vk);
   return cached;
+}
+
+// src/agent/vk.ts — add at the bottom, reuses the existing g1Compressed/g2Compressed
+export function serializeProofToLE(proof: {
+  pi_a: string[]; // [x, y, "1"]
+  pi_b: string[][]; // [[x_c0, x_c1], [y_c0, y_c1], ["1","0"]]
+  pi_c: string[]; // [x, y, "1"]
+}): Uint8Array {
+  const a = g1Compressed(proof.pi_a); // 32 — G1
+  const b = g2Compressed(proof.pi_b); // 64 — G2, same convention as the VK
+  const c = g1Compressed(proof.pi_c); // 32 — G1
+  const out = new Uint8Array(128); // A ‖ B ‖ C, no prefix
+  out.set(a, 0);
+  out.set(b, 32);
+  out.set(c, 96);
+  return out;
 }

@@ -2,13 +2,13 @@
   {
     "type": "function",
     "name": "createBalanceManager",
-    "description": "Use createBalanceManagerWithOwner to create a new balance manager with a custom owner. Returns the manager object. The call returns a function that takes a Transaction object.",
+    "description": "Creates a new balance manager with the specified owner address. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "address": {
           "type": "string",
-          "description": "The address of the owner of the balance manager which is the address for the AI agent."
+          "description": "The Sui wallet address of the owner for the new balance manager."
         }
       },
       "required": ["address"],
@@ -19,13 +19,13 @@
   {
     "type": "function",
     "name": "depositIntoManager",
-    "description": "Use depositIntoManager to deposit funds into a balance manager. The call returns a function that takes a Transaction object.",
+    "description": "Deposits funds into a balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "managerKey": {
           "type": "string",
-          "description": "Deposits a specified amount of funds or tokens into the protocol's manager account or treasury."
+          "description": "The balance manager key to deposit into."
         },
         "coinKey": {
           "type": "string",
@@ -44,21 +44,21 @@
   {
     "type": "function",
     "name": "withdrawFund",
-    "description": "Use withdrawFund to withdraw funds from a balance manager. The call returns a function that takes a Transaction object.",
+    "description": "Withdraws funds from a balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "managerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key to withdraw from."
         },
         "coinKey": {
           "type": "string",
-          "description": "String that identifies the coin to withdraw."
+          "description": "The coin key of the token to withdraw."
         },
         "amount": {
           "type": "number",
-          "description": "Number representing the amount to withdraw."
+          "description": "The amount to withdraw."
         }
       },
       "required": ["managerKey", "coinKey", "amount"],
@@ -69,17 +69,17 @@
   {
     "type": "function",
     "name": "withdrawAllDeep",
-    "description": "Use withdrawAllDeep to withdraw all funds of a specific coin type from a balance manager. The call returns a function that takes a Transaction object.",
+    "description": "Withdraws all funds of a specific coin type from a balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "managerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         },
         "coinKey": {
           "type": "string",
-          "description": "String that identifies the coin to withdraw."
+          "description": "The coin key to withdraw all of."
         }
       },
       "required": ["managerKey", "coinKey"],
@@ -90,17 +90,17 @@
   {
     "type": "function",
     "name": "mintAndUseTradeCap",
-    "description": "creating capability from delegate trading on deepbook",
+    "description": "Creates a trade capability for delegated trading on DeepBook.",
     "parameters": {
       "type": "object",
       "properties": {
         "managerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         },
         "traderAddress": {
           "type": "string",
-          "description": "String that identifies the trader's address."
+          "description": "The trader's address to delegate to."
         }
       },
       "required": ["managerKey", "traderAddress"],
@@ -111,20 +111,20 @@
   {
     "type": "function",
     "name": "mintDepositCap",
-    "description": "Use mintDepositCap to deposit funds into a balance manager using a depositCap. The call returns a function that takes a Transaction object.",
+    "description": "Mints a deposit capability for a balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "managerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key to mint the deposit cap for."
         },
         "recipient": {
           "type": "string",
-          "description": "String that identifies the recipient's address."
+          "description": "The recipient address for the deposit cap."
         }
       },
-      "required": ["managerKey", "coinKey", "amount", "recipient"],
+      "required": ["managerKey", "recipient"],
       "additionalProperties": false
     },
     "strict": true
@@ -132,17 +132,17 @@
   {
     "type": "function",
     "name": "account",
-    "description": "Use account to retrieve the account information for a BalanceManager in a pool, which has the following form: parameters - @poolKey: String that identifies the pool to query.@balanceManagerKey: key of the balance manager defined in the SDK.",
+    "description": "Retrieves account information for a BalanceManager in a specific pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "key of the balance manager defined in the SDK."
+          "description": "The balance manager key defined in the SDK."
         }
       },
       "required": ["poolKey", "balanceManagerKey"],
@@ -153,20 +153,20 @@
   {
     "type": "function",
     "name": "accountOpenOrders",
-    "description": "Use accountOpenOrders to retrieve open orders for the balance manager and pool with the IDs you provide. The call returns a Promise that contains an array of open order IDs. parameters - poolKey: String that identifies the pool to query.managerKey: String that identifies the balance manager to query.",
+    "description": "Retrieves open order IDs for a balance manager in a specific pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "managerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager to query."
+          "description": "The balance manager key to query."
         }
       },
-      "required": [],
+      "required": ["poolKey", "managerKey"],
       "additionalProperties": false
     },
     "strict": true
@@ -174,20 +174,20 @@
   {
     "type": "function",
     "name": "checkManagerBalance",
-    "description": "Use checkManagerBalance to check the balance manager for a specific coin. The call returns a Promise in the form",
+    "description": "Checks the balance of a specific coin in a balance manager.",
     "parameters": {
       "type": "object",
       "properties": {
         "managerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager to query."
+          "description": "The balance manager key to query."
         },
-        "coinType": {
+        "coinKey": {
           "type": "string",
-          "description": "String that identifies the coin to query the balance of"
+          "description": "The coin key to check the balance of."
         }
       },
-      "required": ["managerKey", "coinType"],
+      "required": ["managerKey", "coinKey"],
       "additionalProperties": false
     },
     "strict": true
@@ -195,17 +195,17 @@
   {
     "type": "function",
     "name": "getOrder",
-    "description": "Use getOrder to retrieve an order's information.",
+    "description": "Retrieves information for a specific order.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "orderId": {
           "type": "string",
-          "description": "orderId: ID of the order to query."
+          "description": "The order ID to query."
         }
       },
       "required": ["poolKey", "orderId"],
@@ -216,21 +216,21 @@
   {
     "type": "function",
     "name": "getQuantityOut",
-    "description": "getQuantityOut to retrieve the output quantities for the base or quote quantity you provide.",
+    "description": "Retrieves the output quantities for a given base or quote quantity.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "baseQuantity": {
           "type": "number",
-          "description": "Number that defines the base quantity you want to convert. Set to 0 if using quote quantity."
+          "description": "The base quantity to convert. Set to 0 if using quote quantity."
         },
         "quoteQuantity": {
           "type": "number",
-          "description": "Number that defines the quote quantity you want to convert. Set to 0 if using base quantity."
+          "description": "The quote quantity to convert. Set to 0 if using base quantity."
         }
       },
       "required": ["poolKey", "baseQuantity", "quoteQuantity"],
@@ -241,25 +241,25 @@
   {
     "type": "function",
     "name": "getLevel2Range",
-    "description": "Use getLevel2Range to retrieve level 2 order book within the boundary price range you provide.",
+    "description": "Retrieves level 2 order book data within a price range.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "priceLow": {
           "type": "number",
-          "description": "Number for lower bound of price range."
+          "description": "The lower bound of the price range."
         },
         "priceHigh": {
           "type": "number",
-          "description": "Number for upper bound of price range."
+          "description": "The upper bound of the price range."
         },
         "isBid": {
           "type": "boolean",
-          "description": "Boolean when set to true gets bid orders, else retrieve ask orders."
+          "description": "If true, gets bid orders; otherwise gets ask orders."
         }
       },
       "required": ["poolKey", "priceLow", "priceHigh", "isBid"],
@@ -270,17 +270,17 @@
   {
     "type": "function",
     "name": "getLevel2TicksFromMid",
-    "description": "Use getLevel2TicksFromMid to retrieve level 2 order book ticks from mid-price for a pool with the ID you provide.",
+    "description": "Retrieves level 2 order book ticks from the mid-price.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "ticks": {
           "type": "number",
-          "description": "Number of ticks from mid-price."
+          "description": "The number of ticks from mid-price."
         }
       },
       "required": ["poolKey", "ticks"],
@@ -291,17 +291,17 @@
   {
     "type": "function",
     "name": "lockedBalance",
-    "description": "Use lockedBalance to retrieve a BalanceManager locked balance in the pool.",
+    "description": "Retrieves the locked balance of a BalanceManager in a pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "key of the balance manager defined in the SDK."
+          "description": "The balance manager key."
         }
       },
       "required": ["poolKey", "balanceManagerKey"],
@@ -312,13 +312,13 @@
   {
     "type": "function",
     "name": "poolTradeParams",
-    "description": "Use poolTradeParams to retrieve the trade params for the pool, which has the following form { takerFee: , makerFee: , stakeRequired: }",
+    "description": "Retrieves trade parameters for a pool (takerFee, makerFee, stakeRequired).",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         }
       },
       "required": ["poolKey"],
@@ -329,13 +329,13 @@
   {
     "type": "function",
     "name": "vaultBalances",
-    "description": "Use vaultBalances to get the vault balances for a pool with the ID you provide.",
+    "description": "Retrieves vault balances for a pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         }
       },
       "required": ["poolKey"],
@@ -346,17 +346,17 @@
   {
     "type": "function",
     "name": "getPoolIdByAssets",
-    "description": "Use getPoolIdByAssets to retrieve the pool ID for the asset types you provide.",
+    "description": "Retrieves the pool ID for given base and quote asset types.",
     "parameters": {
       "type": "object",
       "properties": {
         "baseType": {
           "type": "string",
-          "description": "String of the type of base asset."
+          "description": "The base asset type."
         },
         "quoteType": {
           "type": "string",
-          "description": "String of the type of quote asset."
+          "description": "The quote asset type."
         }
       },
       "required": ["baseType", "quoteType"],
@@ -367,13 +367,13 @@
   {
     "type": "function",
     "name": "midPrice",
-    "description": "Use midPrice to retrieve the mid price for a pool with the ID that you provide.",
+    "description": "Retrieves the mid-price for a pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         }
       },
       "required": ["poolKey"],
@@ -384,13 +384,13 @@
   {
     "type": "function",
     "name": "whitelisted",
-    "description": "Use whitelisted to check if the pool with the ID you provide is whitelisted. The call returns a Promise as a boolean indicating whether the pool is whitelisted.",
+    "description": "Checks if a pool is whitelisted.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         }
       },
       "required": ["poolKey"],
@@ -401,13 +401,13 @@
   {
     "type": "function",
     "name": "poolBookParams",
-    "description": "Use poolBookParams to retrieve the book parameters for a pool, including tick size, lot size, and min size. The call returns a Promise with the book parameters.",
+    "description": "Retrieves book parameters for a pool (tick size, lot size, min size).",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         }
       },
       "required": ["poolKey"],
@@ -418,20 +418,20 @@
   {
     "type": "function",
     "name": "getOrders",
-    "description": "Use getOrders to retrieve multiple orders from a pool. The call returns a Promise with an array of order information.",
+    "description": "Retrieves multiple orders from a pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         },
         "orderIds": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Array of strings representing the order IDs to retrieve."
+          "description": "Array of order IDs to retrieve."
         }
       },
       "required": ["poolKey", "orderIds"],
@@ -442,13 +442,13 @@
   {
     "type": "function",
     "name": "getPoolDeepPrice",
-    "description": "Use getPoolDeepPrice to get the DEEP price conversion for a pool. The call returns a Promise with the DEEP price information.",
+    "description": "Retrieves the DEEP price conversion for a pool.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to query."
+          "description": "The pool key to query."
         }
       },
       "required": ["poolKey"],
@@ -459,17 +459,17 @@
   {
     "type": "function",
     "name": "addDeepPricePoint",
-    "description": "Use addDeepPricePoint to add a DEEP price point for a target pool using a reference pool. The call returns a function that takes a Transaction object.",
+    "description": "Adds a DEEP price point for a target pool using a reference pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "targetPoolKey": {
           "type": "string",
-          "description": "String that identifies the target pool to add the DEEP price point to."
+          "description": "The target pool key."
         },
         "referencePoolKey": {
           "type": "string",
-          "description": "String that identifies the reference pool to use for the DEEP price point."
+          "description": "The reference pool key."
         }
       },
       "required": ["targetPoolKey", "referencePoolKey"],
@@ -480,13 +480,13 @@
   {
     "type": "function",
     "name": "updatePoolAllowedVersions",
-    "description": "Use updatePoolAllowedVersions to update the allowed package versions for a pool. The call returns a function that takes a Transaction object.",
+    "description": "Updates allowed package versions for a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool to update."
+          "description": "The pool key to update."
         }
       },
       "required": ["poolKey"],
@@ -497,33 +497,33 @@
   {
     "type": "function",
     "name": "createPermissionlessPool",
-    "description": "Use createPermissionlessPool to create a new permissionless pool. The call returns a function that takes a Transaction object.",
+    "description": "Creates a new permissionless pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "baseCoinKey": {
           "type": "string",
-          "description": "String that identifies the base coin."
+          "description": "The base coin key."
         },
         "quoteCoinKey": {
           "type": "string",
-          "description": "String that identifies the quote coin."
+          "description": "The quote coin key."
         },
         "tickSize": {
           "type": "number",
-          "description": "Number representing the tick size."
+          "description": "The tick size."
         },
         "lotSize": {
           "type": "number",
-          "description": "Number representing the lot size."
+          "description": "The lot size."
         },
         "minSize": {
           "type": "number",
-          "description": "Number representing the minimum order size."
+          "description": "The minimum order size."
         },
         "deepCoin": {
           "type": "string",
-          "description": "Optional TransactionArgument for DEEP token payment."
+          "description": "Optional DEEP token payment argument."
         }
       },
       "required": [
@@ -540,13 +540,13 @@
   {
     "type": "function",
     "name": "getBalanceManagerIds",
-    "description": "Use getBalanceManagerIds to get all balance manager IDs for a specific owner.",
+    "description": "Retrieves all balance manager IDs for a specific owner address.",
     "parameters": {
       "type": "object",
       "properties": {
         "owner": {
           "type": "string",
-          "description": "String representing the owner address."
+          "description": "The owner address."
         }
       },
       "required": ["owner"],
@@ -557,17 +557,17 @@
   {
     "type": "function",
     "name": "mintReferral",
-    "description": "Use mintReferral to create a new referral for a pool with a specified multiplier. The multiplier determines what percentage of trading fees are allocated to the referrer. The call returns a function that takes a Transaction object.",
+    "description": "Creates a new referral for a pool with a specified fee multiplier. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "multiplier": {
           "type": "number",
-          "description": "Number representing the referral multiplier (such as 0.1 for 10%)."
+          "description": "The referral multiplier (e.g., 0.1 for 10%)."
         }
       },
       "required": ["poolKey", "multiplier"],
@@ -578,21 +578,21 @@
   {
     "type": "function",
     "name": "updateReferralMultiplier",
-    "description": "Use updateReferralMultiplier to update the multiplier for an existing referral. Only the referral owner can update the multiplier. The call returns a function that takes a Transaction object.",
+    "description": "Updates the multiplier for an existing referral. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "referral": {
           "type": "string",
-          "description": "String representing the referral ID."
+          "description": "The referral ID."
         },
         "multiplier": {
           "type": "number",
-          "description": "Number representing the referral multiplier (such as 0.1 for 10%)."
+          "description": "The new referral multiplier (e.g., 0.1 for 10%)."
         }
       },
       "required": ["poolKey", "referral", "multiplier"],
@@ -603,20 +603,20 @@
   {
     "type": "function",
     "name": "claimReferralRewards",
-    "description": "Use claimReferralRewards to claim accumulated referral fees. Returns an object with baseRewards, quoteRewards, and deepRewards. The call returns a function that takes a Transaction object.",
+    "description": "Claims accumulated referral fees. Returns baseRewards, quoteRewards, and deepRewards. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "referral": {
           "type": "string",
-          "description": "String representing the referral ID."
+          "description": "The referral ID."
         }
       },
-      "required": [],
+      "required": ["poolKey", "referral"],
       "additionalProperties": false
     },
     "strict": true
@@ -624,17 +624,17 @@
   {
     "type": "function",
     "name": "getReferralBalances",
-    "description": "Use getReferralBalances to retrieve the referral balances for a given pool and referral. Returns an object with baseRewards, quoteRewards, and deepRewards.",
+    "description": "Retrieves referral balances for a given pool and referral.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "referral": {
           "type": "string",
-          "description": "String representing the referral ID."
+          "description": "The referral ID."
         }
       },
       "required": ["poolKey", "referral"],
@@ -645,37 +645,37 @@
   {
     "type": "function",
     "name": "placeLimitOrder",
-    "description": "Use placeLimitOrder to place limit orders. The call returns a function that takes a Transaction object.",
+    "description": "Places a limit order on DeepBook. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key (e.g., SUI_USDC)."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         },
         "clientOrderId": {
           "type": "string",
-          "description": "String that identifies the client order."
+          "description": "A unique client order ID. Generate a UUID if not provided by the user."
         },
         "price": {
           "type": "number",
-          "description": "Number representing the price of the order."
+          "description": "The limit price of the order. Use midPrice if the user wants market price."
         },
         "quantity": {
           "type": "number",
-          "description": "Number representing the quantity of the order."
+          "description": "The quantity to buy or sell."
         },
         "isBid": {
           "type": "boolean",
-          "description": "Boolean indicating whether the order is a bid or ask."
+          "description": "True for a buy order (bid), false for a sell order (ask)."
         },
         "expiration": {
           "type": "number",
-          "description": "Number representing the expiration time of the order."
+          "description": "Expiration timestamp. Default to 24 hours from now if not specified."
         },
         "orderType": {
           "type": "string",
@@ -685,20 +685,19 @@
             "FILL_OR_KILL",
             "POST_ONLY"
           ],
-          "description": "String representing the order type."
+          "description": "The order type. Default to NO_RESTRICTION if not specified."
         },
         "selfMatchingOption": {
           "type": "string",
           "enum": ["SELF_MATCHING_ALLOWED", "CANCEL_TAKER", "CANCEL_MAKER"],
-          "description": "String representing the self-matching option."
+          "description": "Self-matching behavior. Default to SELF_MATCHING_ALLOWED if not specified."
         },
         "payWithDeep": {
           "type": "boolean",
-          "description": "Boolean indicating whether to pay with Deep."
+          "description": "Whether to pay fees with DEEP. Default to true if not specified."
         }
       },
       "required": [
-        "targetPoolKey",
         "poolKey",
         "balanceManagerKey",
         "clientOrderId",
@@ -717,42 +716,41 @@
   {
     "type": "function",
     "name": "placeMarketOrder",
-    "description": "Use placeMarketOrder to place market orders. The call returns a function that takes a Transaction object.",
+    "description": "Places a market order on DeepBook. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key for the market order."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the balance manager key for the market order."
+          "description": "The balance manager key."
         },
         "clientOrderId": {
           "type": "string",
-          "description": "String representing the client order ID for the market order."
+          "description": "A unique client order ID. Generate a UUID if not provided."
         },
         "quantity": {
           "type": "number",
-          "description": "String representing the quantity for the market order."
+          "description": "The quantity to buy or sell."
         },
         "isBid": {
           "type": "boolean",
-          "description": "Boolean indicating whether the order is a bid or ask."
+          "description": "True for a buy order, false for a sell order."
         },
         "selfMatchingOption": {
           "type": "string",
           "enum": ["SELF_MATCHING_ALLOWED", "CANCEL_TAKER", "CANCEL_MAKER"],
-          "description": "String representing the self-matching option."
+          "description": "Self-matching behavior. Default to SELF_MATCHING_ALLOWED."
         },
         "payWithDeep": {
           "type": "boolean",
-          "description": "Boolean indicating whether to pay with Deep."
+          "description": "Whether to pay fees with DEEP. Default to true."
         }
       },
       "required": [
-        "address",
         "poolKey",
         "balanceManagerKey",
         "clientOrderId",
@@ -768,21 +766,21 @@
   {
     "type": "function",
     "name": "cancelOrder",
-    "description": "Use cancelOrder to cancel an existing order that is identified by the orderId that you provide. The call returns a function that takes a Transaction object.",
+    "description": "Cancels an existing order. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
-          "type": "boolean",
-          "description": "Boolean indicating whether the order is a bid or ask."
+          "type": "string",
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the order ID to cancel."
+          "description": "The balance manager key."
         },
         "orderId": {
           "type": "string",
-          "description": "String representing the order ID to cancel."
+          "description": "The order ID to cancel."
         }
       },
       "required": ["poolKey", "balanceManagerKey", "orderId"],
@@ -793,24 +791,24 @@
   {
     "type": "function",
     "name": "cancelOrders",
-    "description": "Use cancelOrders to cancel multiple orders atomically by providing an array of order IDs. The call returns a function that takes a Transaction object.",
+    "description": "Cancels multiple orders atomically. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the balance manager key."
+          "description": "The balance manager key."
         },
         "orderIds": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Array of strings representing the order IDs to cancel."
+          "description": "Array of order IDs to cancel."
         }
       },
       "required": ["poolKey", "balanceManagerKey", "orderIds"],
@@ -821,17 +819,17 @@
   {
     "type": "function",
     "name": "cancelAllOrders",
-    "description": "Use cancelAllOrders to cancel every order for the balance manager whose key you provide. The call returns a function that takes a Transaction object.",
+    "description": "Cancels all orders for a balance manager in a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the balance manager key."
+          "description": "The balance manager key."
         }
       },
       "required": ["poolKey", "balanceManagerKey"],
@@ -842,25 +840,25 @@
   {
     "type": "function",
     "name": "modifyOrder",
-    "description": "Use modifyOrder to modify an existing order by changing its quantity. The new quantity must be less than the original quantity and more than the filled quantity. The call returns a function that takes a Transaction object.",
+    "description": "Modifies an existing order by changing its quantity. The new quantity must be less than the original and more than the filled quantity. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the balance manager key."
+          "description": "The balance manager key."
         },
         "orderId": {
           "type": "string",
-          "description": "String representing the order ID to modify."
+          "description": "The order ID to modify."
         },
         "newQuantity": {
           "type": "number",
-          "description": "String representing the new price for the order."
+          "description": "The new quantity for the order."
         }
       },
       "required": ["poolKey", "balanceManagerKey", "orderId", "newQuantity"],
@@ -871,17 +869,17 @@
   {
     "type": "function",
     "name": "withdrawSettledAmounts",
-    "description": "Use withdrawSettledAmounts to withdraw all settled amounts for a balance manager in a specific pool. The call returns a function that takes a Transaction object.",
+    "description": "Withdraws all settled amounts for a balance manager in a specific pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the balance manager key."
+          "description": "The balance manager key."
         }
       },
       "required": ["poolKey", "balanceManagerKey"],
@@ -892,17 +890,17 @@
   {
     "type": "function",
     "name": "withdrawSettledAmountsPermissionless",
-    "description": "Use withdrawSettledAmountsPermissionless to withdraw settled amounts permissionlessly for any balance manager. This can be called by anyone and does not require a trade proof. The call returns a function that takes a Transaction object.",
+    "description": "Withdraws settled amounts permissionlessly for any balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the balance manager key."
+          "description": "The balance manager key."
         }
       },
       "required": ["poolKey", "balanceManagerKey"],
@@ -913,17 +911,17 @@
   {
     "type": "function",
     "name": "borrowBaseAsset",
-    "description": "Use borrowBaseAsset to borrow a base asset from the pool identified by the poolKey value you provide. The call returns a function that takes a Transaction object",
+    "description": "Borrows a base asset from a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "borrowAmount": {
           "type": "number",
-          "description": "Number that represents the amount to borrow from the pool."
+          "description": "The amount to borrow."
         }
       },
       "required": ["poolKey", "borrowAmount"],
@@ -934,26 +932,27 @@
   {
     "type": "function",
     "name": "returnBaseAsset",
-    "description": "Use returnBaseAsset to return the base asset to the pool identified by the poolKey value you provide. The call returns a function that takes a Transaction object.",
+    "description": "Returns the base asset to a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "borrowAmount": {
           "type": "number",
-          "description": "Number that represents the amount to borrow from the pool."
+          "description": "The amount to return."
         },
         "baseCoinInput": {
           "type": "object",
-          "description": "Coin object representing the base asset to be returned.",
+          "description": "The base coin object to return.",
           "properties": {}
         },
         "flashLoan": {
           "type": "object",
-          "description": "Flash loan object representing the loan to be settled."
+          "description": "The flash loan object to settle.",
+          "properties": {}
         }
       },
       "required": ["poolKey", "borrowAmount", "baseCoinInput", "flashLoan"],
@@ -964,17 +963,17 @@
   {
     "type": "function",
     "name": "borrowQuoteAsset",
-    "description": "Use borrowQuoteAsset to borrow a quote asset from the pool identified by the poolKey value you provide. The call returns a function that takes a Transaction object.",
+    "description": "Borrows a quote asset from a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "borrowAmount": {
           "type": "number",
-          "description": "Number that represents the amount to borrow from the pool."
+          "description": "The amount to borrow."
         }
       },
       "required": ["poolKey", "borrowAmount"],
@@ -985,26 +984,26 @@
   {
     "type": "function",
     "name": "returnQuoteAsset",
-    "description": "Use returnQuoteAsset to return a quote asset to the pool identified by the poolKey you provide. The call returns a function that takes a Transaction object.",
+    "description": "Returns a quote asset to a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "borrowAmount": {
           "type": "number",
-          "description": "Number that represents the amount to borrow from the pool."
+          "description": "The amount to return."
         },
         "quoteCoinInput": {
           "type": "object",
-          "description": "Coin object representing the quote asset to be returned.",
+          "description": "The quote coin object to return.",
           "properties": {}
         },
         "flashLoan": {
           "type": "object",
-          "description": "Number that represents the amount to return to the pool.",
+          "description": "The flash loan object to settle.",
           "properties": {}
         }
       },
@@ -1016,40 +1015,39 @@
   {
     "type": "function",
     "name": "swapExactBaseForQuote",
-    "description": "Use swapExactBaseForQuote to swap exact base amount for quote amount. The call returns a function that takes a Transaction object.",
+    "description": "Swaps an exact base amount for quote amount. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the pool key."
+          "description": "The pool key."
         },
         "amount": {
           "type": "number",
-          "description": "Number that represents the amount to swap from the base asset to the quote asset."
+          "description": "The base amount to swap."
         },
         "deepAmount": {
           "type": "number",
-          "description": "Number that represents the amount to swap from the base asset to the quote asset."
+          "description": "The DEEP amount for fees."
         },
         "minOut": {
           "type": "number",
-          "description": "Number that represents the minimum amount of quote asset to receive."
+          "description": "The minimum quote amount to receive."
         },
-
         "deepCoin": {
           "type": "object",
-          "description": "The DEEP coin object used to pay for trading fees or provide utility, formatted as a TransactionObjectArgument.",
+          "description": "The DEEP coin object.",
           "properties": {}
         },
         "baseCoin": {
           "type": "object",
-          "description": "The base asset of the trading pair (the coin being bought or sold), formatted as a TransactionObjectArgument.",
+          "description": "The base coin object.",
           "properties": {}
         },
         "quoteCoin": {
           "type": "object",
-          "description": "The quote asset of the trading pair (the coin used to price the base asset), formatted as a TransactionObjectArgument.",
+          "description": "The quote coin object.",
           "properties": {}
         }
       },
@@ -1069,39 +1067,39 @@
   {
     "type": "function",
     "name": "swapExactQuoteForBase",
-    "description": "Use swapExactQuoteForBase to swap exact quote amount for base amount. The call returns a function that takes a Transaction object.",
+    "description": "Swaps an exact quote amount for base amount. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
-          "type": "String representing the pool key.",
-          "description": ""
+          "type": "string",
+          "description": "The pool key."
         },
         "amount": {
           "type": "number",
-          "description": "Number that represents the amount to swap from the base asset to the quote asset."
+          "description": "The quote amount to swap."
         },
         "deepAmount": {
           "type": "number",
-          "description": "Number that represents the amount to swap from the base asset to the quote asset."
+          "description": "The DEEP amount for fees."
         },
         "minOut": {
           "type": "number",
-          "description": "Number that represents the minimum amount of quote asset to receive."
+          "description": "The minimum base amount to receive."
         },
         "deepCoin": {
           "type": "object",
-          "description": "The DEEP coin object used to pay for trading fees or provide utility, formatted as a TransactionObjectArgument.",
+          "description": "The DEEP coin object.",
           "properties": {}
         },
         "baseCoin": {
           "type": "object",
-          "description": "The base asset of the trading pair (the coin being bought or sold), formatted as a TransactionObjectArgument.",
+          "description": "The base coin object.",
           "properties": {}
         },
         "quoteCoin": {
           "type": "object",
-          "description": "The quote asset of the trading pair (the coin used to price the base asset), formatted as a TransactionObjectArgument.",
+          "description": "The quote coin object.",
           "properties": {}
         }
       },
@@ -1115,105 +1113,104 @@
         "quoteCoin"
       ],
       "additionalProperties": false
-    }
+    },
+    "strict": true
   },
   {
     "type": "function",
     "name": "swapExactQuantity",
-    "description": "Use swapExactQuantity to swap an exact quantity in either direction (base to quote or quote to base) without using a balance manager. The call returns a function that takes a Transaction object.",
+    "description": "Swaps an exact quantity in either direction without using a balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "amount": {
           "type": "number",
-          "description": "Number that represents the amount to swap from the base asset to the quote asset."
+          "description": "The amount to swap."
         },
         "deepAmount": {
           "type": "number",
-          "description": "Number that represents the amount of DEEP coin to use for trading fees or utility."
+          "description": "The DEEP amount for fees."
         },
         "minOut": {
           "type": "number",
-          "description": "Number that represents the minimum amount of quote asset to receive."
+          "description": "The minimum output amount to receive."
         },
         "isBaseToCoin": {
           "type": "boolean",
-          "description": "Boolean indicating swap direction (true = base to quote)."
+          "description": "True for base to quote, false for quote to base."
         },
         "baseCoin": {
           "type": "object",
-          "description": "Optional TransactionArgument for base coin input.",
+          "description": "Optional base coin input.",
           "properties": {}
         },
         "quoteCoin": {
           "type": "object",
-          "description": " Optional TransactionArgument for quote coin input.",
+          "description": "Optional quote coin input.",
           "properties": {}
         },
         "deepCoin": {
           "type": "object",
-          "description": "Optional TransactionArgument for DEEP coin input.",
+          "description": "Optional DEEP coin input.",
           "properties": {}
         }
       },
       "required": ["poolKey", "amount", "deepAmount", "minOut", "isBaseToCoin"],
       "additionalProperties": false
-    }
+    },
+    "strict": true
   },
   {
     "type": "function",
     "name": "swapExactQuantityWithManager",
-    "description": "Use swapExactQuantityWithManager to swap an exact quantity using a balance manager. The call returns a function that takes a Transaction object.",
+    "description": "Swaps an exact quantity using a balance manager. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that represents the pool key for the liquidity pool to use for the swap."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         },
         "amount": {
           "type": "number",
-          "description": "Number representing the amount to swap."
+          "description": "The amount to swap."
         },
         "minOut": {
           "type": "number",
-          "description": "Number representing the minimum amount of quote coin to receive."
+          "description": "The minimum output amount to receive."
         },
         "isBaseToCoin": {
           "type": "boolean",
-          "description": "Boolean indicating whether the swap is base to coin or coin to base."
+          "description": "True for base to quote, false for quote to base."
         },
         "tradeCap": {
-          "type": "object",
-          "description": "Optional TransactionArgument for trade capability.",
-          "properties": {}
+          "type": "string",
+          "description": "Optional trade capability string."
         },
         "depositCap": {
-          "type": "object",
-          "description": "Optional TransactionArgument for deposit capability.",
-          "properties": {}
+          "type": "string",
+          "description": "Optional deposit capability string."
         },
         "withdrawCap": {
-          "type": "object",
-          "description": "Optional TransactionArgument for withdraw",
-          "properties": {}
+          "type": "string",
+          "description": "Optional withdraw capability string."
         },
         "baseCoin": {
           "type": "object",
-          "description": "Optional TransactionArgument for base coin input.",
+          "description": "Optional base coin input.",
           "properties": {}
         },
         "quoteCoin": {
           "type": "object",
-          "description": "Optional TransactionArgument for quote coin input.",
+          "description": "Optional quote coin input.",
           "properties": {}
         }
       },
@@ -1225,77 +1222,85 @@
         "isBaseToCoin"
       ],
       "additionalProperties": false
-    }
+    },
+    "strict": true
   },
   {
     "type": "function",
     "name": "stake",
-    "description": "Use stake to stake an amount you specify into a specific pool. The call returns a Transaction object.",
+    "description": "Stakes an amount into a specific pool. Returns a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "Number representing the amount to stake."
+          "description": "The pool key to stake into."
         },
-        "balanceManagerKey": {
+        "balanceManager": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         },
         "stakeAmount": {
-          "type": "object",
-          "description": "Number representing the amount to stake.",
-          "properties": {}
+          "type": "number",
+          "description": "The amount to stake."
         }
       },
-      "required": ["poolKey", "balanceManagerKey", "stakeAmount"]
-    }
+      "required": ["poolKey", "balanceManager", "stakeAmount"],
+      "additionalProperties": false
+    },
+    "strict": true
   },
   {
     "type": "function",
     "name": "unstake",
-    "description": "Use unstake to unstake from a particular pool. The call returns a Transaction object.",
+    "description": "Unstakes from a particular pool. Returns a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
-        "balanceManagerKey": {
+        "balanceManager": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
+        },
+        "stakeAmount": {
+          "type": "number",
+          "description": "The amount to unstake."
         }
       },
-      "required": []
-    }
+      "required": ["poolKey", "balanceManager", "stakeAmount"],
+      "additionalProperties": false
+    },
+    "strict": true
   },
   {
     "type": "function",
     "name": "submitProposal",
-    "description": "Use submitProposal to submit a governance proposal for a specific liquidity pool. The call returns a Transaction object.",
+    "description": "Submits a governance proposal for a specific pool. Returns a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String representing the unique identifier of the target DeepBook liquidity pool for this proposal."
+          "description": "The target pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String representing the unique identifier of the Balance Manager submitting the proposal."
+          "description": "The balance manager key submitting the proposal."
         },
         "takerFee": {
           "type": "number",
-          "description": "Number representing the proposed fee charged to takers (orders that remove liquidity), typically expressed in basis points or a specific multiplier."
+          "description": "The proposed taker fee."
         },
         "makerFee": {
           "type": "number",
-          "description": "Number representing the proposed fee charged to makers (orders that add liquidity), typically expressed in basis points or a specific multiplier."
+          "description": "The proposed maker fee."
         },
         "stakeRequired": {
           "type": "number",
-          "description": "Number representing the proposed minimum DEEP token stake required to participate or gain maker privileges in the pool."
+          "description": "The proposed minimum stake required."
         }
       },
       "required": [
@@ -1312,21 +1317,21 @@
   {
     "type": "function",
     "name": "vote",
-    "description": "Use vote to vote on a proposal. The call returns a Transaction object.",
+    "description": "Votes on a governance proposal. Returns a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         },
         "proposal_id": {
           "type": "string",
-          "description": "String that identifies the proposal to vote on."
+          "description": "The proposal ID to vote on."
         }
       },
       "required": ["poolKey", "balanceManagerKey", "proposal_id"],
@@ -1337,17 +1342,17 @@
   {
     "type": "function",
     "name": "claimRebates",
-    "description": "Use claimRebates to claim maker/taker rebates for a balance manager in a specific pool. The call returns a function that takes a Transaction object.",
+    "description": "Claims maker/taker rebates for a balance manager in a pool. Returns a function that takes a Transaction object.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "String that identifies the pool."
+          "description": "The pool key."
         },
         "balanceManagerKey": {
           "type": "string",
-          "description": "String that identifies the balance manager."
+          "description": "The balance manager key."
         }
       },
       "required": ["poolKey", "balanceManagerKey"],
@@ -1358,14 +1363,14 @@
   {
     "type": "function",
     "name": "getAvailableCoins",
-    "description": "Use getAvailableCoins to retrieve a list of all supported coin symbols (e.g., SUI, USDC, DEEP) on the specified network.",
+    "description": "Retrieves all supported coin symbols on the specified network.",
     "parameters": {
       "type": "object",
       "properties": {
         "network": {
           "type": "string",
           "enum": ["testnet", "mainnet"],
-          "description": "The network environment to query."
+          "description": "The network to query."
         }
       },
       "required": ["network"],
@@ -1376,18 +1381,18 @@
   {
     "type": "function",
     "name": "getCoinDetails",
-    "description": "Use getCoinDetails to get the precise on-chain address, coin type, and scalar decimal details for a specific coin symbol.",
+    "description": "Retrieves on-chain details for a specific coin symbol.",
     "parameters": {
       "type": "object",
       "properties": {
         "coinSymbol": {
           "type": "string",
-          "description": "The symbol of the coin to query (e.g., SUI, USDC)."
+          "description": "The coin symbol (e.g., SUI, USDC)."
         },
         "network": {
           "type": "string",
           "enum": ["testnet", "mainnet"],
-          "description": "The network environment to query."
+          "description": "The network to query."
         }
       },
       "required": ["coinSymbol", "network"],
@@ -1398,14 +1403,14 @@
   {
     "type": "function",
     "name": "getAvailablePools",
-    "description": "Use getAvailablePools to retrieve a list of all supported DeepBook trading pool keys (e.g., DEEP_SUI, SUI_USDC).",
+    "description": "Retrieves all supported DeepBook trading pool keys.",
     "parameters": {
       "type": "object",
       "properties": {
         "network": {
           "type": "string",
           "enum": ["testnet", "mainnet"],
-          "description": "The network environment to query."
+          "description": "The network to query."
         }
       },
       "required": ["network"],
@@ -1416,21 +1421,85 @@
   {
     "type": "function",
     "name": "getPoolDetails",
-    "description": "Use getPoolDetails to get the exact on-chain pool address, base coin, and quote coin for a specific DeepBook pool key.",
+    "description": "Retrieves on-chain details for a specific pool key.",
     "parameters": {
       "type": "object",
       "properties": {
         "poolKey": {
           "type": "string",
-          "description": "The pool key to query (e.g., DEEP_SUI)."
+          "description": "The pool key (e.g., DEEP_SUI)."
         },
         "network": {
           "type": "string",
           "enum": ["testnet", "mainnet"],
-          "description": "The network environment to query."
+          "description": "The network to query."
         }
       },
       "required": ["poolKey", "network"],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  {
+    "type": "function",
+    "name": "send",
+    "description": "Sends or transfers a specified amount of a coin asset to a recipient address on Sui. Splits the coin object and transfers it. Returns a function that takes a Transaction object.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "assetObjectId": {
+          "type": "string",
+          "description": "The object ID of the coin to send (e.g., a SUI or USDC coin object ID)."
+        },
+        "amount": {
+          "type": "number",
+          "description": "The amount to send in the coin's base unit (e.g., MIST for SUI)."
+        },
+        "address": {
+          "type": "string",
+          "description": "The recipient's Sui wallet address."
+        }
+      },
+      "required": ["assetObjectId", "amount", "address"],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  {
+    "type": "function",
+    "name": "getWalletCoins",
+    "description": "Retrieves all coin objects owned by a specific wallet address for a given coin type. Use this BEFORE calling send to obtain the assetObjectId.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "coinSymbol": {
+          "type": "string",
+          "description": "The coin symbol to query (e.g., 'USDC', 'SUI', 'DEEP')."
+        },
+        "walletAddress": {
+          "type": "string",
+          "description": "The Sui wallet address to query coins for."
+        }
+      },
+      "required": ["coinSymbol", "walletAddress"],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  {
+    "type": "function",
+    "name": "agentWithdraw",
+    "description": "Withdraw funds FROM this iWallet and send them to a recipient using a zero-knowledge proof of the agent's authority. ALWAYS use this (NOT 'send') to move the iWallet's own funds — the agent has no private key and proves authority via ZK.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "number",
+          "description": "Amount in base units (MIST for SUI)."
+        },
+        "address": { "type": "string", "description": "Recipient Sui address." }
+      },
+      "required": ["amount", "address"],
       "additionalProperties": false
     },
     "strict": true

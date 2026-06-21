@@ -5,27 +5,43 @@ import { HashText } from "@/components/hash-text";
 import { IWalletProfile } from "@/components/iwallet-profile";
 import { getActivity, getProfile } from "@/lib/sui-client";
 
-export default async function IWalletDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function IWalletDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
   const { id } = await params;
-  const [profile, activity] = await Promise.all([getProfile(id), getActivity(id)]);
+  const [profile, activity] = await Promise.all([
+    getProfile(id),
+    getActivity(id),
+  ]);
 
-  if (!profile) {
-    return (
-      <AppShell eyebrow="iWallet" title="Not found" description="This identity object could not be read from Sui.">
-        <section className="rounded-[2.4rem] border border-border bg-surface p-7">
-          <p className="text-sm text-muted">
-            No <code className="text-ink">IIdentity</code> object exists at <HashText value={id} chars={10} /> on the configured network.
-          </p>
-          <Link href="/iwallets" data-hover-trigger className="mt-5 inline-flex rounded-full bg-elevated px-5 py-2.5 text-sm font-semibold text-ink hover:text-accent">
-            <AnimatedHoverText>Back to iWallets</AnimatedHoverText>
-          </Link>
-        </section>
-      </AppShell>
-    );
-  }
+  // if (!profile) {
+  //   return (
+  //     <AppShell
+  //       eyebrow="iWallet"
+  //       title="Not found"
+  //       description="This identity object could not be read from Sui."
+  //     >
+  //       <section className="border-border bg-surface rounded-[2.4rem] border p-7">
+  //         <p className="text-muted text-sm">
+  //           No <code className="text-ink">IIdentity</code> object exists at{" "}
+  //           <HashText value={id} chars={10} /> on the configured network.
+  //         </p>
+  //         <Link
+  //           href="/iwallets"
+  //           data-hover-trigger
+  //           className="bg-elevated text-ink hover:text-accent mt-5 inline-flex rounded-full px-5 py-2.5 text-sm font-semibold"
+  //         >
+  //           <AnimatedHoverText>Back to iWallets</AnimatedHoverText>
+  //         </Link>
+  //       </section>
+  //     </AppShell>
+  //   );
+  // }
 
   return (
-    <AppShell eyebrow="iWallet profile" title={profile.name} description="On-chain portfolio, agent policy, and activity.">
+    <AppShell>
       <IWalletProfile profile={profile} activity={activity} />
     </AppShell>
   );

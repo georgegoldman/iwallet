@@ -3,6 +3,8 @@ import { Footer } from "@/components/footer";
 import { Navbar } from "@/components/navbar";
 import { Providers } from "@/components/providers";
 import "./globals.css";
+import "material-symbols";
+import { Toaster } from "sonner";
 
 export const metadata: Metadata = {
   title: "iWallet | Secure Wallet Infrastructure for AI Agents",
@@ -18,10 +20,12 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head />
-      <body className="min-h-full flex flex-col">
+      <body className="flex min-h-full flex-col">
         <Providers>
           <Navbar />
           {children}
+          <Toaster position="bottom-right" richColors />
+
           <Footer />
         </Providers>
       </body>

@@ -17,7 +17,7 @@ import type {
   OrderType,
   SelfMatchingOptions,
 } from "../../types/index.js";
-import { grpcClient } from "../../lib/sui_client.ts";
+import { grpcClient, jsonClient } from "../../lib/sui_client.ts";
 import {
   testnetCoins,
   mainnetCoins,
@@ -27,14 +27,23 @@ import {
   mainnetMarginPools,
 } from "../../utils/constants.ts";
 
+import crypto from "node:crypto";
+import { generateWithdrawProof } from "../../utils/zk.ts";
+import { getWitnessIdentityHash } from "../../lib/db.ts";
+
 dotenv.config();
 
-const tx = new Transaction();
-const _keypair = process.env.PK ? Ed25519Keypair.fromSecretKey(process.env.PK) : null;
+const NETWORK: "testnet" | "mainnet" =
+  (process.env.SUI_NETWORK as "testnet" | "mainnet") ?? "testnet";
+
+const IWALLET_PACKAGE = process.env.PACKAGE_ID!;
+const SUI_TYPE = "0x2::sui::SUI";
+const CLOCK = "0x6";
 
 // create balance manager
 export async function createBalanceManager(
   address: string,
+  tx: Transaction,
 ): Promise<Transaction> {
   tx.add(
     grpcClient.deepbook.balanceManager.createBalanceManagerWithOwner(address),
@@ -48,6 +57,7 @@ export async function depositIntoManager(
   managerKey: string,
   coinKey: string,
   amount: number,
+  tx: Transaction,
 ): Promise<Transaction> {
   tx.add(
     grpcClient.deepbook.balanceManager.depositIntoManager(
@@ -64,13 +74,17 @@ export async function withdrawFund(
   managerKey: string,
   coinKey: string,
   amount: number,
+  tx: Transaction,
 ): Promise<Transaction> {
+  const keypair = process.env.PK
+    ? Ed25519Keypair.fromSecretKey(process.env.PK)
+    : null;
   tx.add(
     grpcClient.deepbook.balanceManager.withdrawFromManager(
       managerKey,
       coinKey,
       amount,
-      _keypair.getPublicKey().toString(),
+      keypair!.getPublicKey().toString(),
     ),
   );
   return tx;
@@ -80,12 +94,16 @@ export async function withdrawFund(
 export async function withdrawAllDeep(
   managerKey: string,
   coinKey: string,
+  tx: Transaction,
 ): Promise<Transaction> {
+  const keypair = process.env.PK
+    ? Ed25519Keypair.fromSecretKey(process.env.PK)
+    : null;
   tx.add(
     grpcClient.deepbook.balanceManager.withdrawAllFromManager(
       managerKey,
       coinKey,
-      _keypair.getPublicKey().toString(),
+      keypair!.getPublicKey().toString(),
     ),
   );
   return tx;
@@ -95,6 +113,7 @@ export async function withdrawAllDeep(
 export async function mintAndUseTradeCap(
   managerKey: string,
   traderAddress: string,
+  tx: Transaction,
 ): Promise<Transaction> {
   const tradeCap = tx.add(
     grpcClient.deepbook.balanceManager.mintTradeCap(managerKey),
@@ -109,6 +128,7 @@ export async function mintAndUseTradeCap(
 export async function mintDepositCap(
   managerKey: string,
   recipient: string,
+  tx: Transaction,
 ): Promise<Transaction> {
   const depositCap = tx.add(
     grpcClient.deepbook.balanceManager.mintDepositCap(managerKey),
@@ -739,19 +759,15 @@ export function claimRebates(poolKey: string, balanceManagerKey: string) {
   These allow the AI to dynamically resolve symbols to 0x addresses.
 */
 
-export async function getAvailableCoins(network: "testnet" | "mainnet") {
-  const coins = network === "mainnet" ? mainnetCoins : testnetCoins;
-  return Object.keys(coins);
+export async function getAvailableCoins(_network?: string) {
+  return Object.keys(NETWORK === "mainnet" ? mainnetCoins : testnetCoins);
 }
 
-export async function getCoinDetails(
-  coinSymbol: string,
-  network: "testnet" | "mainnet",
-) {
-  const coins = network === "mainnet" ? mainnetCoins : testnetCoins;
+export async function getCoinDetails(coinSymbol: string, _network?: string) {
+  const coins = NETWORK === "mainnet" ? mainnetCoins : testnetCoins;
 
   if (!coins[coinSymbol]) {
-    throw new Error(`Coin ${coinSymbol} is not supported on ${network}.`);
+    throw new Error(`Coin ${coinSymbol} is not supported on ${NETWORK}.`);
   }
 
   return coins[coinSymbol];
@@ -762,15 +778,114 @@ export async function getAvailablePools(network: "testnet" | "mainnet") {
   return Object.keys(pools);
 }
 
-export async function getPoolDetails(
-  poolKey: string,
-  network: "testnet" | "mainnet",
-) {
-  const pools = network === "mainnet" ? mainnetPools : testnetPools;
+export async function getPoolDetails(poolKey: string, _network?: string) {
+  const pools = NETWORK === "mainnet" ? mainnetPools : testnetPools;
 
   if (!pools[poolKey]) {
-    throw new Error(`Pool ${poolKey} is not supported on ${network}.`);
+    throw new Error(`Pool ${poolKey} is not supported on ${NETWORK}.`);
   }
 
   return pools[poolKey];
+}
+
+// SUI CORE FUNCTIONS
+export async function send(
+  tx: Transaction,
+  assetObjectId: string,
+  amount: number,
+  address: string,
+): Promise<Transaction> {
+  const [asset] = tx.splitCoins(tx.object(assetObjectId), [
+    tx.pure.u64(amount),
+  ]);
+  tx.transferObjects([asset], tx.pure.address(address));
+  return tx;
+}
+
+export async function getWalletCoins(
+  coinSymbol: string,
+  walletAddress: string,
+): Promise<Array<{ coinObjectId: string; balance: string; coinType: string }>> {
+  const coinInfo = await getCoinDetails(coinSymbol, NETWORK);
+  const coinType = coinInfo.type;
+
+  const coins = await jsonClient.getCoins({
+    owner: walletAddress,
+    coinType,
+  });
+
+  return coins.data.map((c) => ({
+    coinObjectId: c.coinObjectId,
+    balance: c.balance,
+    coinType: c.coinType,
+  }));
+}
+
+export async function agentWithdraw(
+  tx: Transaction,
+  iWalletId: string, // injected by the executor
+  amount: number,
+  address: string,
+): Promise<Transaction> {
+  const identityHashHex = await getWitnessIdentityHash(iWalletId);
+  const identityHashBytes = Uint8Array.from(
+    Buffer.from(identityHashHex, "hex"),
+  );
+
+  const nonce = crypto.randomBytes(32);
+  const { proofBytes, publicInputsBytes } = await generateWithdrawProof({
+    identityRef: iWalletId,
+    identityHashBytes,
+    nonce,
+    amount: BigInt(amount),
+    recipient: address,
+  });
+
+  const key = SUI_TYPE; // ⚠️ must match the key used when funds were staged via receive_coin
+  const { data: coins } = await jsonClient.getCoins({
+    owner: iWalletId,
+    coinType: SUI_TYPE,
+  });
+  if (coins.length === 0)
+    throw new Error("no receivable coin on the iWallet object");
+  const c = coins[0];
+  // 2. build the Receiving<Coin<T>> reference
+  const receiving = tx.receivingRef({
+    objectId: c.coinObjectId,
+    version: c.version,
+    digest: c.digest,
+  });
+
+  // 3. wrap it in Option::some for the opt_sent_coin parameter
+  const optSentCoin = tx.moveCall({
+    target: "0x1::option::some",
+    typeArguments: [`0x2::transfer::Receiving<0x2::coin::Coin<${SUI_TYPE}>>`],
+    arguments: [receiving],
+  });
+  console.log("iwallet package", IWALLET_PACKAGE);
+  const [coin] = tx.moveCall({
+    target: `${IWALLET_PACKAGE}::prototype::withdraw_with_proof`,
+    typeArguments: [SUI_TYPE],
+    arguments: [
+      tx.object(iWalletId), // identity (shared)
+      tx.pure.vector("u8", Array.from(proofBytes)),
+      tx.pure.vector("u8", Array.from(publicInputsBytes)),
+      tx.pure.vector("u8", Array.from(nonce)),
+      tx.pure.u64(BigInt(amount)),
+      // opt_sent_coin = None (assumes funds already in staged_balances)
+      // tx.moveCall({
+      //   target: "0x1::option::none",
+      //   typeArguments: [
+      //     `0x2::transfer::Receiving<0x2::coin::Coin<${SUI_TYPE}>>`,
+      //   ],
+      // }),
+      optSentCoin,
+      tx.pure.address(address),
+      tx.pure.string(key),
+      tx.object(CLOCK),
+    ],
+  });
+
+  tx.transferObjects([coin], tx.pure.address(address)); // contract returns the coin; PTB delivers it
+  return tx;
 }

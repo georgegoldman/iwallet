@@ -1,25 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import type { Transaction } from "@mysten/sui/transactions";
-import { toBase64, fromBase64 } from "@mysten/sui/utils";
+import {
+  useCurrentAccount,
+  useSignAndExecuteTransaction,
+  useSuiClient,
+} from "@mysten/dapp-kit";
 import { AnimatedHoverText } from "@/components/animated-hover-text";
 import { HashText } from "@/components/hash-text";
 import { addLocalIdentityId } from "@/lib/local-identities";
-import {
-  buildCreateIdentityTx,
-  buildSetPolicyTx,
-  suiClient,
-} from "@/lib/sui-client";
-// import { executeZkSponsored, prepareZkTx } from "@/lib/enoki";
+import { buildCreateIdentityTx, buildSetPolicyTx } from "@/lib/sui-client";
 import { fetchVerificationKeyBytes } from "@/lib/vk";
+import { fromHex } from "@mysten/sui/utils";
+
 import {
   computeIdentityHash,
   generateWitness,
   witnessToHex,
 } from "@/lib/witness";
-import { getZkLoginAddress, signWithZkLogin } from "@/lib/zklogin";
 import {
   HiOutlineArrowLeft,
   HiOutlineArrowRight,
@@ -27,7 +27,9 @@ import {
   HiOutlineIdentification,
   HiOutlineLockClosed,
   HiOutlineShieldCheck,
+  HiOutlineWallet,
 } from "react-icons/hi2";
+import { VK_BYTES_HEX } from "@/lib/constants";
 
 const steps = ["Owner", "Identity", "Policy", "Create"] as const;
 type ObjectChange = { type?: string; objectType?: string; objectId?: string };
@@ -38,17 +40,19 @@ type SubmitResult = {
 };
 
 export function CreateIWalletFlow() {
+  const account = useCurrentAccount();
+  const suiClient = useSuiClient();
+  const { mutateAsync: signAndExecuteTransaction } =
+    useSignAndExecuteTransaction();
+
   const [step, setStep] = useState(0);
-  const [name, setName] = useState("Operations iWallet");
+  const [name, setName] = useState("");
 
   const [ownerPicked, setOwnerPicked] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [zkAddress, setZkAddress] = useState<string | null>(null);
-  useEffect(() => {
-    // setZkAddress(getZkLoginAddress());
-  }, []);
 
-  const ownerAddress = ownerPicked ? zkAddress : null;
+  const walletAddress = account?.address ?? null;
+  const ownerAddress = walletAddress;
 
   // Witness
   const [witnessHex, setWitnessHex] = useState<string | null>(null);
@@ -66,8 +70,8 @@ export function CreateIWalletFlow() {
   const [submitting, setSubmitting] = useState(false);
   const [createdId, setCreatedId] = useState<string | null>(null);
 
-  function pickZkLogin() {
-    if (!zkAddress) return;
+  function pickWallet() {
+    if (!walletAddress) return;
     setError(null);
     setOwnerPicked(true);
   }
@@ -76,24 +80,30 @@ export function CreateIWalletFlow() {
     setOwnerPicked(false);
   }
 
-  function onGenerateWitness() {
-    const w = generateWitness();
-    const hash = computeIdentityHash(w);
-    setWitnessHex(witnessToHex(w));
-    setIdentityHash(hash.hex);
-    setIdentityHashBytes(hash.bytesLE);
+  async function onGenerateIdentity() {
+    setError(null);
+    try {
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/v1/agent/generate-identity`,
+        {
+          method: "POST",
+        },
+      );
+      const { identityHash } = await res.json(); // "8f2d8a0c…"
+      setIdentityHash(identityHash);
+      setIdentityHashBytes(fromHex(identityHash)); // hex → Uint8Array for the tx
+    } catch {
+      setError("Failed to generate identity");
+    }
   }
 
   function onDownloadRecovery() {
-    if (!witnessHex || !identityHash) return;
+    if (!identityHash) return;
     const body = [
-      "# I-Wallet recovery — KEEP SECRET",
+      "# I-Wallet recovery",
       `owner_address=${ownerAddress ?? ""}`,
-      // The iWallet object id (filled once created). With this + the witness you
-      // can fully restore: AGENT_WITNESS_W + IIDENTITY_OBJECT_ID in the agent.
       `iwallet_id=${createdId ?? ""}`,
       `identity_hash=${identityHash}`,
-      `witness_w=${witnessHex}`,
     ].join("\n");
     const url = URL.createObjectURL(new Blob([body], { type: "text/plain" }));
     const a = document.createElement("a");
@@ -103,58 +113,14 @@ export function CreateIWalletFlow() {
     URL.revokeObjectURL(url);
   }
 
-  // Fallback: zkLogin address pays gas directly (only works if address has SUI).
-  async function submitDirect(tx: Transaction): Promise<SubmitResult> {
-    tx.setSenderIfNotSet(ownerAddress!);
-    const txBytes = await tx.build({ client: suiClient });
-    const signature = await signWithZkLogin(txBytes);
-    return (await suiClient.executeTransactionBlock({
-      transactionBlock: toBase64(txBytes),
-      signature,
-      options: { showObjectChanges: true, showEffects: true },
-    })) as unknown as SubmitResult;
-  }
-
-  // Backend sponsor pays gas — user only needs a Google account, zero SUI.
-  async function submitSponsored(tx: Transaction): Promise<SubmitResult> {
-    if (!ownerAddress) throw new Error("No owner");
-    const kindBytes = await tx.build({
-      client: suiClient,
-      onlyTransactionKind: true,
-    });
-    // const { txBytes } = await prepareZkTx({
-    //   txKindBytes: toBase64(kindBytes),
-    //   sender: ownerAddress,
-    // });
-    // const signature = await signWithZkLogin(fromBase64(txBytes));
-    // return (
-    //   await executeZkSponsored({
-    //   txBytes,
-    //   userSignature: signature,
-    //   })
-    // ) as unknown as SubmitResult;
-    return {
-      digest: "",
-      effects: {
-        status: {
-          status: "",
-          error: "",
-        },
-      },
-      // objectChanges?: ObjectChange[];
-    };
-  }
-
+  // Connected wallet signs and pays gas; fetch effects + objectChanges after.
   async function submit(tx: Transaction): Promise<SubmitResult> {
-    try {
-      return await submitSponsored(tx);
-    } catch (e) {
-      console.warn(
-        "[create] sponsored failed, falling back to owner-pays-gas:",
-        e,
-      );
-    }
-    return submitDirect(tx);
+    const { digest } = await signAndExecuteTransaction({ transaction: tx });
+    const full = await suiClient.waitForTransaction({
+      digest,
+      options: { showEffects: true, showObjectChanges: true },
+    });
+    return full as unknown as SubmitResult;
   }
 
   async function onCreate() {
@@ -165,9 +131,11 @@ export function CreateIWalletFlow() {
     setSubmitting(true);
     setError(null);
     try {
-      const vkBytes = await fetchVerificationKeyBytes();
-
-      const tx1 = buildCreateIdentityTx(name, identityHashBytes, vkBytes);
+      const tx1 = buildCreateIdentityTx(
+        name,
+        identityHashBytes,
+        fromHex(VK_BYTES_HEX),
+      );
       const r1 = await submit(tx1);
       if (r1.effects?.status?.status !== "success") {
         throw new Error(r1.effects?.status?.error ?? "create_iidentity failed");
@@ -177,7 +145,28 @@ export function CreateIWalletFlow() {
       );
       const newId = created?.objectId;
       if (!newId) throw new Error(`IIdentity not created in tx ${r1.digest}`);
-
+      await fetch(
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/v1/agent/identity-link`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            identityHash,
+            objectId: newId,
+            owner: ownerAddress,
+          }),
+        },
+      );
+      await fetch(
+        `${process.env.NEXT_PUBLIC_BACKEND_URL}/v1/agent/create-agent-name`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, identityAddress: newId }), // newId = iwallet_id, the target
+        },
+      );
       const budgetMist = BigInt(Math.max(0, Math.floor(Number(budget) * 1e9)));
       const expirationMs = BigInt(
         Date.now() + Math.max(1, Number(expiryDays)) * 86_400_000,
@@ -194,9 +183,7 @@ export function CreateIWalletFlow() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Create failed";
       if (/insufficient.*gas|GasBalance|no.*gas/i.test(msg)) {
-        setError(
-          `Sponsor key has no testnet SUI — top up the backend SPONSOR_PRIVATE_KEY address and retry.`,
-        );
+        setError("Your wallet has no testnet SUI for gas — fund it and retry.");
       } else {
         setError(msg);
       }
@@ -206,7 +193,7 @@ export function CreateIWalletFlow() {
   }
 
   const canContinue =
-    (step === 0 && !!ownerAddress) ||
+    (step === 0 && !!ownerAddress && !!name) ||
     (step === 1 && !!identityHash) ||
     step === 2;
   const isLast = step === steps.length - 1;
@@ -237,50 +224,11 @@ export function CreateIWalletFlow() {
             <Field label="iWallet name">
               <input
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                placeholder="trading_wallet"
+                onChange={(e) => setName(e.target.value.replace(/\s/g, "_"))}
                 className="border-border bg-canvas text-ink focus:border-accent/50 w-full rounded-xl border px-4 py-2.5 text-sm outline-none"
               />
             </Field>
-
-            {ownerPicked ? (
-              <div className="border-accent/20 bg-accent/5 rounded-[1.25rem] border p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-dim inline-flex items-center gap-2 text-xs">
-                      <GoogleIcon />
-                      Owner (Google / zkLogin)
-                    </p>
-                    <p className="mt-2">
-                      <HashText value={ownerAddress!} chars={16} />
-                    </p>
-                  </div>
-                  <button
-                    onClick={resetOwner}
-                    className="border-border text-ink hover:text-accent rounded-full border px-3 py-1.5 text-xs"
-                  >
-                    Switch
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={pickZkLogin}
-                disabled={!zkAddress}
-                className="border-border bg-canvas hover:border-accent/40 flex flex-col items-start gap-2 rounded-[1.25rem] border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span className="text-ink inline-flex items-center gap-2 text-sm font-medium">
-                  <GoogleIcon /> Google / zkLogin
-                </span>
-                <span className="text-muted text-xs">
-                  {zkAddress ? (
-                    <HashText value={zkAddress} chars={6} />
-                  ) : (
-                    "Sign in with Google first"
-                  )}
-                </span>
-              </button>
-            )}
 
             {error && step === 0 && (
               <p className="text-sm text-red-300">{error}</p>
@@ -312,7 +260,7 @@ export function CreateIWalletFlow() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
-                    onClick={onGenerateWitness}
+                    onClick={onGenerateIdentity}
                     data-hover-trigger
                     className="border-border text-ink hover:text-accent rounded-full border px-5 py-2.5 text-sm font-medium"
                   >
@@ -329,7 +277,7 @@ export function CreateIWalletFlow() {
               </>
             ) : (
               <button
-                onClick={onGenerateWitness}
+                onClick={onGenerateIdentity}
                 data-hover-trigger
                 className="bg-accent text-on-accent hover:bg-accent-soft inline-flex w-fit items-center gap-2 rounded-full px-6 py-3 text-sm font-semibold"
               >
@@ -380,7 +328,7 @@ export function CreateIWalletFlow() {
         {step === 3 && (
           <Panel icon={<HiOutlineShieldCheck />} title="Review & create">
             <Summary
-              label="Owner (Google / zkLogin)"
+              label="Owner (connected wallet)"
               value={ownerAddress ?? "—"}
               mono
             />
@@ -392,16 +340,15 @@ export function CreateIWalletFlow() {
             {!createdId ? (
               <>
                 <div className="border-accent/20 bg-accent/5 text-accent rounded-[1.25rem] border p-4 text-sm">
-                  Approve with your Google account to create the iWallet
-                  on-chain. Gas is sponsored — no SUI needed.
+                  Approve with your wallet to create the iWallet on-chain.
                 </div>
                 <button
                   onClick={onCreate}
-                  disabled={submitting || !ownerPicked}
+                  disabled={submitting}
                   data-hover-trigger
                   className="bg-accent text-on-accent hover:bg-accent-soft inline-flex w-fit items-center gap-2 rounded-full px-8 py-4 text-sm font-semibold disabled:opacity-40"
                 >
-                  <GoogleIcon />
+                  <HiOutlineWallet />
                   {submitting ? "Signing & submitting…" : "Create iWallet"}
                 </button>
                 {error && <p className="text-sm text-red-300">{error}</p>}
@@ -461,29 +408,6 @@ export function CreateIWalletFlow() {
         )}
       </div>
     </section>
-  );
-}
-
-function GoogleIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden>
-      <path
-        fill="#4285F4"
-        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-      />
-    </svg>
   );
 }
 

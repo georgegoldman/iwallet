@@ -11,7 +11,7 @@ use sui::bag;
 use sui::hash::keccak256;
 use sui::bcs;
 use sui::event;
-
+use std::vector;
 
 // ── Errors ──
 const EInvalidProof: u64 = 0;
@@ -122,8 +122,14 @@ public fun set_policy<T>(
     });
 }
 
-
-
+public fun update_policy_allow_list<T>(allow_address: address, i_identity: &mut IIdentity<T>, ctx: &mut TxContext) {
+    assert!(i_identity.owner == ctx.sender(), ENotOwner);
+    let policy = std::option::borrow_mut(&mut i_identity.active_policy);
+    // Optional: skip duplicates
+    if (!vector::contains(&policy.allow_recipients, &allow_address)) {
+        vector::push_back(&mut policy.allow_recipients, allow_address);
+    }
+}
 
 
 // ── Create the agent identity ──
@@ -201,7 +207,6 @@ fun receive_coin<T>(
 
 public fun withdraw_with_proof<T>(
     identity: &mut IIdentity<T>,
-    _: &IWalletOwner,
     proof_bytes: vector<u8>,
     // Only pass the 2 required public inputs [identity_hash, intent_hash]
     public_inputs_bytes: vector<u8>,

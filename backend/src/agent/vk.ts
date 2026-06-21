@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync } from "node:fs";
 
 /**
  * snarkjs `verification_key.json` (BN254 groth16) -> Sui `vk_bytes`.
@@ -33,7 +33,7 @@ function fp2IsNeg(c0: bigint, c1: bigint): boolean {
   return fpIsNeg(c1);
 }
 
-function fieldToBytes32LE(x: bigint): Uint8Array {
+export function fieldToBytes32LE(x: bigint): Uint8Array {
   const out = new Uint8Array(32);
   let v = ((x % Q) + Q) % Q;
   for (let i = 0; i < 32; i++) {
@@ -83,9 +83,11 @@ type SnarkjsVk = {
 };
 
 export function verificationKeyToBytes(vkJsonPath: string): Uint8Array {
-  const vk = JSON.parse(readFileSync(vkJsonPath, 'utf8')) as SnarkjsVk;
-  if (vk.protocol !== 'groth16' || vk.curve !== 'bn128') {
-    throw new Error(`[vk] expected groth16/bn128, got ${vk.protocol}/${vk.curve}`);
+  const vk = JSON.parse(readFileSync(vkJsonPath, "utf8")) as SnarkjsVk;
+  if (vk.protocol !== "groth16" || vk.curve !== "bn128") {
+    throw new Error(
+      `[vk] expected groth16/bn128, got ${vk.protocol}/${vk.curve}`,
+    );
   }
 
   const parts: Uint8Array[] = [
@@ -108,9 +110,24 @@ export function verificationKeyToBytes(vkJsonPath: string): Uint8Array {
 }
 
 // Quick check: `npx tsx src/vk.ts [path]`.
-if (process.argv[1]?.endsWith('vk.ts')) {
-  const path = process.argv[2] ?? '../circuits/verification_key.json';
-  const bytes = verificationKeyToBytes(path);
-  console.log(`vk_bytes: ${bytes.length} bytes (expect 328 for nPublic=2)`);
-  console.log(`hex head: ${Buffer.from(bytes).toString('hex').slice(0, 32)}…`);
+// if (process.argv[1]?.endsWith("vk.ts")) {
+//   const path = process.argv[2] ?? "../circuits/verification_key.json";
+//   const bytes = verificationKeyToBytes(path);
+//   console.log(`vk_bytes: ${bytes.length} bytes (expect 328 for nPublic=2)`);
+//   console.log(`hex head: ${Buffer.from(bytes).toString("hex").slice(0, 32)}…`);
+// }
+
+export function serializeProofToLE(proof: {
+  pi_a: string[]; // [x, y, "1"]
+  pi_b: string[][]; // [[x_c0, x_c1], [y_c0, y_c1], ["1","0"]]
+  pi_c: string[]; // [x, y, "1"]
+}): Uint8Array {
+  const a = g1Compressed(proof.pi_a); // 32 — G1
+  const b = g2Compressed(proof.pi_b); // 64 — G2 (same c0,c1 order as the VK)
+  const c = g1Compressed(proof.pi_c); // 32 — G1
+  const out = new Uint8Array(128);
+  out.set(a, 0);
+  out.set(b, 32);
+  out.set(c, 96);
+  return out;
 }

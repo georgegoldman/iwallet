@@ -1,10 +1,11 @@
 @import "tailwindcss";
 
 @font-face {
-  font-family: 'Satoshi-Variable';
-  src: url('/fonts/Satoshi-Variable.woff2') format('woff2'),
-    url('/fonts/Satoshi-Variable.woff') format('woff'),
-    url('/fonts/Satoshi-Variable.ttf') format('truetype');
+  font-family: "Satoshi-Variable";
+  src:
+    url("/fonts/Satoshi-Variable.woff2") format("woff2"),
+    url("/fonts/Satoshi-Variable.woff") format("woff"),
+    url("/fonts/Satoshi-Variable.ttf") format("truetype");
   font-weight: 300 900;
   font-display: swap;
   font-style: normal;
@@ -36,7 +37,7 @@ html.dark {
   --color-canvas: #101113;
   --color-surface: #131416;
   --color-elevated: #222328;
-  --color-border: rgba(255, 255, 255, 0.10);
+  --color-border: rgba(255, 255, 255, 0.1);
   --color-ink: #e5eef1;
   --color-muted: #92979d;
   --color-dim: #6f747a;
@@ -46,7 +47,7 @@ body {
   background: var(--color-canvas);
   background-image: none !important;
   color: var(--color-ink);
-  font-family: 'Satoshi-Variable';
+  font-family: "Satoshi-Variable";
 }
 
 html,
@@ -106,4 +107,44 @@ button:disabled,
 
 ::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.3;
+  }
+  100% {
+    transform: scale(0.8);
+    opacity: 0.6;
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.3;
+  }
+  100% {
+    transform: scale(0.8);
+    opacity: 0.6;
+  }
+}
+
+@keyframes agent-bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
 }

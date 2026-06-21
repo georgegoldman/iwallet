@@ -17,12 +17,16 @@
     "circomlibjs": "^0.1.7",
     "dotenv": "^17.4.2",
     "hono": "^4.12.25",
+    "mongodb": "^7.3.0",
     "openai": "^6.42.0",
+    "snarkjs": "^0.7.6",
+    "socket.io": "^4.8.3",
     "tsx": "^4.7.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^20.11.17",
+    "@types/snarkjs": "^0.7.9",
     "tsup": "^8.5.1",
     "typescript": "^5.8.3"
   }

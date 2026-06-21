@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { initiateGoogleLogin, zkLoginConfigured } from "@/lib/zklogin";
+import { startZkLoginFlow } from "@/lib/zkLoginFlow";
+import { zkLoginConfigured } from "@/lib/zkLoginFlow";
 
 export function ZkLoginButton({ className = "" }: { className?: string }) {
   const [loading, setLoading] = useState(false);
@@ -13,7 +14,7 @@ export function ZkLoginButton({ className = "" }: { className?: string }) {
     setLoading(true);
     setError("");
     try {
-      await initiateGoogleLogin();
+      await startZkLoginFlow();
       // page navigates away — no need to setLoading(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
@@ -26,10 +27,10 @@ export function ZkLoginButton({ className = "" }: { className?: string }) {
       <button
         onClick={handleClick}
         disabled={loading}
-        className="inline-flex items-center gap-2.5 rounded-full border border-border bg-canvas px-5 py-2.5 text-sm font-medium text-ink shadow-sm transition hover:border-accent/40 hover:text-accent disabled:opacity-60"
+        className="border-border bg-canvas text-ink hover:border-accent/40 hover:text-accent inline-flex items-center gap-2.5 rounded-full border px-5 py-2.5 text-sm font-medium shadow-sm transition disabled:opacity-60"
       >
         {loading ? (
-          <span className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-accent" />
+          <span className="border-border border-t-accent h-4 w-4 animate-spin rounded-full border-2" />
         ) : (
           <GoogleIcon />
         )}

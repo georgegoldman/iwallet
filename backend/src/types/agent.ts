@@ -5,7 +5,6 @@ export type AgentType =
   | "POLICY_GUARDIAN";
 
 export interface Task {
-  agent: AgentType;
   description: string;
   extracted_params?: Record<string, unknown>;
 }
@@ -43,3 +42,13 @@ export interface TextResponse {
 }
 
 export type WorkerResponse = ToolCallResult | TextResponse;
+
+export type AgentConfig = {
+  type: string;
+  model: string;
+  worker: string;
+  name: string;
+  avatar: { style: string; seed: string };
+  config: Record<string, unknown>;
+  status: "active" | "paused";
+};
