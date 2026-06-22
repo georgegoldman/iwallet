@@ -30,8 +30,8 @@ importers:
         specifier: ^1.1.4
         version: 1.2.1(@mysten/sui@2.19.0(typescript@5.9.3))
       '@noble/hashes':
-        specifier: ^2.2.0
-        version: 2.2.0
+        specifier: ^1.3.3
+        version: 1.3.3
       circomlibjs:
         specifier: ^0.1.7
         version: 0.1.7
@@ -636,6 +636,10 @@ packages:
 
   '@noble/ed25519@2.3.0':
     resolution: {integrity: sha512-M7dvXL2B92/M7dw9+gzuydL8qn/jiqNHaoR3Q+cb1q1GHV7uwE17WCyFMG+Y+TZb5izcaXk5TdJRrDUxHXL78A==}
+
+  '@noble/hashes@1.3.3':
+    resolution: {integrity: sha512-V7/fPHgl+jsVPXqqeOzT8egNj2iBIVt+ECeMMG8TdcnTikP3oaBtUVqpT/gYCR68aEBJSF+XbYUxStjbFMqIIA==}
+    engines: {node: '>= 16'}
 
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
@@ -2174,6 +2178,8 @@ snapshots:
       '@noble/hashes': 2.2.0
 
   '@noble/ed25519@2.3.0': {}
+
+  '@noble/hashes@1.3.3': {}
 
   '@noble/hashes@1.8.0': {}
 
