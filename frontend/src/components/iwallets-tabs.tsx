@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useCurrentAccount } from "@mysten/dapp-kit";
 import { AnimatedHoverText } from "@/components/animated-hover-text";
 import { HashText } from "@/components/hash-text";
 import { WalletStatusBadge } from "@/components/status-badge";
 import type { IWallet } from "@/lib/demo-data";
-import { AgentConfigPanel } from "@/components/agent-config-panel";
+import { AgentConfig, AgentConfigPanel } from "@/components/agent-config-panel";
 import {
   discoverOwnedIdentities,
   getIdentity,
@@ -18,7 +18,6 @@ import {
   getLocalIdentityIds,
 } from "@/lib/local-identities";
 import { usePasskeyOwner } from "@/lib/use-passkey-owner";
-import { RestoreFromFile } from "@/components/restore-from-file";
 import {
   HiOutlineBanknotes,
   HiOutlineEye,
@@ -33,6 +32,7 @@ export function IWalletsTabs() {
   const account = useCurrentAccount();
   const passkey = usePasskeyOwner();
   const ownerAddress = account?.address ?? passkey ?? null;
+
   const [active, setActive] = useState<(typeof tabs)[number]>("Owned");
   const [wallets, setWallets] = useState<IWallet[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,11 +40,19 @@ export function IWalletsTabs() {
   const [err, setErr] = useState<string | null>(null);
   const [agentFor, setAgentFor] = useState<IWallet | null>(null);
 
-  const load = useCallback(async () => {
+  // Use a ref so `loadWallets` can be called imperatively without
+  // being listed as an effect dependency (avoids cascading renders).
+  const ownerRef = useRef(ownerAddress);
+  useEffect(() => {
+    ownerRef.current = ownerAddress;
+  }, [ownerAddress]);
+
+  async function loadWallets() {
     setLoading(true);
     try {
-      if (ownerAddress) {
-        const discovered = await discoverOwnedIdentities(ownerAddress);
+      const owner = ownerRef.current;
+      if (owner) {
+        const discovered = await discoverOwnedIdentities(owner);
         discovered.forEach(addLocalIdentityId);
       }
       setWallets(await listIdentities(getLocalIdentityIds()));
@@ -53,11 +61,33 @@ export function IWalletsTabs() {
     } finally {
       setLoading(false);
     }
-  }, [ownerAddress]);
+  }
 
+  // Initial load + reload when owner changes
   useEffect(() => {
-    load();
-  }, [load]);
+    let cancelled = false;
+
+    async function run() {
+      setLoading(true);
+      try {
+        if (ownerAddress) {
+          const discovered = await discoverOwnedIdentities(ownerAddress);
+          discovered.forEach(addLocalIdentityId);
+        }
+        const result = await listIdentities(getLocalIdentityIds());
+        if (!cancelled) setWallets(result);
+      } catch {
+        if (!cancelled) setWallets([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerAddress]); // only re-run when owner actually changes
 
   async function onImport() {
     const id = importId.trim();
@@ -83,7 +113,7 @@ export function IWalletsTabs() {
     setErr(null);
     addLocalIdentityId(id);
     setImportId("");
-    load();
+    loadWallets();
   }
 
   return (
@@ -133,8 +163,8 @@ export function IWalletsTabs() {
               key={wallet.id}
               href={
                 active === "Owned"
-                  ? `/iwallets/${wallet.id}`
-                  : `/iwallets/${wallet.id}/fund`
+                  ? `/iwallets/${wallet.objectId}`
+                  : `/iwallets/${wallet.objectId}/fund`
               }
               className="group border-border flex flex-col gap-4 border-b py-5 last-of-type:border-none sm:flex-row sm:items-center sm:justify-between"
             >
@@ -147,6 +177,7 @@ export function IWalletsTabs() {
                   <HashText value={wallet.objectId} chars={8} />
                 </div>
               </div>
+
               <div className="flex flex-col gap-3 sm:min-w-[22rem] sm:flex-row sm:items-center sm:justify-between">
                 <Cell
                   icon={<HiOutlineBanknotes />}
@@ -155,7 +186,7 @@ export function IWalletsTabs() {
                 />
                 <button
                   onClick={(e) => {
-                    e.preventDefault(); // don't follow the row's <Link>
+                    e.preventDefault();
                     e.stopPropagation();
                     setAgentFor(wallet);
                   }}
@@ -174,6 +205,7 @@ export function IWalletsTabs() {
                   </p>
                 </button>
               </div>
+
               <div className="flex items-center justify-between gap-3 sm:justify-end">
                 <WalletStatusBadge status={wallet.status} />
                 <span
@@ -192,31 +224,9 @@ export function IWalletsTabs() {
               </div>
             </Link>
           ))}
-
-        {/*<div className="border-border mt-6 border-t pt-4">*/}
-        {/*<p className="text-dim text-xs">
-            Import an existing iWallet (e.g. one provisioned via the agent CLI)
-          </p>*/}
-        {/*<div className="mt-2 flex gap-2">
-            <input
-              value={importId}
-              onChange={(e) => setImportId(e.target.value)}
-              placeholder="0x… iWallet object id"
-              className="border-border bg-canvas text-ink focus:border-accent/40 w-full rounded-lg border px-3 py-2 font-mono text-xs outline-none"
-            />
-            <button
-              onClick={onImport}
-              className="border-border text-ink hover:border-accent/40 rounded-lg border px-4 py-2 text-sm font-medium"
-            >
-              Import
-            </button>
-          </div>*/}
-        {/*{err && <p className="mt-2 text-xs text-red-300">{err}</p>}*/}
-        {/*<div className="mt-4">
-            <RestoreFromFile onRestored={load} />
-          </div>*/}
-        {/*</div>*/}
       </div>
+
+      {/* Agent config modal */}
       {agentFor && (
         <div
           className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
@@ -228,10 +238,12 @@ export function IWalletsTabs() {
           >
             <AgentConfigPanel
               objectId={agentFor.objectId}
-              currentAgent={agentFor.linkedAgent ?? null}
+              currentAgent={
+                (agentFor.linkedAgent as AgentConfig | undefined) ?? null
+              }
               onLinked={() => {
                 setAgentFor(null);
-                load();
+                loadWallets();
               }}
             />
           </div>

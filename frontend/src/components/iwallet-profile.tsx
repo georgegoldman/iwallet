@@ -21,6 +21,12 @@ import { useEffect, useRef, useState, useMemo } from "react";
 import { HashText } from "@/components/hash-text";
 import { AgentTradeFeed } from "@/components/agent-trade-feed";
 import { toast } from "sonner";
+import { io } from "socket.io-client";
+import {
+  useCurrentAccount,
+  useSignAndExecuteTransaction,
+} from "@mysten/dapp-kit";
+import { Transaction } from "@mysten/sui/transactions";
 
 import type {
   ActivityItem,
@@ -36,15 +42,13 @@ import {
   HiOutlineShieldCheck,
   HiOutlineWallet,
 } from "react-icons/hi2";
-import { io } from "socket.io-client";
-import {
-  useCurrentAccount,
-  useSignAndExecuteTransaction,
-} from "@mysten/dapp-kit";
-import { Transaction } from "@mysten/sui/transactions";
-import { iwallets } from "@/lib/demo-data";
+
+// ─── Constants ───
 
 const BACKEND = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "").replace(/\/$/, "");
+
+const SUI_TYPE =
+  "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI";
 
 const tabs = [
   "Portfolio",
@@ -66,6 +70,7 @@ const TOOL_ICONS: Record<string, string> = {
   withdrawFund: "output",
   withdrawAllDeep: "output",
   createBalanceManager: "add_card",
+  agentWithdraw: "lock_open",
   swapExactBaseForQuote: "swap_horiz",
   swapExactQuoteForBase: "swap_horiz",
   swapExactQuantity: "swap_horiz",
@@ -112,46 +117,24 @@ const TOOL_ICONS: Record<string, string> = {
   getBalanceManagerIds: "badge",
   mintAndUseTradeCap: "add_moderator",
   mintDepositCap: "add_card",
+  withdrawSettledAmounts: "output",
+  transaction: "receipt_long",
   default: "build_circle",
-};
-
-const TOOL_COLORS: Record<string, string> = {
-  default: "bg-slate-500/10 text-slate-400",
 };
 
 function getToolIcon(name: string): string {
   return TOOL_ICONS[name] ?? TOOL_ICONS.default;
 }
 
-function getToolColor(name: string): string {
-  return TOOL_COLORS.default;
-}
+// ─── Types ───
 
-function MIcon({
-  name,
-  size = 20,
-  weight = 400,
-  fill = false,
-  className = "",
-}: {
-  name: string;
-  size?: number;
-  weight?: 100 | 200 | 300 | 400 | 500 | 600 | 700;
-  fill?: boolean;
-  className?: string;
-}) {
-  return (
-    <span
-      className={`material-symbols-outlined ${className}`}
-      style={{
-        fontSize: size,
-        fontVariationSettings: `'FILL' ${fill ? 1 : 0}, 'wght' ${weight}, 'GRAD' 0, 'opsz' 24`,
-      }}
-    >
-      {name}
-    </span>
-  );
-}
+type ChatMessage = {
+  id: string;
+  role: "user" | "agent" | "tool" | "system" | "status" | "plan" | "tx";
+  content: string;
+  toolName?: string;
+  status?: "success" | "error" | "pending";
+};
 
 // ─── Avatar Component ───
 
@@ -166,15 +149,9 @@ function AgentAvatar({
 }) {
   const [frame, setFrame] = useState(0);
 
-  // Cycle through eye/mouth variants while working
   useEffect(() => {
-    if (!isWorking) {
-      setFrame(0);
-      return;
-    }
-    const interval = setInterval(() => {
-      setFrame((f) => (f + 1) % 8);
-    }, 400);
+    if (!isWorking) return;
+    const interval = setInterval(() => setFrame((f) => (f + 1) % 8), 400);
     return () => clearInterval(interval);
   }, [isWorking]);
 
@@ -184,15 +161,12 @@ function AgentAvatar({
     lg: "h-40 w-40",
   };
 
-  // Build URL with cycling eyes + mouth variants (same seed = same person)
   const avatarUrl = (() => {
     if (!agent) return null;
     const seed = encodeURIComponent(agent.avatar.seed);
     let url = `https://api.dicebear.com/9.x/${agent.avatar.style}/svg?seed=${seed}`;
-
-    // Only append expression params when working
     if (isWorking) {
-      const eyesVariants = [
+      const eyes = [
         "variant01",
         "variant02",
         "variant03",
@@ -202,7 +176,7 @@ function AgentAvatar({
         "variant07",
         "variant08",
       ];
-      const mouthVariants = [
+      const mouth = [
         "variant0101",
         "variant0102",
         "variant0201",
@@ -212,16 +186,13 @@ function AgentAvatar({
         "variant0401",
         "variant0402",
       ];
-      url += `&eyes=${eyesVariants[frame]}`;
-      url += `&mouth=${mouthVariants[frame]}`;
+      url += `&eyes=${eyes[frame]}&mouth=${mouth[frame]}`;
     }
-
     return url;
   })();
 
   return (
     <div className="relative inline-flex items-center justify-center">
-      {/* Avatar image only — no bg, no border, no rings, no status dot */}
       {avatarUrl && (
         <img
           key={avatarUrl}
@@ -239,6 +210,8 @@ function AgentAvatar({
     </div>
   );
 }
+
+// ─── Root Component ───
 
 export function IWalletProfile({
   profile,
@@ -346,6 +319,8 @@ export function IWalletProfile({
   );
 }
 
+// ─── Portfolio Tab ───
+
 function PortfolioTab({ coins }: { coins: CoinHolding[] }) {
   if (coins.length === 0) {
     return (
@@ -392,9 +367,7 @@ function PortfolioTab({ coins }: { coins: CoinHolding[] }) {
   );
 }
 
-// const IWALLET_PACKAGE = "0x99df684b2d653d0b21287a423ba414541312d42e926a6303f95494ee990dac29"; // your package
-const SUI_TYPE =
-  "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI";
+// ─── Policy Tab ───
 
 function PolicyTab({
   policy,
@@ -410,6 +383,7 @@ function PolicyTab({
   const [newAddress, setNewAddress] = useState("");
   const [pending, setPending] = useState<string[]>([]);
   const [addrError, setAddrError] = useState("");
+  const [now] = useState(() => Date.now());
 
   const allRecipients = useMemo(() => {
     const existing = policy?.allowRecipients ?? [];
@@ -488,14 +462,14 @@ function PolicyTab({
       ? Math.min(100, (policy.amountSpentSui / policy.budgetCapSui) * 100)
       : 0;
   const remaining = Math.max(0, policy.budgetCapSui - policy.amountSpentSui);
-  const expired = policy.expirationMs > 0 && policy.expirationMs < Date.now();
+
+  const expired = policy.expirationMs > 0 && policy.expirationMs < now;
   const expiryLabel = policy.expirationMs
     ? new Date(policy.expirationMs).toLocaleString()
     : "—";
 
   return (
     <div className="flex flex-col gap-5">
-      {/* ── Header ── */}
       <div className="flex items-center justify-between">
         <p className="text-accent inline-flex items-center gap-2 text-sm">
           <HiOutlineShieldCheck /> Enforced on-chain by AgentPolicy
@@ -515,7 +489,6 @@ function PolicyTab({
         checked by the Move contract.
       </p>
 
-      {/* ── Budget ── */}
       <div>
         <div className="flex items-center justify-between text-sm">
           <span className="text-muted">Budget used</span>
@@ -532,7 +505,6 @@ function PolicyTab({
         <p className="text-dim mt-1.5 text-xs">{remaining} SUI remaining</p>
       </div>
 
-      {/* ── Grid: Expiry + Recipients ── */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="border-border rounded-[1.25rem] border p-4">
           <p className="text-dim inline-flex items-center gap-2 text-xs">
@@ -567,7 +539,6 @@ function PolicyTab({
             )
           ) : (
             <div className="mt-3 flex flex-col gap-3">
-              {/* Existing (read-only) */}
               <div className="flex flex-wrap gap-2">
                 {policy.allowRecipients.map((r) => (
                   <span
@@ -580,7 +551,6 @@ function PolicyTab({
                 ))}
               </div>
 
-              {/* Pending (removable) */}
               {pending.length > 0 && (
                 <div className="flex flex-wrap gap-2">
                   {pending.map((r) => (
@@ -600,7 +570,6 @@ function PolicyTab({
                 </div>
               )}
 
-              {/* Add new */}
               <div className="flex flex-col gap-1.5">
                 <div className="flex gap-2">
                   <input
@@ -630,7 +599,6 @@ function PolicyTab({
                 )}
               </div>
 
-              {/* Actions */}
               <div className="flex gap-2 pt-1">
                 <button
                   onClick={() => {
@@ -663,13 +631,7 @@ function PolicyTab({
   );
 }
 
-type ChatMessage = {
-  id: string;
-  role: "user" | "agent" | "tool" | "system";
-  content: string;
-  toolName?: string;
-  status?: "success" | "error";
-};
+// ─── Agent Tab ───
 
 function AgentTab({
   iWalletId,
@@ -685,19 +647,12 @@ function AgentTab({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
-
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const push = (m: Omit<ChatMessage, "id">) =>
     setMessages((prev) => [...prev, { ...m, id: crypto.randomUUID() }]);
 
-  useEffect(() => {
-    fetch(`${BACKEND}/v1/agent/${iWalletId}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d?.agent && setAgent(d.agent))
-      .catch(() => {});
-  }, [iWalletId]);
-
+  // Auto scroll
   useEffect(() => {
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
@@ -705,24 +660,145 @@ function AgentTab({
     });
   }, [messages, loading]);
 
+  // Fetch agent profile
   useEffect(() => {
-    const socket = io(BACKEND);
-    socket.emit("join", iWalletId);
-    socket.on("agent:event", (ev) => {
-      if (ev.type === "tool")
-        push({ role: "tool", toolName: ev.name, content: "running…" });
-      if (ev.type === "result")
-        push({
-          role: "tool",
-          toolName: ev.name,
-          content: JSON.stringify(ev.result, null, 2),
-          status: "success",
-        });
-    });
-    return () => socket.disconnect();
+    fetch(`${BACKEND}/v1/agent/${iWalletId}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d?.agent && setAgent(d.agent))
+      .catch(() => {});
   }, [iWalletId]);
 
-  // Avatar handled by AgentAvatar component
+  // ── Socket — handles ALL backend event types ──
+  useEffect(() => {
+    const socket = io(BACKEND, { transports: ["websocket", "polling"] });
+    socket.emit("join", iWalletId);
+
+    socket.on("agent:event", (ev) => {
+      switch (ev.type) {
+        case "status":
+          push({ role: "status", content: ev.message ?? "Working…" });
+          break;
+
+        case "plan":
+          push({
+            role: "plan",
+            content: Array.isArray(ev.tasks)
+              ? `Plan:\n${ev.tasks.map((t: string, i: number) => `${i + 1}. ${t}`).join("\n")}`
+              : "Planning…",
+          });
+          break;
+
+        case "tool":
+          push({
+            role: "tool",
+            toolName: ev.name,
+            content: "running…",
+            status: "pending",
+          });
+          break;
+
+        case "result":
+          setMessages((prev) => {
+            const idx = [...prev]
+              .reverse()
+              .findIndex(
+                (m) =>
+                  m.role === "tool" &&
+                  m.toolName === ev.name &&
+                  m.status === "pending",
+              );
+            if (idx === -1) {
+              return [
+                ...prev,
+                {
+                  id: crypto.randomUUID(),
+                  role: "tool" as const,
+                  toolName: ev.name,
+                  content:
+                    typeof ev.result === "string"
+                      ? ev.result
+                      : JSON.stringify(ev.result, null, 2),
+                  status: "success" as const,
+                },
+              ];
+            }
+            const realIdx = prev.length - 1 - idx;
+            const updated = [...prev];
+            updated[realIdx] = {
+              ...updated[realIdx],
+              content:
+                typeof ev.result === "string"
+                  ? ev.result
+                  : JSON.stringify(ev.result, null, 2),
+              status: "success" as const,
+            };
+            return updated;
+          });
+          break;
+
+        case "reply":
+          push({ role: "agent", content: ev.content ?? "" });
+          break;
+
+        case "transaction":
+          push({
+            role: "tx",
+            toolName: "transaction",
+            content: ev.result?.digest
+              ? `Transaction confirmed: ${ev.result.digest}`
+              : "Transaction executed",
+            status: "success",
+          });
+          break;
+
+        case "strategy":
+          push({
+            role: "status",
+            content: `Strategy active: ${ev.summary ?? ""}\nWatching ${ev.alertCount ?? 0} price condition(s).`,
+          });
+          break;
+
+        case "price":
+          // Silently ignored — don't flood chat with price ticks
+          break;
+
+        case "alert_triggered":
+          push({
+            role: "status",
+            content: `🔔 Price alert triggered on ${ev.poolKey} at ${ev.price}. Executing strategy…`,
+          });
+          break;
+
+        case "job_queued":
+          push({ role: "status", content: `📋 Job queued: "${ev.prompt}"` });
+          break;
+
+        case "job_started":
+          push({ role: "status", content: `⚙️ Executing: "${ev.prompt}"` });
+          break;
+
+        case "job_done":
+          push({ role: "status", content: `✅ Job completed successfully.` });
+          break;
+
+        case "job_failed":
+          push({
+            role: "system",
+            content: `❌ Job failed: ${ev.error}`,
+            status: "error",
+          });
+          break;
+      }
+    });
+
+    socket.on("connect_error", (err) => {
+      console.warn("[Socket] connect error:", err.message);
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [iWalletId]);
 
   async function execute() {
     const p = prompt.trim();
@@ -730,6 +806,7 @@ function AgentTab({
     setPrompt("");
     push({ role: "user", content: p });
     setLoading(true);
+
     try {
       const res = await fetch(`${BACKEND}/v1/agent/execute`, {
         method: "POST",
@@ -739,20 +816,9 @@ function AgentTab({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `Agent error (${res.status})`);
 
-      if (data.reply) push({ role: "agent", content: data.reply });
-      for (const r of data.results ?? []) {
-        const content =
-          typeof r.content === "string"
-            ? r.content
-            : typeof r.result === "string"
-              ? r.result
-              : JSON.stringify(r.result ?? r, null, 2);
-        push({
-          role: r.functionName ? "tool" : "agent",
-          toolName: r.functionName,
-          content,
-          status: r.status === "error" ? "error" : "success",
-        });
+      // HTTP fallback — only show if socket didn't already deliver it
+      if (data.message && !messages.some((m) => m.content === data.message)) {
+        push({ role: "agent", content: data.message });
       }
     } catch (e) {
       push({
@@ -763,6 +829,95 @@ function AgentTab({
     } finally {
       setLoading(false);
     }
+  }
+
+  function renderMessage(m: ChatMessage) {
+    if (m.role === "user") {
+      return (
+        <div key={m.id} className="flex justify-end">
+          <div className="bg-accent text-on-accent max-w-[80%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm">
+            {m.content}
+          </div>
+        </div>
+      );
+    }
+
+    if (m.role === "status" || m.role === "plan") {
+      return (
+        <div key={m.id} className="flex justify-center">
+          <div className="border-border text-dim rounded-full border px-3 py-1 text-xs whitespace-pre-line">
+            {m.content}
+          </div>
+        </div>
+      );
+    }
+
+    if (m.role === "tx") {
+      const digest = m.content.replace("Transaction confirmed: ", "").trim();
+      const isDigest = digest.length > 20;
+      return (
+        <div key={m.id} className="flex justify-center">
+          <a
+            href={isDigest ? `https://suiscan.xyz/testnet/tx/${digest}` : "#"}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-300/30 bg-emerald-300/10 px-3 py-1 text-xs text-emerald-300 hover:underline"
+          >
+            ✅{" "}
+            {isDigest ? `${digest.slice(0, 8)}…${digest.slice(-6)}` : m.content}{" "}
+            ↗
+          </a>
+        </div>
+      );
+    }
+
+    return (
+      <div key={m.id} className="flex items-start gap-3">
+        <AgentAvatar
+          agent={agent}
+          isWorking={loading && m.id === messages[messages.length - 1]?.id}
+          size="sm"
+        />
+        <div className="min-w-0 flex-1">
+          {m.toolName && (
+            <div className="mb-2 flex items-center gap-2">
+              <span
+                className="material-symbols-outlined grid h-6 w-6 place-items-center rounded-md bg-slate-500/10 text-sm text-slate-400"
+                style={{
+                  fontVariationSettings:
+                    "'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 20",
+                }}
+              >
+                {getToolIcon(m.toolName)}
+              </span>
+              <span className="text-dim font-mono text-[0.7rem]">
+                {m.toolName}
+              </span>
+              {m.status === "pending" && (
+                <span className="text-dim animate-pulse text-[0.65rem]">
+                  running…
+                </span>
+              )}
+            </div>
+          )}
+          <div
+            className={`rounded-2xl rounded-tl-md border px-4 py-2.5 text-sm ${
+              m.status === "error"
+                ? "border-red-300/30 bg-red-300/10 text-red-300"
+                : "border-border bg-elevated text-ink"
+            }`}
+          >
+            {m.role === "tool" ? (
+              <pre className="overflow-x-auto text-xs break-words whitespace-pre-wrap">
+                {m.content}
+              </pre>
+            ) : (
+              <p className="whitespace-pre-line">{m.content}</p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -777,56 +932,7 @@ function AgentTab({
           </div>
         )}
 
-        {messages.map((m) =>
-          m.role === "user" ? (
-            <div key={m.id} className="flex justify-end">
-              <div className="bg-accent text-on-accent max-w-[80%] rounded-2xl rounded-br-md px-4 py-2.5 text-sm">
-                {m.content}
-              </div>
-            </div>
-          ) : (
-            <div key={m.id} className="flex items-start gap-3">
-              <AgentAvatar
-                agent={agent}
-                isWorking={loading && m === messages[messages.length - 1]}
-                size="sm"
-              />
-              <div className="min-w-0 flex-1">
-                {m.toolName && (
-                  <div className="mb-2 flex items-center gap-2">
-                    <span
-                      className={`material-symbols-outlined grid h-6 w-6 place-items-center rounded-md text-sm ${getToolColor(m.toolName)}`}
-                      style={{
-                        fontVariationSettings:
-                          "'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 20",
-                      }}
-                    >
-                      {getToolIcon(m.toolName)}
-                    </span>
-                    <span className="text-dim font-mono text-[0.7rem]">
-                      {m.toolName}
-                    </span>
-                  </div>
-                )}
-                <div
-                  className={`rounded-2xl rounded-tl-md border px-4 py-2.5 text-sm ${
-                    m.status === "error"
-                      ? "border-red-300/30 bg-red-300/10 text-red-300"
-                      : "border-border bg-elevated text-ink"
-                  }`}
-                >
-                  {m.role === "tool" ? (
-                    <pre className="overflow-x-auto text-xs break-words whitespace-pre-wrap">
-                      {m.content}
-                    </pre>
-                  ) : (
-                    m.content
-                  )}
-                </div>
-              </div>
-            </div>
-          ),
-        )}
+        {messages.map(renderMessage)}
 
         {loading && messages.length > 0 && (
           <div className="flex items-center gap-3">
@@ -863,6 +969,8 @@ function AgentTab({
     </div>
   );
 }
+
+// ─── Activity Tab ───
 
 function timeAgo(ms: number | null): string {
   if (!ms) return "";

@@ -40,6 +40,16 @@ export default async function IWalletDetailPage({
   //   );
   // }
 
+  if (!profile) {
+    return (
+      <AppShell>
+        <p className="text-muted py-16 text-center text-sm">
+          iWallet not found.
+        </p>
+      </AppShell>
+    );
+  }
+
   return (
     <AppShell>
       <IWalletProfile profile={profile} activity={activity} />
