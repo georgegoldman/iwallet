@@ -136,6 +136,17 @@ type ChatMessage = {
   status?: "success" | "error" | "pending";
 };
 
+// ─── formatTimeAgo — pure function, takes now as a param so Date.now() never runs in JSX ───
+
+function formatTimeAgo(ms: number | null, now: number): string {
+  if (!ms) return "";
+  const s = Math.floor((now - ms) / 1000);
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
 // ─── Avatar Component ───
 
 function AgentAvatar({
@@ -221,11 +232,20 @@ export function IWalletProfile({
   activity: ActivityItem[];
 }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>("Portfolio");
+  const [copied, setCopied] = useState(false);
 
   const sui = profile.coins.find((c) => c.coinType === "0x2::sui::SUI");
   const suiBalance = sui?.amount ?? "0";
   const explorer = `https://suiscan.xyz/${SUI_NETWORK}/object/${profile.objectId}`;
   const funded = profile.coins.length > 0 || profile.stagedBalanceSui > 0;
+  const suinsName = `${profile.name.toLowerCase().replace(/[\s_]+/g, "-")}.iwallet.sui`;
+
+  function copyName() {
+    navigator.clipboard.writeText(suinsName).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }
 
   return (
     <div className="flex flex-col gap-3">
@@ -245,14 +265,29 @@ export function IWalletProfile({
             {funded ? "Active" : "Unfunded"}
           </span>
 
-          <a
-            href={explorer}
-            target="_blank"
-            rel="noreferrer"
-            className="text-dim hover:text-accent font-mono"
-          >
-            {profile.objectId.slice(0, 6)}…{profile.objectId.slice(-4)} ↗
-          </a>
+          {/* SuiNS name — click to copy, arrow opens explorer */}
+          <span className="inline-flex items-center gap-1.5">
+            <button
+              onClick={copyName}
+              title="Click to copy"
+              className="text-dim hover:text-accent font-mono transition"
+            >
+              {copied ? (
+                <span className="text-accent">copied ✓</span>
+              ) : (
+                suinsName
+              )}
+            </button>
+            <a
+              href={explorer}
+              target="_blank"
+              rel="noreferrer"
+              className="text-dim hover:text-accent"
+              title="View on Suiscan"
+            >
+              ↗
+            </a>
+          </span>
 
           <span className="text-dim hidden sm:inline">·</span>
           <span className="text-dim hidden font-mono sm:inline">
@@ -383,6 +418,7 @@ function PolicyTab({
   const [newAddress, setNewAddress] = useState("");
   const [pending, setPending] = useState<string[]>([]);
   const [addrError, setAddrError] = useState("");
+  // Stable timestamp captured once at mount — never call Date.now() inline in JSX
   const [now] = useState(() => Date.now());
 
   const allRecipients = useMemo(() => {
@@ -462,7 +498,6 @@ function PolicyTab({
       ? Math.min(100, (policy.amountSpentSui / policy.budgetCapSui) * 100)
       : 0;
   const remaining = Math.max(0, policy.budgetCapSui - policy.amountSpentSui);
-
   const expired = policy.expirationMs > 0 && policy.expirationMs < now;
   const expiryLabel = policy.expirationMs
     ? new Date(policy.expirationMs).toLocaleString()
@@ -652,7 +687,6 @@ function AgentTab({
   const push = (m: Omit<ChatMessage, "id">) =>
     setMessages((prev) => [...prev, { ...m, id: crypto.randomUUID() }]);
 
-  // Auto scroll
   useEffect(() => {
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
@@ -660,7 +694,6 @@ function AgentTab({
     });
   }, [messages, loading]);
 
-  // Fetch agent profile
   useEffect(() => {
     fetch(`${BACKEND}/v1/agent/${iWalletId}`)
       .then((r) => (r.ok ? r.json() : null))
@@ -668,7 +701,6 @@ function AgentTab({
       .catch(() => {});
   }, [iWalletId]);
 
-  // ── Socket — handles ALL backend event types ──
   useEffect(() => {
     const socket = io(BACKEND, { transports: ["websocket", "polling"] });
     socket.emit("join", iWalletId);
@@ -678,7 +710,6 @@ function AgentTab({
         case "status":
           push({ role: "status", content: ev.message ?? "Working…" });
           break;
-
         case "plan":
           push({
             role: "plan",
@@ -687,7 +718,6 @@ function AgentTab({
               : "Planning…",
           });
           break;
-
         case "tool":
           push({
             role: "tool",
@@ -696,7 +726,6 @@ function AgentTab({
             status: "pending",
           });
           break;
-
         case "result":
           setMessages((prev) => {
             const idx = [...prev]
@@ -735,11 +764,9 @@ function AgentTab({
             return updated;
           });
           break;
-
         case "reply":
           push({ role: "agent", content: ev.content ?? "" });
           break;
-
         case "transaction":
           push({
             role: "tx",
@@ -750,37 +777,29 @@ function AgentTab({
             status: "success",
           });
           break;
-
         case "strategy":
           push({
             role: "status",
             content: `Strategy active: ${ev.summary ?? ""}\nWatching ${ev.alertCount ?? 0} price condition(s).`,
           });
           break;
-
         case "price":
-          // Silently ignored — don't flood chat with price ticks
           break;
-
         case "alert_triggered":
           push({
             role: "status",
             content: `🔔 Price alert triggered on ${ev.poolKey} at ${ev.price}. Executing strategy…`,
           });
           break;
-
         case "job_queued":
           push({ role: "status", content: `📋 Job queued: "${ev.prompt}"` });
           break;
-
         case "job_started":
           push({ role: "status", content: `⚙️ Executing: "${ev.prompt}"` });
           break;
-
         case "job_done":
           push({ role: "status", content: `✅ Job completed successfully.` });
           break;
-
         case "job_failed":
           push({
             role: "system",
@@ -806,7 +825,6 @@ function AgentTab({
     setPrompt("");
     push({ role: "user", content: p });
     setLoading(true);
-
     try {
       const res = await fetch(`${BACKEND}/v1/agent/execute`, {
         method: "POST",
@@ -815,8 +833,6 @@ function AgentTab({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `Agent error (${res.status})`);
-
-      // HTTP fallback — only show if socket didn't already deliver it
       if (data.message && !messages.some((m) => m.content === data.message)) {
         push({ role: "agent", content: data.message });
       }
@@ -841,7 +857,6 @@ function AgentTab({
         </div>
       );
     }
-
     if (m.role === "status" || m.role === "plan") {
       return (
         <div key={m.id} className="flex justify-center">
@@ -851,7 +866,6 @@ function AgentTab({
         </div>
       );
     }
-
     if (m.role === "tx") {
       const digest = m.content.replace("Transaction confirmed: ", "").trim();
       const isDigest = digest.length > 20;
@@ -870,7 +884,6 @@ function AgentTab({
         </div>
       );
     }
-
     return (
       <div key={m.id} className="flex items-start gap-3">
         <AgentAvatar
@@ -931,9 +944,7 @@ function AgentTab({
             </p>
           </div>
         )}
-
         {messages.map(renderMessage)}
-
         {loading && messages.length > 0 && (
           <div className="flex items-center gap-3">
             <AgentAvatar agent={agent} isWorking={true} size="sm" />
@@ -943,7 +954,6 @@ function AgentTab({
           </div>
         )}
       </div>
-
       <div className="border-border mt-3 flex items-end gap-2 border-t pt-3">
         <textarea
           value={prompt}
@@ -972,16 +982,10 @@ function AgentTab({
 
 // ─── Activity Tab ───
 
-function timeAgo(ms: number | null): string {
-  if (!ms) return "";
-  const s = Math.floor((Date.now() - ms) / 1000);
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
-
 function ActivityTab({ activity }: { activity: ActivityItem[] }) {
+  // Capture now once at mount — never call Date.now() inline in JSX
+  const [now] = useState(() => Date.now());
+
   if (activity.length === 0) {
     return (
       <p className="text-muted py-8 text-center text-sm">
@@ -989,9 +993,16 @@ function ActivityTab({ activity }: { activity: ActivityItem[] }) {
       </p>
     );
   }
+
+  // Pre-compute labels before return so no impure calls happen during render
+  const items = activity.map((a) => ({
+    ...a,
+    timeLabel: formatTimeAgo(a.timestampMs, now),
+  }));
+
   return (
     <ul className="divide-border flex flex-col divide-y">
-      {activity.map((a) => (
+      {items.map((a) => (
         <li
           key={a.digest}
           className="flex items-center justify-between gap-4 py-3"
@@ -1011,7 +1022,7 @@ function ActivityTab({ activity }: { activity: ActivityItem[] }) {
               {a.digest.slice(0, 10)}…{a.digest.slice(-6)}
             </a>
           </div>
-          <span className="text-muted text-xs">{timeAgo(a.timestampMs)}</span>
+          <span className="text-muted text-xs">{a.timeLabel}</span>
         </li>
       ))}
     </ul>
