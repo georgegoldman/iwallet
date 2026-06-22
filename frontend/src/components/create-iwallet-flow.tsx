@@ -30,6 +30,7 @@ import {
   HiOutlineWallet,
 } from "react-icons/hi2";
 import { VK_BYTES_HEX } from "@/lib/constants";
+import { toast } from "sonner";
 
 const steps = ["Owner", "Identity", "Policy", "Create"] as const;
 type ObjectChange = { type?: string; objectType?: string; objectId?: string };
@@ -97,6 +98,17 @@ export function CreateIWalletFlow() {
     }
   }
 
+  function validateAgentName(name: string): string | null {
+    if (!name) return "Name is required";
+    if (!/^[a-z0-9-]+$/.test(name))
+      return "Only lowercase letters, numbers and hyphens allowed";
+    if (name.length < 3) return "Name must be at least 3 characters";
+    if (name.length > 63) return "Name must be under 63 characters";
+    if (name.startsWith("-") || name.endsWith("-"))
+      return "Name cannot start or end with a hyphen";
+    return null;
+  }
+
   function onDownloadRecovery() {
     if (!identityHash) return;
     const body = [
@@ -159,7 +171,7 @@ export function CreateIWalletFlow() {
           }),
         },
       );
-      await fetch(
+      const res = await fetch(
         `${process.env.NEXT_PUBLIC_BACKEND_URL}/v1/agent/create-agent-name`,
         {
           method: "POST",
@@ -167,6 +179,12 @@ export function CreateIWalletFlow() {
           body: JSON.stringify({ name, identityAddress: newId }), // newId = iwallet_id, the target
         },
       );
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error ?? "Failed to create agent name");
+        return;
+      }
+      toast.success(data.message);
       const budgetMist = BigInt(Math.max(0, Math.floor(Number(budget) * 1e9)));
       const expirationMs = BigInt(
         Date.now() + Math.max(1, Number(expiryDays)) * 86_400_000,
@@ -224,10 +242,19 @@ export function CreateIWalletFlow() {
             <Field label="iWallet name">
               <input
                 value={name}
-                placeholder="trading_wallet"
-                onChange={(e) => setName(e.target.value.replace(/\s/g, "_"))}
-                className="border-border bg-canvas text-ink focus:border-accent/50 w-full rounded-xl border px-4 py-2.5 text-sm outline-none"
+                placeholder="trading-wallet"
+                onChange={(e) => {
+                  const val = e.target.value.toLowerCase().replace(/\s/g, "-");
+                  setName(val);
+                  setError(validateAgentName(val));
+                }}
+                className={`border-border bg-canvas text-ink focus:border-accent/50 w-full rounded-xl border px-4 py-2.5 text-sm outline-none ${
+                  error && step === 0 ? "border-red-300/50" : ""
+                }`}
               />
+              {error && step === 0 && (
+                <p className="mt-1.5 text-xs text-red-300">{error}</p>
+              )}
             </Field>
 
             {error && step === 0 && (
