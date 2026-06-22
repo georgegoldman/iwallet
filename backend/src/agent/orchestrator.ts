@@ -3,10 +3,10 @@ import OpenAI from "openai";
 import { Transaction } from "@mysten/sui/transactions";
 import type { AgentConfig } from "../types/agent.ts";
 import { executeAndFormat, isTxBuilder } from "./execution_registry.ts";
-import { grpcClient, jsonClient } from "../lib/sui_client.ts";
+import { jsonClient } from "../lib/sui_client.ts";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { readFileSync } from "node:fs";
-import { resolve, dirname } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emitAgentEvent } from "../socket.ts";
 
@@ -16,7 +16,6 @@ console.log(
 );
 
 // ── load prompt template from .md file ──
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROMPT_TEMPLATE = readFileSync(
   resolve(import.meta.dirname, "./prompts/system.md"),
   "utf-8",
@@ -44,6 +43,8 @@ const TOOLS_BY_TYPE: Record<string, any[]> = {
   policy: tool_list,
 };
 
+const MAX_ITERATIONS_PER_TASK = 10;
+
 const kimi = new OpenAI({
   apiKey: process.env.NVIDIA_API_KEY,
   baseURL: "https://integrate.api.nvidia.com/v1",
@@ -53,7 +54,6 @@ export async function processTasks(
   originalPrompt: string,
   taskList: any[],
   iWalletId: string,
-  // walletAddress: string,
   agent: AgentConfig,
 ) {
   if (!taskList?.length) return [];
@@ -64,11 +64,23 @@ export async function processTasks(
   const executionResults: any[] = [];
   let conversationContext: any[] = [];
 
+  // ── derive relayer address from PK so {{walletAddress}} is always filled ──
+  const relayerAddress = (() => {
+    try {
+      const pk = process.env.PK;
+      if (!pk) return "";
+      return Ed25519Keypair.fromSecretKey(pk).toSuiAddress();
+    } catch {
+      return "";
+    }
+  })();
+
   // ── build system prompt from .md template ──
   const systemPrompt = fillPrompt(PROMPT_TEMPLATE, {
     agentName: agent.name,
     agentType: agent.type,
     iWalletId,
+    walletAddress: relayerAddress,
     config:
       agent.config && Object.keys(agent.config).length
         ? JSON.stringify(agent.config)
@@ -92,8 +104,27 @@ export async function processTasks(
     let taskComplete = false;
     let taskToolCalls: any[] = [];
     let taskToolResults: any[] = [];
+    let iterations = 0;
 
     while (!taskComplete) {
+      // ── loop guard: prevent infinite tool-calling ──
+      if (++iterations > MAX_ITERATIONS_PER_TASK) {
+        console.warn(
+          `⚠️ Task ${i + 1} hit max iterations (${MAX_ITERATIONS_PER_TASK}) — forcing completion`,
+        );
+        emitAgentEvent(iWalletId, {
+          type: "status",
+          message: `Task ${i + 1} timed out after ${MAX_ITERATIONS_PER_TASK} steps`,
+        });
+        executionResults.push({
+          task: currentTask,
+          status: "MAX_ITERATIONS",
+          iterations,
+        });
+        taskComplete = true;
+        break;
+      }
+
       const messages = [
         {
           role: "system",
@@ -117,13 +148,15 @@ export async function processTasks(
 
       const message = response.choices[0].message;
 
+      // ── no tool calls → task is done ──
       if (!message.tool_calls || message.tool_calls.length === 0) {
         console.log(`💬 [${agent.model}] Task complete:`, message.content);
-        if (message.content)
+        if (message.content) {
           emitAgentEvent(iWalletId, {
             type: "reply",
             content: message.content,
           });
+        }
         executionResults.push({
           task: currentTask,
           status: "COMPLETE",
@@ -133,6 +166,7 @@ export async function processTasks(
         continue;
       }
 
+      // ── execute each tool call, feeding errors back to Kimi so it can self-correct ──
       for (const toolCall of message.tool_calls) {
         const args = JSON.parse(toolCall.function.arguments);
         console.log(
@@ -144,17 +178,27 @@ export async function processTasks(
         });
         console.log(`📥 Arguments:`, toolCall.function.arguments);
 
-        // ── Registry Pattern: execute + format ──
-        const { raw, readable } = await executeAndFormat(
-          toolCall.function.name,
-          args,
-          tx,
-          iWalletId,
-        );
+        let raw: any;
+        let readable: string;
 
-        if (isTxBuilder(toolCall.function.name)) txStaged = true;
+        try {
+          ({ raw, readable } = await executeAndFormat(
+            toolCall.function.name,
+            args,
+            tx,
+            iWalletId,
+          ));
+          if (isTxBuilder(toolCall.function.name)) txStaged = true;
+        } catch (err: any) {
+          // Don't throw — feed the error back so Kimi can retry with fixed args
+          raw = { error: err.message, hint: "Fix the arguments and retry." };
+          readable = `Tool failed: ${err.message}`;
+          console.error(
+            `❌ Tool ${toolCall.function.name} failed:`,
+            err.message,
+          );
+        }
 
-        // Emit clean readable string to the UI
         emitAgentEvent(iWalletId, {
           type: "result",
           name: toolCall.function.name,
@@ -165,13 +209,14 @@ export async function processTasks(
 
         executionResults.push({
           task: currentTask,
-          status: "EXECUTED",
+          status: raw?.error ? "TOOL_ERROR" : "EXECUTED",
           functionName: toolCall.function.name,
           arguments: args,
           result: raw,
           readable,
         });
 
+        // always push both sides so Kimi has the full picture
         taskToolCalls.push({
           role: "assistant",
           content: null,
@@ -198,7 +243,7 @@ export async function processTasks(
     conversationContext.push(...taskToolCalls, ...taskToolResults);
   }
 
-  // ── execute the PTB once, if anything was staged ──
+  // ── execute the PTB once, after all tasks are staged ──
   if (txStaged) {
     console.log("🧱 Executing PTB with staged commands…");
     const _pk = process.env.PK;

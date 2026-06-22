@@ -8,6 +8,10 @@ import { processTasks } from "./orchestrator.ts";
 import { semanticRouter } from "./router.ts";
 import { generateAgentIdentity } from "../utils/zk.ts";
 import { saveWitness } from "../lib/db.ts";
+import { buildStrategy, activateStrategy } from "./strategy_advisor.ts";
+import { getAlertsForWallet, cancelAlert } from "./market_watcher.ts";
+import { getJobsForWallet, cancelJob } from "./scheduler.ts";
+import { midPrice } from "../tools/deepbook/schema_function.ts";
 
 export const agent = new Hono();
 const agentService = new AgentService();
@@ -51,6 +55,67 @@ agent.post("/execute", async (c) => {
     identityHash,
   );
   return c.json(result);
+});
+
+// ── new: non-trader asks for a strategy ──
+agent.post("/strategy/plan", async (c) => {
+  const {
+    iWalletId,
+    userGoal,
+    riskLevel = "moderate",
+    availableCoins = ["SUI", "USDC"],
+  } = await c.req.json();
+
+  if (!iWalletId || !userGoal)
+    return c.json({ error: "iWalletId and userGoal are required" }, 400);
+
+  // fetch live prices for the advisor
+  const pools = ["SUI_DBUSDC", "DEEP_SUI", "WAL_SUI"];
+  const prices: Record<string, number> = {};
+  await Promise.all(
+    pools.map(async (pool) => {
+      try {
+        prices[pool] = await midPrice(pool);
+      } catch {}
+    }),
+  );
+
+  const plan = await buildStrategy({
+    iWalletId,
+    userGoal,
+    riskLevel,
+    availableCoins,
+    marketSnapshot: { prices, timestamp: Date.now() },
+  });
+
+  const { alertIds, jobIds } = await activateStrategy(iWalletId, plan);
+  return c.json({
+    summary: plan.summary,
+    alertIds,
+    jobIds,
+    alerts: plan.alerts,
+  });
+});
+
+// ── new: list alerts for a wallet ──
+agent.get("/strategy/alerts/:iWalletId", (c) => {
+  const alerts = getAlertsForWallet(c.req.param("iWalletId"));
+  return c.json({ alerts });
+});
+
+// ── new: cancel an alert ──
+agent.delete("/strategy/alerts/:alertId", (c) => {
+  return c.json({ cancelled: cancelAlert(c.req.param("alertId")) });
+});
+
+// ── new: list jobs for a wallet ──
+agent.get("/strategy/jobs/:iWalletId", (c) => {
+  return c.json({ jobs: getJobsForWallet(c.req.param("iWalletId")) });
+});
+
+// ── new: cancel a pending job ──
+agent.delete("/strategy/jobs/:jobId", (c) => {
+  return c.json({ cancelled: cancelJob(c.req.param("jobId")) });
 });
 
 agent.post("/generate-identity", async (c) => {

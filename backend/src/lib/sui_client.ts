@@ -16,7 +16,7 @@ const _agentAddress = _keypair
 export const keypair = _keypair;
 
 export const jsonClient = new SuiJsonRpcClient({
-  url: getJsonRpcFullnodeUrl("testnet"),
+  url: "https://fullnode.testnet.sui.io:443",
   network: "testnet",
 }).$extend(suins());
 

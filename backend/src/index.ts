@@ -22,6 +22,8 @@ import dotenv from "dotenv";
 import { agent } from "./agent/controller.ts";
 import { storeZkSession, getZkSession } from "./lib/zklogin-store.ts";
 import { run } from "./lib/db.ts";
+import { bootstrap } from "./agent/bootstrap.ts";
+
 dotenv.config();
 
 const client = new SuiGrpcClient({
@@ -51,6 +53,7 @@ const ENOKI_NETWORK = (process.env.ENOKI_NETWORK ?? "testnet") as
   | "devnet";
 
 const app = new Hono();
+bootstrap();
 const port = Number(process.env.PORT);
 
 app.use("*", cors());

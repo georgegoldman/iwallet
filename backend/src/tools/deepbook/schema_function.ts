@@ -20,11 +20,8 @@ import type {
 import { grpcClient, jsonClient } from "../../lib/sui_client.ts";
 import {
   testnetCoins,
-  mainnetCoins,
   testnetPools,
-  mainnetPools,
   testnetMarginPools,
-  mainnetMarginPools,
 } from "../../utils/constants.ts";
 
 import crypto from "node:crypto";
@@ -33,8 +30,8 @@ import { getWitnessIdentityHash } from "../../lib/db.ts";
 
 dotenv.config();
 
-const NETWORK: "testnet" | "mainnet" =
-  (process.env.SUI_NETWORK as "testnet" | "mainnet") ?? "testnet";
+const NETWORK: "testnet" | "" =
+  (process.env.SUI_NETWORK as "testnet" | "") ?? "testnet";
 
 const IWALLET_PACKAGE = process.env.PACKAGE_ID!;
 const SUI_TYPE = "0x2::sui::SUI";
@@ -45,9 +42,11 @@ export async function createBalanceManager(
   address: string,
   tx: Transaction,
 ): Promise<Transaction> {
-  tx.add(
+  const [manager] = tx.add(
     grpcClient.deepbook.balanceManager.createBalanceManagerWithOwner(address),
   );
+
+  tx.transferObjects([manager], tx.pure.address(address));
 
   return tx;
 }
@@ -760,11 +759,11 @@ export function claimRebates(poolKey: string, balanceManagerKey: string) {
 */
 
 export async function getAvailableCoins(_network?: string) {
-  return Object.keys(NETWORK === "mainnet" ? mainnetCoins : testnetCoins);
+  return Object.keys(testnetCoins);
 }
 
 export async function getCoinDetails(coinSymbol: string, _network?: string) {
-  const coins = NETWORK === "mainnet" ? mainnetCoins : testnetCoins;
+  const coins = testnetCoins;
 
   if (!coins[coinSymbol]) {
     throw new Error(`Coin ${coinSymbol} is not supported on ${NETWORK}.`);
@@ -773,13 +772,13 @@ export async function getCoinDetails(coinSymbol: string, _network?: string) {
   return coins[coinSymbol];
 }
 
-export async function getAvailablePools(network: "testnet" | "mainnet") {
-  const pools = network === "mainnet" ? mainnetPools : testnetPools;
+export async function getAvailablePools(network: "testnet" | "") {
+  const pools = network === "testnet" ? testnetPools : testnetPools;
   return Object.keys(pools);
 }
 
 export async function getPoolDetails(poolKey: string, _network?: string) {
-  const pools = NETWORK === "mainnet" ? mainnetPools : testnetPools;
+  const pools = NETWORK === "testnet" ? testnetPools : testnetPools;
 
   if (!pools[poolKey]) {
     throw new Error(`Pool ${poolKey} is not supported on ${NETWORK}.`);
@@ -823,9 +822,10 @@ export async function getWalletCoins(
 
 export async function agentWithdraw(
   tx: Transaction,
-  iWalletId: string, // injected by the executor
+  iWalletId: string,
   amount: number,
   address: string,
+  coinType: string,
 ): Promise<Transaction> {
   const identityHashHex = await getWitnessIdentityHash(iWalletId);
   const identityHashBytes = Uint8Array.from(
@@ -841,51 +841,59 @@ export async function agentWithdraw(
     recipient: address,
   });
 
-  const key = SUI_TYPE; // ⚠️ must match the key used when funds were staged via receive_coin
-  const { data: coins } = await jsonClient.getCoins({
+  const key = coinType;
+
+  // ── Stage any receivable coins (fetch via getOwnedObjects — works for shared object owners) ──
+  const { data: ownedObjects } = await jsonClient.getOwnedObjects({
     owner: iWalletId,
-    coinType: SUI_TYPE,
-  });
-  if (coins.length === 0)
-    throw new Error("no receivable coin on the iWallet object");
-  const c = coins[0];
-  // 2. build the Receiving<Coin<T>> reference
-  const receiving = tx.receivingRef({
-    objectId: c.coinObjectId,
-    version: c.version,
-    digest: c.digest,
+    filter: {
+      StructType: `0x2::coin::Coin<${coinType}>`,
+    },
+    options: { showOwner: true },
   });
 
-  // 3. wrap it in Option::some for the opt_sent_coin parameter
-  const optSentCoin = tx.moveCall({
-    target: "0x1::option::some",
-    typeArguments: [`0x2::transfer::Receiving<0x2::coin::Coin<${SUI_TYPE}>>`],
-    arguments: [receiving],
-  });
-  console.log("iwallet package", IWALLET_PACKAGE);
+  if (ownedObjects.length === 0) {
+    throw new Error(`no receivable ${coinType} coin on the iWallet object`);
+  }
+
+  for (const obj of ownedObjects) {
+    if (!obj.data) continue;
+
+    const receiving = tx.receivingRef({
+      objectId: obj.data.objectId,
+      version: obj.data.version,
+      digest: obj.data.digest,
+    });
+
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE}::prototype::receive_and_stage`,
+      typeArguments: [coinType],
+      arguments: [tx.object(iWalletId), tx.pure.string(key), receiving],
+    });
+  }
+
+  // ── ZK proof withdrawal ──
   const [coin] = tx.moveCall({
     target: `${IWALLET_PACKAGE}::prototype::withdraw_with_proof`,
-    typeArguments: [SUI_TYPE],
+    typeArguments: [coinType],
     arguments: [
-      tx.object(iWalletId), // identity (shared)
+      tx.object(iWalletId),
       tx.pure.vector("u8", Array.from(proofBytes)),
       tx.pure.vector("u8", Array.from(publicInputsBytes)),
       tx.pure.vector("u8", Array.from(nonce)),
       tx.pure.u64(BigInt(amount)),
-      // opt_sent_coin = None (assumes funds already in staged_balances)
-      // tx.moveCall({
-      //   target: "0x1::option::none",
-      //   typeArguments: [
-      //     `0x2::transfer::Receiving<0x2::coin::Coin<${SUI_TYPE}>>`,
-      //   ],
-      // }),
-      optSentCoin,
+      tx.moveCall({
+        target: "0x1::option::none",
+        typeArguments: [
+          `0x2::transfer::Receiving<0x2::coin::Coin<${coinType}>>`,
+        ],
+      }),
       tx.pure.address(address),
       tx.pure.string(key),
       tx.object(CLOCK),
     ],
   });
 
-  tx.transferObjects([coin], tx.pure.address(address)); // contract returns the coin; PTB delivers it
+  tx.transferObjects([coin], tx.pure.address(address));
   return tx;
 }

@@ -1497,7 +1497,14 @@
           "type": "number",
           "description": "Amount in base units (MIST for SUI)."
         },
-        "address": { "type": "string", "description": "Recipient Sui address." }
+        "address": {
+          "type": "string",
+          "description": "Recipient Sui address."
+        },
+        "coinType": {
+          "type": "string",
+          "description": "this is the type of coin that is to be sent"
+        }
       },
       "required": ["amount", "address"],
       "additionalProperties": false
