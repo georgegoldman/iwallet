@@ -18,7 +18,7 @@ export const IWALLET_PACKAGE_ID =
   // Matches Published.toml. New creates target this package; reads on
   // wallets from older packages still work — per-object calls derive the
   // package from the object's type.
-  "0xe4f863e33d82db28318d50f71b8b5b6a77a9caf00a99cb8f70305e67470a6628";
+  "0xd8f90f8291549baf4821bc7fc3fd49825e41a676fa8fdbe3927fc31c6e2e7666";
 
 /** Older live deployments — wallets created on these still read fine. */
 export const LEGACY_IWALLET_PACKAGE_IDS: string[] = [

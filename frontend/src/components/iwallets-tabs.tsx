@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import { useCurrentAccount } from "@mysten/dapp-kit";
 import { AnimatedHoverText } from "@/components/animated-hover-text";
 import { HashText } from "@/components/hash-text";
 import { WalletStatusBadge } from "@/components/status-badge";
 import type { IWallet } from "@/lib/demo-data";
-import { AgentConfig, AgentConfigPanel } from "@/components/agent-config-panel";
 import {
   discoverOwnedIdentities,
   getIdentity,
@@ -24,11 +24,13 @@ import {
   HiOutlineLink,
   HiOutlinePlus,
   HiOutlineWallet,
+  HiOutlineArrowPath,
 } from "react-icons/hi2";
 
 const tabs = ["Owned", "Fund"] as const;
 
 export function IWalletsTabs() {
+  const router = useRouter();
   const account = useCurrentAccount();
   const passkey = usePasskeyOwner();
   const ownerAddress = account?.address ?? passkey ?? null;
@@ -38,7 +40,6 @@ export function IWalletsTabs() {
   const [loading, setLoading] = useState(true);
   const [importId, setImportId] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [agentFor, setAgentFor] = useState<IWallet | null>(null);
 
   // Use a ref so `loadWallets` can be called imperatively without
   // being listed as an effect dependency (avoids cascading renders).
@@ -55,7 +56,23 @@ export function IWalletsTabs() {
         const discovered = await discoverOwnedIdentities(owner);
         discovered.forEach(addLocalIdentityId);
       }
-      setWallets(await listIdentities(getLocalIdentityIds()));
+      const wList = await listIdentities(getLocalIdentityIds());
+      
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:3001";
+      const agentsRes = await fetch(`${backendUrl}/v1/agent/batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: wList.map(w => w.objectId) })
+      }).catch(() => null);
+
+      if (agentsRes && agentsRes.ok) {
+        const { agents } = await agentsRes.json();
+        wList.forEach(w => {
+          w.linkedAgent = agents[w.objectId];
+        });
+      }
+      
+      setWallets(wList);
     } catch {
       setWallets([]);
     } finally {
@@ -75,6 +92,21 @@ export function IWalletsTabs() {
           discovered.forEach(addLocalIdentityId);
         }
         const result = await listIdentities(getLocalIdentityIds());
+
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:3001";
+        const agentsRes = await fetch(`${backendUrl}/v1/agent/batch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: result.map(w => w.objectId) })
+        }).catch(() => null);
+
+        if (agentsRes && agentsRes.ok) {
+          const { agents } = await agentsRes.json();
+          result.forEach(w => {
+            w.linkedAgent = agents[w.objectId];
+          });
+        }
+
         if (!cancelled) setWallets(result);
       } catch {
         if (!cancelled) setWallets([]);
@@ -131,14 +163,24 @@ export function IWalletsTabs() {
             </button>
           ))}
         </div>
-        <Link
-          href="/iwallets/create"
-          data-hover-trigger
-          className="bg-accent text-on-accent hover:bg-accent-soft inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 text-center text-sm font-semibold"
-        >
-          <HiOutlinePlus />{" "}
-          <AnimatedHoverText>Create iWallet</AnimatedHoverText>
-        </Link>
+        <div className="flex gap-3">
+          <Link
+            href="/iwallets/migrate"
+            data-hover-trigger
+            className="bg-surface border-border text-ink hover:text-accent inline-flex items-center justify-center gap-2 rounded-full border px-6 py-3 text-center text-sm font-semibold transition-colors"
+          >
+            <HiOutlineArrowPath />{" "}
+            <AnimatedHoverText>Migrate V1</AnimatedHoverText>
+          </Link>
+          <Link
+            href="/iwallets/create"
+            data-hover-trigger
+            className="bg-accent text-on-accent hover:bg-accent-soft inline-flex items-center justify-center gap-2 rounded-full px-6 py-3 text-center text-sm font-semibold"
+          >
+            <HiOutlinePlus />{" "}
+            <AnimatedHoverText>Create iWallet</AnimatedHoverText>
+          </Link>
+        </div>
       </div>
 
       <div className="mt-7 flex flex-col">
@@ -157,118 +199,74 @@ export function IWalletsTabs() {
           </div>
         )}
 
-        {!loading &&
-          wallets.map((wallet) => (
-            <Link
-              key={wallet.id}
-              href={
-                active === "Owned"
-                  ? `/iwallets/${wallet.objectId}`
-                  : `/iwallets/${wallet.objectId}/fund`
-              }
-              className="group border-border flex flex-col gap-4 border-b py-5 last-of-type:border-none sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex items-center gap-3">
-                <div className="bg-elevated text-accent grid h-11 w-11 place-items-center rounded-2xl text-xl">
-                  <HiOutlineWallet />
-                </div>
-                <div>
-                  <p className="text-ink text-lg font-medium">{wallet.name}</p>
-                  <HashText value={wallet.objectId} chars={8} />
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-3 sm:min-w-[22rem] sm:flex-row sm:items-center sm:justify-between">
-                <Cell
-                  icon={<HiOutlineBanknotes />}
-                  label="Balance"
-                  value={`${wallet.balance.tokens[0]?.amount ?? 0} ${wallet.balance.tokens[0]?.symbol ?? "SUI"}`}
-                />
-                <button
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setAgentFor(wallet);
-                  }}
-                  className="text-left"
-                >
-                  <p className="text-dim inline-flex items-center gap-1.5 text-xs">
-                    <span className="text-accent">
-                      <HiOutlineLink />
-                    </span>
-                    Agent
-                  </p>
-                  <p
-                    className={`mt-1 truncate text-sm ${wallet.linkedAgent ? "text-ink" : "text-accent"}`}
+        {!loading && wallets.length > 0 && (
+          <div className="relative w-full overflow-hidden rounded-xl bg-surface shadow-md">
+            <table className="w-full text-left text-sm text-ink">
+              <thead className="border-b border-border bg-elevated/20">
+                <tr>
+                  <th className="px-6 py-4 text-xs font-medium uppercase tracking-wider text-dim">Wallet</th>
+                  <th className="px-6 py-4 text-xs font-medium uppercase tracking-wider text-dim">Balance</th>
+                  <th className="px-6 py-4 text-xs font-medium uppercase tracking-wider text-dim">Agent</th>
+                  <th className="px-6 py-4 text-xs font-medium uppercase tracking-wider text-dim">Status</th>
+                  <th className="px-6 py-4 text-right text-xs font-medium uppercase tracking-wider text-dim">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {wallets.map((wallet) => (
+                  <tr
+                    key={wallet.id}
+                    onClick={() => {
+                      router.push(
+                        active === "Owned"
+                          ? `/iwallets/${wallet.objectId}`
+                          : `/iwallets/${wallet.objectId}/fund`
+                      );
+                    }}
+                    className="group cursor-pointer transition-colors hover:bg-elevated/40"
                   >
-                    {wallet.linkedAgent?.name ?? "Link agent →"}
-                  </p>
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 sm:justify-end">
-                <WalletStatusBadge status={wallet.status} />
-                <span
-                  data-hover-trigger
-                  className="bg-elevated text-ink group-hover:text-accent inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium"
-                >
-                  {active === "Owned" ? (
-                    <HiOutlineEye />
-                  ) : (
-                    <HiOutlineBanknotes />
-                  )}
-                  <AnimatedHoverText>
-                    {active === "Owned" ? "View" : "Fund"}
-                  </AnimatedHoverText>
-                </span>
-              </div>
-            </Link>
-          ))}
-      </div>
-
-      {/* Agent config modal */}
-      {agentFor && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
-          onClick={() => setAgentFor(null)}
-        >
-          <div
-            className="w-full max-w-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <AgentConfigPanel
-              objectId={agentFor.objectId}
-              currentAgent={
-                (agentFor.linkedAgent as AgentConfig | undefined) ?? null
-              }
-              onLinked={() => {
-                setAgentFor(null);
-                loadWallets();
-              }}
-            />
+                    <td className="px-6 py-4 align-middle">
+                      <div className="flex items-center gap-4">
+                        <div className="bg-accent/10 text-accent grid h-10 w-10 shrink-0 place-items-center rounded-full text-lg">
+                          <HiOutlineWallet />
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="text-ink font-medium">{wallet.name}</span>
+                          <HashText value={wallet.objectId} chars={8} />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 align-middle">
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-ink text-base font-medium">{wallet.balance.tokens[0]?.amount ?? 0}</span>
+                        <span className="text-dim text-xs">{wallet.balance.tokens[0]?.symbol ?? "SUI"}</span>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 align-middle">
+                      <div className="flex items-center gap-2 text-sm text-dim">
+                        <span className="font-medium text-ink">{wallet.linkedAgent ? 1 : 0}</span>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 align-middle">
+                      <WalletStatusBadge status={wallet.status} />
+                    </td>
+                    <td className="px-6 py-4 align-middle text-right">
+                      <span
+                        data-hover-trigger
+                        className="text-accent hover:bg-accent/10 inline-flex items-center justify-center rounded-full p-2 transition-colors"
+                        title={active === "Owned" ? "View" : "Fund"}
+                      >
+                        {active === "Owned" ? <HiOutlineEye className="text-xl" /> : <HiOutlineBanknotes className="text-xl" />}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </section>
   );
 }
 
-function Cell({
-  icon,
-  label,
-  value,
-}: {
-  icon?: React.ReactNode;
-  label: string;
-  value: string;
-}) {
-  return (
-    <div>
-      <p className="text-dim inline-flex items-center gap-1.5 text-xs">
-        {icon ? <span className="text-accent">{icon}</span> : null}
-        {label}
-      </p>
-      <p className="text-ink mt-1 truncate text-sm">{value}</p>
-    </div>
-  );
-}
+

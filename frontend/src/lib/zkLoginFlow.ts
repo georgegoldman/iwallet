@@ -103,7 +103,9 @@ export function zkLoginConfigured(): boolean {
 
 export function getZkLoginAddress(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(ADDRESS_KEY);
+  const val = localStorage.getItem(ADDRESS_KEY);
+  if (!val || val === "null" || val === "undefined") return null;
+  return val;
 }
 
 export function clearZkLoginSession(): void {

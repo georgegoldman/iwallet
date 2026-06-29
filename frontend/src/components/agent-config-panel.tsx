@@ -48,16 +48,6 @@ const AGENTS = [
   },
 ] as const;
 
-const STYLE = "big-ears";
-const avatarUrl = (seed: string) =>
-  `https://api.dicebear.com/9.x/${STYLE}/svg?seed=${encodeURIComponent(seed)}`;
-
-function makeSeeds(n = 24): string[] {
-  return Array.from({ length: n }, () =>
-    Math.random().toString(36).slice(2, 10),
-  );
-}
-
 export function AgentConfigPanel({
   objectId,
   currentAgent,
@@ -67,26 +57,10 @@ export function AgentConfigPanel({
   currentAgent?: AgentConfig | null;
   onLinked?: (agent: AgentConfig) => void;
 }) {
-  const defaultSeed = currentAgent?.avatar.seed ?? objectId.slice(2, 12);
-
   const [selected, setSelected] = useState<string | null>(
     currentAgent?.type ?? null,
   );
   const [name, setName] = useState(currentAgent?.name ?? "");
-  const [seed, setSeed] = useState(defaultSeed);
-  const [variants, setVariants] = useState<string[]>(() => [
-    defaultSeed,
-    ...makeSeeds(23),
-  ]);
-
-  function loadMore() {
-    setVariants((v) => [...v, ...makeSeeds(12)]);
-  }
-  function shuffle() {
-    const fresh = makeSeeds(24);
-    setVariants(fresh);
-    setSeed(fresh[0]);
-  }
 
   const [status, setStatus] = useState<"active" | "paused">(
     currentAgent?.status ?? "active",
@@ -112,7 +86,7 @@ export function AgentConfigPanel({
         model: preset.model,
         worker: preset.worker,
         name: name || preset.name,
-        avatar: { style: STYLE, seed },
+        avatar: { style: "mascot", seed: "mascot" },
         config: {},
         status,
       };
@@ -178,15 +152,9 @@ export function AgentConfigPanel({
         })}
       </div>
 
-      {/* personalize: avatar + name */}
+      {/* personalize: name */}
       <div className="border-border mt-5 rounded-[1.25rem] border p-4">
         <div className="flex items-center gap-4">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={avatarUrl(seed)}
-            alt="agent avatar"
-            className="bg-elevated h-16 w-16 shrink-0 rounded-2xl"
-          />
           <div className="flex-1">
             <p className="text-dim mb-1.5 text-xs">Agent name</p>
             <input
@@ -196,37 +164,7 @@ export function AgentConfigPanel({
               className="border-border bg-canvas text-ink focus:border-accent/50 w-full rounded-xl border px-3 py-2 text-sm outline-none"
             />
           </div>
-          <button
-            onClick={shuffle}
-            className="border-border text-ink hover:text-accent inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs"
-          >
-            <HiOutlineArrowPath /> Shuffle
-          </button>
         </div>
-
-        <p className="text-dim mt-4 mb-2 text-xs">Pick a look</p>
-        <div className="flex max-h-52 flex-wrap gap-2 overflow-y-auto pr-1">
-          {variants.map((s) => (
-            <button
-              key={s}
-              onClick={() => setSeed(s)}
-              className={`rounded-xl border p-0.5 transition ${
-                seed === s
-                  ? "border-accent"
-                  : "border-border hover:border-accent/40"
-              }`}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={avatarUrl(s)} alt="" className="h-10 w-10 rounded-lg" />
-            </button>
-          ))}
-        </div>
-        <button
-          onClick={loadMore}
-          className="text-accent mt-2 text-xs hover:underline"
-        >
-          Load more
-        </button>
       </div>
 
       {/* status + save */}

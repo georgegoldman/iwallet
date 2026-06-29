@@ -69,29 +69,21 @@ function packageIdFromType(objectType?: string | null): string {
  * identity resolves to 0n.
  */
 export async function getStagedBalance(
-  objectId: string,
-  key: string = STAGED_BALANCE_KEY,
-  packageId: string = IWALLET_PACKAGE_ID,
+  bagId: string | undefined,
+  key: string = "0x2::sui::SUI",
 ): Promise<bigint> {
+  if (!bagId) return BigInt(0);
   try {
-    const tx = new Transaction();
-    tx.moveCall({
-      target: `${packageId}::prototype::staged_balance`,
-      typeArguments: [STAKE_COIN_TYPE],
-      arguments: [tx.object(objectId), tx.pure.string(key)],
+    const field = await client.getDynamicFieldObject({
+      parentId: bagId,
+      name: { type: "0x1::string::String", value: key },
     });
-    const res = await client.devInspectTransactionBlock({
-      transactionBlock: tx,
-      sender: ZERO_ADDRESS,
-    });
-    if (res.effects?.status?.status !== "success") return BigInt(0);
-    const returnValue = res.results?.[0]?.returnValues?.[0];
-    if (!returnValue) return BigInt(0);
-    const [valueBytes] = returnValue;
-    return BigInt(bcs.u64().parse(Uint8Array.from(valueBytes)));
+    const balanceValue = (field.data?.content as any)?.fields?.value;
+    if (balanceValue) return BigInt(balanceValue);
   } catch {
-    return BigInt(0);
+    // Return 0 if field doesn't exist
   }
+  return BigInt(0);
 }
 
 /** Read one IIdentity object and project it into the UI's IWallet shape. */
@@ -103,6 +95,7 @@ export async function getIdentity(objectId: string): Promise<IWallet | null> {
     });
     const content = res.data?.content;
     if (!content || content.dataType !== "moveObject") return null;
+    if (!res.data?.type?.startsWith(`${IWALLET_PACKAGE_ID}::prototype::IIdentityV2`)) return null;
 
     const fields = content.fields as Record<string, unknown>;
     const name = (fields.name as string) || "iWallet";
@@ -112,10 +105,10 @@ export async function getIdentity(objectId: string): Promise<IWallet | null> {
 
     // Total SUI = staged (in the vault bag) + coins sent to the iWallet address
     // but not yet staged (transfer-to-object funding shows here immediately).
+    const bagId = (fields.staged_balances as any)?.fields?.id?.id;
     const stagedMist = await getStagedBalance(
-      objectId,
-      STAGED_BALANCE_KEY,
-      packageIdFromType(res.data?.type),
+      bagId,
+      STAKE_COIN_TYPE,
     );
     let addressSui = 0;
     try {
@@ -177,6 +170,24 @@ export async function discoverOwnedIdentities(
   const ids = new Set<string>();
 
   try {
+    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:3001";
+    const res = await fetch(`${backendUrl}/v1/agent/owned-by/${owner}`, {
+      // For local development auth if required, though the route might be public if mounted under /v1/agent
+      headers: {
+        "X-IWALLET-API-KEY": process.env.NEXT_PUBLIC_API_SECRET || "your-secret-token", 
+      }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.objectIds && Array.isArray(data.objectIds)) {
+        data.objectIds.forEach((id: string) => ids.add(id));
+      }
+    }
+  } catch (err) {
+    console.warn("Failed to fetch owned identities from backend", err);
+  }
+
+  try {
     const res = await client.queryTransactionBlocks({
       filter: { FromAddress: owner },
       options: { showObjectChanges: true },
@@ -192,7 +203,7 @@ export async function discoverOwnedIdentities(
         };
         if (
           oc.type === "created" &&
-          String(oc.objectType ?? "").includes("::prototype::IIdentity<")
+          String(oc.objectType ?? "").includes("::prototype::IIdentityV2")
         ) {
           if (oc.objectId) ids.add(oc.objectId);
         }
@@ -384,6 +395,7 @@ export async function getProfile(
     });
     const content = res.data?.content;
     if (!content || content.dataType !== "moveObject") return null;
+    if (!res.data?.type?.startsWith(`${IWALLET_PACKAGE_ID}::prototype::IIdentityV2`)) return null;
     const fields = content.fields as Record<string, unknown>;
 
     const name = (fields.name as string) || "iWallet";
@@ -391,10 +403,10 @@ export async function getProfile(
     const owner =
       typeof fields.owner === "string" ? (fields.owner as string) : null;
 
+    const bagId = (fields.staged_balances as any)?.fields?.id?.id;
     const stagedBalanceMist = await getStagedBalance(
-      objectId,
-      STAGED_BALANCE_KEY,
-      packageIdFromType(res.data?.type),
+      bagId,
+      STAKE_COIN_TYPE,
     );
 
     // Coins sent to the shared object's address (George's funding model:
@@ -469,4 +481,81 @@ export async function getActivity(
   } catch {
     return [];
   }
+}
+
+export async function getLegacyIdentity(objectId: string): Promise<IWallet | null> {
+  try {
+    const res = await client.getObject({
+      id: objectId,
+      options: { showContent: true, showType: true },
+    });
+    const content = res.data?.content;
+    if (!content || content.dataType !== "moveObject") return null;
+    
+    // Legacy identity does NOT contain IIdentityV2
+    if (res.data?.type?.includes("::IIdentityV2")) return null;
+
+    const fields = content.fields as Record<string, unknown>;
+    const name = (fields.name as string) || "iWallet";
+    const identityHash = "0x" + toHex(fields.identity_hash);
+    const owner =
+      typeof fields.owner === "string" ? (fields.owner as string) : undefined;
+
+    // Use the old approach for legacy staging bag
+    // The old contract used vault_bag and a move function called `staged_balance`.
+    let stagedMist = BigInt(0);
+    try {
+      const tx = new Transaction();
+      tx.moveCall({
+        target: `${packageIdFromType(res.data?.type)}::prototype::staged_balance`,
+        typeArguments: [STAKE_COIN_TYPE],
+        arguments: [tx.object(objectId), tx.pure.string(STAGED_BALANCE_KEY)],
+      });
+      const inspectRes = await client.devInspectTransactionBlock({
+        transactionBlock: tx,
+        sender: ZERO_ADDRESS,
+      });
+      if (inspectRes.effects?.status?.status === "success") {
+        const returnValue = inspectRes.results?.[0]?.returnValues?.[0];
+        if (returnValue) {
+          stagedMist = BigInt(bcs.u64().parse(Uint8Array.from(returnValue[0])));
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    let addressSui = 0;
+    try {
+      const balances = await client.getAllBalances({ owner: objectId });
+      const sui = balances.find((b) => b.coinType === "0x2::sui::SUI");
+      if (sui) addressSui = Number(BigInt(sui.totalBalance)) / 1e9;
+    } catch {
+      /* ignore */
+    }
+    const total = Number(stagedMist) / 1e9 + addressSui;
+
+    return {
+      id: objectId,
+      name,
+      objectId,
+      owner,
+      status: total > 0 ? "active" : "unfunded",
+      network: "sui-testnet",
+      balance: {
+        tokens: [{ symbol: "SUI", amount: total }],
+      },
+      identityHash,
+      createdAt: "Legacy",
+      policy: parsePolicy(fields.active_policy),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function listLegacyIdentities(extraIds: string[] = []): Promise<IWallet[]> {
+  const ids = Array.from(new Set([...SEED_IDENTITY_IDS, ...extraIds].filter(Boolean)));
+  const results = await Promise.all(ids.map((id) => getLegacyIdentity(id)));
+  return results.filter((w): w is IWallet => w !== null);
 }

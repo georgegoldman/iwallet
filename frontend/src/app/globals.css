@@ -1,53 +1,41 @@
 @import "tailwindcss";
 
-@font-face {
-  font-family: "Satoshi-Variable";
-  src:
-    url("/fonts/Satoshi-Variable.woff2") format("woff2"),
-    url("/fonts/Satoshi-Variable.woff") format("woff"),
-    url("/fonts/Satoshi-Variable.ttf") format("truetype");
-  font-weight: 300 900;
-  font-display: swap;
-  font-style: normal;
-}
-
-/*
- * Palette as runtime CSS variables. Utilities (bg-surface, text-accent,
- * bg-accent/10, border-border, …) reference these via var(), so the .light
- * class swaps the whole app to light mode. DEFAULT (no class) = DARK, identical
- * to the original look. Accent is Sui Blue 500.
- */
 @theme {
-  --color-accent: #298dff;
-  --color-accent-soft: #5aa9ff;
+  --font-sans: var(--font-roboto), system-ui, sans-serif;
+  
+  --color-accent: #0b57d0;
+  --color-accent-soft: #d3e3fd;
   --color-on-accent: #ffffff;
-  /* White / light is the default */
-  --color-canvas: #ffffff;
-  --color-surface: #f4f6fa;
-  --color-elevated: #e7edf4;
-  --color-border: #d8dee7;
-  --color-ink: #0b1220;
-  --color-muted: #5d6675;
-  --color-dim: #8b93a1;
+  
+  --color-canvas: #fdfcff;
+  --color-surface: #f3f3f6;
+  --color-elevated: #e7e8ec;
+  --color-border: #c4c6d0;
+  --color-ink: #1a1c1e;
+  --color-muted: #43474e;
+  --color-dim: #74777f;
 }
 
 /* .dark class restores the dark palette */
 :root.dark,
 html.dark {
-  --color-canvas: #101113;
-  --color-surface: #131416;
-  --color-elevated: #222328;
-  --color-border: rgba(255, 255, 255, 0.1);
-  --color-ink: #e5eef1;
-  --color-muted: #92979d;
-  --color-dim: #6f747a;
+  --color-accent: #a8c7fa;
+  --color-accent-soft: #0842a0;
+  --color-on-accent: #062e6f;
+  
+  --color-canvas: #1a1c1e;
+  --color-surface: #1e2022;
+  --color-elevated: #282a2d;
+  --color-border: #43474e;
+  --color-ink: #e3e2e6;
+  --color-muted: #c4c6d0;
+  --color-dim: #8e9099;
 }
 
 body {
   background: var(--color-canvas);
   background-image: none !important;
   color: var(--color-ink);
-  font-family: "Satoshi-Variable";
 }
 
 html,

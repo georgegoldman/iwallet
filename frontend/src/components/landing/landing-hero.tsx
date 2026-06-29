@@ -4,34 +4,16 @@
 import { useLayoutEffect, useRef } from "react";
 import Link from "next/link";
 import gsap from "gsap";
-import { Avatar as DiceBearAvatar, Style } from "@dicebear/core";
-import bigEars from "@dicebear/styles/big-ears.json";
 
 const SKY_GRADIENT =
   "linear-gradient(to bottom, #8fc1ff 0%, #5ba6fb 55%, #298dff 100%)";
 
-// Pre-generate avatars once at module level — DiceBear is CPU-heavy, avoid re-running per render.
-const _bigEarsStyle = new Style(bigEars);
-const _avatarCache = new Map<string, string>();
-function getAvatarUri(seed: string): string {
-  if (!_avatarCache.has(seed)) {
-    const uri = new DiceBearAvatar(_bigEarsStyle, {
-      seed,
-      mouthVariant: ["variant0101", "variant0102", "variant0104", "variant0201"],
-      mouthProbability: 100,
-      hairColor: ["17160f", "33245f", "7a4a12"],
-    }).toDataUri();
-    _avatarCache.set(seed, uri);
-  }
-  return _avatarCache.get(seed)!;
-}
-
 function BigEarsAvatar({ seed }: { seed: string }) {
   return (
     <img
-      src={getAvatarUri(seed)}
-      alt=""
-      className="w-full h-full object-contain drop-shadow-2xl scale-[0.6]"
+      src="/mascot.jpeg"
+      alt="Mascot"
+      className="w-full h-full object-cover rounded-2xl drop-shadow-2xl scale-[0.6]"
     />
   );
 }

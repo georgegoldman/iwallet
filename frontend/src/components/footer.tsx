@@ -1,4 +1,7 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { AnimatedHoverText } from "@/components/animated-hover-text";
 import {
   HiOutlineDocumentText,
@@ -7,6 +10,9 @@ import {
 } from "react-icons/hi2";
 
 export function Footer() {
+  const pathname = usePathname();
+  if (pathname === "/") return null;
+
   return (
     <footer className="border-border relative mt-10 border-t px-5 py-8 sm:px-8 lg:px-10">
       <div className="text-muted mx-auto flex w-full max-w-7xl flex-col justify-between gap-6 text-sm md:flex-row md:items-center">
@@ -16,6 +22,7 @@ export function Footer() {
           </div>
           <div>
             <p className="text-ink font-semibold">iWallet</p>
+
             <p className="mt-1">
               Secure wallet infrastructure for existing agents.
             </p>
