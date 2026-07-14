@@ -39,6 +39,9 @@ export function FundIWalletPanel({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string; digest?: string } | null>(null);
 
+  const [balances, setBalances] = useState<{ coinType: string, totalBalance: string, symbol: string }[]>([]);
+  const [selectedCoin, setSelectedCoin] = useState("0x2::sui::SUI");
+
   const reload = useCallback(() => {
     getProfile(id).then(setProfile).catch(() => setProfile(null));
   }, [id]);
@@ -46,7 +49,21 @@ export function FundIWalletPanel({ id }: { id: string }) {
     reload();
   }, [reload]);
 
-  const suiAtWallet = profile?.coins.find((c) => c.coinType === "0x2::sui::SUI")?.amount ?? "0";
+  useEffect(() => {
+    if (funder) {
+      suiClient.getAllBalances({ owner: funder }).then(bals => {
+        const formatted = bals.map(b => {
+          const parts = b.coinType.split("::");
+          const symbol = parts[parts.length - 1];
+          return { coinType: b.coinType, totalBalance: b.totalBalance, symbol };
+        });
+        setBalances(formatted);
+      });
+    }
+  }, [funder]);
+
+  const selectedSymbol = balances.find(b => b.coinType === selectedCoin)?.symbol ?? (selectedCoin === "0x2::sui::SUI" ? "SUI" : "COIN");
+  const walletCoinBal = profile?.coins.find((c) => c.coinType === selectedCoin)?.amount ?? "0";
 
   async function fund() {
     const amt = Number(amount);
@@ -61,10 +78,29 @@ export function FundIWalletPanel({ id }: { id: string }) {
     setBusy(true);
     setMsg(null);
     try {
-      const mist = BigInt(Math.floor(amt * 1e9));
+      const meta = await suiClient.getCoinMetadata({ coinType: selectedCoin });
+      const decimals = meta?.decimals ?? 9;
+      const mist = BigInt(Math.floor(amt * Math.pow(10, decimals)));
       const tx = new Transaction();
-      const [coin] = tx.splitCoins(tx.gas, [mist]);
-      tx.transferObjects([coin], id); // transfer-to-object: fund the iWallet
+      
+      let coinToTransfer;
+      if (selectedCoin === "0x2::sui::SUI") {
+        const [c] = tx.splitCoins(tx.gas, [mist]);
+        coinToTransfer = c;
+      } else {
+        const coinsRes = await suiClient.getCoins({ owner: funder, coinType: selectedCoin });
+        if (coinsRes.data.length === 0) throw new Error(`No ${selectedSymbol} found`);
+        const total = coinsRes.data.reduce((acc, c) => acc + BigInt(c.balance), BigInt(0));
+        if (total < mist) throw new Error(`Insufficient ${selectedSymbol} balance`);
+        
+        const coinObjs = coinsRes.data.map(c => tx.object(c.coinObjectId));
+        if (coinObjs.length > 1) {
+           tx.mergeCoins(coinObjs[0], coinObjs.slice(1));
+        }
+        const [c] = tx.splitCoins(coinObjs[0], [mist]);
+        coinToTransfer = c;
+      }
+      tx.transferObjects([coinToTransfer], id);
 
       let res: { digest: string; effects?: { status?: { status?: string; error?: string } } };
       if (account) {
@@ -131,8 +167,10 @@ export function FundIWalletPanel({ id }: { id: string }) {
             </span>
           </div>
           <div className="mt-8 flex gap-5">
-            <Field label="iWallet balance" value={`${suiAtWallet} SUI`} />
-            <Field label="Staged" value={`${profile?.stagedBalanceSui ?? 0} SUI`} />
+            <Field label={`${selectedSymbol} balance`} value={`${walletCoinBal} ${selectedSymbol}`} />
+            {selectedCoin === "0x2::sui::SUI" && (
+              <Field label="Staged SUI" value={`${profile?.stagedBalanceSui ?? 0} SUI`} />
+            )}
           </div>
         </div>
       </div>
@@ -140,7 +178,19 @@ export function FundIWalletPanel({ id }: { id: string }) {
       <div className="mt-3 rounded-[1.9rem] border border-border p-5">
         <div className="flex items-center justify-between text-sm">
           <span className="text-ink">Amount</span>
-          <span className="text-muted">SUI</span>
+          {balances.length > 0 ? (
+            <select
+              value={selectedCoin}
+              onChange={(e) => setSelectedCoin(e.target.value)}
+              className="bg-elevated text-ink rounded-lg px-2 py-1 outline-none font-medium border border-border text-sm hover:border-accent/40"
+            >
+              {balances.map(b => (
+                <option key={b.coinType} value={b.coinType}>{b.symbol}</option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-muted">SUI</span>
+          )}
         </div>
         <input
           value={amount}
@@ -148,7 +198,7 @@ export function FundIWalletPanel({ id }: { id: string }) {
           inputMode="decimal"
           className="mt-6 w-full bg-transparent text-right text-6xl font-light tracking-[-0.06em] text-ink outline-none"
         />
-        <p className="mt-3 text-right text-sm text-muted">SUI added to controlled agent spending</p>
+        <p className="mt-3 text-right text-sm text-muted">{selectedSymbol} added to controlled agent spending</p>
       </div>
 
       <div className="mt-7 flex flex-col items-end gap-3">

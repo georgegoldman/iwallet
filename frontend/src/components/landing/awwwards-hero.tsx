@@ -3,6 +3,12 @@
 import { useState, useRef, useLayoutEffect, useEffect } from "react";
 import gsap from "gsap";
 import { HiArrowDown, HiArrowUp } from "react-icons/hi";
+import dynamic from "next/dynamic";
+
+const LottiePlayer = dynamic(
+  () => import("@lottiefiles/react-lottie-player").then((mod) => mod.Player),
+  { ssr: false }
+);
 
 // --- Exact Data from Video ---
 // --- Exact Data from User ---
@@ -11,43 +17,43 @@ const ITEMS = [
     num: "06",
     title: "Decentralized Memory",
     desc: "Give your AI agents persistent, decentralized memory on-chain using Memwal. State is never lost.",
-    bg: "https://images.unsplash.com/photo-1620641788421-7a1c342ea42e?q=80&w=2564&auto=format&fit=crop", // Glowing neural abstract
-    cutout: "/images/decentralized_memory_hardware.jpg", // Analog memory matrix
+    bg: "https://images.unsplash.com/photo-1620641788421-7a1c342ea42e?q=80&w=2564&auto=format&fit=crop",
+    cutout: "https://walrus.xyz/_astro/wal-home.4YoIDLJ1_1VmpmX.avif",
   },
   {
     num: "05",
-    title: "ZK Login",
+    title: "ZK with Groth16",
     desc: "Authenticate seamlessly with Google or Twitch using Zero-Knowledge proofs. No web3 wallets required.",
-    bg: "https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?q=80&w=2564&auto=format&fit=crop", // Cyber matrix code
-    cutout: "/images/identity_analog.jpg", // Analog zero-AI identity
+    bg: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=80&w=2564&auto=format&fit=crop",
+    cutout: "/images/zk_fingerprint.png",
   },
   {
     num: "04",
-    title: "On-Chain Mandates",
-    desc: "Set hard budget caps, expiration timers, and whitelist specific smart contracts. The rules are enforced by the Sui network, not a centralized server.",
-    bg: "https://images.unsplash.com/photo-1639322537228-f710d846310a?q=80&w=2564&auto=format&fit=crop", // Blockchain glowing cubes
-    cutout: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?q=80&w=2000&auto=format&fit=crop", // Data server racks
+    title: "Autonomous Onchain Operation",
+    desc: "Empower your AI agents to execute complex, multi-step operations on the blockchain autonomously and securely.",
+    bg: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?q=80&w=2564&auto=format&fit=crop",
+    cutout: "/images/mascot_transparent.png",
   },
   {
     num: "03",
     title: "Gas Sponsored",
     desc: "Spin up an iWallet with a passkey in seconds. Fully sponsored, no SUI needed to deploy.",
-    bg: "https://images.unsplash.com/photo-1614850523459-c2f4c699c52e?q=80&w=2564&auto=format&fit=crop", // Liquid green energy
-    cutout: "/images/real_gas_pump.jpg", // Real physical gas pump
+    bg: "https://images.unsplash.com/photo-1614850523459-c2f4c699c52e?q=80&w=2564&auto=format&fit=crop",
+    cutout: "/images/sui_logo_real.png",
   },
   {
     num: "02",
     title: "Live Monitoring",
     desc: "Watch your agent execute DeepBook orders in a real-time, transparent WebSocket feed.",
-    bg: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?q=80&w=2564&auto=format&fit=crop", // Data visualization screens
-    cutout: "/images/african_boy_radio_analog.jpg", // Realistic photograph of a young African boy listening to an analog radio
+    bg: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?q=80&w=2564&auto=format&fit=crop",
+    cutout: "/images/mysten2.png",
   },
   {
     num: "01",
-    title: "Instant Revocation",
-    desc: "One click cuts the cord. Revoke your agent's policy entirely on-chain whenever you want, sweeping all funds back to safety.",
-    bg: "https://images.unsplash.com/photo-1505330622279-bf7d7fc918f4?q=80&w=2564&auto=format&fit=crop", // Red neon tech
-    cutout: "/images/real_cancelled_check.jpg", // Real physical cancelled check
+    title: "Policy Control",
+    desc: "Set strict granular permissions, spending limits, and expiration timers. You dictate exactly what your agents are allowed to do on-chain.",
+    bg: "https://images.unsplash.com/photo-1550684848-fac1c5b4e853?q=80&w=2564&auto=format&fit=crop",
+    cutout: "/images/policy_control_transparent.png",
   },
 ];
 
@@ -152,16 +158,23 @@ export function AwwwardsHero() {
         className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 overflow-hidden shadow-[0_0_100px_rgba(0,0,0,0.5)] z-10 w-[320px] h-[560px] md:w-[380px] md:h-[680px] rounded-3xl border border-white/10"
         style={{ width: "380px", height: "680px" }} // Default size matched to MD breakpoint above
       >
-        {ITEMS.map((item, i) => (
-          <img
-            key={`vcut-${i}`}
-            src={item.cutout}
-            alt=""
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-[1.5s] ease-in-out ${
-              view === "vertical" && activeIndex === i ? "opacity-100" : "opacity-0"
-            }`}
-          />
-        ))}
+        {ITEMS.map((item, i) => {
+          const isLottie = item.cutout.endsWith(".json");
+          const opacityClass = view === "vertical" && activeIndex === i ? "opacity-100" : "opacity-0 pointer-events-none";
+          
+          return isLottie ? (
+            <div key={`vcut-${i}`} className={`absolute inset-0 w-full h-full transition-opacity duration-[1.5s] ease-in-out ${opacityClass}`}>
+              <LottiePlayer src={item.cutout} autoplay loop style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+            </div>
+          ) : (
+            <img
+              key={`vcut-${i}`}
+              src={item.cutout}
+              alt=""
+              className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-[1.5s] ease-in-out ${opacityClass}`}
+            />
+          );
+        })}
 
         {/* Background Images (Visible in Horizontal View) */}
         {ITEMS.map((item, i) => (
@@ -182,11 +195,7 @@ export function AwwwardsHero() {
       {/* --- 3. UI Layer --- */}
       <div ref={verticalUIRef} className="absolute inset-0 pointer-events-none z-20">
         
-        {/* Top Left Brand Logo */}
-        <div className="absolute top-8 left-8 md:top-12 md:left-12 pointer-events-auto">
-          <h2 className="text-2xl font-bold font-[family-name:var(--font-syncopate)] tracking-wider">iWallet</h2>
-          <p className="text-white/50 text-sm mt-1 max-w-[200px]">Secure wallet infrastructure for existing agents.</p>
-        </div>
+
 
         {/* Top Right Text */}
         <div className="absolute top-[15%] right-8 md:right-24 max-w-[320px] md:max-w-[420px] pointer-events-auto">
@@ -195,7 +204,7 @@ export function AwwwardsHero() {
               COMPLETE CONTROL.<br/>ZERO TRUST REQUIRED.
             </h1>
             <p className="text-sm md:text-base text-white/60 font-light leading-relaxed drop-shadow-md mb-6">
-              We engineered the ultimate smart contract infrastructure for autonomous agents. They get the power to execute, you keep the keys.
+              We engineered the ultimate smart contract infrastructure for autonomous agents. They get the power to execute, signing transactions securely using only ZK proofs.
             </p>
             <div className="bg-black/40 backdrop-blur-md border border-white/10 p-5 rounded-xl text-left shadow-2xl">
               <h3 className="text-[#a3ff12] font-bold text-lg mb-2 uppercase tracking-wide font-[family-name:var(--font-syncopate)]">{ITEMS[activeIndex].title}</h3>
@@ -258,14 +267,11 @@ export function AwwwardsHero() {
 
       {/* --- 4. Horizontal View UI --- */}
       <div ref={textLeftRef} className="absolute top-[40%] -translate-y-1/2 left-8 md:left-24 max-w-[500px] md:max-w-[600px] pointer-events-auto z-20">
-        <h2 className="text-2xl font-bold font-[family-name:var(--font-syncopate)] tracking-wider mb-2">iWallet</h2>
-        <p className="text-white/50 text-sm mb-12">Secure wallet infrastructure for existing agents.</p>
-        
         <h1 className="text-3xl md:text-[3rem] font-bold uppercase leading-[1.2] tracking-widest mb-6 drop-shadow-2xl font-[family-name:var(--font-syncopate)]">
           COMPLETE CONTROL.<br/>ZERO TRUST REQUIRED.
         </h1>
         <p className="text-base md:text-xl text-white/80 font-light leading-relaxed drop-shadow-md mb-8">
-          We engineered the ultimate smart contract infrastructure for autonomous agents. They get the power to execute, you keep the keys.
+          We engineered the ultimate smart contract infrastructure for autonomous agents. They get the power to execute, signing transactions securely using only ZK proofs.
         </p>
         <div className="bg-black/40 backdrop-blur-md border border-white/10 p-5 rounded-xl shadow-2xl inline-block max-w-[450px]">
           <h3 className="text-[#a3ff12] font-bold text-lg mb-2 uppercase tracking-wide font-[family-name:var(--font-syncopate)]">{ITEMS[activeIndex].title}</h3>
@@ -290,7 +296,13 @@ export function AwwwardsHero() {
               >
                 {/* Thumbnail Image / Active Block */}
                 <div className="relative w-full h-[80px] md:h-[120px] overflow-hidden transition-all duration-500">
-                  <img src={item.cutout} alt="" className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${isActive ? "opacity-0" : "opacity-80 group-hover:opacity-100"}`} />
+                  {item.cutout.endsWith(".json") ? (
+                    <div className={`absolute inset-0 w-full h-full transition-opacity duration-500 ${isActive ? "opacity-0 pointer-events-none" : "opacity-80 group-hover:opacity-100"}`}>
+                      <LottiePlayer src={item.cutout} autoplay loop style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                    </div>
+                  ) : (
+                    <img src={item.cutout} alt="" className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-500 ${isActive ? "opacity-0" : "opacity-80 group-hover:opacity-100"}`} />
+                  )}
                   
                   {/* Neon Green Active Overlay Block */}
                   <div className={`absolute inset-0 bg-[#a3ff12] flex items-center justify-center transition-opacity duration-500 ${isActive ? "opacity-100" : "opacity-0"}`}>

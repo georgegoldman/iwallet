@@ -69,6 +69,7 @@ const parameterOrderMap: Record<string, string[]> = {
   account: ["poolKey", "balanceManagerKey"],
   accountOpenOrders: ["poolKey", "managerKey"],
   checkManagerBalance: ["managerKey", "coinKey"],
+  checkAllManagerBalances: ["managerKey"],
   getOrder: ["poolKey", "orderId"],
   getQuantityOut: ["poolKey", "baseQuantity", "quoteQuantity"],
   getLevel2Range: ["poolKey", "priceLow", "priceHigh", "isBid"],
@@ -88,6 +89,7 @@ const parameterOrderMap: Record<string, string[]> = {
   getAvailablePools: ["network"],
   getPoolDetails: ["poolKey", "network"],
   getWalletCoins: ["coinSymbol", "walletAddress"],
+  getAllWalletBalances: ["__IWALLET_ID__"],
 
   // Config & Referrals
   addDeepPricePoint: ["targetPoolKey", "referencePoolKey"],

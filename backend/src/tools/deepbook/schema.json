@@ -194,6 +194,23 @@
   },
   {
     "type": "function",
+    "name": "checkAllManagerBalances",
+    "description": "Checks the balances of all supported coins in a balance manager.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "managerKey": {
+          "type": "string",
+          "description": "The balance manager key to query."
+        }
+      },
+      "required": ["managerKey"],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  {
+    "type": "function",
     "name": "getOrder",
     "description": "Retrieves information for a specific order.",
     "parameters": {
@@ -1507,6 +1524,23 @@
         }
       },
       "required": ["amount", "address"],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  {
+    "type": "function",
+    "name": "getAllWalletBalances",
+    "description": "Checks the balances of all coins in a specific Sui wallet address.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "walletAddress": {
+          "type": "string",
+          "description": "The Sui wallet address to query for all coin balances."
+        }
+      },
+      "required": ["walletAddress"],
       "additionalProperties": false
     },
     "strict": true

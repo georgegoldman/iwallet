@@ -1,14 +1,50 @@
-// backend/src/agent/router.ts
 import OpenAI from "openai";
 import { SimplePlannerSchema } from "../utils/router_schema.ts";
 import type { RoutingResult } from "../types/agent.ts";
 import { emitAgentEvent } from "../socket.ts";
+import { generateObject } from "ai";
+import { withMemWal } from "@mysten-incubation/memwal/ai";
+import { openai as aiOpenai } from "@ai-sdk/openai";
+import { z } from "zod";
+
+const SimplePlannerZodSchema = z.object({
+  reply: z.string().nullable().describe("Conversational reply if there are no actionable DeFi tasks. Use plain text only."),
+  tasks: z.array(
+    z.object({
+      task_description: z.string().describe("Human readable description of this step"),
+      extracted_data: z.object({
+        amount: z.number().nullable(),
+        coinSymbol: z.string().nullable(),
+        coinType: z.string().nullable(),
+        recipient: z.string().nullable(),
+        poolKey: z.string().nullable(),
+        isBid: z.boolean().nullable(),
+        quantity: z.number().nullable(),
+        price: z.number().nullable(),
+        expiration: z.number().nullable(),
+        orderType: z.string().nullable(),
+        selfMatchingOption: z.string().nullable(),
+        payWithDeep: z.boolean().nullable(),
+        clientOrderId: z.number().nullable(),
+        managerKey: z.string().nullable(),
+        coinKey: z.string().nullable(),
+      }).describe("All parameters needed to execute this task"),
+    })
+  ).nullable().describe("List of sequential DeFi tasks to execute. Null if just a conversation."),
+});
 
 const openai = new OpenAI({
   apiKey: process.env.GROQ_API_KEY,
   baseURL: "https://api.groq.com/openai/v1",
   timeout: 30000,
   maxRetries: 3,
+});
+
+import { createOpenAI } from "@ai-sdk/openai";
+
+const customOpenAI = createOpenAI({
+  apiKey: process.env.GROQ_API_KEY,
+  baseURL: "https://api.groq.com/openai/v1",
 });
 
 export async function semanticRouter(
@@ -21,14 +57,36 @@ export async function semanticRouter(
     message: "Planning your request…",
   });
 
-  const response = await openai.chat.completions.create({
-    model: "openai/gpt-oss-120b",
-    messages: [
-      {
-        role: "system",
-        content: `You are a task planner for an autonomous DeFi wallet on Sui's DeepBook exchange.
+  const model = withMemWal(customOpenAI("openai/gpt-oss-120b"), {
+    key: process.env.MEMWAL_PRIVATE_KEY ?? process.env.MEMWAL_KEY ?? "",
+    accountId: process.env.MEMWAL_ACCOUNT_ID ?? process.env.MEMWAL_ACCOUNT ?? "",
+    serverUrl: process.env.MEMWAL_SERVER_URL ?? "https://relayer.memory.walrus.xyz",
+    namespace: iWalletId,
+  });
+
+  const systemPrompt = `You are a task planner for an autonomous DeFi wallet on Sui's DeepBook exchange.
 Your ONLY job is to break any user request into a list of sequential tasks.
 You support ALL of the following operations — NEVER refuse or say you cannot help.
+
+═══════════════════════════════════════════════
+COIN MAPPING — READ CAREFULLY
+═══════════════════════════════════════════════
+There are TWO different USDC contexts:
+
+1. DeepBook TRADING (deposit, limit order, market order, pool operations):
+   - USDC → DBUSDC (DeepBook's testnet mock stablecoin)
+   - Pool key: use SUI_DBUSDC (there is no SUI_USDC pool on testnet)
+   - coinKey for depositIntoManager: "DBUSDC"
+
+2. iWallet SEND / WITHDRAW (agentWithdraw moving funds out of the iWallet):
+   - USDC → real USDC coinType from getCoinDetails
+   - The iWallet holds real USDC, NOT DBUSDC
+   - Always call getCoinDetails("USDC") first to get the coinType, then pass it to agentWithdraw
+   - NEVER use DBUSDC for agentWithdraw
+
+DECISION RULE:
+- "send USDC", "withdraw USDC", "transfer USDC" → agentWithdraw with real USDC coinType
+- "trade USDC", "deposit USDC", "buy with USDC", "swap USDC" → use DBUSDC for DeepBook
 
 ═══════════════════════════════════════════════
 SUPPORTED OPERATIONS (always generate tasks for these)
@@ -41,6 +99,9 @@ BALANCE MANAGER:
 - Withdraw funds → task: "Withdraw [amount] [coin] from balance manager"
 - Withdraw all of a coin → task: "Withdraw all [coin] from balance manager"
 - Check balance → task: "Check [coin] balance in balance manager"
+- Check all balances → task: "Check all balances in balance manager"
+- Check wallet balance → task: "Check [coin] balance in wallet"
+- Check all wallet balances → task: "Check all balances in wallet"
 - Get account info in pool → task: "Get account info in [pool] pool"
 - Get locked balance → task: "Get locked balance in [pool] pool"
 - Mint trade cap → task: "Mint trade capability for [address]"
@@ -120,28 +181,27 @@ SEQUENCING RULES
 - READ only (fees, params, prices, balances): single task, call the read tool directly
 - CREATE manager:          single task, call createBalanceManager directly
 
-CRITICAL: ALWAYS call the planning function for ANY actionable request.
-Only reply in plain text (without calling the function) for pure greetings or completely ambiguous small talk with zero DeFi intent.`,
-      },
-      { role: "user", content: userPrompt },
-    ],
-    functions: [SimplePlannerSchema],
-    function_call: "auto",
+CRITICAL: ALWAYS extract actionable tasks into the JSON object.
+Only put text into the 'reply' field for pure greetings or completely ambiguous small talk with zero DeFi intent.`;
+
+  const { object } = await generateObject({
+    model,
+    system: systemPrompt,
+    messages: [{ role: "user", content: userPrompt }],
+    schema: SimplePlannerZodSchema,
     temperature: 0.0,
   });
 
-  const message = response.choices[0].message;
-  const args = message.function_call?.arguments;
+  const routingData = object;
 
-  // No function call → conversational reply
-  if (!args) {
-    const reply = message.content ?? "How can I help with your wallet today?";
+  // No tool call → conversational reply
+  if (!routingData.tasks || routingData.tasks.length === 0) {
+    const reply = routingData.reply || "How can I help with your wallet today?";
     console.log("🗣️ No actionable tasks; conversational reply.");
     emitAgentEvent(iWalletId, { type: "reply", content: reply });
     return { tasks: [], reply };
   }
 
-  const routingData = JSON.parse(args) as RoutingResult;
   console.log(
     `📋 Generated ${routingData.tasks.length} tasks for the execution agent.`,
   );
@@ -150,4 +210,46 @@ Only reply in plain text (without calling the function) for pure greetings or co
     tasks: routingData.tasks.map((t: any) => t.task_description),
   });
   return routingData;
+}
+
+export async function generateFriendlySummary(
+  userPrompt: string,
+  rawResults: any[],
+  txExecuted?: any,
+): Promise<string> {
+  try {
+    const summaryData = rawResults.map((r: any) => ({
+      task: r.functionName || r.status,
+      result: r.content || r.result || r.error || "Completed"
+    }));
+
+    let systemPrompt = `You are a friendly AI assistant for a DeFi wallet. 
+The user asked: "${userPrompt}"
+Here are the results of the tools executed to fulfill their request:
+${JSON.stringify(summaryData, null, 2)}
+`;
+    if (txExecuted) {
+      systemPrompt += `\nA blockchain transaction was successfully executed with digest: ${txExecuted.digest}.`;
+    }
+
+    systemPrompt += `\nWrite a VERY short, conversational, and human-friendly response (1-2 sentences). 
+CRITICAL RULES:
+1. You are talking to a regular, non-technical person.
+2. DO NOT include any markdown tables, bullet points, or code blocks.
+3. DO NOT include raw addresses (like 0x...), scalars, decimal places, or base units.
+4. Keep it entirely plain English and conversational.
+5. IF THERE WAS ANY ERROR OR FAILURE (like TX_ERROR, missing funds, or missing balance manager), you MUST inform the user that the action failed. DO NOT hallucinate that it was successful. Briefly explain the failure in plain English.
+6. NEVER alter or guess coin names. If a trade involved DBUSDC, call it exactly DBUSDC (do not say DAI/USDC or anything else). Always state that trades happen on DeepBook.`;
+
+    const response = await openai.chat.completions.create({
+      model: "llama-3.3-70b-versatile", 
+      messages: [{ role: "system", content: systemPrompt }],
+      temperature: 0.1,
+    });
+    
+    return response.choices[0]?.message?.content || "Request processed successfully.";
+  } catch (e) {
+    console.error("Failed to generate friendly summary:", e);
+    return "Request processed successfully.";
+  }
 }

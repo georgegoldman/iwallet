@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emitAgentEvent } from "../socket.ts";
+import { MemWal } from "@mysten-incubation/memwal";
 
 console.log(
   "Looking for prompt at:",
@@ -139,12 +140,31 @@ export async function processTasks(
         ...taskToolResults,
       ];
 
-      const response = await kimi.chat.completions.create({
-        model: modelId,
-        messages,
-        tools,
-        tool_choice: "auto",
-      });
+      let response;
+      let retries = 0;
+      while (true) {
+        try {
+          response = await kimi.chat.completions.create({
+            model: modelId,
+            messages,
+            tools,
+            tool_choice: "auto",
+          });
+          break;
+        } catch (err: any) {
+          if (err.status === 429 && retries < 3) {
+            retries++;
+            console.warn(`⚠️ Rate limited by NVIDIA API (429). Retrying in 2s (Attempt ${retries}/3)...`);
+            emitAgentEvent(iWalletId, {
+              type: "status",
+              message: `Waiting for API rate limits (Retry ${retries}/3)…`,
+            });
+            await new Promise((r) => setTimeout(r, 2000));
+          } else {
+            throw err;
+          }
+        }
+      }
 
       const message = response.choices[0].message;
 
@@ -153,8 +173,8 @@ export async function processTasks(
         console.log(`💬 [${agent.model}] Task complete:`, message.content);
         if (message.content) {
           emitAgentEvent(iWalletId, {
-            type: "reply",
-            content: message.content,
+            type: "status",
+            message: message.content,
           });
         }
         executionResults.push({
@@ -260,6 +280,29 @@ export async function processTasks(
       name: "transaction",
       result: { digest: exec.digest },
     });
+    
+    // Remember the executed transaction in MemWal
+    try {
+      const memwalKey = process.env.MEMWAL_PRIVATE_KEY ?? process.env.MEMWAL_KEY ?? "";
+      const memwalAccount = process.env.MEMWAL_ACCOUNT_ID ?? process.env.MEMWAL_ACCOUNT ?? "";
+      if (memwalKey && memwalAccount) {
+        const memwalClient = MemWal.create({
+          key: memwalKey,
+          accountId: memwalAccount,
+          serverUrl: process.env.MEMWAL_SERVER_URL ?? "https://relayer.memory.walrus.xyz",
+          namespace: iWalletId,
+        });
+
+        const executedTasks = taskList.map(t => t.task_description).join(", ");
+        const text = `Successfully executed transaction for tasks: ${executedTasks}. On-chain tx digest: ${exec.digest}`;
+        
+        await memwalClient.remember(text);
+        console.log(`🧠 [memwal] remembered execution of tx ${exec.digest}`);
+      }
+    } catch (err: any) {
+      console.warn("[memwal] remember failed:", err.message);
+    }
+
     executionResults.push({
       status: "TX_EXECUTED",
       digest: exec.digest,

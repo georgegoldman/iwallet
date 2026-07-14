@@ -21,10 +21,14 @@ import { EnokiClient } from "@mysten/enoki";
 import dotenv from "dotenv";
 import { agent } from "./agent/controller.ts";
 import { storeZkSession, getZkSession } from "./lib/zklogin-store.ts";
-import { run } from "./lib/db.ts";
+import { run, getDb } from "./lib/db.ts";
 import { bootstrap } from "./agent/bootstrap.ts";
+import { migrate } from "./migration/controller.ts";
+import { Resend } from "resend";
 
 dotenv.config();
+
+const resend = new Resend(process.env.RESEND_API_KEY);
 
 const client = new SuiGrpcClient({
   network: "testnet",
@@ -87,216 +91,47 @@ app.post("/agent/execute", async (c) => {
   });
 });
 
-app.post("/enoki/sponsor", async (c) => {
-  if (!enoki)
-    return c.json(
-      { error: "Enoki not configured (set ENOKI_PRIVATE_API_KEY)" },
-      503,
-    );
-  const {
-    transactionKindBytes,
-    sender,
-    allowedMoveCallTargets,
-    allowedAddresses,
-  } = await c.req.json();
-  if (!transactionKindBytes || !sender) {
-    return c.json(
-      { error: "transactionKindBytes and sender are required" },
-      400,
-    );
-  }
-  try {
-    const resp = await enoki.createSponsoredTransaction({
-      network: ENOKI_NETWORK,
-      transactionKindBytes,
-      sender,
-      allowedMoveCallTargets,
-      allowedAddresses,
-    });
-    return c.json(resp);
-  } catch (e) {
-    return c.json(
-      { error: e instanceof Error ? e.message : "sponsor failed" },
-      400,
-    );
-  }
-});
-
-app.post("/enoki/execute", async (c) => {
-  if (!enoki) return c.json({ error: "Enoki not configured" }, 503);
-  const { digest, signature } = await c.req.json();
-  if (!digest || !signature)
-    return c.json({ error: "digest and signature are required" }, 400);
-  try {
-    const resp = await enoki.executeSponsoredTransaction({ digest, signature });
-    return c.json(resp);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    const detail =
-      (e as any)?.response?.data ??
-      (e as any)?.body ??
-      (e as any)?.cause ??
-      null;
-    console.error("[enoki/execute] ERROR:", msg);
-    console.error("[enoki/execute] detail:", JSON.stringify(detail, null, 2));
-    console.error("[enoki/execute] digest:", digest);
-    console.error(
-      "[enoki/execute] sig scheme byte (base64[0]):",
-      signature.slice(0, 4),
-    );
-    return c.json({ error: msg, detail }, 400);
-  }
-});
-
-app.post("/trades", async (c) => {
-  if (c.req.header("X-IWALLET-API-KEY") !== process.env.API_SECRET) {
-    return c.json({ error: "Unauthorized Access" }, 401);
-  }
-  const parsed = TradeSchema.safeParse(await c.req.json());
-  if (!parsed.success) {
-    return c.json({ error: "Invalid trade", issues: parsed.error.issues }, 400);
-  }
-  return c.json({ ok: true, trade: addTrade(parsed.data) });
-});
-
-app.get("/trades", (c) => {
-  const limit = Number(c.req.query("limit") ?? 50);
-  return c.json({ trades: listTrades(limit) });
-});
-
-app.get("/trades/identity/:id", (c) => {
-  const limit = Number(c.req.query("limit") ?? 50);
-  return c.json({ trades: listTradesByIdentity(c.req.param("id"), limit) });
-});
-
 app.get("/health-check", (c) => {
   return c.json({ status: "ok" });
 });
 
-app.post("/v1/zklogin/salt", async (c) => {
-  const { token } = await c.req.json();
-  if (!token) return c.json({ error: "token required" }, 400);
-  const [, payloadB64] = (token as string).split(".");
-  let sub: string;
+app.post("/waitlist", async (c) => {
   try {
-    const payload = JSON.parse(
-      Buffer.from(payloadB64, "base64url").toString("utf8"),
-    );
-    sub = payload.sub;
-    if (!sub) throw new Error("no sub");
-  } catch {
-    return c.json({ error: "Invalid JWT" }, 400);
-  }
-  const secret =
-    process.env.ZK_SALT_SECRET ?? process.env.API_SECRET ?? "dev-salt-key";
-  const hmac = crypto.createHmac("sha256", secret).update(sub).digest();
-  const salt = BigInt("0x" + hmac.slice(0, 16).toString("hex")).toString();
-  return c.json({ salt });
-});
+    const { email } = await c.req.json();
+    if (!email) return c.json({ error: "Email is required" }, 400);
 
-app.post("/v1/zklogin/proof", async (c) => {
-  const body = await c.req.json();
-  const upstream = await fetch("https://prover-dev.mystenlabs.com/v1", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = await upstream.json();
-  if (!upstream.ok) {
-    console.error("[zkLogin] prover error:", data);
-    return c.json(data, upstream.status as any);
-  }
-  return c.json(data);
-});
+    const db = getDb();
+    const existing = await db.collection("waitlist").findOne({ email });
+    if (existing) {
+      return c.json({ error: "Email already registered" }, 400);
+    }
 
-app.post("/v1/auth/zklogin/store", async (c) => {
-  const body = await c.req.json();
-  const {
-    jwt,
-    ephemeralPrivKey,
-    maxEpoch,
-    randomness,
-    salt,
-    address,
-    zkProof,
-  } = body;
-  if (
-    !jwt ||
-    !ephemeralPrivKey ||
-    !maxEpoch ||
-    !randomness ||
-    !salt ||
-    !address ||
-    !zkProof
-  ) {
-    return c.json({ error: "Missing required fields" }, 400);
-  }
-  const agentId = storeZkSession({
-    jwt,
-    ephemeralPrivKey,
-    maxEpoch,
-    randomness,
-    salt,
-    address,
-    zkProof,
-    storedAt: Date.now(),
-  });
-  console.log(`[zkLogin] Session stored for ${address} → agentId=${agentId}`);
-  return c.json({ agentId, address });
-});
+    await db.collection("waitlist").insertOne({ email, createdAt: new Date() });
 
-app.get("/v1/auth/zklogin/session/:agentId", requireApiKey, (c) => {
-  const session = getZkSession(c.req.param("agentId"));
-  if (!session) return c.json({ error: "Session not found or expired" }, 404);
-  return c.json(session);
-});
+    if (process.env.RESEND_API_KEY) {
+      const { data, error } = await resend.emails.send({
+        from: "iWallet <onboarding@resend.dev>",
+        to: email,
+        subject: "Welcome to the iWallet Waitlist!",
+        html: "<p>Thank you for joining the iWallet waitlist. We will notify you when we are ready for launch.</p>",
+      });
+      if (error) {
+        console.error("Resend Delivery Failed:", error);
+        return c.json({ error: error.message || "Resend Delivery Failed" }, 500);
+      } else {
+        console.log("Resend Email Sent:", data);
+      }
+    }
 
-app.post("/v1/zklogin/prepare-tx", async (c) => {
-  const { txKindBytes, sender } = await c.req.json();
-  if (!txKindBytes || !sender) {
-    return c.json({ error: "txKindBytes and sender are required" }, 400);
-  }
-  try {
-    const sponsor = getSponsorKeypair();
-    const sponsorAddress = sponsor.getPublicKey().toSuiAddress();
-    const tx = Transaction.fromKind(txKindBytes);
-    tx.setSender(sender);
-    tx.setGasOwner(sponsorAddress);
-    tx.setGasBudget(10_000_000);
-    const txBytes = await tx.build({ client: jsonClient as any });
-    return c.json({ txBytes: toBase64(txBytes) });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error("[zklogin/prepare-tx]", msg);
-    return c.json({ error: msg }, 500);
-  }
-});
-
-app.post("/v1/zklogin/execute-sponsored", async (c) => {
-  const { txBytes, userSignature } = await c.req.json();
-  if (!txBytes || !userSignature) {
-    return c.json({ error: "txBytes and userSignature are required" }, 400);
-  }
-  try {
-    const sponsor = getSponsorKeypair();
-    const { signature: sponsorSig } = await sponsor.signTransaction(
-      fromBase64(txBytes),
-    );
-    const result = await jsonClient.executeTransactionBlock({
-      transactionBlock: txBytes,
-      signature: [userSignature, sponsorSig],
-      options: { showObjectChanges: true, showEffects: true },
-    });
-    console.log("[zklogin/execute-sponsored] digest:", result.digest);
-    return c.json(result);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error("[zklogin/execute-sponsored]", msg);
-    return c.json({ error: msg }, 500);
+    return c.json({ success: true });
+  } catch (err: any) {
+    console.error("Waitlist error:", err);
+    return c.json({ error: "Internal server error" }, 500);
   }
 });
 
 app.route("/v1/agent", agent);
+app.route("/api", migrate);
 
 // ── CRITICAL FIX: create raw HTTP server so Socket.IO can attach ──
 const listener = getRequestListener(app.fetch); // ← .fetch

@@ -123,7 +123,10 @@ export class AgentService {
   async linkAgent(b: { objectId: string; agent: AgentConfig }) {
     await this._db()
       .collection("witnesses")
-      .updateOne({ objectId: b.objectId }, { $set: { agent: b.agent } });
+      .updateOne(
+        { $or: [{ objectId: b.objectId }, { v2ObjectId: b.objectId }] },
+        { $set: { agent: b.agent } },
+      );
   }
 
   async executeAgentPrompt(
@@ -132,7 +135,7 @@ export class AgentService {
     identityHash: string,
   ) {
     const rec = await this._db().collection("witnesses").findOne({
-      objectId: iWalletId,
+      $or: [{ objectId: iWalletId }, { v2ObjectId: iWalletId }],
     });
 
     if (!rec?.agent) throw new Error("No agent linked to this iWallet");
@@ -149,15 +152,12 @@ export class AgentService {
       };
     }
 
-    // The iWallet OBJECT holds the funds — query coins owned by this objectId
-    // const walletAddress = rec.objectId as string;
     if (!iWalletId) throw new Error("iWallet has no objectId");
 
     const rawResults = await processTasks(
       prompt,
       taskResult.tasks,
       iWalletId,
-      // walletAddress, // ← iWallet object ID (the actual coin holder)
       rec.agent,
     );
 
@@ -181,7 +181,19 @@ export class AgentService {
             : (r.result ?? r.content ?? "Executed"),
     }));
 
-    const message = this.buildSummary(prompt, rawResults, txExecuted);
+    // Log raw jargon results to MongoDB for debugging
+    await this._db().collection("agent_debug_logs").insertOne({
+      iWalletId,
+      prompt,
+      identityHash,
+      agentModel: rec.agent.model,
+      rawResults,
+      timestamp: new Date(),
+    });
+
+    // Import and use generateFriendlySummary
+    const { generateFriendlySummary } = await import("./router.ts");
+    const message = await generateFriendlySummary(prompt, rawResults, txExecuted);
 
     return {
       message,
@@ -189,32 +201,5 @@ export class AgentService {
       results,
       requires_confirmation: false,
     };
-  }
-
-  private buildSummary(
-    prompt: string,
-    rawResults: any[],
-    txExecuted?: any,
-  ): string {
-    const tools = rawResults.filter((r: any) => r.status === "EXECUTED");
-
-    if (txExecuted) {
-      return `Done. Transaction submitted: ${txExecuted.digest.slice(0, 16)}…`;
-    }
-
-    if (tools.length > 0) {
-      const last = tools[tools.length - 1];
-      if (last.result?.status === "staged_in_ptb") {
-        return `Staged ${last.functionName} in the transaction block.`;
-      }
-      return `Completed ${tools.length} step(s) successfully.`;
-    }
-
-    const completed = rawResults.find((r: any) => r.status === "COMPLETE");
-    if (completed?.content) {
-      return completed.content;
-    }
-
-    return "Request processed.";
   }
 }

@@ -25,7 +25,7 @@ export const metadata: Metadata = {
   description:
     "Create, fund, monitor, and audit iWallets for existing AI agents on Sui without exposing private keys.",
   icons: {
-    icon: "/mascot.jpeg",
+    icon: "/favicon.svg",
   },
 };
 
@@ -37,16 +37,11 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head />
-      <body className={`${roboto.variable} ${syncopate.variable} font-sans flex min-h-screen flex-col overflow-hidden`}>
+      <body className={`${roboto.variable} ${syncopate.variable} font-sans flex min-h-screen flex-col overflow-x-hidden`}>
         <Providers>
-          <RequireAuth />
-          <div className="flex flex-col lg:flex-row h-screen w-full">
-            <Navbar />
-            <div className="flex-1 h-full overflow-y-auto relative">
-              {children}
-              <Toaster position="bottom-right" richColors />
-              <Footer />
-            </div>
+          <div className="flex-1 w-full relative">
+            {children}
+            <Toaster position="bottom-right" richColors />
           </div>
         </Providers>
       </body>

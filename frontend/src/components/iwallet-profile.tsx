@@ -23,7 +23,7 @@ import { AgentTradeFeed } from "@/components/agent-trade-feed";
 import { toast } from "sonner";
 import { io } from "socket.io-client";
 import { AgentConfig, AgentConfigPanel } from "@/components/agent-config-panel";
-import { PolicyTab } from "@/components/policy-tab";
+import { FundIWalletPanel } from "@/components/fund-iwallet-panel";
 import { AgentTab } from "@/components/agent-tab";
 import {
   useCurrentAccount,
@@ -31,12 +31,18 @@ import {
 } from "@mysten/dapp-kit";
 import { Transaction } from "@mysten/sui/transactions";
 
+import {
+  discoverOwnedIdentities,
+  listIdentities,
+} from "@/lib/sui-client";
 import type {
   ActivityItem,
   CoinHolding,
   IdentityProfile,
   PolicyView,
 } from "@/lib/sui-client";
+import { usePasskeyOwner } from "@/lib/use-passkey-owner";
+import { getLocalIdentityIds } from "@/lib/local-identities";
 import { SUI_NETWORK } from "@/lib/sui-config";
 import {
   HiOutlineClock,
@@ -55,7 +61,6 @@ const SUI_TYPE =
 
 const tabs = [
   "Portfolio",
-  "Policy",
   "Agent",
   "Agent Memory",
   "Agent Trades",
@@ -91,6 +96,8 @@ const TOOL_ICONS: Record<string, string> = {
   cancelAllOrders: "cancel",
   modifyOrder: "edit",
   addDeepPricePoint: "add_chart",
+};
+
 // ─── Types ───
 
 type ChatMessage = {
@@ -152,16 +159,48 @@ function AgentAvatar({
 export function IWalletProfile({
   profile,
   activity,
+  activeTab,
 }: {
   profile: IdentityProfile;
   activity: ActivityItem[];
+  activeTab: string;
 }) {
-  const [tab, setTab] = useState<(typeof tabs)[number]>("Portfolio");
+  const tab = activeTab;
   const [copied, setCopied] = useState(false);
 
   const [agent, setAgent] = useState<AgentConfig | null>(null);
   const [agentLoaded, setAgentLoaded] = useState(false);
   const [showAgentConfig, setShowAgentConfig] = useState(false);
+  const [showFundPanel, setShowFundPanel] = useState(false);
+
+  // Dropdown state
+  const account = useCurrentAccount();
+  const passkey = usePasskeyOwner();
+  const ownerAddress = account?.address ?? passkey ?? null;
+  const [wallets, setWallets] = useState<{ objectId: string; name: string }[]>([]);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    if (!ownerAddress) return;
+    const localIds = getLocalIdentityIds();
+    discoverOwnedIdentities(ownerAddress).then((discovered) => {
+      const all = Array.from(new Set([...localIds, ...discovered]));
+      listIdentities(all).then((identities) => {
+        setWallets(identities.map(i => ({ objectId: i.objectId, name: i.name })));
+      });
+    });
+  }, [ownerAddress]);
 
   function loadAgent() {
     fetch(`${BACKEND}/v1/agent/${profile.objectId}`)
@@ -198,7 +237,40 @@ export function IWalletProfile({
           <div className="bg-elevated text-accent grid h-6 w-6 place-items-center rounded-lg text-sm">
             <HiOutlineWallet />
           </div>
-          <span className="text-ink font-semibold">{profile.name}</span>
+          
+          <div className="relative" ref={dropdownRef}>
+            <button
+              onClick={() => setDropdownOpen(!dropdownOpen)}
+              className="text-ink font-semibold flex items-center gap-1 hover:text-accent transition-colors"
+            >
+              {profile.name}
+              <svg className="w-3 h-3 text-dim" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+            
+            {dropdownOpen && (
+              <div className="absolute top-full left-0 mt-2 w-48 bg-canvas border border-border rounded-xl shadow-lg py-2 z-50">
+                <div className="px-3 pb-2 mb-2 border-b border-border text-[0.65rem] uppercase tracking-wider text-dim font-semibold">
+                  Switch iWallet
+                </div>
+                {wallets.length > 0 ? (
+                  wallets.map((w) => (
+                    <Link
+                      key={w.objectId}
+                      href={`/iwallets/${w.objectId}?tab=${tab}`}
+                      onClick={() => setDropdownOpen(false)}
+                      className={`block px-4 py-2 text-sm transition-colors ${w.objectId === profile.objectId ? "text-accent bg-accent/5 font-medium" : "text-muted hover:text-ink hover:bg-elevated"}`}
+                    >
+                      {w.name}
+                    </Link>
+                  ))
+                ) : (
+                  <div className="px-4 py-2 text-sm text-dim">Loading...</div>
+                )}
+              </div>
+            )}
+          </div>
           <span
             className={`rounded-full border px-2 py-0.5 text-[0.6rem] font-medium ${
               funded
@@ -250,14 +322,15 @@ export function IWalletProfile({
           </span>
 
           <span className="text-dim hidden sm:inline">·</span>
-          <span className="text-dim hidden font-mono sm:inline">
+          <span className="text-dim hidden sm:inline">
             agent{" "}
             {agentLoaded ? (
               <button
                 onClick={() => setShowAgentConfig(true)}
-                className="text-accent hover:underline"
+                className={`font-semibold hover:opacity-80 transition-opacity ${agent ? "text-accent" : "text-ink"}`}
+                title="Click to configure agent"
               >
-                {agent ? 1 : 0}
+                {agent ? agent.name : "0"}
               </button>
             ) : (
               <span className="opacity-50">...</span>
@@ -266,37 +339,18 @@ export function IWalletProfile({
 
           <span className="flex-1" />
 
-          <Link
-            href={`/iwallets/${profile.objectId}/fund`}
+          <button
+            onClick={() => setShowFundPanel(true)}
             className="border-border text-ink hover:border-accent/40 hover:text-accent rounded-full border px-3 py-1 font-medium"
           >
             + Fund
-          </Link>
+          </button>
         </div>
       </section>
 
       <section className="border-border bg-surface rounded-[2.4rem] border p-5 sm:p-7">
-        <div className="border-border flex flex-wrap gap-2 border-b pb-4">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`rounded-full px-4 py-2 text-sm font-medium transition ${
-                t === tab
-                  ? "bg-accent text-on-accent"
-                  : "text-muted hover:text-ink"
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-5">
+        <div className="mt-2">
           {tab === "Portfolio" && <PortfolioTab coins={profile.coins} />}
-          {tab === "Policy" && (
-            <PolicyTab policy={profile.policy} iWalletId={profile.objectId} />
-          )}
           {tab === "Agent" && (
             <AgentTab
               iWalletId={profile.objectId}
@@ -317,22 +371,42 @@ export function IWalletProfile({
 
       {/* Agent config modal */}
       {showAgentConfig && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
-          onClick={() => setShowAgentConfig(false)}
-        >
-          <div
-            className="w-full max-w-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-2xl px-5 relative">
+            <button
+              onClick={() => setShowAgentConfig(false)}
+              className="absolute -top-12 right-5 grid h-10 w-10 place-items-center rounded-full bg-surface border border-border text-ink hover:bg-elevated transition-colors z-[101]"
+            >
+              ✕
+            </button>
             <AgentConfigPanel
               objectId={profile.objectId}
               currentAgent={agent}
-              onLinked={() => {
+              policy={profile.policy}
+              onLinked={(newAgent) => {
+                setAgent(newAgent);
                 setShowAgentConfig(false);
-                loadAgent();
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Fund modal */}
+      {showFundPanel && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-2xl px-5 relative">
+            <button
+              onClick={() => setShowFundPanel(false)}
+              className="absolute -top-12 right-5 grid h-10 w-10 place-items-center rounded-full bg-surface border border-border text-ink hover:bg-elevated transition-colors z-[101]"
+            >
+              ✕
+            </button>
+            <div className="bg-canvas border border-border rounded-[2.4rem] p-6 sm:p-8 shadow-xl max-h-[90vh] overflow-y-auto">
+              <h2 className="text-2xl font-bold text-ink mb-2">Fund iWallet</h2>
+              <p className="text-muted text-sm mb-6">Top up your iWallet&apos;s spending capacity — a normal SUI transfer, no CLI.</p>
+              <FundIWalletPanel id={profile.objectId} />
+            </div>
           </div>
         </div>
       )}

@@ -1,40 +1,46 @@
-import 'dotenv/config'; // Shortcut for import and config() call
-import { Transaction } from '@mysten/sui/transactions';
+import "dotenv/config";
+import { Transaction } from "@mysten/sui/transactions";
+import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { SuiJsonRpcClient, getJsonRpcFullnodeUrl } from "@mysten/sui/jsonRpc";
 
+const PACKAGE_ID =
+  "0xd8f90f8291549baf4821bc7fc3fd49825e41a676fa8fdbe3927fc31c6e2e7666";
+const IDENTITY_ID =
+  "0xf18e37b4d7c9fba134a3e0858c9a75833ba19ead2dd9c42072163677642eb8fe";
+const REGISTRY_ID =
+  "0x0a18dcba6969f5919000ed3865f2d3ab973ea5090b01c2a72aafa502b0a9fb21";
+const UPGRADE_CAP =
+  "0x68f6fbdb0485af4ec1c0fe82688e49beb26cb5404f550f06586993b0dae4dd65";
 
-// OR
-import * as dotenv from 'dotenv';
-import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
-import { SuiGrpcClient } from '@mysten/sui/grpc';
-import { log } from 'console';
-dotenv.config();
+// replace with actual initialSharedVersion from: sui client object <REGISTRY_ID> --json
+const REGISTRY_INITIAL_SHARED_VERSION = 1;
 
-const PK = process.env.pk as string;
-
-const client = new SuiGrpcClient({
+const keypair = Ed25519Keypair.fromSecretKey(process.env.pk as string);
+const client = new SuiJsonRpcClient({
+  url: getJsonRpcFullnodeUrl("testnet"),
   network: "testnet",
-  baseUrl: 'https://fullnode.testnet.sui.io:443',
-})
-
-
-
-
-
+});
 const tx = new Transaction();
-const [addr] = tx.moveCall({
-  package: "0xcec778af408d690baaf8c2b3ddd6cc5cdd09647e420f271a35868105b070bcb2",
-  module: "prototype",
-  function: "get_iidentity_v2",
-  typeArguments: ["0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC"],
-  arguments: [tx.object("0x797bc83b6acecfddd7a4dba71077a76db4c611b3c6237dfd7f954d58d3984f80")]
-})
 
+const identityObj = tx.object(IDENTITY_ID);
+const identityVec = tx.makeMoveVec({
+  type: `${PACKAGE_ID}::prototype::IIdentity<0x2::sui::SUI>`,
+  elements: [identityObj],
+});
 
+tx.moveCall({
+  target: `${PACKAGE_ID}::prototype::migrate_identity`,
+  typeArguments: ["0x2::sui::SUI"],
+  arguments: [identityVec, tx.object(REGISTRY_ID), tx.object(UPGRADE_CAP)],
+});
 
 const result = await client.signAndExecuteTransaction({
   transaction: tx,
-  signer: Ed25519Keypair.fromSecretKey(PK?.toString()),
-  include: {objectTypes: true}
-})
+  signer: keypair,
+  options: {
+    showEffects: true,
+    showObjectChanges: true,
+  },
+});
 
-const returnBytes = result
+console.log(JSON.stringify(result, null, 2));

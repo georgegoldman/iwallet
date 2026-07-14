@@ -122,6 +122,14 @@ export const ToolRegistry: Record<string, ToolEntry> = {
     execute: executeDefiFunction,
     label: (r) => `Manager balance: ${r?.balance || 0} ${r?.coinType || ""}.`,
   },
+  checkAllManagerBalances: {
+    execute: executeDefiFunction,
+    label: (r) => `Found balances for ${Array.isArray(r) ? r.length : 0} coins.`,
+  },
+  getAllWalletBalances: {
+    execute: executeDefiFunction,
+    label: (r) => `Found ${Array.isArray(r) ? r.length : 0} wallet coin balances.`,
+  },
   getBalanceManagerIds: {
     execute: executeDefiFunction,
     label: (r) => `Found ${Array.isArray(r) ? r.length : 0} balance managers.`,

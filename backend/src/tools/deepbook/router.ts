@@ -101,8 +101,8 @@ Examples:
 2. "Get mid price of DEEP_SUI and swap 10 SUI for DEEP" →
    { "required_task": ["MID_PRICE","SWAP_EXACT_BASE_FOR_QUOTE"], "tasks": [{"task":"MID_PRICE","description":"Get mid price of DEEP_SUI","extracted_params":{"poolKey":"DEEP_SUI"}},{"task":"SWAP_EXACT_BASE_FOR_QUOTE","description":"Swap 10 SUI for DEEP","extracted_params":{"poolKey":"DEEP_SUI","amount":"10"}}], "execution_order":"parallel", "requires_confirmation":true }
 
-3. "What pools are available on mainnet?" →
-   { "required_task": ["GET_AVAILABLE_POOLS"], "tasks": [{"task":"GET_AVAILABLE_POOLS","description":"List available pools on mainnet","extracted_params":{"network":"mainnet"}}], "execution_order":"parallel", "requires_confirmation":false }`;
+3. "What pools are available on testnet?" →
+   { "required_task": ["GET_AVAILABLE_POOLS"], "tasks": [{"task":"GET_AVAILABLE_POOLS","description":"List available pools on testnet","extracted_params":{"network":"testnet"}}], "execution_order":"parallel", "requires_confirmation":false }`;
 
 export async function semanticRouter(
   userPrompt: string,

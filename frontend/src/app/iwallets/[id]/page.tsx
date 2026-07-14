@@ -7,10 +7,14 @@ import { getActivity, getProfile } from "@/lib/sui-client";
 
 export default async function IWalletDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const { id } = await params;
+  const search = await searchParams;
+  const tab = typeof search.tab === "string" ? search.tab : "Agent";
   const [profile, activity] = await Promise.all([
     getProfile(id),
     getActivity(id),
@@ -52,7 +56,7 @@ export default async function IWalletDetailPage({
 
   return (
     <AppShell>
-      <IWalletProfile profile={profile} activity={activity} />
+      <IWalletProfile profile={profile} activity={activity} activeTab={tab} />
     </AppShell>
   );
 }

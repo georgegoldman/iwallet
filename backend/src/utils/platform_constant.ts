@@ -3,7 +3,10 @@ import dotenv from "dotenv";
 dotenv.config();
 
 export const SUIN_PARENT_NFT_ID = process.env.SUINS_ADDRESS as string;
-export const PACKAGE_ID = process.env.PACKAGE_ID as string;
+export const PACKAGE_ID = (process.env.PACKAGE_ID_V4 || process.env.PACKAGE_ID) as string;
+export const REGISTRY_ID = process.env.REGISTRY_ID as string;
+export const UPGRADE_CAP = process.env.UPGRADE_CAP as string;
+
 export const MONGODB_URI = process.env.MONGODB_URI as string;
 // src/utils/constants.ts
 export const VK_BYTES_HEX =

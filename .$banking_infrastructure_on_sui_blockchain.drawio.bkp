@@ -1,0 +1,73 @@
+<mxfile host="Electron" agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.7.8 Chrome/128.0.6613.36 Electron/32.0.1 Safari/537.36" version="24.7.8">
+  <diagram name="Page-1" id="oXv7nfdcKY5yV_8cFSMj">
+    <mxGraphModel dx="1114" dy="576" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="850" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-8" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;curved=1;" edge="1" parent="1" source="c3M3fxeh34qtiqyFjkpq-1" target="c3M3fxeh34qtiqyFjkpq-5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-9" value="&lt;span style=&quot;font-size: 16px;&quot;&gt;create a pool of funds&lt;/span&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];" vertex="1" connectable="0" parent="c3M3fxeh34qtiqyFjkpq-8">
+          <mxGeometry x="-0.3333" y="7" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-1" value="" style="shape=mxgraph.signs.travel.bank;html=1;pointerEvents=1;fillColor=#000000;strokeColor=none;verticalLabelPosition=bottom;verticalAlign=top;align=center;" vertex="1" parent="1">
+          <mxGeometry x="330" y="260" width="99" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;curved=1;" edge="1" parent="1" source="c3M3fxeh34qtiqyFjkpq-2" target="c3M3fxeh34qtiqyFjkpq-1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-4" value="&lt;font style=&quot;font-size: 16px;&quot;&gt;Deposit funds&lt;/font&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];" vertex="1" connectable="0" parent="c3M3fxeh34qtiqyFjkpq-3">
+          <mxGeometry x="-0.2793" y="-20" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-2" value="" style="image;html=1;image=img/lib/clip_art/finance/Coins_128x128.png" vertex="1" parent="1">
+          <mxGeometry x="80" y="30" width="80" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-5" value="" style="shadow=0;dashed=0;html=1;labelPosition=center;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.veeam.3d.resource_pool;" vertex="1" parent="1">
+          <mxGeometry x="450" y="90" width="56" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-10" value="" style="verticalLabelPosition=bottom;sketch=0;html=1;fillColor=#282828;strokeColor=none;verticalAlign=top;pointerEvents=1;align=center;shape=mxgraph.cisco_safe.people_places_things_icons.icon1;" vertex="1" parent="1">
+          <mxGeometry x="889" y="240" width="158.1" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-14" value="" style="html=1;verticalLabelPosition=bottom;align=center;labelBackgroundColor=#ffffff;verticalAlign=top;strokeWidth=2;strokeColor=#0080F0;shadow=0;dashed=0;shape=mxgraph.ios7.icons.calculator;" vertex="1" parent="1">
+          <mxGeometry x="570" y="425" width="64" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-15" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.475;entryDx=0;entryDy=0;entryPerimeter=0;curved=1;" edge="1" parent="1" source="c3M3fxeh34qtiqyFjkpq-1" target="c3M3fxeh34qtiqyFjkpq-14">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="400" y="463" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-17" value="&lt;font style=&quot;font-size: 16px;&quot;&gt;Calculate Interest&lt;/font&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];" vertex="1" connectable="0" parent="c3M3fxeh34qtiqyFjkpq-15">
+          <mxGeometry x="0.1986" y="19" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-25" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;" edge="1" parent="1" source="c3M3fxeh34qtiqyFjkpq-18" target="c3M3fxeh34qtiqyFjkpq-10">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-18" value="" style="shape=mxgraph.signs.travel.cashier;html=1;pointerEvents=1;fillColor=#000000;strokeColor=none;verticalLabelPosition=bottom;verticalAlign=top;align=center;" vertex="1" parent="1">
+          <mxGeometry x="690" y="220" width="99" height="99" as="geometry" />
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-24" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;curved=1;" edge="1" parent="1" source="c3M3fxeh34qtiqyFjkpq-1" target="c3M3fxeh34qtiqyFjkpq-18">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="570" y="303" />
+              <mxPoint x="570" y="310" />
+              <mxPoint x="690" y="310" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c3M3fxeh34qtiqyFjkpq-26" value="&lt;font style=&quot;font-size: 16px;&quot;&gt;Payout&lt;/font&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];" vertex="1" connectable="0" parent="c3M3fxeh34qtiqyFjkpq-24">
+          <mxGeometry x="-0.3776" y="-3" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

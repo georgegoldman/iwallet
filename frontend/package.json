@@ -11,6 +11,7 @@
   "dependencies": {
     "@dicebear/core": "^10.3.0",
     "@dicebear/styles": "^10.2.0",
+    "@lottiefiles/react-lottie-player": "^3.6.0",
     "@mysten/dapp-kit": "^1.0.6",
     "@mysten/deepbook-v3": "^1.2.1",
     "@mysten/enoki": "^1.1.0",

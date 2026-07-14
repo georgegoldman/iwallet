@@ -33,7 +33,7 @@ dotenv.config();
 const NETWORK: "testnet" | "" =
   (process.env.SUI_NETWORK as "testnet" | "") ?? "testnet";
 
-const IWALLET_PACKAGE = process.env.PACKAGE_ID!;
+const IWALLET_PACKAGE = process.env.PACKAGE_ID_V4 || process.env.PACKAGE_ID!;
 const SUI_TYPE = "0x2::sui::SUI";
 const CLOCK = "0x6";
 
@@ -186,6 +186,28 @@ export async function checkManagerBalance(
   balance: number;
 }> {
   return await grpcClient.deepbook.checkManagerBalance(managerKey, coinKey);
+}
+
+/*
+Use checkAllManagerBalances to check the balances of all available coins in a balance manager.
+Parameters
+  managerKey: String that identifies the balance manager to query.
+*/
+export async function checkAllManagerBalances(
+  managerKey: string,
+): Promise<{ coinType: string; balance: number }[]> {
+  const coins = await getAvailableCoins();
+  const results = await Promise.all(
+    coins.map(async (coinKey) => {
+      try {
+        const res = await checkManagerBalance(managerKey, coinKey);
+        return { coinType: coinKey, balance: res.balance };
+      } catch (e) {
+        return { coinType: coinKey, balance: 0 };
+      }
+    }),
+  );
+  return results.filter((r) => r.balance > 0);
 }
 
 /*
@@ -820,6 +842,52 @@ export async function getWalletCoins(
   }));
 }
 
+export async function getAllWalletBalances(
+  walletAddress: string,
+): Promise<Array<{ coinType: string; stagedBalance: string; pendingBalance: string; totalBalance: string }>> {
+  const res = await jsonClient.getObject({ id: walletAddress, options: { showContent: true } });
+  const content = res.data?.content;
+  const bagId = (content as any)?.fields?.staged_balances?.fields?.id?.id;
+  
+  const coinMap: Record<string, { staged: bigint; pending: bigint }> = {};
+
+  if (bagId) {
+    let hasNextPage = true;
+    let cursor: string | null = null;
+    while (hasNextPage) {
+      const dfs = await jsonClient.getDynamicFields({ parentId: bagId, cursor }) as any;
+      for (const df of dfs.data) {
+        if (!df.name || typeof df.name.value !== "string") continue;
+        const coinType = df.name.value;
+        try {
+          const fieldObj = await jsonClient.getDynamicFieldObject({ parentId: bagId, name: df.name });
+          const balanceValue = (fieldObj.data?.content as any)?.fields?.value;
+          if (balanceValue) {
+            coinMap[coinType] = { staged: BigInt(balanceValue), pending: 0n };
+          }
+        } catch { /* ignore */ }
+      }
+      hasNextPage = dfs.hasNextPage;
+      cursor = dfs.nextCursor;
+    }
+  }
+
+  const pendingBalances = await jsonClient.getAllBalances({ owner: walletAddress });
+  for (const b of pendingBalances) {
+    if (!coinMap[b.coinType]) {
+      coinMap[b.coinType] = { staged: 0n, pending: 0n };
+    }
+    coinMap[b.coinType].pending += BigInt(b.totalBalance);
+  }
+
+  return Object.entries(coinMap).map(([coinType, balances]) => ({
+    coinType,
+    stagedBalance: balances.staged.toString(),
+    pendingBalance: balances.pending.toString(),
+    totalBalance: (balances.staged + balances.pending).toString()
+  }));
+}
+
 export async function agentWithdraw(
   tx: Transaction,
   iWalletId: string,
@@ -843,12 +911,9 @@ export async function agentWithdraw(
 
   const key = coinType;
 
-  // ── Stage any receivable coins (fetch via getOwnedObjects — works for shared object owners) ──
   const { data: ownedObjects } = await jsonClient.getOwnedObjects({
     owner: iWalletId,
-    filter: {
-      StructType: `0x2::coin::Coin<${coinType}>`,
-    },
+    filter: { StructType: `0x2::coin::Coin<${coinType}>` },
     options: { showOwner: true },
   });
 
@@ -856,23 +921,21 @@ export async function agentWithdraw(
     throw new Error(`no receivable ${coinType} coin on the iWallet object`);
   }
 
-  for (const obj of ownedObjects) {
-    if (!obj.data) continue;
+  // Pass first coin directly as opt_sent_coin — withdraw_with_proof
+  // internally calls receive_coin which stages it, then splits and returns it
+  const obj = ownedObjects[0].data!;
+  const receiving = tx.receivingRef({
+    objectId: obj.objectId,
+    version: obj.version,
+    digest: obj.digest,
+  });
 
-    const receiving = tx.receivingRef({
-      objectId: obj.data.objectId,
-      version: obj.data.version,
-      digest: obj.data.digest,
-    });
+  const optSentCoin = tx.moveCall({
+    target: "0x1::option::some",
+    typeArguments: [`0x2::transfer::Receiving<0x2::coin::Coin<${coinType}>>`],
+    arguments: [receiving],
+  });
 
-    tx.moveCall({
-      target: `${IWALLET_PACKAGE}::prototype::receive_and_stage`,
-      typeArguments: [coinType],
-      arguments: [tx.object(iWalletId), tx.pure.string(key), receiving],
-    });
-  }
-
-  // ── ZK proof withdrawal ──
   const [coin] = tx.moveCall({
     target: `${IWALLET_PACKAGE}::prototype::withdraw_with_proof`,
     typeArguments: [coinType],
@@ -882,12 +945,7 @@ export async function agentWithdraw(
       tx.pure.vector("u8", Array.from(publicInputsBytes)),
       tx.pure.vector("u8", Array.from(nonce)),
       tx.pure.u64(BigInt(amount)),
-      tx.moveCall({
-        target: "0x1::option::none",
-        typeArguments: [
-          `0x2::transfer::Receiving<0x2::coin::Coin<${coinType}>>`,
-        ],
-      }),
+      optSentCoin,
       tx.pure.address(address),
       tx.pure.string(key),
       tx.object(CLOCK),

@@ -1,5 +1,5 @@
-import { getIdentity, listIdentities, discoverOwnedIdentities } from "./src/lib/sui-client.ts";
-import { IWALLET_PACKAGE_ID } from "./src/lib/sui-config.ts";
+import { getIdentity, listIdentities, discoverOwnedIdentities } from "./src/lib/sui-client";
+import { IWALLET_PACKAGE_ID } from "./src/lib/sui-config";
 
 async function main() {
   console.log("IWALLET_PACKAGE_ID in config:", IWALLET_PACKAGE_ID);

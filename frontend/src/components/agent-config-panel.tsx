@@ -8,8 +8,13 @@ import {
   HiOutlineCheckCircle,
   HiOutlineLink,
   HiOutlineShieldCheck,
+  HiOutlineAdjustmentsHorizontal,
+  HiOutlineArrowLeft,
 } from "react-icons/hi2";
+import Link from "next/link";
 import { AnimatedHoverText } from "@/components/animated-hover-text";
+import { PolicyTab } from "@/components/policy-tab";
+import type { PolicyView } from "@/lib/sui-client";
 
 export type AgentConfig = {
   type: string;
@@ -51,10 +56,12 @@ const AGENTS = [
 export function AgentConfigPanel({
   objectId,
   currentAgent,
+  policy,
   onLinked,
 }: {
   objectId: string;
   currentAgent?: AgentConfig | null;
+  policy?: PolicyView | null;
   onLinked?: (agent: AgentConfig) => void;
 }) {
   const [selected, setSelected] = useState<string | null>(
@@ -106,6 +113,25 @@ export function AgentConfigPanel({
     } finally {
       setSaving(false);
     }
+  }
+
+  const [isUpdatingPolicy, setIsUpdatingPolicy] = useState(false);
+
+  if (isUpdatingPolicy) {
+    return (
+      <section className="border-border bg-surface rounded-[1.9rem] border p-5 sm:p-6">
+        <div className="mb-6 flex items-center gap-3">
+          <button
+            onClick={() => setIsUpdatingPolicy(false)}
+            className="grid h-8 w-8 place-items-center rounded-full bg-elevated text-ink hover:bg-border transition-colors"
+          >
+            <HiOutlineArrowLeft />
+          </button>
+          <h2 className="text-ink text-xl font-medium">Update Policy</h2>
+        </div>
+        <PolicyTab policy={policy ?? null} iWalletId={objectId} />
+      </section>
+    );
   }
 
   return (
@@ -185,23 +211,32 @@ export function AgentConfigPanel({
             ))}
           </div>
         </div>
-        <button
-          onClick={onSave}
-          disabled={saving || !selected}
-          data-hover-trigger
-          className="bg-accent text-on-accent hover:bg-accent-soft inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm font-semibold disabled:opacity-40"
-        >
-          {saved ? <HiOutlineCheckCircle /> : <HiOutlineLink />}
-          <AnimatedHoverText>
-            {saving
-              ? "Linking…"
-              : saved
-                ? "Linked"
-                : currentAgent
-                  ? "Update agent"
-                  : "Link agent"}
-          </AnimatedHoverText>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsUpdatingPolicy(true)}
+            className="border-border text-ink hover:border-accent/40 hover:text-accent inline-flex items-center gap-1.5 rounded-full border px-4 py-3 text-sm font-semibold transition"
+          >
+            <HiOutlineAdjustmentsHorizontal className="text-lg" />
+            Update policy
+          </button>
+          <button
+            onClick={onSave}
+            disabled={saving || !selected}
+            data-hover-trigger
+            className="bg-accent text-on-accent hover:bg-accent-soft inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm font-semibold disabled:opacity-40"
+          >
+            {saved ? <HiOutlineCheckCircle /> : <HiOutlineLink />}
+            <AnimatedHoverText>
+              {saving
+                ? "Linking…"
+                : saved
+                  ? "Linked"
+                  : currentAgent
+                    ? "Update agent"
+                    : "Link agent"}
+            </AnimatedHoverText>
+          </button>
+        </div>
       </div>
 
       {err && <p className="mt-3 text-sm text-red-300">{err}</p>}

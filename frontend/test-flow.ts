@@ -1,4 +1,4 @@
-import { discoverOwnedIdentities, listIdentities } from "./src/lib/sui-client.ts";
+import { discoverOwnedIdentities, listIdentities } from "./src/lib/sui-client";
 
 
 async function main() {

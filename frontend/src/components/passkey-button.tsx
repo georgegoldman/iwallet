@@ -26,6 +26,7 @@ export function PasskeyButton({ onOwnerChange }: { onOwnerChange?: (addr: string
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setOwner(getStoredOwnerAddress());
   }, []);
 

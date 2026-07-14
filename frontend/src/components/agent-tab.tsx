@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import { io } from "socket.io-client";
 import { HiOutlinePaperAirplane } from "react-icons/hi2";
 import { AgentConfig } from "@/components/agent-config-panel";
-import { BACKEND } from "@/lib/backend";
+const BACKEND = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "").replace(/\/$/, "");
 
 const TOOL_ICONS: Record<string, string> = {
   swap: "currency_exchange",
@@ -112,6 +112,26 @@ export function AgentTab({
       behavior: "smooth",
     });
   }, [messages, loading]);
+
+  useEffect(() => {
+    fetch(`${BACKEND}/v1/agent/memory/${iWalletId}?q=conversation`, {
+      headers: {
+        "X-IWALLET-API-KEY": process.env.NEXT_PUBLIC_API_SECRET ?? "",
+      },
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.memories && Array.isArray(data.memories) && data.memories.length > 0) {
+          const loaded: ChatMessage[] = data.memories.map((m: any) => ({
+            id: crypto.randomUUID(),
+            role: "agent",
+            content: typeof m === "string" ? m : m.content || JSON.stringify(m),
+          }));
+          setMessages((prev) => [...loaded, ...prev]);
+        }
+      })
+      .catch((err) => console.error("Memwal fetch error:", err));
+  }, [iWalletId]);
 
   useEffect(() => {
     const socket = io(BACKEND, { transports: ["websocket", "polling"] });

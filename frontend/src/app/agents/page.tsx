@@ -11,7 +11,7 @@ import { AgentTab } from "@/components/agent-tab";
 import { HashText } from "@/components/hash-text";
 import { HiOutlineWallet } from "react-icons/hi2";
 import { AgentConfig, AgentConfigPanel } from "@/components/agent-config-panel";
-import { BACKEND } from "@/lib/backend";
+const BACKEND = (process.env.NEXT_PUBLIC_BACKEND_URL ?? "").replace(/\/$/, "");
 import type { IWallet } from "@/lib/demo-data";
 
 export default function AgentsPage() {
@@ -114,11 +114,12 @@ export default function AgentsPage() {
           {selectedWallet ? (
             showAgentConfig ? (
                <AgentConfigPanel
-                  iWalletId={selectedWallet.objectId}
-                  identityHash={selectedWallet.identityHash}
-                  agent={agent}
-                  onClose={() => setShowAgentConfig(false)}
-                  onSave={(newAgent) => setAgent(newAgent)}
+                  objectId={selectedWallet.objectId}
+                  currentAgent={agent}
+                  onLinked={(newAgent) => {
+                    setAgent(newAgent);
+                    setShowAgentConfig(false);
+                  }}
                />
             ) : !agentLoaded ? (
               <div className="flex items-center justify-center h-full text-dim text-sm animate-pulse">

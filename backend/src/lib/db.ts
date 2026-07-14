@@ -93,7 +93,7 @@ export async function updateWitness(args: {
 
 export async function getWitnessSecret(idOrObject: string): Promise<string> {
   const rec = await db.collection("witnesses").findOne({
-    $or: [{ identityHash: idOrObject }, { objectId: idOrObject }],
+    $or: [{ identityHash: idOrObject }, { objectId: idOrObject }, { v2ObjectId: idOrObject }],
   });
   if (!rec) throw new Error("witness not found");
   console.log("rec.secret:", rec.secret); // ← what shape is it?
