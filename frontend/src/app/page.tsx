@@ -84,25 +84,19 @@ export default function Home() {
             iWallet Infrastructure
           </span>
           
-          <h1 className="text-[4rem] md:text-[5.5rem] leading-[1.05] font-medium tracking-tight mb-8 text-[#111]">
+          <h1 className="text-[2.5rem] sm:text-[4rem] md:text-[5.5rem] leading-[1.05] font-medium tracking-tight mb-8 text-[#111]">
             Secure wallets for<br />autonomous AI
             {/* Inline circle detail from the design */}
-            <span className="inline-flex items-center justify-center w-12 h-12 rounded-full border border-gray-300 bg-white shadow-sm ml-4 align-middle -mt-6">
-              <span className="w-6 h-1 rounded-full bg-gray-300"></span>
+            <span className="inline-flex items-center justify-center w-8 h-8 sm:w-12 sm:h-12 rounded-full border border-gray-300 bg-white shadow-sm ml-2 sm:ml-4 align-middle -mt-2 sm:-mt-6">
+              <span className="w-4 h-[2px] sm:w-6 sm:h-1 rounded-full bg-gray-300"></span>
             </span>
           </h1>
           
-          <p className="text-[17px] text-gray-500 mb-12 max-w-[420px] leading-relaxed">
+          <p className="text-[16px] sm:text-[17px] text-gray-500 mb-12 max-w-[420px] leading-relaxed">
             iWallet empowers your AI agents to execute gasless on-chain transactions autonomously using zero-knowledge policies, without ever compromising your private keys.
           </p>
 
-          {/* Rating Badge */}
-          <div className="flex items-center gap-2 px-5 py-2.5 rounded-full border-2 border-black bg-white shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] mb-12">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-black">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-            </svg>
-            <span className="text-[15px] font-semibold text-black">Rated 4.97/5 from over 600 reviews.</span>
-          </div>
+
 
           {/* Jump to Architecture Button */}
           <div className="w-full max-w-[420px]">
