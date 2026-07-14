@@ -85,7 +85,7 @@ export default function Home() {
           </span>
           
           <h1 className="text-[4rem] md:text-[5.5rem] leading-[1.05] font-medium tracking-tight mb-8 text-[#111]">
-            A platform that's<br />right for you
+            Secure wallets for<br />autonomous AI
             {/* Inline circle detail from the design */}
             <span className="inline-flex items-center justify-center w-12 h-12 rounded-full border border-gray-300 bg-white shadow-sm ml-4 align-middle -mt-6">
               <span className="w-6 h-1 rounded-full bg-gray-300"></span>
@@ -93,7 +93,7 @@ export default function Home() {
           </h1>
           
           <p className="text-[17px] text-gray-500 mb-12 max-w-[420px] leading-relaxed">
-            Infrastructure for AI agents at all stages of growth. iWallet has the foundation your agents need to scale seamlessly.
+            iWallet empowers your AI agents to execute gasless on-chain transactions autonomously using zero-knowledge policies, without ever compromising your private keys.
           </p>
 
           {/* Rating Badge */}
@@ -120,8 +120,8 @@ export default function Home() {
           </div>
         </div>
 
-        {/* Right Column - Hero Graphic */}
-        <div className="flex-1 w-full flex items-center justify-center lg:justify-end relative h-[500px] mt-10 lg:mt-0">
+        {/* Right Column - Hero Graphic (Hidden on mobile) */}
+        <div className="hidden lg:flex flex-1 w-full items-center justify-end relative h-[500px] mt-0">
           <svg 
             viewBox="0 0 24 24" 
             fill="none" 
@@ -129,7 +129,7 @@ export default function Home() {
             strokeWidth="1.5" 
             strokeLinecap="round" 
             strokeLinejoin="round" 
-            className="w-[280px] h-[280px] lg:w-[400px] lg:h-[400px] text-[#111] drop-shadow-2xl"
+            className="w-[400px] h-[400px] text-[#111] drop-shadow-2xl"
           >
             <path d="M12 2L2 7l10 5 10-5-10-5z" />
             <path d="M2 17l10 5 10-5" />
@@ -156,45 +156,48 @@ export default function Home() {
           
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-12">
             {/* Feature 1 */}
-            <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
-              <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
-                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <div className="bg-[#1A1A1A] p-6 md:p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
+              <div className="absolute top-0 right-0 p-6 md:p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
+                <svg className="w-12 h-12 md:w-16 md:h-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
               </div>
-              <h4 className="text-2xl font-medium text-white mb-4">Non-Custodial Genesis</h4>
-              <p className="text-gray-400 leading-relaxed text-[15px]">
+              <h4 className="text-xl md:text-2xl font-medium text-white mb-4 relative z-10 pr-10 md:pr-0">Non-Custodial Genesis</h4>
+              <p className="text-gray-400 leading-relaxed text-[14px] md:text-[15px] relative z-10">
                 The secret witness is generated locally in your browser and locked inside an `IIdentity` Shared Object on Sui. The agent acts only as an authorized proxy. If the agent infrastructure goes offline, you maintain ultimate sovereignty and can generate ZK proofs locally to recover funds.
               </p>
             </div>
             
             {/* Feature 2 */}
-            <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
-              <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
-                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <div className="bg-[#1A1A1A] p-6 md:p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
+              <div className="absolute top-0 right-0 p-6 md:p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
+                <svg className="w-12 h-12 md:w-16 md:h-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
               </div>
-              <h4 className="text-2xl font-medium text-white mb-4">Secure Execution Enclave</h4>
-              <p className="text-gray-400 leading-relaxed text-[15px]">
+              <h4 className="text-xl md:text-2xl font-medium text-white mb-4 relative z-10 pr-10 md:pr-0">Secure Execution Enclave</h4>
+              <p className="text-gray-400 leading-relaxed text-[14px] md:text-[15px] relative z-10">
                 The iWallet Agent runs securely within an Intel SGX Trusted Execution Environment (TEE). It operates completely blind to the user's secret keys, executing only the approved cryptographic steps while strictly adhering to your predefined mathematical policies.
               </p>
             </div>
 
             {/* Feature 3 */}
-            <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
-              <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
-                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            <div className="bg-[#1A1A1A] p-6 md:p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
+              <div className="absolute top-0 right-0 p-6 md:p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
+                <svg className="w-12 h-12 md:w-16 md:h-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                  <circle cx="12" cy="12" r="4" />
+                </svg>
               </div>
-              <h4 className="text-2xl font-medium text-white mb-4">On-Chain Intent Binding</h4>
-              <p className="text-gray-400 leading-relaxed text-[15px]">
+              <h4 className="text-xl md:text-2xl font-medium text-white mb-4 relative z-10 pr-10 md:pr-0">On-Chain Intent Binding</h4>
+              <p className="text-gray-400 leading-relaxed text-[14px] md:text-[15px] relative z-10">
                 The user defines intent bounds (e.g., maximum swap amount) locally. The system computes a Poseidon hash of these intents combined with a 256-bit bitmask array of zero-knowledge limits, binding the user's intent to the on-chain smart contract prior to execution.
               </p>
             </div>
 
             {/* Feature 4 */}
-            <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
-              <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
-                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <div className="bg-[#1A1A1A] p-6 md:p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
+              <div className="absolute top-0 right-0 p-6 md:p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
+                <svg className="w-12 h-12 md:w-16 md:h-16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
               </div>
-              <h4 className="text-2xl font-medium text-white mb-4">Gasless Agentic UX</h4>
-              <p className="text-gray-400 leading-relaxed text-[15px]">
+              <h4 className="text-xl md:text-2xl font-medium text-white mb-4 relative z-10 pr-10 md:pr-0">Gasless Agentic UX</h4>
+              <p className="text-gray-400 leading-relaxed text-[14px] md:text-[15px] relative z-10">
                 IWallet eliminates the need for ephemeral wallets to hold network gas. By utilizing Sui's Programmable Transaction Blocks (PTBs) and Sponsored Transactions, the architecture achieves a frictionless experience—routing trades directly into DEXs like Cetus and Bluefin.
               </p>
             </div>

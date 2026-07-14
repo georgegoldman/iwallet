@@ -38,7 +38,7 @@ const STEPS=[
   {num:"02",title:"GENERATE IDENTITY LOCALLY",sub:"Browser uses secret to generate identity"},
   {num:"03",title:"FETCH AGENT POLICY",sub:"Browser calls backend for agent policy"},
   {num:"04",title:"VALIDATE IDENTITY & POLICY",sub:"Contract validates identity and policy"},
-  {num:"05",title:"RELEASE FUNDS TO AGENT",sub:"Contract releases funds from shared object"},
+  {num:"05",title:"RELEASE FUNDS TO AGENT",sub:"Contract releases USDC to the agent"},
 ];
 
 function IsoCanvas({activeStep}:{activeStep:number}){
@@ -53,9 +53,15 @@ function IsoCanvas({activeStep}:{activeStep:number}){
   useEffect(()=>{
     const c=ref.current!; const ctx=c.getContext("2d")!;
     const dpr=window.devicePixelRatio||1;
-    c.width=c.offsetWidth*dpr; c.height=c.offsetHeight*dpr; ctx.scale(dpr,dpr);
+    c.width=c.offsetWidth*dpr; c.height=c.offsetHeight*dpr;
     const W=c.offsetWidth,H=c.offsetHeight;
-    
+    const scaleFactor = W < 768 ? W / 600 : 1;
+    ctx.scale(dpr * scaleFactor, dpr * scaleFactor);
+      
+    // Calculate logical width and height
+    const lW = W / scaleFactor;
+    const lH = H / scaleFactor;
+
     const loop=()=>{ 
       const active = activeRef.current;
       for (let i = 0; i < 5; i++) {
@@ -63,9 +69,12 @@ function IsoCanvas({activeStep}:{activeStep:number}){
         currentOp.current[i] += (target - currentOp.current[i]) * 0.08;
       }
 
-      ctx.clearRect(0,0,W,H); 
+      ctx.clearRect(0,0,lW,lH); 
       // Adjusted cx and cy offset to center the diagram perfectly
-      const cx = W/2 + 15; const cy = H/2 + 25;
+      const cx = lW/2 + 15; const cy = lH/2 + 25;
+
+      ctx.globalAlpha = 1;
+      for(let i=-6;i<=6;i+=1.5){ dLine(ctx,cx,cy,i,-6,-.5,i,6,-.5); dLine(ctx,cx,cy,-6,i,-.5,6,i,-.5); }
 
       const t = tick.current;
 
@@ -90,6 +99,10 @@ function IsoCanvas({activeStep}:{activeStep:number}){
         arw(ctx, cx+iso(-3.75, 4.25, 0.5)[0], cyDrop+iso(-3.75, 4.25, 0.5)[1], cx+iso(-3.5, -3.5, 2)[0], cyDrop+iso(-3.5, -3.5, 2)[1], "rgba(255,200,50,0.4)");
         if(isMain) [0,0.5].forEach(o=>particle(ctx, cx+iso(-3.75, 4.25, 0.5)[0], cyDrop+iso(-3.75, 4.25, 0.5)[1], cx+iso(-3.5, -3.5, 2)[0], cyDrop+iso(-3.5, -3.5, 2)[1], ((t*0.015+o+0.3)%1), "#ffcc33", 5.5));
 
+        // Shared Obj to Agents (Release of Funds)
+        arw(ctx, cx+iso(-3.5, -3.5, 2)[0], cyDrop+iso(-3.5, -3.5, 2)[1], cx+iso(3.5, -0.5, 1.5)[0], cyDrop+iso(3.5, -0.5, 1.5)[1], "rgba(255,200,50,0.4)");
+        if(isMain) [0,0.5].forEach(o=>particle(ctx, cx+iso(-3.5, -3.5, 2)[0], cyDrop+iso(-3.5, -3.5, 2)[1], cx+iso(3.5, -0.5, 1.5)[0], cyDrop+iso(3.5, -0.5, 1.5)[1], ((t*0.015+o+0.6)%1), "#ffcc33", 5.5));
+
         [0,0.28,0.56].forEach((oz,i)=>{ 
           const [px,py]=iso(-3.5,-3.5,2+oz); 
           ctx.save(); ctx.translate(cx+px,cyDrop+py); ctx.scale(1,0.44); 
@@ -99,7 +112,7 @@ function IsoCanvas({activeStep}:{activeStep:number}){
           ctx.restore(); 
         });
         if(isMain) glow(ctx, cx+iso(-3.5,-3.5,3)[0], cyDrop+iso(-3.5,-3.5,3)[1], 80, "#ffaa00");
-        ctx.fillStyle="rgba(255,210,60,0.9)"; ctx.font="bold 13px monospace"; ctx.textAlign="center"; ctx.fillText("shared obj", cx+iso(-3.5,-3.5,3)[0], cyDrop+iso(-3.5,-3.5,3)[1]);
+        ctx.fillStyle="rgba(255,210,60,0.9)"; ctx.font="bold 14px monospace"; ctx.textAlign="center"; ctx.fillText("USDC", cx+iso(-3.5,-3.5,3)[0], cyDrop+iso(-3.5,-3.5,3)[1]);
 
         const wGlow = isMain ? "rgba(255,200,50,0.7)" : "rgba(255,255,255,0.15)";
         box(ctx,cx,cyDrop,-4.5,3.5,0, 1.5,1.5,1, "rgba(22,22,34,0.95)","rgba(15,15,26,0.95)","rgba(12,12,22,0.95)", wGlow);
@@ -111,15 +124,14 @@ function IsoCanvas({activeStep}:{activeStep:number}){
         const isMain = active === 1;
         const cyDrop = cy - dropY;
         
-        dLine(ctx, cx, cyDrop, 2, -3.5, 3, -0.5, -0.5, 1.5, "rgba(255,80,80,0.5)");
         if(isMain) {
-          const [mx,my] = iso(0.75, -2.5, 2.5);
+          const [mx,my] = iso(-0.5, -0.5, 5.2);
           ctx.fillStyle="rgba(255,60,60,0.2)"; ctx.beginPath(); ctx.roundRect(cx+mx-35,cyDrop+my-12,70,24,6); ctx.fill(); // Increased badge size
           ctx.fillStyle="rgba(255,100,100,1)"; ctx.font="bold 12px monospace"; ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.fillText("identity gen",cx+mx,cyDrop+my);
         }
 
         const keyBob = isMain ? Math.sin(t*0.05)*0.25 : 0;
-        const [kx,ky]=iso(2,-3.5,3+keyBob); 
+        const [kx,ky]=iso(-0.5, -0.5, 4.0+keyBob); 
         if(isMain) glow(ctx,cx+kx,cyDrop+ky,75,"#ff4444");
         ctx.font="32px serif"; ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.fillText("🔑",cx+kx,cyDrop+ky); // Increased emoji size
         ctx.fillStyle="rgba(255,80,80,0.9)"; ctx.font="bold 12px monospace"; ctx.textBaseline="alphabetic"; ctx.fillText("secret",cx+kx,cyDrop+ky+24);
@@ -219,23 +231,32 @@ export default function ArchitectureSVG(){
   const stepRefs=useRef<(HTMLDivElement|null)[]>([]);
 
   useEffect(()=>{
-    const obs=new IntersectionObserver(
-      entries=>entries.forEach(e=>{ if(e.isIntersecting) setActive(Number(e.target.getAttribute("data-step"))); }),
-      {threshold:0.6}
-    );
-    stepRefs.current.forEach(el=>{ if(el) obs.observe(el); });
-    return()=>obs.disconnect();
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      let step = 0;
+      const interval = setInterval(() => {
+        step = (step + 1) % 5;
+        setActive(step);
+      }, 2500);
+      return () => clearInterval(interval);
+    } else {
+      const obs=new IntersectionObserver(
+        entries=>entries.forEach(e=>{ if(e.isIntersecting) setActive(Number(e.target.getAttribute("data-step"))); }),
+        {rootMargin: '-30% 0px -30% 0px', threshold: 0.3}
+      );
+      stepRefs.current.forEach(el=>{ if(el) obs.observe(el); });
+      return()=>obs.disconnect();
+    }
   },[]);
 
   return(
-    <div className="w-full mt-10 flex gap-0">
+    <div className="w-full mt-10 flex gap-0 relative">
       <div className="w-[320px] flex-shrink-0 relative hidden md:block">
-        <div className="absolute left-[27px] top-0 bottom-0 flex flex-col items-center pointer-events-none" style={{zIndex:0}}>
+        <div className="absolute left-[35px] md:left-[27px] top-0 bottom-0 flex flex-col items-center pointer-events-none" style={{zIndex:0}}>
           <div className="flex-1 w-[1px]" style={{background:"repeating-linear-gradient(to bottom, rgba(255,255,255,0.2) 0px, rgba(255,255,255,0.2) 4px, transparent 4px, transparent 9px)"}}/>
         </div>
         {STEPS.map((s,i)=>(
-          <div key={s.num} ref={el=>{stepRefs.current[i]=el}} data-step={i} className="relative flex items-start gap-5 py-32">
-            <div className="flex-shrink-0 w-[54px] flex flex-col items-center" style={{zIndex:1}}>
+          <div key={s.num} ref={el=>{stepRefs.current[i]=el}} data-step={i} className="relative flex items-start gap-4 md:gap-5 py-24 md:py-32">
+            <div className="flex-shrink-0 w-[70px] md:w-[54px] flex flex-col items-center" style={{zIndex:1}}>
               <motion.div animate={{scale:active===i?1.2:1,backgroundColor:active===i?"#4d8dff":"transparent",borderColor:active===i?"#4d8dff":"rgba(255,255,255,0.25)"}} transition={{duration:0.3}} className="w-[10px] h-[10px] rounded-sm border rotate-45" style={{marginTop:4}}/>
             </div>
             <motion.div animate={{opacity:active===i?1:0.35}} transition={{duration:0.4}} className="flex-1 rounded-[14px] border overflow-hidden" style={{borderColor:active===i?"rgba(77,141,255,0.3)":"rgba(255,255,255,0.08)",background:"#0d0d0d"}}>
@@ -252,9 +273,9 @@ export default function ArchitectureSVG(){
         ))}
       </div>
 
-      <div className="flex-1 min-w-0 md:pl-8">
-        <div className="sticky top-32">
-          <div className="w-full rounded-[20px] overflow-hidden border border-white/10 bg-[#0b0b0b] flex flex-col" style={{height:"min(80vh,540px)"}}>
+      <div className="flex-1 w-full min-w-0 md:pl-8">
+        <div className="sticky top-32 z-10">
+          <div className="w-full rounded-[20px] overflow-hidden border border-white/10 bg-[#0b0b0b] flex flex-col h-[400px] md:h-[min(80vh,540px)] shadow-[0_30px_60px_rgba(0,0,0,0.8)] md:shadow-none">
             <div className="px-7 py-4 border-b border-white/8 h-14 flex items-center flex-shrink-0">
               <AnimatePresence mode="wait">
                 <motion.div key={active} initial={{opacity:0,y:-6}} animate={{opacity:1,y:0}} exit={{opacity:0,y:6}} transition={{duration:0.22}}>
