@@ -79,7 +79,7 @@ export default function Home() {
       </header>
 
       {/* Hero Section */}
-      <div className="flex-1 w-full max-w-7xl mx-auto px-6 pt-32 pb-32 flex flex-col lg:flex-row items-center justify-between gap-16">
+      <div className="flex-1 w-full max-w-7xl mx-auto px-6 pt-24 md:pt-32 pb-20 md:pb-32 flex flex-col lg:flex-row items-center justify-between gap-16">
         
         {/* Left Column - Content */}
         <div className="flex-1 max-w-2xl flex flex-col items-start z-10">
