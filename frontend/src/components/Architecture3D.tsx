@@ -84,7 +84,7 @@ function Connection({ start, end, mid, color = "rgba(255,255,255,0.2)" }: { star
 
 function Scene() {
   // Define Node Positions [x, y, z]
-  const nodes = {
+  const nodes: Record<string, [number, number, number]> = {
     wallet: [-5, 3, 0],
     coins: [0, 4.5, 0],
     secret: [3, 4, 0],
@@ -96,7 +96,7 @@ function Scene() {
   };
 
   // Define lines and particle paths
-  const paths = [
+  const paths: { start: [number, number, number], mid: [number, number, number], end: [number, number, number], color: string }[] = [
     { start: nodes.wallet, mid: [-2.5, 4.5, 0], end: nodes.coins, color: "#E4FF33" },
     { start: nodes.coins, mid: [2, 4.5, 0], end: nodes.agent, color: "#aaa" }, // abstracting slightly to match flow
     { start: nodes.secret, mid: [1.5, 2.5, 0], end: nodes.browser, color: "#ff4444" },

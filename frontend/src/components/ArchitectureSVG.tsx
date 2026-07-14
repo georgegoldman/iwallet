@@ -3,8 +3,8 @@
 import { useRef, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
-// Increased scale dramatically from 22 to 34
-const S = 34; 
+// Adjusted scale down slightly from 34 to 30 to prevent clipping
+const S = 30; 
 function iso(x: number, y: number, z: number): [number, number] {
   return [(x - y) * Math.cos(Math.PI / 6) * S, ((x + y) * Math.sin(Math.PI / 6) - z) * S];
 }
@@ -64,8 +64,8 @@ function IsoCanvas({activeStep}:{activeStep:number}){
       }
 
       ctx.clearRect(0,0,W,H); 
-      // Adjusted cy offset to center the larger diagram properly
-      const cx = W/2; const cy = H/2 + 40;
+      // Adjusted cx and cy offset to center the diagram perfectly
+      const cx = W/2 + 15; const cy = H/2 + 25;
 
       const t = tick.current;
 
