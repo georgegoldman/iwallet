@@ -41,7 +41,6 @@ body {
 html,
 body {
   background-image: none !important;
-  overflow-x: hidden;
 }
 
 body::before,

@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import dynamic from 'next/dynamic';
+
+const ArchitectureSVG = dynamic(() => import('../components/ArchitectureSVG'), { ssr: false });
 
 
 
@@ -40,7 +43,7 @@ export default function Home() {
   };
 
   return (
-    <main className="bg-[#FAF9F5] min-h-screen text-[#111] font-sans overflow-x-clip flex flex-col selection:bg-[#E4FF33]">
+    <main className="bg-[#FAF9F5] min-h-screen text-[#111] font-sans flex flex-col selection:bg-[#E4FF33]">
       
       {/* Navigation */}
       <header className="fixed top-0 left-0 right-0 z-50 w-full bg-[#FAF9F5]/85 backdrop-blur-md border-b border-gray-200/50">
@@ -137,18 +140,21 @@ export default function Home() {
 
       {/* Architecture Section */}
       <section id="architecture-section" className="w-full bg-[#0F0F0F] text-[#EFEFEF] py-32 px-6 border-t-8 border-[#E4FF33]">
-        <div className="max-w-7xl mx-auto flex flex-col gap-20">
+        <div className="max-w-7xl mx-auto flex flex-col gap-12">
           <div className="max-w-3xl">
             <h2 className="text-[#E4FF33] font-semibold text-[13px] tracking-[0.2em] uppercase mb-5">Trustless ZK Agentic Authorization</h2>
             <h3 className="text-[2.5rem] md:text-[3.5rem] leading-[1.1] font-medium tracking-tight mb-8 text-white">
               The importance of architectural sovereignty.
             </h3>
-            <p className="text-gray-400 text-[17px] leading-relaxed">
+            <p className="text-gray-400 text-[17px] leading-relaxed mb-12">
               Traditional "Web3 AI Agents" fall into the Custodial Trap: the backend server generates the agent's private keys, fundamentally creating a bank where users must trust developers. IWallet combines Groth16 zero-knowledge proofs over the BN254 curve, Trusted Execution Environments (TEEs), and Sui's Programmable Transaction Blocks (PTBs) to achieve true cryptographic sovereignty.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* Interactive 2D Architecture Canvas */}
+          <ArchitectureSVG />
+          
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-12">
             {/* Feature 1 */}
             <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
               <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
@@ -163,22 +169,22 @@ export default function Home() {
             {/* Feature 2 */}
             <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
               <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
-                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/></svg>
+                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
               </div>
               <h4 className="text-2xl font-medium text-white mb-4">Secure Execution Enclave</h4>
               <p className="text-gray-400 leading-relaxed text-[15px]">
-                To protect against host-level extraction, the IWallet agent daemon operates inside a Trusted Execution Environment (TEE) like AWS Nitro Enclaves. It observes market conditions and calculates Groth16 proofs locally, acting as a cryptographic black box that never leaks the secret.
+                The iWallet Agent runs securely within an Intel SGX Trusted Execution Environment (TEE). It operates completely blind to the user's secret keys, executing only the approved cryptographic steps while strictly adhering to your predefined mathematical policies.
               </p>
             </div>
 
             {/* Feature 3 */}
             <div className="bg-[#1A1A1A] p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
               <div className="absolute top-0 right-0 p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
-                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
               </div>
               <h4 className="text-2xl font-medium text-white mb-4">On-Chain Intent Binding</h4>
               <p className="text-gray-400 leading-relaxed text-[15px]">
-                Execution parameters are serialized, hashed, and passed into the ZK circuit. We solve the BN254 scalar field overflow using an optimized Keccak256 bitmask technique, allowing the Move smart contract to independently recalculate and verify the strict cryptographic proof of intent.
+                The user defines intent bounds (e.g., maximum swap amount) locally. The system computes a Poseidon hash of these intents combined with a 256-bit bitmask array of zero-knowledge limits, binding the user's intent to the on-chain smart contract prior to execution.
               </p>
             </div>
 

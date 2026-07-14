@@ -4,6 +4,7 @@ import { Navbar } from "@/components/navbar";
 import { Providers } from "@/components/providers";
 import { RequireAuth } from "@/components/require-auth";
 import { Roboto, Syncopate } from "next/font/google";
+import Script from "next/script";
 import "./globals.css";
 import "material-symbols";
 import { Toaster } from "sonner";
@@ -36,8 +37,26 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head />
-      <body className={`${roboto.variable} ${syncopate.variable} font-sans flex min-h-screen flex-col overflow-x-hidden`}>
+      <head>
+        <Script id="suppress-wallet-inject" strategy="beforeInteractive">{`
+          (function(){
+            var orig = console.error;
+            console.error = function() {
+              var m = typeof arguments[0] === 'string' ? arguments[0] : '';
+              if (
+                m.indexOf('window.solana') !== -1 ||
+                m.indexOf('window.sui') !== -1 ||
+                m.indexOf('Phantom') !== -1 ||
+                m.indexOf('Slush') !== -1 ||
+                m.indexOf('uninstalling') !== -1 ||
+                m.indexOf('wallet') !== -1 && m.indexOf('set window') !== -1
+              ) return;
+              orig.apply(console, arguments);
+            };
+          })();
+        `}</Script>
+      </head>
+      <body className={`${roboto.variable} ${syncopate.variable} font-sans flex min-h-screen flex-col`}>
         <Providers>
           <div className="flex-1 w-full relative">
             {children}
