@@ -717,12 +717,12 @@ export default function PitchPage() {
 
             <div className="text-center w-full">
               <a
-                href="https://iwallet.vercel.app"
+                href="https://iwallet.neslabs.io"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-block text-[#00A896] hover:text-[#4DA2A5] text-lg font-semibold underline underline-offset-4 transition-colors"
               >
-                iwallet.vercel.app &rarr;
+                iwallet.neslabs.io &rarr;
               </a>
             </div>
           </div>
