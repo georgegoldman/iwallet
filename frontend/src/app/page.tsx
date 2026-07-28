@@ -44,12 +44,12 @@ export default function Home() {
 
   return (
     <main className="bg-[#FAF9F5] min-h-screen text-[#111] font-sans flex flex-col selection:bg-[#E4FF33]">
-      
+
       {/* Navigation */}
       <header className="fixed top-0 left-0 right-0 z-50 w-full bg-[#FAF9F5]/85 backdrop-blur-md border-b border-gray-200/50">
         <nav className="w-full max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div 
-            className="flex items-center gap-3 cursor-pointer" 
+          <div
+            className="flex items-center gap-3 cursor-pointer"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           >
             {/* Logo Icon */}
@@ -62,8 +62,8 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-6">
-            <button 
-              className="bg-[#E4FF33] text-black px-4 md:px-6 py-2 md:py-2.5 rounded-full text-sm md:text-[15px] font-medium hover:bg-[#d4ed22] transition-colors flex items-center gap-1.5 md:gap-2 whitespace-nowrap" 
+            <button
+              className="bg-[#E4FF33] text-black px-4 md:px-6 py-2 md:py-2.5 rounded-full text-sm md:text-[15px] font-medium hover:bg-[#d4ed22] transition-colors flex items-center gap-1.5 md:gap-2 whitespace-nowrap"
               onClick={() => {
                 document.getElementById('waitlist-section')?.scrollIntoView({ behavior: 'smooth' });
                 setTimeout(() => document.getElementById('emailInput')?.focus(), 500);
@@ -80,13 +80,13 @@ export default function Home() {
 
       {/* Hero Section */}
       <div className="flex-1 w-full max-w-7xl mx-auto px-6 pt-24 md:pt-32 pb-20 md:pb-32 flex flex-col lg:flex-row items-center justify-between gap-16">
-        
+
         {/* Left Column - Content */}
         <div className="flex-1 max-w-2xl flex flex-col items-start z-10">
           <span className="text-gray-400 font-medium mb-6 text-[15px]">
             iWallet Infrastructure
           </span>
-          
+
           <h1 className="text-[2.5rem] sm:text-[4rem] md:text-[5.5rem] leading-[1.05] font-medium tracking-tight mb-8 text-[#111]">
             Secure wallets for<br />autonomous AI
             {/* Inline circle detail from the design */}
@@ -94,7 +94,7 @@ export default function Home() {
               <span className="w-4 h-[2px] sm:w-6 sm:h-1 rounded-full bg-gray-300"></span>
             </span>
           </h1>
-          
+
           <p className="text-[16px] sm:text-[17px] text-gray-500 mb-12 max-w-[420px] leading-relaxed">
             iWallet empowers your AI agents to execute gasless on-chain transactions autonomously using zero-knowledge policies, without ever compromising your private keys.
           </p>
@@ -103,7 +103,7 @@ export default function Home() {
 
           {/* Jump to Architecture Button */}
           <div className="w-full max-w-[420px]">
-            <button 
+            <button
               onClick={() => {
                 document.getElementById('architecture-section')?.scrollIntoView({ behavior: 'smooth' });
               }}
@@ -119,13 +119,13 @@ export default function Home() {
 
         {/* Right Column - Hero Graphic (Hidden on mobile) */}
         <div className="hidden lg:flex flex-1 w-full items-center justify-end relative h-[500px] mt-0">
-          <svg 
-            viewBox="0 0 24 24" 
-            fill="none" 
-            stroke="currentColor" 
-            strokeWidth="1.5" 
-            strokeLinecap="round" 
-            strokeLinejoin="round" 
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
             className="w-[400px] h-[400px] text-[#111] drop-shadow-2xl"
           >
             <path d="M12 2L2 7l10 5 10-5-10-5z" />
@@ -150,7 +150,7 @@ export default function Home() {
 
           {/* Interactive 2D Architecture Canvas */}
           <ArchitectureSVG />
-          
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-12">
             {/* Feature 1 */}
             <div className="bg-[#1A1A1A] p-6 md:p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
@@ -162,7 +162,7 @@ export default function Home() {
                 The secret witness is generated locally in your browser and locked inside an `IIdentity` Shared Object on Sui. The agent acts only as an authorized proxy. If the agent infrastructure goes offline, you maintain ultimate sovereignty and can generate ZK proofs locally to recover funds.
               </p>
             </div>
-            
+
             {/* Feature 2 */}
             <div className="bg-[#1A1A1A] p-6 md:p-10 rounded-[24px] border border-white/5 relative overflow-hidden group hover:border-[#E4FF33]/50 transition-colors duration-500">
               <div className="absolute top-0 right-0 p-6 md:p-8 opacity-10 text-white group-hover:text-[#E4FF33] transition-colors duration-500">
@@ -209,7 +209,7 @@ export default function Home() {
         <p className="text-gray-500 text-lg mb-12 max-w-2xl">
           Join the waitlist today to get early access to the most secure, non-custodial wallet infrastructure for AI agents.
         </p>
-        
+
         {/* Waitlist Form Area */}
         <div className="w-full max-w-[420px]">
           {submitted ? (
@@ -239,7 +239,7 @@ export default function Home() {
           )}
         </div>
       </section>
-      
+
     </main>
   );
 }

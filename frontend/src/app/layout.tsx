@@ -26,7 +26,7 @@ export const metadata: Metadata = {
   description:
     "Create, fund, monitor, and audit iWallets for existing AI agents on Sui without exposing private keys.",
   icons: {
-    icon: "/favicon.svg",
+    icon: "/icon.svg",
   },
 };
 
