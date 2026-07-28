@@ -45,12 +45,12 @@ export function Footer() {
             <AnimatedHoverText>Ledger</AnimatedHoverText>
           </Link>
           <Link
-            href="/iwallets/demo/policy"
+            href="/pitch"
             data-hover-trigger
             className="border-border hover:text-accent inline-flex items-center gap-2 rounded-full border px-4 py-2"
           >
-            <HiOutlineShieldCheck />{" "}
-            <AnimatedHoverText>Policy</AnimatedHoverText>
+            <HiOutlineDocumentText />{" "}
+            <AnimatedHoverText>Pitch Deck</AnimatedHoverText>
           </Link>
         </div>
       </div>

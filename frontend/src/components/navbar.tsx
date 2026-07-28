@@ -15,6 +15,7 @@ const nav = [
   { href: "/iwallets/create", label: "Create" },
   { href: "/trade", label: "Trade" },
   { href: "/agents", label: "Agents" },
+  { href: "/pitch", label: "Pitch" },
   { href: "/settings", label: "Settings" },
 ];
 
