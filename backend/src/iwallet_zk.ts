@@ -95,6 +95,10 @@ export function getSuinsExtendedClient(): any {
   }
   return cachedSuinsClient;
 }
+export function newSuinsTransaction(tx: Transaction) {
+  const suinsClient = getSuinsExtendedClient();
+  return new SuinsTransaction(suinsClient.suins, tx);
+}
 export const PLATFORM_SUINS_PARENT_DOMAIN = (
   process.env.SUINS_PARENT_DOMAIN || 'iwallet.sui'
 )
@@ -291,6 +295,29 @@ export function saveIWalletAgent(agent: StoredIWalletAgent, filePath?: string): 
     updated_at: new Date().toISOString(),
   };
   fs.writeFileSync(p, YAML.stringify(cfg, { indent: 2 }), { mode: 0o600 });
+}
+
+export function removeLocalIWalletAgent(nameOrIdentityId: string, filePath?: string): boolean {
+  const p = filePath || getConfigPath();
+  if (!fs.existsSync(p)) return false;
+  const target = nameOrIdentityId.trim().toLowerCase();
+  if (!target) return false;
+  const cfg = loadIWalletConfig(p);
+  let removed = false;
+  for (const [k, v] of Object.entries(cfg.agents)) {
+    if (
+      k.toLowerCase() === target ||
+      v?.name?.toLowerCase() === target ||
+      v?.identity_id?.toLowerCase() === target
+    ) {
+      delete cfg.agents[k];
+      removed = true;
+    }
+  }
+  if (removed) {
+    fs.writeFileSync(p, YAML.stringify(cfg, { indent: 2 }), { mode: 0o600 });
+  }
+  return removed;
 }
 
 export function listIWalletAgents(filePath?: string): StoredIWalletAgent[] {
@@ -2389,6 +2416,109 @@ export function normalizeSuiNSDomainInput(rawName: string): string {
 }
 
 /**
+ * Distinguishes an unregistered SuiNS domain on Sui Testnet (`not_found`) from a live record
+ * (`found`) or an RPC/network outage (`rpc_error`) so availability checks fail closed.
+ */
+export async function inspectSuiNSRecordOnChainStrict(domain: string): Promise<{
+  status: 'found' | 'not_found' | 'rpc_error';
+  name: string;
+  targetAddress: string | null;
+  nftId: string | null;
+  expirationTimestampMs: number | null;
+  isUnexpiredNodeNft: boolean;
+  isIWalletVault: boolean;
+  ownerAddress: string | null;
+  error?: string;
+}> {
+  const suinsClient = getSuinsExtendedClient();
+  const normalized = domain.trim().toLowerCase();
+  const isNotFoundErr = (err: unknown): boolean => {
+    const anyErr = err as any;
+    const msg = String(anyErr?.message || err || '').toLowerCase();
+    return (
+      anyErr?.code === 'notExists' ||
+      anyErr?.cause?.code === 5 ||
+      msg.includes('not found') ||
+      msg.includes('not registered') ||
+      msg.includes('does not exist')
+    );
+  };
+
+  let record: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      record = await suinsClient.suins.getNameRecord(normalized);
+      break;
+    } catch (err) {
+      if (isNotFoundErr(err)) {
+        record = null;
+        break;
+      }
+      if (attempt === 1) {
+        return {
+          status: 'rpc_error',
+          name: normalized,
+          targetAddress: null,
+          nftId: null,
+          expirationTimestampMs: null,
+          isUnexpiredNodeNft: false,
+          isIWalletVault: false,
+          ownerAddress: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  if (!record) {
+    return {
+      status: 'not_found',
+      name: normalized,
+      targetAddress: null,
+      nftId: null,
+      expirationTimestampMs: null,
+      isUnexpiredNodeNft: false,
+      isIWalletVault: false,
+      ownerAddress: null,
+    };
+  }
+
+  const targetAddress = record.targetAddress ? String(record.targetAddress).trim() : null;
+  const nftId = record.nftId ? String(record.nftId).trim() : null;
+  const expirationTimestampMs = record.expirationTimestampMs
+    ? Number(record.expirationTimestampMs)
+    : null;
+  const isUnexpiredNodeNft = Boolean(
+    nftId && expirationTimestampMs && expirationTimestampMs > Date.now()
+  );
+
+  let isIWalletVault = false;
+  let ownerAddress: string | null = null;
+  if (targetAddress && targetAddress.startsWith('0x') && !/^0x0+$/.test(targetAddress)) {
+    const objRes = await client
+      .getObject({ objectId: targetAddress, include: { json: true } })
+      .catch(() => null);
+    if (objRes?.object && isMatchingIWalletObjectType(objRes.object.type)) {
+      isIWalletVault = true;
+      const jsonObj = (objRes.object.json as Record<string, any>) || {};
+      ownerAddress = typeof jsonObj.owner === 'string' ? jsonObj.owner : null;
+    }
+  }
+
+  return {
+    status: 'found',
+    name: record.name || normalized,
+    targetAddress,
+    nftId,
+    expirationTimestampMs,
+    isUnexpiredNodeNft,
+    isIWalletVault,
+    ownerAddress,
+  };
+}
+
+/**
  * Resolves any `.iwallet.sui` or `.sui` SuiNS domain or subname on Sui Testnet to its target `0x...` address
  * and checks whether that target address is an `IIdentityV2` iWallet shared vault.
  */
@@ -2571,7 +2701,7 @@ export async function ensurePlatformParentSuiNS(): Promise<{
   };
 }
 
-async function findOwnedSubdomainWrapperId(domainName: string): Promise<string | null> {
+export async function findOwnedSubdomainWrapperId(domainName: string): Promise<string | null> {
   const suinsClient = getSuinsExtendedClient();
   const subType = `${suinsClient.suins.config.packageIdV1}::subdomain_registration::SubDomainRegistration`;
   const wanted = domainName.trim().toLowerCase();

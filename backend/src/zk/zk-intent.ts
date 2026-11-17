@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
-import { getProtocolObjectId, saveProtocolObjectId } from '../db.js';
+import { getBackendHmacSecret } from '../auth/hmac-secret.js';
 
 const INTENT_ISSUER = 'iwallet-zk-intent';
 const INTENT_AUDIENCE = 'iwallet-user-prover';
@@ -37,31 +37,8 @@ export interface SignedPendingZkIntent extends PendingZkIntentPayload {
   intentToken: string;
 }
 
-let cachedSecret: Promise<Uint8Array> | null = null;
+const getIntentHmacSecret = getBackendHmacSecret;
 const redeemedIntents = new Map<string, number>();
-
-async function getIntentHmacSecret(): Promise<Uint8Array> {
-  if (!cachedSecret) {
-    cachedSecret = (async () => {
-      const envSecret = (process.env.SESSION_SECRET || '').trim();
-      if (envSecret.length >= 32) {
-        return new TextEncoder().encode(envSecret);
-      }
-      const persisted = (await getProtocolObjectId('backend_jwt_session_secret', '')).trim();
-      if (persisted.length >= 32) {
-        return new TextEncoder().encode(persisted);
-      }
-      const generated = crypto.randomBytes(48).toString('hex');
-      await saveProtocolObjectId(
-        'backend_jwt_session_secret',
-        generated,
-        'Persisted HMAC secret for backend session and ZK intent tokens'
-      );
-      return new TextEncoder().encode(generated);
-    })();
-  }
-  return cachedSecret;
-}
 
 function pruneRedeemed() {
   const now = Date.now();

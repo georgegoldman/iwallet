@@ -592,3 +592,56 @@ export async function getAllIWalletUserAgents(): Promise<IWalletUserAgentRecord[
     'getAllIWalletUserAgents'
   ) || []) as IWalletUserAgentRecord[];
 }
+
+export async function deleteProtocolObjectKeys(keys: string[]): Promise<void> {
+  const clean = keys.map((k) => k.trim()).filter(Boolean);
+  if (clean.length === 0) return;
+  must(await sb.from('protocol_objects').delete().in('key', clean), 'deleteProtocolObjectKeys');
+}
+
+export async function updateIWalletAgentUsernameInDb(params: {
+  identityId: string;
+  suinsName: string | null;
+  agentCallName: string | null;
+  agentPronunciation: string | null;
+  txDigest?: string | null;
+}): Promise<void> {
+  const idClean = params.identityId.trim().toLowerCase();
+  if (!idClean) return;
+  const patch: Record<string, any> = {
+    suins_name: params.suinsName ? params.suinsName.trim().toLowerCase() : null,
+    agent_call_name: params.agentCallName ? params.agentCallName.trim() : null,
+    agent_pronunciation: params.agentPronunciation ? params.agentPronunciation.trim() : null,
+  };
+  if (params.txDigest !== undefined) {
+    patch.tx_digest = params.txDigest;
+  }
+  must(
+    await sb.from('iwallet_user_agents').update(patch).ilike('identity_id', likeEscape(idClean)),
+    'updateIWalletAgentUsernameInDb'
+  );
+}
+
+export async function unlinkDeletedIWalletAgentInDb(params: {
+  identityId: string;
+  userAddress?: string;
+}): Promise<void> {
+  const idClean = params.identityId.trim().toLowerCase();
+  if (idClean) {
+    must(
+      await sb.from('iwallet_user_agents').delete().ilike('identity_id', likeEscape(idClean)),
+      'unlinkDeletedIWalletAgentInDb iwallet_user_agents'
+    );
+    must(
+      await sb.from('user_policies').delete().ilike('policy_object_id', likeEscape(idClean)),
+      'unlinkDeletedIWalletAgentInDb user_policies by policy'
+    );
+  }
+  if (params.userAddress && params.userAddress.trim()) {
+    const addr = params.userAddress.trim().toLowerCase();
+    must(
+      await sb.from('user_policies').delete().ilike('user_address', likeEscape(addr)),
+      'unlinkDeletedIWalletAgentInDb user_policies by user'
+    );
+  }
+}

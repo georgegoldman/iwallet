@@ -79,6 +79,54 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
   must(await sb.from('user_records').upsert(row, { onConflict: 'user_address' }), 'saveUserRecordToDb');
 }
 
+export async function updateUserRecordUsernameInDb(params: {
+  userAddress: string;
+  iwalletSuinsName: string | null;
+  agentCallName: string | null;
+  agentPronunciation: string | null;
+  gasStationTxDigest?: string | null;
+}): Promise<void> {
+  const addr = params.userAddress?.trim().toLowerCase();
+  if (!addr) return;
+  const patch: Row = {
+    iwallet_suins_name: params.iwalletSuinsName ? params.iwalletSuinsName.trim().toLowerCase() : null,
+    agent_call_name: params.agentCallName ? params.agentCallName.trim() : null,
+    agent_pronunciation: params.agentPronunciation ? params.agentPronunciation.trim() : null,
+    updated_at: nowIso(),
+  };
+  if (params.gasStationTxDigest !== undefined) {
+    patch.gas_station_tx_digest = params.gasStationTxDigest;
+  }
+  must(await sb.from('user_records').update(patch).eq('user_address', addr), 'updateUserRecordUsernameInDb');
+}
+
+export async function clearUserRecordAgentFieldsInDb(params: {
+  userAddress?: string | null;
+  gmail?: string | null;
+}): Promise<void> {
+  const patch: Row = {
+    iwallet_agent_name: null,
+    iwallet_identity_id: null,
+    iwallet_suins_name: null,
+    agent_call_name: null,
+    agent_pronunciation: null,
+    active_policy_id: null,
+    gas_station_tx_digest: null,
+    updated_at: nowIso(),
+  };
+  const addr = params.userAddress?.trim().toLowerCase();
+  const mail = params.gmail?.trim().toLowerCase();
+  if (addr) {
+    must(await sb.from('user_records').update(patch).eq('user_address', addr), 'clearUserRecordAgentFieldsInDb by addr');
+  }
+  if (mail) {
+    must(
+      await sb.from('user_records').update(patch).ilike('gmail_email', likeEscape(mail)),
+      'clearUserRecordAgentFieldsInDb by gmail'
+    );
+  }
+}
+
 export async function getUserRecordByAddressOrEmail(query?: string | null): Promise<UserRecord | null> {
   const q = query?.trim().toLowerCase();
   if (!q) return null;
@@ -140,22 +188,35 @@ export async function isAgentCallNameAvailable(
   callName: string,
   userAddress?: string,
   gmail?: string
-): Promise<{ available: boolean; reason: string }> {
+): Promise<{
+  available: boolean;
+  reason: string;
+  verifiedOnChain: boolean;
+  existingTargetAddress?: string | null;
+  existingNftId?: string | null;
+  suinsExplorerUrl?: string | null;
+}> {
   const { cleanName, label } = normalizeUnifiedNameLabel(callName);
   const name = cleanName.toLowerCase();
   if (!name || label.length < 3) {
     return {
       available: false,
+      verifiedOnChain: false,
       reason: 'Please enter a unique name with at least 3 letters or numbers (e.g. Chinedu, Kairo, Zuri).',
     };
   }
 
-  const { PLATFORM_SUINS_PARENT_DOMAIN, resolveSuiNSName } = await import('./iwallet_zk.js');
+  const {
+    PLATFORM_SUINS_PARENT_DOMAIN,
+    inspectSuiNSRecordOnChainStrict,
+    findOwnedSubdomainWrapperId,
+  } = await import('./iwallet_zk.js');
   const subDomain = `${label}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
   const addr = userAddress?.trim().toLowerCase() || '';
   const mail = gmail?.trim().toLowerCase() || '';
   const taken = {
     available: false,
+    verifiedOnChain: true,
     reason: `"${cleanName}" (${subDomain}) is already taken by another user. Please choose another unique name.`,
   };
 
@@ -218,23 +279,55 @@ export async function isAgentCallNameAvailable(
     if (!isSelf(a.user_address, a.authorized_gmail, a.identity_id)) return taken;
   }
 
-  const onChainSub = await resolveSuiNSName(subDomain).catch(() => null);
-  if (
-    onChainSub?.found &&
-    onChainSub.targetAddress &&
-    onChainSub.targetAddress.toLowerCase() !== ZERO_SUI_ADDRESS
-  ) {
-    const targetLower = onChainSub.targetAddress.trim().toLowerCase();
-    const ownerLower = (onChainSub.ownerAddress || '').trim().toLowerCase();
-    if (!callerIdentities.has(targetLower) && (!ownerLower || !callerIdentities.has(ownerLower))) {
-      return {
-        available: false,
-        reason: `"${subDomain}" is already registered on Sui Testnet. Please choose another unique name.`,
-      };
+  // Strictly query live Sui Testnet SuiNS registry — fail closed if RPC is unreachable.
+  const chainState = await inspectSuiNSRecordOnChainStrict(subDomain);
+  if (chainState.status === 'rpc_error') {
+    return {
+      available: false,
+      verifiedOnChain: false,
+      reason: `Unable to verify "${subDomain}" on Sui Testnet right now. Please retry in a moment.`,
+    };
+  }
+
+  if (chainState.status === 'found') {
+    const targetLower = (chainState.targetAddress || '').trim().toLowerCase();
+    const hasNonZeroTarget = Boolean(targetLower && targetLower !== ZERO_SUI_ADDRESS);
+    const ownerLower = (chainState.ownerAddress || '').trim().toLowerCase();
+    const ownedBySelf =
+      hasNonZeroTarget &&
+      (callerIdentities.has(targetLower) || (Boolean(ownerLower) && callerIdentities.has(ownerLower)));
+
+    if (!ownedBySelf) {
+      if (hasNonZeroTarget) {
+        return {
+          available: false,
+          verifiedOnChain: true,
+          existingTargetAddress: chainState.targetAddress,
+          existingNftId: chainState.nftId,
+          suinsExplorerUrl: chainState.nftId
+            ? `https://suiscan.xyz/testnet/object/${chainState.nftId}`
+            : `https://suiscan.xyz/testnet/account/${chainState.targetAddress}`,
+          reason: `"${subDomain}" is already registered on Sui Testnet. Please choose another unique name.`,
+        };
+      }
+      if (chainState.isUnexpiredNodeNft) {
+        const ownedWrapperId = await findOwnedSubdomainWrapperId(subDomain).catch(() => null);
+        if (!ownedWrapperId) {
+          return {
+            available: false,
+            verifiedOnChain: true,
+            existingNftId: chainState.nftId,
+            suinsExplorerUrl: chainState.nftId
+              ? `https://suiscan.xyz/testnet/object/${chainState.nftId}`
+              : null,
+            reason: `"${subDomain}" holds an active node NFT on Sui Testnet. Please choose another unique name.`,
+          };
+        }
+      }
     }
   }
 
-  return { available: true, reason: '' };
+  return { available: true, verifiedOnChain: true, reason: '' };
 }
 
 export async function saveUserAgentVoiceIdentity(

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpException, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
 import {
   fetchOnChainIWalletForAddress,
   onboardGooglePasskeyUser,
@@ -15,6 +15,16 @@ import {
   getAgentCustodyMode,
   isVerifiedPasskeyBinding,
 } from '../iwallet_zk.js';
+import {
+  deleteIWalletAgentForUser,
+  executeIWalletOwnerSweep,
+  getLiveVaultNonZeroHoldings,
+  issueAccountPasskeyChallenge,
+  prepareIWalletOwnerSweep,
+  renameIWalletUsernameForUser,
+  requireVerifiedOwnedAccount,
+  type AccountPasskeyAction,
+} from './account-lifecycle.js';
 import { AuthService } from '../auth/auth.service.js';
 import { requireUser } from '../auth/user-context.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
@@ -43,7 +53,7 @@ export class AccountController {
 
       const candidateIds = Array.from(
         new Set(
-          [agentRow?.identity_id, userRec?.iwallet_identity_id, user.agentId].filter(
+          [agentRow?.identity_id, userRec?.iwallet_identity_id].filter(
             (id): id is string => Boolean(id && id.trim().startsWith('0x'))
           )
         )
@@ -349,6 +359,300 @@ export class AccountController {
       if (err instanceof HttpException) throw err;
       const message = err instanceof Error ? err.message : String(err);
       throw new HttpException({ ok: false, error: message }, 400);
+    }
+  }
+
+  private toBadRequest(err: unknown): never {
+    if (err instanceof HttpException) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    const codeMatch = message.match(/^([A-Z0-9_]+):/);
+    throw new HttpException(
+      { ok: false, error: message, ...(codeMatch ? { code: codeMatch[1] } : {}) },
+      400
+    );
+  }
+
+  /**
+   * Issues a short-lived single-use challenge for WebAuthn Passkey authentication before
+   * renaming a username or deleting an Agent `IIdentityV2`.
+   */
+  @Get('account/passkey-challenge')
+  async getPasskeyChallenge(
+    @Query('action') rawAction?: string,
+    @Query('targetLabel') targetLabel?: string
+  ) {
+    try {
+      const action: AccountPasskeyAction =
+        rawAction === 'rename_username' ? 'rename_username' : 'delete_agent';
+      const challenge = await issueAccountPasskeyChallenge({
+        action,
+        targetLabel: targetLabel ? String(targetLabel) : undefined,
+      });
+      return { ok: true, ...challenge };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Inspects live Sui Testnet holdings inside the caller's Passkey-owned `IIdentityV2` vault.
+   */
+  @Get('account/holdings')
+  async getAccountHoldings() {
+    try {
+      const ctx = await requireVerifiedOwnedAccount();
+      const holdings = await getLiveVaultNonZeroHoldings(
+        ctx.identityId,
+        ctx.onChain.stagedBagId,
+        ctx.onChain.stagedBagSize
+      );
+      return {
+        ok: true,
+        identityId: ctx.identityId,
+        passkeyAddress: ctx.passkeyOwner,
+        iwalletSuinsName: ctx.currentSuins,
+        hasAssets: holdings.length > 0,
+        holdings,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Prepares a Gas-Station-sponsored PTB that sweeps ALL remaining assets out of `IIdentityV2`
+   * to `destinationAddress`, requiring the Passkey owner's transaction signature (`owner_withdraw_v2`).
+   */
+  @Post('account/prepare-sweep')
+  @HttpCode(200)
+  async prepareSweep(@Body() body: Record<string, any>) {
+    try {
+      const destinationAddress = String(body?.destinationAddress || '').trim();
+      const res = await prepareIWalletOwnerSweep({ destinationAddress });
+      return { ok: true, ...res };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Verifies the user's Passkey transaction signature over `txBytesBase64` (`IIdentityV2.owner`),
+   * co-signs with the Gas Station, and executes the sweep on Sui Testnet.
+   */
+  @Post('account/execute-sweep')
+  @HttpCode(200)
+  async executeSweep(@Body() body: Record<string, any>) {
+    try {
+      const sweepTicket = String(body?.sweepTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!sweepTicket || !txBytesBase64 || !passkeySignature) {
+        throw new Error('Missing sweepTicket, txBytesBase64, or passkeySignature.');
+      }
+      const res = await executeIWalletOwnerSweep({
+        sweepTicket,
+        txBytesBase64,
+        passkeySignature,
+      });
+
+      const receipt: ExecutionReceipt = {
+        type: 'TRANSFER',
+        title: `iWallet Asset Sweep Confirmed — ${res.destinationAddress.slice(0, 8)}...${res.destinationAddress.slice(-4)}`,
+        subtitle: `Moved all Agent IIdentityV2 holdings via Passkey owner signature`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        summarySteps: [
+          `Signed Move owner_withdraw_v2 sweep transaction via WebAuthn Passkey`,
+          `Moved ${res.movedAssets.map((a: any) => a.formattedBalance).join(', ')} to ${res.destinationAddress}`,
+        ],
+        metrics: [
+          { label: 'Destination', value: `${res.destinationAddress.slice(0, 8)}...${res.destinationAddress.slice(-4)}` },
+          { label: 'Assets Swept', value: String(res.movedAssets.length) },
+          { label: 'Remaining Vault Balance', value: res.remainingHoldings.length === 0 ? '0.0000 ✓' : 'Non-zero' },
+        ],
+        transactions: [
+          {
+            label: 'Sweep Assets Tx',
+            digest: res.digest,
+            suiscanUrl: res.suiscanUrl,
+          },
+        ],
+        objects: [
+          {
+            label: 'Destination Account',
+            id: res.destinationAddress,
+            suiscanUrl: `https://suiscan.xyz/testnet/account/${res.destinationAddress}`,
+          },
+        ],
+      };
+
+      return { ok: true, ...res, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Renames the user's unified Agent & `.iwallet.sui` leaf subdomain after verifying their
+   * WebAuthn Passkey signature over a single-use challenge.
+   */
+  @Post('account/rename')
+  @HttpCode(200)
+  async renameAccountUsername(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const newName = String(body?.newName || body?.agentCallName || '').trim();
+      const agentPronunciation = body?.agentPronunciation
+        ? String(body.agentPronunciation).trim()
+        : undefined;
+      const challengeToken = String(body?.challengeToken || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!newName || !challengeToken || !passkeySignature) {
+        throw new Error('Missing newName, challengeToken, or passkeySignature.');
+      }
+
+      const renamed = await renameIWalletUsernameForUser({
+        newName,
+        agentPronunciation,
+        challengeToken,
+        passkeySignature,
+      });
+
+      const refreshedSession = await this.auth.issueSessionForUser({
+        gmail: user.gmail,
+        sub: user.sub,
+        name: user.name,
+        picture: user.picture,
+        address: renamed.passkeyAddress,
+        agentId: renamed.identityId,
+        agentName: renamed.agentCallName,
+        kind: 'user',
+        method: 'google',
+      });
+
+      const receipt: ExecutionReceipt = {
+        type: 'POLICY',
+        title: `iWallet Username Renamed — ${renamed.iwalletSuinsName}`,
+        subtitle: `Passkey Authenticated • Atomic SuiNS Leaf Swap on Sui Testnet`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        summarySteps: [
+          `Authenticated Passkey owner (${renamed.passkeyAddress.slice(0, 8)}...${renamed.passkeyAddress.slice(-4)})`,
+          ...(renamed.oldSuinsName && renamed.oldSuinsName !== renamed.iwalletSuinsName
+            ? [`Removed old leaf subdomain "${renamed.oldSuinsName}"`]
+            : []),
+          `Registered "${renamed.iwalletSuinsName}" pointing directly to IIdentityV2 (${renamed.identityId.slice(0, 8)}...)`,
+        ],
+        metrics: [
+          { label: 'New Handle', value: renamed.iwalletSuinsName },
+          { label: 'Agent Name', value: renamed.agentCallName },
+          { label: 'Vault Kept', value: `${renamed.identityId.slice(0, 8)}...${renamed.identityId.slice(-4)}` },
+        ],
+        transactions: renamed.digest
+          ? [
+              {
+                label: 'Rename SuiNS Leaf Tx',
+                digest: renamed.digest,
+                suiscanUrl: renamed.suiscanTxUrl || `https://suiscan.xyz/testnet/tx/${renamed.digest}`,
+              },
+            ]
+          : [],
+        objects: [
+          {
+            label: `Agent IIdentityV2 (${renamed.iwalletSuinsName})`,
+            id: renamed.identityId,
+            suiscanUrl: `https://suiscan.xyz/testnet/object/${renamed.identityId}`,
+          },
+        ],
+      };
+
+      return { ok: true, ...renamed, session: refreshedSession, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Deletes the caller's current Agent `IIdentityV2` link & releases `.iwallet.sui` leaf subdomain
+   * ONLY after WebAuthn Passkey authentication AND proving 0 remaining assets on-chain.
+   */
+  @Post('account/delete-agent')
+  @HttpCode(200)
+  async deleteAgentAccount(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const challengeToken = String(body?.challengeToken || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!challengeToken || !passkeySignature) {
+        throw new Error('Missing challengeToken or passkeySignature.');
+      }
+
+      const deleted = await deleteIWalletAgentForUser({
+        challengeToken,
+        passkeySignature,
+      });
+
+      const refreshedSession = await this.auth.issueSessionForUser({
+        gmail: user.gmail,
+        sub: user.sub,
+        name: user.name,
+        picture: user.picture,
+        address: deleted.passkeyAddress,
+        kind: 'user',
+        method: 'google',
+      });
+
+      const receipt: ExecutionReceipt = {
+        type: 'POLICY',
+        title: `Agent iWallet Deleted — ${deleted.releasedSuinsName || deleted.deletedIdentityId.slice(0, 8)}`,
+        subtitle: `Zero-Balance Verified • Passkey Authenticated • Ready for New Agent`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        summarySteps: [
+          `Verified 0 remaining SUI, USDC, or token assets inside IIdentityV2`,
+          `Authenticated deletion via WebAuthn Passkey owner`,
+          ...(deleted.releasedSuinsName
+            ? [`Released "${deleted.releasedSuinsName}" leaf subdomain on Sui Testnet`]
+            : []),
+          `Unlinked deleted Agent — create a fresh iWallet anytime to keep trading`,
+        ],
+        metrics: [
+          { label: 'Released Handle', value: deleted.releasedSuinsName || 'None' },
+          { label: 'Vault Unlinked', value: `${deleted.deletedIdentityId.slice(0, 8)}...${deleted.deletedIdentityId.slice(-4)}` },
+        ],
+        transactions: deleted.digest
+          ? [
+              {
+                label: 'Release SuiNS Leaf Tx',
+                digest: deleted.digest,
+                suiscanUrl: deleted.suiscanTxUrl || `https://suiscan.xyz/testnet/tx/${deleted.digest}`,
+              },
+            ]
+          : [],
+        objects: [
+          {
+            label: 'Unlinked Agent IIdentityV2',
+            id: deleted.deletedIdentityId,
+            suiscanUrl: `https://suiscan.xyz/testnet/object/${deleted.deletedIdentityId}`,
+          },
+        ],
+      };
+
+      return { ok: true, ...deleted, session: refreshedSession, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
     }
   }
 }

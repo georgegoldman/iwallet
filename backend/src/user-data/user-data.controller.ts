@@ -149,8 +149,17 @@ export class UserDataController {
     const gmail = user.gmail;
 
     if (checkName) {
-      const { available, reason } = await isAgentCallNameAvailable(checkName, address, gmail);
-      return { ok: true, checkName, available, reason };
+      const result = await isAgentCallNameAvailable(checkName, address, gmail);
+      return {
+        ok: true,
+        checkName,
+        available: result.available,
+        reason: result.reason,
+        verifiedOnChain: result.verifiedOnChain,
+        existingTargetAddress: result.existingTargetAddress || null,
+        existingNftId: result.existingNftId || null,
+        suinsExplorerUrl: result.suinsExplorerUrl || null,
+      };
     }
     const voice = await getUserAgentVoiceIdentity(address, gmail);
     return {

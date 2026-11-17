@@ -9,20 +9,29 @@ import {
   ActivePolicySummary,
   checkAgentCallNameAvailability,
   clearGoogleSession,
+  deleteAgentWithPasskey,
   deriveUnifiedSuiNSLabel,
+  executeAccountAssetSweep,
   executePendingZkIntent,
+  fetchAccountHoldings,
+  fetchAccountPasskeyChallenge,
   getBackendBaseUrl,
   getStoredGoogleSession,
   GoogleAuthSession,
   isValidPasskeyCredential,
   OnChainIWalletVerification,
+  prepareAccountAssetSweep,
   processGoogleOAuthCallbackHash,
   provisionAgentIWallet,
   recoverPasskeyUserProfile,
+  renameAgentUsernameWithPasskey,
   saveAgentVoiceIdentity,
   saveGoogleSession,
+  signAccountPasskeyChallenge,
+  signSponsoredSweepTransaction,
   startGoogleOAuthRedirect,
   SUINS_PARENT_DOMAIN,
+  VaultHoldingSummary,
   verifyIIdentityOnChain,
 } from '../lib/googleAuth';
 import {
@@ -836,7 +845,32 @@ export default function TransactStudio({
     status: 'idle' | 'checking' | 'available' | 'taken';
     checkedLabel: string;
     reason: string;
+    verifiedOnChain?: boolean;
+    suinsExplorerUrl?: string | null;
   }>({ status: 'idle', checkedLabel: '', reason: '' });
+  const [renamePasskeyChallenge, setRenamePasskeyChallenge] = useState<{
+    challengeToken: string;
+    challengeMessage: string;
+  } | null>(null);
+  const [deleteAgentModalOpen, setDeleteAgentModalOpen] = useState(false);
+  const [deleteVaultLoading, setDeleteVaultLoading] = useState(false);
+  const [deleteVaultHoldings, setDeleteVaultHoldings] = useState<VaultHoldingSummary[]>([]);
+  const [deletePasskeyChallenge, setDeletePasskeyChallenge] = useState<{
+    challengeToken: string;
+    challengeMessage: string;
+  } | null>(null);
+  const [sweepDestinationInput, setSweepDestinationInput] = useState('');
+  const [preparedSweep, setPreparedSweep] = useState<{
+    empty: boolean;
+    destinationAddress: string;
+    assets: VaultHoldingSummary[];
+    sweepTicket: string | null;
+    txBytesBase64: string | null;
+  } | null>(null);
+  const [sweepBusy, setSweepBusy] = useState(false);
+  const [deleteAgentBusy, setDeleteAgentBusy] = useState(false);
+  const [resetPasskeyOnDelete, setResetPasskeyOnDelete] = useState(false);
+  const [deleteAgentError, setDeleteAgentError] = useState<string | null>(null);
 
   // On-Device Poseidon Custody & Two-Phase Groth16 Proving State
   const [pendingZkIntents, setPendingZkIntents] = useState<PendingZkIntentClient[]>([]);
@@ -1108,14 +1142,21 @@ export default function TransactStudio({
     }
   }, [latestReceipt]);
 
-  // Debounced live availability check for the unified Agent & iWallet name input
+  // Debounced live Sui Testnet availability check for both initial onboarding and username rename
   useEffect(() => {
-    if (!authSession || authSession.iwalletSuinsName) {
+    if (!authSession || (authSession.iwalletSuinsName && !editingAgentVoiceModal)) {
       setNameAvailability({ status: 'idle', checkedLabel: '', reason: '' });
       return;
     }
     const raw = agentCallNameInput.trim();
     const label = deriveUnifiedSuiNSLabel(raw);
+    const currentLabel = authSession.iwalletSuinsName
+      ? deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)
+      : '';
+    if (editingAgentVoiceModal && currentLabel && label === currentLabel) {
+      setNameAvailability({ status: 'idle', checkedLabel: label, reason: '' });
+      return;
+    }
     if (!raw || label.length < 3) {
       setNameAvailability(
         raw
@@ -1123,6 +1164,7 @@ export default function TransactStudio({
               status: 'taken',
               checkedLabel: label,
               reason: `Enter at least 3 letters/numbers (e.g. Chinedu -> chinedu.${SUINS_PARENT_DOMAIN}).`,
+              verifiedOnChain: false,
             }
           : { status: 'idle', checkedLabel: '', reason: '' }
       );
@@ -1143,10 +1185,19 @@ export default function TransactStudio({
             status: res.available ? 'available' : 'taken',
             checkedLabel: label,
             reason: res.reason || (res.available ? '' : `"${label}.${SUINS_PARENT_DOMAIN}" is already taken.`),
+            verifiedOnChain: Boolean(res.verifiedOnChain),
+            suinsExplorerUrl: res.suinsExplorerUrl || null,
           });
         })
         .catch(() => {
-          if (!cancelled) setNameAvailability({ status: 'idle', checkedLabel: label, reason: '' });
+          if (!cancelled) {
+            setNameAvailability({
+              status: 'taken',
+              checkedLabel: label,
+              reason: 'Unable to verify SuiNS availability on Sui Testnet right now. Please retry.',
+              verifiedOnChain: false,
+            });
+          }
         });
     }, 350);
 
@@ -1154,7 +1205,41 @@ export default function TransactStudio({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [agentCallNameInput, authSession]);
+  }, [agentCallNameInput, authSession, editingAgentVoiceModal]);
+
+  // Preload Passkey rename challenge while modal is open so WebAuthn runs synchronously inside click gesture
+  useEffect(() => {
+    if (!editingAgentVoiceModal || !authSession?.iwalletIdentityId) {
+      setRenamePasskeyChallenge(null);
+      return;
+    }
+    const desiredLabel = deriveUnifiedSuiNSLabel(agentCallNameInput.trim() || authSession.iwalletSuinsName || '');
+    const currentLabel = authSession.iwalletSuinsName
+      ? deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)
+      : '';
+    if (!desiredLabel || desiredLabel.length < 3 || desiredLabel === currentLabel) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetchAccountPasskeyChallenge('rename_username', desiredLabel)
+        .then((ch) => {
+          if (!cancelled) {
+            setRenamePasskeyChallenge({
+              challengeToken: ch.challengeToken,
+              challengeMessage: ch.challengeMessage,
+            });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setRenamePasskeyChallenge(null);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [editingAgentVoiceModal, agentCallNameInput, authSession?.iwalletIdentityId, authSession?.iwalletSuinsName]);
 
   // Hydrate saved user record, balance, messages, and latest receipt from the backend store
   useEffect(() => {
@@ -1651,12 +1736,12 @@ export default function TransactStudio({
         existingSubdomain
     );
 
-    const chosenAgentName = isEditingExisting
-      ? (authSession.agentCallName || agentCallNameInput || existingSubdomain).trim()
-      : agentCallNameInput.trim();
-    const desired = isEditingExisting
-      ? existingSubdomain
-      : deriveUnifiedSuiNSLabel(chosenAgentName);
+    const chosenAgentName = (
+      agentCallNameInput.trim() ||
+      (isEditingExisting ? authSession.agentCallName || existingSubdomain : '')
+    ).trim();
+    const desired = deriveUnifiedSuiNSLabel(chosenAgentName);
+    const isUsernameChanged = Boolean(isEditingExisting && desired && desired !== existingSubdomain);
 
     if (!chosenAgentName || desired.length < 3) {
       setOnboardingError(
@@ -1670,7 +1755,9 @@ export default function TransactStudio({
     setOnboardingError(null);
     setOnboardingStep(
       isEditingExisting
-        ? `Updating pronunciation for ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN})...`
+        ? isUsernameChanged
+          ? `Waiting for Passkey verification to rename ${existingSubdomain}.${SUINS_PARENT_DOMAIN} → ${desired}.${SUINS_PARENT_DOMAIN}...`
+          : `Updating pronunciation for ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN})...`
         : isValidPasskeyCredential(authSession)
           ? `Provisioning ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN}) on Sui Testnet...`
           : `Creating Passkey Profile & provisioning ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN})...`
@@ -1679,25 +1766,76 @@ export default function TransactStudio({
 
     try {
       if (isEditingExisting) {
-        setVoiceStatus(`Saving pronunciation for "${chosenAgentName}" (${chosenPronunciation})...`);
-        const savedVoice = await saveAgentVoiceIdentity({
-          userAddress: authSession.passkeyAddress || authSession.iwalletIdentityId,
-          gmail: authSession.gmail,
-          agentCallName: chosenAgentName,
+        if (!isUsernameChanged) {
+          setVoiceStatus(`Saving pronunciation for "${chosenAgentName}" (${chosenPronunciation})...`);
+          const savedVoice = await saveAgentVoiceIdentity({
+            userAddress: authSession.passkeyAddress || authSession.iwalletIdentityId,
+            gmail: authSession.gmail,
+            agentCallName: chosenAgentName,
+            agentPronunciation: chosenPronunciation,
+          });
+          const nextSess: GoogleAuthSession = {
+            ...authSession,
+            agentCallName: savedVoice.agentCallName,
+            agentPronunciation: savedVoice.agentPronunciation,
+          };
+          saveGoogleSession(nextSess);
+          setAuthSession(nextSess);
+          setEditingAgentVoiceModal(false);
+          setAiState('idle');
+          const spokenPron = savedVoice.agentPronunciation.replace(/[-_]+/g, ' ');
+          speakLadyVoice(
+            `Got it! I am ${chosenAgentName}, pronounced ${spokenPron}. Call me ${chosenAgentName} anytime or send funds to ${desired} dot ${SUINS_PARENT_DOMAIN}.`
+          );
+          return;
+        }
+
+        if (!authSession.passkeyPublicKey) {
+          throw new Error('Passkey public key missing. Recover your Passkey first before renaming.');
+        }
+
+        // Preserve iOS Safari / Chrome WebAuthn user-gesture when pre-verified + preloaded
+        let ch = renamePasskeyChallenge;
+        if (
+          !(
+            ch &&
+            nameAvailability.status === 'available' &&
+            nameAvailability.checkedLabel === desired
+          )
+        ) {
+          const avail = await checkAgentCallNameAvailability({
+            checkName: chosenAgentName,
+            address: authSession.passkeyAddress || authSession.iwalletIdentityId || undefined,
+            gmail: authSession.gmail,
+          });
+          if (!avail.available) {
+            throw new Error(avail.reason || `"${desired}.${SUINS_PARENT_DOMAIN}" is not available on Sui Testnet.`);
+          }
+          if (!ch) {
+            ch = await fetchAccountPasskeyChallenge('rename_username', desired);
+          }
+        }
+        const passkeySignature = await signAccountPasskeyChallenge(
+          ch.challengeMessage,
+          authSession.passkeyPublicKey
+        );
+        setOnboardingStep(`Swapping ${existingSubdomain}.${SUINS_PARENT_DOMAIN} → ${desired}.${SUINS_PARENT_DOMAIN} on Sui Testnet...`);
+        const renamed = await renameAgentUsernameWithPasskey({
+          newName: chosenAgentName,
           agentPronunciation: chosenPronunciation,
+          challengeToken: ch.challengeToken,
+          passkeySignature,
         });
-        const nextSess: GoogleAuthSession = {
-          ...authSession,
-          agentCallName: savedVoice.agentCallName,
-          agentPronunciation: savedVoice.agentPronunciation,
-        };
-        saveGoogleSession(nextSess);
-        setAuthSession(nextSess);
+        setAuthSession(renamed.session);
+        setRenamePasskeyChallenge(null);
         setEditingAgentVoiceModal(false);
+        if (renamed.receipt) {
+          setLatestReceipt(renamed.receipt);
+        }
         setAiState('idle');
-        const spokenPron = savedVoice.agentPronunciation.replace(/[-_]+/g, ' ');
+        const spokenPron = renamed.agentPronunciation.replace(/[-_]+/g, ' ');
         speakLadyVoice(
-          `Got it! I am ${chosenAgentName}, pronounced ${spokenPron}. Call me ${chosenAgentName} anytime or send funds to ${desired} dot ${SUINS_PARENT_DOMAIN}.`
+          `Renamed! Call me ${renamed.agentCallName}, pronounced ${spokenPron}. Your funds stay safe in your same iWallet and now receive at ${desired} dot ${SUINS_PARENT_DOMAIN}.`
         );
         return;
       }
@@ -1762,6 +1900,184 @@ export default function TransactStudio({
       setOnboardingBusy(false);
       setOnboardingStep(null);
       setVoiceStatus('Tap the sphere to speak');
+    }
+  }
+
+  async function refreshDeleteVaultHoldings() {
+    if (!authSession?.iwalletIdentityId) return;
+    setDeleteVaultLoading(true);
+    setDeleteAgentError(null);
+    try {
+      const targetLabel = authSession.iwalletSuinsName
+        ? deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)
+        : undefined;
+      const [holdingsRes, chRes] = await Promise.all([
+        fetchAccountHoldings(),
+        fetchAccountPasskeyChallenge('delete_agent', targetLabel),
+      ]);
+      setDeleteVaultHoldings(holdingsRes.holdings || []);
+      setDeletePasskeyChallenge({
+        challengeToken: chRes.challengeToken,
+        challengeMessage: chRes.challengeMessage,
+      });
+    } catch (err) {
+      setDeleteAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleteVaultLoading(false);
+    }
+  }
+
+  function openDeleteAgentModal() {
+    setDeleteAgentError(null);
+    setPreparedSweep(null);
+    setResetPasskeyOnDelete(false);
+    setDeleteAgentModalOpen(true);
+    setAccountModalOpen(false);
+    setEditingAgentVoiceModal(false);
+    void refreshDeleteVaultHoldings();
+  }
+
+  async function handlePrepareAssetSweep() {
+    if (!authSession?.iwalletIdentityId) return;
+    const dest = sweepDestinationInput.trim();
+    if (!dest) {
+      setDeleteAgentError('Enter a destination Sui address (0x...) or .sui name first.');
+      return;
+    }
+    setSweepBusy(true);
+    setDeleteAgentError(null);
+    try {
+      const res = await prepareAccountAssetSweep(dest);
+      if (res.empty) {
+        setPreparedSweep(null);
+        await refreshDeleteVaultHoldings();
+        return;
+      }
+      setPreparedSweep({
+        empty: false,
+        destinationAddress: res.destinationAddress,
+        assets: res.assets || [],
+        sweepTicket: res.sweepTicket,
+        txBytesBase64: res.txBytesBase64,
+      });
+    } catch (err) {
+      setDeleteAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSweepBusy(false);
+    }
+  }
+
+  async function handleExecuteAssetSweep() {
+    if (!authSession?.passkeyPublicKey) {
+      setDeleteAgentError('No registered Passkey found on this session. Recover your Passkey first.');
+      return;
+    }
+    if (!preparedSweep?.sweepTicket || !preparedSweep?.txBytesBase64) {
+      setDeleteAgentError('Prepare the asset transfer transaction first before signing with Passkey.');
+      return;
+    }
+    setSweepBusy(true);
+    setDeleteAgentError(null);
+    try {
+      // Invoke WebAuthn synchronously inside the click gesture before awaiting backend execution
+      const passkeySignature = await signSponsoredSweepTransaction(
+        preparedSweep.txBytesBase64,
+        authSession.passkeyPublicKey
+      );
+      const res = await executeAccountAssetSweep({
+        sweepTicket: preparedSweep.sweepTicket,
+        txBytesBase64: preparedSweep.txBytesBase64,
+        passkeySignature,
+      });
+      setPreparedSweep(null);
+      if (res.receipt) {
+        setLatestReceipt(res.receipt);
+      }
+      await refreshDeleteVaultHoldings();
+      speakLadyVoice(
+        'All assets have been moved out of your agent vault to your destination account. You can now safely delete your agent.'
+      );
+    } catch (err) {
+      setDeleteAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSweepBusy(false);
+    }
+  }
+
+  async function handleConfirmDeleteAgent() {
+    if (!authSession) return;
+    if (!authSession.passkeyPublicKey) {
+      setDeleteAgentError('Passkey authentication is required to delete your agent.');
+      return;
+    }
+    if (deleteVaultHoldings.length > 0) {
+      setDeleteAgentError(
+        'Your iWallet still holds assets. Move all assets to your destination account first before deleting.'
+      );
+      return;
+    }
+    if (!deletePasskeyChallenge) {
+      setDeleteAgentError('Loading Passkey authorization challenge... Please click again in a moment.');
+      void refreshDeleteVaultHoldings();
+      return;
+    }
+    setDeleteAgentBusy(true);
+    setDeleteAgentError(null);
+    try {
+      const passkeySignature = await signAccountPasskeyChallenge(
+        deletePasskeyChallenge.challengeMessage,
+        authSession.passkeyPublicKey
+      );
+      const res = await deleteAgentWithPasskey({
+        challengeToken: deletePasskeyChallenge.challengeToken,
+        passkeySignature,
+        resetPasskeyAlso: resetPasskeyOnDelete,
+      });
+      saveGoogleSession(res.session);
+      setAuthSession(res.session);
+      setOnChainIWallet(null);
+      setAgentPortfolio(null);
+      setSyncedPolicyId('');
+      setWalletSuiBalance(null);
+      setPendingZkIntents([]);
+      setIntentProveError(null);
+      setServerStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              hasIWallet: false,
+              onChainVerified: false,
+              iwalletAgentName: null,
+              iwalletSuinsName: null,
+              iwalletSuinsSubname: null,
+              iwalletSuinsNftId: null,
+              iwalletSuinsExplorerUrl: null,
+              iwalletIdentityId: null,
+              iwalletObjectType: null,
+              iwalletIdentityHashHex: null,
+              activePolicy: null,
+            }
+          : null
+      );
+      if (res.receipt) {
+        setLatestReceipt(res.receipt);
+      }
+      setAgentCallNameInput('');
+      setAgentPronunciationInput('');
+      setPreparedSweep(null);
+      setSweepDestinationInput('');
+      setDeleteVaultHoldings([]);
+      setDeletePasskeyChallenge(null);
+      setDeleteAgentModalOpen(false);
+      setEditingAgentVoiceModal(false);
+      setAccountModalOpen(false);
+      speakLadyVoice(
+        'Your previous agent has been deleted and its SuiNS username is released. Pick a new name whenever you are ready to create another iWallet.'
+      );
+    } catch (err) {
+      setDeleteAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleteAgentBusy(false);
     }
   }
 
@@ -4728,7 +5044,7 @@ export default function TransactStudio({
                 <div style={{ fontSize: 18, fontWeight: 700 }}>
                   {!authSession.iwalletIdentityId || !authSession.iwalletSuinsName
                     ? 'Name Your Agent & iWallet'
-                    : 'Update Agent Name Pronunciation'}
+                    : 'Rename or Edit Agent'}
                 </div>
                 <div
                   style={{
@@ -4740,8 +5056,16 @@ export default function TransactStudio({
                 >
                   Signed in via Google as{' '}
                   <strong>{authSession.googleName ? `${authSession.googleName} (${authSession.gmail})` : authSession.gmail}</strong>.
-                  Pick one unique person-like name — call your agent by that name, ask her to act for you, and receive funds at{' '}
-                  <code>&lt;name&gt;.{SUINS_PARENT_DOMAIN}</code>.
+                  {!authSession.iwalletIdentityId || !authSession.iwalletSuinsName ? (
+                    <>
+                      {' '}Pick one unique person-like name — call your agent by that name, ask her to act for you, and receive funds at{' '}
+                      <code>&lt;name&gt;.{SUINS_PARENT_DOMAIN}</code>.
+                    </>
+                  ) : (
+                    <>
+                      {' '}Edit the name below to atomically swap your <code>.{SUINS_PARENT_DOMAIN}</code> handle with Passkey confirmation (your <code>IIdentityV2</code> vault &amp; assets stay intact), or update voice pronunciation only.
+                    </>
+                  )}
                 </div>
               </div>
               {editingAgentVoiceModal &&
@@ -4843,133 +5167,130 @@ export default function TransactStudio({
               style={{ display: 'flex', flexDirection: 'column', gap: 13 }}
             >
               {/* 1. Single Unified Person-Like Name (Call Name + .iwallet.sui SuiNS Handle) */}
-              {!authSession.iwalletSuinsName ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
                     1. Unique Name for Your Agent &amp; iWallet
                   </label>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      background: 'rgba(255, 255, 255, 0.06)',
-                      border: '1px solid rgba(255, 165, 90, 0.4)',
-                      borderRadius: 12,
-                      padding: '4px 12px 4px 14px',
-                    }}
-                  >
-                    <input
-                      type="text"
-                      required
-                      autoFocus
-                      disabled={onboardingBusy}
-                      value={agentCallNameInput}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setAgentCallNameInput(v);
-                        if (!agentPronunciationInput || agentPronunciationInput === agentCallNameInput) {
-                          setAgentPronunciationInput(v);
-                        }
-                      }}
-                      placeholder="e.g. Chinedu, Zuri, Kairo (min 3 chars)"
-                      style={{
-                        flex: 1,
-                        background: 'transparent',
-                        border: 'none',
-                        padding: '8px 0',
-                        color: '#fff7ed',
-                        fontSize: 13.5,
-                        outline: 'none',
-                      }}
-                    />
-                    <span
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 700,
-                        color: '#ffb366',
-                        fontFamily: 'monospace',
-                        paddingLeft: 8,
-                      }}
-                    >
-                      .{SUINS_PARENT_DOMAIN}
+                  {authSession.iwalletSuinsName && (
+                    <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#34d399', fontWeight: 600 }}>
+                      Current: {authSession.iwalletSuinsName}
                     </span>
-                  </div>
-                  {agentCallNameInput.trim() && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          justifyContent: 'space-between',
-                          gap: 6,
-                          background: 'rgba(16, 185, 129, 0.08)',
-                          border: '1px solid rgba(52, 211, 153, 0.25)',
-                          borderRadius: 10,
-                          padding: '7px 10px',
-                          fontSize: 11.5,
-                        }}
-                      >
-                        <span style={{ color: '#d1fae5' }}>
-                          Call her: <strong>{agentCallNameInput.trim()}</strong>
-                        </span>
-                        <span style={{ color: '#34d399', fontFamily: 'monospace', fontWeight: 700 }}>
-                          Pay handle:{' '}
-                          {deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name'}.{SUINS_PARENT_DOMAIN}
-                        </span>
-                      </div>
-                      {nameAvailability.status === 'checking' && (
-                        <div style={{ fontSize: 11, color: '#fcd34d' }}>
-                          Checking SuiNS &amp; registry availability...
-                        </div>
-                      )}
-                      {nameAvailability.status === 'available' &&
-                        nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
-                          <div style={{ fontSize: 11, color: '#6ee7b7', fontWeight: 600 }}>
-                            ✓ {nameAvailability.checkedLabel}.{SUINS_PARENT_DOMAIN} is available
-                          </div>
-                        )}
-                      {nameAvailability.status === 'taken' &&
-                        nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
-                          <div style={{ fontSize: 11, color: '#fda4af', fontWeight: 600 }}>
-                            ✕ {nameAvailability.reason}
-                          </div>
-                        )}
-                    </div>
                   )}
                 </div>
-              ) : (
                 <div
                   style={{
                     display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                    background: 'rgba(16, 185, 129, 0.09)',
-                    border: '1px solid rgba(52, 211, 153, 0.3)',
-                    borderRadius: 10,
-                    padding: '9px 12px',
-                    fontSize: 12,
+                    alignItems: 'center',
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    border: '1px solid rgba(255, 165, 90, 0.4)',
+                    borderRadius: 12,
+                    padding: '4px 12px 4px 14px',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Agent &amp; iWallet Name:</span>
-                    <span style={{ color: '#ecfdf5', fontWeight: 700 }}>
-                      {authSession.agentCallName || deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Receive Funds SuiNS:</span>
-                    <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
-                      {authSession.iwalletSuinsName}
-                    </span>
-                  </div>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    disabled={onboardingBusy}
+                    value={agentCallNameInput}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAgentCallNameInput(v);
+                      if (!agentPronunciationInput || agentPronunciationInput === agentCallNameInput) {
+                        setAgentPronunciationInput(v);
+                      }
+                    }}
+                    placeholder="e.g. Chinedu, Zuri, Kairo (min 3 chars)"
+                    style={{
+                      flex: 1,
+                      background: 'transparent',
+                      border: 'none',
+                      padding: '8px 0',
+                      color: '#fff7ed',
+                      fontSize: 13.5,
+                      outline: 'none',
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: '#ffb366',
+                      fontFamily: 'monospace',
+                      paddingLeft: 8,
+                    }}
+                  >
+                    .{SUINS_PARENT_DOMAIN}
+                  </span>
                 </div>
-              )}
+                {agentCallNameInput.trim() && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        background: 'rgba(16, 185, 129, 0.08)',
+                        border: '1px solid rgba(52, 211, 153, 0.25)',
+                        borderRadius: 10,
+                        padding: '7px 10px',
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <span style={{ color: '#d1fae5' }}>
+                        Call her: <strong>{agentCallNameInput.trim()}</strong>
+                      </span>
+                      <span style={{ color: '#34d399', fontFamily: 'monospace', fontWeight: 700 }}>
+                        Pay handle:{' '}
+                        {deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name'}.{SUINS_PARENT_DOMAIN}
+                      </span>
+                    </div>
+                    {authSession.iwalletSuinsName &&
+                      deriveUnifiedSuiNSLabel(agentCallNameInput) ===
+                        deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName) && (
+                        <div style={{ fontSize: 11, color: '#a7f3d0', fontWeight: 600 }}>
+                          ✓ Keeping current handle ({authSession.iwalletSuinsName}). Edit name above to rename on-chain.
+                        </div>
+                      )}
+                    {nameAvailability.status === 'checking' && (
+                      <div style={{ fontSize: 11, color: '#fcd34d' }}>
+                        Checking live Sui Testnet SuiNS &amp; registry availability...
+                      </div>
+                    )}
+                    {nameAvailability.status === 'available' &&
+                      nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
+                        <div style={{ fontSize: 11, color: '#6ee7b7', fontWeight: 600 }}>
+                          ✓ {nameAvailability.checkedLabel}.{SUINS_PARENT_DOMAIN} is available
+                          {nameAvailability.verifiedOnChain ? ' (verified on Sui Testnet)' : ''}
+                        </div>
+                      )}
+                    {nameAvailability.status === 'taken' &&
+                      nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, color: '#fda4af', fontWeight: 600 }}>
+                          <span>✕ {nameAvailability.reason}</span>
+                          {nameAvailability.suinsExplorerUrl && (
+                            <a
+                              href={nameAvailability.suinsExplorerUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: '#93c5fd', textDecoration: 'underline', fontWeight: 600 }}
+                            >
+                              Verify on Suiscan ↗
+                            </a>
+                          )}
+                        </div>
+                      )}
+                  </div>
+                )}
+              </div>
 
               {/* 2. How It Is Pronounced (Phonetic Input + Speak & Listen Helpers) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
-                    {!authSession.iwalletSuinsName ? '2. ' : '1. '}How It Is Pronounced (Phonetic)
+                    2. How It Is Pronounced (Phonetic)
                   </label>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
@@ -5056,6 +5377,17 @@ export default function TransactStudio({
                         {(deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name')}.{SUINS_PARENT_DOMAIN}
                       </code>.
                     </>
+                  ) : deriveUnifiedSuiNSLabel(agentCallNameInput) &&
+                    deriveUnifiedSuiNSLabel(agentCallNameInput) !==
+                      deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName) ? (
+                    <>
+                      Passkey-authenticated swap from{' '}
+                      <code>{authSession.iwalletSuinsName}</code> to{' '}
+                      <code>
+                        {deriveUnifiedSuiNSLabel(agentCallNameInput)}.{SUINS_PARENT_DOMAIN}
+                      </code>
+                      . Your existing <code>IIdentityV2</code> vault &amp; assets remain untouched.
+                    </>
                   ) : (
                     <>
                       When you say <strong>&ldquo;{agentPronunciationInput.trim() || authSession.agentCallName || 'your agent name'}&rdquo;</strong> in voice mode,{' '}
@@ -5069,62 +5401,99 @@ export default function TransactStudio({
                 <div style={{ fontSize: 12, color: '#fda4af' }}>{onboardingError}</div>
               )}
 
-              <button
-                type="submit"
-                disabled={onboardingBusy || nameAvailability.status === 'taken'}
-                style={{
-                  background:
-                    nameAvailability.status === 'taken'
-                      ? 'rgba(255, 255, 255, 0.12)'
-                      : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-                  border:
-                    nameAvailability.status === 'taken'
-                      ? '1px solid rgba(253, 164, 175, 0.35)'
-                      : '1px solid rgba(255, 214, 165, 0.55)',
-                  color: '#fff7ed',
-                  borderRadius: 12,
-                  padding: '12px 18px',
-                  fontSize: 13.5,
-                  fontWeight: 700,
-                  cursor: onboardingBusy
-                    ? 'wait'
-                    : nameAvailability.status === 'taken'
-                      ? 'not-allowed'
-                      : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 10,
-                }}
-              >
-                {onboardingBusy ? (
-                  <>
-                    <span
-                      style={{
-                        width: 15,
-                        height: 15,
-                        borderRadius: '50%',
-                        border: '2px solid rgba(255,255,255,0.28)',
-                        borderTopColor: '#fff',
-                        display: 'inline-block',
-                        animation: 'spin 0.8s linear infinite',
-                      }}
-                    />
-                    <span>
-                      {onboardingStep ||
-                        `Provisioning "${agentCallNameInput.trim() || 'Agent'}"...`}
-                    </span>
-                  </>
-                ) : (
-                  <span>
-                    {!authSession.iwalletSuinsName
-                      ? hasVerifiedPasskey
-                        ? `Create ${agentCallNameInput.trim() || 'Agent'} & .${SUINS_PARENT_DOMAIN}`
-                        : 'Create Passkey & Claim Name'
-                      : 'Save Pronunciation'}
-                  </span>
-                )}
-              </button>
+              {(() => {
+                const currentLabel = authSession.iwalletSuinsName
+                  ? deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)
+                  : '';
+                const typedLabel = deriveUnifiedSuiNSLabel(agentCallNameInput);
+                const isRenameFlow = Boolean(
+                  authSession.iwalletIdentityId &&
+                    currentLabel &&
+                    typedLabel &&
+                    typedLabel !== currentLabel
+                );
+                const isBlockedByCheck =
+                  nameAvailability.status === 'taken' || nameAvailability.status === 'checking';
+                return (
+                  <button
+                    type="submit"
+                    disabled={onboardingBusy || isBlockedByCheck}
+                    style={{
+                      background: isBlockedByCheck
+                        ? 'rgba(255, 255, 255, 0.12)'
+                        : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                      border: isBlockedByCheck
+                        ? '1px solid rgba(253, 164, 175, 0.35)'
+                        : '1px solid rgba(255, 214, 165, 0.55)',
+                      color: '#fff7ed',
+                      borderRadius: 12,
+                      padding: '12px 18px',
+                      fontSize: 13.5,
+                      fontWeight: 700,
+                      cursor: onboardingBusy
+                        ? 'wait'
+                        : isBlockedByCheck
+                          ? 'not-allowed'
+                          : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 10,
+                    }}
+                  >
+                    {onboardingBusy ? (
+                      <>
+                        <span
+                          style={{
+                            width: 15,
+                            height: 15,
+                            borderRadius: '50%',
+                            border: '2px solid rgba(255,255,255,0.28)',
+                            borderTopColor: '#fff',
+                            display: 'inline-block',
+                            animation: 'spin 0.8s linear infinite',
+                          }}
+                        />
+                        <span>
+                          {onboardingStep ||
+                            `Provisioning "${agentCallNameInput.trim() || 'Agent'}"...`}
+                        </span>
+                      </>
+                    ) : (
+                      <span>
+                        {!authSession.iwalletSuinsName
+                          ? hasVerifiedPasskey
+                            ? `Create ${agentCallNameInput.trim() || 'Agent'} & .${SUINS_PARENT_DOMAIN}`
+                            : 'Create Passkey & Claim Name'
+                          : isRenameFlow
+                            ? `Authenticate Passkey & Rename to .${SUINS_PARENT_DOMAIN}`
+                            : 'Save Pronunciation'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
+
+              {authSession.iwalletIdentityId && authSession.iwalletSuinsName && (
+                <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 2 }}>
+                  <button
+                    type="button"
+                    disabled={onboardingBusy}
+                    onClick={openDeleteAgentModal}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'rgba(253, 164, 175, 0.85)',
+                      fontSize: 11.2,
+                      textDecoration: 'underline',
+                      cursor: onboardingBusy ? 'wait' : 'pointer',
+                      padding: '2px 6px',
+                    }}
+                  >
+                    Delete This Agent &amp; Create Another...
+                  </button>
+                </div>
+              )}
 
               {!hasVerifiedPasskey && (
                 <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 2 }}>
@@ -5490,6 +5859,8 @@ export default function TransactStudio({
                     <button
                       type="button"
                       onClick={() => {
+                        setOnboardingError(null);
+                        setRenamePasskeyChallenge(null);
                         setAgentCallNameInput(authSession.agentCallName || '');
                         setAgentPronunciationInput(
                           authSession.agentPronunciation || authSession.agentCallName || ''
@@ -5507,7 +5878,7 @@ export default function TransactStudio({
                         cursor: 'pointer',
                       }}
                     >
-                      Edit Pronunciation
+                      Rename / Edit
                     </button>
                   </div>
                 </div>
@@ -5759,7 +6130,7 @@ export default function TransactStudio({
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <button
                   type="button"
                   onClick={() => {
@@ -5779,23 +6150,347 @@ export default function TransactStudio({
                 >
                   Open iWallet Vault Drawer
                 </button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={openDeleteAgentModal}
+                    style={{
+                      background: 'rgba(244, 63, 94, 0.1)',
+                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                      color: '#fda4af',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Delete Agent
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    style={{
+                      background: 'rgba(244, 63, 94, 0.14)',
+                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                      color: '#fda4af',
+                      borderRadius: 10,
+                      padding: '8px 14px',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE AGENT & MOVE ASSETS MODAL (Passkey-Authenticated Vault Sweep + SuiNS Leaf Release) */}
+      {deleteAgentModalOpen && authSession && Boolean(authSession.iwalletIdentityId) && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(4, 2, 0, 0.88)',
+            zIndex: 86,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 18,
+          }}
+          onClick={() => {
+            if (!sweepBusy && !deleteAgentBusy) setDeleteAgentModalOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 480,
+              background:
+                'linear-gradient(180deg, rgba(22, 11, 5, 0.98) 0%, rgba(9, 4, 2, 0.99) 100%)',
+              border: '1px solid rgba(244, 63, 94, 0.45)',
+              borderRadius: 24,
+              padding: 24,
+              boxShadow: '0 28px 80px rgba(0, 0, 0, 0.9)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              color: '#fff7ed',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 17.5, fontWeight: 700, color: '#fecdd3' }}>
+                  Delete Agent &amp; Move Assets
+                </div>
+                <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.72)', marginTop: 4, lineHeight: 1.45 }}>
+                  Releases <code>{authSession.iwalletSuinsName || 'your .iwallet.sui name'}</code> on Sui Testnet and unlinks this agent so you can create a new iWallet immediately to trade.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={sweepBusy || deleteAgentBusy}
+                onClick={() => setDeleteAgentModalOpen(false)}
+                style={{
+                  background: 'rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(255,255,255,0.18)',
+                  color: '#fff7ed',
+                  width: 28,
+                  height: 28,
+                  borderRadius: 999,
+                  cursor: sweepBusy || deleteAgentBusy ? 'not-allowed' : 'pointer',
+                  fontSize: 12,
+                  flexShrink: 0,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div
+              style={{
+                background:
+                  deleteVaultHoldings.length > 0
+                    ? 'rgba(244, 63, 94, 0.1)'
+                    : 'rgba(16, 185, 129, 0.08)',
+                border:
+                  deleteVaultHoldings.length > 0
+                    ? '1px solid rgba(253, 164, 175, 0.35)'
+                    : '1px solid rgba(52, 211, 153, 0.32)',
+                borderRadius: 14,
+                padding: '12px 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: deleteVaultHoldings.length > 0 ? '#fda4af' : '#6ee7b7' }}>
+                  {deleteVaultLoading
+                    ? 'Checking live Sui Testnet vault holdings...'
+                    : deleteVaultHoldings.length > 0
+                      ? '⚠ Vault Holds Assets — Move Everything First'
+                      : '✓ Vault Balance Is 0 (Safe to Delete)'}
+                </span>
                 <button
                   type="button"
-                  onClick={handleLogout}
+                  disabled={deleteVaultLoading || sweepBusy || deleteAgentBusy}
+                  onClick={() => void refreshDeleteVaultHoldings()}
                   style={{
-                    background: 'rgba(244, 63, 94, 0.14)',
-                    border: '1px solid rgba(244, 63, 94, 0.35)',
-                    color: '#fda4af',
-                    borderRadius: 10,
-                    padding: '8px 14px',
-                    fontSize: 12,
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#fed7aa',
+                    borderRadius: 6,
+                    padding: '3px 8px',
+                    fontSize: 10.5,
                     fontWeight: 600,
                     cursor: 'pointer',
                   }}
                 >
-                  Sign Out
+                  Refresh
                 </button>
               </div>
+
+              {deleteVaultHoldings.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {deleteVaultHoldings.map((h) => (
+                    <div
+                      key={h.coinType}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        background: 'rgba(0,0,0,0.28)',
+                        borderRadius: 8,
+                        padding: '6px 10px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600, color: '#fff7ed' }}>
+                        {h.symbol} ({h.name})
+                      </span>
+                      <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#fda4af' }}>
+                        {h.formattedBalance} {h.symbol}
+                      </span>
+                    </div>
+                  ))}
+                  <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.68)', lineHeight: 1.4, marginTop: 2 }}>
+                    Agent deletion is blocked until all staged and incoming funds are transferred to your destination address using your Passkey.
+                  </div>
+                </div>
+              ) : (
+                !deleteVaultLoading && (
+                  <div style={{ fontSize: 11.2, color: 'rgba(209, 250, 229, 0.85)', lineHeight: 1.45 }}>
+                    No coins or tokens remain in <code>IIdentityV2</code>. Authenticate with your Passkey below to release your subdomain and unlock creating a new Agent.
+                  </div>
+                )
+              )}
+            </div>
+
+            {!deleteVaultLoading && deleteVaultHoldings.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                      Destination Sui Address or .sui Handle
+                    </label>
+                    {preparedSweep && (
+                      <button
+                        type="button"
+                        disabled={sweepBusy}
+                        onClick={() => setPreparedSweep(null)}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: '#93c5fd',
+                          fontSize: 10.5,
+                          textDecoration: 'underline',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Edit Destination
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    disabled={sweepBusy || Boolean(preparedSweep)}
+                    value={sweepDestinationInput}
+                    onChange={(e) => setSweepDestinationInput(e.target.value)}
+                    placeholder="0x... or yourname.sui"
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 165, 90, 0.4)',
+                      borderRadius: 12,
+                      padding: '10px 12px',
+                      color: '#fff7ed',
+                      fontSize: 12.5,
+                      fontFamily: 'monospace',
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+
+                {!preparedSweep ? (
+                  <button
+                    type="button"
+                    disabled={sweepBusy || !sweepDestinationInput.trim()}
+                    onClick={handlePrepareAssetSweep}
+                    style={{
+                      background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                      border: '1px solid rgba(253, 230, 138, 0.45)',
+                      color: '#05060a',
+                      borderRadius: 12,
+                      padding: '11px 16px',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: sweepBusy ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {sweepBusy ? 'Building Sweep Transaction...' : '1. Prepare Move Transaction'}
+                  </button>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div
+                      style={{
+                        background: 'rgba(16, 185, 129, 0.09)',
+                        border: '1px solid rgba(52, 211, 153, 0.3)',
+                        borderRadius: 10,
+                        padding: '8px 10px',
+                        fontSize: 11.2,
+                        color: '#a7f3d0',
+                      }}
+                    >
+                      Ready to move 100% of vault assets to{' '}
+                      <code style={{ wordBreak: 'break-all' }}>{preparedSweep.destinationAddress}</code>.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={sweepBusy}
+                      onClick={handleExecuteAssetSweep}
+                      style={{
+                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                        border: '1px solid rgba(110, 231, 183, 0.5)',
+                        color: '#05060a',
+                        borderRadius: 12,
+                        padding: '11px 16px',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: sweepBusy ? 'wait' : 'pointer',
+                      }}
+                    >
+                      {sweepBusy ? 'Authorizing & Moving Assets...' : '2. Authenticate Passkey & Move All Assets'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!deleteVaultLoading && deleteVaultHoldings.length === 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: '#fed7aa', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={resetPasskeyOnDelete}
+                    onChange={(e) => setResetPasskeyOnDelete(e.target.checked)}
+                    disabled={deleteAgentBusy}
+                  />
+                  <span>Also unlink saved Passkey from this Google account</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={deleteAgentBusy || !deletePasskeyChallenge}
+                  onClick={handleConfirmDeleteAgent}
+                  style={{
+                    background: 'linear-gradient(135deg, #e11d48 0%, #be123c 100%)',
+                    border: '1px solid rgba(253, 164, 175, 0.45)',
+                    color: '#fff7ed',
+                    borderRadius: 12,
+                    padding: '12px 16px',
+                    fontSize: 13.5,
+                    fontWeight: 700,
+                    cursor: deleteAgentBusy || !deletePasskeyChallenge ? 'wait' : 'pointer',
+                  }}
+                >
+                  {deleteAgentBusy
+                    ? 'Verifying Passkey & Deleting Agent...'
+                    : !deletePasskeyChallenge
+                      ? 'Preparing Passkey Challenge...'
+                      : 'Authenticate Passkey & Delete Agent'}
+                </button>
+              </div>
+            )}
+
+            {deleteAgentError && (
+              <div style={{ fontSize: 12, color: '#fda4af', lineHeight: 1.4 }}>{deleteAgentError}</div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                disabled={sweepBusy || deleteAgentBusy}
+                onClick={() => setDeleteAgentModalOpen(false)}
+                style={{
+                  background: 'rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(255,255,255,0.18)',
+                  color: '#fff7ed',
+                  borderRadius: 10,
+                  padding: '7px 14px',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

@@ -176,6 +176,56 @@ export async function sponsorAndSignTransaction(
   }
 }
 
+/**
+ * Builds sponsored Sui transaction bytes where `senderAddress` (e.g. user Passkey owner)
+ * must sign as transaction sender while the Gas Station pays gas (`gasOwner = gasStationAddress`).
+ */
+export async function buildUserSponsoredTransaction(
+  tx: Transaction,
+  senderAddress: string,
+  gasBudgetMist: bigint | number | string = DEFAULT_GAS_BUDGET_MIST
+): Promise<Uint8Array> {
+  const budget = BigInt(gasBudgetMist);
+  const gasCoin = await selectGasCoinInMist(budget);
+  try {
+    tx.setSender(senderAddress);
+    tx.setGasOwner(gasStationAddress);
+    tx.setGasBudget(budget);
+    if (!gasCoin.useAddressBalance && gasCoin.objectId) {
+      tx.setGasPayment([
+        {
+          objectId: gasCoin.objectId,
+          version: gasCoin.version,
+          digest: gasCoin.digest,
+        },
+      ]);
+    }
+    return await tx.build({ client: gasStationClient });
+  } finally {
+    gasCoin.release();
+  }
+}
+
+/**
+ * Co-signs pre-built sponsored transaction bytes with `gasStationKeypair` and submits
+ * both `[userSignature, sponsorSignature]` to Sui Testnet.
+ */
+export async function submitUserSponsoredTransaction(
+  txBytes: Uint8Array,
+  userSignature: string
+) {
+  const sponsorSigned = await gasStationKeypair.signTransaction(txBytes);
+  return await gasStationClient.executeTransaction({
+    transaction: txBytes,
+    signatures: [userSignature, sponsorSigned.signature],
+    include: {
+      effects: true,
+      events: true,
+      objectTypes: true,
+    },
+  });
+}
+
 @Injectable()
 export class GasStationService {
   readonly keypair: Ed25519Keypair = gasStationKeypair;

@@ -525,7 +525,7 @@ function resolveWebAuthnRpId(): string {
   return (process.env.NEXT_PUBLIC_WEBAUTHN_RP_ID || window.location.hostname).trim();
 }
 
-function formatWebAuthnError(err: unknown, mode: 'create' | 'recover'): Error {
+function formatWebAuthnError(err: unknown, mode: 'create' | 'recover' | 'sign'): Error {
   const msg = err instanceof Error ? err.message : String(err || '');
   const name = err instanceof Error ? err.name : '';
   const host = typeof window !== 'undefined' ? window.location.hostname : 'this site';
@@ -533,6 +533,11 @@ function formatWebAuthnError(err: unknown, mode: 'create' | 'recover'): Error {
     if (mode === 'recover') {
       return new Error(
         `No matching Passkey was signed or found on that device for "${host}". If you haven't created a Passkey on this exact domain yet, enter your name below and click "Create Passkey & Claim Name".`
+      );
+    }
+    if (mode === 'sign') {
+      return new Error(
+        `Passkey authentication was cancelled or timed out on "${host}". Confirm Face ID / Touch ID / device Passkey to authorize this change.`
       );
     }
     return new Error(
@@ -550,6 +555,67 @@ function formatWebAuthnError(err: unknown, mode: 'create' | 'recover'): Error {
     );
   }
   return err instanceof Error ? err : new Error(msg || 'WebAuthn Passkey operation failed.');
+}
+
+function createPasskeySigner(passkeyPublicKey: string): PasskeyKeypair {
+  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+    throw new Error('WebAuthn Passkeys are not supported in this browser.');
+  }
+  const cleanPk = (passkeyPublicKey || '').trim();
+  if (!cleanPk) {
+    throw new Error('Missing Passkey public key. Recover or create a Passkey profile first.');
+  }
+  const pk = new PasskeyPublicKey(cleanPk);
+  const provider = new BrowserPasskeyProvider('iWallet', {
+    rp: {
+      name: 'iWallet',
+      id: resolveWebAuthnRpId(),
+    },
+    timeout: 180_000,
+    authenticatorSelection: {
+      userVerification: 'preferred',
+    },
+  });
+  return new PasskeyKeypair(pk.toRawBytes(), provider);
+}
+
+/**
+ * Prompts the user's WebAuthn Passkey to sign a server-issued authorization challenge message
+ * proving ownership of `IIdentityV2.owner` before renaming or deleting an agent.
+ */
+export async function signAccountPasskeyChallenge(
+  challengeMessage: string,
+  passkeyPublicKey: string
+): Promise<string> {
+  try {
+    const signer = createPasskeySigner(passkeyPublicKey);
+    const signed = await signer.signPersonalMessage(new TextEncoder().encode(challengeMessage));
+    return signed.signature;
+  } catch (err) {
+    throw formatWebAuthnError(err, 'sign');
+  }
+}
+
+/**
+ * Prompts the user's WebAuthn Passkey to sign a Gas-Station-sponsored `owner_withdraw_v2` sweep
+ * transaction moving all remaining assets out of `IIdentityV2` to their destination account.
+ */
+export async function signSponsoredSweepTransaction(
+  txBytesBase64: string,
+  passkeyPublicKey: string
+): Promise<string> {
+  try {
+    const signer = createPasskeySigner(passkeyPublicKey);
+    const binary = atob(txBytesBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const signed = await signer.signTransaction(bytes);
+    return signed.signature;
+  } catch (err) {
+    throw formatWebAuthnError(err, 'sign');
+  }
 }
 
 /**
@@ -862,10 +928,17 @@ export async function checkAgentCallNameAvailability(params: {
   checkName: string;
   address?: string | null;
   gmail?: string | null;
-}): Promise<{ available: boolean; reason?: string }> {
+}): Promise<{
+  available: boolean;
+  reason?: string;
+  verifiedOnChain?: boolean;
+  existingTargetAddress?: string | null;
+  existingNftId?: string | null;
+  suinsExplorerUrl?: string | null;
+}> {
   const clean = params.checkName.trim();
   if (!clean) {
-    return { available: false, reason: 'Please enter a name for your agent.' };
+    return { available: false, verifiedOnChain: false, reason: 'Please enter a name for your agent.' };
   }
   const qs = new URLSearchParams({ checkName: clean });
   if (params.address) qs.set('address', params.address);
@@ -873,9 +946,20 @@ export async function checkAgentCallNameAvailability(params: {
   const res = await backendFetch(`${getBackendBaseUrl()}/api/agent-voice-identity?${qs.toString()}`);
   const data = await parseApiJsonResponse(res, 'name availability check');
   if (!data.ok) {
-    return { available: false, reason: data.error || 'Failed to check agent name availability' };
+    return {
+      available: false,
+      verifiedOnChain: false,
+      reason: data.error || 'Failed to check agent name availability',
+    };
   }
-  return { available: Boolean(data.available), reason: data.reason || '' };
+  return {
+    available: Boolean(data.available),
+    reason: data.reason || '',
+    verifiedOnChain: Boolean(data.verifiedOnChain),
+    existingTargetAddress: data.existingTargetAddress || null,
+    existingNftId: data.existingNftId || null,
+    suinsExplorerUrl: data.suinsExplorerUrl || null,
+  };
 }
 
 /**
@@ -1061,4 +1145,209 @@ export async function executePendingZkIntent(proof: {
     throw new Error(data.error || 'Failed to execute ZK-authorized intent');
   }
   return data;
+}
+
+export interface VaultHoldingSummary {
+  coinType: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  stagedRaw: string;
+  receivingRaw: string;
+  totalRaw: string;
+  formattedBalance: string;
+}
+
+export async function fetchAccountPasskeyChallenge(
+  action: 'rename_username' | 'delete_agent',
+  targetLabel?: string
+): Promise<{
+  challengeToken: string;
+  challengeMessage: string;
+  identityId: string;
+  passkeyAddress: string;
+  expiresAt: string;
+}> {
+  const qs = new URLSearchParams({ action });
+  if (targetLabel) qs.set('targetLabel', targetLabel);
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-challenge?${qs.toString()}`);
+  const data = await parseApiJsonResponse(res, 'passkey challenge');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to issue Passkey authorization challenge');
+  }
+  return data;
+}
+
+export async function fetchAccountHoldings(): Promise<{
+  identityId: string;
+  passkeyAddress: string;
+  iwalletSuinsName: string | null;
+  hasAssets: boolean;
+  holdings: VaultHoldingSummary[];
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/holdings`, { cache: 'no-store' });
+  const data = await parseApiJsonResponse(res, 'vault holdings');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to inspect live Agent vault holdings on Sui Testnet');
+  }
+  return data;
+}
+
+export async function prepareAccountAssetSweep(destinationAddress: string): Promise<{
+  empty: boolean;
+  identityId: string;
+  destinationAddress: string;
+  assets: VaultHoldingSummary[];
+  sweepTicket: string | null;
+  txBytesBase64: string | null;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/prepare-sweep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ destinationAddress }),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare asset sweep');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to prepare Passkey asset sweep transaction');
+  }
+  return data;
+}
+
+export async function executeAccountAssetSweep(params: {
+  sweepTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}): Promise<{
+  digest: string;
+  suiscanUrl: string;
+  destinationAddress: string;
+  movedAssets: any[];
+  remainingHoldings: VaultHoldingSummary[];
+  receipt: any;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/execute-sweep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute asset sweep');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to execute Passkey asset sweep');
+  }
+  return data;
+}
+
+export async function renameAgentUsernameWithPasskey(params: {
+  newName: string;
+  agentPronunciation?: string;
+  challengeToken: string;
+  passkeySignature: string;
+}): Promise<{
+  session: GoogleAuthSession;
+  iwalletSuinsName: string;
+  agentCallName: string;
+  agentPronunciation: string;
+  digest: string;
+  suiscanTxUrl: string | null;
+  receipt: any;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'rename username');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to rename iWallet username');
+  }
+
+  if (data.session?.token && data.session?.expiresAt) {
+    storeSession(new URL(getBackendBaseUrl()).origin, data.session);
+  }
+  const existing = getStoredGoogleSession();
+  const nextSession: GoogleAuthSession = {
+    ...(existing || { gmail: data.session?.user?.gmail || '', authMode: 'google_oauth' }),
+    iwalletSuinsName: data.iwalletSuinsName || null,
+    iwalletSuinsNftId: null,
+    suinsExplorerUrl: data.suiscanTxUrl || null,
+    suinsTxDigest: data.digest || existing?.suinsTxDigest || null,
+    gasStationTxDigest: data.digest || existing?.gasStationTxDigest || null,
+    agentCallName: data.agentCallName || existing?.agentCallName || null,
+    agentPronunciation: data.agentPronunciation || data.agentCallName || null,
+  };
+  saveGoogleSession(nextSession);
+
+  return {
+    session: nextSession,
+    iwalletSuinsName: data.iwalletSuinsName,
+    agentCallName: data.agentCallName,
+    agentPronunciation: data.agentPronunciation,
+    digest: data.digest || '',
+    suiscanTxUrl: data.suiscanTxUrl || null,
+    receipt: data.receipt,
+  };
+}
+
+export async function deleteAgentWithPasskey(params: {
+  challengeToken: string;
+  passkeySignature: string;
+  resetPasskeyAlso?: boolean;
+}): Promise<{
+  session: GoogleAuthSession;
+  releasedSuinsName: string | null;
+  deletedIdentityId: string;
+  digest: string;
+  suiscanTxUrl: string | null;
+  receipt: any;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/delete-agent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      challengeToken: params.challengeToken,
+      passkeySignature: params.passkeySignature,
+    }),
+  });
+  const data = await parseApiJsonResponse(res, 'delete agent');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to delete Agent iWallet');
+  }
+
+  if (data.session?.token && data.session?.expiresAt) {
+    storeSession(new URL(getBackendBaseUrl()).origin, data.session);
+  }
+  const existing = getStoredGoogleSession();
+  const nextSession: GoogleAuthSession = {
+    ...(existing || { gmail: data.session?.user?.gmail || '', authMode: 'google_oauth' }),
+    ...(params.resetPasskeyAlso
+      ? {
+          passkeyAddress: null,
+          passkeyPublicKey: null,
+          passkeyCredentialId: null,
+        }
+      : {}),
+    iwalletAgentName: null,
+    iwalletIdentityId: null,
+    iwalletObjectType: null,
+    iwalletIdentityHashHex: null,
+    iwalletSuinsName: null,
+    iwalletSuinsNftId: null,
+    suinsExplorerUrl: null,
+    suinsTxDigest: null,
+    activePolicy: null,
+    onChainVerified: false,
+    agentCallName: null,
+    agentPronunciation: null,
+    gasStationTxDigest: null,
+  };
+  saveGoogleSession(nextSession);
+
+  return {
+    session: nextSession,
+    releasedSuinsName: data.releasedSuinsName || null,
+    deletedIdentityId: data.deletedIdentityId,
+    digest: data.digest || '',
+    suiscanTxUrl: data.suiscanTxUrl || null,
+    receipt: data.receipt,
+  };
 }
