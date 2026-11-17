@@ -1,0 +1,375 @@
+import { sb, must, ciEq, likeEscape, nowIso } from './supabase.js';
+
+// ==========================================================
+// Off-chain user state: balances, user records, agent voice identity.
+// Stored in Supabase (Postgres); tables are defined in ../supabase/schema.sql.
+// ==========================================================
+
+type Row = Record<string, any>;
+
+const lower = (s?: string | null) => (s && s.trim() ? s.trim().toLowerCase() : null);
+const trim = (s?: string | null) => (s && s.trim() ? s.trim() : null);
+
+export function formatSuiNumber(sui: number): string {
+  return sui.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+
+// ---------------- user_records ----------------
+
+export interface UserRecord {
+  user_address: string;
+  gmail_email: string | null;
+  auth_mode: string | null;
+  iwallet_agent_name: string | null;
+  iwallet_identity_id: string | null;
+  iwallet_suins_name: string | null;
+  agent_call_name: string | null;
+  agent_pronunciation: string | null;
+  active_policy_id: string | null;
+  max_budget_sui: string | null;
+  gas_station_tx_digest: string | null;
+  chat_messages_json: string | null;
+  latest_receipt_json: string | null;
+  preferences_json: string | null;
+  updated_at: string;
+}
+
+export interface SaveUserRecordParams {
+  userAddress: string;
+  gmailEmail?: string | null;
+  authMode?: string | null;
+  iwalletAgentName?: string | null;
+  iwalletIdentityId?: string | null;
+  iwalletSuinsName?: string | null;
+  agentCallName?: string | null;
+  agentPronunciation?: string | null;
+  activePolicyId?: string | null;
+  maxBudgetSui?: string | null;
+  gasStationTxDigest?: string | null;
+  chatMessagesJson?: string | null;
+  latestReceiptJson?: string | null;
+  preferencesJson?: string | null;
+}
+
+export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void> {
+  const addr = p.userAddress?.trim().toLowerCase();
+  if (!addr) return;
+  const cols: Array<[string, string | null]> = [
+    ['gmail_email', lower(p.gmailEmail)],
+    ['auth_mode', trim(p.authMode)],
+    ['iwallet_agent_name', trim(p.iwalletAgentName)],
+    ['iwallet_identity_id', lower(p.iwalletIdentityId)],
+    ['iwallet_suins_name', lower(p.iwalletSuinsName)],
+    ['agent_call_name', trim(p.agentCallName)],
+    ['agent_pronunciation', trim(p.agentPronunciation)],
+    ['active_policy_id', lower(p.activePolicyId)],
+    ['max_budget_sui', trim(p.maxBudgetSui)],
+    ['gas_station_tx_digest', trim(p.gasStationTxDigest)],
+    ['chat_messages_json', trim(p.chatMessagesJson)],
+    ['latest_receipt_json', trim(p.latestReceiptJson)],
+    ['preferences_json', trim(p.preferencesJson)],
+  ];
+  // COALESCE semantics: null values never overwrite what is already stored
+  const existing = must(
+    await sb.from('user_records').select('*').eq('user_address', addr).maybeSingle(),
+    'saveUserRecordToDb lookup'
+  ) as Row | null;
+  const row: Row = { user_address: addr, updated_at: nowIso() };
+  for (const [name, value] of cols) row[name] = value ?? existing?.[name] ?? null;
+  must(await sb.from('user_records').upsert(row, { onConflict: 'user_address' }), 'saveUserRecordToDb');
+}
+
+export async function getUserRecordByAddressOrEmail(query?: string | null): Promise<UserRecord | null> {
+  const q = query?.trim().toLowerCase();
+  if (!q) return null;
+  const rows = must(
+    await sb
+      .from('user_records')
+      .select('*')
+      .or(
+        ['user_address', 'gmail_email', 'iwallet_suins_name', 'iwallet_identity_id', 'agent_call_name']
+          .map((c) => ciEq(c, q))
+          .join(',')
+      )
+      .order('updated_at', { ascending: false })
+      .limit(1),
+    'getUserRecordByAddressOrEmail'
+  ) as UserRecord[] | null;
+  return rows?.[0] ?? null;
+}
+
+export async function getAllUserRecordsFromDb(): Promise<UserRecord[]> {
+  return (must(
+    await sb.from('user_records').select('*').order('updated_at', { ascending: false }).limit(100),
+    'getAllUserRecordsFromDb'
+  ) || []) as UserRecord[];
+}
+
+// ---------------- agent call name & pronunciation ----------------
+
+/** Case-insensitive, whitespace-trimmed equality (matches SQL `LOWER(TRIM(col)) = name`). */
+const trimmedNameMatch = (column: string, name: string) => ciEq(column, name);
+
+const ZERO_SUI_ADDRESS = '0x' + '0'.repeat(64);
+
+/**
+ * Derives the canonical lowercase `[a-z0-9-]` SuiNS label from a user's unified
+ * person-like Agent & iWallet name (e.g. `"Chinedu"` -> `"chinedu"`).
+ */
+export function normalizeUnifiedNameLabel(
+  rawName: string,
+  parentDomain = (process.env.SUINS_PARENT_DOMAIN || 'iwallet.sui').trim().toLowerCase()
+): { cleanName: string; label: string } {
+  const cleanName = (rawName || '').trim();
+  const escapedParent = parentDomain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const label = cleanName
+    .toLowerCase()
+    .replace(/^@/, '')
+    .replace(new RegExp(`\\.${escapedParent}$`, 'i'), '')
+    .replace(/\.iwallet\.sui$/i, '')
+    .replace(/\.iwalletai\.sui$/i, '')
+    .replace(/\.sui$/i, '')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 62);
+  return { cleanName, label };
+}
+
+export async function isAgentCallNameAvailable(
+  callName: string,
+  userAddress?: string,
+  gmail?: string
+): Promise<{ available: boolean; reason: string }> {
+  const { cleanName, label } = normalizeUnifiedNameLabel(callName);
+  const name = cleanName.toLowerCase();
+  if (!name || label.length < 3) {
+    return {
+      available: false,
+      reason: 'Please enter a unique name with at least 3 letters or numbers (e.g. Chinedu, Kairo, Zuri).',
+    };
+  }
+
+  const { PLATFORM_SUINS_PARENT_DOMAIN, resolveSuiNSName } = await import('./iwallet_zk.js');
+  const subDomain = `${label}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const taken = {
+    available: false,
+    reason: `"${cleanName}" (${subDomain}) is already taken by another user. Please choose another unique name.`,
+  };
+
+  const callerIdentities = new Set<string>();
+  if (addr.startsWith('0x')) callerIdentities.add(addr);
+  if (addr || mail) {
+    const rec = (addr ? await getUserRecordByAddressOrEmail(addr) : null) || (mail ? await getUserRecordByAddressOrEmail(mail) : null);
+    if (rec?.iwallet_identity_id) callerIdentities.add(rec.iwallet_identity_id.trim().toLowerCase());
+    if (rec?.user_address) callerIdentities.add(rec.user_address.trim().toLowerCase());
+    const callerAgents = must(
+      await sb
+        .from('iwallet_user_agents')
+        .select('identity_id, user_address')
+        .or(
+          [addr ? ciEq('user_address', addr) : '', mail ? ciEq('authorized_gmail', mail) : '']
+            .filter(Boolean)
+            .join(',')
+        )
+        .limit(10),
+      'isAgentCallNameAvailable callerAgents'
+    ) as Array<{ identity_id?: string | null; user_address?: string | null }>;
+    for (const ca of callerAgents || []) {
+      if (ca.identity_id) callerIdentities.add(ca.identity_id.trim().toLowerCase());
+      if (ca.user_address) callerIdentities.add(ca.user_address.trim().toLowerCase());
+    }
+  }
+
+  const isSelf = (a?: string | null, g?: string | null, id?: string | null) =>
+    (Boolean(addr) && (a || '').trim().toLowerCase() === addr) ||
+    (Boolean(mail) && (g || '').trim().toLowerCase() === mail) ||
+    (Boolean(id) && callerIdentities.has((id || '').trim().toLowerCase()));
+
+  const recs = (must(
+    await sb
+      .from('user_records')
+      .select('user_address, gmail_email, iwallet_identity_id')
+      .or([trimmedNameMatch('agent_call_name', name), trimmedNameMatch('iwallet_suins_name', subDomain)].join(','))
+      .limit(5),
+    'isAgentCallNameAvailable user_records'
+  ) || []) as Array<{ user_address: string; gmail_email: string | null; iwallet_identity_id?: string | null }>;
+  for (const r of recs) {
+    if (!isSelf(r.user_address, r.gmail_email, r.iwallet_identity_id)) return taken;
+  }
+
+  const ags = (must(
+    await sb
+      .from('iwallet_user_agents')
+      .select('user_address, authorized_gmail, identity_id')
+      .or(
+        [
+          trimmedNameMatch('agent_call_name', name),
+          trimmedNameMatch('agent_name', name),
+          trimmedNameMatch('suins_name', subDomain),
+        ].join(',')
+      )
+      .limit(5),
+    'isAgentCallNameAvailable iwallet_user_agents'
+  ) || []) as Array<{ user_address: string; authorized_gmail: string | null; identity_id?: string | null }>;
+  for (const a of ags) {
+    if (!isSelf(a.user_address, a.authorized_gmail, a.identity_id)) return taken;
+  }
+
+  const onChainSub = await resolveSuiNSName(subDomain).catch(() => null);
+  if (
+    onChainSub?.found &&
+    onChainSub.targetAddress &&
+    onChainSub.targetAddress.toLowerCase() !== ZERO_SUI_ADDRESS
+  ) {
+    const targetLower = onChainSub.targetAddress.trim().toLowerCase();
+    const ownerLower = (onChainSub.ownerAddress || '').trim().toLowerCase();
+    if (!callerIdentities.has(targetLower) && (!ownerLower || !callerIdentities.has(ownerLower))) {
+      return {
+        available: false,
+        reason: `"${subDomain}" is already registered on Sui Testnet. Please choose another unique name.`,
+      };
+    }
+  }
+
+  return { available: true, reason: '' };
+}
+
+export async function saveUserAgentVoiceIdentity(
+  userAddress: string,
+  gmail: string,
+  callName: string,
+  pronunciation: string
+): Promise<void> {
+  const { cleanName: name, label: requestedLabel } = normalizeUnifiedNameLabel(callName);
+  if (!name) throw new Error('agent name is required');
+  const pron = pronunciation?.trim() || name;
+
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const existingRec =
+    (addr ? await getUserRecordByAddressOrEmail(addr) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail) : null);
+  const lockedSuins = existingRec?.iwallet_suins_name?.trim().toLowerCase() || '';
+  if (lockedSuins) {
+    const lockedLabel = normalizeUnifiedNameLabel(lockedSuins).label;
+    if (lockedLabel && requestedLabel && lockedLabel !== requestedLabel) {
+      throw new Error(
+        `Your unified Agent & iWallet name is permanently bound to "${lockedSuins}". You can still update how it is pronounced.`
+      );
+    }
+  }
+
+  const check = await isAgentCallNameAvailable(name, userAddress, gmail);
+  if (!check.available) throw new Error(check.reason);
+
+  const patch = { agent_call_name: name, agent_pronunciation: pron };
+
+  if (addr) {
+    await saveUserRecordToDb({ userAddress: addr, gmailEmail: mail, agentCallName: name, agentPronunciation: pron });
+    must(
+      await sb.from('iwallet_user_agents').update(patch).ilike('user_address', likeEscape(addr)),
+      'saveUserAgentVoiceIdentity iwallet_user_agents'
+    );
+  }
+  if (mail) {
+    must(
+      await sb.from('iwallet_user_agents').update(patch).ilike('authorized_gmail', likeEscape(mail)),
+      'saveUserAgentVoiceIdentity iwallet_user_agents by gmail'
+    );
+  }
+}
+
+type VoiceRow = { agent_call_name?: string | null; agent_pronunciation?: string | null } | null | undefined;
+
+function voiceFrom(row: VoiceRow): { callName: string; pronunciation: string } | null {
+  const call = row?.agent_call_name?.trim();
+  if (!call) return null;
+  return { callName: call, pronunciation: row?.agent_pronunciation?.trim() || call };
+}
+
+export async function getUserAgentVoiceIdentity(
+  userAddress?: string,
+  gmail?: string
+): Promise<{ callName: string; pronunciation: string }> {
+  const agentRowFor = async (q?: string): Promise<VoiceRow> => {
+    if (!q) return null;
+    const clean = q.trim().toLowerCase();
+    const rows = must(
+      await sb
+        .from('iwallet_user_agents')
+        .select('agent_call_name, agent_pronunciation')
+        .or([ciEq('user_address', clean), ciEq('identity_id', clean), ciEq('authorized_gmail', clean)].join(','))
+        .order('id', { ascending: false })
+        .limit(1),
+      'getUserAgentVoiceIdentity iwallet_user_agents'
+    ) as VoiceRow[] | null;
+    return rows?.[0];
+  };
+
+  return (
+    voiceFrom(await getUserRecordByAddressOrEmail(userAddress)) ||
+    (gmail ? voiceFrom(await getUserRecordByAddressOrEmail(gmail)) : null) ||
+    voiceFrom(await agentRowFor(userAddress)) ||
+    (gmail ? voiceFrom(await agentRowFor(gmail)) : null) || { callName: '', pronunciation: '' }
+  );
+}
+
+export function phoneticSkeleton(word: string): string {
+  let w = word.toLowerCase().trim();
+  for (const ch of ['-', '_', "'", '.', ',', '!', '?']) w = w.split(ch).join('');
+  const rules: Array<[string, string]> = [
+    ['ph', 'f'], ['gh', 'g'], ['kn', 'n'], ['wr', 'r'], ['wh', 'w'], ['ck', 'k'], ['qu', 'kw'],
+    ['x', 'ks'], ['c', 'k'], ['z', 's'], ['y', 'i'], ['oo', 'u'], ['ee', 'i'], ['ai', 'a'],
+    ['ay', 'a'], ['ei', 'a'], ['ey', 'i'], ['oh', 'o'], ['ah', 'a'], ['uh', 'a'], ['eh', 'e'],
+  ];
+  for (const [from, to] of rules) w = w.split(from).join(to);
+  let out = '';
+  let prev = '';
+  for (const ch of w) {
+    if (ch < 'a' || ch > 'z' || ch === prev) continue;
+    out += ch;
+    prev = ch;
+  }
+  return out;
+}
+
+/** Detects whether a spoken/typed message addresses the agent by its call name or pronunciation. */
+export function matchAgentWakeCall(
+  userMessage: string,
+  callName: string,
+  pronunciation: string
+): { called: boolean; message: string } {
+  const msg = userMessage.trim();
+  const call = callName.trim();
+  const pron = pronunciation.trim() || call;
+  if (!msg || !call) return { called: false, message: msg };
+
+  const msgLower = msg.toLowerCase();
+  const pronLower = pron.toLowerCase();
+  const pronSpaced = pronLower.replace(/[-_]/g, ' ');
+  const pronJoined = pronSpaced.replace(/ /g, '');
+  if (
+    msgLower.includes(call.toLowerCase()) ||
+    msgLower.includes(pronLower) ||
+    msgLower.includes(pronSpaced) ||
+    msgLower.includes(pronJoined)
+  ) {
+    return { called: true, message: msg };
+  }
+
+  const t1 = phoneticSkeleton(call);
+  const t2 = phoneticSkeleton(pron);
+  const words = msg.split(/\s+/);
+  const idx = words.findIndex((w) => {
+    const s = phoneticSkeleton(w);
+    return s.length >= 2 && (s === t1 || s === t2);
+  });
+  if (idx >= 0) {
+    words[idx] = call;
+    return { called: true, message: words.join(' ') };
+  }
+  return { called: false, message: msg };
+}

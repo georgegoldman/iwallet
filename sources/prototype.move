@@ -181,7 +181,57 @@ public fun create_iidentity_v2(
     addr
 }
 
-// ── V2: Receive coins ──
+// ── Create V2 identity for an explicit non-custodial user owner (e.g. Passkey address) + initial policy ──
+public fun create_iidentity_for_owner_v2(
+    name: String,
+    owner: address,
+    identity_hash: vector<u8>,
+    vk_bytes: vector<u8>,
+    budget_cap: u64,
+    allow_recipients: vector<address>,
+    expiration_ms: u64,
+    ctx: &mut TxContext
+): address {
+    assert!(owner != @0x0 && owner != ctx.sender(), ENotOwner);
+    let pvk = groth16::prepare_verifying_key(&groth16::bn254(), &vk_bytes);
+
+    let id_uid = object::new(ctx);
+    let addr = id_uid.uid_to_address();
+
+    let policy = AgentPolicy {
+        budget_cap,
+        amount_spent: 0,
+        daily_limit: budget_cap,
+        spent_today: 0,
+        last_reset_timestamp: 0,
+        allow_recipients,
+        expiration_ms,
+        revoked: false,
+    };
+
+    let identity = IIdentityV2 {
+        id: id_uid,
+        name,
+        owner,
+        identity_hash,
+        pvk,
+        used_nonces: table::new<vector<u8>, bool>(ctx),
+        staged_balances: bag::new(ctx),
+        active_policy: option::some(policy),
+        prev_identity: @0x0
+    };
+
+    event::emit(PolicyUpdatedEvent {
+        identity_id: addr,
+        budget_cap,
+        expiration_ms,
+    });
+
+    transfer::share_object(identity);
+    addr
+}
+
+// ── V2: Receive coins (Transfer-to-Object Receiving<Coin<T>> -> staged_balances Bag) ──
 public fun receive_coin_v2<T>(
     identity: &mut IIdentityV2,
     key: String,
@@ -194,6 +244,25 @@ public fun receive_coin_v2<T>(
     } else {
         identity.staged_balances.add(key, received_balance);
     }
+}
+
+// ── V2: Direct PTB Coin Deposit (Coin<T> -> staged_balances Bag for any token type T) ──
+public fun deposit_coin_v2<T>(
+    identity: &mut IIdentityV2,
+    key: String,
+    coin: coin::Coin<T>,
+) {
+    let received_balance = coin::into_balance(coin);
+    if (identity.staged_balances.contains(key)) {
+        balance::join(identity.staged_balances.borrow_mut(key), received_balance);
+    } else {
+        identity.staged_balances.add(key, received_balance);
+    }
+}
+
+// ── V2: Check if a token key exists in staged_balances Bag ──
+public fun has_staged_balance_v2(identity: &IIdentityV2, key: String): bool {
+    sui::bag::contains(&identity.staged_balances, key)
 }
 
 // ── V2: Withdraw with ZK proof ──
@@ -210,12 +279,18 @@ public fun withdraw_with_proof_v2<T>(
     ctx: &mut TxContext,
 ): coin::Coin<T> {
 
+    // check the policy against is was given
     assert!(option::is_some(&identity.active_policy), EPolicyExpired);
     let policy = option::borrow_mut(&mut identity.active_policy);
 
+    //check if the policy has expired
     assert!(sui::clock::timestamp_ms(clock) <= policy.expiration_ms, EPolicyExpired);
     assert!(policy.amount_spent + amount <= policy.budget_cap, EBudgetExceeded);
-    assert!(std::vector::contains(&policy.allow_recipients, &recipient), EInvalidProtocolScope);
+    assert!(
+        std::vector::is_empty(&policy.allow_recipients) ||
+        std::vector::contains(&policy.allow_recipients, &recipient),
+        EInvalidProtocolScope
+    );
 
     policy.amount_spent = policy.amount_spent + amount;
 
@@ -291,7 +366,9 @@ public fun owner_withdraw_v2<T>(
 
 // ── V2: Staged balance ──
 public fun staged_balance_v2<T>(identity: &IIdentityV2, key: String): u64 {
-    assert!(sui::bag::contains(&identity.staged_balances, key), ENoBalanceForKey);
+    if (!sui::bag::contains(&identity.staged_balances, key)) {
+        return 0
+    };
     let bal = sui::bag::borrow(&identity.staged_balances, key);
     balance::value<T>(bal)
 }

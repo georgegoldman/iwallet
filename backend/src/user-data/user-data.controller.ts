@@ -1,0 +1,205 @@
+import { Body, Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
+import { getAgentPortfolio } from '../index.js';
+import { requireUser } from '../auth/user-context.js';
+import {
+  getLatestPolicyFromDb,
+  getRecentAssetTransfers,
+  getIWalletAgentsForUser,
+} from '../db.js';
+import {
+  getUserAgentVoiceIdentity,
+  getUserRecordByAddressOrEmail,
+  isAgentCallNameAvailable,
+  saveUserAgentVoiceIdentity,
+  saveUserRecordToDb,
+} from '../user_data.js';
+import { isVerifiedPasskeyBinding } from '../iwallet_zk.js';
+
+const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
+const nz = (v: string): string | null => (v ? v : null);
+const jsonString = (v: unknown): string => {
+  if (v === undefined || v === null) return '';
+  return typeof v === 'string' ? v : JSON.stringify(v);
+};
+const parseJson = (s: string | null | undefined, fallback: unknown): unknown => {
+  if (!s || !s.trim() || s === '{}' || s === 'null') return fallback;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return fallback;
+  }
+};
+
+/**
+ * Off-chain user state routes: /api/user-records, /api/agent-voice-identity, /api/balances.
+ */
+@Controller('api')
+export class UserDataController {
+  @Get('user-records')
+  async getUserRecords(@Query() _query: Record<string, string | undefined>) {
+    // Always the authenticated caller's own records (query params are ignored)
+    const user = requireUser();
+    const userAddress = user.address;
+    const gmail = user.gmail;
+
+    const record =
+      (userAddress ? await getUserRecordByAddressOrEmail(userAddress) : null) ||
+      (gmail ? await getUserRecordByAddressOrEmail(gmail) : null);
+    const lookupAddr = userAddress || record?.user_address || '';
+
+    const voice = await getUserAgentVoiceIdentity(lookupAddr, gmail);
+
+    return {
+      ok: true,
+      userAddress: lookupAddr,
+      userRecord: record,
+      agentCallName: voice.callName || null,
+      agentPronunciation: voice.pronunciation || null,
+      agents: lookupAddr ? await getIWalletAgentsForUser(lookupAddr) : [],
+      latestPolicyId: await getLatestPolicyFromDb(lookupAddr),
+      recentTransfers: await getRecentAssetTransfers(10, lookupAddr),
+      messages: parseJson(record?.chat_messages_json, []),
+      latestReceipt: parseJson(record?.latest_receipt_json, null),
+      preferences: parseJson(record?.preferences_json, {}),
+    };
+  }
+
+  @Post('user-records')
+  @HttpCode(200)
+  async saveUserRecords(@Body() body: Record<string, any>) {
+    try {
+      // Records are only ever written for the authenticated caller (body identity fields are ignored)
+      const user = requireUser();
+      const gmail = user.gmail;
+      const existingRec = gmail ? await getUserRecordByAddressOrEmail(gmail) : null;
+      const userAddress = user.address || existingRec?.user_address || '';
+      if (!userAddress.startsWith('0x')) {
+        throw new HttpException(
+          {
+            ok: false,
+            error: 'Complete Passkey onboarding first before persisting user records.',
+          },
+          400
+        );
+      }
+
+      const agentCallName = str(body.agentCallName);
+      const agentPronunciation = str(body.agentPronunciation) || agentCallName;
+      if (agentCallName) {
+        const check = await isAgentCallNameAvailable(agentCallName, userAddress, gmail);
+        if (!check.available) {
+          throw new HttpException({ ok: false, error: check.reason }, 400);
+        }
+      }
+
+      const existingPrefs = parseJson(existingRec?.preferences_json, {}) as Record<string, any>;
+      const bodyPrefs = parseJson(jsonString(body.preferences), {}) as Record<string, any>;
+      const mergedPrefs = { ...existingPrefs, ...bodyPrefs };
+      const hasVerifiedPasskey = isVerifiedPasskeyBinding({
+        passkeyAddress: userAddress,
+        passkeyPublicKey: mergedPrefs.passkeyPublicKey,
+        passkeyCredentialId: mergedPrefs.passkeyCredentialId,
+      });
+      const requestedAuthMode = str(body.authMode);
+      const safeAuthMode =
+        requestedAuthMode === 'google-passkey' && !hasVerifiedPasskey
+          ? null
+          : nz(requestedAuthMode);
+
+      await saveUserRecordToDb({
+        userAddress,
+        gmailEmail: nz(gmail),
+        authMode: safeAuthMode,
+        iwalletAgentName: nz(str(body.iwalletAgentName)),
+        iwalletIdentityId: nz(str(body.iwalletIdentityId)),
+        iwalletSuinsName: nz(str(body.iwalletSuinsName)),
+        agentCallName: nz(agentCallName),
+        agentPronunciation: nz(agentPronunciation),
+        activePolicyId: nz(str(body.activePolicyId)),
+        maxBudgetSui: nz(str(body.maxBudgetSui)),
+        gasStationTxDigest: nz(str(body.gasStationTxDigest)),
+        chatMessagesJson: nz(jsonString(body.messages)),
+        latestReceiptJson: nz(jsonString(body.latestReceipt)),
+        preferencesJson: nz(jsonString(body.preferences)),
+      });
+
+      if (agentCallName) {
+        try {
+          await saveUserAgentVoiceIdentity(userAddress, gmail, agentCallName, agentPronunciation);
+        } catch {
+          // already persisted via the user record above
+        }
+      }
+
+      return { ok: true, userRecord: await getUserRecordByAddressOrEmail(userAddress) };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
+  }
+
+  @Get('agent-voice-identity')
+  async getAgentVoiceIdentity(@Query() query: Record<string, string | undefined>) {
+    const checkName = str(query.checkName);
+    const user = requireUser();
+    const address = user.address;
+    const gmail = user.gmail;
+
+    if (checkName) {
+      const { available, reason } = await isAgentCallNameAvailable(checkName, address, gmail);
+      return { ok: true, checkName, available, reason };
+    }
+    const voice = await getUserAgentVoiceIdentity(address, gmail);
+    return {
+      ok: true,
+      address,
+      gmail,
+      agentCallName: voice.callName || null,
+      agentPronunciation: voice.pronunciation || null,
+    };
+  }
+
+  @Post('agent-voice-identity')
+  @HttpCode(200)
+  async saveAgentVoiceIdentity(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const userAddress = user.address;
+      const gmail = user.gmail;
+      const callName = str(body.agentCallName);
+      const pronunciation = str(body.agentPronunciation) || callName;
+      await saveUserAgentVoiceIdentity(userAddress, gmail, callName, pronunciation);
+      return {
+        ok: true,
+        userAddress,
+        gmail,
+        agentCallName: callName,
+        agentPronunciation: pronunciation,
+      };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
+  }
+
+  @Get('balances')
+  async getBalances() {
+    const user = requireUser();
+    const portfolio = await getAgentPortfolio(user.address);
+    return {
+      ok: true,
+      address: portfolio.identityId || user.address,
+      identityId: portfolio.identityId,
+      suinsName: portfolio.suinsName,
+      sui: portfolio.sui,
+      usdc: portfolio.usdc,
+      tokens: portfolio.tokens,
+    };
+  }
+}

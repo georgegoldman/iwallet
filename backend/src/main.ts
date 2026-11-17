@@ -1,0 +1,73 @@
+import './bootstrap-env.js';
+import 'reflect-metadata';
+import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AppModule } from './app.module.js';
+import { AuthService } from './auth/auth.service.js';
+import { createAuthMiddleware } from './auth/auth.middleware.js';
+import { NotFoundFilter } from './common/not-found.filter.js';
+import { PORT } from './config.js';
+
+async function bootstrap() {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+
+  // CORS: only the configured web origins (CORS_ORIGINS, comma separated). Requests without an Origin
+  // header (server-to-server, curl, agents) are not subject to CORS and still need a session token.
+  const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000')
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  const allowedOriginSuffixes = (process.env.CORS_ORIGIN_SUFFIXES || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const isAllowedOriginSuffix = (origin: string) => {
+    if (allowedOriginSuffixes.length === 0) return false;
+    try {
+      const url = new URL(origin);
+      if (url.protocol !== 'https:') return false;
+      const host = url.hostname.toLowerCase();
+      return allowedOriginSuffixes.some((suffix) =>
+        suffix.startsWith('.')
+          ? host.endsWith(suffix)
+          : host === suffix || host.endsWith(`.${suffix}`)
+      );
+    } catch {
+      return false;
+    }
+  };
+  const isAllowedDevTunnel = (origin: string) =>
+    process.env.NODE_ENV !== 'production' &&
+    /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok\.io)$/i.test(
+      origin
+    );
+  app.enableCors({
+    origin: (origin, cb) =>
+      cb(
+        null,
+        !origin ||
+          allowedOrigins.includes(origin) ||
+          isAllowedOriginSuffix(origin) ||
+          isAllowedDevTunnel(origin)
+      ),
+    methods: 'GET, POST, OPTIONS',
+    allowedHeaders: 'Content-Type, Authorization',
+    maxAge: 600,
+  });
+
+  // Accept JSON regardless of the Content-Type header (matches the legacy raw http handler)
+  app.useBodyParser('json', { limit: '10mb', type: () => true });
+  app.useGlobalFilters(new NotFoundFilter());
+
+  // Per-request identity: verify the caller's Google ID token and run the request in their context
+  app.use(createAuthMiddleware(app.get(AuthService)));
+
+  // Graceful shutdown on SIGINT/SIGTERM (closes the MCP client via OnModuleDestroy)
+  app.enableShutdownHooks();
+
+  await app.listen(PORT, '0.0.0.0');
+  console.log(`\n🌐 iWallet Voice Command Studio live at: \x1b[36mhttp://localhost:${PORT}\x1b[0m`);
+  console.log('   Open this URL in Chrome/Edge/Brave to talk to your Sui Agent with voice!\n');
+}
+
+await bootstrap().catch(console.error);

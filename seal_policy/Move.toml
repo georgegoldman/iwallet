@@ -1,0 +1,8 @@
+[package]
+name = "iwallet_seal"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+iwallet_seal = "0x0"

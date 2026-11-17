@@ -1,0 +1,614 @@
+'use client';
+
+import { bcs } from '@mysten/sui/bcs';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+
+export const BN254_R =
+  21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+const BN254_Q =
+  21888242871839275222246405745257275088696311157297823662689037894645226208583n;
+const BN254_Q_HALF = (BN254_Q - 1n) / 2n;
+
+export const DEFAULT_CIRCUIT_WASM_URL = '/circuits/iwallet.wasm';
+export const DEFAULT_CIRCUIT_ZKEY_URL = '/circuits/iwallet_final.zkey';
+export const DEFAULT_CIRCUIT_VK_URL = '/circuits/verification_key.json';
+
+const IDB_NAME = 'iwallet-zk-vault';
+const IDB_VERSION = 1;
+const STORE_KEYS = 'keys';
+const STORE_VAULTS = 'vaults';
+const DEVICE_KEY_ID = 'device-master-key';
+
+export interface LocalZkSecretRecord {
+  version: 1;
+  zk_secret: string;
+  salt: string;
+  w: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  identityHashDec: string;
+  passkeyAddress: string;
+  identityId?: string | null;
+  vkBytesHex?: string;
+  createdAt: string;
+}
+
+export interface PendingZkIntentClient {
+  intentId: string;
+  intentToken: string;
+  action: 'send_asset' | 'launch_and_tunnel' | 'buy_from_curve' | 'sell_to_curve';
+  agentName: string;
+  identityId: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  asset: string;
+  coinType: string;
+  amountBase: string;
+  amountHuman: string;
+  recipient: string;
+  suinsRecipient?: string | null;
+  nonceHex: string;
+  intentHashHex: string;
+  actionPayload: Record<string, any>;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface EncryptedZkBackupFile {
+  format: 'iwallet-zk-backup-v1';
+  passkeyAddress: string;
+  identityId: string | null;
+  identityHashHex: string;
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltHex: string;
+  ivHex: string;
+  ciphertextHex: string;
+  exportedAt: string;
+}
+
+function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(u8.byteLength);
+  copy.set(u8);
+  return copy.buffer;
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.replace(/^0x/i, '').trim();
+  if (clean.length % 2 !== 0) throw new Error('Invalid hex string length');
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function fieldToBytes32LE(x: bigint): Uint8Array {
+  const out = new Uint8Array(32);
+  let v = ((x % BN254_Q) + BN254_Q) % BN254_Q;
+  for (let i = 0; i < 32; i++) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+
+export function bytesToBigIntLE(b: Uint8Array): bigint {
+  let v = 0n;
+  for (let i = b.length - 1; i >= 0; i--) {
+    v = (v << 8n) | BigInt(b[i]);
+  }
+  return v;
+}
+
+function fpIsNeg(y: bigint): boolean {
+  return y > BN254_Q_HALF;
+}
+
+function fp2IsNeg(c0: bigint, c1: bigint): boolean {
+  if (c1 === 0n) return fpIsNeg(c0);
+  return fpIsNeg(c1);
+}
+
+function g1Compressed(p: string[]): Uint8Array {
+  const x = BigInt(p[0]);
+  const y = BigInt(p[1]);
+  const out = fieldToBytes32LE(x);
+  if (fpIsNeg(y)) out[31] |= 0x80;
+  return out;
+}
+
+function g2Compressed(p: string[][]): Uint8Array {
+  const out = new Uint8Array(64);
+  out.set(fieldToBytes32LE(BigInt(p[0][0])), 0);
+  out.set(fieldToBytes32LE(BigInt(p[0][1])), 32);
+  if (fp2IsNeg(BigInt(p[1][0]), BigInt(p[1][1]))) out[63] |= 0x80;
+  return out;
+}
+
+function u64LE(n: number): Uint8Array {
+  const out = new Uint8Array(8);
+  let v = BigInt(n);
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+
+export function verificationKeyToBytesBrowser(vk: Record<string, any>): Uint8Array {
+  if (!vk?.vk_alpha_1 || !vk?.vk_beta_2 || !vk?.vk_gamma_2 || !vk?.vk_delta_2 || !Array.isArray(vk?.IC)) {
+    throw new Error('Invalid Groth16 verification_key.json format.');
+  }
+  const parts: Uint8Array[] = [
+    g1Compressed(vk.vk_alpha_1),
+    g2Compressed(vk.vk_beta_2),
+    g2Compressed(vk.vk_gamma_2),
+    g2Compressed(vk.vk_delta_2),
+    u64LE(vk.IC.length),
+  ];
+  for (const ic of vk.IC) parts.push(g1Compressed(ic));
+
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+export function serializeProofToLEBrowser(proof: {
+  pi_a: string[];
+  pi_b: string[][];
+  pi_c: string[];
+}): Uint8Array {
+  const a = g1Compressed(proof.pi_a);
+  const b = g2Compressed(proof.pi_b);
+  const c = g1Compressed(proof.pi_c);
+  const out = new Uint8Array(128);
+  out.set(a, 0);
+  out.set(b, 32);
+  out.set(c, 96);
+  return out;
+}
+
+let cachedPoseidon: any = null;
+async function getBrowserPoseidon() {
+  if (!cachedPoseidon) {
+    const mod = await import('circomlibjs');
+    cachedPoseidon = await mod.buildPoseidon();
+  }
+  return cachedPoseidon;
+}
+
+let cachedVkJson: Record<string, any> | null = null;
+export async function loadCircuitVerificationKey(customVkJson?: Record<string, any>): Promise<Record<string, any>> {
+  if (customVkJson) return customVkJson;
+  if (!cachedVkJson) {
+    const res = await fetch(DEFAULT_CIRCUIT_VK_URL, { cache: 'force-cache' });
+    if (!res.ok) {
+      throw new Error('Failed to load local verification_key.json from /circuits/verification_key.json');
+    }
+    cachedVkJson = (await res.json()) as Record<string, any>;
+  }
+  return cachedVkJson;
+}
+
+/**
+ * Generates Poseidon secrets (`zk_secret`, `salt`, `w = Poseidon(zk_secret, salt)`) exclusively on the
+ * user's device, plus its public commitment (`identity_hash = Poseidon(w)`) and local serialized VK.
+ * NEVER sends `zk_secret`, `salt`, or `w` over the network.
+ */
+export async function generateClientPoseidonIdentity(params: {
+  passkeyAddress: string;
+  customVkJson?: Record<string, any>;
+}): Promise<{
+  record: LocalZkSecretRecord;
+  publicCommitment: {
+    identityHashHex: string;
+    identityHashLeHex: string;
+    identityHashDec: string;
+    vkBytesHex: string;
+  };
+}> {
+  if (typeof window === 'undefined' || !window.crypto?.getRandomValues) {
+    throw new Error('Secure browser CSPRNG (window.crypto.getRandomValues) is required.');
+  }
+
+  const poseidon = await getBrowserPoseidon();
+  const sBytes = window.crypto.getRandomValues(new Uint8Array(31));
+  const saltBytes = window.crypto.getRandomValues(new Uint8Array(31));
+  const secretBigInt = bytesToBigIntLE(sBytes) % BN254_R;
+  const saltBigInt = bytesToBigIntLE(saltBytes) % BN254_R;
+
+  const wRaw = poseidon([secretBigInt, saltBigInt]);
+  const wField = poseidon.F.toObject(wRaw) as bigint;
+
+  const hashRaw = poseidon([wField]);
+  const identityHashField = poseidon.F.toObject(hashRaw) as bigint;
+  const identityHashLE = fieldToBytes32LE(identityHashField);
+  const identityHashLeHex = bytesToHex(identityHashLE);
+  const identityHashHex = '0x' + identityHashLeHex;
+  const identityHashDec = identityHashField.toString();
+
+  const vkJson = await loadCircuitVerificationKey(params.customVkJson);
+  const vkBytesHex = bytesToHex(verificationKeyToBytesBrowser(vkJson));
+
+  const record: LocalZkSecretRecord = {
+    version: 1,
+    zk_secret: secretBigInt.toString(),
+    salt: saltBigInt.toString(),
+    w: wField.toString(),
+    identityHashHex,
+    identityHashLeHex,
+    identityHashDec,
+    passkeyAddress: params.passkeyAddress.trim().toLowerCase(),
+    identityId: null,
+    vkBytesHex,
+    createdAt: new Date().toISOString(),
+  };
+
+  return {
+    record,
+    publicCommitment: {
+      identityHashHex,
+      identityHashLeHex,
+      identityHashDec,
+      vkBytesHex,
+    },
+  };
+}
+
+export function computeIntentHashClient(
+  nonce: Uint8Array,
+  amount: bigint,
+  recipient: string
+): Uint8Array {
+  const amountBytes = bcs.u64().serialize(amount).toBytes();
+  const recipientBytes = bcs.Address.serialize(recipient).toBytes();
+
+  const buf = new Uint8Array(nonce.length + amountBytes.length + recipientBytes.length);
+  buf.set(nonce, 0);
+  buf.set(amountBytes, nonce.length);
+  buf.set(recipientBytes, nonce.length + amountBytes.length);
+
+  const h = keccak_256(buf);
+  h[0] = h[0] & 0x1f;
+  h.reverse();
+  return h;
+}
+
+// ============================================================================
+// INDEXEDDB + WEBCYRPTO LOCAL DEVICE KEY VAULT
+// ============================================================================
+
+function openVaultDb(): Promise<IDBDatabase> {
+  if (typeof window === 'undefined' || !window.indexedDB || !window.crypto?.subtle) {
+    return Promise.reject(
+      new Error('Browser IndexedDB + WebCrypto SubtleCrypto are required to store ZK secrets locally.')
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_KEYS)) {
+        db.createObjectStore(STORE_KEYS);
+      }
+      if (!db.objectStoreNames.contains(STORE_VAULTS)) {
+        db.createObjectStore(STORE_VAULTS);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open local ZK vault IndexedDB'));
+  });
+}
+
+function idbGet<T = unknown>(db: IDBDatabase, store: string, key: string): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbPut(db: IDBDatabase, store: string, key: string, value: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function getOrCreateDeviceAesKey(db: IDBDatabase): Promise<CryptoKey> {
+  const existing = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+  if (existing) return existing;
+  const key = await window.crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false, // non-extractable hardware/origin-bound CryptoKey
+    ['encrypt', 'decrypt']
+  );
+  await idbPut(db, STORE_KEYS, DEVICE_KEY_ID, key);
+  return key;
+}
+
+interface StoredEncryptedRecord {
+  ivHex: string;
+  ciphertextHex: string;
+  identityHashHex: string;
+  passkeyAddress: string;
+  identityId: string | null;
+  updatedAt: string;
+}
+
+export async function saveLocalZkSecret(record: LocalZkSecretRecord): Promise<void> {
+  const db = await openVaultDb();
+  try {
+    const key = await getOrCreateDeviceAesKey(db);
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(JSON.stringify(record));
+    const cipherBuf = await window.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      key,
+      toArrayBuffer(encoded)
+    );
+    const envelope: StoredEncryptedRecord = {
+      ivHex: bytesToHex(iv),
+      ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
+      identityHashHex: record.identityHashHex.toLowerCase(),
+      passkeyAddress: record.passkeyAddress.toLowerCase(),
+      identityId: record.identityId ? record.identityId.toLowerCase() : null,
+      updatedAt: new Date().toISOString(),
+    };
+    await idbPut(db, STORE_VAULTS, `hash:${record.identityHashHex.toLowerCase()}`, envelope);
+    if (record.passkeyAddress) {
+      await idbPut(db, STORE_VAULTS, `owner:${record.passkeyAddress.toLowerCase()}`, envelope);
+    }
+    if (record.identityId) {
+      await idbPut(db, STORE_VAULTS, `id:${record.identityId.toLowerCase()}`, envelope);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadLocalZkSecret(params: {
+  identityHashHex?: string | null;
+  passkeyAddress?: string | null;
+  identityId?: string | null;
+}): Promise<LocalZkSecretRecord | null> {
+  if (typeof window === 'undefined') return null;
+  const db = await openVaultDb().catch(() => null);
+  if (!db) return null;
+  try {
+    const candidates = [
+      params.identityHashHex ? `hash:${params.identityHashHex.trim().toLowerCase()}` : '',
+      params.identityId ? `id:${params.identityId.trim().toLowerCase()}` : '',
+      params.passkeyAddress ? `owner:${params.passkeyAddress.trim().toLowerCase()}` : '',
+    ].filter(Boolean);
+
+    let found: StoredEncryptedRecord | undefined;
+    for (const k of candidates) {
+      const rec = await idbGet<StoredEncryptedRecord>(db, STORE_VAULTS, k);
+      if (rec?.ciphertextHex) {
+        found = rec;
+        break;
+      }
+    }
+    if (!found) return null;
+
+    const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+    if (!key) return null;
+
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(found.ivHex)) },
+      key,
+      toArrayBuffer(hexToBytes(found.ciphertextHex))
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as LocalZkSecretRecord;
+    if (
+      params.identityHashHex &&
+      parsed.identityHashHex.toLowerCase() !== params.identityHashHex.trim().toLowerCase()
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+export async function bindLocalZkSecretToIdentityId(params: {
+  identityHashHex: string;
+  passkeyAddress: string;
+  identityId: string;
+}): Promise<void> {
+  const existing = await loadLocalZkSecret({
+    identityHashHex: params.identityHashHex,
+    passkeyAddress: params.passkeyAddress,
+  });
+  if (!existing) return;
+  await saveLocalZkSecret({
+    ...existing,
+    identityId: params.identityId.trim().toLowerCase(),
+  });
+}
+
+async function deriveBackupAesKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const baseKey = await window.crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(new TextEncoder().encode(passphrase)),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return window.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: toArrayBuffer(salt),
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function exportEncryptedKeyBackup(params: {
+  passkeyAddress?: string | null;
+  identityHashHex?: string | null;
+  identityId?: string | null;
+  passphrase: string;
+}): Promise<EncryptedZkBackupFile> {
+  if (!params.passphrase || params.passphrase.length < 6) {
+    throw new Error('Choose a backup passphrase of at least 6 characters.');
+  }
+  const secret = await loadLocalZkSecret(params);
+  if (!secret) {
+    throw new Error('No local Poseidon secret found on this device to export.');
+  }
+  const iterations = 210_000;
+  const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const aesKey = await deriveBackupAesKey(params.passphrase, salt, iterations);
+  const cipherBuf = await window.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    aesKey,
+    toArrayBuffer(new TextEncoder().encode(JSON.stringify(secret)))
+  );
+  return {
+    format: 'iwallet-zk-backup-v1',
+    passkeyAddress: secret.passkeyAddress,
+    identityId: secret.identityId || params.identityId || null,
+    identityHashHex: secret.identityHashHex,
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    saltHex: bytesToHex(salt),
+    ivHex: bytesToHex(iv),
+    ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+export async function importEncryptedKeyBackup(
+  backup: EncryptedZkBackupFile,
+  passphrase: string
+): Promise<LocalZkSecretRecord> {
+  if (backup?.format !== 'iwallet-zk-backup-v1') {
+    throw new Error('Invalid iWallet backup file format.');
+  }
+  const aesKey = await deriveBackupAesKey(
+    passphrase,
+    hexToBytes(backup.saltHex),
+    Number(backup.iterations || 210_000)
+  );
+  const plainBuf = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(backup.ivHex)) },
+    aesKey,
+    toArrayBuffer(hexToBytes(backup.ciphertextHex))
+  );
+  const record = JSON.parse(new TextDecoder().decode(plainBuf)) as LocalZkSecretRecord;
+  if (!record?.zk_secret || !record?.salt || !record?.w || !record?.identityHashHex) {
+    throw new Error('Decrypted backup payload is incomplete.');
+  }
+  await saveLocalZkSecret(record);
+  return record;
+}
+
+// ============================================================================
+// ON-DEVICE INTENT VERIFICATION & BN254 GROTH16 WASM PROVING
+// ============================================================================
+
+export async function provePendingZkIntentOnDevice(params: {
+  intent: PendingZkIntentClient;
+  passkeyAddress?: string | null;
+  customVkJson?: Record<string, any>;
+}): Promise<{
+  intentToken: string;
+  nonceHex: string;
+  proofBytesHex: string;
+  publicInputsBytesHex: string;
+}> {
+  const { intent } = params;
+  const nonce = hexToBytes(intent.nonceHex);
+  if (nonce.length !== 32) {
+    throw new Error('Invalid nonce in pending ZK intent.');
+  }
+
+  const amountBase = BigInt(intent.amountBase);
+  const computedIntentHash = computeIntentHashClient(nonce, amountBase, intent.recipient);
+  const computedIntentHex = '0x' + bytesToHex(computedIntentHash);
+  if (computedIntentHex.toLowerCase() !== intent.intentHashHex.toLowerCase()) {
+    throw new Error(
+      `Security check failed: Server intentHash (${intent.intentHashHex}) does not match local keccak256(nonce || amount || recipient) (${computedIntentHex}).`
+    );
+  }
+
+  const localSecret = await loadLocalZkSecret({
+    identityHashHex: intent.identityHashHex,
+    identityId: intent.identityId,
+    passkeyAddress: params.passkeyAddress,
+  });
+  if (!localSecret) {
+    throw new Error(
+      `No Poseidon secret stored on this device for identity commitment ${intent.identityHashHex.slice(0, 12)}... Import your .iwallet-key.json backup or create a fresh device-custodial vault.`
+    );
+  }
+
+  const poseidon = await getBrowserPoseidon();
+  const wBigInt = localSecret.w
+    ? BigInt(localSecret.w)
+    : (poseidon.F.toObject(poseidon([BigInt(localSecret.zk_secret), BigInt(localSecret.salt)])) as bigint);
+  const idHashField = poseidon.F.toObject(poseidon([wBigInt])) as bigint;
+  const identityHashLE = fieldToBytes32LE(idHashField);
+  const localIdHex = '0x' + bytesToHex(identityHashLE);
+  if (localIdHex.toLowerCase() !== intent.identityHashHex.toLowerCase()) {
+    throw new Error('Local Poseidon witness commitment does not match this IIdentityV2 object.');
+  }
+
+  const intentField = bytesToBigIntLE(computedIntentHash);
+  const circuitInput = {
+    w: wBigInt.toString(),
+    identity_hash: idHashField.toString(),
+    intent_hash: intentField.toString(),
+  };
+
+  const snarkjs = await import('snarkjs');
+  const { proof, publicSignals } = await snarkjs.groth16.fullProve(
+    circuitInput,
+    DEFAULT_CIRCUIT_WASM_URL,
+    DEFAULT_CIRCUIT_ZKEY_URL
+  );
+
+  const vkJson = await loadCircuitVerificationKey(params.customVkJson);
+  const isValid = await snarkjs.groth16.verify(vkJson, publicSignals, proof);
+  if (!isValid) {
+    throw new Error('Client-side Groth16 proof failed local verification_key.json verification.');
+  }
+
+  const proofBytes = serializeProofToLEBrowser(proof);
+  const publicInputsBytes = new Uint8Array(64);
+  publicInputsBytes.set(identityHashLE, 0);
+  publicInputsBytes.set(computedIntentHash, 32);
+
+  return {
+    intentToken: intent.intentToken,
+    nonceHex: intent.nonceHex,
+    proofBytesHex: '0x' + bytesToHex(proofBytes),
+    publicInputsBytesHex: '0x' + bytesToHex(publicInputsBytes),
+  };
+}

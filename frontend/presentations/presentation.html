@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Engine — Sui Tunnel & Seal</title>
+  <style>
+    /* High-Contrast Minimalist Theme (Dark Default + Light Mode Toggle) */
+    :root {
+      --bg: #09090b;
+      --surface: #121215;
+      --surface-code: #141418;
+      --border: #27272a;
+      --border-strong: #3f3f46;
+      --text-primary: #ffffff;
+      --text-secondary: #e4e4e7;
+      --text-tertiary: #d4d4d8;
+      --accent: #38bdf8;
+      --green: #4ade80;
+      --amber: #facc15;
+      --red: #fb7185;
+      /* Code syntax — high contrast */
+      --code-kw: #c084fc;
+      --code-fn: #38bdf8;
+      --code-st: #4ade80;
+      --code-nm: #facc15;
+      --code-cm: #a1a1aa;
+    }
+
+    body.light {
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --surface-code: #f1f5f9;
+      --border: #cbd5e1;
+      --border-strong: #94a3b8;
+      --text-primary: #09090b;
+      --text-secondary: #18181b;
+      --text-tertiary: #3f3f46;
+      --accent: #0284c7;
+      --green: #15803d;
+      --amber: #b45309;
+      --red: #be123c;
+      /* Code syntax — high contrast for light mode */
+      --code-kw: #7e22ce;
+      --code-fn: #0369a1;
+      --code-st: #15803d;
+      --code-nm: #b45309;
+      --code-cm: #52525b;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text-primary);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    /* Minimal Top Bar */
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 48px;
+      border-bottom: 1px solid var(--border);
+      background-color: var(--bg);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-weight: 600;
+      font-size: 15px;
+      color: var(--text-primary);
+    }
+
+    .badge {
+      padding: 4px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      background-color: var(--surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .timer-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background-color: var(--surface);
+      border: 1px solid var(--border-strong);
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    button.btn {
+      background-color: var(--surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button.btn:hover {
+      border-color: var(--text-primary);
+    }
+
+    /* Slide Viewport */
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 36px 64px;
+      overflow-y: auto;
+    }
+
+    .slide {
+      display: none;
+      width: 100%;
+      max-width: 1160px;
+    }
+
+    .slide.active {
+      display: block;
+    }
+
+    .act-pill {
+      display: inline-block;
+      margin-bottom: 14px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    h1 {
+      font-size: 46px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 12px;
+      color: var(--text-primary);
+    }
+
+    h2 {
+      font-size: 22px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-bottom: 32px;
+      line-height: 1.4;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+    }
+
+    .card {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 26px;
+    }
+
+    .card h3 {
+      font-size: 19px;
+      font-weight: 700;
+      margin-bottom: 14px;
+      color: var(--text-primary);
+    }
+
+    .card p, .card li {
+      font-size: 17px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+    }
+
+    .card ul {
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.92em;
+      font-weight: 600;
+      color: var(--text-primary);
+      background-color: var(--surface-code);
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    pre {
+      background-color: var(--surface-code);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 20px 22px;
+      overflow-x: auto;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: var(--text-primary);
+    }
+
+    .kw { color: var(--code-kw); font-weight: 700; }
+    .fn { color: var(--code-fn); font-weight: 600; }
+    .cm { color: var(--code-cm); }
+    .st { color: var(--code-st); }
+    .nm { color: var(--code-nm); font-weight: 600; }
+
+    .flow-diagram {
+      display: flex;
+      align-items: stretch;
+      justify-content: space-between;
+      gap: 14px;
+      margin: 28px 0 0 0;
+    }
+
+    .flow-step {
+      flex: 1;
+      padding: 18px 16px;
+      background-color: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+    }
+
+    .flow-step strong {
+      display: block;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin-bottom: 6px;
+    }
+
+    .flow-step span {
+      display: block;
+      font-size: 15px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+    }
+
+    .arrow {
+      display: flex;
+      align-items: center;
+      font-size: 22px;
+      color: var(--text-primary);
+      font-weight: 700;
+    }
+
+    .formula-box {
+      text-align: center;
+      padding: 18px;
+      margin-bottom: 22px;
+      background-color: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    /* Progress Footer */
+    footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 48px;
+      border-top: 1px solid var(--border);
+      background-color: var(--bg);
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .progress-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      height: 4px;
+      background-color: var(--accent);
+      transition: width 0.2s ease;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>Autonomous Engine — Sui Tunnel &amp; Seal</span>
+      <span class="badge" id="slide-time-badge">00:00 – 03:00 (3m)</span>
+    </div>
+    <div class="controls">
+      <div class="timer-box">
+        <span id="timer-display">60:00</span>
+        <button class="btn" onclick="toggleTimer()" id="timer-btn">Start</button>
+        <button class="btn" onclick="resetTimer()">Reset</button>
+      </div>
+      <button class="btn" onclick="toggleTheme()">Theme (T)</button>
+      <button class="btn" onclick="toggleFullscreen()">Fullscreen (F)</button>
+      <button class="btn" onclick="prevSlide()">← Prev</button>
+      <button class="btn" onclick="nextSlide()">Next →</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- SLIDE 1 -->
+    <section class="slide active" data-time="00:00 – 03:00 (3 mins)" data-notes="Welcome everyone! Today we are unpacking 'Autonomous Engine — Sui Tunnel & Seal', our production architecture for high-frequency, un-ruggable agentic commerce on Sui. Over the next 60 minutes, we'll cover the core security paradox of crypto AI, our three Move smart contract modules (The Seal, The Tunnel, and the Two-Step Graduation Vault), our two-tier Model Context Protocol (MCP) + 2026 Sui TypeScript SDK runtime, external interoperability for retail users and sniper bots, and a live walkthrough.">
+      <span class="act-pill">Act I • Introduction &amp; Executive Thesis</span>
+      <h1>Autonomous Engine — Sui Tunnel &amp; Seal</h1>
+      <h2>Architecting High-Frequency, Un-Ruggable Agentic Commerce on Sui</h2>
+      <div class="grid-3">
+        <div class="card">
+          <h3>1. The Brain</h3>
+          <p><strong>OpenRouter LLM (<code>mcp_agent.ts</code>)</strong></p>
+          <p style="margin-top:10px;">Acts strictly as the strategist. Emits structured JSON tool calls over Model Context Protocol (MCP) without ever touching private keys.</p>
+        </div>
+        <div class="card">
+          <h3>2. The Hands</h3>
+          <p><strong>MCP + 2026 Sui SDK (<code>index.ts</code>)</strong></p>
+          <p style="margin-top:10px;">Holds isolated <code>Ed25519Keypair</code>, resolves Object IDs from SQLite, compiles Move bytecode, and signs atomic PTBs over gRPC.</p>
+        </div>
+        <div class="card">
+          <h3>3. The Vault &amp; Track</h3>
+          <p><strong>Sui Move Modules (<code>move/sources/*</code>)</strong></p>
+          <p style="margin-top:10px;">Enforces VM-level spending caps (<strong>The Seal</strong>), bonding curves (<strong>The Tunnel</strong>), and zero-custody Cetus CLMM graduation.</p>
+        </div>
+      </div>
+      <div class="flow-diagram">
+        <div class="flow-step"><strong>1. User Signs Seal</strong><span>Sets max SUI exposure in Slush</span></div>
+        <span class="arrow">→</span>
+        <div class="flow-step"><strong>2. Dynamic Launch</strong><span>Compiles Move + Burns Caps to @0x0</span></div>
+        <span class="arrow">→</span>
+        <div class="flow-step"><strong>3. Bonding Curve Tunnel</strong><span>x · y = k trading up to 500 SUI</span></div>
+        <span class="arrow">→</span>
+        <div class="flow-step"><strong>4. Cetus Graduation</strong><span>2-Step Vault + Frozen LP NFT</span></div>
+      </div>
+    </section>
+
+    <!-- SLIDE 2 -->
+    <section class="slide" data-time="03:00 – 06:30 (3.5 mins)" data-notes="Ask the room: 'Who here would hand an LLM a raw private key with $50,000 and rely on a system prompt that says please do not spend more than 10 SUI?' Nobody! Prompts are probabilistic; treasury security must be deterministic. Second, blockchains are too slow and expensive if an agent has to wait seconds and pay gas on every micro-decision.">
+      <span class="act-pill">Act I • The Core Problem</span>
+      <h1>Why Crypto AI Agents Break Today</h1>
+      <h2>Two Fatal Bottlenecks Blocking Autonomous DeFi</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>1. Key Custody &amp; Hallucination Risk</h3>
+          <ul>
+            <li><strong>Probabilistic Prompts ≠ Security:</strong> Telling an LLM <em>"Do not spend more than 10 SUI"</em> in a system prompt fails on the first prompt injection or hallucination.</li>
+            <li><strong>Unconstrained Private Keys:</strong> Giving an agent raw signing authority means a single hallucinated zero (<code>100 SUI</code> instead of <code>0.1 SUI</code>) drains the wallet.</li>
+            <li><strong>The Graduation Rug Window:</strong> Naive bots withdraw bonding-curve liquidity into a hot wallet before seeding a DEX pool—creating a fatal custody gap.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>2. Blockchain Latency &amp; Coin Contention</h3>
+          <ul>
+            <li><strong>Inference vs. Block Time Mismatch:</strong> AI models reason in milliseconds; waiting seconds per block confirmation kills real-time execution.</li>
+            <li><strong>Per-Tick Gas Bleed:</strong> Paying L1 gas fees on thousands of micro-adjustments destroys strategy profitability.</li>
+            <li><strong>UTXO / Object Coin Fragmentation:</strong> Naive scripts crash with <code>InsufficientGas</code> when splitting trade funding from a single SUI coin.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 3 -->
+    <section class="slide" data-time="06:30 – 10:00 (3.5 mins)" data-notes="Introduce our signature mental model: putting a self-driving Formula 1 car on the road. If you put it in city traffic (forcing it to stop at red lights and pay tolls every 100 feet), its speed is useless. If you put it on an open salt flat with no boundaries and a stuck throttle, one sensor glitch causes a crash. What it needs is a Racetrack (The Tunnel) surrounded by a Titanium Fence (The Seal).">
+      <span class="act-pill">Act I • The Mental Model</span>
+      <h1>The Fence (Seal) &amp; The Racetrack (Tunnel)</h1>
+      <h2>Solving the Speed-vs-Safety Paradox with a Formula 1 Analogy</h2>
+      <div class="grid-3">
+        <div class="card">
+          <h3>City Traffic (Legacy L1s)</h3>
+          <p>Forcing a self-driving F1 car to stop at a red light (block confirmation) and pay a toll (gas fee) every 100 feet renders its speed advantage useless.</p>
+        </div>
+        <div class="card">
+          <h3>Open Salt Flat (Raw Key)</h3>
+          <p>Dropping the car onto an open flat with no perimeter and a stuck throttle means a single faulty sensor reading (LLM hallucination) ends in catastrophe.</p>
+        </div>
+        <div class="card">
+          <h3>Titanium Fence + Racetrack</h3>
+          <p><strong>The Fence (Seal):</strong> Hard spending perimeter enforced by the Sui Move VM.<br/><br/><strong>The Racetrack (Tunnel):</strong> High-speed bonding curve &amp; state channel inside the fence.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 4 -->
+    <section class="slide" data-time="10:00 – 13:00 (3 mins)" data-notes="Now we enter Act II: The On-Chain Mechanism. Give the audience the architectural map of our three Move smart contract modules before we inspect the code of each one: 1) agent_policy.move (The Seal), 2) agent_tunnel.move (The Tunnel), and 3) cetus_graduation.move (The Two-Step State Vault).">
+      <span class="act-pill">Act II • On-Chain Mechanism</span>
+      <h1>Three Composable Move Primitives</h1>
+      <h2>How State Flows Across <code>agent_policy</code>, <code>agent_tunnel</code>, and <code>cetus_graduation</code></h2>
+      <div class="flow-diagram" style="margin-bottom: 24px; margin-top: 0;">
+        <div class="flow-step">
+          <strong>1. The Seal (<code>agent_policy.move</code>)</strong>
+          <span>Shared <code>AgentPolicy</code> enforces <code>current_exposure &lt;= max_sui_exposure</code></span>
+        </div>
+        <span class="arrow">→</span>
+        <div class="flow-step">
+          <strong>2. The Tunnel (<code>agent_tunnel.move</code>)</strong>
+          <span>Generic <code>BondingCurveTunnel&lt;T&gt;</code> burns <code>TreasuryCap</code> to <code>@0x0</code></span>
+        </div>
+        <span class="arrow">→</span>
+        <div class="flow-step">
+          <strong>3. Vault (<code>cetus_graduation.move</code>)</strong>
+          <span><code>GraduationVault&lt;T&gt;</code> traps &gt;=500 SUI &amp; freezes Cetus LP NFT</span>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Pass-by-Value Lifecycle</h3>
+          <p>When a tunnel graduates or closes, Move consumes <code>BondingCurveTunnel&lt;T&gt;</code> <strong>by value</strong> and calls <code>id.delete()</code>—making double-settlement impossible and refunding storage rebates.</p>
+        </div>
+        <div class="card">
+          <h3>Zero-Trust Guarantees</h3>
+          <p>Both <code>UpgradeCap</code> and <code>TreasuryCap&lt;T&gt;</code> are burned to <code>@0x0</code> on initialization, and the graduated Cetus LP <code>Position</code> NFT is permanently frozen.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 5 -->
+    <section class="slide" data-time="13:00 – 17:00 (4 mins)" data-notes="Walk through agent_policy.move line by line. When a user connects their Slush wallet on the frontend, they sign a transaction calling create_risk_policy with a cap like 0.5 SUI (500,000,000 MIST) and share the AgentPolicy object. Every single time the agent launches a token or buys from a curve, Command 0 of the PTB calls validate_agent_trade. If the trade exceeds the remaining allowance, the Move VM aborts with EExceedsRiskLimit.">
+      <span class="act-pill">Act II • Primitive 1: The Seal</span>
+      <h1>The Seal — Mathematical Guardrails (<code>agent_policy</code>)</h1>
+      <h2>Replacing Probabilistic Prompts with Move VM Assertions</h2>
+      <div class="grid-2">
+        <pre><span class="kw">module</span> 0x0::agent_policy;
+
+<span class="cm">// Cryptographic spending cap for an autonomous agent</span>
+<span class="kw">public struct</span> <span class="fn">AgentPolicy</span> <span class="kw">has</span> key, store {
+    id: UID,
+    agent_pub_key: vector&lt;u8&gt;,
+    max_sui_exposure: u64,
+    current_exposure: u64,
+}
+
+<span class="kw">const</span> <span class="nm">EExceedsRiskLimit</span>: u64 = <span class="nm">0</span>;
+
+<span class="kw">public fun</span> <span class="fn">validate_agent_trade</span>(
+    policy: &amp;<span class="kw">mut</span> AgentPolicy,
+    trade_amount: u64
+) {
+    <span class="fn">assert!</span>(
+        policy.current_exposure + trade_amount &lt;= policy.max_sui_exposure,
+        <span class="nm">EExceedsRiskLimit</span>
+    );
+    policy.current_exposure = policy.current_exposure + trade_amount;
+}</pre>
+        <div class="card">
+          <h3>How The Seal Protects the Treasury</h3>
+          <ul>
+            <li><strong>Cryptographic Binding:</strong> Binds the policy to <code>agent_pub_key: vector&lt;u8&gt;</code> and shares it on-chain via <code>public_share_object</code>.</li>
+            <li><strong>Cumulative Exposure Tracking:</strong> Tracks every MIST spent across token launches and bonding curve buys in <code>current_exposure</code>.</li>
+            <li><strong>Atomic PTB Revert:</strong> Placed at Command 0 of every spending PTB. If the LLM hallucinates <code>100 SUI</code> on a <code>0.5 SUI</code> policy, the entire transaction reverts before a single MIST moves.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 6 -->
+    <section class="slide" data-time="17:00 – 20:00 (3 mins)" data-notes="Now inspect open_tunnel in agent_tunnel.move. Highlight two critical mechanisms: 1) <phantom T> generics allow a single deployed tunnel contract to host any dynamically compiled token without redeploying the launchpad. 2) Inside open_tunnel, the contract mints exactly 1,000,000 tokens (10^15 raw units) into the tunnel balance and immediately burns the TreasuryCap to @0x0.">
+      <span class="act-pill">Act II • Primitive 2: The Tunnel (Part A)</span>
+      <h1>The Tunnel — Polymorphic Generics &amp; Cap Burn</h1>
+      <h2>Dynamic Token Compilation + Un-Inflatable Supply in <code>agent_tunnel.move</code></h2>
+      <div class="grid-2">
+        <pre><span class="kw">public struct</span> <span class="fn">BondingCurveTunnel</span>&lt;<span class="kw">phantom</span> T&gt; <span class="kw">has</span> key {
+    id: UID,
+    agent_pub_key: vector&lt;u8&gt;,
+    locked_sui: Balance&lt;SUI&gt;,
+    locked_tokens: Balance&lt;T&gt;,
+    is_graduated: bool,
+}
+
+<span class="kw">public fun</span> <span class="fn">open_tunnel</span>&lt;T&gt;(
+    agent_key: vector&lt;u8&gt;,
+    sui_funding: Coin&lt;SUI&gt;,
+    <span class="kw">mut</span> treasury_cap: TreasuryCap&lt;T&gt;,
+    ctx: &amp;<span class="kw">mut</span> TxContext
+) {
+    <span class="cm">// 1. Mint fixed 1,000,000 supply (9 decimals)</span>
+    <span class="kw">let</span> total_supply = coin::<span class="fn">mint</span>(
+        &amp;<span class="kw">mut</span> treasury_cap, <span class="nm">1_000_000_000_000_000</span>, ctx
+    );
+    <span class="cm">// 2. Instant Anti-Rug Burn: destroy TreasuryCap</span>
+    transfer::<span class="fn">public_transfer</span>(treasury_cap, <span class="nm">@0x0</span>);
+    <span class="cm">// 3. Share BondingCurveTunnel&lt;T&gt; on-chain...</span>
+}</pre>
+        <div class="card">
+          <h3>Why This Architecture Scales</h3>
+          <ul>
+            <li><strong>Type-Agnostic <code>&lt;phantom T&gt;</code>:</strong> The AI compiles a fresh Move token on the fly and plugs its <code>CoinType</code> directly into <code>open_tunnel&lt;T&gt;</code>.</li>
+            <li><strong>Double Cap Burn (<code>@0x0</code>):</strong>
+              <br/>1. <code>UpgradeCap</code> → burned at package publish.
+              <br/>2. <code>TreasuryCap&lt;T&gt;</code> → burned at tunnel open.
+            </li>
+            <li><strong>Result:</strong> Neither the AI nor the developer can ever mint extra tokens or upgrade the coin contract.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 7 -->
+    <section class="slide" data-time="20:00 – 22:30 (2.5 mins)" data-notes="Explain the constant-product math in buy_from_curve and sell_to_curve. Emphasize why we cast u64 balances to u128 before multiplying: 10^15 raw tokens times 5*10^11 MIST equals 5*10^26, which would overflow a 64-bit integer (max 1.84*10^19). Also point out the deterministic 500 SUI graduation trigger built directly into buy_from_curve.">
+      <span class="act-pill">Act II • Primitive 2: The Tunnel (Part B)</span>
+      <h1>Constant-Product Curve &amp; 500 SUI Phase Cutoff</h1>
+      <h2>Overflow-Safe <code>u128</code> Arithmetic &amp; Deterministic Graduation State</h2>
+      <div class="formula-box">
+        Δy = (y · Δx) / (x + Δx) &nbsp;&nbsp;[Buy Tokens] &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp; Δx = (x · Δy) / (y + Δy) &nbsp;&nbsp;[Sell Tokens]
+      </div>
+      <div class="grid-2">
+        <pre><span class="kw">const</span> <span class="nm">GRADUATION_TARGET_MIST</span>: u64 = <span class="nm">500_000_000_000</span>; <span class="cm">// 500 SUI</span>
+
+<span class="kw">public fun</span> <span class="fn">buy_from_curve</span>&lt;T&gt;(
+    tunnel: &amp;<span class="kw">mut</span> BondingCurveTunnel&lt;T&gt;,
+    payment_sui: Coin&lt;SUI&gt;,
+    ctx: &amp;<span class="kw">mut</span> TxContext
+): Coin&lt;T&gt; {
+    <span class="fn">assert!</span>(!tunnel.is_graduated, <span class="nm">EAlreadyGraduated</span>);
+    <span class="kw">let</span> x = (tunnel.locked_sui.<span class="fn">value</span>() <span class="kw">as</span> u128);
+    <span class="kw">let</span> y = (tunnel.locked_tokens.<span class="fn">value</span>() <span class="kw">as</span> u128);
+    <span class="kw">let</span> dx = (payment_sui.<span class="fn">value</span>() <span class="kw">as</span> u128);
+    <span class="kw">let</span> tokens_out = ((y * dx) / (x + dx) <span class="kw">as</span> u64);
+    <span class="cm">// ... join SUI &amp; split tokens ...</span>
+    <span class="kw">if</span> (tunnel.locked_sui.<span class="fn">value</span>() &gt;= <span class="nm">GRADUATION_TARGET_MIST</span>) {
+        tunnel.is_graduated = <span class="kw">true</span>; <span class="cm">// Locks curve for Cetus!</span>
+    };
+    coin::<span class="fn">from_balance</span>(bought_balance, ctx)
+}</pre>
+        <div class="card">
+          <h3>Engineering Highlights</h3>
+          <ul>
+            <li><strong><code>u128</code> Promotion:</strong> Multiplying <code>10^15</code> token units by <code>10^11</code> MIST reaches <code>10^26</code>, which overflows <code>u64</code>. Promoting to <code>u128</code> makes swaps overflow-proof.</li>
+            <li><strong>Deterministic Cutoff:</strong> The exact trade that pushes <code>locked_sui &gt;= 500 SUI</code> flips <code>is_graduated = true</code>. All subsequent curve trades abort with <code>EAlreadyGraduated</code>.</li>
+            <li><strong>Storage Rebates:</strong> When consumed by value, calling <code>id.delete()</code> refunds the Sui storage deposit.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 8 -->
+    <section class="slide" data-time="22:30 – 26:00 (3.5 mins)" data-notes="This slide covers the Two-Step State Vault pattern in cetus_graduation.move. Explain why two PTBs are required on Sui: factory::create_pool spawns a new shared Pool<SUI, T> object that must be indexed before a second PTB can pass it as a shared object input to add liquidity. Rather than returning the 500 SUI to the agent's wallet between PTB 1 and PTB 2, Step A traps 100% of the reserves in GraduationVault<T>, which has no withdraw function! Step B unpacks the vault, fulfills Cetus's flash receipt, and permanently freezes the Position NFT.">
+      <span class="act-pill">Act II • Primitive 3: Anti-Rug Graduation</span>
+      <h1>The Two-Step State Vault Pattern (<code>cetus_graduation</code>)</h1>
+      <h2>Eliminating the DEX Migration Custody Gap Across Two PTBs</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Step A (PTB 1): <code>graduate_tunnel_to_vault</code></h3>
+          <ul>
+            <li>Consumes graduated <code>BondingCurveTunnel&lt;T&gt;</code> <strong>by value</strong> and deletes its UID.</li>
+            <li>Calls <code>cetus_clmm::factory::create_pool&lt;SUI, T&gt;</code> (tick spacing <code>60</code>, Q64.64 sqrt price).</li>
+            <li>Traps 100% of SUI and token reserves inside shared <code>GraduationVault&lt;T&gt;</code>.</li>
+            <li><strong>Zero Custody Gap:</strong> <code>GraduationVault&lt;T&gt;</code> has <strong>no withdraw function</strong>. The agent never touches the coins.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Step B (PTB 2): <code>execute_graduation</code></h3>
+          <ul>
+            <li>Consumes <code>GraduationVault&lt;T&gt;</code> <strong>by value</strong> alongside the newly indexed Cetus <code>Pool&lt;SUI, T&gt;</code>.</li>
+            <li>Injects liquidity via Cetus's hot-potato flash receipt (<code>add_liquidity_fix_coin</code> → <code>repay_add_liquidity</code>).</li>
+            <li><strong>Permanent Anti-Rug Freeze:</strong>
+              <pre style="margin-top:10px;padding:12px;"><span class="fn">transfer::public_freeze_object</span>(position_nft);</pre>
+            </li>
+            <li>Burns rounding dust to <code>@0x0</code> and deletes the vault UID.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 9 -->
+    <section class="slide" data-time="26:00 – 30:00 (4 mins)" data-notes="Welcome to Act III: Brains vs. Hands. Explain why we strictly separate the LLM runtime (mcp_agent.ts) from the Sui execution engine (mcp_server.ts and index.ts) using the Model Context Protocol (MCP). The Brain never sees private keys or raw hex IDs; it emits high-level JSON intent validated by Zod schemas, while the Hands resolve saved Object IDs from SQLite.">
+      <span class="act-pill">Act III • Off-Chain Architecture</span>
+      <h1>Brains vs. Hands — The Two-Tier MCP Model</h1>
+      <h2>Isolating LLM Reasoning from Cryptographic Key Custody</h2>
+      <div class="flow-diagram" style="margin-top: 0; margin-bottom: 24px;">
+        <div class="flow-step">
+          <strong>Tier 1: The Brain (<code>mcp_agent.ts</code>)</strong>
+          <span>OpenRouter LLM Strategist (Zero Key Access)</span>
+        </div>
+        <span class="arrow">⇄</span>
+        <div class="flow-step">
+          <strong>MCP Boundary (<code>stdio</code> + Zod)</strong>
+          <span>Strict JSON-RPC Schema Validation</span>
+        </div>
+        <span class="arrow">⇄</span>
+        <div class="flow-step">
+          <strong>Tier 2: The Hands (<code>mcp_server.ts</code> / <code>index.ts</code>)</strong>
+          <span>SQLite ID Registry + <code>Ed25519Keypair</code> + <code>SuiGrpcClient</code></span>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Why LLMs Should Never Format Hex IDs</h3>
+          <p>Asking an LLM to copy 64-character Sui Object IDs or compute 9-decimal MIST values in its context window inevitably leads to hallucinated characters and failed transactions.</p>
+        </div>
+        <div class="card">
+          <h3>SQLite State Resolution (<code>db.ts</code>)</h3>
+          <p>The LLM simply passes <code>{ "tokenSymbol": "GOLDMAN" }</code>. The MCP server resolves <code>policyObjectId</code>, <code>tunnelObjectId</code>, and <code>coinType</code> deterministically from SQLite.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 10 -->
+    <section class="slide" data-time="30:00 – 34:00 (4 mins)" data-notes="Highlight the 2026 @mysten/sui SDK upgrades in index.ts: 1) SuiGrpcClient replaces deprecated JSON-RPC fullnodes, 2) Typed pure builders like tx.pure.u64() and tx.pure.address() catch hallucinated inputs off-chain via BCS serialization errors before spending gas, and 3) tx.coin({ balance }) (coinWithBalance) eliminates manual coin merging/splitting bugs.">
+      <span class="act-pill">Act III • 2026 Sui TypeScript SDK</span>
+      <h1>SDK Modernization &amp; <code>tx.coin({ balance })</code></h1>
+      <h2>Type-Safe PTBs as an Off-Chain Anti-Hallucination Firewall</h2>
+      <div class="grid-3">
+        <div class="card">
+          <h3>1. <code>SuiGrpcClient</code></h3>
+          <p>Retires legacy JSON-RPC and deprecated <code>TransactionBlock</code> in favor of gRPC streaming and the modern <code>Transaction</code> builder.</p>
+        </div>
+        <div class="card">
+          <h3>2. Typed Pure Builders</h3>
+          <p>Uses native <code>Uint8Array</code> key serialization (<code>toRawBytes()</code>), <code>tx.pure.u64()</code>, and <code>tx.pure.address()</code>—catching bad inputs off-chain.</p>
+        </div>
+        <div class="card">
+          <h3>3. <code>tx.coin({ balance })</code></h3>
+          <p>Eliminates manual coin selection. Automatically merges or splits from single-coin wallets or Sui address balances without <code>InsufficientGas</code> errors.</p>
+        </div>
+      </div>
+      <pre style="margin-top:22px;"><span class="cm">// Native Uint8Array public key serialization + Automatic Coin Balance resolution in index.ts</span>
+<span class="kw">const</span> fundingCoin = tunnelTx.<span class="fn">coin</span>({ balance: fundingAmount });
+tunnelTx.<span class="fn">moveCall</span>({
+    target: <span class="st">`${LAUNCHPAD_PACKAGE_ID}::agent_tunnel::open_tunnel`</span>,
+    typeArguments: [coinType],
+    arguments: [
+        tunnelTx.pure.<span class="fn">vector</span>(<span class="st">'u8'</span>, agentKeypair.<span class="fn">getPublicKey</span>().<span class="fn">toRawBytes</span>()),
+        fundingCoin,
+        tunnelTx.<span class="fn">object</span>(treasuryCapId),
+    ],
+});</pre>
+    </section>
+
+    <!-- SLIDE 11 -->
+    <section class="slide" data-time="34:00 – 38:00 (4 mins)" data-notes="Walk through the complete code path from the MCP tool handler in mcp_server.ts to the 4-command atomic PTB in index.ts. Point out how Command 1 validates the AgentPolicy seal, Command 2 resolves the SUI balance via tx.coin({ balance }), Command 3 executes the constant-product swap on the shared BondingCurveTunnel, and Command 4 transfers the bought Coin<T> to the agent.">
+      <span class="act-pill">Act III • Code Deep-Dive</span>
+      <h1>From MCP JSON Intent to Atomic PTB</h1>
+      <h2>Tracing <code>buy_from_curve</code> Across <code>mcp_server.ts</code> and <code>index.ts</code></h2>
+      <pre><span class="cm">// 1. MCP TOOL HANDLER (mcp_server.ts): Validates schema &amp; resolves SQLite Object IDs</span>
+server.<span class="fn">tool</span>(<span class="st">'buy_from_curve'</span>, { tokenSymbol: z.<span class="fn">string</span>().<span class="fn">optional</span>(), suiAmountMist: z.<span class="fn">string</span>() },
+  <span class="kw">async</span> ({ tokenSymbol, suiAmountMist }) =&gt; {
+    <span class="kw">const</span> policyId = <span class="fn">getLatestPolicyFromDb</span>();
+    <span class="kw">const</span> token = <span class="fn">getLatestLaunchedToken</span>(tokenSymbol);
+    <span class="kw">return await</span> <span class="fn">buyFromCurve</span>(policyId, token.tunnel_object_id, token.coin_type, suiAmountMist);
+});
+
+<span class="cm">// 2. ATOMIC PTB BUILDER (index.ts): Binds Seal Check + Coin Split + Curve Swap in 1 Transaction</span>
+<span class="kw">export async function</span> <span class="fn">buyFromCurve</span>(policyId: string, tunnelId: string, coinType: string, amountMist: bigint) {
+    <span class="kw">const</span> tx = <span class="kw">new</span> <span class="fn">Transaction</span>();
+    <span class="cm">// Command 1: Enforce User Seal on-chain (Reverts entire PTB if over budget)</span>
+    tx.<span class="fn">moveCall</span>({ target: <span class="st">`${PKG}::agent_policy::validate_agent_trade`</span>, arguments: [tx.<span class="fn">object</span>(policyId), tx.pure.<span class="fn">u64</span>(amountMist)] });
+    <span class="cm">// Command 2: Automatically resolve exact SUI input coin</span>
+    <span class="kw">const</span> paymentCoin = tx.<span class="fn">coin</span>({ balance: amountMist });
+    <span class="cm">// Command 3: Execute constant-product swap on shared BondingCurveTunnel&lt;T&gt;</span>
+    <span class="kw">const</span> [boughtTokens] = tx.<span class="fn">moveCall</span>({
+        target: <span class="st">`${PKG}::agent_tunnel::buy_from_curve`</span>, typeArguments: [coinType], arguments: [tx.<span class="fn">object</span>(tunnelId), paymentCoin]
+    });
+    <span class="cm">// Command 4: Deliver real Coin&lt;T&gt; to agent wallet</span>
+    tx.<span class="fn">transferObjects</span>([boughtTokens], tx.pure.<span class="fn">address</span>(agentAddress));
+    <span class="kw">return await</span> client.<span class="fn">signAndExecuteTransaction</span>({ signer: agentKeypair, transaction: tx });
+}</pre>
+    </section>
+
+    <!-- SLIDE 12 -->
+    <section class="slide" data-time="38:00 – 42:00 (4 mins)" data-notes="Transition to Act IV: External Interoperability. Emphasize that our Autonomous Engine is NOT a walled garden. Because every launched token is a standard 0x2::coin::Coin<T> and every BondingCurveTunnel<T> is a public shared object, retail traders (via Slush wallet) and external Rust/TS sniper bots trade on the exact same curve as the AI agent, and transition into Cetus and aggregators like Hop.ag with zero token migration.">
+      <span class="act-pill">Act IV • External Interoperability</span>
+      <h1>An Open Market for Humans, Retail &amp; Sniper Bots</h1>
+      <h2>Zero-Migration Continuity from Bonding Curve to Cetus &amp; DEX Aggregators</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Phase 1: Shared-Object Curve Trading</h3>
+          <ul>
+            <li><strong>Permissionless Access:</strong> Anyone—a human on our Next.js UI, an external Rust sniper bot, or a competing AI agent—can call <code>buy_from_curve&lt;T&gt;</code> and <code>sell_to_curve&lt;T&gt;</code> on the shared object.</li>
+            <li><strong>Real Composable Coins:</strong> Swaps return standard <code>0x2::coin::Coin&lt;T&gt;</code> objects by value immediately—never synthetic internal credits.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Phase 2: Seamless Cetus &amp; Aggregator Routing</h3>
+          <ul>
+            <li><strong>Deterministic Freeze at 500 SUI:</strong> Curve trading halts automatically the instant <code>locked_sui &gt;= 500 SUI</code>.</li>
+            <li><strong>Identical <code>Coin&lt;T&gt;</code> Type:</strong> When liquidity moves into Cetus CLMM <code>Pool&lt;SUI, T&gt;</code>, the token type never changes. Retail holders and bots immediately trade via Cetus, <strong>Hop.ag</strong>, or <strong>Aftermath</strong> without claiming or wrapping.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 13 -->
+    <section class="slide" data-time="42:00 – 45:00 (3 mins)" data-notes="Explain how real-time telemetry works for both human dashboards and external trading bots. Our /api/tokens endpoint and get_token_market_feed tool query live BondingCurveTunnel fields over gRPC, combine them with SQLite trade history, and broadcast a machine-readable agentTradeSpec JSON block.">
+      <span class="act-pill">Act IV • Real-Time Telemetry</span>
+      <h1>Live Telemetry &amp; Self-Describing <code>agentTradeSpec</code></h1>
+      <h2>Streaming Curve Depth, Spot Price &amp; Graduation Progress to Frontends and Bots</h2>
+      <div class="grid-2">
+        <pre>{
+  <span class="st">"symbol"</span>: <span class="st">"GOLDMAN"</span>,
+  <span class="st">"phase"</span>: <span class="st">"BONDING_CURVE"</span>,
+  <span class="st">"reserveSui"</span>: <span class="nm">122.5</span>,
+  <span class="st">"graduationTargetSui"</span>: <span class="nm">500</span>,
+  <span class="st">"graduationProgressPct"</span>: <span class="nm">24.5</span>,
+  <span class="st">"agentTradeSpec"</span>: {
+    <span class="st">"mcpBuyTool"</span>: <span class="st">"buy_from_curve"</span>,
+    <span class="st">"mcpSellTool"</span>: <span class="st">"sell_to_curve"</span>,
+    <span class="st">"tunnelObjectId"</span>: <span class="st">"0x8a9c...3f12"</span>,
+    <span class="st">"coinType"</span>: <span class="st">"0x4e1b...::goldman::GOLDMAN"</span>
+  }
+}</pre>
+        <div class="card">
+          <h3>Designed for Both Eyes and Machines</h3>
+          <ul>
+            <li><strong>Live gRPC State (<code>SuiGrpcClient.getObject</code>):</strong> Reads on-chain <code>locked_sui</code>, <code>locked_tokens</code>, and <code>is_graduated</code> in real time.</li>
+            <li><strong>Zero-Config Bot Discovery:</strong> Secondary AI agents and external sniper bots consume <code>agentTradeSpec</code> from <code>/api/tokens</code> or <code>get_token_market_feed</code> to discover and trade new tokens in a single call.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 14 -->
+    <section class="slide" data-time="45:00 – 50:00 (5 mins)" data-notes="Time for our 5-minute live demo checkpoint! Switch to the Next.js voice orb UI (http://localhost:3000) or terminal to demonstrate: 1) Connecting Slush Wallet and signing the 0.5 SUI Risk Seal, 2) Commanding the AI via voice/chat to launch a token and open its tunnel, and 3) Watching the atomic PTB execution and real-time telemetry feed.">
+      <span class="act-pill">Act IV • Live Demonstration (5-Minute Checkpoint)</span>
+      <h1>Live Demo: Voice-to-Chain Autonomous Execution</h1>
+      <h2>From Slush Wallet Risk Seal to Dynamic Move Launch &amp; Curve Swap</h2>
+      <div class="grid-3">
+        <div class="card">
+          <h3>Step 1: Sign the User Seal</h3>
+          <p>Connect Slush Wallet on the Next.js frontend (<code>web/app/page.tsx</code>), set a <code>0.5 SUI</code> exposure cap, mint the shared <code>AgentPolicy</code>, and sync its ID to SQLite.</p>
+        </div>
+        <div class="card">
+          <h3>Step 2: Speak or Prompt Intent</h3>
+          <p>Tap the interactive 3D Voice Sphere and say: <em>"Launch a new token called $GOLDMAN with 0.1 SUI seed liquidity and buy 0.05 SUI from the curve."</em></p>
+        </div>
+        <div class="card">
+          <h3>Step 3: Verify On-Chain</h3>
+          <p>Inspect the Sui Testnet digests: dynamic bytecode publish, <code>UpgradeCap</code> &amp; <code>TreasuryCap</code> burned to <code>@0x0</code>, and atomic <code>validate_agent_trade</code> + curve swap.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 15 -->
+    <section class="slide" data-time="50:00 – 54:00 (4 mins)" data-notes="Enter Act V: The Future of Agent-to-Agent (A2A) Commerce on Sui. Explain why headless protocols are the next major wave of DeFi liquidity, and why Sui's object-centric parallelism and Programmable Transaction Blocks make it the ideal foundation for autonomous economies.">
+      <span class="act-pill">Act V • Vision &amp; Conclusion</span>
+      <h1>The Future of Agent-to-Agent (A2A) Commerce on Sui</h1>
+      <h2>Moving Beyond Human UI/UX to Headless Financial Primitives</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>From Human Modals to Headless Markets</h3>
+          <ul>
+            <li>DeFi’s first decade was built around human latency: browser pop-ups, CSS buttons, and manual slippage sliders.</li>
+            <li>In the A2A era, software agents are the primary token creators, liquidity providers, and market makers—communicating via structured MCP schemas and <code>agentTradeSpec</code> feeds.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Why Sui Wins the Agentic Era</h3>
+          <ul>
+            <li><strong>Object-Centric Parallelism:</strong> Each agent’s <code>AgentPolicy</code> and each token’s <code>BondingCurveTunnel&lt;T&gt;</code> is an independent object—enabling parallel execution without global EVM state locks.</li>
+            <li><strong>Atomic PTBs + Storage Rebates:</strong> Binds VM-level risk checks and swaps into one indivisible unit while reclaiming storage deposits via <code>id.delete()</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 16 -->
+    <section class="slide" data-time="54:00 – 60:00 (6 mins — Q&A)" data-notes="Wrap up with an open invitation to fork the repository and extend the primitives, then open the floor for 6 minutes of Q&A! Key Q&A points are right on the slide for reference.">
+      <span class="act-pill">Act V • Open Invitation &amp; Q&amp;A</span>
+      <h1>Fork, Extend the Seal &amp; Build Your Strategy</h1>
+      <h2>"The Racetrack is live, the Titanium Fence is enforced by the Move VM, and the keys are locked in the Hands."</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>What You Can Build Next</h3>
+          <ul>
+            <li><strong>Time-Windowed &amp; Scoped Seals:</strong> Extend <code>AgentPolicy</code> with Sui <code>0x6::clock::Clock</code> rate limits (e.g., max 1 SUI/hr), allowlisted CoinTypes, or multi-agent quorum rules.</li>
+            <li><strong>Autonomous Sentiment Swarms:</strong> Plug real-time X/Farcaster feeds into <code>mcp_agent.ts</code> to launch and arbitrage tokens autonomously.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Q&amp;A Discussion Starters</h3>
+          <ul>
+            <li><strong>Can a jailbroken LLM bypass <code>validate_agent_trade</code>?</strong> No—private keys live in <code>mcp_server.ts</code>, which hardcodes the Seal check at Command 0.</li>
+            <li><strong>Why use <code>GraduationVault&lt;T&gt;</code> across two PTBs?</strong> Shared Cetus pool indexing requires a second PTB; the Vault traps funds with zero withdrawal surface.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div id="slide-counter">Slide 1 of 16</div>
+    <div><strong>← / →</strong> Navigate &nbsp;•&nbsp; <strong>T</strong> Light/Dark Theme &nbsp;•&nbsp; <strong>F</strong> Fullscreen</div>
+  </footer>
+  <div class="progress-bar" id="progress-bar" style="width: 6.25%;"></div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    let current = 0;
+
+    function renderSlide() {
+      slides.forEach((s, i) => s.classList.toggle('active', i === current));
+      document.getElementById('slide-counter').textContent = `Slide ${current + 1} of ${slides.length}`;
+      document.getElementById('slide-time-badge').textContent = slides[current].dataset.time || '';
+      document.getElementById('progress-bar').style.width = `${((current + 1) / slides.length) * 100}%`;
+    }
+
+    function nextSlide() {
+      if (current < slides.length - 1) {
+        current++;
+        renderSlide();
+      }
+    }
+
+    function prevSlide() {
+      if (current > 0) {
+        current--;
+        renderSlide();
+      }
+    }
+
+    function toggleTheme() {
+      document.body.classList.toggle('light');
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === ' ') {
+        e.preventDefault();
+        nextSlide();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        prevSlide();
+      } else if (e.key.toLowerCase() === 't') {
+        toggleTheme();
+      } else if (e.key.toLowerCase() === 'f') {
+        toggleFullscreen();
+      }
+    });
+
+    // 60-Minute Countdown Timer
+    let remainingSeconds = 60 * 60;
+    let timerInterval = null;
+
+    function updateTimerUI() {
+      const m = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
+      const s = String(remainingSeconds % 60).padStart(2, '0');
+      document.getElementById('timer-display').textContent = `${m}:${s}`;
+    }
+
+    function toggleTimer() {
+      const btn = document.getElementById('timer-btn');
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+        btn.textContent = 'Resume';
+      } else {
+        btn.textContent = 'Pause';
+        timerInterval = setInterval(() => {
+          if (remainingSeconds > 0) {
+            remainingSeconds--;
+            updateTimerUI();
+          } else {
+            clearInterval(timerInterval);
+            timerInterval = null;
+            btn.textContent = 'Done';
+          }
+        }, 1000);
+      }
+    }
+
+    function resetTimer() {
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      remainingSeconds = 60 * 60;
+      updateTimerUI();
+      document.getElementById('timer-btn').textContent = 'Start';
+    }
+
+    renderSlide();
+  </script>
+</body>
+</html>

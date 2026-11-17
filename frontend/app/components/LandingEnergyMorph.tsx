@@ -1,0 +1,653 @@
+'use client';
+
+import React, { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+
+interface RustMorphExports {
+  memory: WebAssembly.Memory;
+  get_base_pos_ptr: () => number;
+  get_out_pos_ptr: () => number;
+  get_out_norm_ptr: () => number;
+  reset_state: (count: number) => void;
+  step_energy_morph: (
+    count: number,
+    time: number,
+    dt: number,
+    pointerX: number,
+    pointerY: number
+  ) => void;
+}
+
+export function VolumetricSmokeBackdrop() {
+  const cloudCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = cloudCanvasRef.current;
+    if (!canvas) return;
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(
+      48,
+      window.innerWidth / Math.max(window.innerHeight, 1),
+      0.1,
+      100
+    );
+    camera.position.set(0, 0, 7.5);
+
+    // Soft Cumulus Cloud Puff Shader (pillowy, sunlit warm ivory/peach cloud tops & sunset amber base)
+    const createCloudMaterial = (seed: number, opacityScale: number) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uSeed: { value: seed },
+          uOpacity: { value: opacityScale },
+          uGlow: { value: 0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uSeed;
+          uniform float uOpacity;
+          uniform float uGlow;
+          varying vec2 vUv;
+
+          float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+
+          float noise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+              mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+
+          // Smooth billow FBM for fluffy cumulus cloud edges
+          float billow(vec2 p) {
+            float v = 0.0;
+            float a = 0.55;
+            for (int i = 0; i < 4; i++) {
+              v += a * noise(p);
+              p = p * 1.95 + vec2(3.1, 5.7);
+              a *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            vec2 centered = (vUv - 0.5) * 2.0;
+            // Multi-lobe cumulus silhouette (wider horizontally, fluffy rounded top)
+            vec2 q = centered;
+            q.x *= 0.78;
+            q.y *= 1.08;
+
+            float dist = length(q);
+            float n = billow(centered * 1.65 + vec2(uSeed * 7.3 + uTime * 0.06, uSeed * 3.9));
+
+            // Soft pillowy cloud mask with zero hard edges
+            float cloudShape = smoothstep(1.02, 0.18, dist - (n - 0.5) * 0.42);
+            cloudShape = pow(cloudShape, 1.35);
+
+            // Top-lit sunset cloud shading: warm cream-peach top -> soft amber-coral base
+            float topLight = clamp((vUv.y - 0.25) * 1.35 + (n - 0.45) * 0.35, 0.0, 1.0);
+            vec3 cloudTop  = vec3(1.0, 0.93, 0.86);
+            vec3 cloudMid  = vec3(1.0, 0.68, 0.44);
+            vec3 cloudBase = vec3(0.86, 0.32, 0.08);
+
+            vec3 col = mix(cloudBase, cloudMid, smoothstep(0.0, 0.55, topLight));
+            col = mix(col, cloudTop, smoothstep(0.45, 1.0, topLight));
+            col += vec3(1.0, 0.85, 0.65) * uGlow * 0.28;
+
+            float alpha = cloudShape * uOpacity * (0.85 + uGlow * 0.3);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      });
+
+    interface CloudPuff {
+      mesh: THREE.Mesh;
+      mat: THREE.ShaderMaterial;
+      baseX: number;
+      baseY: number;
+      baseZ: number;
+      offsetX: number;
+      offsetY: number;
+      vx: number;
+      vy: number;
+      driftSpeed: number;
+      bobSpeed: number;
+      phase: number;
+      glow: number;
+    }
+
+    const clouds: CloudPuff[] = [];
+    const planeGeo = new THREE.PlaneGeometry(1, 1);
+
+    // Create 18 layered 3D volumetric cloud puffs across left/right sky and lower horizon
+    const totalClouds = 18;
+    for (let i = 0; i < totalClouds; i++) {
+      const layer = i / totalClouds;
+      // Place clouds in atmospheric bands: left/right flanks and soft lower cloud bed
+      const band = i % 3;
+      let baseX = 0;
+      let baseY = 0;
+      if (band === 0) {
+        // Lower cloud bed
+        baseX = (Math.random() - 0.5) * 11.0;
+        baseY = -2.9 + Math.random() * 1.9;
+      } else if (band === 1) {
+        // Left sky clouds
+        baseX = -5.8 + Math.random() * 4.0;
+        baseY = -2.2 + Math.random() * 4.8;
+      } else {
+        // Right sky clouds
+        baseX = 1.8 + Math.random() * 4.0;
+        baseY = -2.2 + Math.random() * 4.8;
+      }
+      const baseZ = -2.5 + layer * 4.2;
+      const opacity = band === 0 ? 0.26 + Math.random() * 0.14 : 0.20 + Math.random() * 0.14;
+      const mat = createCloudMaterial(i * 1.37 + 0.5, opacity);
+      const mesh = new THREE.Mesh(planeGeo, mat);
+
+      const scaleW = 3.2 + Math.random() * 2.8;
+      const scaleH = scaleW * (0.58 + Math.random() * 0.18);
+      mesh.scale.set(scaleW, scaleH, 1);
+      mesh.position.set(baseX, baseY, baseZ);
+
+      scene.add(mesh);
+      clouds.push({
+        mesh,
+        mat,
+        baseX,
+        baseY,
+        baseZ,
+        offsetX: 0,
+        offsetY: 0,
+        vx: 0,
+        vy: 0,
+        driftSpeed: (0.08 + Math.random() * 0.14) * (i % 2 === 0 ? 1 : -1),
+        bobSpeed: 0.4 + Math.random() * 0.5,
+        phase: Math.random() * Math.PI * 2,
+        glow: 0,
+      });
+    }
+
+    const pointer = {
+      ndcX: 0,
+      ndcY: 0,
+      worldX: 0,
+      worldY: 0,
+      prevWorldX: 0,
+      prevWorldY: 0,
+      velX: 0,
+      velY: 0,
+      active: false,
+    };
+
+    const updatePointer = (clientX: number, clientY: number) => {
+      const nx = (clientX / Math.max(window.innerWidth, 1)) * 2 - 1;
+      const ny = -(clientY / Math.max(window.innerHeight, 1)) * 2 + 1;
+      pointer.ndcX = nx;
+      pointer.ndcY = ny;
+      const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+      const halfH = Math.tan((48 * Math.PI) / 360) * 7.5;
+      const halfW = halfH * aspect;
+      const wx = nx * halfW;
+      const wy = ny * halfH;
+      pointer.velX = wx - pointer.worldX;
+      pointer.velY = wy - pointer.worldY;
+      pointer.prevWorldX = pointer.worldX;
+      pointer.prevWorldY = pointer.worldY;
+      pointer.worldX = wx;
+      pointer.worldY = wy;
+      pointer.active = true;
+    };
+
+    const handleMouseMove = (e: MouseEvent) => updatePointer(e.clientX, e.clientY);
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches[0]) updatePointer(e.touches[0].clientX, e.touches[0].clientY);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+
+    const handleResize = () => {
+      const w = window.innerWidth;
+      const h = Math.max(window.innerHeight, 1);
+      renderer.setSize(w, h);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize);
+
+    let animId = 0;
+    let lastTime = performance.now();
+    let elapsed = 0;
+
+    const renderLoop = (now: number) => {
+      if (document.hidden) {
+        animId = 0;
+        return;
+      }
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      elapsed += dt;
+
+      // Smooth 3D parallax camera drift with cursor
+      camera.position.x += (pointer.ndcX * 0.55 - camera.position.x) * 0.05;
+      camera.position.y += (pointer.ndcY * 0.32 - camera.position.y) * 0.05;
+      camera.lookAt(0, 0, 0);
+
+      for (let i = 0; i < clouds.length; i++) {
+        const c = clouds[i];
+        c.mat.uniforms.uTime.value = elapsed;
+
+        // Continuous horizontal breeze + gentle vertical float
+        c.baseX += c.driftSpeed * dt;
+        if (c.baseX > 7.5) c.baseX = -7.5;
+        if (c.baseX < -7.5) c.baseX = 7.5;
+
+        const bobY = Math.sin(elapsed * c.bobSpeed + c.phase) * 0.18;
+        const curX = c.baseX + c.offsetX;
+        const curY = c.baseY + bobY + c.offsetY;
+
+        // Interactive cloud parting & breeze push around cursor
+        if (pointer.active) {
+          const dx = curX - pointer.worldX;
+          const dy = curY - pointer.worldY;
+          const distSq = dx * dx + dy * dy;
+          const radius = 2.6;
+          if (distSq < radius * radius) {
+            const dist = Math.sqrt(distSq) + 0.001;
+            const falloff = 1.0 - dist / radius;
+            const push = falloff * falloff * 5.2 * dt;
+            c.vx += (dx / dist) * push + pointer.velX * falloff * 0.35;
+            c.vy += (dy / dist) * push + pointer.velY * falloff * 0.35;
+            c.glow = Math.min(1.0, c.glow + falloff * 4.0 * dt);
+          }
+        }
+
+        // Spring-damper return to natural cloud path
+        c.vx += -c.offsetX * 1.8 * dt;
+        c.vy += -c.offsetY * 1.8 * dt;
+        c.vx *= 0.92;
+        c.vy *= 0.92;
+        c.offsetX += c.vx;
+        c.offsetY += c.vy;
+        c.glow *= 0.94;
+
+        c.mat.uniforms.uGlow.value = c.glow;
+        c.mesh.position.set(c.baseX + c.offsetX, c.baseY + bobY + c.offsetY, c.baseZ);
+      }
+
+      pointer.velX *= 0.8;
+      pointer.velY *= 0.8;
+
+      renderer.render(scene, camera);
+      animId = requestAnimationFrame(renderLoop);
+    };
+
+    const handleVisibility = () => {
+      if (!document.hidden && animId === 0) {
+        lastTime = performance.now();
+        animId = requestAnimationFrame(renderLoop);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    if (!document.hidden) {
+      animId = requestAnimationFrame(renderLoop);
+    }
+
+    return () => {
+      cancelAnimationFrame(animId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('resize', handleResize);
+      planeGeo.dispose();
+      clouds.forEach((c) => c.mat.dispose());
+      renderer.dispose();
+    };
+  }, []);
+
+  return (
+    <canvas
+      ref={cloudCanvasRef}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+        zIndex: 4,
+      }}
+    />
+  );
+}
+
+export default function LandingEnergyMorph({
+  size = 250,
+  aiState = 'idle',
+  paused = false,
+  onClick,
+}: {
+  size?: number;
+  aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
+  paused?: boolean;
+  onClick?: () => void;
+}) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const aiStateRef = useRef(aiState);
+  aiStateRef.current = aiState;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const resumeLoopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!paused) {
+      resumeLoopRef.current?.();
+    }
+  }, [paused]);
+
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.setSize(size, size);
+    }
+  }, [size]);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+    // Pulled back to z = 4.65 so the 3D morph and its outer glow never touch or clip at the canvas edges
+    camera.position.set(0, 0, 4.65);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    rendererRef.current = renderer;
+    renderer.setSize(size, size);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    // Balanced sphere geometry deformed by Rust Wasm step_orb_physics
+    const geometry = new THREE.SphereGeometry(1.0, 40, 40);
+    const posAttr = geometry.attributes.position as THREE.BufferAttribute;
+    const vertexCount = posAttr.count;
+
+    const basePositions = new Float32Array(posAttr.array.length);
+    basePositions.set(posAttr.array as Float32Array);
+
+    const uniforms = {
+      uTime: { value: 0 },
+      uEnergy: { value: 0.12 },
+      uPointer: { value: new THREE.Vector2(0, 0) },
+    };
+
+    // Chromatic Dispersion Shader replicating Screencast From 2026-10-25 17-59-42.webm
+    const material = new THREE.ShaderMaterial({
+      uniforms,
+      transparent: true,
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewPos;
+        varying vec3 vLocalPos;
+
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPosition.xyz;
+          vLocalPos = position;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uEnergy;
+        uniform vec2 uPointer;
+
+        varying vec3 vNormal;
+        varying vec3 vViewPos;
+        varying vec3 vLocalPos;
+
+        void main() {
+          vec3 N = normalize(vNormal);
+          vec3 V = normalize(vViewPos);
+
+          float ndotv = max(dot(N, V), 0.0);
+          float fresnel = pow(1.0 - ndotv, 2.2);
+          float outerRim = smoothstep(0.55, 0.96, 1.0 - ndotv);
+
+          vec3 topLeftLight = normalize(vec3(-0.72 + uPointer.x * 0.2, 0.72 + uPointer.y * 0.2, 0.36));
+          vec3 bottomRightLight = normalize(vec3(0.45, -0.78, 0.55));
+          vec3 topGoldLight = normalize(vec3(-0.35, 0.85, 0.55));
+
+          float tl = max(dot(N, topLeftLight), 0.0);
+          float br = max(dot(N, bottomRightLight), 0.0);
+          float tg = max(dot(N, topGoldLight), 0.0);
+
+          float phase = mod(uTime * (0.45 + uEnergy * 0.25), 3.0);
+
+          // Palette A: Electric Cobalt-Blue Core + Crimson Top-Left Rim + Ice White Bottom
+          vec3 colA = vec3(0.22, 0.34, 0.98);
+          colA = mix(colA, vec3(0.88, 0.94, 1.0), pow(br, 1.8) * 0.85);
+          colA = mix(colA, vec3(0.06, 0.08, 0.28), outerRim * 0.85);
+          colA += vec3(1.0, 0.18, 0.06) * pow(tl, 1.6) * fresnel * (2.4 + uEnergy * 0.8);
+          colA += vec3(0.42, 0.56, 1.0) * fresnel * 0.55;
+
+          // Palette B: Fiery Solar Orange-Red Core + Golden Top Ridge + Dark Crimson Edge
+          vec3 colB = vec3(0.98, 0.22, 0.03);
+          colB = mix(colB, vec3(1.0, 0.85, 0.25), pow(tg, 1.65) * 0.92);
+          colB = mix(colB, vec3(0.18, 0.02, 0.04), outerRim * 0.75);
+          colB += vec3(1.0, 0.58, 0.14) * fresnel * (1.35 + uEnergy * 0.7);
+
+          // Palette C: Incandescent White-Yellow Core + Violet-Blue Inner Rim + Fiery Orange Halo
+          vec3 colC = mix(vec3(1.0, 0.88, 0.22), vec3(1.0, 1.0, 0.98), pow(ndotv, 0.65));
+          colC = mix(colC, vec3(0.42, 0.48, 1.0), smoothstep(0.45, 0.82, 1.0 - ndotv) * 0.85);
+          colC = mix(colC, vec3(1.0, 0.28, 0.06), smoothstep(0.78, 0.98, 1.0 - ndotv));
+
+          vec3 finalCol;
+          if (phase < 1.0) {
+            finalCol = mix(colA, colB, smoothstep(0.0, 1.0, phase));
+          } else if (phase < 2.0) {
+            finalCol = mix(colB, colC, smoothstep(1.0, 2.0, phase));
+          } else {
+            finalCol = mix(colC, colA, smoothstep(2.0, 3.0, phase));
+          }
+
+          gl_FragColor = vec4(finalCol, 0.98);
+        }
+      `,
+    });
+
+    const morphMesh = new THREE.Mesh(geometry, material);
+    scene.add(morphMesh);
+
+    let wasmExports: any = null;
+    let cachedOutPosPtr = 0;
+    let cachedWasmBuffer: ArrayBuffer | null = null;
+    let cachedWasmOutPos: Float32Array | null = null;
+    let isCancelled = false;
+
+    fetch('/orb_physics.wasm?v=4')
+      .then((res) => res.arrayBuffer())
+      .then((bytes) => WebAssembly.instantiate(bytes, {}))
+      .then((result) => {
+        if (isCancelled) return;
+        const exports = result.instance.exports as any;
+        const basePtr = exports.get_base_pos_ptr();
+        const wasmBase = new Float32Array(exports.memory.buffer, basePtr, vertexCount * 3);
+        wasmBase.set(basePositions);
+        exports.reset_state(vertexCount);
+        cachedOutPosPtr = exports.get_out_pos_ptr();
+        const wasmBuffer = exports.memory.buffer as ArrayBuffer;
+        cachedWasmBuffer = wasmBuffer;
+        cachedWasmOutPos = new Float32Array(wasmBuffer, cachedOutPosPtr, vertexCount * 3);
+        wasmExports = exports;
+      })
+      .catch(() => {});
+
+    const pointer = { x: 0, y: 0, targetX: 0, targetY: 0 };
+    const onMove = (e: MouseEvent) => {
+      if (pausedRef.current || document.hidden) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+      pointer.targetX = Math.max(-1, Math.min(1, nx));
+      pointer.targetY = Math.max(-1, Math.min(1, ny));
+    };
+    window.addEventListener('mousemove', onMove, { passive: true });
+
+    let animId = 0;
+    let lastTime = performance.now();
+    let elapsed = 0;
+
+    const animate = (now: number) => {
+      if (isCancelled || pausedRef.current || document.hidden) {
+        animId = 0;
+        return;
+      }
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      elapsed += dt;
+
+      pointer.x += (pointer.targetX - pointer.x) * 0.08;
+      pointer.y += (pointer.targetY - pointer.y) * 0.08;
+
+      const state = aiStateRef.current;
+      let mode = 0;
+      let energy = 0.12;
+      if (state === 'listening') {
+        mode = 1;
+        energy = 0.58 + Math.sin(elapsed * 6.5) * 0.25 + Math.cos(elapsed * 10.0) * 0.15;
+      } else if (state === 'thinking') {
+        mode = 2;
+        energy = 0.5 + Math.sin(elapsed * 9.5) * 0.22;
+      } else if (state === 'speaking') {
+        mode = 3;
+        energy = 0.72 + Math.sin(elapsed * 8.0) * 0.28 + Math.sin(elapsed * 14.0) * 0.18;
+      } else {
+        mode = 0;
+        energy = 0.12 + Math.sin(elapsed * 2.2) * 0.04;
+      }
+
+      if (wasmExports && wasmExports.step_orb_physics) {
+        wasmExports.step_orb_physics(
+          vertexCount,
+          elapsed,
+          dt,
+          energy,
+          mode,
+          pointer.x,
+          pointer.y
+        );
+
+        const buf = wasmExports.memory.buffer;
+        if (!cachedWasmOutPos || cachedWasmBuffer !== buf) {
+          cachedWasmBuffer = buf;
+          cachedWasmOutPos = new Float32Array(buf, cachedOutPosPtr, vertexCount * 3);
+        }
+
+        (posAttr.array as Float32Array).set(cachedWasmOutPos);
+        posAttr.needsUpdate = true;
+        geometry.computeVertexNormals();
+      }
+
+      morphMesh.rotation.z = Math.sin(elapsed * 0.35) * 0.12;
+      morphMesh.rotation.y = pointer.x * 0.28 + Math.sin(elapsed * 0.5) * 0.14;
+      morphMesh.rotation.x = -pointer.y * 0.24 + Math.cos(elapsed * 0.4) * 0.1;
+
+      uniforms.uTime.value = elapsed;
+      uniforms.uEnergy.value = energy;
+      uniforms.uPointer.value.set(pointer.x, pointer.y);
+
+      renderer.render(scene, camera);
+      animId = requestAnimationFrame(animate);
+    };
+
+    const startIfActive = () => {
+      if (!isCancelled && !pausedRef.current && !document.hidden && animId === 0) {
+        lastTime = performance.now();
+        animId = requestAnimationFrame(animate);
+      }
+    };
+    resumeLoopRef.current = startIfActive;
+
+    const handleVisibility = () => {
+      if (!document.hidden) startIfActive();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    startIfActive();
+
+    return () => {
+      isCancelled = true;
+      resumeLoopRef.current = null;
+      rendererRef.current = null;
+      cancelAnimationFrame(animId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('mousemove', onMove);
+      geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+    };
+    // Keep WebGL context and WASM instance alive across resize/state updates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div
+      onClick={onClick}
+      style={{
+        position: 'relative',
+        width: size,
+        height: size,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: onClick ? 'pointer' : 'default',
+      }}
+      title="Click to Start Transacting"
+    >
+      {/* Chromatic Indigo & Fiery Crimson-Orange Outer Aura without expensive CSS blur pass */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: '-8%',
+          borderRadius: '50%',
+          background:
+            'radial-gradient(circle, rgba(94, 114, 255, 0.38) 0%, rgba(255, 72, 24, 0.28) 42%, rgba(255, 72, 24, 0.08) 62%, transparent 74%)',
+          pointerEvents: 'none',
+        }}
+      />
+      <div ref={mountRef} style={{ width: size, height: size, position: 'relative', zIndex: 2 }} />
+    </div>
+  );
+}

@@ -57,3 +57,23 @@ publish.json
 .aider*
 .aider.chat.history.md
 .aider.tags.cache.v4/
+
+# =========================
+# 6. BACKEND, FRONTEND & BUILD ARTIFACTS
+# =========================
+.env
+.env.*
+!.env.example
+dist/
+.next/
+out/
+.vercel/
+tsconfig.tsbuildinfo
+*.db
+*.db-shm
+*.db-wal
+**/build_dir/
+**/target/
+seal_policy/build/
+move/build/
+move/obj_output

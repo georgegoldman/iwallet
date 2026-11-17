@@ -1,0 +1,3415 @@
+import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { Transaction } from '@mysten/sui/transactions';
+import { bcs } from '@mysten/sui/bcs';
+import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
+import { PasskeyPublicKey } from '@mysten/sui/keypairs/passkey';
+import { client } from './index.js';
+import {
+  gasStationKeypair as agentKeypair,
+  gasStationAddress as agentAddress,
+  sponsorAndSignTransaction,
+} from './gas-station/gas-station.service.js';
+import { currentUser, requireUser } from './auth/user-context.js';
+import {
+  BN254_R,
+  CIRCUIT_DIR,
+  CIRCUIT_VK_PATH,
+  CIRCUIT_WASM_PATH,
+  CIRCUIT_ZKEY_PATH,
+  bytesToBigIntLE,
+  computeIntentHash,
+  fieldToBytes32LE,
+  generateGroth16Proof,
+  generatePoseidonIdentity,
+  getPoseidon,
+  isSealEnabled,
+  keccak_256,
+  sealDecryptCredentials,
+  sealEncryptCredentials,
+  serializeProofToLE,
+  snarkjs,
+  verificationKeyToBytes,
+  createSignedZkIntentToken,
+  type SealedBlob,
+  type ZkIntentAction,
+  type SignedPendingZkIntent,
+} from './zk/index.js';
+import {
+  getAllLaunchedTokens,
+  getLatestLaunchedToken,
+  recordAssetTransfer,
+  getProtocolObjectId,
+  saveProtocolObjectId,
+  saveIWalletUserAgentToDb,
+  getIWalletAgentsForUser,
+  getLatestIWalletAgentForUser,
+  getIWalletAgentByNameOrId,
+  type IWalletUserAgentRecord,
+} from './db.js';
+import {
+  getUserRecordByAddressOrEmail,
+  isAgentCallNameAvailable,
+  normalizeUnifiedNameLabel,
+  saveUserRecordToDb,
+} from './user_data.js';
+
+export {
+  BN254_R,
+  CIRCUIT_DIR,
+  CIRCUIT_VK_PATH,
+  CIRCUIT_WASM_PATH,
+  CIRCUIT_ZKEY_PATH,
+  bytesToBigIntLE,
+  computeIntentHash,
+  fieldToBytes32LE,
+  generateGroth16Proof,
+  generatePoseidonIdentity,
+  serializeProofToLE,
+  verificationKeyToBytes,
+};
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const IWALLET_SITE_DIR = path.resolve(__dirname, '../..');
+const localRequire = createRequire(import.meta.url);
+
+const YAML = localRequire('yaml') as {
+  parse: (str: string) => any;
+  stringify: (obj: any, opts?: any) => string;
+};
+const { suins, SuinsTransaction } = localRequire('@mysten/suins') as {
+  suins: () => any;
+  SuinsTransaction: new (suinsClient: any, tx: Transaction) => any;
+};
+
+let cachedSuinsClient: any = null;
+export function getSuinsExtendedClient(): any {
+  if (!cachedSuinsClient) {
+    cachedSuinsClient = (client as any).$extend(suins());
+  }
+  return cachedSuinsClient;
+}
+export const PLATFORM_SUINS_PARENT_DOMAIN = (
+  process.env.SUINS_PARENT_DOMAIN || 'iwallet.sui'
+)
+  .trim()
+  .toLowerCase();
+export const DEFAULT_IWALLET_SUINS_PARENT_NFT_ID = (
+  process.env.SUINS_PARENT_NFT_ID ||
+  process.env.SUINS_ADDRESS ||
+  ''
+).trim();
+
+// ============================================================================
+// IWALLET-SITE CONSTANTS & CONTRACT ADDRESSES
+// ============================================================================
+
+export const IWALLET_PACKAGE_ID = (() => {
+  const id = (process.env.IWALLET_PACKAGE_ID || '').trim();
+  if (!id) {
+    throw new Error('IWALLET_PACKAGE_ID is missing from backend/.env');
+  }
+  return id;
+})();
+
+// Original package ID defining the runtime struct type `<ORIG_PKG>::prototype::IIdentityV2` for compatible upgrades
+export const IWALLET_STRUCT_PACKAGE_ID = (
+  process.env.IWALLET_STRUCT_PACKAGE_ID || IWALLET_PACKAGE_ID
+).trim();
+
+export function isMatchingIWalletObjectType(objectType?: string | null): boolean {
+  if (!objectType) return false;
+  const lower = objectType.toLowerCase();
+  return (
+    lower === `${IWALLET_PACKAGE_ID.toLowerCase()}::prototype::iidentityv2` ||
+    lower === `${IWALLET_STRUCT_PACKAGE_ID.toLowerCase()}::prototype::iidentityv2`
+  );
+}
+
+export const SUI_COIN_TYPE = '0x2::sui::SUI';
+export const USDC_TESTNET_TYPE =
+  '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
+export const USDC_MAINNET_TYPE =
+  '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
+export const DEEP_TESTNET_TYPE =
+  '0x36dbef866a1d62bf7328989a10fb2f07d769f4ee587c0de4a0a256e57e0a58a8::deep::DEEP';
+
+export const DEFAULT_IWALLET_AGENT = process.env.IWALLET_AGENT_NAME || 'goldman_bot';
+
+// ============================================================================
+// AES-256-GCM CONFIG MANAGER (~/.iwallet/config.yml)
+// ============================================================================
+
+export interface EncryptedField {
+  ciphertext: string;
+  iv: string;
+  tag: string;
+}
+
+export interface AgentPolicyConfig {
+  budget_cap: string;
+  daily_limit?: string;
+  allow_recipients: string[];
+  expiration_ms: number;
+}
+
+export interface StoredIWalletAgent {
+  name: string;
+  owner_address?: string;
+  authorized_gmail?: string;
+  identity_id?: string;
+  identity_hash: string;
+  identity_hash_hex: string;
+  identity_hash_le: string;
+  kdf_salt: string;
+  encrypted_zk_secret: EncryptedField;
+  encrypted_salt: EncryptedField;
+  encrypted_w?: EncryptedField;
+  /** Seal-encrypted {zk_secret, salt, w}; absent in user-machine custody mode. */
+  sealed_credentials?: SealedBlob;
+  /** 'user-machine' = secret & prover stay exclusively on user's device. */
+  custody_mode?: 'user-machine' | 'local-cli' | 'legacy-server';
+  policy?: AgentPolicyConfig;
+  coin_type?: string;
+  package_id?: string;
+  network?: string;
+  suins_name?: string;
+  suins_subname?: string;
+  suins_nft_id?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface IWalletConfigFile {
+  version: string;
+  agents: Record<string, StoredIWalletAgent>;
+}
+
+const DEFAULT_CONFIG_FILE = path.join(os.homedir(), '.iwallet', 'config.yml');
+
+export function getConfigPath(): string {
+  return process.env.IWALLET_CONFIG_PATH || DEFAULT_CONFIG_FILE;
+}
+
+export function getMasterPassword(override?: string): string {
+  return (
+    override ||
+    process.env.IWALLET_MASTER_PASSWORD ||
+    process.env.MASTER_PASSWORD ||
+    'iwallet-local-master-secret'
+  );
+}
+
+function deriveKey(password: string, salt: Buffer): Buffer {
+  return crypto.pbkdf2Sync(password, salt, 100_000, 32, 'sha256');
+}
+
+export function encryptData(
+  plaintext: string,
+  password: string,
+  saltHex?: string
+): { encrypted: EncryptedField; kdfSalt: string } {
+  const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16);
+  const key = deriveKey(password, salt);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    encrypted: {
+      ciphertext: ciphertext.toString('hex'),
+      iv: iv.toString('hex'),
+      tag: tag.toString('hex'),
+    },
+    kdfSalt: salt.toString('hex'),
+  };
+}
+
+export function decryptData(enc: EncryptedField, password: string, kdfSaltHex: string): string {
+  const candidates = Array.from(
+    new Set([
+      password,
+      process.env.IWALLET_MASTER_PASSWORD || '',
+      process.env.MASTER_PASSWORD || '',
+      'iwallet-local-master-secret',
+      'iwallet-master-password',
+      'password123',
+      'test1234',
+      'admin123',
+      '',
+    ])
+  );
+  const salt = Buffer.from(kdfSaltHex, 'hex');
+  const iv = Buffer.from(enc.iv, 'hex');
+  const tag = Buffer.from(enc.tag, 'hex');
+  const ciphertext = Buffer.from(enc.ciphertext, 'hex');
+
+  let lastErr: unknown;
+  for (const pwd of candidates) {
+    try {
+      const key = deriveKey(pwd, salt);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return plaintext.toString('utf8');
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+export function loadIWalletConfig(filePath?: string): IWalletConfigFile {
+  const p = filePath || getConfigPath();
+  if (!fs.existsSync(p)) {
+    return { version: '1.0', agents: {} };
+  }
+  const raw = fs.readFileSync(p, 'utf8');
+  const parsed = YAML.parse(raw);
+  return {
+    version: parsed?.version || '1.0',
+    agents: parsed?.agents || {},
+  };
+}
+
+export function saveIWalletAgent(agent: StoredIWalletAgent, filePath?: string): void {
+  const p = filePath || getConfigPath();
+  const dir = path.dirname(p);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const cfg = loadIWalletConfig(p);
+  cfg.agents[agent.name] = {
+    ...cfg.agents[agent.name],
+    ...agent,
+    updated_at: new Date().toISOString(),
+  };
+  fs.writeFileSync(p, YAML.stringify(cfg, { indent: 2 }), { mode: 0o600 });
+}
+
+export function listIWalletAgents(filePath?: string): StoredIWalletAgent[] {
+  return Object.values(loadIWalletConfig(filePath).agents);
+}
+
+export function deriveDefaultBotNameForUser(userAddress: string): string {
+  const clean = userAddress.trim().toLowerCase().replace(/^0x/, '');
+  return `iwallet_${clean.slice(0, 6)}_${clean.slice(-4)}`;
+}
+
+export function deriveDefaultSuiNSLabelForAgent(agentNameOrAddress: string): string {
+  const { label } = normalizeUnifiedNameLabel(agentNameOrAddress, PLATFORM_SUINS_PARENT_DOMAIN);
+  if (label.length >= 1) return label;
+  return 'user';
+}
+
+export function hydrateAgentFromDbRecord(
+  rec: IWalletUserAgentRecord,
+  localFallback?: StoredIWalletAgent | null
+): StoredIWalletAgent | null {
+  if (!rec || !rec.identity_id) return localFallback || null;
+  let sealed: SealedBlob | undefined = localFallback?.sealed_credentials;
+  if (rec.sealed_credentials_json) {
+    try {
+      const parsed = JSON.parse(rec.sealed_credentials_json);
+      if (parsed && parsed.ciphertext && parsed.id_hex && parsed.package_id && parsed.policy_object_id) {
+        sealed = parsed as SealedBlob;
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  const parseEnc = (raw?: string | null, fallback?: EncryptedField): EncryptedField => {
+    if (raw) {
+      try {
+        const p = JSON.parse(raw);
+        if (p && typeof p.ciphertext === 'string') return p as EncryptedField;
+      } catch {
+        // ignore
+      }
+    }
+    return fallback || { ciphertext: '', iv: '', tag: '' };
+  };
+  let allowRecipients: string[] = localFallback?.policy?.allow_recipients || [];
+  if (rec.allow_recipients_json) {
+    try {
+      const parsed = JSON.parse(rec.allow_recipients_json);
+      if (Array.isArray(parsed)) allowRecipients = parsed;
+    } catch {
+      // ignore
+    }
+  }
+  const idHashHex = rec.identity_hash_hex || localFallback?.identity_hash_hex || '';
+  const idHashLe =
+    rec.identity_hash_le ||
+    localFallback?.identity_hash_le ||
+    idHashHex.replace(/^0x/i, '');
+
+  const encZkSecret = parseEnc(rec.encrypted_zk_secret_json, localFallback?.encrypted_zk_secret);
+  const encSalt = parseEnc(rec.encrypted_salt_json, localFallback?.encrypted_salt);
+  const encW = parseEnc(rec.encrypted_w_json, localFallback?.encrypted_w);
+  const kdfSalt = rec.kdf_salt || localFallback?.kdf_salt || '';
+  const custodyMode: 'user-machine' | 'local-cli' | 'legacy-server' = sealed?.ciphertext
+    ? 'legacy-server'
+    : kdfSalt && encZkSecret?.ciphertext
+    ? 'local-cli'
+    : 'user-machine';
+
+  return {
+    name: rec.agent_name,
+    owner_address: rec.user_address || localFallback?.owner_address,
+    authorized_gmail: rec.authorized_gmail || localFallback?.authorized_gmail || undefined,
+    identity_id: rec.identity_id,
+    identity_hash: rec.identity_hash_dec || localFallback?.identity_hash || '',
+    identity_hash_hex: idHashHex,
+    identity_hash_le: idHashLe,
+    kdf_salt: kdfSalt,
+    encrypted_zk_secret: encZkSecret,
+    encrypted_salt: encSalt,
+    encrypted_w: encW,
+    ...(sealed ? { sealed_credentials: sealed } : {}),
+    custody_mode: custodyMode,
+    policy: {
+      budget_cap: rec.budget_cap_mist || localFallback?.policy?.budget_cap || '500000000',
+      daily_limit: rec.budget_cap_mist || localFallback?.policy?.daily_limit || '500000000',
+      allow_recipients: allowRecipients,
+      expiration_ms: Number(rec.expiration_ms || localFallback?.policy?.expiration_ms || Date.now() + 86400000),
+    },
+    coin_type: localFallback?.coin_type || SUI_COIN_TYPE,
+    package_id: localFallback?.package_id || IWALLET_PACKAGE_ID,
+    network: localFallback?.network || 'testnet',
+    suins_name: rec.suins_name || localFallback?.suins_name || undefined,
+    suins_subname: rec.suins_name || localFallback?.suins_subname || undefined,
+    suins_nft_id: localFallback?.suins_nft_id,
+    created_at: rec.created_at || localFallback?.created_at || new Date().toISOString(),
+  };
+}
+
+export function getAgentCustodyMode(
+  agent?: StoredIWalletAgent | null
+): 'user-machine' | 'local-cli' | 'legacy-server' {
+  if (!agent) return 'user-machine';
+  if (agent.custody_mode) return agent.custody_mode;
+  if (agent.sealed_credentials?.ciphertext) return 'legacy-server';
+  if (agent.kdf_salt && agent.encrypted_zk_secret?.ciphertext) return 'local-cli';
+  return 'user-machine';
+}
+
+export function hasValidLocalZkCredentials(
+  agent?: StoredIWalletAgent | null,
+  masterPassword?: string
+): boolean {
+  if (!agent || !agent.identity_id) return false;
+  // User-machine custodial vaults store NO secret on the backend — on-chain identity_id + commitment is valid.
+  if (getAgentCustodyMode(agent) === 'user-machine') {
+    return Boolean(agent.identity_hash_hex || agent.identity_hash_le);
+  }
+  if (agent.sealed_credentials?.ciphertext) {
+    // Seal ciphertexts can only be opened asynchronously via key servers; presence is enough here.
+    return true;
+  }
+  if (!agent.kdf_salt || !agent.encrypted_zk_secret?.ciphertext) {
+    return false;
+  }
+  try {
+    const pass = getMasterPassword(masterPassword);
+    const zk = decryptData(agent.encrypted_zk_secret, pass, agent.kdf_salt);
+    const salt = decryptData(agent.encrypted_salt, pass, agent.kdf_salt);
+    return Boolean(zk && salt);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly looks up the StoredIWalletAgent(s) owned by a specific user (by address, identityId, or Gmail).
+ * NEVER falls back to another user's iWallet or goldman_bot, and requires valid Seal or local ZK credentials.
+ */
+export async function getOwnedIWalletAgentsForUser(
+  userOrGmail: string,
+  filePath?: string
+): Promise<StoredIWalletAgent[]> {
+  if (!userOrGmail || !userOrGmail.trim()) return [];
+  const queryLower = userOrGmail.trim().toLowerCase();
+  const cfg = loadIWalletConfig(filePath);
+  const allLocal = Object.values(cfg.agents);
+  const dbRows = await getIWalletAgentsForUser(queryLower);
+  const callerGmail = currentUser()?.gmail?.toLowerCase();
+  const extraDbRows =
+    callerGmail && callerGmail !== queryLower ? await getIWalletAgentsForUser(callerGmail) : [];
+  const mergedDbRows = [...dbRows, ...extraDbRows];
+
+  const byIdentityMap = new Map<string, StoredIWalletAgent>();
+
+  for (const row of mergedDbRows) {
+    const localMatch = allLocal.find(
+      (a) =>
+        (a.identity_id && a.identity_id.toLowerCase() === row.identity_id.toLowerCase()) ||
+        a.name.toLowerCase() === row.agent_name.toLowerCase()
+    );
+    const hydrated = hydrateAgentFromDbRecord(row, localMatch);
+    if (hydrated && hydrated.identity_id && hasValidLocalZkCredentials(hydrated)) {
+      byIdentityMap.set(hydrated.identity_id.toLowerCase(), hydrated);
+    }
+  }
+
+  const dbNames = new Set(mergedDbRows.map((r) => r.agent_name.toLowerCase()));
+  const dbIds = new Set(mergedDbRows.map((r) => r.identity_id.toLowerCase()));
+  const derivedDefault1 = queryLower.startsWith('0x')
+    ? deriveDefaultBotNameForUser(queryLower).toLowerCase()
+    : '';
+  const cleanHex = queryLower.replace(/^0x/, '');
+  const derivedDefault2 = queryLower.startsWith('0x')
+    ? `bot_${cleanHex.slice(0, 6)}_${cleanHex.slice(-4)}`
+    : '';
+
+  for (const a of allLocal) {
+    if (!a.identity_id || !hasValidLocalZkCredentials(a)) continue;
+    const matchesOwner =
+      (a.owner_address && a.owner_address.toLowerCase() === queryLower) ||
+      (a.identity_id && a.identity_id.toLowerCase() === queryLower) ||
+      (a.authorized_gmail && a.authorized_gmail.toLowerCase() === queryLower) ||
+      (callerGmail && a.authorized_gmail && a.authorized_gmail.toLowerCase() === callerGmail) ||
+      dbNames.has(a.name.toLowerCase()) ||
+      dbIds.has(a.identity_id.toLowerCase()) ||
+      (!a.owner_address &&
+        derivedDefault1 &&
+        (a.name.toLowerCase() === derivedDefault1 || a.name.toLowerCase() === derivedDefault2));
+
+    if (matchesOwner && !byIdentityMap.has(a.identity_id.toLowerCase())) {
+      byIdentityMap.set(a.identity_id.toLowerCase(), a);
+    }
+  }
+
+  return Array.from(byIdentityMap.values());
+}
+
+/** True when the stored iWallet agent belongs to `addressOrGmail` (DB registry or config owner). */
+async function isAgentOwnedBy(agent: StoredIWalletAgent, address: string): Promise<boolean> {
+  const addr = (address || '').trim().toLowerCase();
+  const caller = currentUser();
+  const callerGmail = caller?.gmail?.toLowerCase();
+  const callerAgentId = caller?.agentId?.toLowerCase();
+  if (addr && agent.owner_address && agent.owner_address.toLowerCase() === addr) return true;
+  if (addr && agent.identity_id && agent.identity_id.toLowerCase() === addr) return true;
+  if (callerAgentId && agent.identity_id && agent.identity_id.toLowerCase() === callerAgentId) {
+    return true;
+  }
+  if (callerGmail && agent.authorized_gmail && agent.authorized_gmail.toLowerCase() === callerGmail) {
+    return true;
+  }
+  const rows = addr ? await getIWalletAgentsForUser(addr) : [];
+  const gmailRows = callerGmail ? await getIWalletAgentsForUser(callerGmail) : [];
+  return [...rows, ...gmailRows].some(
+    (r) =>
+      r.agent_name.toLowerCase() === agent.name.toLowerCase() ||
+      (!!agent.identity_id && r.identity_id.toLowerCase() === agent.identity_id.toLowerCase())
+  );
+}
+
+/**
+ * Resolves an iWallet for the AUTHENTICATED caller only. There is no global "current user":
+ * without a request identity this returns null, and an agent owned by someone else is never returned.
+ */
+export async function findIWalletAgentStrict(
+  agentNameOrAddress?: string,
+  filePath?: string
+): Promise<StoredIWalletAgent | null> {
+  const user = currentUser();
+  if (!user) return null;
+  const effectiveCaller = user.agentId || user.address || user.gmail || '';
+  const found = await findIWalletAgentStrictInner(agentNameOrAddress, filePath, effectiveCaller);
+  if (!found) return null;
+  return (await isAgentOwnedBy(found, user.address || user.agentId || '')) ? found : null;
+}
+
+async function findIWalletAgentStrictInner(
+  agentNameOrAddress: string | undefined,
+  filePath: string | undefined,
+  connectedUser: string
+): Promise<StoredIWalletAgent | null> {
+  const cfg = loadIWalletConfig(filePath);
+  const all = Object.values(cfg.agents);
+  const explicitArg = (agentNameOrAddress || '').trim();
+  const callerGmail = currentUser()?.gmail?.toLowerCase();
+
+  // 1. If an explicit 0x... value was passed:
+  if (explicitArg.startsWith('0x')) {
+    const dbById = await getIWalletAgentByNameOrId(explicitArg);
+    const byIdentityId = all.find(
+      (a) => a.identity_id && a.identity_id.toLowerCase() === explicitArg.toLowerCase()
+    );
+    if (dbById && dbById.identity_id.toLowerCase() === explicitArg.toLowerCase()) {
+      const hydrated = hydrateAgentFromDbRecord(dbById, byIdentityId);
+      if (hydrated && hasValidLocalZkCredentials(hydrated)) return hydrated;
+    }
+    if (byIdentityId) {
+      return byIdentityId;
+    }
+
+    const owned = await getOwnedIWalletAgentsForUser(explicitArg, filePath);
+    if (owned.length === 0) return null;
+
+    const perUserActive = (await getProtocolObjectId(
+      `active_iwallet_agent_${explicitArg.toLowerCase()}`,
+      ''
+    )).trim();
+    if (perUserActive) {
+      const matchActive = owned.find((a) => a.name.toLowerCase() === perUserActive.toLowerCase());
+      if (matchActive) return matchActive;
+    }
+
+    const latestDb =
+      (await getLatestIWalletAgentForUser(explicitArg)) ||
+      (callerGmail ? await getLatestIWalletAgentForUser(callerGmail) : undefined);
+    if (latestDb) {
+      const matchDb = owned.find(
+        (a) =>
+          a.name.toLowerCase() === latestDb.agent_name.toLowerCase() ||
+          a.identity_id?.toLowerCase() === latestDb.identity_id.toLowerCase()
+      );
+      if (matchDb) return matchDb;
+    }
+
+    return owned[0];
+  }
+
+  // 2. If an explicit agent name, SuiNS name, or Gmail (non-0x) was passed:
+  if (explicitArg) {
+    const cleanArg = explicitArg.toLowerCase().replace(/^@/, '');
+    const dbRow =
+      (await getIWalletAgentByNameOrId(cleanArg)) ||
+      (cleanArg.includes('@') ? await getLatestIWalletAgentForUser(cleanArg) : undefined);
+    const directLocal =
+      cfg.agents[explicitArg] ||
+      all.find(
+        (a) =>
+          a.name.toLowerCase() === cleanArg ||
+          a.suins_name?.toLowerCase() === cleanArg ||
+          a.suins_subname?.toLowerCase() === cleanArg ||
+          a.authorized_gmail?.toLowerCase() === cleanArg
+      );
+    const direct = dbRow ? hydrateAgentFromDbRecord(dbRow, directLocal) : directLocal;
+    if (direct && direct.identity_id) {
+      if (!(await isAgentOwnedBy(direct, connectedUser))) {
+        if (connectedUser && connectedUser !== explicitArg) {
+          const userOwn = await findIWalletAgentStrictInner(connectedUser, filePath, connectedUser);
+          if (userOwn) return userOwn;
+        }
+        return null;
+      }
+      return direct;
+    }
+    if (connectedUser && connectedUser !== explicitArg) {
+      const userOwn = await findIWalletAgentStrictInner(connectedUser, filePath, connectedUser);
+      if (userOwn) return userOwn;
+    }
+    return null;
+  }
+
+  // 3. No explicit argument passed — strictly resolve ONLY the authenticated caller's iWallet!
+  if (connectedUser) {
+    return findIWalletAgentStrictInner(connectedUser, filePath, connectedUser);
+  }
+  if (callerGmail) {
+    return findIWalletAgentStrictInner(callerGmail, filePath, callerGmail);
+  }
+
+  return null;
+}
+
+export async function resolveIWalletAgent(
+  agentName?: string,
+  filePath?: string
+): Promise<StoredIWalletAgent> {
+  const user = requireUser();
+  const strict = await findIWalletAgentStrict(agentName, filePath);
+  if (strict) return strict;
+
+  // NEVER fall back to another user's iWallet (or a default/shared bot).
+  throw new Error(
+    `Authenticated user (${user.gmail || user.address}) does not have an Agent iWallet (IIdentityV2) yet${
+      agentName && !agentName.trim().startsWith('0x') ? ` named '${agentName.trim()}'` : ''
+    }. Complete onboarding to provision your Agent iWallet and .iwallet.sui subdomain first.`
+  );
+}
+
+export async function decryptIWalletCredentials(
+  agentName?: string,
+  masterPassword?: string,
+  filePath?: string
+) {
+  const agent = await resolveIWalletAgent(agentName, filePath);
+  if (getAgentCustodyMode(agent) === 'user-machine') {
+    throw new Error(
+      'CLIENT_ZK_PROOF_REQUIRED: This iWallet uses user-machine Poseidon custody. The Poseidon secret lives exclusively on the user device and cannot be decrypted by the backend.'
+    );
+  }
+  if (agent.sealed_credentials?.ciphertext) {
+    const { zk_secret, salt, w } = await sealDecryptCredentials(agent.sealed_credentials);
+    return { zk_secret, salt, w, agent };
+  }
+  const pass = getMasterPassword(masterPassword);
+  const zk_secret = decryptData(agent.encrypted_zk_secret, pass, agent.kdf_salt);
+  const salt = decryptData(agent.encrypted_salt, pass, agent.kdf_salt);
+  const w = agent.encrypted_w ? decryptData(agent.encrypted_w, pass, agent.kdf_salt) : '';
+
+  // Auto-upgrade legacy unsealed agents to Seal encryption and persist to DB mapped to the user!
+  if (isSealEnabled() && agent.identity_id && zk_secret && salt) {
+    try {
+      const sealed = await sealEncryptCredentials({ zk_secret, salt, w });
+      agent.sealed_credentials = sealed;
+      saveIWalletAgent(agent, filePath);
+      await saveIWalletUserAgentToDb({
+        userAddress: agent.owner_address || agent.identity_id,
+        agentName: agent.name,
+        identityId: agent.identity_id,
+        identityHashHex: agent.identity_hash_hex,
+        identityHashDec: agent.identity_hash,
+        identityHashLe: agent.identity_hash_le,
+        budgetCapMist: agent.policy?.budget_cap || '500000000',
+        suinsName: agent.suins_name,
+        authorizedGmail: agent.authorized_gmail,
+        sealedCredentialsJson: JSON.stringify(sealed),
+      });
+    } catch {
+      // non-fatal if Seal auto-upgrade fails offline
+    }
+  }
+
+  return { zk_secret, salt, w, agent };
+}
+
+/**
+ * On-Chain iWallet (`IIdentityV2`) Source-of-Truth Discovery & Verification:
+ * Queries the Sui blockchain directly for `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`
+ * transactions and verifies the live `IIdentityV2` object on-chain using the package version's object type.
+ */
+export async function fetchOnChainIWalletForAddress(
+  agentNameOrAddress?: string,
+  filePath?: string
+): Promise<{
+  identityId: string;
+  name: string;
+  owner: string;
+  userOwnerAddress: string;
+  identityHashHex: string;
+  objectType: string;
+  stagedBagId: string;
+  stagedBagSize: number;
+  activePolicy: {
+    budgetCapMist: string;
+    budgetCapSui: number;
+    amountSpentMist: string;
+    amountSpentSui: number;
+    remainingMist: string;
+    allowRecipients: string[];
+    expirationMs: number;
+    isExpired: boolean;
+  } | null;
+  storedAgent: StoredIWalletAgent | null;
+} | null> {
+  const caller = currentUser();
+  const rawArg = (
+    agentNameOrAddress?.trim() ||
+    caller?.agentId ||
+    caller?.address ||
+    caller?.gmail ||
+    ''
+  ).trim();
+  if (!rawArg) return null;
+
+  const cfg = loadIWalletConfig(filePath);
+  const allLocal = Object.values(cfg.agents);
+
+  const parseIWalletObject = async (objectId: string) => {
+    if (!objectId || !objectId.startsWith('0x')) return null;
+    try {
+      const objRes = await client.getObject({
+        objectId,
+        include: { json: true },
+      });
+      const obj = objRes.object;
+      if (!obj || !isMatchingIWalletObjectType(obj.type)) {
+        return null;
+      }
+      const jsonObj = (obj.json as Record<string, any>) || {};
+      const onChainName = String(jsonObj.name || '');
+      const onChainOwner = String(jsonObj.owner || '');
+      let identityHashHex = '';
+      if (typeof jsonObj.identity_hash === 'string') {
+        identityHashHex = '0x' + Buffer.from(jsonObj.identity_hash, 'base64').toString('hex');
+      } else if (Array.isArray(jsonObj.identity_hash)) {
+        identityHashHex = '0x' + Buffer.from(jsonObj.identity_hash).toString('hex');
+      }
+
+      const rawBagId =
+        jsonObj.staged_balances?.id?.id ||
+        jsonObj.staged_balances?.fields?.id?.id ||
+        jsonObj.staged_balances?.id ||
+        '';
+      const stagedBagId = typeof rawBagId === 'string' && rawBagId.startsWith('0x') ? rawBagId : '';
+      const rawBagSize =
+        jsonObj.staged_balances?.size ??
+        jsonObj.staged_balances?.fields?.size ??
+        0;
+      const stagedBagSize = Number(rawBagSize || 0);
+
+      let activePolicy: {
+        budgetCapMist: string;
+        budgetCapSui: number;
+        amountSpentMist: string;
+        amountSpentSui: number;
+        remainingMist: string;
+        allowRecipients: string[];
+        expirationMs: number;
+        isExpired: boolean;
+      } | null = null;
+
+      const p = jsonObj.active_policy?.fields || jsonObj.active_policy;
+      if (p && p.budget_cap !== undefined) {
+        const cap = BigInt(p.budget_cap || 0);
+        const spent = BigInt(p.amount_spent || 0);
+        const expMs = Number(p.expiration_ms || 0);
+        activePolicy = {
+          budgetCapMist: cap.toString(),
+          budgetCapSui: Number(cap) / 1e9,
+          amountSpentMist: spent.toString(),
+          amountSpentSui: Number(spent) / 1e9,
+          remainingMist: (cap > spent ? cap - spent : 0n).toString(),
+          allowRecipients: Array.isArray(p.allow_recipients) ? p.allow_recipients : [],
+          expirationMs: expMs,
+          isExpired: expMs > 0 && Date.now() > expMs,
+        };
+      }
+
+      const storedAgent =
+        allLocal.find(
+          (a) =>
+            (a.identity_id && a.identity_id.toLowerCase() === obj.objectId.toLowerCase()) ||
+            a.name.toLowerCase() === onChainName.toLowerCase()
+        ) || null;
+
+      return {
+        identityId: obj.objectId,
+        name: onChainName,
+        owner: onChainOwner,
+        identityHashHex: identityHashHex || storedAgent?.identity_hash_hex || '',
+        objectType: obj.type,
+        stagedBagId,
+        stagedBagSize,
+        activePolicy,
+        storedAgent,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  // Case A: Explicit non-0x agent name or Gmail passed
+  if (!rawArg.startsWith('0x')) {
+    const ownedByGmail = await getOwnedIWalletAgentsForUser(rawArg, filePath);
+    for (const candidate of ownedByGmail) {
+      if (candidate?.identity_id) {
+        const parsed = await parseIWalletObject(candidate.identity_id);
+        if (parsed) {
+          return {
+            ...parsed,
+            userOwnerAddress: candidate.owner_address || parsed.owner,
+          };
+        }
+      }
+    }
+    const localCandidate =
+      cfg.agents[rawArg] ||
+      allLocal.find((a) => a.name.toLowerCase() === rawArg.toLowerCase());
+    if (localCandidate?.identity_id) {
+      const parsed = await parseIWalletObject(localCandidate.identity_id);
+      if (parsed) {
+        return {
+          ...parsed,
+          userOwnerAddress: localCandidate.owner_address || parsed.owner,
+        };
+      }
+    }
+  }
+
+  // Case B: 0x... address passed — first check known local identity_id or owner_address mapping to avoid unnecessary RPC calls
+  if (rawArg.startsWith('0x')) {
+    const byIdentityId = allLocal.find(
+      (a) => a.identity_id && a.identity_id.toLowerCase() === rawArg.toLowerCase()
+    );
+    if (byIdentityId?.identity_id) {
+      const verified = await parseIWalletObject(byIdentityId.identity_id);
+      if (verified) {
+        return {
+          ...verified,
+          userOwnerAddress: byIdentityId.owner_address || verified.owner,
+        };
+      }
+    }
+
+    const localOwnedList = await getOwnedIWalletAgentsForUser(rawArg, filePath);
+    for (const candidate of localOwnedList) {
+      if (candidate?.identity_id) {
+        const verified = await parseIWalletObject(candidate.identity_id);
+        if (verified) {
+          return {
+            ...verified,
+            userOwnerAddress: rawArg,
+          };
+        }
+      }
+    }
+
+    const directAsVault = await parseIWalletObject(rawArg);
+    if (directAsVault) {
+      return {
+        ...directAsVault,
+        userOwnerAddress: directAsVault.storedAgent?.owner_address || directAsVault.owner,
+      };
+    }
+  }
+
+  // Fallback: query the Sui chain directly by package version & object type
+  const cleanUser = rawArg.toLowerCase();
+  const addrClean = cleanUser.replace(/^0x/, '');
+  const addrTag = `${addrClean.slice(0, 6)}_${addrClean.slice(-4)}`;
+  const derivedName = deriveDefaultBotNameForUser(cleanUser).toLowerCase();
+
+  try {
+    const listRes = await (client as any).listTransactions({
+      filter: {
+        function: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
+      },
+      limit: 50,
+      include: { transaction: true, effects: true, objectTypes: true },
+    });
+
+    const txs = [...(listRes.transactions || [])].reverse();
+    for (const item of txs) {
+      const tx = (item as any).Transaction || item;
+      if (!tx?.status?.success) continue;
+      const types = (tx.objectTypes as Record<string, string>) || {};
+
+      for (const ch of tx.effects?.changedObjects || []) {
+        if (ch.idOperation === 'Created' && isMatchingIWalletObjectType(types[ch.objectId])) {
+          const parsed = await parseIWalletObject(ch.objectId);
+          if (!parsed) continue;
+
+          // Never match legacy shared `goldman_bot` to a connected user wallet
+          if (parsed.name.toLowerCase() === 'goldman_bot' && rawArg.startsWith('0x')) {
+            continue;
+          }
+
+          const nameLower = parsed.name.toLowerCase();
+          const matchesByNameTag =
+            nameLower === derivedName ||
+            nameLower.endsWith(`_${addrTag}`) ||
+            (!rawArg.startsWith('0x') && nameLower === rawArg.toLowerCase());
+          const matchesByOnChainOwner =
+            rawArg.startsWith('0x') &&
+            parsed.owner.toLowerCase() === cleanUser &&
+            cleanUser !== agentAddress.toLowerCase();
+          const matchesByLocalOwner =
+            rawArg.startsWith('0x') &&
+            parsed.storedAgent?.owner_address?.toLowerCase() === cleanUser;
+
+          if (
+            (matchesByNameTag || matchesByOnChainOwner || matchesByLocalOwner) &&
+            hasValidLocalZkCredentials(parsed.storedAgent)
+          ) {
+            return {
+              ...parsed,
+              userOwnerAddress: rawArg.startsWith('0x') ? rawArg : parsed.owner,
+            };
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore if listTransactions is unsupported on gRPC client
+  }
+
+  return null;
+}
+
+// ============================================================================
+// POSEIDON + GROTH16 ZERO-KNOWLEDGE PROVER (imported & re-exported from ./zk/index.js)
+// ============================================================================
+
+/**
+ * Authenticates an iWallet AGENT by its on-chain identity (no secrets leave the agent):
+ * the agent proves, with the same Groth16 circuit used for withdrawals, that it knows the `w` behind the
+ * `identity_hash` stored in its `IIdentityV2` object, bound to a server-issued one-time challenge
+ * (intent = keccak(nonce || amount=0 || recipient=agentId)). Returns the verified on-chain agent.
+ */
+export async function verifyAgentAuthProof(params: {
+  agentId: string;
+  nonceHex: string;
+  proof: unknown;
+  publicSignals: unknown;
+}): Promise<{ agentId: string; agentName: string; ownerAddress: string }> {
+  const agentId = String(params.agentId || '').trim().toLowerCase();
+  if (!/^0x[0-9a-f]{64}$/.test(agentId)) throw new Error('agentId must be a 0x... IIdentityV2 object id');
+  const nonce = Uint8Array.from(Buffer.from(String(params.nonceHex || '').replace(/^0x/, ''), 'hex'));
+  if (nonce.length !== 32) throw new Error('Invalid challenge nonce');
+  const signals = Array.isArray(params.publicSignals) ? params.publicSignals.map((x) => String(x)) : [];
+  if (signals.length !== 2) throw new Error('publicSignals must be [identity_hash, intent_hash]');
+
+  // 1. The identity hash being proven must be the one registered in the agent's on-chain IIdentityV2 object
+  const onChain = await fetchOnChainIWalletForAddress(agentId);
+  if (!onChain || onChain.identityId.toLowerCase() !== agentId || !onChain.identityHashHex) {
+    throw new Error('No IIdentityV2 agent found on-chain for that agentId');
+  }
+  const onChainIdentityField = bytesToBigIntLE(
+    Uint8Array.from(Buffer.from(onChain.identityHashHex.replace(/^0x/, ''), 'hex'))
+  );
+  if (BigInt(signals[0]) !== onChainIdentityField) {
+    throw new Error('Proof is for a different identity than the on-chain agent');
+  }
+
+  // 2. The intent must be exactly this challenge (one-time nonce, amount 0, recipient = agentId)
+  const expectedIntent = bytesToBigIntLE(computeIntentHash(nonce, 0n, agentId));
+  if (BigInt(signals[1]) !== expectedIntent) {
+    throw new Error('Proof is not bound to the issued challenge');
+  }
+
+  // 3. The Groth16 proof itself must verify against the circuit verification key
+  const vkJson = JSON.parse(fs.readFileSync(CIRCUIT_VK_PATH, 'utf-8'));
+  const ok = await snarkjs.groth16.verify(vkJson, signals, params.proof as any);
+  if (!ok) throw new Error('ZK_GROTH16_PROOF_INVALID');
+
+  return {
+    agentId,
+    agentName: onChain.name,
+    ownerAddress: (onChain.userOwnerAddress || onChain.owner || '').toLowerCase(),
+  };
+}
+
+// ============================================================================
+// COIN TYPE & DECIMAL RESOLUTION (SUI, USDC, DEEP, & LAUNCHED TOKENS)
+// ============================================================================
+
+export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<{
+  symbol: string;
+  name: string;
+  coinType: string;
+  decimals: number;
+}> {
+  const raw = String(assetOrCoinType || 'SUI').trim();
+  const upper = raw.toUpperCase();
+
+  if (
+    upper === 'SUI' ||
+    raw === SUI_COIN_TYPE ||
+    raw === '0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI'
+  ) {
+    return { symbol: 'SUI', name: 'Sui Network', coinType: SUI_COIN_TYPE, decimals: 9 };
+  }
+
+  if (
+    upper === 'USDC' ||
+    upper === 'DBUSDC' ||
+    raw.toLowerCase() === USDC_TESTNET_TYPE.toLowerCase() ||
+    raw.toLowerCase() === USDC_MAINNET_TYPE.toLowerCase()
+  ) {
+    return { symbol: 'USDC', name: 'USD Coin (Testnet)', coinType: USDC_TESTNET_TYPE, decimals: 6 };
+  }
+
+  if (upper === 'DEEP' || raw.toLowerCase() === DEEP_TESTNET_TYPE.toLowerCase()) {
+    return { symbol: 'DEEP', name: 'DeepBook Token', coinType: DEEP_TESTNET_TYPE, decimals: 6 };
+  }
+
+  if (!raw.includes('::')) {
+    const saved = await getLatestLaunchedToken(raw);
+    if (saved && saved.coin_type) {
+      return {
+        symbol: saved.token_symbol,
+        name: saved.token_name,
+        coinType: saved.coin_type,
+        decimals: 9,
+      };
+    }
+  }
+
+  const sym = (raw.split('::').pop() || 'TOKEN').toUpperCase();
+  const savedByType = (await getAllLaunchedTokens()).find(
+    (t) => t.coin_type.toLowerCase() === raw.toLowerCase()
+  );
+  return {
+    symbol: savedByType?.token_symbol || sym,
+    name: savedByType?.token_name || `${sym} Token`,
+    coinType: raw,
+    decimals: raw.toLowerCase().includes('::usdc::') ? 6 : 9,
+  };
+}
+
+// ============================================================================
+// ON-CHAIN IIDENTITY_V2 VAULT READS, STAGING (RECEIVE), & ZK WITHDRAWAL (SEND)
+// ============================================================================
+
+/**
+ * Reads staged_balances<T> inside an IIdentityV2 shared object using Sui simulateTransaction
+ */
+export async function readStagedBalanceMist(
+  identityId: string,
+  coinType: string,
+  packageId: string = IWALLET_PACKAGE_ID
+): Promise<bigint> {
+  try {
+    const tx = new Transaction();
+    tx.setSender(agentAddress);
+    tx.moveCall({
+      target: `${packageId}::prototype::staged_balance_v2`,
+      typeArguments: [coinType],
+      arguments: [tx.object(identityId), tx.pure.string(coinType)],
+    });
+    const sim = await client.simulateTransaction({
+      transaction: tx,
+      include: { commandResults: true },
+    });
+    const retBytes = sim.commandResults?.[0]?.returnValues?.[0]?.bcs;
+    if (retBytes) {
+      return BigInt(bcs.u64().parse(retBytes));
+    }
+  } catch {
+    // Key not in staged_balances bag yet -> 0n
+  }
+  return 0n;
+}
+
+/**
+ * Inspects the iWallet IIdentityV2 shared vault on Sui Testnet:
+ * - Returns identity_id, identity_hash, owner, active_policy (budget cap, spent, allowlist, expiry)
+ * - Returns both Staged Balances (in the IIdentityV2 bag) AND Incoming Transfer-to-Object Coins (`Receiving<Coin<T>>`)
+ *   for SUI, USDC, and all launched tokens!
+ */
+export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: string) {
+  const caller = requireUser();
+  // Only ever serve the caller's own vault: ignore any other agent name / address / identity id.
+  let agentNameOrAddress: string | undefined =
+    caller.agentId || caller.address || caller.gmail || '';
+  const requested = (requestedAgentNameOrAddress || '').trim();
+  if (
+    requested &&
+    requested.toLowerCase() !== (caller.address || '').toLowerCase() &&
+    requested.toLowerCase() !== (caller.agentId || '').toLowerCase()
+  ) {
+    const own = await findIWalletAgentStrict(requested);
+    if (own) agentNameOrAddress = requested;
+  }
+  const connectedUser = caller.address || caller.agentId || '';
+
+  // Check on-chain first using the package version and object type (`::prototype::IIdentityV2`)
+  const onChainIWallet = await fetchOnChainIWalletForAddress(
+    agentNameOrAddress || connectedUser || caller.gmail
+  );
+  const strictAgent = onChainIWallet?.storedAgent || null;
+
+  // If the authenticated user does NOT have their own unique iWallet on-chain yet,
+  // DO NOT fall back to goldman_bot or another user's iWallet!
+  if (!onChainIWallet) {
+    const suggestedName = connectedUser.startsWith('0x')
+      ? deriveDefaultBotNameForUser(connectedUser)
+      : 'iwallet_agent';
+
+    return {
+      hasIWallet: false,
+      agentName: null as string | null,
+      suggestedAgentName: suggestedName,
+      suinsName: null as string | null,
+      suinsSubname: null as string | null,
+      suinsUrl: '',
+      iwalletAddress: '' as string,
+      agentAddress: '' as string,
+      userOwnerAddress: connectedUser,
+      identityId: '' as string,
+      identityHashHex: '' as string,
+      packageId: IWALLET_PACKAGE_ID,
+      owner: connectedUser,
+      relayerAddress: agentAddress,
+      suiscanVaultUrl: '',
+      suiscanAccountUrl: '',
+      activePolicy: null,
+      message: `Your account does not have an Agent iWallet (IIdentityV2) yet. Complete Passkey onboarding to create your non-custodial iWallet.`,
+      sui: {
+        symbol: 'SUI',
+        coinType: SUI_COIN_TYPE,
+        balanceMist: '0',
+        stagedMist: '0',
+        receivingMist: '0',
+        totalAvailableSui: 0,
+        balanceSui: 0,
+        formattedBalance: '0.00 SUI',
+        coinObjectIds: [] as string[],
+      },
+      usdc: {
+        symbol: 'USDC',
+        name: 'USD Coin (Testnet)',
+        coinType: USDC_TESTNET_TYPE,
+        decimals: 6,
+        balanceRaw: '0',
+        stagedRaw: '0',
+        receivingRaw: '0',
+        balanceHuman: 0,
+        stagedHuman: 0,
+        receivingHuman: 0,
+        balanceFormatted: '0.00 USDC',
+        formattedBalance: '0.00 USDC',
+        coinObjectIds: [] as string[],
+      },
+      tokens: [] as Array<{
+        symbol: string;
+        name: string;
+        coinType: string;
+        balanceRaw: string;
+        stagedRaw: string;
+        receivingRaw: string;
+        balanceFormatted: string;
+        coinObjectIds: string[];
+      }>,
+      userAgents: [] as Array<{
+        name: string;
+        ownerAddress: string | null;
+        identityId: string | null;
+        identityHashHex: string;
+        budgetCap: string;
+        allowRecipients: string[];
+      }>,
+      allAgents: [] as Array<{
+        name: string;
+        ownerAddress: string | null;
+        identityId: string | null;
+        identityHashHex: string;
+        budgetCap: string;
+        allowRecipients: string[];
+      }>,
+    };
+  }
+
+  const agent =
+    strictAgent ||
+    (onChainIWallet
+      ? {
+          name: onChainIWallet.name,
+          owner_address: onChainIWallet.userOwnerAddress,
+          identity_id: onChainIWallet.identityId,
+          identity_hash: '',
+          identity_hash_hex: onChainIWallet.identityHashHex,
+          identity_hash_le: '',
+          kdf_salt: '',
+          encrypted_zk_secret: { ciphertext: '', iv: '', tag: '' },
+          encrypted_salt: { ciphertext: '', iv: '', tag: '' },
+          package_id: IWALLET_PACKAGE_ID,
+        }
+      : (await resolveIWalletAgent(agentNameOrAddress)));
+  const identityId = onChainIWallet?.identityId || agent.identity_id || agentAddress;
+  const packageId = IWALLET_PACKAGE_ID;
+  const effectiveConnectedUser = connectedUser || agent.owner_address || agentAddress;
+
+  let onChainOwner = onChainIWallet?.owner || agentAddress;
+  let activePolicy = onChainIWallet?.activePolicy || null;
+  let stagedBagId = onChainIWallet?.stagedBagId || '';
+  let stagedBagSize = onChainIWallet ? onChainIWallet.stagedBagSize : -1;
+
+  if (!onChainIWallet && agent.identity_id) {
+    const objRes = await client
+      .getObject({ objectId: agent.identity_id, include: { json: true } })
+      .catch(() => null);
+    if (objRes?.object?.json) {
+      const jsonObj = (objRes.object.json as Record<string, any>) || {};
+      if (jsonObj.owner) onChainOwner = String(jsonObj.owner);
+      const rawBagId =
+        jsonObj.staged_balances?.id?.id ||
+        jsonObj.staged_balances?.fields?.id?.id ||
+        jsonObj.staged_balances?.id;
+      if (typeof rawBagId === 'string' && rawBagId.startsWith('0x')) {
+        stagedBagId = rawBagId;
+      }
+      const rawBagSize =
+        jsonObj.staged_balances?.size ??
+        jsonObj.staged_balances?.fields?.size ??
+        0;
+      stagedBagSize = Number(rawBagSize || 0);
+      const p = jsonObj.active_policy?.fields || jsonObj.active_policy;
+      if (p && p.budget_cap !== undefined) {
+        const cap = BigInt(p.budget_cap || 0);
+        const spent = BigInt(p.amount_spent || 0);
+        const expMs = Number(p.expiration_ms || 0);
+        activePolicy = {
+          budgetCapMist: cap.toString(),
+          budgetCapSui: Number(cap) / 1e9,
+          amountSpentMist: spent.toString(),
+          amountSpentSui: Number(spent) / 1e9,
+          remainingMist: (cap > spent ? cap - spent : 0n).toString(),
+          allowRecipients: Array.isArray(p.allow_recipients) ? p.allow_recipients : [],
+          expirationMs: expMs,
+          isExpired: expMs > 0 && Date.now() > expMs,
+        };
+      }
+    } else {
+      stagedBagSize = 0;
+    }
+  }
+
+  // Helper to check total balance (staged in IIdentityV2 bag + incoming Transfer-to-Object coins) in parallel
+  async function getAssetHolding(coinType: string, symbol: string, name: string, decimals: number) {
+    let stagedRaw = 0n;
+    let receivingRaw = 0n;
+    const receivingObjectIds: string[] = [];
+
+    if (agent.identity_id) {
+      const [staged, coinsRes] = await Promise.all([
+        stagedBagSize === 0
+          ? (await Promise.resolve(0n))
+          : (await readStagedBalanceMist(agent.identity_id, coinType, packageId)),
+        client
+          .listCoins({
+            owner: agent.identity_id,
+            coinType,
+          })
+          .catch(() => ({ objects: [] as any[] })),
+      ]);
+      stagedRaw = staged;
+      for (const c of coinsRes.objects || []) {
+        receivingRaw += BigInt(c.balance || 0);
+        receivingObjectIds.push(c.objectId);
+      }
+    }
+
+    const totalRaw = stagedRaw + receivingRaw;
+    const divisor = Math.pow(10, decimals);
+    const totalHuman = Number(totalRaw) / divisor;
+    const stagedHuman = Number(stagedRaw) / divisor;
+    const receivingHuman = Number(receivingRaw) / divisor;
+
+    return {
+      symbol,
+      name,
+      coinType,
+      decimals,
+      balanceRaw: totalRaw.toString(),
+      stagedRaw: stagedRaw.toString(),
+      receivingRaw: receivingRaw.toString(),
+      balanceHuman: totalHuman,
+      stagedHuman,
+      receivingHuman,
+      balanceFormatted: `${totalHuman.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 4,
+      })} ${symbol}`,
+      formattedBalance: `${totalHuman.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 4,
+      })} ${symbol}`,
+      coinObjectIds: receivingObjectIds,
+    };
+  }
+
+  // Run SUI holding, USDC holding, and dynamic token discovery in parallel (strictly checking the iWallet IIdentityV2 address!)
+  const [suiHolding, usdcHolding, bagFieldsRes, incomingBalancesRes] = await Promise.all([
+    getAssetHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9),
+    getAssetHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6),
+    agent.identity_id && stagedBagId && stagedBagSize !== 0
+      ? (client as any).listDynamicFields?.({ parentId: stagedBagId }).catch(() => null)
+      : (await Promise.resolve(null)),
+    agent.identity_id
+      ? (client as any).listBalances?.({ owner: agent.identity_id }).catch(() => null)
+      : (await Promise.resolve(null)),
+  ]);
+
+  // Dynamically discover ALL token types held inside IIdentityV2 (staged_balances Bag + incoming Receiving<Coin<T>>)
+  const seenTypes = new Set<string>([
+    SUI_COIN_TYPE.toLowerCase(),
+    '0x0000000000000000000000000000000000000000000000000000000000000002::sui::sui',
+    USDC_TESTNET_TYPE.toLowerCase(),
+  ]);
+  const candidateTokens: Array<{ coinType: string; symbol: string; name: string; decimals: number }> = [];
+  const addCandidateCoinType = async (rawType?: string) => {
+    if (!rawType || !rawType.includes('::')) return;
+    const clean = rawType.trim();
+    const lower = clean.toLowerCase();
+    if (seenTypes.has(lower)) return;
+    seenTypes.add(lower);
+    const meta = await resolveIWalletCoinType(clean);
+    candidateTokens.push({
+      coinType: meta.coinType,
+      symbol: meta.symbol,
+      name: meta.name,
+      decimals: meta.decimals,
+    });
+  };
+
+  if (agent.identity_id) {
+    for (const df of bagFieldsRes?.dynamicFields || []) {
+      const keyStr =
+        typeof df?.name?.json === 'string'
+          ? df.name.json
+          : typeof df?.name?.value === 'string'
+          ? df.name.value
+          : '';
+      if (keyStr && keyStr.includes('::')) {
+        await addCandidateCoinType(keyStr);
+      } else if (typeof df?.valueType === 'string') {
+        const match = df.valueType.match(/Balance<([^>]+)>/);
+        if (match?.[1]) await addCandidateCoinType(match[1]);
+      }
+    }
+    for (const b of incomingBalancesRes?.balances || []) {
+      if (b?.coinType) await addCandidateCoinType(String(b.coinType));
+    }
+  }
+
+  const tokenHoldings: Array<{
+    symbol: string;
+    name: string;
+    coinType: string;
+    balanceRaw: string;
+    stagedRaw: string;
+    receivingRaw: string;
+    balanceFormatted: string;
+    coinObjectIds: string[];
+  }> = [];
+
+  if (BigInt(usdcHolding.balanceRaw) > 0n) {
+    tokenHoldings.push({
+      symbol: 'USDC',
+      name: 'USD Coin (iWallet Vault)',
+      coinType: USDC_TESTNET_TYPE,
+      balanceRaw: usdcHolding.balanceRaw,
+      stagedRaw: usdcHolding.stagedRaw,
+      receivingRaw: usdcHolding.receivingRaw,
+      balanceFormatted: usdcHolding.balanceFormatted,
+      coinObjectIds: usdcHolding.coinObjectIds,
+    });
+  }
+
+  // Strictly query ONLY the user's IIdentityV2 shared object (staged_balances Bag + incoming Receiving<Coin<T>>)
+  const customTokenResults = await Promise.all(
+    candidateTokens.map(async (tok) => {
+      const h = await getAssetHolding(tok.coinType, tok.symbol, tok.name, tok.decimals);
+      const totalRaw = BigInt(h.balanceRaw);
+      if (totalRaw <= 0n) return null;
+      return {
+        symbol: tok.symbol,
+        name: tok.name,
+        coinType: tok.coinType,
+        balanceRaw: h.balanceRaw,
+        stagedRaw: h.stagedRaw,
+        receivingRaw: h.receivingRaw,
+        balanceFormatted: h.balanceFormatted,
+        coinObjectIds: h.coinObjectIds,
+      };
+    })
+  );
+
+  for (const item of customTokenResults) {
+    if (item) tokenHoldings.push(item);
+  }
+
+  const allStored = listIWalletAgents();
+  const userOwnedAgents = effectiveConnectedUser.startsWith('0x')
+    ? (await getOwnedIWalletAgentsForUser(effectiveConnectedUser))
+    : allStored;
+
+  // Total available SUI inside the user's iWallet Vault (staged + receiving)
+  const totalAvailableSuiMist = BigInt(suiHolding.balanceRaw);
+  const totalAvailableSui = Number(totalAvailableSuiMist) / 1e9;
+
+  const dbAgentRow =
+    (await getIWalletAgentByNameOrId(identityId)) || (await getIWalletAgentByNameOrId(agent.name));
+  const userRec =
+    (caller.gmail ? await getUserRecordByAddressOrEmail(caller.gmail) : null) ||
+    (onChainOwner ? await getUserRecordByAddressOrEmail(onChainOwner) : null);
+  const agentRecord = agent as StoredIWalletAgent;
+  const rawAgentSuins =
+    agentRecord.suins_name ||
+    dbAgentRow?.suins_name ||
+    userRec?.iwallet_suins_name ||
+    null;
+  const suinsName =
+    rawAgentSuins && rawAgentSuins.toLowerCase().endsWith(`.${PLATFORM_SUINS_PARENT_DOMAIN}`)
+      ? rawAgentSuins.toLowerCase()
+      : null;
+  const suinsSubname = suinsName;
+  const authorizedGmail =
+    agentRecord.authorized_gmail ||
+    dbAgentRow?.authorized_gmail ||
+    userRec?.gmail_email ||
+    currentUser()?.gmail ||
+    null;
+  const boundOwner =
+    (onChainOwner && onChainOwner.toLowerCase() !== agentAddress.toLowerCase()
+      ? onChainOwner
+      : null) ||
+    agent.owner_address ||
+    dbAgentRow?.user_address ||
+    userRec?.user_address ||
+    effectiveConnectedUser ||
+    onChainOwner;
+
+  const custodyMode = getAgentCustodyMode(agentRecord);
+  const storedSuinsNftId =
+    agentRecord.suins_nft_id ||
+    (await getProtocolObjectId(`iwallet_suins_nft_${agent.name}`, '')) ||
+    null;
+
+  return {
+    hasIWallet: true,
+    agentName: agent.name,
+    suggestedAgentName: agent.name,
+    custodyMode,
+    requiresClientZkProof: custodyMode === 'user-machine',
+    suinsName,
+    suinsSubname,
+    suinsNftId: storedSuinsNftId,
+    suinsExplorerUrl: storedSuinsNftId
+      ? `https://suiscan.xyz/testnet/object/${storedSuinsNftId}`
+      : suinsName
+      ? `https://testnet.suins.io/domain/${suinsName.replace(/\.sui$/i, '')}`
+      : '',
+    suinsUrl: suinsName ? `https://testnet.suins.io/domain/${suinsName.replace(/\.sui$/i, '')}` : '',
+    authorizedGmail,
+    fundingRuleNote: `Agent iWallet (${suinsName || agent.name}: ${identityId}) accepts incoming SUI, USDC, and token transfers directly to ${suinsName || identityId} from your Slush wallet or any Sui wallet.`,
+    iwalletAddress: identityId,
+    agentAddress: identityId,
+    userOwnerAddress: boundOwner,
+    passkeyOwnerAddress: boundOwner,
+    identityId,
+    identityHashHex: agent.identity_hash_hex,
+    packageId,
+    owner: onChainOwner,
+    relayerAddress: agentAddress,
+    suiscanVaultUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
+    suiscanAccountUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
+    activePolicy,
+    sui: {
+      symbol: 'SUI',
+      coinType: SUI_COIN_TYPE,
+      balanceMist: suiHolding.balanceRaw,
+      stagedMist: suiHolding.stagedRaw,
+      receivingMist: suiHolding.receivingRaw,
+      totalAvailableSui,
+      balanceSui: suiHolding.balanceHuman,
+      formattedBalance: suiHolding.balanceFormatted,
+      coinObjectIds: suiHolding.coinObjectIds,
+    },
+    usdc: usdcHolding,
+    tokens: tokenHoldings,
+    userAgents: userOwnedAgents.map((a) => ({
+      name: a.name,
+      ownerAddress: a.owner_address || null,
+      authorizedGmail: a.authorized_gmail || authorizedGmail,
+      identityId: a.identity_id || null,
+      identityHashHex: a.identity_hash_hex,
+      suinsName: a.suins_name || null,
+      suinsSubname: a.suins_subname || null,
+      budgetCap: a.policy?.budget_cap || '0',
+      allowRecipients: a.policy?.allow_recipients || [],
+    })),
+    allAgents: userOwnedAgents.map((a) => ({
+      name: a.name,
+      ownerAddress: a.owner_address || null,
+      authorizedGmail: a.authorized_gmail || authorizedGmail,
+      identityId: a.identity_id || null,
+      identityHashHex: a.identity_hash_hex,
+      suinsName: a.suins_name || null,
+      suinsSubname: a.suins_subname || null,
+      budgetCap: a.policy?.budget_cap || '0',
+      allowRecipients: a.policy?.allow_recipients || [],
+    })),
+  };
+}
+
+/**
+ * Explicitly claims and stages any incoming Transfer-to-Object `Receiving<Coin<T>>` coins
+ * sent to the IIdentityV2 vault (e.g. from Slush wallet or any Sui wallet) into `identity.staged_balances`
+ * via `prototype::receive_coin_v2<T>`.
+ */
+export async function stageIWalletReceivedCoins(params?: {
+  agentName?: string;
+  asset?: string;
+  funderAddress?: string;
+}) {
+  const agent = await resolveIWalletAgent(params?.agentName);
+  if (!agent.identity_id) {
+    throw new Error(`Agent '${agent.name}' has no on-chain IIdentityV2 object ID.`);
+  }
+  const packageId = IWALLET_PACKAGE_ID;
+  let targets: Array<{ symbol: string; name: string; coinType: string; decimals: number }>;
+  if (params?.asset) {
+    targets = [await resolveIWalletCoinType(params.asset)];
+  } else {
+    const targetMap = new Map<string, { symbol: string; name: string; coinType: string; decimals: number }>();
+    const addTarget = async (ct: string) => {
+      if (!ct) return;
+      const meta = await resolveIWalletCoinType(ct);
+      targetMap.set(meta.coinType.toLowerCase(), meta);
+    };
+    await addTarget('SUI');
+    await addTarget('USDC');
+    for (const t of await getAllLaunchedTokens()) {
+      if (t.coin_type) await addTarget(t.coin_type);
+    }
+    try {
+      const incomingBal = await (client as any).listBalances?.({ owner: agent.identity_id });
+      for (const b of incomingBal?.balances || []) {
+        if (b?.coinType) await addTarget(String(b.coinType));
+      }
+    } catch {
+      // ignore
+    }
+    targets = Array.from(targetMap.values());
+  }
+
+  const tx = new Transaction();
+  const stagedSummary: Array<{ symbol: string; coinType: string; objectId: string; balanceRaw: string }> = [];
+
+  for (const t of targets) {
+    try {
+      const coinsRes = await client.listCoins({
+        owner: agent.identity_id,
+        coinType: t.coinType,
+      });
+      for (const c of coinsRes.objects || []) {
+        const receivingRef = tx.receivingRef({
+          objectId: c.objectId,
+          version: c.version,
+          digest: c.digest,
+        });
+        tx.moveCall({
+          target: `${packageId}::prototype::receive_coin_v2`,
+          typeArguments: [t.coinType],
+          arguments: [
+            tx.object(agent.identity_id),
+            tx.pure.string(t.coinType),
+            receivingRef,
+          ],
+        });
+        stagedSummary.push({
+          symbol: t.symbol,
+          coinType: t.coinType,
+          objectId: c.objectId,
+          balanceRaw: String(c.balance || '0'),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (stagedSummary.length === 0) {
+    return {
+      status: 'no_pending_coins',
+      agentName: agent.name,
+      identityId: agent.identity_id,
+      message: 'All coins in the IIdentityV2 vault are already staged in staged_balances.',
+      stagedCoins: [],
+    };
+  }
+
+  const res = await sponsorAndSignTransaction(tx, {
+    include: { effects: true },
+  });
+
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(`Staging received coins failed: ${res.FailedTransaction.status.error?.message}`);
+  }
+
+  await client.waitForTransaction({ result: res });
+  const digest = res.Transaction.digest;
+
+  for (const item of stagedSummary) {
+    const div = item.symbol === 'USDC' ? 1e6 : 1e9;
+    await recordAssetTransfer({
+      direction: 'RECEIVE',
+      assetSymbol: item.symbol,
+      coinType: item.coinType,
+      amountFormatted: `${(Number(item.balanceRaw) / div).toFixed(4).replace(/\.?0+$/, '')} ${item.symbol}`,
+      amountRaw: item.balanceRaw,
+      senderAddress: params?.funderAddress || agent.owner_address || 'external-sui-wallet',
+      recipientAddress: agent.identity_id,
+      txDigest: digest,
+      policyObjectId: agent.identity_id,
+    });
+  }
+
+  return {
+    status: 'success',
+    action: 'receive_coin_v2',
+    agentName: agent.name,
+    identityId: agent.identity_id,
+    digest,
+    explorerUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    stagedCoins: stagedSummary,
+  };
+}
+
+/**
+ * Adds a recipient address to the IIdentityV2 on-chain policy allowlist (`prototype::update_policy_allow_list_v2`)
+ */
+export async function allowlistIWalletRecipient(params: {
+  recipient: string;
+  agentName?: string;
+}) {
+  const agent = await resolveIWalletAgent(params.agentName);
+  if (!agent.identity_id) {
+    throw new Error(`Agent '${agent.name}' has no on-chain IIdentityV2 registered.`);
+  }
+  const recipient = params.recipient.trim();
+  const packageId = IWALLET_PACKAGE_ID;
+
+  const tx = new Transaction();
+  tx.moveCall({
+    target: `${packageId}::prototype::update_policy_allow_list_v2`,
+    arguments: [tx.pure.address(recipient), tx.object(agent.identity_id)],
+  });
+
+  const res = await sponsorAndSignTransaction(tx, {
+    include: { effects: true },
+  });
+
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `Failed to allowlist recipient on IIdentityV2: ${res.FailedTransaction.status.error?.message}`
+    );
+  }
+
+  await client.waitForTransaction({ result: res });
+  const digest = res.Transaction.digest;
+
+  if (!agent.policy) {
+    agent.policy = { budget_cap: '500000000', allow_recipients: [], expiration_ms: Date.now() + 86400000 };
+  }
+  if (!agent.policy.allow_recipients.includes(recipient)) {
+    agent.policy.allow_recipients.push(recipient);
+  }
+  saveIWalletAgent(agent);
+
+  return {
+    status: 'success',
+    action: 'add_allowlisted_address',
+    agent: agent.name,
+    identityId: agent.identity_id,
+    recipient,
+    digest,
+    explorerUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    allowRecipients: agent.policy.allow_recipients,
+  };
+}
+
+/**
+ * Executes the exact Authenticated Agent Architecture pipeline:
+ * 1. `if transaction requires funds` -> Determine required `amountBase`
+ * 2. `zk groth` -> Generate BN254 Groth16 ZK-SNARK proof binding `(w, identity_hash, intent_hash(nonce, amount, recipient))`
+ * 3. `if valid` -> Verify Groth16 proof off-chain against `verification_key.json` (plus on-chain `groth16::verify_groth16_proof`)
+ * 4. `check balance on iwallet` -> Query `IIdentityV2` shared object (`staged_balances` + authorized `Receiving<Coin<T>>`)
+ * 5. `if sufficient` -> Assert `availableInVaultRaw >= amountBase`
+ * 6. `pull funds for txn from iwallet` -> Append `prototype::withdraw_with_proof_v2<T>` to pull `withdrawnCoin: Coin<T>`
+ */
+async function resolveZkWithdrawalContext(params: {
+  agentName?: string;
+  asset?: string;
+  amount?: number | string;
+  amountInBaseUnits?: number | string | bigint;
+  recipientAddress?: string;
+  autoAllowlist?: boolean;
+}) {
+  const agent = await resolveIWalletAgent(params.agentName);
+  if (!agent.identity_id) {
+    throw new Error(`Agent '${agent.name}' has no on-chain IIdentityV2 object ID registered`);
+  }
+
+  let recipient = (params.recipientAddress || agent.identity_id).trim();
+  let resolvedSuinsRecipient: string | null = null;
+  if (recipient && (!recipient.startsWith('0x') || recipient.toLowerCase().endsWith('.sui'))) {
+    const resolved = await resolveSuiNSName(recipient);
+    if (!resolved.found || !resolved.targetAddress) {
+      throw new Error(
+        `SuiNS subname "${resolved.name}" is not registered or has no target address on Sui Testnet.`
+      );
+    }
+    resolvedSuinsRecipient = resolved.name;
+    recipient = resolved.targetAddress;
+  }
+  if (!recipient.startsWith('0x') || recipient.length < 10) {
+    throw new Error(`Invalid recipient Sui address: "${recipient}"`);
+  }
+
+  const resolvedAsset = await resolveIWalletCoinType(params.asset || agent.coin_type || 'SUI');
+  const divisor = Math.pow(10, resolvedAsset.decimals);
+  const packageId = IWALLET_PACKAGE_ID;
+  const idHashLeHex = (
+    agent.identity_hash_le ||
+    (agent.identity_hash_hex || '').replace(/^0x/i, '')
+  ).trim();
+  const idHashLE = Uint8Array.from(Buffer.from(idHashLeHex, 'hex'));
+  if (idHashLE.length !== 32) {
+    throw new Error(`Agent '${agent.name}' is missing a valid 32-byte identity_hash_le commitment.`);
+  }
+
+  let explicitAmountBase: bigint | null = null;
+  if (
+    params.amountInBaseUnits !== undefined &&
+    params.amountInBaseUnits !== null &&
+    String(params.amountInBaseUnits).trim() !== '' &&
+    String(params.amountInBaseUnits).trim().toUpperCase() !== 'ALL'
+  ) {
+    explicitAmountBase = BigInt(String(params.amountInBaseUnits).trim());
+  } else if (
+    params.amount !== undefined &&
+    params.amount !== null &&
+    String(params.amount).trim() !== '' &&
+    String(params.amount).trim().toUpperCase() !== 'ALL'
+  ) {
+    const humanVal = Number(params.amount);
+    if (isNaN(humanVal) || humanVal <= 0) {
+      throw new Error(`Invalid amount: ${params.amount}`);
+    }
+    explicitAmountBase = BigInt(Math.floor(humanVal * divisor));
+  }
+
+  const fetchVaultBalanceAndPolicy = async () => {
+    const portfolio = await getIWalletVaultPortfolio(agent.name);
+    const policy = portfolio.activePolicy;
+    const targetHolding =
+      resolvedAsset.symbol === 'SUI'
+        ? {
+            totalRaw: BigInt(portfolio.sui.balanceMist),
+            stagedRaw: BigInt(portfolio.sui.stagedMist),
+            receivingRaw: BigInt(portfolio.sui.receivingMist),
+          }
+        : resolvedAsset.symbol === 'USDC'
+        ? {
+            totalRaw: BigInt(portfolio.usdc.balanceRaw),
+            stagedRaw: BigInt(portfolio.usdc.stagedRaw),
+            receivingRaw: BigInt(portfolio.usdc.receivingRaw),
+          }
+        : await (async () => {
+            const found = portfolio.tokens.find(
+              (t) => t.coinType.toLowerCase() === resolvedAsset.coinType.toLowerCase()
+            );
+            if (found) {
+              return {
+                totalRaw: BigInt(found.balanceRaw || '0'),
+                stagedRaw: BigInt(found.stagedRaw || '0'),
+                receivingRaw: BigInt(found.receivingRaw || '0'),
+              };
+            }
+            const [staged, coinsRes] = await Promise.all([
+              readStagedBalanceMist(agent.identity_id!, resolvedAsset.coinType, packageId),
+              client
+                .listCoins({ owner: agent.identity_id!, coinType: resolvedAsset.coinType })
+                .catch(() => ({ objects: [] as any[] })),
+            ]);
+            let rec = 0n;
+            for (const c of coinsRes.objects || []) {
+              rec += BigInt(c.balance || 0);
+            }
+            return {
+              totalRaw: staged + rec,
+              stagedRaw: staged,
+              receivingRaw: rec,
+            };
+          })();
+    return { portfolio, policy, targetHolding };
+  };
+
+  let amountBase: bigint;
+  let preFetchedVault: Awaited<ReturnType<typeof fetchVaultBalanceAndPolicy>> | null = null;
+
+  if (explicitAmountBase !== null) {
+    amountBase = explicitAmountBase;
+  } else {
+    preFetchedVault = await fetchVaultBalanceAndPolicy();
+    amountBase = preFetchedVault.targetHolding.stagedRaw + preFetchedVault.targetHolding.receivingRaw;
+  }
+
+  if (amountBase <= 0n) {
+    throw new Error(
+      `INSUFFICIENT_IWALLET_BALANCE: Your iWallet vault (${agent.name}: ${agent.identity_id}) currently holds 0 ${resolvedAsset.symbol}. Please fund your iWallet from your Slush wallet or another Sui wallet first.`
+    );
+  }
+
+  const { portfolio, policy, targetHolding } =
+    preFetchedVault || (await fetchVaultBalanceAndPolicy());
+  const availableInVaultRaw = targetHolding.stagedRaw + targetHolding.receivingRaw;
+  const availHuman = (Number(availableInVaultRaw) / divisor).toFixed(4).replace(/\.?0+$/, '');
+  const reqHuman = (Number(amountBase) / divisor).toFixed(4).replace(/\.?0+$/, '');
+
+  if (availableInVaultRaw < amountBase) {
+    throw new Error(
+      `INSUFFICIENT_IWALLET_BALANCE: Your iWallet vault (${agent.name}: ${agent.identity_id}) currently holds ${availHuman} ${resolvedAsset.symbol}, which is not enough to pull ${reqHuman} ${resolvedAsset.symbol} for this transaction. Send SUI/USDC to ${portfolio.suinsName || agent.identity_id} from your Slush wallet first.`
+    );
+  }
+
+  const isOwnerRelayer = portfolio.owner.toLowerCase() === agentAddress.toLowerCase();
+  const needsPolicyUpdate =
+    isOwnerRelayer &&
+    params.autoAllowlist !== false &&
+    Boolean(policy) &&
+    ((policy!.allowRecipients.length > 0 &&
+      !policy!.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())) ||
+      BigInt(policy!.amountSpentMist) + amountBase > BigInt(policy!.budgetCapMist) ||
+      policy!.isExpired);
+
+  if (!isOwnerRelayer && policy) {
+    if (policy.isExpired) {
+      throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
+    }
+    if (BigInt(policy.amountSpentMist) + amountBase > BigInt(policy.budgetCapMist)) {
+      throw new Error(
+        `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${resolvedAsset.symbol} exceeds remaining policy budget cap.`
+      );
+    }
+    if (
+      policy.allowRecipients.length > 0 &&
+      !policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())
+    ) {
+      throw new Error(
+        `RECIPIENT_NOT_ALLOWLISTED: Recipient ${recipient} is not in the Passkey owner's allowlist.`
+      );
+    }
+  }
+
+  return {
+    agent,
+    identityId: agent.identity_id,
+    recipient,
+    resolvedSuinsRecipient,
+    resolvedAsset,
+    divisor,
+    packageId,
+    idHashLE,
+    idHashLeHex,
+    amountBase,
+    portfolio,
+    policy,
+    targetHolding,
+    availHuman,
+    reqHuman,
+    isOwnerRelayer,
+    needsPolicyUpdate,
+  };
+}
+
+async function appendStageAndWithdrawCalls(
+  tx: Transaction,
+  ctx: Awaited<ReturnType<typeof resolveZkWithdrawalContext>>,
+  proofData: {
+    proofBytes: Uint8Array;
+    publicInputsBytes: Uint8Array;
+    nonce: Uint8Array;
+    intentHashBytes: Uint8Array;
+  },
+  autoAllowlist?: boolean
+) {
+  const {
+    agent,
+    identityId,
+    recipient,
+    resolvedAsset,
+    packageId,
+    amountBase,
+    policy,
+    targetHolding,
+    availHuman,
+    reqHuman,
+    isOwnerRelayer,
+  } = ctx;
+
+  if (isOwnerRelayer && autoAllowlist !== false && policy) {
+    const isAllowed =
+      policy.allowRecipients.length === 0 ||
+      policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase());
+    const needsBudget = BigInt(policy.amountSpentMist) + amountBase > BigInt(policy.budgetCapMist);
+    const needsExpiry = policy.isExpired;
+
+    if (!isAllowed || needsBudget || needsExpiry) {
+      const newCap = needsBudget
+        ? BigInt(policy.amountSpentMist) + amountBase + 500_000_000n
+        : BigInt(policy.budgetCapMist);
+      const newExp = needsExpiry ? BigInt(Date.now() + 7 * 86400 * 1000) : BigInt(policy.expirationMs);
+
+      const optAddr = !isAllowed
+        ? tx.moveCall({
+            target: '0x1::option::some',
+            typeArguments: ['address'],
+            arguments: [tx.pure.address(recipient)],
+          })
+        : tx.moveCall({
+            target: '0x1::option::none',
+            typeArguments: ['address'],
+            arguments: [],
+          });
+      const optExp = tx.moveCall({
+        target: '0x1::option::some',
+        typeArguments: ['u64'],
+        arguments: [tx.pure.u64(newExp)],
+      });
+      const optCap = tx.moveCall({
+        target: '0x1::option::some',
+        typeArguments: ['u64'],
+        arguments: [tx.pure.u64(newCap)],
+      });
+
+      tx.moveCall({
+        target: `${packageId}::prototype::update_policy_allow_list_v5`,
+        arguments: [optAddr, optExp, optCap, tx.object(identityId)],
+      });
+    }
+  }
+
+  // Stage any pending Receiving<Coin<T>> objects sent into the vault via receive_coin_v2
+  try {
+    const ownedRes = await client.listCoins({
+      owner: identityId,
+      coinType: resolvedAsset.coinType,
+    });
+    const ownedCoins = ownedRes.objects || [];
+
+    for (let i = 0; i < ownedCoins.length; i++) {
+      const extraRef = tx.receivingRef({
+        objectId: ownedCoins[i].objectId,
+        version: ownedCoins[i].version,
+        digest: ownedCoins[i].digest,
+      });
+      tx.moveCall({
+        target: `${packageId}::prototype::receive_coin_v2`,
+        typeArguments: [resolvedAsset.coinType],
+        arguments: [
+          tx.object(identityId),
+          tx.pure.string(resolvedAsset.coinType),
+          extraRef,
+        ],
+      });
+    }
+  } catch {
+    // ignore if no pending Receiving<Coin<T>> objects
+  }
+
+  const optSentCoin = tx.moveCall({
+    target: '0x1::option::none',
+    typeArguments: [`0x2::transfer::Receiving<0x2::coin::Coin<${resolvedAsset.coinType}>>`],
+  });
+
+  const [withdrawnCoin] = tx.moveCall({
+    target: `${packageId}::prototype::withdraw_with_proof_v2`,
+    typeArguments: [resolvedAsset.coinType],
+    arguments: [
+      tx.object(identityId),
+      tx.pure.vector('u8', Array.from(proofData.proofBytes)),
+      tx.pure.vector('u8', Array.from(proofData.publicInputsBytes)),
+      tx.pure.vector('u8', Array.from(proofData.nonce)),
+      tx.pure.u64(amountBase),
+      optSentCoin,
+      tx.pure.address(recipient),
+      tx.pure.string(resolvedAsset.coinType),
+      tx.object('0x6'),
+    ],
+  });
+
+  const zkPipelineStages = [
+    `Transaction requires funds: ${reqHuman} ${resolvedAsset.symbol}`,
+    `ZK Groth16 proof verified on-device (intentHash: 0x${Buffer.from(proofData.intentHashBytes).toString('hex').slice(0, 12)}...)`,
+    `Checked balance on iWallet (${identityId.slice(0, 8)}...): ${availHuman} ${resolvedAsset.symbol} available (Sufficient ✓)`,
+    `Pulled ${reqHuman} ${resolvedAsset.symbol} from iWallet Shared Object via withdraw_with_proof_v2`,
+  ];
+
+  return {
+    withdrawnCoin,
+    agent,
+    identityId,
+    resolvedAsset,
+    amountBase,
+    divisor: ctx.divisor,
+    nonce: proofData.nonce,
+    intentHashBytes: proofData.intentHashBytes,
+    targetHolding,
+    zkPipelineStages,
+  };
+}
+
+/**
+ * Prepares an unsigned BN254 Groth16 spend intent when the user's Poseidon secret (`zk_secret`, `salt`, `w`)
+ * lives on the user's machine (`custody_mode === 'user-machine'`). The server never touches secrets.
+ */
+export async function prepareIWalletZkWithdrawalIntent(params: {
+  agentName?: string;
+  asset?: string;
+  amount?: number | string;
+  amountInBaseUnits?: number | string | bigint;
+  recipientAddress?: string;
+  autoAllowlist?: boolean;
+}) {
+  const ctx = await resolveZkWithdrawalContext(params);
+  const nonce = crypto.randomBytes(32);
+  const intentHashBytes = computeIntentHash(nonce, ctx.amountBase, ctx.recipient);
+
+  return {
+    ...ctx,
+    nonceHex: '0x' + Buffer.from(nonce).toString('hex'),
+    intentHashHex: '0x' + Buffer.from(intentHashBytes).toString('hex'),
+    amountFormatted: `${ctx.reqHuman} ${ctx.resolvedAsset.symbol}`,
+  };
+}
+
+/**
+ * Verifies a Groth16 proof generated on the user's machine against the prepared intent parameters
+ * and appends `withdraw_with_proof_v2<T>` into `tx`.
+ */
+export async function assembleIWalletZkWithdrawalWithClientProof(
+  tx: Transaction,
+  params: {
+    agentName?: string;
+    asset?: string;
+    amount?: number | string;
+    amountInBaseUnits?: number | string | bigint;
+    recipientAddress?: string;
+    autoAllowlist?: boolean;
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  }
+) {
+  const ctx = await resolveZkWithdrawalContext(params);
+  const nonce = Uint8Array.from(Buffer.from(String(params.nonceHex).replace(/^0x/i, ''), 'hex'));
+  const proofBytes = Uint8Array.from(
+    Buffer.from(String(params.proofBytesHex).replace(/^0x/i, ''), 'hex')
+  );
+  const publicInputsBytes = Uint8Array.from(
+    Buffer.from(String(params.publicInputsBytesHex).replace(/^0x/i, ''), 'hex')
+  );
+
+  if (nonce.length !== 32) throw new Error('Invalid nonceHex: expected 32 bytes.');
+  if (proofBytes.length !== 128) throw new Error('Invalid proofBytesHex: expected 128 bytes.');
+  if (publicInputsBytes.length !== 64) {
+    throw new Error('Invalid publicInputsBytesHex: expected 64 bytes (identity_hash || intent_hash).');
+  }
+
+  const intentHashBytes = computeIntentHash(nonce, ctx.amountBase, ctx.recipient);
+  const expectedPub = new Uint8Array(64);
+  expectedPub.set(ctx.idHashLE, 0);
+  expectedPub.set(intentHashBytes, 32);
+
+  if (!Buffer.from(publicInputsBytes).equals(Buffer.from(expectedPub))) {
+    throw new Error(
+      'EIntentMismatch: Submitted Groth16 public inputs do not match this iWallet identity_hash and intent_hash.'
+    );
+  }
+
+  return appendStageAndWithdrawCalls(
+    tx,
+    ctx,
+    { proofBytes, publicInputsBytes, nonce, intentHashBytes },
+    params.autoAllowlist
+  );
+}
+
+/**
+ * Executes the exact Authenticated Agent Architecture pipeline for local-CLI / legacy server agents.
+ * Throws `CLIENT_ZK_PROOF_REQUIRED` if the agent uses `user-machine` custody.
+ */
+export async function buildIWalletZkWithdrawalInTx(
+  tx: Transaction,
+  params: {
+    agentName?: string;
+    asset?: string;
+    amount?: number | string; // human-readable or 'ALL'
+    amountInBaseUnits?: number | string | bigint;
+    recipientAddress?: string;
+    autoAllowlist?: boolean;
+  }
+) {
+  const ctx = await resolveZkWithdrawalContext(params);
+  if (getAgentCustodyMode(ctx.agent) === 'user-machine') {
+    throw new Error(
+      'CLIENT_ZK_PROOF_REQUIRED: This iWallet uses user-machine Poseidon custody. Generate the Groth16 proof on the user device.'
+    );
+  }
+
+  const { zk_secret, salt, w } = await decryptIWalletCredentials(ctx.agent.name);
+  console.error(
+    `\n🔐 [iWallet ZK:${ctx.agent.name}] Generating & Verifying BN254 Groth16 proof (${ctx.reqHuman} ${ctx.resolvedAsset.symbol})...`
+  );
+  const { proofBytes, publicInputsBytes, nonce, intentHashBytes, verified } =
+    await generateGroth16Proof({
+      zk_secret,
+      salt,
+      w,
+      identityHashLE: ctx.idHashLE,
+      amount: ctx.amountBase,
+      recipient: ctx.recipient,
+    });
+  if (!verified) {
+    throw new Error('ZK_GROTH16_PROOF_INVALID: Groth16 proof failed validation.');
+  }
+
+  return appendStageAndWithdrawCalls(
+    tx,
+    ctx,
+    { proofBytes, publicInputsBytes, nonce, intentHashBytes },
+    params.autoAllowlist
+  );
+}
+
+export async function prepareZkIntentForAction(params: {
+  action: ZkIntentAction;
+  agentName?: string;
+  asset?: string;
+  amount?: number | string;
+  amountInBaseUnits?: number | string | bigint;
+  recipientAddress?: string;
+  autoAllowlist?: boolean;
+  actionPayload?: Record<string, any>;
+}): Promise<{
+  status: 'REQUIRES_CLIENT_ZK_PROOF';
+  custodyMode: 'user-machine';
+  pendingZkIntent: SignedPendingZkIntent;
+  message: string;
+}> {
+  const prep = await prepareIWalletZkWithdrawalIntent({
+    agentName: params.agentName,
+    asset: params.asset,
+    amount: params.amount,
+    amountInBaseUnits: params.amountInBaseUnits,
+    recipientAddress: params.recipientAddress,
+    autoAllowlist: params.autoAllowlist,
+  });
+
+  const caller = currentUser();
+  const subKey = (
+    caller?.gmail ||
+    caller?.address ||
+    prep.agent.authorized_gmail ||
+    prep.agent.owner_address ||
+    prep.identityId
+  )
+    .trim()
+    .toLowerCase();
+
+  const pendingZkIntent = await createSignedZkIntentToken({
+    sub: subKey,
+    action: params.action,
+    agentName: prep.agent.name,
+    identityId: prep.identityId,
+    identityHashHex: prep.agent.identity_hash_hex,
+    identityHashLeHex: prep.idHashLeHex,
+    asset: prep.resolvedAsset.symbol,
+    coinType: prep.resolvedAsset.coinType,
+    amountBase: prep.amountBase.toString(),
+    amountHuman: prep.amountFormatted,
+    recipient: prep.recipient,
+    suinsRecipient: prep.resolvedSuinsRecipient,
+    nonceHex: prep.nonceHex,
+    intentHashHex: prep.intentHashHex,
+    actionPayload: params.actionPayload || {},
+  });
+
+  return {
+    status: 'REQUIRES_CLIENT_ZK_PROOF',
+    custodyMode: 'user-machine',
+    pendingZkIntent,
+    message: `Prepared ${prep.amountFormatted} intent (${params.action}) for on-device Groth16 proving. Approve and generate the ZK proof on your device to submit on-chain.`,
+  };
+}
+
+/**
+ * Core iWallet ZK-SNARK Withdrawal / Send Asset (`prototype::withdraw_with_proof_v2<T>`):
+ * - For `user-machine` custodial vaults without `clientProof`: prepares & returns a signed PendingZkIntent
+ *   so the browser/user device computes the Groth16 proof locally without secrets ever leaving the user's machine.
+ * - With `clientProof` (or local CLI custody): stages pending `Receiving<Coin<T>>`, calls `withdraw_with_proof_v2<T>`,
+ *   and transfers `Coin<T>` to `recipient` sponsored by the Gas Station (`SUI_PRIVATE_KEY`).
+ */
+export async function withdrawWithIWalletZkProof(params: {
+  recipientAddress: string;
+  asset?: string; // 'SUI', 'USDC', or launched token symbol/coinType
+  amount?: number | string; // human-readable (e.g. 0.05 SUI, 2 USDC)
+  amountInBaseUnits?: number | string | bigint; // exact base units (MIST or micro-USDC)
+  agentName?: string;
+  autoAllowlist?: boolean;
+  clientProof?: {
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  };
+}) {
+  let recipient = String(params.recipientAddress || '').trim();
+  let resolvedSuinsRecipient: string | null = null;
+
+  // Support sending funds from iWallet directly to a .sui SuiNS domain or @name!
+  if (recipient && (!recipient.startsWith('0x') || recipient.toLowerCase().endsWith('.sui'))) {
+    const resolved = await resolveSuiNSName(recipient);
+    if (!resolved.found || !resolved.targetAddress) {
+      throw new Error(
+        `SuiNS domain "${resolved.name}" is not registered or has no target address on Sui Testnet.`
+      );
+    }
+    resolvedSuinsRecipient = resolved.name;
+    recipient = resolved.targetAddress;
+  }
+
+  if (!recipient.startsWith('0x') || recipient.length < 10) {
+    throw new Error(`Invalid recipient Sui address or SuiNS name: "${params.recipientAddress}"`);
+  }
+
+  const resolvedAmount =
+    params.amount ??
+    (params.amountInBaseUnits === undefined
+      ? await resolvedAssetDefaultAmount(params.asset)
+      : undefined);
+
+  const agent = await resolveIWalletAgent(params.agentName);
+  if (!params.clientProof && getAgentCustodyMode(agent) === 'user-machine') {
+    return prepareZkIntentForAction({
+      action: 'send_asset',
+      agentName: agent.name,
+      asset: params.asset,
+      amount: resolvedAmount,
+      amountInBaseUnits: params.amountInBaseUnits,
+      recipientAddress: recipient,
+      autoAllowlist: params.autoAllowlist,
+      actionPayload: {
+        recipientAddress: recipient,
+        recipientSuinsName: resolvedSuinsRecipient,
+      },
+    });
+  }
+
+  const tx = new Transaction();
+  const withdrawArgs = {
+    agentName: agent.name,
+    asset: params.asset,
+    amount: resolvedAmount,
+    amountInBaseUnits: params.amountInBaseUnits,
+    recipientAddress: recipient,
+    autoAllowlist: params.autoAllowlist,
+  };
+  const {
+    withdrawnCoin,
+    identityId,
+    resolvedAsset,
+    amountBase,
+    divisor,
+    nonce,
+    intentHashBytes,
+    targetHolding,
+  } = params.clientProof
+    ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
+        ...withdrawArgs,
+        ...params.clientProof,
+      })
+    : await buildIWalletZkWithdrawalInTx(tx, withdrawArgs);
+
+  tx.transferObjects([withdrawnCoin], tx.pure.address(recipient));
+
+  const res = await sponsorAndSignTransaction(tx, {
+    include: {
+      effects: true,
+      events: true,
+    },
+  });
+
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `iWallet ZK withdrawal failed on-chain: ${res.FailedTransaction.status.error?.message} (Vault available: ${targetHolding.totalRaw} base units)`
+    );
+  }
+
+  await client.waitForTransaction({ result: res });
+  const digest = res.Transaction.digest;
+  const explorerUrl = `https://suiscan.xyz/testnet/tx/${digest}`;
+  const humanFormatted = `${(Number(amountBase) / divisor).toFixed(4).replace(/\.?0+$/, '')} ${resolvedAsset.symbol}`;
+
+  await recordAssetTransfer({
+    direction: 'SEND',
+    assetSymbol: resolvedAsset.symbol,
+    coinType: resolvedAsset.coinType,
+    amountFormatted: humanFormatted,
+    amountRaw: amountBase,
+    senderAddress: identityId,
+    recipientAddress: recipient,
+    txDigest: digest,
+    policyObjectId: identityId,
+  });
+
+  return {
+    status: 'success' as const,
+    action: 'withdraw_with_proof_v2',
+    agent: agent.name,
+    suinsName: agent.suins_name || null,
+    identityId,
+    identityHashHex: agent.identity_hash_hex,
+    intentHashHex: '0x' + Buffer.from(intentHashBytes).toString('hex'),
+    nonceHex: '0x' + Buffer.from(nonce).toString('hex'),
+    digest,
+    explorerUrl,
+    suiscanUrl: explorerUrl,
+    direction: 'SEND' as const,
+    assetSymbol: resolvedAsset.symbol,
+    coinType: resolvedAsset.coinType,
+    amount: Number(amountBase),
+    amountRaw: amountBase.toString(),
+    amountFormatted: humanFormatted,
+    senderAddress: identityId,
+    recipientAddress: recipient,
+    recipientSuinsName: resolvedSuinsRecipient,
+    recipient,
+    policyObjectId: identityId,
+  };
+}
+
+async function resolvedAssetDefaultAmount(asset?: string): Promise<number> {
+  const sym = (await resolveIWalletCoinType(asset || 'SUI')).symbol;
+  return sym === 'USDC' ? 1 : 0.01;
+}
+
+// ============================================================================
+// SUINS INTEGRATION FOR IIDENTITYV2 IWALLET SHARED VAULTS
+// ============================================================================
+
+export function normalizeSuiNSDomainInput(rawName: string): string {
+  const clean = rawName
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, '')
+    .replace(/_/g, '-');
+  if (clean.endsWith('.sui')) return clean;
+  if (clean.endsWith('.iwallet')) return `${clean}.sui`;
+  if (!clean.includes('.')) {
+    return `${clean}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+  }
+  return `${clean}.sui`;
+}
+
+/**
+ * Resolves any `.iwallet.sui` or `.sui` SuiNS domain or subname on Sui Testnet to its target `0x...` address
+ * and checks whether that target address is an `IIdentityV2` iWallet shared vault.
+ */
+export async function resolveSuiNSName(rawName: string): Promise<{
+  found: boolean;
+  name: string;
+  targetAddress: string | null;
+  nftId: string | null;
+  expirationTimestampMs: number | null;
+  isIWalletVault: boolean;
+  agentName: string | null;
+  identityId: string | null;
+  ownerAddress: string | null;
+}> {
+  const suinsClient = getSuinsExtendedClient();
+  // Every name on the platform is a subdomain of `iwallet.sui`, so a bare label or a
+  // single-label `.sui` name (e.g. "chinonso" or "chinonso.sui") is checked as
+  // `<label>.iwallet.sui` first, and only then as the literal top-level `<label>.sui`.
+  const bareLabel = rawName
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, '')
+    .replace(/_/g, '-')
+    .replace(/\.sui$/, '');
+  let normalized: string;
+  let subCandidate: string;
+  if (bareLabel && !bareLabel.includes('.')) {
+    normalized = `${bareLabel}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+    subCandidate = `${bareLabel}.sui`;
+  } else {
+    normalized = normalizeSuiNSDomainInput(rawName);
+    subCandidate = `${deriveDefaultSuiNSLabelForAgent(rawName)}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+  }
+
+  let record: any = null;
+  let resolvedDomainName = normalized;
+
+  const getRecordSafe = async (domain: string): Promise<any> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await suinsClient.suins.getNameRecord(domain);
+      } catch (err) {
+        if (attempt === 1) throw err;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    return null;
+  };
+
+  try {
+    record = await getRecordSafe(normalized);
+  } catch {
+    record = null;
+  }
+
+  // If not found under `normalized` and `subCandidate` (`<username>.iwallet.sui`) differs, try `<username>.iwallet.sui`
+  if ((!record || !record.targetAddress) && subCandidate !== normalized) {
+    try {
+      const subRec = await getRecordSafe(subCandidate);
+      if (subRec && subRec.targetAddress) {
+        record = subRec;
+        resolvedDomainName = subCandidate;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!record || !record.targetAddress) {
+    return {
+      found: false,
+      name: resolvedDomainName,
+      targetAddress: null,
+      nftId: record?.nftId || null,
+      expirationTimestampMs: record?.expirationTimestampMs || null,
+      isIWalletVault: false,
+      agentName: null,
+      identityId: null,
+      ownerAddress: null,
+    };
+  }
+
+  const targetAddr = String(record.targetAddress).trim();
+  let isIWalletVault = false;
+  let vaultAgentName: string | null = null;
+  let vaultOwner: string | null = null;
+  let resolvedIdentityId: string | null = null;
+
+  const objRes = await client
+    .getObject({ objectId: targetAddr, include: { json: true } })
+    .catch(() => null);
+  if (objRes?.object && isMatchingIWalletObjectType(objRes.object.type)) {
+    isIWalletVault = true;
+    resolvedIdentityId = objRes.object.objectId || targetAddr;
+    const jsonObj = (objRes.object.json as Record<string, any>) || {};
+    vaultAgentName = typeof jsonObj.name === 'string' ? jsonObj.name : null;
+    vaultOwner = typeof jsonObj.owner === 'string' ? jsonObj.owner : null;
+  }
+
+  return {
+    found: true,
+    name: record.name || resolvedDomainName,
+    targetAddress: targetAddr,
+    nftId: record.nftId || null,
+    expirationTimestampMs: record.expirationTimestampMs || null,
+    isIWalletVault,
+    agentName: vaultAgentName,
+    identityId: resolvedIdentityId,
+    ownerAddress: vaultOwner,
+  };
+}
+
+/**
+ * Ensures the platform parent SuiNS domain (`SUINS_PARENT_DOMAIN`, default `iwallet.sui`)
+ * is resolved on Sui Testnet and actually owned by `agentAddress` (SUI_PRIVATE_KEY Gas Station).
+ */
+export async function ensurePlatformParentSuiNS(): Promise<{
+  domain: string;
+  parentNftId: string;
+  expirationTimestampMs: number;
+  digest?: string;
+}> {
+  const suinsClient = getSuinsExtendedClient();
+  let parentNftId = '';
+  let expMs = Date.now() + 31536000000;
+
+  try {
+    const existingRec = await suinsClient.suins.getNameRecord(PLATFORM_SUINS_PARENT_DOMAIN);
+    if (existingRec?.nftId) {
+      parentNftId = existingRec.nftId;
+      expMs = Number(existingRec.expirationTimestampMs || expMs);
+    }
+  } catch {
+    // Fallback to env/DB below
+  }
+
+  if (!parentNftId) {
+    parentNftId = (
+      DEFAULT_IWALLET_SUINS_PARENT_NFT_ID ||
+      (await getProtocolObjectId('iwallet_suins_parent_nft_id', ''))
+    ).trim();
+  }
+
+  if (!parentNftId || !parentNftId.startsWith('0x')) {
+    throw new Error(
+      `Parent SuiNS domain ${PLATFORM_SUINS_PARENT_DOMAIN} NFT ID is missing. Configure SUINS_PARENT_NFT_ID in backend/.env.`
+    );
+  }
+
+  const obj = await client.getObject({ objectId: parentNftId, include: { json: true } }).catch(() => null);
+  if (!obj?.object) {
+    throw new Error(
+      `Parent SuiNS domain ${PLATFORM_SUINS_PARENT_DOMAIN} NFT (${parentNftId}) not found on Sui Testnet.`
+    );
+  }
+
+  const rawOwner = (obj.object as any).owner;
+  const ownerAddr = String(rawOwner?.AddressOwner || rawOwner?.address || '').trim().toLowerCase();
+  if (!ownerAddr || ownerAddr !== agentAddress.toLowerCase()) {
+    throw new Error(
+      `SUINS_PARENT_NOT_OWNED: Parent domain "${PLATFORM_SUINS_PARENT_DOMAIN}" (${parentNftId}) is owned on-chain by ${ownerAddr || 'unknown'}, not Gas Station SUI_PRIVATE_KEY (${agentAddress}).`
+    );
+  }
+
+  const jsonObj = (obj.object.json as Record<string, any>) || {};
+  const finalExpMs = Number(
+    jsonObj.expiration_timestamp_ms || jsonObj.fields?.expiration_timestamp_ms || expMs
+  );
+
+  await saveProtocolObjectId(
+    'iwallet_suins_parent_nft_id',
+    parentNftId,
+    `SuinsRegistration NFT for ${PLATFORM_SUINS_PARENT_DOMAIN}`
+  );
+
+  return {
+    domain: PLATFORM_SUINS_PARENT_DOMAIN,
+    parentNftId,
+    expirationTimestampMs: finalExpMs,
+  };
+}
+
+async function findOwnedSubdomainWrapperId(domainName: string): Promise<string | null> {
+  const suinsClient = getSuinsExtendedClient();
+  const subType = `${suinsClient.suins.config.packageIdV1}::subdomain_registration::SubDomainRegistration`;
+  const wanted = domainName.trim().toLowerCase();
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const owned = await client
+      .listOwnedObjects({
+        owner: agentAddress,
+        type: subType,
+        cursor,
+        include: { json: true },
+      })
+      .catch(() => ({ objects: [] as any[], hasNextPage: false, cursor: undefined }));
+    for (const o of owned.objects || []) {
+      const jsonObj = (o.json as Record<string, any>) || {};
+      const nftObj = jsonObj.nft?.fields || jsonObj.nft || jsonObj;
+      const dName = String(nftObj.domain_name || '').trim().toLowerCase();
+      if (dName === wanted) {
+        return o.objectId;
+      }
+    }
+    if (!owned.hasNextPage || !owned.cursor) break;
+    cursor = owned.cursor;
+  }
+  return null;
+}
+
+/**
+ * Connects an agent's `IIdentityV2` shared object (`identityId`) to SuiNS on Sui Testnet:
+ * - Creates/updates a leaf subdomain under `PLATFORM_SUINS_PARENT_DOMAIN` (`<agent>.iwallet.sui`)
+ *   whose `targetAddress` points directly to the `IIdentityV2` shared object ID (`identityId`).
+ * - Leaf subdomains require no separate unburnable NFT and can always be removed/reassigned
+ *   on-chain by `agentAddress` (Gas Station, parent owner of `iwallet.sui`).
+ */
+export async function registerSuiNSForIWallet(params?: {
+  suinsName?: string;
+  agentName?: string;
+  userAddress?: string;
+  allowAutoSuffix?: boolean;
+}) {
+  const suinsClient = getSuinsExtendedClient();
+  const caller = currentUser();
+  const connectedUser = caller?.address || params?.userAddress || '';
+  const agent = await resolveIWalletAgent(params?.agentName || connectedUser || undefined);
+  if (!agent.identity_id) {
+    throw new Error(`iWallet agent "${agent.name}" does not have an on-chain IIdentityV2 object ID.`);
+  }
+  const identityId = agent.identity_id;
+
+  const rawRequested = (params?.suinsName || agent.suins_name || agent.name).trim();
+  const baseLabel = deriveDefaultSuiNSLabelForAgent(rawRequested);
+
+  // Ensure platform parent domain (`iwallet.sui`) exists and is owned by `gasStationAddress`
+  const parentInfo = await ensurePlatformParentSuiNS();
+  let label = baseLabel;
+  let subDomain = `${label}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+  let existingSub = await resolveSuiNSName(subDomain).catch(() => null);
+  let ownedWrapperId = await findOwnedSubdomainWrapperId(subDomain).catch(() => null);
+
+  let subAlreadyLinked =
+    Boolean(existingSub?.found) &&
+    existingSub?.targetAddress?.toLowerCase() === identityId.toLowerCase();
+
+  // Enforce strict 1-to-1 subdomain uniqueness unless unclaimed zero-address leaf, owned by Gas Station,
+  // or pointing to another IIdentityV2 owned by the same user (vault rotation).
+  const ZERO_SUI_ADDR = '0x' + '0'.repeat(64);
+  const callerAddrLower = connectedUser.trim().toLowerCase();
+  const ownedBySameUserVault = Boolean(
+    callerAddrLower &&
+      existingSub?.isIWalletVault &&
+      existingSub?.ownerAddress?.toLowerCase() === callerAddrLower
+  );
+  if (existingSub?.found && !subAlreadyLinked && !ownedWrapperId) {
+    const isLeaf =
+      !existingSub.nftId ||
+      existingSub.nftId.toLowerCase() === parentInfo.parentNftId.toLowerCase() ||
+      !existingSub.expirationTimestampMs ||
+      Number(existingSub.expirationTimestampMs) === 0;
+    const isZeroTargetLeaf =
+      isLeaf &&
+      (!existingSub.targetAddress || existingSub.targetAddress.toLowerCase() === ZERO_SUI_ADDR);
+    if (!isZeroTargetLeaf && !(isLeaf && ownedBySameUserVault)) {
+      if (!params?.allowAutoSuffix) {
+        throw new Error(
+          `SUINS_NAME_TAKEN: "${subDomain}" is already registered on Sui Testnet pointing to ${existingSub.targetAddress}. Choose another unique name.`
+        );
+      }
+      label = `${baseLabel}-${identityId.slice(2, 6)}`;
+      subDomain = `${label}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+      existingSub = await resolveSuiNSName(subDomain).catch(() => null);
+      ownedWrapperId = await findOwnedSubdomainWrapperId(subDomain).catch(() => null);
+      subAlreadyLinked =
+        Boolean(existingSub?.found) &&
+        existingSub?.targetAddress?.toLowerCase() === identityId.toLowerCase();
+      if (existingSub?.found && !subAlreadyLinked && !ownedWrapperId) {
+        throw new Error(
+          `SUINS_NAME_TAKEN: "${subDomain}" is also registered on Sui Testnet. Please choose a different unique name.`
+        );
+      }
+    }
+  }
+
+  let txDigest = '';
+  let registeredNftId = ownedWrapperId || '';
+
+  if (!subAlreadyLinked) {
+    const tx = new Transaction();
+    const suinsTx = new SuinsTransaction(suinsClient.suins, tx);
+
+    if (ownedWrapperId) {
+      suinsTx.setTargetAddress({
+        nft: ownedWrapperId,
+        address: identityId,
+        isSubname: true,
+      });
+    } else {
+      if (existingSub?.found) {
+        suinsTx.removeLeafSubName({
+          parentNft: parentInfo.parentNftId,
+          name: subDomain,
+        });
+      }
+      suinsTx.createLeafSubName({
+        parentNft: parentInfo.parentNftId,
+        name: subDomain,
+        targetAddress: identityId,
+      });
+    }
+
+    const res = await sponsorAndSignTransaction(tx, {
+      include: { effects: true, objectTypes: true },
+    });
+    if (res.$kind === 'FailedTransaction') {
+      throw new Error(
+        `SuiNS subdomain registration failed on-chain: ${res.FailedTransaction.status.error?.message}`
+      );
+    }
+    await client.waitForTransaction({ result: res });
+    txDigest = res.Transaction.digest;
+
+    const objectTypes = res.Transaction.objectTypes || {};
+    for (const change of res.Transaction.effects.changedObjects || []) {
+      const t = objectTypes[change.objectId] || '';
+      if (change.idOperation === 'Created' && t.toLowerCase().includes('subdomainregistration')) {
+        registeredNftId = change.objectId;
+      }
+    }
+  }
+
+  if (!registeredNftId && ownedWrapperId) {
+    registeredNftId = ownedWrapperId;
+  }
+
+  const activeSuinsName = subDomain;
+  if (registeredNftId) {
+    await saveProtocolObjectId(
+      `iwallet_suins_nft_${agent.name}`,
+      registeredNftId,
+      `SubDomainRegistration NFT for ${activeSuinsName}`
+    );
+  }
+  if (txDigest) {
+    await saveProtocolObjectId(
+      `iwallet_suins_tx_${agent.name}`,
+      txDigest,
+      `SuiNS registration tx for ${activeSuinsName}`
+    );
+  }
+
+  const updatedAgent: StoredIWalletAgent = {
+    ...agent,
+    suins_name: activeSuinsName,
+    suins_subname: subDomain,
+    suins_nft_id: registeredNftId || agent.suins_nft_id,
+  };
+  saveIWalletAgent(updatedAgent);
+
+  await saveIWalletUserAgentToDb({
+    userAddress: agent.owner_address || connectedUser || agentAddress,
+    agentName: agent.name,
+    identityId,
+    identityHashHex: agent.identity_hash_hex,
+    budgetCapMist: agent.policy?.budget_cap || '500000000',
+    suinsName: activeSuinsName,
+    txDigest: txDigest || undefined,
+  });
+
+  const explorerUrl = registeredNftId
+    ? `https://suiscan.xyz/testnet/object/${registeredNftId}`
+    : txDigest
+    ? `https://suiscan.xyz/testnet/tx/${txDigest}`
+    : `https://suiscan.xyz/testnet/object/${identityId}`;
+
+  return {
+    status: 'success' as const,
+    action: 'register_iwallet_suins',
+    agentName: agent.name,
+    identityId,
+    iwalletAddress: identityId,
+    suinsName: activeSuinsName,
+    suinsSubname: subDomain,
+    nftId: registeredNftId || null,
+    targetAddress: identityId,
+    digest: txDigest || parentInfo?.digest || '',
+    explorerUrl,
+    suiscanUrl: explorerUrl,
+    suiscanTxUrl: txDigest ? `https://suiscan.xyz/testnet/tx/${txDigest}` : null,
+    alreadyLinked: !txDigest,
+    message: `Connected iWallet (${identityId}) to SuiNS subdomain "${activeSuinsName}" on Sui Testnet. You can now fund your iWallet simply by sending SUI, USDC, or any token to "${activeSuinsName}"!`,
+  };
+}
+
+/**
+ * Provisions a new on-chain IIdentityV2 vault (`prototype::create_iidentity_for_owner_v2`)
+ * whose non-custodial `owner` is strictly set to the user's Passkey Sui address (`userAddress`).
+ * When `clientCommitment` is provided (user-machine Poseidon custody), NO secrets leave the user's device;
+ * only public `{ identityHashLE, identityHashHex, vkBytesHex }` are received by the backend.
+ */
+export async function provisionNewIWalletAgent(options: {
+  name?: string;
+  suinsName?: string;
+  agentCallName?: string;
+  agentPronunciation?: string;
+  allowAutoSuffix?: boolean;
+  userAddress?: string;
+  authorizedGmail?: string;
+  budgetCapMist?: string | number | bigint;
+  allowRecipients?: string[];
+  expirationHours?: number;
+  forceNew?: boolean;
+  clientCommitment?: {
+    identityHashHex: string;
+    identityHashDec?: string;
+    identityHashLeHex: string;
+    vkBytesHex?: string;
+  };
+}) {
+  const caller = requireUser();
+  const ZERO_ADDR = '0x' + '0'.repeat(64);
+  const requestedOwner = (options.userAddress || caller.address || '').trim().toLowerCase();
+
+  if (
+    caller.address &&
+    caller.address.startsWith('0x') &&
+    requestedOwner &&
+    requestedOwner !== caller.address.toLowerCase() &&
+    requestedOwner !== (caller.agentId || '').toLowerCase()
+  ) {
+    throw new Error('Forbidden: you can only provision an Agent iWallet for your own authenticated account.');
+  }
+  if (options.authorizedGmail && caller.gmail && options.authorizedGmail.trim().toLowerCase() !== caller.gmail) {
+    throw new Error('Forbidden: authorizedGmail must match your authenticated Google account.');
+  }
+
+  const userOwner = requestedOwner;
+  if (
+    !/^0x[0-9a-f]{64}$/.test(userOwner) ||
+    userOwner === ZERO_ADDR ||
+    userOwner === agentAddress.toLowerCase()
+  ) {
+    throw new Error(
+      'PASSKEY_OWNER_REQUIRED: Create your Passkey profile first so your Passkey Sui address (not the agent/relayer) is assigned as IIdentityV2.owner on-chain.'
+    );
+  }
+
+  const cleanGmail = (options.authorizedGmail || caller.gmail || '').trim().toLowerCase() || undefined;
+  const requestedSuins = (options.suinsName || '').trim().toLowerCase() || undefined;
+  const suffix = `.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+
+  // If no custom name was requested and not rotating (`forceNew`), check existing vault unless upgrading from legacy server custody
+  if (!options.name?.trim() && !options.forceNew) {
+    const existingOnChain =
+      (await fetchOnChainIWalletForAddress(userOwner)) ||
+      (cleanGmail ? await fetchOnChainIWalletForAddress(cleanGmail) : null);
+    const matchesClientCommitment =
+      !options.clientCommitment ||
+      (existingOnChain?.identityHashHex || '').toLowerCase() ===
+        options.clientCommitment.identityHashHex.toLowerCase();
+    const existingCustody = getAgentCustodyMode(existingOnChain?.storedAgent);
+
+    if (
+      existingOnChain &&
+      existingOnChain.identityId &&
+      existingOnChain.owner?.toLowerCase() === userOwner &&
+      matchesClientCommitment &&
+      (!options.clientCommitment || existingCustody === 'user-machine')
+    ) {
+      const suinsRes = await registerSuiNSForIWallet({
+        suinsName: requestedSuins || existingOnChain.storedAgent?.suins_name || existingOnChain.name,
+        agentName: existingOnChain.name,
+        userAddress: userOwner,
+        allowAutoSuffix: Boolean(options.allowAutoSuffix),
+      });
+      const storedSuins = existingOnChain.storedAgent?.suins_name?.endsWith(suffix)
+        ? existingOnChain.storedAgent.suins_name
+        : null;
+      const suinsName = suinsRes.suinsName || storedSuins || null;
+
+      const effectiveOwner =
+        existingOnChain.owner && existingOnChain.owner.toLowerCase() !== agentAddress.toLowerCase()
+          ? existingOnChain.owner.toLowerCase()
+          : userOwner;
+
+      if (existingOnChain.storedAgent) {
+        saveIWalletAgent({
+          ...existingOnChain.storedAgent,
+          owner_address: effectiveOwner,
+          authorized_gmail: cleanGmail || existingOnChain.storedAgent.authorized_gmail,
+          suins_name: suinsName || undefined,
+          suins_subname: suinsName || undefined,
+          suins_nft_id: suinsRes.nftId || existingOnChain.storedAgent.suins_nft_id,
+        });
+      }
+
+      await saveIWalletUserAgentToDb({
+        userAddress: effectiveOwner,
+        agentName: existingOnChain.name,
+        identityId: existingOnChain.identityId,
+        identityHashHex: existingOnChain.identityHashHex,
+        identityHashDec: existingOnChain.storedAgent?.identity_hash || null,
+        identityHashLe: existingOnChain.storedAgent?.identity_hash_le || null,
+        budgetCapMist: existingOnChain.activePolicy?.budgetCapMist || '500000000',
+        suinsName,
+        authorizedGmail: cleanGmail,
+        agentCallName: options.agentCallName,
+        agentPronunciation: options.agentPronunciation,
+      });
+      await saveProtocolObjectId(
+        `active_iwallet_agent_${effectiveOwner}`,
+        existingOnChain.name,
+        `Active unique iWallet for ${effectiveOwner}`
+      );
+      return {
+        agentName: existingOnChain.name,
+        suinsName,
+        suinsSubname: suinsRes.suinsSubname || suinsName || null,
+        suinsNftId: suinsRes.nftId || null,
+        suinsDigest: suinsRes.digest || '',
+        custodyMode: existingCustody,
+        userAddress: effectiveOwner,
+        owner: effectiveOwner,
+        authorizedGmail: cleanGmail || null,
+        identityId: existingOnChain.identityId,
+        identityHashHex: existingOnChain.identityHashHex,
+        createDigest: suinsRes.digest || '',
+        policyDigest: '',
+        budgetCapMist: existingOnChain.activePolicy?.budgetCapMist || '500000000',
+        allowRecipients: existingOnChain.activePolicy?.allowRecipients || [],
+        expirationMs: existingOnChain.activePolicy?.expirationMs || Date.now() + 365 * 86400 * 1000,
+        alreadyExisted: true,
+      };
+    }
+  }
+
+  const unifiedBase = (options.name || requestedSuins || options.agentCallName || '').trim();
+  const rawName = (unifiedBase ? deriveDefaultSuiNSLabelForAgent(unifiedBase) : deriveDefaultBotNameForUser(userOwner)).trim();
+  let name = rawName.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+  const addrClean = userOwner.replace(/^0x/, '');
+  const addrTag = `${addrClean.slice(0, 6)}_${addrClean.slice(-4)}`;
+  if (!name.endsWith(`_${addrTag}`)) {
+    name = `${name}_${addrTag}`;
+  }
+
+  const cfgAgents = loadIWalletConfig().agents;
+  const existing = cfgAgents[name];
+
+  if (existing && existing.identity_id && hasValidLocalZkCredentials(existing)) {
+    const isSameOwner =
+      (existing.owner_address && existing.owner_address.toLowerCase() === userOwner) ||
+      (cleanGmail && existing.authorized_gmail && existing.authorized_gmail.toLowerCase() === cleanGmail);
+    const existingCustody = getAgentCustodyMode(existing);
+    const matchesClientCommitment =
+      !options.clientCommitment ||
+      (existing.identity_hash_hex || '').toLowerCase() ===
+        options.clientCommitment.identityHashHex.toLowerCase();
+
+    if (
+      isSameOwner &&
+      !options.forceNew &&
+      matchesClientCommitment &&
+      (!options.clientCommitment || existingCustody === 'user-machine')
+    ) {
+      const suinsRes = await registerSuiNSForIWallet({
+        suinsName: requestedSuins || existing.suins_name || existing.name,
+        agentName: existing.name,
+        userAddress: userOwner,
+        allowAutoSuffix: Boolean(options.allowAutoSuffix),
+      });
+      const storedSuins = existing.suins_name?.endsWith(suffix) ? existing.suins_name : null;
+      const suinsName = suinsRes.suinsName || storedSuins || null;
+
+      saveIWalletAgent({
+        ...existing,
+        owner_address: userOwner,
+        authorized_gmail: cleanGmail || existing.authorized_gmail,
+        suins_name: suinsName || undefined,
+        suins_subname: suinsName || undefined,
+        suins_nft_id: suinsRes.nftId || existing.suins_nft_id,
+      });
+
+      await saveIWalletUserAgentToDb({
+        userAddress: userOwner,
+        agentName: existing.name,
+        identityId: existing.identity_id,
+        identityHashHex: existing.identity_hash_hex,
+        identityHashDec: existing.identity_hash,
+        identityHashLe: existing.identity_hash_le,
+        budgetCapMist: existing.policy?.budget_cap || '500000000',
+        suinsName,
+        authorizedGmail: cleanGmail || existing.authorized_gmail,
+        agentCallName: options.agentCallName,
+        agentPronunciation: options.agentPronunciation,
+      });
+      await saveProtocolObjectId(
+        `active_iwallet_agent_${userOwner}`,
+        existing.name,
+        `Active unique iWallet for ${userOwner}`
+      );
+      return {
+        agentName: existing.name,
+        suinsName,
+        suinsSubname: suinsRes.suinsSubname || suinsName || null,
+        suinsNftId: suinsRes.nftId || null,
+        suinsDigest: suinsRes.digest || '',
+        custodyMode: existingCustody,
+        userAddress: userOwner,
+        owner: userOwner,
+        authorizedGmail: cleanGmail || existing.authorized_gmail || null,
+        identityId: existing.identity_id,
+        identityHashHex: existing.identity_hash_hex,
+        createDigest: suinsRes.digest || '',
+        policyDigest: '',
+        budgetCapMist: existing.policy?.budget_cap || '500000000',
+        allowRecipients: existing.policy?.allow_recipients || [],
+        expirationMs: existing.policy?.expiration_ms || Date.now() + 365 * 86400 * 1000,
+        alreadyExisted: true,
+      };
+    } else {
+      name = `${name}_${Date.now().toString(36).slice(-4)}`;
+    }
+  }
+
+  // Fail-fast on SuiNS name collisions BEFORE minting a new IIdentityV2 on-chain
+  if (!options.allowAutoSuffix) {
+    const preLabel = deriveDefaultSuiNSLabelForAgent(requestedSuins || options.agentCallName || name);
+    const preSubDomain = `${preLabel}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+    const preResolved = await resolveSuiNSName(preSubDomain).catch(() => null);
+    const preOwnedByCaller = Boolean(
+      preResolved?.isIWalletVault &&
+        preResolved?.ownerAddress?.toLowerCase() === userOwner.toLowerCase()
+    );
+    if (
+      preResolved?.found &&
+      preResolved.targetAddress &&
+      preResolved.targetAddress.toLowerCase() !== ZERO_ADDR &&
+      !preOwnedByCaller
+    ) {
+      throw new Error(
+        `SUINS_NAME_TAKEN: "${preSubDomain}" is already registered on Sui Testnet. Please choose another unique name.`
+      );
+    }
+  }
+
+  const budgetCap = BigInt(options.budgetCapMist || 500_000_000n);
+  const allowRecipients = (options.allowRecipients || []).filter((r) => /^0x[0-9a-fA-F]{64}$/.test(r));
+  const expirationMs = Date.now() + (options.expirationHours || 24 * 365) * 3600 * 1000;
+
+  const emptyField: EncryptedField = { ciphertext: '', iv: '', tag: '' };
+  let identityHashDec = '';
+  let identityHashHex = '';
+  let identityHashLE: Uint8Array;
+  let kdfSalt = '';
+  let encSecret: { encrypted: EncryptedField; kdfSalt: string } = { encrypted: emptyField, kdfSalt: '' };
+  let encSalt: { encrypted: EncryptedField } = { encrypted: emptyField };
+  let encW: { encrypted: EncryptedField } = { encrypted: emptyField };
+  let custodyMode: 'user-machine' | 'local-cli' = 'local-cli';
+
+  if (options.clientCommitment) {
+    // True non-custodial user-machine custody: ONLY public commitment enters backend
+    const leClean = options.clientCommitment.identityHashLeHex.replace(/^0x/i, '').trim();
+    identityHashLE = Uint8Array.from(Buffer.from(leClean, 'hex'));
+    if (identityHashLE.length !== 32) {
+      throw new Error('Invalid client identityHashLeHex: expected 32-byte Poseidon hash in little-endian hex.');
+    }
+    identityHashHex = '0x' + Buffer.from(identityHashLE).toString('hex');
+    identityHashDec = String(options.clientCommitment.identityHashDec || '');
+    custodyMode = 'user-machine';
+  } else {
+    // Local CLI/headless fallback (only when secrets intentionally live on the host CLI machine)
+    const generated = await generatePoseidonIdentity();
+    const masterPassword = getMasterPassword();
+    encSecret = encryptData(generated.zk_secret, masterPassword);
+    encSalt = encryptData(generated.salt, masterPassword, encSecret.kdfSalt);
+    encW = encryptData(generated.w, masterPassword, encSecret.kdfSalt);
+    kdfSalt = encSecret.kdfSalt;
+    identityHashDec = generated.identityHashDec;
+    identityHashHex = generated.identityHashHex;
+    identityHashLE = generated.identityHashLE;
+    custodyMode = 'local-cli';
+  }
+
+  let vkBytes: Uint8Array;
+  if (options.clientCommitment?.vkBytesHex) {
+    vkBytes = Uint8Array.from(
+      Buffer.from(options.clientCommitment.vkBytesHex.replace(/^0x/i, ''), 'hex')
+    );
+    if (vkBytes.length < 200) {
+      throw new Error('Invalid client vkBytesHex: expected Arkworks compressed BN254 verifying key bytes.');
+    }
+  } else {
+    vkBytes = verificationKeyToBytes(CIRCUIT_VK_PATH);
+  }
+
+  // Atomic Gas-Station-sponsored Move call creating IIdentityV2 with owner = userOwner (Passkey)
+  // and setting the active AgentPolicy + public identity_hash & pvk.
+  const tx1 = new Transaction();
+  tx1.moveCall({
+    target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
+    arguments: [
+      tx1.pure.string(name),
+      tx1.pure.address(userOwner),
+      tx1.pure.vector('u8', Array.from(identityHashLE)),
+      tx1.pure.vector('u8', Array.from(vkBytes)),
+      tx1.pure.u64(budgetCap),
+      tx1.pure.vector('address', allowRecipients),
+      tx1.pure.u64(BigInt(expirationMs)),
+    ],
+  });
+
+  const res1 = await sponsorAndSignTransaction(tx1, {
+    include: { effects: true, objectTypes: true },
+  });
+
+  if (res1.$kind === 'FailedTransaction') {
+    throw new Error(
+      `create_iidentity_for_owner_v2 failed: ${res1.FailedTransaction.status.error?.message}`
+    );
+  }
+  await client.waitForTransaction({ result: res1 });
+
+  let identityId: string | undefined;
+  const objectTypes = res1.Transaction.objectTypes || {};
+  for (const change of res1.Transaction.effects.changedObjects) {
+    const t = objectTypes[change.objectId];
+    if (change.idOperation === 'Created' && t?.includes('::prototype::IIdentityV2')) {
+      identityId = change.objectId;
+    }
+  }
+  if (!identityId) {
+    throw new Error('Failed to extract created IIdentityV2 object ID');
+  }
+
+  const identityHashLeHex = Buffer.from(identityHashLE).toString('hex');
+
+  const stored: StoredIWalletAgent = {
+    name,
+    owner_address: userOwner,
+    authorized_gmail: cleanGmail,
+    identity_id: identityId,
+    identity_hash: identityHashDec,
+    identity_hash_hex: identityHashHex,
+    identity_hash_le: identityHashLeHex,
+    kdf_salt: kdfSalt,
+    encrypted_zk_secret: encSecret.encrypted,
+    encrypted_salt: encSalt.encrypted,
+    encrypted_w: encW.encrypted,
+    custody_mode: custodyMode,
+    policy: {
+      budget_cap: budgetCap.toString(),
+      daily_limit: budgetCap.toString(),
+      allow_recipients: allowRecipients,
+      expiration_ms: expirationMs,
+    },
+    coin_type: SUI_COIN_TYPE,
+    package_id: IWALLET_PACKAGE_ID,
+    network: 'testnet',
+    created_at: new Date().toISOString(),
+  };
+
+  saveIWalletAgent(stored);
+
+  // Register SuiNS leaf subdomain `<label>.iwallet.sui` under `iwallet.sui` (strictly pointing to IIdentityV2)
+  const suinsRes = await registerSuiNSForIWallet({
+    suinsName: requestedSuins || options.agentCallName || options.suinsName || name,
+    agentName: name,
+    userAddress: userOwner,
+    allowAutoSuffix: Boolean(options.allowAutoSuffix),
+  });
+  const suinsName = suinsRes.suinsName || null;
+
+  if (suinsName) {
+    stored.suins_name = suinsName;
+    stored.suins_subname = suinsName;
+    stored.suins_nft_id = suinsRes.nftId || undefined;
+    saveIWalletAgent(stored);
+  }
+
+  await saveIWalletUserAgentToDb({
+    userAddress: userOwner,
+    agentName: name,
+    identityId,
+    identityHashHex,
+    identityHashDec,
+    identityHashLe: identityHashLeHex,
+    budgetCapMist: budgetCap.toString(),
+    suinsName,
+    authorizedGmail: cleanGmail,
+    agentCallName: options.agentCallName,
+    agentPronunciation: options.agentPronunciation,
+    sealedCredentialsJson: null,
+    kdfSalt: kdfSalt || null,
+    encryptedZkSecretJson: null,
+    encryptedSaltJson: null,
+    encryptedWJson: null,
+    allowRecipientsJson: JSON.stringify(allowRecipients),
+    expirationMs,
+    txDigest: res1.Transaction.digest,
+  });
+  await saveProtocolObjectId(
+    `active_iwallet_agent_${userOwner}`,
+    name,
+    `Active unique iWallet for ${userOwner}`
+  );
+
+  return {
+    agentName: name,
+    suinsName,
+    suinsSubname: suinsRes.suinsSubname || suinsName || null,
+    suinsNftId: suinsRes.nftId || null,
+    suinsDigest: suinsRes.digest || '',
+    custodyMode,
+    userAddress: userOwner,
+    owner: userOwner,
+    authorizedGmail: cleanGmail || null,
+    identityId,
+    identityHashHex,
+    createDigest: res1.Transaction.digest,
+    policyDigest: res1.Transaction.digest,
+    budgetCapMist: budgetCap.toString(),
+    allowRecipients,
+    expirationMs,
+    alreadyExisted: false,
+  };
+}
+
+/**
+ * Verifies that `passkeyPublicKey` (base64 compressed 33-byte Secp256r1) derives `passkeyAddress`
+ * under Sui's Passkey signature scheme and that a non-empty WebAuthn `passkeyCredentialId` is present.
+ */
+export function isVerifiedPasskeyBinding(params: {
+  passkeyAddress?: string | null;
+  passkeyPublicKey?: string | null;
+  passkeyCredentialId?: string | null;
+}): boolean {
+  const addr = String(params.passkeyAddress || '').trim().toLowerCase();
+  const pub = String(params.passkeyPublicKey || '').trim();
+  const credId = String(params.passkeyCredentialId || '').trim();
+  if (!/^0x[0-9a-f]{64}$/.test(addr) || !pub || !credId) return false;
+  if (addr === agentAddress.toLowerCase()) return false;
+  try {
+    return new PasskeyPublicKey(pub).toSuiAddress().toLowerCase() === addr;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Authenticates & provisions Google + Passkey User (`POST /api/onboard-user`):
+ * 1. User authenticates via Google OAuth (`gmail`).
+ * 2. User creates Passkey profile (`passkeyAddress` = `IIdentityV2.owner`) and Poseidon secret ON THEIR DEVICE.
+ * 3. Client sends ONLY public `{ passkeyAddress, passkeyPublicKey, passkeyCredentialId, identityHashHex, identityHashLeHex, vkBytesHex }`.
+ * 4. Gas Station (`SUI_PRIVATE_KEY`) deploys `IIdentityV2` & registers `<name>.iwallet.sui` -> `identityId`.
+ */
+export async function onboardGooglePasskeyUser(params: {
+  gmail: string;
+  passkeyAddress: string;
+  passkeyPublicKey?: string;
+  passkeyCredentialId?: string;
+  identityHashHex?: string;
+  identityHashDec?: string;
+  identityHashLeHex?: string;
+  vkBytesHex?: string;
+  forceNew?: boolean;
+  suinsName?: string;
+  agentName?: string;
+  agentCallName?: string;
+  agentPronunciation?: string;
+  budgetCapMist?: string | number | bigint;
+}) {
+  const caller = requireUser();
+  if (!caller.gmail) {
+    throw new Error('Google sign-in is required to onboard an account.');
+  }
+  const cleanGmail = caller.gmail.trim().toLowerCase();
+  if (params.gmail && String(params.gmail).trim().toLowerCase() !== cleanGmail) {
+    throw new Error('Forbidden: you can only onboard your own authenticated Google account.');
+  }
+
+  if ((params as any).zkSecret || (params as any).zk_secret || (params as any).w || (params as any).salt) {
+    throw new Error(
+      'USER_MACHINE_SECRET_VIOLATION: Never send zk_secret, salt, or w to the backend. Generate and keep them locally on the user machine.'
+    );
+  }
+
+  const ZERO_ADDR = '0x' + '0'.repeat(64);
+  const cleanPasskeyAddress = String(params.passkeyAddress || '').trim().toLowerCase();
+  if (
+    !/^0x[0-9a-f]{64}$/.test(cleanPasskeyAddress) ||
+    cleanPasskeyAddress === ZERO_ADDR ||
+    cleanPasskeyAddress === agentAddress.toLowerCase()
+  ) {
+    throw new Error(
+      'Invalid Passkey owner address: create your Passkey profile so IIdentityV2.owner is set exclusively to your Passkey address.'
+    );
+  }
+  if (
+    !isVerifiedPasskeyBinding({
+      passkeyAddress: cleanPasskeyAddress,
+      passkeyPublicKey: params.passkeyPublicKey,
+      passkeyCredentialId: params.passkeyCredentialId,
+    })
+  ) {
+    throw new Error(
+      'PASSKEY_VERIFICATION_REQUIRED: A valid WebAuthn Passkey public key and credential ID matching passkeyAddress are required.'
+    );
+  }
+
+  const idHashLeHex = String(params.identityHashLeHex || params.identityHashHex || '')
+    .replace(/^0x/i, '')
+    .trim();
+  if (!/^[0-9a-f]{64}$/i.test(idHashLeHex)) {
+    throw new Error(
+      'USER_MACHINE_SECRET_REQUIRED: Generate your Poseidon secret locally on your device and send only its public 32-byte identityHashHex commitment.'
+    );
+  }
+  const idHashHex = '0x' + idHashLeHex.toLowerCase();
+
+  // Prevent hijacking another user's existing Gmail <-> Passkey binding
+  const existingUserRec = await getUserRecordByAddressOrEmail(cleanGmail);
+  if (
+    existingUserRec?.user_address &&
+    existingUserRec.user_address.toLowerCase() !== cleanPasskeyAddress &&
+    existingUserRec.iwallet_identity_id &&
+    !params.forceNew
+  ) {
+    // Allow if no on-chain IIdentityV2 is actually owned by that old record; otherwise keep existing Passkey owner
+    const existingChain = await fetchOnChainIWalletForAddress(existingUserRec.iwallet_identity_id).catch(() => null);
+    if (
+      existingChain?.owner &&
+      existingChain.owner.toLowerCase() !== agentAddress.toLowerCase() &&
+      existingChain.owner.toLowerCase() !== cleanPasskeyAddress
+    ) {
+      throw new Error(
+        `This Google account already owns on-chain IIdentityV2 (${existingChain.identityId}) under Passkey address ${existingChain.owner}.`
+      );
+    }
+  }
+
+  const rawUnifiedInput = (params.agentCallName || params.suinsName || params.agentName || '').trim();
+  const { cleanName: cleanUnifiedCallName, label: unifiedLabel } = normalizeUnifiedNameLabel(
+    rawUnifiedInput,
+    PLATFORM_SUINS_PARENT_DOMAIN
+  );
+  if (!cleanUnifiedCallName || unifiedLabel.length < 3) {
+    throw new Error(
+      'UNIFIED_NAME_INVALID: Please choose a unique Agent & iWallet name with at least 3 letters or numbers (e.g. Chinedu).'
+    );
+  }
+  const cleanPronunciation = (params.agentPronunciation || cleanUnifiedCallName).trim();
+  const nameCheck = await isAgentCallNameAvailable(cleanUnifiedCallName, cleanPasskeyAddress, cleanGmail);
+  if (!nameCheck.available) {
+    throw new Error(nameCheck.reason || `The name "${cleanUnifiedCallName}" is already taken.`);
+  }
+
+  const provisioned = await provisionNewIWalletAgent({
+    name: params.agentName || unifiedLabel,
+    suinsName: unifiedLabel,
+    agentCallName: cleanUnifiedCallName,
+    agentPronunciation: cleanPronunciation,
+    allowAutoSuffix: false,
+    userAddress: cleanPasskeyAddress,
+    authorizedGmail: cleanGmail,
+    budgetCapMist: params.budgetCapMist || 500_000_000n,
+    allowRecipients: [],
+    forceNew: params.forceNew,
+    clientCommitment: {
+      identityHashHex: idHashHex,
+      identityHashDec: params.identityHashDec,
+      identityHashLeHex: idHashLeHex,
+      vkBytesHex: params.vkBytesHex,
+    },
+  });
+
+  await saveUserRecordToDb({
+    userAddress: cleanPasskeyAddress,
+    gmailEmail: cleanGmail,
+    authMode: 'google-passkey',
+    iwalletAgentName: provisioned.agentName,
+    iwalletIdentityId: provisioned.identityId,
+    iwalletSuinsName: provisioned.suinsName,
+    agentCallName: cleanUnifiedCallName,
+    agentPronunciation: cleanPronunciation,
+    activePolicyId: provisioned.identityId,
+    maxBudgetSui: (Number(provisioned.budgetCapMist) / 1e9).toString(),
+    gasStationTxDigest: provisioned.suinsDigest || provisioned.createDigest,
+    preferencesJson: JSON.stringify({
+      passkeyAddress: cleanPasskeyAddress,
+      passkeyPublicKey: params.passkeyPublicKey || null,
+      passkeyCredentialId: params.passkeyCredentialId || null,
+      custodyMode: provisioned.custodyMode || 'user-machine',
+      suinsNftId: provisioned.suinsNftId || null,
+      suinsTxDigest: provisioned.suinsDigest || null,
+    }),
+  });
+
+  return {
+    status: 'success' as const,
+    authProvider: 'Google OAuth + Passkey Owner + User-Machine Poseidon ZK -> IIdentityV2',
+    custodyMode: provisioned.custodyMode || 'user-machine',
+    requiresClientZkProof: true,
+    gmail: cleanGmail,
+    passkeyAddress: cleanPasskeyAddress,
+    owner: provisioned.owner || cleanPasskeyAddress,
+    gasStationSponsorAddress: agentAddress,
+    gasStationTxDigest: provisioned.suinsDigest || provisioned.createDigest,
+    iwalletAgentName: provisioned.agentName,
+    iwalletIdentityId: provisioned.identityId,
+    iwalletIdentityHashHex: provisioned.identityHashHex,
+    iwalletSuinsName: provisioned.suinsName,
+    iwalletSuinsSubname: provisioned.suinsSubname,
+    iwalletSuinsNftId: provisioned.suinsNftId || null,
+    suinsTxDigest: provisioned.suinsDigest || null,
+    agentCallName: cleanUnifiedCallName,
+    agentPronunciation: cleanPronunciation,
+    createDigest: provisioned.createDigest,
+    policyDigest: provisioned.policyDigest,
+    onChainVerified: true,
+    fundingRuleNote: `Send SUI, USDC, or tokens directly to ${provisioned.suinsName || provisioned.identityId} from your Slush wallet or any Sui wallet.`,
+    fundingRestriction: `Send SUI, USDC, or tokens directly to ${provisioned.suinsName || provisioned.identityId} from your Slush wallet or any Sui wallet.`,
+  };
+}

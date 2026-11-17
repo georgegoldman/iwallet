@@ -1,0 +1,290 @@
+import { z } from 'zod';
+import { findPlatformNameMatches, listPlatformSubnames } from '../../suins_match.js';
+import {
+  IWALLET_PACKAGE_ID,
+  getAgentPortfolio,
+  stageIWalletReceivedCoins,
+  provisionNewIWalletAgent,
+  registerSuiNSForIWallet,
+  resolveSuiNSName,
+  findIWalletAgentStrict,
+} from '../../index.js';
+import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
+
+export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
+  defineTool({
+    name: 'get_agent_wallet_assets',
+    description:
+      `Inspects the user unique iWallet IIdentityV2 shared object (\`${IWALLET_PACKAGE_ID}::prototype\`) to check the iWallet address (\`iwalletAddress\` / \`identityId\`), Passkey owner (\`owner\`), \`.iwallet.sui\` SuiNS subdomain, and all live on-chain balances held inside the iWallet (\`staged_balances: bag::Bag\` for SUI, USDC, and all launched/custom tokens), Poseidon identity hash, and recent transfers.`,
+    schema: {
+      ownerAddress: z
+        .string()
+        .optional()
+        .describe(
+          'Optional IIdentityV2 shared object ID or agent name (defaults to the active user unique iWallet IIdentityV2 vault)'
+        ),
+    },
+    handler: async (_args, user) => {
+      try {
+        const activeIWallet = await findIWalletAgentStrict(user.address || user.gmail);
+        const resolvedOwner = activeIWallet?.identity_id || user.address || user.gmail;
+        let portfolio = await getAgentPortfolio(resolvedOwner);
+        if (portfolio.hasIWallet && portfolio.identityId && !portfolio.suinsName) {
+          await registerSuiNSForIWallet({
+            agentName: portfolio.agentName || undefined,
+            userAddress: portfolio.userOwnerAddress || resolvedOwner || undefined,
+            allowAutoSuffix: true,
+          }).catch((e) => {
+            console.warn('[iwallet.tool] Auto SuiNS link warning:', e instanceof Error ? e.message : String(e));
+          });
+          portfolio = await getAgentPortfolio(resolvedOwner);
+        }
+        return asText(portfolio);
+      } catch (error) {
+        return asError('Error fetching agent wallet assets', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'register_iwallet_suins',
+    description:
+      'Connects and registers a SuiNS `.iwallet.sui` subdomain on Sui Testnet pointing `targetAddress` directly to the agent iWallet `IIdentityV2` shared object ID so the user can fund their iWallet from their Slush wallet simply by sending SUI, USDC, or any token to the SuiNS name.',
+    schema: {
+      suinsName: z
+        .string()
+        .optional()
+        .describe(
+          'Optional desired SuiNS name (e.g. "goldman.iwallet.sui" or omitted to auto-derive from the iWallet agent name)'
+        ),
+      agentName: z
+        .string()
+        .optional()
+        .describe('Optional iWallet agent name (defaults to the connected user unique IIdentityV2 iWallet)'),
+    },
+    handler: async ({ suinsName }, user) => {
+      try {
+        const activeIWallet = await findIWalletAgentStrict(user.address || user.gmail);
+        const result = await registerSuiNSForIWallet({
+          suinsName,
+          agentName: activeIWallet?.name || undefined,
+          userAddress: user.address || undefined,
+        });
+        return asText(result);
+      } catch (error) {
+        return asError('Error connecting iWallet to SuiNS', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'resolve_suins_name',
+    description:
+      'Resolves any `.sui` or `.iwallet.sui` SuiNS domain or subname on Sui Testnet to its target `0x...` address and checks whether that address is an `IIdentityV2` iWallet shared vault.',
+    schema: {
+      suinsName: z
+        .string()
+        .describe(
+          'The SuiNS domain or subname to resolve (e.g. "goldman.iwallet.sui" or "chinoso.iwallet.sui")'
+        ),
+    },
+    handler: async ({ suinsName }) => {
+      try {
+        const resolved = await resolveSuiNSName(suinsName);
+        return asText(resolved);
+      } catch (error) {
+        return asError('Error resolving SuiNS name', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'find_platform_names',
+    description:
+      'Lists every `<name>.iwallet.sui` subdomain registered on the iWallet platform and fuzzy-matches a spoken or typed name against them, tolerating speech-to-text diction/intonation errors (e.g. "chinonso" vs "chinoso"). Use this when a recipient name is unclear or not found, then read the closest match back to the user by voice and ask for confirmation before sending. Omit `query` to list all platform subnames.',
+    schema: {
+      query: z
+        .string()
+        .optional()
+        .describe(
+          'Spoken or typed name to match (e.g. "chinonso", "chinonso.sui", "@chinoso"). Omit to list every platform subname.'
+        ),
+      limit: z.number().int().min(1).max(20).default(5).describe('Maximum matches to return'),
+    },
+    handler: async ({ query, limit }) => {
+      try {
+        if (!query || !query.trim()) {
+          const all = await listPlatformSubnames();
+          return asText({ count: all.length, subnames: all });
+        }
+        const matches = await findPlatformNameMatches(query, limit);
+        return asText({
+          query,
+          matches,
+          instruction: matches.length
+            ? 'Speak the best match to the user (name only, e.g. "Did you mean chinoso?") and WAIT for an explicit yes before calling send_asset with the full matched name.'
+            : 'No similar platform name found. Ask the user to repeat or spell the name.',
+        });
+      } catch (error) {
+        return asError('Error matching platform names', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'request_deposit_to_iwallet',
+    description:
+      'Triggered when the user asks by voice or chat how to deposit, fund, or receive SUI, USDC, or a token into their unique Agent iWallet `IIdentityV2` vault or via its connected `.iwallet.sui` SuiNS subdomain (e.g. from Slush wallet). Stages any pending coins and returns the Agent iWallet deposit address and `.iwallet.sui` subdomain.',
+    schema: {
+      asset: z
+        .string()
+        .default('SUI')
+        .describe(
+          'Asset to deposit/receive into the Agent iWallet vault: "SUI", "USDC", or a launched token symbol (e.g. "GOLDMAN", "PEPE")'
+        ),
+      amount: z
+        .union([z.number(), z.string()])
+        .default(0.1)
+        .describe('Human-readable amount to deposit into the Agent iWallet vault'),
+      suinsName: z.string().optional().describe('Optional `.iwallet.sui` SuiNS name of the iWallet to fund'),
+      agentName: z.string().optional().describe('Optional unique bot name for this user'),
+    },
+    handler: async ({ asset, amount, suinsName }, user) => {
+      try {
+        const userAddress = user.address;
+        const activeIWallet = await findIWalletAgentStrict(userAddress || user.gmail);
+        const resolvedAgentName = activeIWallet?.name || undefined;
+        let lookupTarget = resolvedAgentName || userAddress || user.gmail || undefined;
+        if (suinsName && suinsName.trim()) {
+          const resolved = await resolveSuiNSName(suinsName.trim()).catch(() => null);
+          if (resolved?.found && resolved.targetAddress) {
+            lookupTarget = resolved.targetAddress;
+          }
+        }
+        let portfolio = await getAgentPortfolio(lookupTarget);
+        if (!portfolio.hasIWallet || !portfolio.identityId) {
+          const provisioned = await provisionNewIWalletAgent({
+            name: resolvedAgentName,
+            suinsName,
+            userAddress: userAddress || undefined,
+            authorizedGmail: user.gmail || undefined,
+            budgetCapMist: 500_000_000n,
+          });
+          portfolio = await getAgentPortfolio(provisioned.agentName);
+        } else if (!portfolio.suinsName) {
+          await registerSuiNSForIWallet({
+            suinsName,
+            agentName: portfolio.agentName || undefined,
+            userAddress: userAddress || undefined,
+            allowAutoSuffix: true,
+          }).catch((e) => {
+            console.warn('[iwallet.tool] SuiNS link warning:', e instanceof Error ? e.message : String(e));
+          });
+          portfolio = await getAgentPortfolio(portfolio.identityId);
+        }
+        await stageIWalletReceivedCoins({ agentName: portfolio.agentName || undefined }).catch(
+          () => null
+        );
+
+        return asText({
+          status: 'ready_for_deposit',
+          action: 'DEPOSIT_TO_IWALLET',
+          asset: String(asset || 'SUI').toUpperCase(),
+          amount: String(amount ?? 0.1),
+          agentName: portfolio.agentName,
+          suinsName: portfolio.suinsName,
+          suinsSubname: portfolio.suinsSubname,
+          identityId: portfolio.identityId,
+          iwalletAddress: portfolio.identityId,
+          identityHashHex: portfolio.identityHashHex,
+          owner: portfolio.owner,
+          userAddress,
+          message: `Send ${amount} ${String(asset || 'SUI').toUpperCase()} directly from your Slush wallet to your Agent iWallet SuiNS subdomain (${portfolio.suinsName || portfolio.identityId}) or IIdentityV2 address (${portfolio.identityId}).`,
+        });
+      } catch (error) {
+        return asError('Error preparing deposit to iWallet', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'create_agent_iwallet',
+    description:
+      'Provisions a brand-new, unique iWallet `IIdentityV2` Vault (`prototype::create_iidentity_for_owner_v2`) with `owner` set strictly to the user Passkey Sui address (`passkeyAddress != relayer`). When `identityHashLeHex` from the user device is passed, zero Poseidon secrets exist on the server. Assigns `<name>.iwallet.sui` directly to `identityId`.',
+    schema: {
+      agentName: z
+        .string()
+        .optional()
+        .describe('Unique name for the user Agent iWallet (e.g. "goldman")'),
+      suinsName: z
+        .string()
+        .optional()
+        .describe('Optional desired SuiNS subdomain for the iWallet'),
+      passkeyAddress: z
+        .string()
+        .optional()
+        .describe('User Passkey Sui address (0x...) that will own IIdentityV2 on-chain'),
+      identityHashHex: z
+        .string()
+        .optional()
+        .describe('Client-computed 32-byte Poseidon identity_hash hex commitment (0x...)'),
+      identityHashLeHex: z
+        .string()
+        .optional()
+        .describe('Client-computed 32-byte little-endian Poseidon identity_hash hex'),
+      identityHashDec: z
+        .string()
+        .optional()
+        .describe('Client-computed decimal Poseidon identity_hash field string'),
+      vkBytesHex: z
+        .string()
+        .optional()
+        .describe('Optional serialized Arkworks BN254 verifying key bytes hex'),
+      budgetCapSui: z
+        .number()
+        .default(0.5)
+        .describe('Spending cap in SUI for the bot policy (default 0.5 SUI)'),
+    },
+    handler: async (
+      {
+        agentName,
+        suinsName,
+        passkeyAddress,
+        identityHashHex,
+        identityHashLeHex,
+        identityHashDec,
+        vkBytesHex,
+        budgetCapSui,
+      },
+      user
+    ) => {
+      try {
+        const resolvedOwner = (passkeyAddress || user.address || '').trim();
+        const budgetCapMist = BigInt(Math.floor(Number(budgetCapSui || 0.5) * 1_000_000_000));
+        const leHex = (identityHashLeHex || identityHashHex || '').replace(/^0x/i, '').trim();
+        if (!/^[0-9a-f]{64}$/i.test(leHex)) {
+          throw new Error(
+            'USER_MACHINE_SECRET_REQUIRED: Complete onboarding from the browser UI so your Poseidon secret stays on your device and only identityHashLeHex is sent to the server.'
+          );
+        }
+        const result = await provisionNewIWalletAgent({
+          name: agentName,
+          suinsName,
+          userAddress: resolvedOwner,
+          authorizedGmail: user.gmail,
+          budgetCapMist,
+          allowRecipients: [],
+          clientCommitment: {
+            identityHashHex: '0x' + leHex.toLowerCase(),
+            identityHashLeHex: leHex.toLowerCase(),
+            identityHashDec,
+            vkBytesHex,
+          },
+        });
+        return asText(result);
+      } catch (error) {
+        return asError('Error provisioning unique iWallet account', error);
+      }
+    },
+  }),
+];

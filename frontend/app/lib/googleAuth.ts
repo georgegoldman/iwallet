@@ -1,0 +1,1066 @@
+'use client';
+
+import {
+  BrowserPasskeyProvider,
+  findCommonPublicKey,
+  PasskeyKeypair,
+  PasskeyPublicKey,
+  type PasskeyProvider,
+} from '@mysten/sui/keypairs/passkey';
+import {
+  backendFetch,
+  clearBackendSession,
+  getStoredBackendSessionUser,
+  hasActiveGoogleAuthSession,
+  storeSession,
+} from './backendFetch';
+import {
+  bindLocalZkSecretToIdentityId,
+  generateClientPoseidonIdentity,
+  saveLocalZkSecret,
+} from './zkClient';
+
+const RAW_BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001';
+const LOCAL_BACKEND_URL = RAW_BACKEND_URL.replace('localhost:3005', 'localhost:3001').replace(
+  /\/$/,
+  ''
+);
+
+/**
+ * Resolves the API base URL at runtime:
+ * - When NEXT_PUBLIC_BACKEND_URL is an explicit HTTPS deployment URL (e.g. Railway),
+ *   call it directly from the browser to avoid serverless proxy timeouts on Vercel.
+ * - Otherwise over HTTPS/non-localhost tunnels (e.g. local Cloudflare tunnel), use
+ *   `window.location.origin` so Next.js fallback rewrites avoid Mixed Content errors.
+ * - On `http://localhost:3000`, preserves direct calls to `:3001`.
+ */
+export function getBackendBaseUrl(): string {
+  if (/^https:\/\//i.test(LOCAL_BACKEND_URL)) {
+    return LOCAL_BACKEND_URL;
+  }
+  if (typeof window !== 'undefined') {
+    const h = window.location.hostname;
+    if (window.location.protocol === 'https:' || (h !== 'localhost' && h !== '127.0.0.1')) {
+      return window.location.origin;
+    }
+  }
+  return LOCAL_BACKEND_URL;
+}
+const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '';
+export const SUINS_PARENT_DOMAIN = (
+  process.env.NEXT_PUBLIC_SUINS_PARENT_DOMAIN || 'iwallet.sui'
+)
+  .trim()
+  .toLowerCase()
+  .replace(/^\.+/, '');
+
+/**
+ * Derives the canonical SuiNS subdomain label (`[a-z0-9-]`) from a single
+ * unified person-like Agent & iWallet name (e.g., `"Chinedu"` -> `"chinedu"`).
+ */
+export function deriveUnifiedSuiNSLabel(rawName: string): string {
+  const clean = (rawName || '').trim().toLowerCase().replace(/^@/, '');
+  const escapedParent = SUINS_PARENT_DOMAIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return clean
+    .replace(new RegExp(`\\.${escapedParent}$`, 'i'), '')
+    .replace(/\.iwallet\.sui$/i, '')
+    .replace(/\.sui$/i, '')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 62);
+}
+
+export interface ActivePolicySummary {
+  budgetCapMist: string;
+  budgetCapSui: number;
+  amountSpentMist: string;
+  amountSpentSui: number;
+  remainingMist: string;
+  allowRecipients: string[];
+  expirationMs: number;
+  isExpired: boolean;
+}
+
+export interface OnChainIWalletVerification {
+  address: string;
+  onChainVerified: boolean;
+  objectType: string | null;
+  version: number | null;
+  agentName: string | null;
+  owner?: string | null;
+  identityHashHex: string | null;
+  activePolicy: ActivePolicySummary | null;
+  stagedMist?: string;
+  receivingMist?: string;
+  mist: string;
+  sui: number;
+  formattedSui: string;
+}
+
+export interface GoogleAuthSession {
+  gmail: string;
+  googleSub?: string | null;
+  googleName?: string | null;
+  googlePicture?: string | null;
+  passkeyAddress?: string | null;
+  passkeyPublicKey?: string | null;
+  passkeyCredentialId?: string | null;
+  iwalletAgentName?: string | null;
+  iwalletIdentityId?: string | null;
+  iwalletObjectType?: string | null;
+  iwalletIdentityHashHex?: string | null;
+  iwalletSuinsName?: string | null;
+  iwalletSuinsNftId?: string | null;
+  suinsExplorerUrl?: string | null;
+  suinsTxDigest?: string | null;
+  custodyMode?: 'user-machine' | 'local-cli' | 'legacy-server' | null;
+  requiresClientZkProof?: boolean;
+  activePolicy?: ActivePolicySummary | null;
+  onChainVerified?: boolean;
+  agentCallName?: string | null;
+  agentPronunciation?: string | null;
+  gasStationTxDigest?: string | null;
+  authMode: 'google_oauth';
+}
+
+const STORAGE_KEYS = {
+  GMAIL: 'iwallet_google_gmail',
+  GOOGLE_SUB: 'iwallet_google_sub',
+  GOOGLE_NAME: 'iwallet_google_name',
+  GOOGLE_PICTURE: 'iwallet_google_picture',
+  PASSKEY_ADDRESS: 'iwallet_passkey_address',
+  PASSKEY_PUBKEY: 'iwallet_passkey_pubkey',
+  PASSKEY_CRED_ID: 'iwallet_passkey_cred_id',
+  IWALLET_ID: 'iwallet_identity_id',
+  IWALLET_NAME: 'iwallet_agent_name',
+  IWALLET_OBJECT_TYPE: 'iwallet_identity_object_type',
+  IWALLET_HASH_HEX: 'iwallet_identity_hash_hex',
+  IWALLET_POLICY_JSON: 'iwallet_identity_active_policy',
+  IWALLET_VERIFIED: 'iwallet_identity_onchain_verified',
+  IWALLET_SUINS: 'iwallet_suins_name',
+  SUINS_NFT_ID: 'iwallet_suins_nft_id',
+  SUINS_EXPLORER_URL: 'iwallet_suins_explorer_url',
+  SUINS_TX_DIGEST: 'iwallet_suins_tx_digest',
+  CUSTODY_MODE: 'iwallet_custody_mode',
+  REQUIRES_CLIENT_PROOF: 'iwallet_requires_client_proof',
+  AGENT_CALL_NAME: 'iwallet_agent_call_name',
+  AGENT_PRONUNCIATION: 'iwallet_agent_pronunciation',
+  GAS_DIGEST: 'iwallet_gas_digest',
+  AUTH_MODE: 'iwallet_auth_mode',
+  JWT: 'iwallet_google_id_token',
+};
+
+interface GoogleJwtClaims {
+  email?: string;
+  email_verified?: boolean;
+  sub?: string;
+  name?: string;
+  picture?: string;
+}
+
+function decodeGoogleIdToken(jwt: string): GoogleJwtClaims {
+  const parts = jwt.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Invalid Google ID token format');
+  }
+  const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+  const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  const json = new TextDecoder().decode(bytes);
+  return JSON.parse(json) as GoogleJwtClaims;
+}
+
+function readJwtClaims(): GoogleJwtClaims | null {
+  if (typeof window === 'undefined') return null;
+  const rawJwt =
+    localStorage.getItem(STORAGE_KEYS.JWT) || sessionStorage.getItem(STORAGE_KEYS.JWT);
+  if (!rawJwt) return null;
+  try {
+    return decodeGoogleIdToken(rawJwt);
+  } catch {
+    return null;
+  }
+}
+
+export function isValidPasskeyCredential(
+  params?: {
+    passkeyAddress?: string | null;
+    passkeyPublicKey?: string | null;
+    passkeyCredentialId?: string | null;
+  } | null
+): boolean {
+  if (!params) return false;
+  const addr = (params.passkeyAddress || '').trim().toLowerCase();
+  const pub = (params.passkeyPublicKey || '').trim();
+  const credId = (params.passkeyCredentialId || '').trim();
+  if (!/^0x[0-9a-f]{64}$/.test(addr) || !pub || !credId) return false;
+  try {
+    return new PasskeyPublicKey(pub).toSuiAddress().toLowerCase() === addr;
+  } catch {
+    return false;
+  }
+}
+
+export function isGoogleOAuthClientConfigured(): boolean {
+  return Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_ID.trim().length > 5);
+}
+
+/**
+ * Queries Sui Testnet GraphQL via `/api/balance` to verify directly on-chain that `identityId`
+ * is a live `::prototype::IIdentityV2` Move object and read its metadata, `owner`, and SUI balance.
+ */
+export async function verifyIIdentityOnChain(
+  identityId: string
+): Promise<OnChainIWalletVerification | null> {
+  if (!identityId || !identityId.trim().startsWith('0x')) return null;
+  try {
+    const res = await fetch(
+      `/api/balance?address=${encodeURIComponent(identityId.trim())}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || data.error) return null;
+    return {
+      address: String(data.address || identityId),
+      onChainVerified: Boolean(data.onChainVerified),
+      objectType: data.objectType || null,
+      version: typeof data.version === 'number' ? data.version : null,
+      agentName: data.agentName || null,
+      owner: data.owner || null,
+      identityHashHex: data.identityHashHex || null,
+      activePolicy: data.activePolicy || null,
+      stagedMist: data.stagedMist,
+      receivingMist: data.receivingMist,
+      mist: String(data.mist || '0'),
+      sui: Number(data.sui || 0),
+      formattedSui: String(data.formattedSui || '0.00'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the persisted Google OAuth + Passkey + `IIdentityV2` session from `localStorage`.
+ * Never expires or clears `localStorage` automatically unless the user clicks Sign Out.
+ */
+export function getStoredGoogleSession(): GoogleAuthSession | null {
+  if (typeof window === 'undefined') return null;
+  if (!hasActiveGoogleAuthSession()) {
+    return null;
+  }
+
+  const jwtClaims = readJwtClaims();
+  const backendUser = getStoredBackendSessionUser();
+
+  const gmail = (
+    jwtClaims?.email ||
+    backendUser?.gmail ||
+    localStorage.getItem(STORAGE_KEYS.GMAIL) ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (!gmail || !gmail.includes('@')) return null;
+
+  const rawIdentityId = (
+    localStorage.getItem(STORAGE_KEYS.IWALLET_ID) ||
+    backendUser?.agentId ||
+    ''
+  ).trim();
+  const validIdentityId =
+    rawIdentityId && rawIdentityId.startsWith('0x') ? rawIdentityId.toLowerCase() : null;
+
+  const rawPasskey = (
+    localStorage.getItem(STORAGE_KEYS.PASSKEY_ADDRESS) ||
+    (backendUser?.address && backendUser.address !== validIdentityId ? backendUser.address : '') ||
+    ''
+  ).trim();
+  const storedPubKey = localStorage.getItem(STORAGE_KEYS.PASSKEY_PUBKEY) || null;
+  const storedCredId = localStorage.getItem(STORAGE_KEYS.PASSKEY_CRED_ID) || null;
+  const candidatePasskeyAddress =
+    rawPasskey && /^0x[0-9a-f]{64}$/i.test(rawPasskey) ? rawPasskey.toLowerCase() : null;
+  const passkeyVerified = isValidPasskeyCredential({
+    passkeyAddress: candidatePasskeyAddress,
+    passkeyPublicKey: storedPubKey,
+    passkeyCredentialId: storedCredId,
+  });
+  const validPasskeyAddress = passkeyVerified ? candidatePasskeyAddress : null;
+  const validPasskeyPublicKey = passkeyVerified ? storedPubKey : null;
+  const validPasskeyCredentialId = passkeyVerified ? storedCredId : null;
+
+  const rawSuins = localStorage.getItem(STORAGE_KEYS.IWALLET_SUINS) || null;
+  const validSuins =
+    rawSuins && rawSuins.toLowerCase().endsWith(`.${SUINS_PARENT_DOMAIN}`) ? rawSuins : null;
+
+  let activePolicy: ActivePolicySummary | null = null;
+  const rawPolicy = localStorage.getItem(STORAGE_KEYS.IWALLET_POLICY_JSON);
+  if (rawPolicy) {
+    try {
+      activePolicy = JSON.parse(rawPolicy) as ActivePolicySummary;
+    } catch {
+      activePolicy = null;
+    }
+  }
+
+  const verifiedFlag = localStorage.getItem(STORAGE_KEYS.IWALLET_VERIFIED);
+  const onChainVerified =
+    passkeyVerified && validIdentityId !== null
+      ? verifiedFlag === null
+        ? undefined
+        : verifiedFlag === 'true'
+      : false;
+  const hasVerifiedVault = passkeyVerified && validIdentityId !== null && onChainVerified !== false;
+  const scopedSuins = hasVerifiedVault ? validSuins : null;
+
+  return {
+    gmail,
+    googleSub: jwtClaims?.sub || localStorage.getItem(STORAGE_KEYS.GOOGLE_SUB) || null,
+    googleName:
+      jwtClaims?.name ||
+      backendUser?.name ||
+      localStorage.getItem(STORAGE_KEYS.GOOGLE_NAME) ||
+      null,
+    googlePicture:
+      jwtClaims?.picture ||
+      backendUser?.picture ||
+      localStorage.getItem(STORAGE_KEYS.GOOGLE_PICTURE) ||
+      null,
+    passkeyAddress: validPasskeyAddress,
+    passkeyPublicKey: validPasskeyPublicKey,
+    passkeyCredentialId: validPasskeyCredentialId,
+    iwalletIdentityId: hasVerifiedVault ? validIdentityId : null,
+    iwalletAgentName: hasVerifiedVault
+      ? localStorage.getItem(STORAGE_KEYS.IWALLET_NAME) || backendUser?.agentName || null
+      : null,
+    iwalletObjectType: hasVerifiedVault
+      ? localStorage.getItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE) || null
+      : null,
+    iwalletIdentityHashHex: hasVerifiedVault
+      ? localStorage.getItem(STORAGE_KEYS.IWALLET_HASH_HEX) || null
+      : null,
+    iwalletSuinsName: scopedSuins,
+    iwalletSuinsNftId: scopedSuins ? localStorage.getItem(STORAGE_KEYS.SUINS_NFT_ID) : null,
+    suinsExplorerUrl: scopedSuins ? localStorage.getItem(STORAGE_KEYS.SUINS_EXPLORER_URL) : null,
+    suinsTxDigest: scopedSuins ? localStorage.getItem(STORAGE_KEYS.SUINS_TX_DIGEST) : null,
+    custodyMode: hasVerifiedVault
+      ? (localStorage.getItem(STORAGE_KEYS.CUSTODY_MODE) as GoogleAuthSession['custodyMode']) ||
+        null
+      : null,
+    requiresClientZkProof: hasVerifiedVault
+      ? localStorage.getItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF) === 'true'
+      : false,
+    activePolicy: hasVerifiedVault ? activePolicy : null,
+    onChainVerified: Boolean(hasVerifiedVault && onChainVerified),
+    agentCallName: hasVerifiedVault ? localStorage.getItem(STORAGE_KEYS.AGENT_CALL_NAME) || null : null,
+    agentPronunciation: hasVerifiedVault
+      ? localStorage.getItem(STORAGE_KEYS.AGENT_PRONUNCIATION) || null
+      : null,
+    gasStationTxDigest: scopedSuins ? localStorage.getItem(STORAGE_KEYS.GAS_DIGEST) : null,
+    authMode: 'google_oauth',
+  };
+}
+
+export function saveGoogleSession(session: GoogleAuthSession): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(STORAGE_KEYS.GMAIL, session.gmail);
+  localStorage.setItem(STORAGE_KEYS.AUTH_MODE, 'google_oauth');
+
+  if (session.googleSub) {
+    localStorage.setItem(STORAGE_KEYS.GOOGLE_SUB, session.googleSub);
+  }
+  if (session.googleName) {
+    localStorage.setItem(STORAGE_KEYS.GOOGLE_NAME, session.googleName);
+  }
+  if (session.googlePicture) {
+    localStorage.setItem(STORAGE_KEYS.GOOGLE_PICTURE, session.googlePicture);
+  }
+
+  if (session.passkeyAddress && /^0x[0-9a-f]{64}$/i.test(session.passkeyAddress)) {
+    localStorage.setItem(STORAGE_KEYS.PASSKEY_ADDRESS, session.passkeyAddress.toLowerCase());
+  } else if (session.passkeyAddress === null) {
+    localStorage.removeItem(STORAGE_KEYS.PASSKEY_ADDRESS);
+  }
+
+  if (session.passkeyPublicKey) {
+    localStorage.setItem(STORAGE_KEYS.PASSKEY_PUBKEY, session.passkeyPublicKey);
+  } else if (session.passkeyPublicKey === null) {
+    localStorage.removeItem(STORAGE_KEYS.PASSKEY_PUBKEY);
+  }
+
+  if (session.passkeyCredentialId) {
+    localStorage.setItem(STORAGE_KEYS.PASSKEY_CRED_ID, session.passkeyCredentialId);
+  } else if (session.passkeyCredentialId === null) {
+    localStorage.removeItem(STORAGE_KEYS.PASSKEY_CRED_ID);
+  }
+
+  if (session.iwalletIdentityId && session.iwalletIdentityId.startsWith('0x')) {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_ID, session.iwalletIdentityId.toLowerCase());
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.IWALLET_ID);
+  }
+
+  if (session.iwalletAgentName) {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_NAME, session.iwalletAgentName);
+  } else if (session.iwalletAgentName === null) {
+    localStorage.removeItem(STORAGE_KEYS.IWALLET_NAME);
+  }
+
+  if (session.iwalletObjectType) {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE, session.iwalletObjectType);
+  } else if (session.iwalletObjectType === null) {
+    localStorage.removeItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE);
+  }
+
+  if (session.iwalletIdentityHashHex) {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_HASH_HEX, session.iwalletIdentityHashHex);
+  } else if (session.iwalletIdentityHashHex === null) {
+    localStorage.removeItem(STORAGE_KEYS.IWALLET_HASH_HEX);
+  }
+
+  if (session.activePolicy) {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_POLICY_JSON, JSON.stringify(session.activePolicy));
+  } else if (session.activePolicy === null) {
+    localStorage.removeItem(STORAGE_KEYS.IWALLET_POLICY_JSON);
+  }
+
+  if (typeof session.onChainVerified === 'boolean') {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_VERIFIED, String(session.onChainVerified));
+  }
+
+  if (
+    session.iwalletSuinsName &&
+    session.iwalletSuinsName.toLowerCase().endsWith(`.${SUINS_PARENT_DOMAIN}`)
+  ) {
+    localStorage.setItem(STORAGE_KEYS.IWALLET_SUINS, session.iwalletSuinsName);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.IWALLET_SUINS);
+  }
+
+  if (session.iwalletSuinsNftId) {
+    localStorage.setItem(STORAGE_KEYS.SUINS_NFT_ID, session.iwalletSuinsNftId);
+  } else if (session.iwalletSuinsNftId === null) {
+    localStorage.removeItem(STORAGE_KEYS.SUINS_NFT_ID);
+  }
+
+  if (session.suinsExplorerUrl) {
+    localStorage.setItem(STORAGE_KEYS.SUINS_EXPLORER_URL, session.suinsExplorerUrl);
+  } else if (session.suinsExplorerUrl === null) {
+    localStorage.removeItem(STORAGE_KEYS.SUINS_EXPLORER_URL);
+  }
+
+  if (session.suinsTxDigest) {
+    localStorage.setItem(STORAGE_KEYS.SUINS_TX_DIGEST, session.suinsTxDigest);
+  } else if (session.suinsTxDigest === null) {
+    localStorage.removeItem(STORAGE_KEYS.SUINS_TX_DIGEST);
+  }
+
+  if (session.custodyMode) {
+    localStorage.setItem(STORAGE_KEYS.CUSTODY_MODE, session.custodyMode);
+  } else if (session.custodyMode === null) {
+    localStorage.removeItem(STORAGE_KEYS.CUSTODY_MODE);
+  }
+
+  if (typeof session.requiresClientZkProof === 'boolean') {
+    localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, String(session.requiresClientZkProof));
+  } else if (session.custodyMode === 'user-machine') {
+    localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, 'true');
+  }
+
+  if (session.agentCallName && session.agentCallName.trim()) {
+    localStorage.setItem(STORAGE_KEYS.AGENT_CALL_NAME, session.agentCallName.trim());
+  } else if (session.agentCallName === null) {
+    localStorage.removeItem(STORAGE_KEYS.AGENT_CALL_NAME);
+  }
+
+  if (session.agentPronunciation && session.agentPronunciation.trim()) {
+    localStorage.setItem(STORAGE_KEYS.AGENT_PRONUNCIATION, session.agentPronunciation.trim());
+  } else if (session.agentPronunciation === null) {
+    localStorage.removeItem(STORAGE_KEYS.AGENT_PRONUNCIATION);
+  }
+
+  if (session.gasStationTxDigest && session.iwalletSuinsName) {
+    localStorage.setItem(STORAGE_KEYS.GAS_DIGEST, session.gasStationTxDigest);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.GAS_DIGEST);
+  }
+
+  window.dispatchEvent(new CustomEvent('iwallet-session-changed', { detail: { session } }));
+
+  if (
+    isValidPasskeyCredential(session) &&
+    session.iwalletIdentityId &&
+    session.iwalletIdentityId.startsWith('0x')
+  ) {
+    backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userAddress: session.passkeyAddress,
+        gmail: session.gmail || '',
+        authMode: 'google-passkey',
+        iwalletAgentName: session.iwalletAgentName || '',
+        iwalletIdentityId: session.iwalletIdentityId || '',
+        iwalletSuinsName: session.iwalletSuinsName || '',
+        agentCallName: session.agentCallName || '',
+        agentPronunciation: session.agentPronunciation || '',
+        gasStationTxDigest: session.gasStationTxDigest || '',
+      }),
+    }).catch(() => {});
+  }
+}
+
+export function clearGoogleSession(): void {
+  if (typeof window === 'undefined') return;
+  clearBackendSession();
+  Object.values(STORAGE_KEYS).forEach((k) => {
+    localStorage.removeItem(k);
+    sessionStorage.removeItem(k);
+  });
+  window.dispatchEvent(new CustomEvent('iwallet-session-changed', { detail: { session: null } }));
+}
+
+function resolveWebAuthnRpId(): string {
+  return (process.env.NEXT_PUBLIC_WEBAUTHN_RP_ID || window.location.hostname).trim();
+}
+
+function formatWebAuthnError(err: unknown, mode: 'create' | 'recover'): Error {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const name = err instanceof Error ? err.name : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this site';
+  if (name === 'NotAllowedError' || /timed out|not allowed/i.test(msg)) {
+    if (mode === 'recover') {
+      return new Error(
+        `No matching Passkey was signed or found on that device for "${host}". If you haven't created a Passkey on this exact domain yet, enter your name below and click "Create Passkey & Claim Name".`
+      );
+    }
+    return new Error(
+      `Passkey creation was cancelled or timed out on "${host}". Try clicking "Create Passkey & Claim Name" again and confirm Face ID / Touch ID / device unlock within 3 minutes.`
+    );
+  }
+  if (name === 'SecurityError') {
+    return new Error(
+      `Passkey blocked by origin security policy for "${host}". Access the app over https:// (tunnel/domain) or http://localhost.`
+    );
+  }
+  if (/No unique public key found/i.test(msg)) {
+    return new Error(
+      'Passkey recovery requires choosing the same Passkey twice (the second verification did not match).'
+    );
+  }
+  return err instanceof Error ? err : new Error(msg || 'WebAuthn Passkey operation failed.');
+}
+
+/**
+ * Creates a non-custodial Sui Passkey profile on the user's device via `@mysten/sui/keypairs/passkey`.
+ * Its ONLY purpose is generating the user's `passkeyAddress` (`0x...`) for `IIdentityV2.owner`
+ * so the user retains exclusive owner recovery rights and the Agent/Relayer never holds `owner`.
+ */
+export async function createPasskeyUserProfile(
+  gmail: string,
+  displayName?: string | null
+): Promise<{
+  passkeyAddress: string;
+  passkeyPublicKey: string;
+  passkeyCredentialId: string | null;
+}> {
+  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+    throw new Error(
+      'WebAuthn Passkeys are not supported in this browser context. Use Chrome, Edge, Brave, or Safari on HTTPS/localhost to create your Passkey owner address.'
+    );
+  }
+
+  let capturedCredentialId: string | null = null;
+  const rawProvider = new BrowserPasskeyProvider('iWallet', {
+    rp: {
+      name: 'iWallet',
+      id: resolveWebAuthnRpId(),
+    },
+    user: {
+      name: gmail,
+      displayName: displayName || gmail,
+    },
+    timeout: 180_000,
+    authenticatorSelection: {
+      authenticatorAttachment: undefined,
+      residentKey: 'required',
+      requireResidentKey: true,
+      userVerification: 'preferred',
+    },
+  });
+
+  const wrappedProvider: PasskeyProvider = {
+    create: async () => {
+      const cred = await rawProvider.create();
+      capturedCredentialId = (cred as unknown as { id?: string })?.id || null;
+      return cred;
+    },
+    get: (challenge) => rawProvider.get(challenge),
+  };
+
+  let passkeyPair: PasskeyKeypair;
+  try {
+    passkeyPair = await PasskeyKeypair.getPasskeyInstance(wrappedProvider);
+  } catch (err) {
+    throw formatWebAuthnError(err, 'create');
+  }
+  const publicKey = passkeyPair.getPublicKey();
+  const passkeyAddress = publicKey.toSuiAddress().toLowerCase();
+  const passkeyPublicKey = publicKey.toBase64();
+  if (!capturedCredentialId) {
+    throw new Error('WebAuthn did not return a Passkey credential ID.');
+  }
+
+  localStorage.setItem(STORAGE_KEYS.PASSKEY_ADDRESS, passkeyAddress);
+  localStorage.setItem(STORAGE_KEYS.PASSKEY_PUBKEY, passkeyPublicKey);
+  localStorage.setItem(STORAGE_KEYS.PASSKEY_CRED_ID, capturedCredentialId);
+
+  return {
+    passkeyAddress,
+    passkeyPublicKey,
+    passkeyCredentialId: capturedCredentialId,
+  };
+}
+
+/**
+ * Recovers an existing browser WebAuthn Passkey via `PasskeyKeypair.signAndRecover`
+ * (`navigator.credentials.get`) so returning users can re-bind a previously created device Passkey.
+ */
+export async function recoverPasskeyUserProfile(
+  expectedPasskeyPublicKey?: string | null
+): Promise<{
+  passkeyAddress: string;
+  passkeyPublicKey: string;
+  passkeyCredentialId: string;
+}> {
+  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+    throw new Error(
+      'WebAuthn Passkeys are not supported in this browser context. Use Chrome, Edge, Brave, or Safari on HTTPS/localhost to recover your Passkey.'
+    );
+  }
+
+  let capturedCredentialId: string | null = null;
+  const rawProvider = new BrowserPasskeyProvider('iWallet', {
+    rp: {
+      name: 'iWallet',
+      id: resolveWebAuthnRpId(),
+    },
+    timeout: 180_000,
+    authenticatorSelection: {
+      userVerification: 'preferred',
+    },
+  });
+
+  const wrappedProvider: PasskeyProvider = {
+    create: () => rawProvider.create(),
+    get: async (challenge) => {
+      const cred = await rawProvider.get(challenge);
+      const id = (cred as unknown as { id?: string })?.id || null;
+      if (id) capturedCredentialId = id;
+      return cred;
+    },
+  };
+
+  let recoveredPk: { toSuiAddress(): string; toBase64(): string } | null = null;
+  try {
+    const msg1 = crypto.getRandomValues(new Uint8Array(32));
+    const candidates1 = await PasskeyKeypair.signAndRecover(wrappedProvider, msg1);
+
+    if (expectedPasskeyPublicKey?.trim()) {
+      const target = expectedPasskeyPublicKey.trim();
+      recoveredPk = candidates1.find((pk) => pk.toBase64() === target) || null;
+      if (!recoveredPk) {
+        throw new Error(
+          'Selected Passkey does not match the Passkey public key registered for this account.'
+        );
+      }
+    } else {
+      const msg2 = crypto.getRandomValues(new Uint8Array(32));
+      const candidates2 = await PasskeyKeypair.signAndRecover(wrappedProvider, msg2);
+      recoveredPk = findCommonPublicKey(candidates1, candidates2);
+    }
+  } catch (err) {
+    throw formatWebAuthnError(err, 'recover');
+  }
+
+  const passkeyAddress = recoveredPk.toSuiAddress().toLowerCase();
+  const passkeyPublicKey = recoveredPk.toBase64();
+  if (!capturedCredentialId) {
+    throw new Error('WebAuthn recovery did not return a Passkey credential ID.');
+  }
+
+  localStorage.setItem(STORAGE_KEYS.PASSKEY_ADDRESS, passkeyAddress);
+  localStorage.setItem(STORAGE_KEYS.PASSKEY_PUBKEY, passkeyPublicKey);
+  localStorage.setItem(STORAGE_KEYS.PASSKEY_CRED_ID, capturedCredentialId);
+
+  return {
+    passkeyAddress,
+    passkeyPublicKey,
+    passkeyCredentialId: capturedCredentialId,
+  };
+}
+
+/**
+ * Starts the standard Google OAuth 2.0 `id_token` redirect flow (`openid email profile`).
+ */
+export async function startGoogleOAuthRedirect(): Promise<void> {
+  if (!GOOGLE_CLIENT_ID) {
+    throw new Error('NEXT_PUBLIC_GOOGLE_CLIENT_ID is not set');
+  }
+
+  const randomBytes = new Uint8Array(16);
+  crypto.getRandomValues(randomBytes);
+  const nonce = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const redirectUri = `${window.location.origin}/auth/callback`;
+  const params = new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: redirectUri,
+    response_type: 'id_token',
+    scope: 'openid email profile',
+    nonce,
+    prompt: 'select_account',
+  });
+
+  window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+/**
+ * Processes the Google OAuth `#id_token=...` callback, exchanges the signed JWT for a 30-day
+ * backend session stored in `localStorage`, and checks for an existing on-chain `IIdentityV2`.
+ */
+export async function processGoogleOAuthCallbackHash(hashString?: string) {
+  const rawHash = (hashString ?? window.location.hash).replace(/^#/, '');
+  const urlParams = new URLSearchParams(rawHash);
+  const jwt = urlParams.get('id_token');
+  if (!jwt) {
+    throw new Error('No id_token found in Google OAuth callback URL');
+  }
+
+  const decoded = decodeGoogleIdToken(jwt);
+  if (!decoded.email || decoded.email_verified === false) {
+    throw new Error('Google OAuth token does not contain a verified email address');
+  }
+
+  const gmail = decoded.email.trim().toLowerCase();
+  const googleSub = decoded.sub ? String(decoded.sub) : null;
+  const googleName = decoded.name ? String(decoded.name).trim() : null;
+  const googlePicture = decoded.picture ? String(decoded.picture).trim() : null;
+
+  localStorage.setItem(STORAGE_KEYS.JWT, jwt);
+  sessionStorage.setItem(STORAGE_KEYS.JWT, jwt);
+  localStorage.setItem(STORAGE_KEYS.GMAIL, gmail);
+  if (googleSub) localStorage.setItem(STORAGE_KEYS.GOOGLE_SUB, googleSub);
+  if (googleName) localStorage.setItem(STORAGE_KEYS.GOOGLE_NAME, googleName);
+  if (googlePicture) localStorage.setItem(STORAGE_KEYS.GOOGLE_PICTURE, googlePicture);
+
+  try {
+    const checkRes = await backendFetch(`${getBackendBaseUrl()}/api/user-account`);
+    if (checkRes.ok) {
+      const checkData = await checkRes.json();
+      if (
+        checkData?.ok &&
+        checkData.exists &&
+        checkData.onChainVerified &&
+        checkData.account?.iwalletIdentityId
+      ) {
+        const candidateId = String(checkData.account.iwalletIdentityId).toLowerCase();
+        const chainCheck = await verifyIIdentityOnChain(candidateId);
+        const verifiedOnChain = chainCheck ? chainCheck.onChainVerified : true;
+
+        if (verifiedOnChain && isValidPasskeyCredential(checkData.account)) {
+          const restoredSession: GoogleAuthSession = {
+            gmail: checkData.account.gmail || gmail,
+            googleSub,
+            googleName: checkData.account.name || googleName,
+            googlePicture: checkData.account.picture || googlePicture,
+            passkeyAddress: checkData.account.passkeyAddress,
+            passkeyPublicKey: checkData.account.passkeyPublicKey,
+            passkeyCredentialId: checkData.account.passkeyCredentialId,
+            iwalletAgentName: chainCheck?.agentName || checkData.account.iwalletAgentName || null,
+            iwalletIdentityId: candidateId,
+            iwalletObjectType:
+              chainCheck?.objectType || checkData.account.iwalletObjectType || null,
+            iwalletIdentityHashHex:
+              chainCheck?.identityHashHex || checkData.account.iwalletIdentityHashHex || null,
+            iwalletSuinsName: checkData.account.iwalletSuinsName || null,
+            iwalletSuinsNftId: checkData.account.iwalletSuinsNftId || null,
+            suinsExplorerUrl: checkData.account.suinsExplorerUrl || null,
+            suinsTxDigest: checkData.account.suinsTxDigest || null,
+            custodyMode: checkData.account.custodyMode || null,
+            requiresClientZkProof: Boolean(
+              checkData.account.requiresClientZkProof ??
+                checkData.account.custodyMode === 'user-machine'
+            ),
+            activePolicy: chainCheck?.activePolicy || checkData.account.activePolicy || null,
+            onChainVerified: true,
+            agentCallName: checkData.account.agentCallName || null,
+            agentPronunciation: checkData.account.agentPronunciation || null,
+            gasStationTxDigest: checkData.account.gasStationTxDigest || null,
+            authMode: 'google_oauth',
+          };
+          saveGoogleSession(restoredSession);
+
+          return {
+            session: restoredSession,
+            result: checkData.account,
+            receipt: null,
+            portfolio: null,
+          };
+        }
+      }
+    }
+  } catch {
+    // Proceed with authenticated Google session; onboarding modal provisions Passkey + IIdentityV2
+  }
+
+  const storedAddr = localStorage.getItem(STORAGE_KEYS.PASSKEY_ADDRESS) || null;
+  const storedPub = localStorage.getItem(STORAGE_KEYS.PASSKEY_PUBKEY) || null;
+  const storedCred = localStorage.getItem(STORAGE_KEYS.PASSKEY_CRED_ID) || null;
+  const hasStoredPasskey = isValidPasskeyCredential({
+    passkeyAddress: storedAddr,
+    passkeyPublicKey: storedPub,
+    passkeyCredentialId: storedCred,
+  });
+
+  const initialSession: GoogleAuthSession = {
+    gmail,
+    googleSub,
+    googleName,
+    googlePicture,
+    passkeyAddress: hasStoredPasskey ? storedAddr : null,
+    passkeyPublicKey: hasStoredPasskey ? storedPub : null,
+    passkeyCredentialId: hasStoredPasskey ? storedCred : null,
+    iwalletIdentityId: null,
+    iwalletAgentName: null,
+    iwalletObjectType: null,
+    iwalletIdentityHashHex: null,
+    iwalletSuinsName: null,
+    activePolicy: null,
+    onChainVerified: false,
+    agentCallName: null,
+    agentPronunciation: null,
+    authMode: 'google_oauth',
+  };
+  saveGoogleSession(initialSession);
+
+  return {
+    session: initialSession,
+    result: null,
+    receipt: null,
+    portfolio: null,
+  };
+}
+
+/**
+ * Checks whether the user's desired agent call name is unique across all users.
+ */
+export async function checkAgentCallNameAvailability(params: {
+  checkName: string;
+  address?: string | null;
+  gmail?: string | null;
+}): Promise<{ available: boolean; reason?: string }> {
+  const clean = params.checkName.trim();
+  if (!clean) {
+    return { available: false, reason: 'Please enter a name for your agent.' };
+  }
+  const qs = new URLSearchParams({ checkName: clean });
+  if (params.address) qs.set('address', params.address);
+  if (params.gmail) qs.set('gmail', params.gmail);
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/agent-voice-identity?${qs.toString()}`);
+  const data = await res.json();
+  if (!data.ok) {
+    return { available: false, reason: data.error || 'Failed to check agent name availability' };
+  }
+  return { available: Boolean(data.available), reason: data.reason || '' };
+}
+
+/**
+ * Persists the user's unique agent call name and pronunciation in the backend store.
+ */
+export async function saveAgentVoiceIdentity(params: {
+  userAddress?: string | null;
+  gmail?: string | null;
+  agentCallName: string;
+  agentPronunciation?: string;
+}): Promise<{ ok: boolean; agentCallName: string; agentPronunciation: string }> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/agent-voice-identity`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      userAddress: params.userAddress || '',
+      gmail: params.gmail || '',
+      agentCallName: params.agentCallName.trim(),
+      agentPronunciation: (params.agentPronunciation || params.agentCallName).trim(),
+    }),
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    throw new Error(data.error || 'Failed to save agent name and pronunciation');
+  }
+  return {
+    ok: true,
+    agentCallName: data.agentCallName,
+    agentPronunciation: data.agentPronunciation,
+  };
+}
+
+/**
+ * Creates the user's Passkey profile (generating `passkeyAddress` for `IIdentityV2.owner`),
+ * generates the Poseidon secret/witness strictly on the user's device, provisions their on-chain
+ * `IIdentityV2` object + `.${SUINS_PARENT_DOMAIN}` subdomain (Gas-Station-sponsored),
+ * and verifies on-chain that `IIdentityV2.owner === passkeyAddress`.
+ */
+export async function provisionAgentIWallet(params: {
+  gmail: string;
+  googleName?: string | null;
+  passkeyAddress?: string | null;
+  passkeyPublicKey?: string | null;
+  passkeyCredentialId?: string | null;
+  suinsName: string;
+  agentCallName?: string;
+  agentPronunciation?: string;
+  budgetCapSui?: number;
+  forceNew?: boolean;
+}) {
+  const cleanUnifiedName = (params.agentCallName || params.suinsName || '').trim();
+  const cleanSuins = deriveUnifiedSuiNSLabel(params.suinsName || cleanUnifiedName);
+  if (!cleanUnifiedName || cleanSuins.length < 3) {
+    throw new Error(
+      'Please enter a unique Agent & iWallet name with at least 3 letters or numbers (e.g. Chinedu).'
+    );
+  }
+
+  let passkeyAddress = params.passkeyAddress?.trim().toLowerCase() || '';
+  let passkeyPublicKey = params.passkeyPublicKey || null;
+  let passkeyCredentialId = params.passkeyCredentialId || null;
+
+  if (
+    !isValidPasskeyCredential({
+      passkeyAddress,
+      passkeyPublicKey,
+      passkeyCredentialId,
+    })
+  ) {
+    const created = await createPasskeyUserProfile(params.gmail, params.googleName);
+    passkeyAddress = created.passkeyAddress;
+    passkeyPublicKey = created.passkeyPublicKey;
+    passkeyCredentialId = created.passkeyCredentialId;
+  }
+
+  // Generate Poseidon identity purely on the user's device; only public hashes leave the browser.
+  const { record: localSecretRecord, publicCommitment } = await generateClientPoseidonIdentity({
+    passkeyAddress,
+  });
+  await saveLocalZkSecret(localSecretRecord);
+
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/onboard-user`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      gmail: params.gmail,
+      passkeyAddress,
+      passkeyPublicKey,
+      passkeyCredentialId,
+      suinsName: cleanSuins,
+      agentCallName: params.agentCallName,
+      agentPronunciation: params.agentPronunciation,
+      budgetCapSui: params.budgetCapSui ?? 0.5,
+      forceNew: Boolean(params.forceNew),
+      identityHashHex: publicCommitment.identityHashHex,
+      identityHashDec: publicCommitment.identityHashDec,
+      identityHashLeHex: publicCommitment.identityHashLeHex,
+      vkBytesHex: publicCommitment.vkBytesHex,
+    }),
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    throw new Error(data.error || 'Failed to provision on-chain Agent IIdentityV2');
+  }
+
+  if (data.session?.token && data.session?.expiresAt) {
+    storeSession(new URL(getBackendBaseUrl()).origin, data.session);
+  }
+
+  const mintedIdentityId = String(data.iwalletIdentityId || '').toLowerCase();
+  if (mintedIdentityId) {
+    await bindLocalZkSecretToIdentityId({
+      identityHashHex: publicCommitment.identityHashHex,
+      passkeyAddress,
+      identityId: mintedIdentityId,
+    }).catch(() => {});
+  }
+
+  const chainCheck = mintedIdentityId ? await verifyIIdentityOnChain(mintedIdentityId) : null;
+  const existing = getStoredGoogleSession();
+
+  const session: GoogleAuthSession = {
+    gmail: data.gmail || params.gmail,
+    googleSub: existing?.googleSub || null,
+    googleName: existing?.googleName || params.googleName || null,
+    googlePicture: existing?.googlePicture || null,
+    passkeyAddress: data.passkeyAddress || passkeyAddress,
+    passkeyPublicKey,
+    passkeyCredentialId,
+    iwalletAgentName: chainCheck?.agentName || data.iwalletAgentName || null,
+    iwalletIdentityId: mintedIdentityId || null,
+    iwalletObjectType: chainCheck?.objectType || data.onChain?.objectType || null,
+    iwalletIdentityHashHex:
+      chainCheck?.identityHashHex || data.iwalletIdentityHashHex || null,
+    iwalletSuinsName: data.iwalletSuinsName || null,
+    iwalletSuinsNftId: data.iwalletSuinsNftId || null,
+    suinsExplorerUrl: data.suinsExplorerUrl || null,
+    suinsTxDigest: data.suinsTxDigest || null,
+    custodyMode: data.custodyMode || 'user-machine',
+    requiresClientZkProof: Boolean(
+      data.requiresClientZkProof ?? (data.custodyMode || 'user-machine') === 'user-machine'
+    ),
+    activePolicy: chainCheck?.activePolicy || data.onChain?.activePolicy || null,
+    onChainVerified: chainCheck ? chainCheck.onChainVerified : Boolean(mintedIdentityId),
+    agentCallName: data.agentCallName || params.agentCallName || null,
+    agentPronunciation:
+      data.agentPronunciation || params.agentPronunciation || params.agentCallName || null,
+    gasStationTxDigest: data.gasStationTxDigest || null,
+    authMode: 'google_oauth',
+  };
+  saveGoogleSession(session);
+
+  return {
+    session,
+    result: data,
+    receipt: data.receipt,
+    portfolio: null,
+  };
+}
+
+/**
+ * Submits a browser-generated Groth16 ZK proof for a single-use pending intent token.
+ */
+export async function executePendingZkIntent(proof: {
+  intentToken: string;
+  nonceHex: string;
+  proofBytesHex: string;
+  publicInputsBytesHex: string;
+}): Promise<{
+  ok: boolean;
+  action: string;
+  result: any;
+  receipt: any;
+  error?: string;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/zk/execute-intent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(proof),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to execute ZK-authorized intent');
+  }
+  return data;
+}

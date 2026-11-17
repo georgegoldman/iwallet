@@ -1,0 +1,5805 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { Transaction } from '@mysten/sui/transactions';
+import RustThreeOrb from './RustThreeOrb';
+import VoiceBarcodeWave from './VoiceBarcodeWave';
+import {
+  ActivePolicySummary,
+  checkAgentCallNameAvailability,
+  clearGoogleSession,
+  deriveUnifiedSuiNSLabel,
+  executePendingZkIntent,
+  getBackendBaseUrl,
+  getStoredGoogleSession,
+  GoogleAuthSession,
+  isValidPasskeyCredential,
+  OnChainIWalletVerification,
+  processGoogleOAuthCallbackHash,
+  provisionAgentIWallet,
+  recoverPasskeyUserProfile,
+  saveAgentVoiceIdentity,
+  saveGoogleSession,
+  startGoogleOAuthRedirect,
+  SUINS_PARENT_DOMAIN,
+  verifyIIdentityOnChain,
+} from '../lib/googleAuth';
+import {
+  EncryptedZkBackupFile,
+  exportEncryptedKeyBackup,
+  importEncryptedKeyBackup,
+  loadLocalZkSecret,
+  LocalZkSecretRecord,
+  PendingZkIntentClient,
+  provePendingZkIntentOnDevice,
+} from '../lib/zkClient';
+import { backendFetch } from '../lib/backendFetch';
+
+interface ServerStatus {
+  authArchitecture?: string;
+  custodyMode?: 'user-machine' | 'local-cli' | 'legacy-server';
+  requiresClientZkProof?: boolean;
+  agentAddress: string;
+  passkeyOwnerAddress?: string | null;
+  owner?: string | null;
+  relayerAddress?: string;
+  gasStationSponsorAddress?: string;
+  agentSuiBalance?: number;
+  agentFormattedSui?: string;
+  agentPubKeyBytes: number[];
+  launchpadPackageId: string;
+  policyObjectId: string;
+  hasIWallet?: boolean;
+  onChainVerified?: boolean;
+  iwalletAgentName?: string | null;
+  iwalletSuinsName?: string | null;
+  iwalletSuinsSubname?: string | null;
+  iwalletSuinsNftId?: string | null;
+  iwalletSuinsExplorerUrl?: string | null;
+  suinsParentDomain?: string;
+  iwalletIdentityId?: string | null;
+  iwalletObjectType?: string | null;
+  iwalletIdentityHashHex?: string | null;
+  activePolicy?: ActivePolicySummary | null;
+  authorizedGmail?: string | null;
+  fundingRuleNote?: string | null;
+  suggestedIWalletName?: string | null;
+}
+
+interface TokenTradePoint {
+  id: number;
+  side: 'SEED' | 'BUY' | 'SELL';
+  sui_amount_mist: string;
+  reserve_sui_mist: string;
+  reserve_token_raw: string;
+  price_sui: number;
+  tx_digest: string | null;
+  trader: string;
+  created_at: string;
+}
+
+interface EnrichedToken {
+  id: number;
+  creator_address?: string;
+  token_symbol: string;
+  token_name: string;
+  coin_type: string;
+  treasury_cap_id: string | null;
+  tunnel_object_id: string | null;
+  policy_object_id: string | null;
+  graduation_vault_id: string | null;
+  cetus_pool_id: string | null;
+  last_token_coin_id: string | null;
+  publish_digest: string | null;
+  tunnel_digest: string | null;
+  status: string;
+  reserveSui: number;
+  reserveSuiMist: string;
+  reserveTokens: number;
+  spotPriceSui: number;
+  marketCapSui: number;
+  graduationTargetSui: number;
+  graduationProgressPct: number;
+  isGraduated: boolean;
+  trades: TokenTradePoint[];
+  agentTradeSpec: Record<string, unknown>;
+}
+
+interface ToolStep {
+  tool: string;
+  args: Record<string, unknown>;
+  result: string;
+}
+
+interface ExecutionReceipt {
+  type:
+    | 'LAUNCH'
+    | 'BUY'
+    | 'SELL'
+    | 'CLOSE'
+    | 'GRADUATE'
+    | 'POLICY'
+    | 'VALIDATION'
+    | 'TRANSFER'
+    | 'RECEIVE'
+    | 'OTHER';
+  title: string;
+  subtitle: string;
+  status: 'CONFIRMED' | 'FAILED';
+  timestamp: string;
+  summarySteps: string[];
+  metrics: Array<{ label: string; value: string }>;
+  transactions: Array<{ label: string; digest: string; suiscanUrl: string }>;
+  objects: Array<{ label: string; id: string; suiscanUrl?: string }>;
+}
+
+interface AgentPortfolioData {
+  hasIWallet?: boolean;
+  agentName?: string | null;
+  suggestedAgentName?: string | null;
+  suinsName?: string | null;
+  suinsSubname?: string | null;
+  suinsUrl?: string;
+  passkeyOwnerAddress?: string | null;
+  owner?: string | null;
+  authorizedGmail?: string | null;
+  fundingRuleNote?: string | null;
+  message?: string;
+  userOwnerAddress?: string;
+  identityId?: string;
+  identityHashHex?: string;
+  agentAddress: string;
+  relayerAddress?: string;
+  ownerAddress?: string;
+  nonce?: number;
+  suiscanAccountUrl: string;
+  suiscanVaultUrl?: string;
+  userAgents?: Array<{
+    name: string;
+    ownerAddress: string | null;
+    identityId: string | null;
+    identityHashHex: string;
+    budgetCap: string;
+    allowRecipients: string[];
+  }>;
+  allAgents?: Array<{
+    name: string;
+    ownerAddress: string | null;
+    identityId: string | null;
+    identityHashHex: string;
+    budgetCap: string;
+    allowRecipients: string[];
+  }>;
+  sui: {
+    symbol: string;
+    coinType: string;
+    balanceMist: string;
+    stagedMist?: string;
+    receivingMist?: string;
+    relayerMist?: string;
+    balanceSui: number;
+    formattedBalance: string;
+    coinObjectIds: string[];
+  };
+  usdc?: {
+    symbol: string;
+    coinType: string;
+    balanceRaw: string;
+    stagedRaw: string;
+    receivingRaw: string;
+    relayerRaw: string;
+    formattedBalance: string;
+    coinObjectIds: string[];
+  };
+  tokens: Array<{
+    symbol: string;
+    name: string;
+    coinType: string;
+    balanceRaw: string;
+    stagedRaw?: string;
+    receivingRaw?: string;
+    relayerRaw?: string;
+    balanceFormatted: string;
+    coinObjectIds: string[];
+  }>;
+  recentTransfers: Array<{
+    id: number;
+    direction: 'SEND' | 'RECEIVE';
+    asset_symbol: string;
+    coin_type: string;
+    amount_formatted: string;
+    amount_raw: string;
+    sender_address: string;
+    recipient_address: string;
+    tx_digest: string | null;
+    created_at: string;
+  }>;
+}
+
+interface ChatMessage {
+  role: 'user' | 'agent';
+  text: string;
+  steps?: ToolStep[];
+  receipts?: ExecutionReceipt[];
+}
+
+function shortAddr(a?: string): string {
+  return a && a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a || '';
+}
+
+const ReceiptCard = React.memo(function ReceiptCard({
+  receipt,
+  onDismiss,
+  onOpenMarket,
+}: {
+  receipt: ExecutionReceipt;
+  onDismiss?: () => void;
+  onOpenMarket: () => void;
+}) {
+  const [copiedField, setCopiedField] = useState('');
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = (val: string) => {
+    navigator.clipboard.writeText(val);
+    setCopiedField(val);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedField(''), 1500);
+  };
+
+  return (
+    <div
+      className="luma-receipt-card"
+      style={{
+        width: '100%',
+        maxWidth: 600,
+        boxSizing: 'border-box',
+        marginTop: 6,
+        background: 'rgba(18, 9, 4, 0.94)',
+        border: '1px solid rgba(255, 138, 43, 0.38)',
+        borderRadius: 20,
+        padding: '15px 17px',
+        textAlign: 'left',
+        boxShadow: '0 18px 42px rgba(0, 0, 0, 0.6)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: 'rgba(255, 122, 26, 0.18)',
+                color: '#ffb366',
+                border: '1px solid rgba(255, 138, 43, 0.42)',
+              }}
+            >
+              ✓ {receipt.status} ON SUI TESTNET
+            </span>
+            <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.48)', fontFamily: 'monospace' }}>
+              {receipt.timestamp}
+            </span>
+          </div>
+          <div
+            style={{
+              fontSize: 14,
+              fontWeight: 700,
+              color: '#fff7ed',
+              marginTop: 6,
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+            }}
+          >
+            {receipt.title}
+          </div>
+          <div
+            style={{
+              fontSize: 12,
+              color: 'rgba(255,255,255,0.65)',
+              marginTop: 2,
+              lineHeight: 1.4,
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+            }}
+          >
+            {receipt.subtitle}
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {(receipt.type === 'LAUNCH' || receipt.type === 'BUY' || receipt.type === 'SELL') && (
+            <button
+              type="button"
+              onClick={onOpenMarket}
+              style={{
+                background: 'rgba(255, 122, 26, 0.18)',
+                border: '1px solid rgba(255, 138, 43, 0.42)',
+                color: '#ffb366',
+                padding: '4px 10px',
+                borderRadius: 999,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              ◈ Curve
+            </button>
+          )}
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: 'rgba(255,255,255,0.65)',
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                fontSize: 11,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+              title="Dismiss Receipt"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      </div>
+
+      {receipt.metrics && receipt.metrics.length > 0 && (
+        <div
+          className="luma-receipt-metrics"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
+            gap: 8,
+          }}
+        >
+          {receipt.metrics.map((m, idx) => (
+            <div
+              key={idx}
+              style={{
+                background: 'rgba(0, 0, 0, 0.45)',
+                border: '1px solid rgba(255,255,255,0.07)',
+                borderRadius: 10,
+                padding: '7px 10px',
+                minWidth: 0,
+              }}
+            >
+              <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.48)' }}>{m.label}</div>
+              <div
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: '#fff7ed',
+                  marginTop: 2,
+                  overflowWrap: m.value.startsWith('0x') ? 'anywhere' : 'break-word',
+                  wordBreak: m.value.startsWith('0x') ? 'break-all' : 'normal',
+                }}
+              >
+                {m.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {receipt.summarySteps && receipt.summarySteps.length > 0 && (
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 12,
+            padding: '9px 12px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          {receipt.summarySteps.map((stepText, idx) => (
+            <div
+              key={idx}
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 7,
+                fontSize: 12,
+                color: 'rgba(255, 247, 237, 0.85)',
+                lineHeight: 1.4,
+                minWidth: 0,
+              }}
+            >
+              <span style={{ color: '#ff8a2b', fontWeight: 700, flexShrink: 0 }}>✓</span>
+              <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                {stepText}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {receipt.transactions && receipt.transactions.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {receipt.transactions.map((tx, idx) => (
+            <div
+              key={idx}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                background: 'rgba(255, 122, 26, 0.1)',
+                border: '1px solid rgba(255, 138, 43, 0.28)',
+                borderRadius: 10,
+                padding: '6px 10px',
+                fontSize: 11,
+                gap: 8,
+                minWidth: 0,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                <span style={{ color: '#ffb366', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  {tx.label}:
+                </span>
+                <code
+                  style={{
+                    color: '#fff7ed',
+                    fontFamily: 'monospace',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                  }}
+                  title={tx.digest}
+                >
+                  {tx.digest}
+                </code>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(tx.digest)}
+                  style={{
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    color: '#fff7ed',
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    fontSize: 10,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {copiedField === tx.digest ? '✓' : 'Copy'}
+                </button>
+                <a
+                  href={tx.suiscanUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    color: '#ffb366',
+                    fontWeight: 600,
+                    textDecoration: 'underline',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Suiscan ↗
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {receipt.objects && receipt.objects.length > 0 && (
+        <div
+          className="luma-receipt-objects"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+            gap: 8,
+            paddingTop: 4,
+            borderTop: '1px solid rgba(255,255,255,0.07)',
+          }}
+        >
+          {receipt.objects.map((obj, idx) => (
+            <div
+              key={idx}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                minWidth: 0,
+                background: 'rgba(0, 0, 0, 0.42)',
+                border: '1px solid rgba(255,255,255,0.06)',
+                borderRadius: 8,
+                padding: '6px 9px',
+                fontSize: 10.5,
+              }}
+            >
+              <span
+                style={{
+                  color: 'rgba(255,255,255,0.6)',
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+                title={obj.label}
+              >
+                {obj.label}:
+              </span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontFamily: 'monospace',
+                  flexShrink: 0,
+                }}
+              >
+                {obj.suiscanUrl ? (
+                  <a
+                    href={obj.suiscanUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#ffb366', textDecoration: 'underline', whiteSpace: 'nowrap' }}
+                    title={obj.id}
+                  >
+                    {shortAddr(obj.id)} ↗
+                  </a>
+                ) : (
+                  <span style={{ color: '#fff7ed', whiteSpace: 'nowrap' }} title={obj.id}>
+                    {shortAddr(obj.id)}
+                  </span>
+                )}
+                {obj.id && obj.id.startsWith('0x') && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(obj.id)}
+                    style={{
+                      background: 'rgba(255,255,255,0.08)',
+                      border: '1px solid rgba(255,255,255,0.14)',
+                      color: '#fff7ed',
+                      padding: '1px 6px',
+                      borderRadius: 5,
+                      fontSize: 9.5,
+                      cursor: 'pointer',
+                    }}
+                    title={`Copy ${obj.id}`}
+                  >
+                    {copiedField === obj.id ? '✓' : 'Copy'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ComposerBar = React.memo(function ComposerBar({
+  audioPermission,
+  requestingAudio,
+  onRequestAudio,
+  onStartVoice,
+  onSendPrompt,
+}: {
+  audioPermission: 'checking' | 'granted' | 'prompt' | 'denied';
+  requestingAudio: boolean;
+  onRequestAudio: () => Promise<boolean>;
+  onStartVoice: () => void;
+  onSendPrompt: (text: string) => void;
+}) {
+  const [chatInput, setChatInput] = useState('');
+  const [fileComingSoon, setFileComingSoon] = useState(false);
+  const soonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (soonTimerRef.current) clearTimeout(soonTimerRef.current);
+    };
+  }, []);
+
+  return (
+    <form
+      className="luma-composer"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (audioPermission !== 'granted') {
+          await onRequestAudio();
+          return;
+        }
+        if (!chatInput.trim()) {
+          onStartVoice();
+          return;
+        }
+        const v = chatInput;
+        setChatInput('');
+        onSendPrompt(v);
+      }}
+      style={{
+        width: '100%',
+        maxWidth: 560,
+        flexShrink: 0,
+        zIndex: 10,
+        background:
+          'linear-gradient(180deg, rgba(24, 10, 4, 0.92) 0%, rgba(10, 4, 1, 0.98) 100%)',
+        border: '1px solid rgba(255, 165, 90, 0.18)',
+        borderRadius: 26,
+        padding: '16px 16px 12px',
+        boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 14,
+        boxSizing: 'border-box',
+        position: 'relative',
+      }}
+    >
+      {audioPermission !== 'granted' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: 'rgba(255, 138, 43, 0.14)',
+            border: '1px solid rgba(255, 138, 43, 0.38)',
+            borderRadius: 16,
+            padding: '9px 12px',
+            fontSize: 12,
+            color: '#ffd8b0',
+          }}
+        >
+          <span style={{ lineHeight: 1.35 }}>
+            {audioPermission === 'denied'
+              ? 'Microphone permission blocked. Allow audio access in your browser settings to use the audio field.'
+              : 'Authorize microphone access to use the audio & voice field.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => onRequestAudio()}
+            disabled={requestingAudio}
+            style={{
+              background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+              border: '1px solid rgba(255, 214, 165, 0.5)',
+              color: '#ffffff',
+              borderRadius: 999,
+              padding: '6px 13px',
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            {requestingAudio ? 'Requesting...' : 'Authorize Audio'}
+          </button>
+        </div>
+      )}
+
+      <input
+        value={chatInput}
+        onFocus={() => {
+          if (audioPermission !== 'granted') {
+            onRequestAudio();
+          }
+        }}
+        onChange={(e) => {
+          if (audioPermission !== 'granted') {
+            onRequestAudio();
+            return;
+          }
+          setChatInput(e.target.value);
+        }}
+        readOnly={audioPermission !== 'granted'}
+        placeholder={
+          audioPermission === 'granted'
+            ? 'Ask AI a question or describe your idea'
+            : 'Authorize audio permission to use the audio field...'
+        }
+        style={{
+          width: '100%',
+          background: 'transparent',
+          border: 'none',
+          color: '#fff7ed',
+          fontSize: 14.5,
+          outline: 'none',
+          cursor: audioPermission === 'granted' ? 'text' : 'pointer',
+          opacity: audioPermission === 'granted' ? 1 : 0.65,
+        }}
+      />
+
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, position: 'relative' }}>
+          <button
+            type="button"
+            onClick={() => {
+              setFileComingSoon(true);
+              if (soonTimerRef.current) clearTimeout(soonTimerRef.current);
+              soonTimerRef.current = setTimeout(() => setFileComingSoon(false), 2400);
+            }}
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: '50%',
+              background: 'rgba(255, 255, 255, 0.06)',
+              border: '1px solid rgba(255, 255, 255, 0.12)',
+              color: 'rgba(255, 247, 237, 0.78)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              overflow: 'hidden',
+            }}
+            title="Attach file (Coming soon)"
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
+              attachment
+            </span>
+          </button>
+
+          {fileComingSoon && (
+            <span
+              style={{
+                fontSize: 11.5,
+                fontWeight: 500,
+                padding: '5px 12px',
+                borderRadius: 999,
+                background: 'rgba(255, 138, 43, 0.18)',
+                border: '1px solid rgba(255, 138, 43, 0.42)',
+                color: '#ffb366',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Coming soon
+            </span>
+          )}
+        </div>
+
+        <button
+          type="submit"
+          style={{
+            width: 40,
+            height: 40,
+            borderRadius: '50%',
+            background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+            border: '1px solid rgba(255, 214, 165, 0.5)',
+            boxShadow: '0 0 22px rgba(255, 122, 0, 0.6)',
+            color: '#ffffff',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            flexShrink: 0,
+            overflow: 'hidden',
+          }}
+          title={
+            audioPermission !== 'granted'
+              ? 'Authorize Audio'
+              : chatInput.trim()
+              ? 'Send'
+              : 'Speak'
+          }
+        >
+          <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
+            {chatInput.trim() ? 'arrow_upward' : 'mic'}
+          </span>
+        </button>
+      </div>
+    </form>
+  );
+});
+
+export default function TransactStudio({
+  initialView = 'hub',
+}: {
+  initialView?: 'hub' | 'voice' | 'chat';
+}) {
+  const router = useRouter();
+  const [authSession, setAuthSession] = useState<GoogleAuthSession | null>(null);
+  const [onChainIWallet, setOnChainIWallet] = useState<OnChainIWalletVerification | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [agentCallNameInput, setAgentCallNameInput] = useState('');
+  const [agentPronunciationInput, setAgentPronunciationInput] = useState('');
+  const [recordingPronunciation, setRecordingPronunciation] = useState(false);
+  const [editingAgentVoiceModal, setEditingAgentVoiceModal] = useState(false);
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<string | null>(null);
+  const [onboardingError, setOnboardingError] = useState<string | null>(null);
+  const [nameAvailability, setNameAvailability] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken';
+    checkedLabel: string;
+    reason: string;
+  }>({ status: 'idle', checkedLabel: '', reason: '' });
+
+  // On-Device Poseidon Custody & Two-Phase Groth16 Proving State
+  const [pendingZkIntents, setPendingZkIntents] = useState<PendingZkIntentClient[]>([]);
+  const [autoProveInBrowser, setAutoProveInBrowser] = useState<boolean>(false);
+  const [provingIntentId, setProvingIntentId] = useState<string | null>(null);
+  const [intentProveError, setIntentProveError] = useState<string | null>(null);
+  const [localZkSecretStatus, setLocalZkSecretStatus] = useState<{
+    checked: boolean;
+    hasLocalSecret: boolean;
+    identityHashHex: string | null;
+  }>({ checked: false, hasLocalSecret: false, identityHashHex: null });
+  const [backupPassphrase, setBackupPassphrase] = useState<string>('');
+  const [backupStatusMsg, setBackupStatusMsg] = useState<string | null>(null);
+  const [rotatingVault, setRotatingVault] = useState<boolean>(false);
+
+  const [showMainStudio] = useState(true);
+  const [studioView, setStudioView] = useState<'hub' | 'voice' | 'chat'>(initialView);
+  const [lumaVolume, setLumaVolume] = useState<number>(54);
+
+  const navigateView = (target: 'hub' | 'voice' | 'chat') => {
+    setStudioView(target);
+    const route = target === 'hub' ? '/' : target === 'voice' ? '/voice' : '/chat';
+    router.push(route);
+  };
+  const [activeDrawer, setActiveDrawer] = useState<
+    'none' | 'seal' | 'launch' | 'market' | 'wallet' | 'logs'
+  >('none');
+  const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
+  const [syncedPolicyId, setSyncedPolicyId] = useState<string>('');
+  const [maxBudgetSui, setMaxBudgetSui] = useState<string>('0.5');
+  const [signingPolicy, setSigningPolicy] = useState(false);
+  const [walletSuiBalance, setWalletSuiBalance] = useState<string | null>(null);
+  const [loadingBalance, setLoadingBalance] = useState(false);
+
+  // Agent Send & Receive Wallet State
+  const [walletTab, setWalletTab] = useState<'send' | 'receive'>('send');
+  const [agentPortfolio, setAgentPortfolio] = useState<AgentPortfolioData | null>(null);
+  const [transferAsset, setTransferAsset] = useState<string>('SUI');
+  const [transferAmount, setTransferAmount] = useState<string>('0.05');
+  const [transferRecipient, setTransferRecipient] = useState<string>('');
+  const [enforceTransferSeal, setEnforceTransferSeal] = useState<boolean>(true);
+  const [sendingAsset, setSendingAsset] = useState<boolean>(false);
+  const [depositAsset, setDepositAsset] = useState<string>('SUI');
+  const [depositAmount, setDepositAmount] = useState<string>('0.1');
+  const [depositingAsset, setDepositingAsset] = useState<boolean>(false);
+  const [stagingReceived, setStagingReceived] = useState<boolean>(false);
+  const [newBotNameInput, setNewBotNameInput] = useState<string>('');
+  const [provisioningBot, setProvisioningBot] = useState<boolean>(false);
+
+  // Strict On-Chain Verified IIdentityV2 Resolution
+  const verifiedIdentityId: string | null =
+    (onChainIWallet?.onChainVerified ? onChainIWallet.address : null) ||
+    (agentPortfolio?.hasIWallet && agentPortfolio?.identityId ? agentPortfolio.identityId : null) ||
+    (serverStatus?.onChainVerified && serverStatus?.iwalletIdentityId
+      ? serverStatus.iwalletIdentityId
+      : null) ||
+    (authSession?.onChainVerified && authSession?.iwalletIdentityId
+      ? authSession.iwalletIdentityId
+      : null);
+  const hasVerifiedPasskey = isValidPasskeyCredential(authSession);
+  const verifiedPasskeyOwner: string | null =
+    (hasVerifiedPasskey ? authSession?.passkeyAddress : null) ||
+    onChainIWallet?.owner ||
+    agentPortfolio?.owner ||
+    agentPortfolio?.passkeyOwnerAddress ||
+    serverStatus?.owner ||
+    serverStatus?.passkeyOwnerAddress ||
+    null;
+  const currentAccount: { address: string } | null = verifiedIdentityId
+    ? { address: verifiedIdentityId }
+    : null;
+  const effectiveUserAddress = verifiedIdentityId;
+  const effectiveGmail = authSession?.gmail || null;
+
+  // Live Token Market & Bonding Curve Graph State
+  const [tokens, setTokens] = useState<EnrichedToken[]>([]);
+  const [selectedTokenSymbol, setSelectedTokenSymbol] = useState<string>('');
+  const [chartTab, setChartTab] = useState<'curve' | 'history' | 'agent-api'>('curve');
+  const [tradeAmountSui, setTradeAmountSui] = useState<string>('0.05');
+  const [tradingAction, setTradingAction] = useState<string | null>(null);
+  const [copiedSpec, setCopiedSpec] = useState(false);
+  const [onlyMyAddress, setOnlyMyAddress] = useState(true);
+
+  // Step 4: Launch Form State (No hardcoded defaults)
+  const [tokenSymbol, setTokenSymbol] = useState('');
+  const [tokenName, setTokenName] = useState('');
+  const [tokenDesc, setTokenDesc] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [fundingAmountSui, setFundingAmountSui] = useState<string>('0.1');
+  const [launching, setLaunching] = useState(false);
+
+  // Voice & AI State
+  const [aiState, setAiState] = useState<'idle' | 'listening' | 'thinking' | 'speaking'>('idle');
+  const [voiceStatus, setVoiceStatus] = useState('Tap the sphere to speak');
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [audioPermission, setAudioPermission] = useState<
+    'checking' | 'granted' | 'prompt' | 'denied'
+  >('checking');
+  const [requestingAudio, setRequestingAudio] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
+  const [latestReceipt, setLatestReceipt] = useState<ExecutionReceipt | null>(null);
+  const [copiedReceiptField, setCopiedReceiptField] = useState<string>('');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+
+  const aiStateRef = useRef(aiState);
+  aiStateRef.current = aiState;
+  const userRecordsHydratedRef = useRef(false);
+  const lastSyncedUserRecordRef = useRef('');
+
+  useEffect(() => {
+    setStudioView(initialView);
+  }, [initialView]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const checkViewport = () => setIsMobile(window.innerWidth <= 640);
+    checkViewport();
+    window.addEventListener('resize', checkViewport);
+    return () => window.removeEventListener('resize', checkViewport);
+  }, []);
+
+  async function requestAudioPermission(): Promise<boolean> {
+    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setAudioPermission('denied');
+      return false;
+    }
+    setRequestingAudio(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      setAudioPermission('granted');
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.getVoices();
+      }
+      return true;
+    } catch {
+      if (navigator.permissions?.query) {
+        try {
+          const status = await navigator.permissions.query({
+            name: 'microphone' as PermissionName,
+          });
+          setAudioPermission(status.state === 'denied' ? 'denied' : 'prompt');
+        } catch {
+          setAudioPermission('prompt');
+        }
+      } else {
+        setAudioPermission('prompt');
+      }
+      return false;
+    } finally {
+      setRequestingAudio(false);
+    }
+  }
+
+  // Ask for microphone/audio permission once user is authenticated
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    let mounted = true;
+    let permStatus: PermissionStatus | null = null;
+
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((status) => {
+          if (!mounted) return;
+          permStatus = status;
+          if (status.state === 'granted') {
+            setAudioPermission('granted');
+          } else if (status.state === 'denied') {
+            setAudioPermission('denied');
+          } else {
+            setAudioPermission('prompt');
+          }
+          status.onchange = () => {
+            if (!mounted) return;
+            setAudioPermission(
+              status.state === 'granted'
+                ? 'granted'
+                : status.state === 'denied'
+                ? 'denied'
+                : 'prompt'
+            );
+          };
+        })
+        .catch(() => {});
+    }
+
+    // Trigger browser audio authorization dialog on load
+    requestAudioPermission();
+
+    return () => {
+      mounted = false;
+      if (permStatus) permStatus.onchange = null;
+    };
+  }, [authChecked, authSession]);
+
+  const sessionStorageHydratedRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    const savedVol = sessionStorage.getItem('iwallet_luma_volume');
+    if (savedVol) setLumaVolume(Number(savedVol) || 54);
+    try {
+      if (isValidPasskeyCredential(authSession) && authSession.iwalletIdentityId) {
+        const savedMsgs = sessionStorage.getItem('iwallet_messages');
+        if (savedMsgs) {
+          const parsed = JSON.parse(savedMsgs);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const cleaned = parsed.filter(
+              (m: ChatMessage) =>
+                m &&
+                typeof m.text === 'string' &&
+                !m.text.includes('Unfortunately, I\'m still encountering issues') &&
+                !m.text.includes('persistent authentication problem') &&
+                !m.text.includes('It seems I\'m unable to process the transaction') &&
+                !m.text.includes('still experiencing issues with processing') &&
+                !m.text.includes('Authenticated as ')
+            );
+            setMessages(cleaned);
+          }
+        }
+        const savedRec = sessionStorage.getItem('iwallet_latest_receipt');
+        if (savedRec) {
+          setLatestReceipt(JSON.parse(savedRec));
+        }
+      } else {
+        setLatestReceipt(null);
+        setMessages([]);
+        sessionStorage.removeItem('iwallet_latest_receipt');
+        sessionStorage.removeItem('iwallet_messages');
+      }
+    } catch {
+      // ignore
+    } finally {
+      sessionStorageHydratedRef.current = true;
+    }
+    const pending = sessionStorage.getItem('iwallet_pending_prompt');
+    if (pending) {
+      sessionStorage.removeItem('iwallet_pending_prompt');
+      sendVoiceOrChatPrompt(pending);
+    }
+    const autoVoice = sessionStorage.getItem('iwallet_auto_voice');
+    if (autoVoice === '1') {
+      sessionStorage.removeItem('iwallet_auto_voice');
+      setTimeout(() => startVoiceRecognition(), 250);
+    }
+  }, [authChecked, authSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !sessionStorageHydratedRef.current) return;
+    try {
+      sessionStorage.setItem('iwallet_messages', JSON.stringify(messages));
+    } catch {
+      // ignore
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !sessionStorageHydratedRef.current) return;
+    try {
+      if (latestReceipt) {
+        sessionStorage.setItem('iwallet_latest_receipt', JSON.stringify(latestReceipt));
+      } else {
+        sessionStorage.removeItem('iwallet_latest_receipt');
+      }
+    } catch {
+      // ignore
+    }
+  }, [latestReceipt]);
+
+  // Debounced live availability check for the unified Agent & iWallet name input
+  useEffect(() => {
+    if (!authSession || authSession.iwalletSuinsName) {
+      setNameAvailability({ status: 'idle', checkedLabel: '', reason: '' });
+      return;
+    }
+    const raw = agentCallNameInput.trim();
+    const label = deriveUnifiedSuiNSLabel(raw);
+    if (!raw || label.length < 3) {
+      setNameAvailability(
+        raw
+          ? {
+              status: 'taken',
+              checkedLabel: label,
+              reason: `Enter at least 3 letters/numbers (e.g. Chinedu -> chinedu.${SUINS_PARENT_DOMAIN}).`,
+            }
+          : { status: 'idle', checkedLabel: '', reason: '' }
+      );
+      return;
+    }
+
+    let cancelled = false;
+    setNameAvailability({ status: 'checking', checkedLabel: label, reason: '' });
+    const timer = setTimeout(() => {
+      checkAgentCallNameAvailability({
+        checkName: raw,
+        address: authSession.passkeyAddress || authSession.iwalletIdentityId || undefined,
+        gmail: authSession.gmail,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setNameAvailability({
+            status: res.available ? 'available' : 'taken',
+            checkedLabel: label,
+            reason: res.reason || (res.available ? '' : `"${label}.${SUINS_PARENT_DOMAIN}" is already taken.`),
+          });
+        })
+        .catch(() => {
+          if (!cancelled) setNameAvailability({ status: 'idle', checkedLabel: label, reason: '' });
+        });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [agentCallNameInput, authSession]);
+
+  // Hydrate saved user record, balance, messages, and latest receipt from the backend store
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!effectiveUserAddress && !effectiveGmail) return;
+
+    let cancelled = false;
+    userRecordsHydratedRef.current = false;
+
+    const qs = new URLSearchParams();
+    if (effectiveUserAddress) qs.set('address', effectiveUserAddress);
+    if (effectiveGmail) qs.set('gmail', effectiveGmail);
+
+    backendFetch(`${getBackendBaseUrl()}/api/user-records?${qs.toString()}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !data.ok) return;
+        const nextPolicy = data.latestPolicyId && !syncedPolicyId ? String(data.latestPolicyId) : syncedPolicyId;
+        if (data.latestPolicyId && !syncedPolicyId) {
+          setSyncedPolicyId(nextPolicy);
+        }
+        let nextCallName = authSession?.agentCallName || '';
+        let nextPron = authSession?.agentPronunciation || '';
+        if (data.agentCallName) {
+          const callName = String(data.agentCallName);
+          const pron = String(data.agentPronunciation || data.agentCallName);
+          nextCallName = callName;
+          nextPron = pron;
+          setAgentCallNameInput((prev) => prev || callName);
+          setAgentPronunciationInput((prev) => prev || pron);
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            if (prev.agentCallName === callName && prev.agentPronunciation === pron) return prev;
+            const next: GoogleAuthSession = {
+              ...prev,
+              agentCallName: callName,
+              agentPronunciation: pron,
+            };
+            saveGoogleSession(next);
+            return next;
+          });
+        }
+        const hydratedMsgs = Array.isArray(data.messages) && data.messages.length > 0 ? data.messages : null;
+        if (hydratedMsgs) {
+          setMessages((prev) => (prev.length === 0 ? hydratedMsgs : prev));
+        }
+        const hydratedReceipt =
+          data.latestReceipt && typeof data.latestReceipt === 'object' ? data.latestReceipt : null;
+        if (hydratedReceipt) {
+          setLatestReceipt((prev) => prev || hydratedReceipt);
+        }
+
+        if (effectiveUserAddress && effectiveUserAddress.startsWith('0x')) {
+          lastSyncedUserRecordRef.current = JSON.stringify({
+            userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+            gmail: effectiveGmail || '',
+            authMode: hasVerifiedPasskey ? 'google-passkey' : '',
+            iwalletAgentName: authSession?.iwalletAgentName || '',
+            iwalletIdentityId: effectiveUserAddress,
+            iwalletSuinsName: authSession?.iwalletSuinsName || '',
+            agentCallName: nextCallName,
+            agentPronunciation: nextPron,
+            activePolicyId: nextPolicy || '',
+            maxBudgetSui: maxBudgetSui || '0.5',
+            gasStationTxDigest: authSession?.gasStationTxDigest || '',
+            messages: hydratedMsgs || messages,
+            latestReceipt: hydratedReceipt || latestReceipt,
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          userRecordsHydratedRef.current = true;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUserAddress, effectiveGmail]);
+
+  // Persist user record, messages, and latest receipt in the backend store when changed by user actions
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!effectiveUserAddress || !effectiveUserAddress.startsWith('0x')) return;
+    if (!userRecordsHydratedRef.current) return;
+
+    const payload = {
+      userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+      gmail: effectiveGmail || '',
+      authMode: hasVerifiedPasskey ? 'google-passkey' : '',
+      iwalletAgentName: authSession?.iwalletAgentName || '',
+      iwalletIdentityId: effectiveUserAddress,
+      iwalletSuinsName: authSession?.iwalletSuinsName || '',
+      agentCallName: authSession?.agentCallName || '',
+      agentPronunciation: authSession?.agentPronunciation || '',
+      activePolicyId: syncedPolicyId || '',
+      maxBudgetSui: maxBudgetSui || '0.5',
+      gasStationTxDigest: authSession?.gasStationTxDigest || '',
+      messages,
+      latestReceipt,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSyncedUserRecordRef.current) return;
+
+    const timer = setTimeout(() => {
+      lastSyncedUserRecordRef.current = serialized;
+      backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: serialized,
+      }).catch(() => {});
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [
+    effectiveUserAddress,
+    verifiedPasskeyOwner,
+    effectiveGmail,
+    authSession?.iwalletAgentName,
+    authSession?.iwalletSuinsName,
+    authSession?.agentCallName,
+    authSession?.agentPronunciation,
+    authSession?.gasStationTxDigest,
+    syncedPolicyId,
+    maxBudgetSui,
+    messages,
+    latestReceipt,
+  ]);
+
+  // Load persisted Google OAuth + Passkey + IIdentityV2 session from localStorage & verify on-chain
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const onSessionUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail?.session) {
+        setAuthSession(detail.session);
+        setAuthChecked(true);
+      }
+      if (detail?.receipt) {
+        setLatestReceipt(detail.receipt);
+      }
+      if (detail?.portfolio) {
+        setAgentPortfolio(detail.portfolio);
+      }
+    };
+    window.addEventListener('iwallet-session-changed', onSessionUpdated);
+
+    const cleanupListeners = () => {
+      window.removeEventListener('iwallet-session-changed', onSessionUpdated);
+    };
+
+    if (window.location.hash.includes('id_token=')) {
+      processGoogleOAuthCallbackHash(window.location.hash)
+        .then((res) => {
+          setAuthSession(res.session);
+          setAuthChecked(true);
+          if (res.receipt) setLatestReceipt(res.receipt);
+          if (res.portfolio) setAgentPortfolio(res.portfolio);
+          window.history.replaceState({}, document.title, window.location.pathname);
+        })
+        .catch(() => {
+          const existing = getStoredGoogleSession();
+          if (existing) {
+            setAuthSession(existing);
+            setAuthChecked(true);
+          }
+        });
+      return cleanupListeners;
+    }
+
+    const stored = getStoredGoogleSession();
+    if (!stored) {
+      router.replace('/');
+      return cleanupListeners;
+    }
+
+    setAuthSession(stored);
+    setAuthChecked(true);
+    if (stored.agentCallName) setAgentCallNameInput(stored.agentCallName);
+    if (stored.agentPronunciation) setAgentPronunciationInput(stored.agentPronunciation);
+
+    // 1. Direct Sui Testnet GraphQL verification of IIdentityV2 (works even when backend is offline)
+    if (stored.iwalletIdentityId) {
+      verifyIIdentityOnChain(stored.iwalletIdentityId).then((chainRes) => {
+        if (!chainRes) return;
+        setWalletSuiBalance(chainRes.formattedSui);
+        if (chainRes.onChainVerified) {
+          setOnChainIWallet(chainRes);
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            const keepPasskey = isValidPasskeyCredential(prev);
+            const next: GoogleAuthSession = {
+              ...prev,
+              passkeyAddress: keepPasskey ? prev.passkeyAddress : null,
+              passkeyPublicKey: keepPasskey ? prev.passkeyPublicKey : null,
+              passkeyCredentialId: keepPasskey ? prev.passkeyCredentialId : null,
+              iwalletIdentityId: chainRes.address.toLowerCase(),
+              iwalletAgentName: chainRes.agentName || prev.iwalletAgentName || null,
+              iwalletObjectType: chainRes.objectType,
+              iwalletIdentityHashHex: chainRes.identityHashHex || prev.iwalletIdentityHashHex || null,
+              activePolicy: chainRes.activePolicy || prev.activePolicy || null,
+              onChainVerified: true,
+            };
+            saveGoogleSession(next);
+            return next;
+          });
+        } else {
+          setOnChainIWallet(null);
+          setLatestReceipt(null);
+          setMessages([]);
+          sessionStorage.removeItem('iwallet_latest_receipt');
+          sessionStorage.removeItem('iwallet_messages');
+          setAgentCallNameInput('');
+          setAgentPronunciationInput('');
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            const next: GoogleAuthSession = {
+              ...prev,
+              iwalletAgentName: null,
+              iwalletIdentityId: null,
+              iwalletObjectType: null,
+              iwalletIdentityHashHex: null,
+              iwalletSuinsName: null,
+              iwalletSuinsNftId: null,
+              suinsExplorerUrl: null,
+              suinsTxDigest: null,
+              activePolicy: null,
+              onChainVerified: false,
+              agentCallName: null,
+              agentPronunciation: null,
+              gasStationTxDigest: null,
+            };
+            saveGoogleSession(next);
+            return next;
+          });
+        }
+      });
+    }
+
+    // 2. Sync with backend /api/user-account when backend is online (never logs user out automatically)
+    backendFetch(`${getBackendBaseUrl()}/api/user-account`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        if (
+          data.ok &&
+          data.exists &&
+          data.onChainVerified &&
+          data.account?.iwalletIdentityId &&
+          isValidPasskeyCredential(data.account)
+        ) {
+          const verifiedId = String(data.account.iwalletIdentityId).toLowerCase();
+          setAuthSession((prev) => {
+            const base = prev || stored;
+            const updated: GoogleAuthSession = {
+              ...base,
+              gmail: data.account.gmail || base.gmail,
+              googleName: data.account.name || base.googleName || null,
+              googlePicture: data.account.picture || base.googlePicture || null,
+              passkeyAddress: data.account.passkeyAddress,
+              passkeyPublicKey: data.account.passkeyPublicKey,
+              passkeyCredentialId: data.account.passkeyCredentialId,
+              iwalletAgentName: data.account.iwalletAgentName || base.iwalletAgentName || null,
+              iwalletIdentityId: verifiedId,
+              iwalletObjectType: data.account.iwalletObjectType || base.iwalletObjectType || null,
+              iwalletIdentityHashHex:
+                data.account.iwalletIdentityHashHex || base.iwalletIdentityHashHex || null,
+              iwalletSuinsName: data.account.iwalletSuinsName || base.iwalletSuinsName || null,
+              iwalletSuinsNftId: data.account.iwalletSuinsNftId || base.iwalletSuinsNftId || null,
+              suinsExplorerUrl: data.account.suinsExplorerUrl || base.suinsExplorerUrl || null,
+              suinsTxDigest: data.account.suinsTxDigest || base.suinsTxDigest || null,
+              custodyMode: data.account.custodyMode || base.custodyMode || null,
+              requiresClientZkProof: Boolean(
+                data.account.requiresClientZkProof ??
+                  base.requiresClientZkProof ??
+                  (data.account.custodyMode === 'user-machine')
+              ),
+              activePolicy: data.account.activePolicy || base.activePolicy || null,
+              onChainVerified: true,
+              agentCallName: data.account.agentCallName || base.agentCallName || null,
+              agentPronunciation:
+                data.account.agentPronunciation || base.agentPronunciation || null,
+              gasStationTxDigest: data.account.gasStationTxDigest || base.gasStationTxDigest || null,
+              authMode: 'google_oauth',
+            };
+            if (updated.agentCallName) setAgentCallNameInput(updated.agentCallName);
+            if (updated.agentPronunciation) setAgentPronunciationInput(updated.agentPronunciation);
+            saveGoogleSession(updated);
+            return updated;
+          });
+          verifyIIdentityOnChain(verifiedId).then((chainRes) => {
+            if (chainRes?.onChainVerified) {
+              setOnChainIWallet(chainRes);
+              setWalletSuiBalance(chainRes.formattedSui);
+            }
+          });
+        } else if (data.ok && !data.exists) {
+          setOnChainIWallet(null);
+          setLatestReceipt(null);
+          setMessages([]);
+          sessionStorage.removeItem('iwallet_latest_receipt');
+          sessionStorage.removeItem('iwallet_messages');
+          setAgentCallNameInput('');
+          setAgentPronunciationInput('');
+          setAuthSession((prev) => {
+            const base = prev || stored;
+            const keepPasskey = isValidPasskeyCredential(base);
+            const needsOnboarding: GoogleAuthSession = {
+              ...base,
+              passkeyAddress: keepPasskey ? base.passkeyAddress : null,
+              passkeyPublicKey: keepPasskey ? base.passkeyPublicKey : null,
+              passkeyCredentialId: keepPasskey ? base.passkeyCredentialId : null,
+              iwalletAgentName: null,
+              iwalletIdentityId: null,
+              iwalletObjectType: null,
+              iwalletIdentityHashHex: null,
+              iwalletSuinsName: null,
+              iwalletSuinsNftId: null,
+              suinsExplorerUrl: null,
+              suinsTxDigest: null,
+              activePolicy: null,
+              onChainVerified: false,
+              agentCallName: null,
+              agentPronunciation: null,
+              gasStationTxDigest: null,
+            };
+            saveGoogleSession(needsOnboarding);
+            return needsOnboarding;
+          });
+          setAccountModalOpen(false);
+        }
+      })
+      .catch(() => {
+        // Backend unreachable: stay logged in via localStorage & direct Sui GraphQL verification
+      });
+
+    return cleanupListeners;
+  }, [router]);
+
+  function phoneticSkeletonClient(word: string): string {
+    return word
+      .toLowerCase()
+      .trim()
+      .replace(/[-_'.,!?]/g, '')
+      .replace(/ph/g, 'f')
+      .replace(/gh/g, 'g')
+      .replace(/kn/g, 'n')
+      .replace(/wr/g, 'r')
+      .replace(/wh/g, 'w')
+      .replace(/ck/g, 'k')
+      .replace(/qu/g, 'kw')
+      .replace(/x/g, 'ks')
+      .replace(/c/g, 'k')
+      .replace(/z/g, 's')
+      .replace(/y/g, 'i')
+      .replace(/oo/g, 'u')
+      .replace(/ee/g, 'i')
+      .replace(/ai|ay|ei/g, 'a')
+      .replace(/ey/g, 'i')
+      .replace(/oh/g, 'o')
+      .replace(/ah|uh/g, 'a')
+      .replace(/eh/g, 'e')
+      .replace(/[^a-z]/g, '')
+      .replace(/(.)\1+/g, '$1');
+  }
+
+  function normalizeSpokenAgentWakeCall(rawText: string): {
+    called: boolean;
+    normalizedText: string;
+    callName: string;
+    pronunciation: string;
+  } {
+    const cleanText = rawText.trim();
+    const callName = (authSession?.agentCallName || agentCallNameInput || '').trim();
+    const pronunciation = (
+      authSession?.agentPronunciation ||
+      agentPronunciationInput ||
+      callName
+    ).trim();
+    if (!cleanText || !callName) {
+      return { called: false, normalizedText: cleanText, callName: '', pronunciation: '' };
+    }
+
+    const lowerText = cleanText.toLowerCase();
+    const lowerCall = callName.toLowerCase();
+    const lowerPron = pronunciation.toLowerCase();
+    const pronSpaced = lowerPron.replace(/[-_]+/g, ' ').trim();
+    const pronJoined = pronSpaced.replace(/\s+/g, '');
+
+    if (lowerText.includes(lowerCall)) {
+      return { called: true, normalizedText: cleanText, callName, pronunciation };
+    }
+    if (pronSpaced && lowerText.includes(pronSpaced)) {
+      const re = new RegExp(pronSpaced.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      return {
+        called: true,
+        normalizedText: cleanText.replace(re, callName),
+        callName,
+        pronunciation,
+      };
+    }
+    if (pronJoined && lowerText.includes(pronJoined)) {
+      const re = new RegExp(pronJoined.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      return {
+        called: true,
+        normalizedText: cleanText.replace(re, callName),
+        callName,
+        pronunciation,
+      };
+    }
+
+    const skelCall = phoneticSkeletonClient(callName);
+    const skelPron = phoneticSkeletonClient(pronunciation);
+    const words = cleanText.split(/\s+/);
+    let matched = false;
+    const mapped = words.map((w) => {
+      const puncMatch = w.match(/^([^a-zA-Z0-9]*)([a-zA-Z0-9'-]+)([^a-zA-Z0-9]*)$/);
+      const core = puncMatch ? puncMatch[2] : w;
+      const skel = phoneticSkeletonClient(core);
+      if (skel.length >= 2 && (skel === skelCall || skel === skelPron)) {
+        matched = true;
+        return puncMatch ? `${puncMatch[1]}${callName}${puncMatch[3]}` : callName;
+      }
+      return w;
+    });
+    return {
+      called: matched,
+      normalizedText: matched ? mapped.join(' ') : cleanText,
+      callName,
+      pronunciation,
+    };
+  }
+
+  function handlePreviewPronunciation() {
+    const callName = agentCallNameInput.trim() || authSession?.agentCallName || 'your agent';
+    const pron = (
+      agentPronunciationInput.trim() ||
+      authSession?.agentPronunciation ||
+      callName
+    ).replace(/[-_]+/g, ' ');
+    speakLadyVoice(`Hi! I am ${pron}. Whenever you call ${pron}, I will understand and respond.`);
+  }
+
+  async function handleSpeakToSetPronunciation() {
+    if (audioPermission !== 'granted') {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        setOnboardingError('Please allow microphone access in your browser to record pronunciation.');
+        return;
+      }
+    }
+    const SpeechRecognition =
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setOnboardingError('Speech recognition is supported in Chrome, Edge, or Brave.');
+      return;
+    }
+    const rec = new SpeechRecognition();
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onstart = () => setRecordingPronunciation(true);
+    rec.onresult = (ev: any) => {
+      const spoken = ev?.results?.[0]?.[0]?.transcript?.trim() || '';
+      if (spoken) {
+        setAgentPronunciationInput(spoken);
+        if (!agentCallNameInput.trim()) {
+          setAgentCallNameInput(spoken.split(/\s+/)[0]);
+        }
+      }
+    };
+    rec.onerror = () => setRecordingPronunciation(false);
+    rec.onend = () => setRecordingPronunciation(false);
+    rec.start();
+  }
+
+  async function handleProvisionIWallet(e: React.FormEvent) {
+    e.preventDefault();
+    if (!authSession) return;
+
+    const existingSubdomain = authSession.iwalletSuinsName
+      ? deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)
+      : '';
+    const isEditingExisting = Boolean(
+      isValidPasskeyCredential(authSession) &&
+        authSession.iwalletIdentityId &&
+        authSession.onChainVerified &&
+        existingSubdomain
+    );
+
+    const chosenAgentName = isEditingExisting
+      ? (authSession.agentCallName || agentCallNameInput || existingSubdomain).trim()
+      : agentCallNameInput.trim();
+    const desired = isEditingExisting
+      ? existingSubdomain
+      : deriveUnifiedSuiNSLabel(chosenAgentName);
+
+    if (!chosenAgentName || desired.length < 3) {
+      setOnboardingError(
+        'Please enter a unique name for your Agent & iWallet (at least 3 letters/numbers, e.g. Chinedu, Kairo, Zuri).'
+      );
+      return;
+    }
+    const chosenPronunciation = (agentPronunciationInput.trim() || chosenAgentName).trim();
+
+    setOnboardingBusy(true);
+    setOnboardingError(null);
+    setOnboardingStep(
+      isEditingExisting
+        ? `Updating pronunciation for ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN})...`
+        : isValidPasskeyCredential(authSession)
+          ? `Provisioning ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN}) on Sui Testnet...`
+          : `Creating Passkey Profile & provisioning ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN})...`
+    );
+    setAiState('thinking');
+
+    try {
+      if (isEditingExisting) {
+        setVoiceStatus(`Saving pronunciation for "${chosenAgentName}" (${chosenPronunciation})...`);
+        const savedVoice = await saveAgentVoiceIdentity({
+          userAddress: authSession.passkeyAddress || authSession.iwalletIdentityId,
+          gmail: authSession.gmail,
+          agentCallName: chosenAgentName,
+          agentPronunciation: chosenPronunciation,
+        });
+        const nextSess: GoogleAuthSession = {
+          ...authSession,
+          agentCallName: savedVoice.agentCallName,
+          agentPronunciation: savedVoice.agentPronunciation,
+        };
+        saveGoogleSession(nextSess);
+        setAuthSession(nextSess);
+        setEditingAgentVoiceModal(false);
+        setAiState('idle');
+        const spokenPron = savedVoice.agentPronunciation.replace(/[-_]+/g, ' ');
+        speakLadyVoice(
+          `Got it! I am ${chosenAgentName}, pronounced ${spokenPron}. Call me ${chosenAgentName} anytime or send funds to ${desired} dot ${SUINS_PARENT_DOMAIN}.`
+        );
+        return;
+      }
+
+      const check = await checkAgentCallNameAvailability({
+        checkName: chosenAgentName,
+        address: authSession.passkeyAddress || authSession.iwalletIdentityId || undefined,
+        gmail: authSession.gmail,
+      });
+      if (!check.available) {
+        throw new Error(
+          check.reason ||
+            `The name "${chosenAgentName}" (${desired}.${SUINS_PARENT_DOMAIN}) is already taken. Please choose another unique name.`
+        );
+      }
+
+      setVoiceStatus(
+        `Creating Passkey owner & deploying ${chosenAgentName} (${desired}.${SUINS_PARENT_DOMAIN})...`
+      );
+      const res = await provisionAgentIWallet({
+        gmail: authSession.gmail,
+        googleName: authSession.googleName,
+        passkeyAddress: authSession.passkeyAddress,
+        passkeyPublicKey: authSession.passkeyPublicKey,
+        passkeyCredentialId: authSession.passkeyCredentialId,
+        suinsName: desired,
+        agentCallName: chosenAgentName,
+        agentPronunciation: chosenPronunciation,
+        budgetCapSui: Number(maxBudgetSui || 0.5),
+      });
+      const updatedSession: GoogleAuthSession = {
+        ...res.session,
+        agentCallName: res.session.agentCallName || chosenAgentName,
+        agentPronunciation: res.session.agentPronunciation || chosenPronunciation,
+      };
+      saveGoogleSession(updatedSession);
+      setAuthSession(updatedSession);
+      setEditingAgentVoiceModal(false);
+      if (res.receipt) {
+        setLatestReceipt(res.receipt);
+      }
+      if (res.result?.iwalletIdentityId) {
+        const mintedId = String(res.result.iwalletIdentityId);
+        setSyncedPolicyId(mintedId);
+        verifyIIdentityOnChain(mintedId).then((chainRes) => {
+          if (chainRes?.onChainVerified) {
+            setOnChainIWallet(chainRes);
+            setWalletSuiBalance(chainRes.formattedSui);
+          }
+        });
+      }
+      setAiState('idle');
+      const spokenPron = chosenPronunciation.replace(/[-_]+/g, ' ');
+      speakLadyVoice(
+        `Welcome! I am ${spokenPron}, your personal Sui agent. Your non-custodial iWallet ${desired}.${SUINS_PARENT_DOMAIN} is live on-chain and owned by your Passkey.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setOnboardingError(msg);
+      setAiState('idle');
+    } finally {
+      setOnboardingBusy(false);
+      setOnboardingStep(null);
+      setVoiceStatus('Tap the sphere to speak');
+    }
+  }
+
+  async function handleRecoverExistingPasskey() {
+    if (!authSession) return;
+    setOnboardingBusy(true);
+    setOnboardingError(null);
+    setOnboardingStep('Prompting WebAuthn to recover your existing device Passkey...');
+    try {
+      const recovered = await recoverPasskeyUserProfile(authSession.passkeyPublicKey);
+      const nextSess: GoogleAuthSession = {
+        ...authSession,
+        passkeyAddress: recovered.passkeyAddress,
+        passkeyPublicKey: recovered.passkeyPublicKey,
+        passkeyCredentialId: recovered.passkeyCredentialId,
+      };
+      saveGoogleSession(nextSess);
+      setAuthSession(nextSess);
+    } catch (err) {
+      setOnboardingError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOnboardingBusy(false);
+      setOnboardingStep(null);
+    }
+  }
+
+  function handleLogout() {
+    clearGoogleSession();
+    setAuthSession(null);
+    setOnChainIWallet(null);
+    setAuthChecked(false);
+    setAgentPortfolio(null);
+    setLatestReceipt(null);
+    setMessages([]);
+    sessionStorage.removeItem('iwallet_latest_receipt');
+    sessionStorage.removeItem('iwallet_messages');
+    setPendingZkIntents([]);
+    setIntentProveError(null);
+    setAccountModalOpen(false);
+    router.replace('/');
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    const idHash = onChainIWallet?.identityHashHex || authSession?.iwalletIdentityHashHex || null;
+    const idObj = verifiedIdentityId || authSession?.iwalletIdentityId || null;
+    const ownerAddr = verifiedPasskeyOwner || authSession?.passkeyAddress || null;
+    if (!idObj && !ownerAddr) {
+      setLocalZkSecretStatus({ checked: false, hasLocalSecret: false, identityHashHex: null });
+      return;
+    }
+    loadLocalZkSecret({
+      identityHashHex: idHash,
+      identityId: idObj,
+      passkeyAddress: ownerAddr,
+    })
+      .then((rec: LocalZkSecretRecord | null) => {
+        if (cancelled) return;
+        setLocalZkSecretStatus({
+          checked: true,
+          hasLocalSecret: Boolean(rec?.zk_secret && rec?.w),
+          identityHashHex: rec?.identityHashHex || null,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalZkSecretStatus({ checked: true, hasLocalSecret: false, identityHashHex: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authSession?.iwalletIdentityHashHex,
+    authSession?.iwalletIdentityId,
+    authSession?.passkeyAddress,
+    onChainIWallet?.identityHashHex,
+    verifiedIdentityId,
+    verifiedPasskeyOwner,
+  ]);
+
+  async function handleApproveAndProveIntent(intent: PendingZkIntentClient) {
+    setProvingIntentId(intent.intentId);
+    setIntentProveError(null);
+    try {
+      const proof = await provePendingZkIntentOnDevice({
+        intent,
+        passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+      });
+      const res = await executePendingZkIntent(proof);
+      setPendingZkIntents((prev) => prev.filter((item) => item.intentId !== intent.intentId));
+
+      if (res.receipt) {
+        setLatestReceipt(res.receipt);
+      }
+      const amountDisplay = String(intent.amountHuman || '').trim();
+      const assetTicker = String(intent.asset || '').trim();
+      const formattedAmount =
+        assetTicker && !amountDisplay.toUpperCase().endsWith(assetTicker.toUpperCase())
+          ? `${amountDisplay} ${assetTicker}`
+          : amountDisplay;
+      const successMsg = `Authorized & executed ${intent.action} (${formattedAmount}) via on-device Groth16 ZK proof.`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'agent',
+          text: successMsg,
+          receipts: res.receipt ? [res.receipt] : undefined,
+        },
+      ]);
+      if (effectiveUserAddress) {
+        fetchWalletBalance(effectiveUserAddress).catch(() => {});
+        fetchAgentPortfolio(undefined, false).catch(() => {});
+        fetchMarketFeed(effectiveUserAddress, !onlyMyAddress).catch(() => {});
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setIntentProveError(msg);
+    } finally {
+      setProvingIntentId(null);
+    }
+  }
+
+  function enqueuePendingZkIntents(incoming: PendingZkIntentClient[]) {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    setIntentProveError(null);
+    setPendingZkIntents((prev) => {
+      const seen = new Set(prev.map((p) => p.intentId));
+      const merged = [...prev];
+      for (const item of incoming) {
+        if (item?.intentId && !seen.has(item.intentId)) {
+          seen.add(item.intentId);
+          merged.push(item);
+        }
+      }
+      return merged;
+    });
+    if (autoProveInBrowser && localZkSecretStatus.hasLocalSecret) {
+      (async () => {
+        for (const item of incoming) {
+          await handleApproveAndProveIntent(item);
+        }
+      })();
+    }
+  }
+
+  async function handleExportZkBackup() {
+    setBackupStatusMsg(null);
+    try {
+      const pass = backupPassphrase.trim();
+      if (pass.length < 6) {
+        throw new Error('Enter a backup passphrase of at least 6 characters first.');
+      }
+      const backup = await exportEncryptedKeyBackup({
+        passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+        identityHashHex:
+          onChainIWallet?.identityHashHex || authSession?.iwalletIdentityHashHex || null,
+        identityId: verifiedIdentityId || authSession?.iwalletIdentityId || null,
+        passphrase: pass,
+      });
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const label = (authSession?.iwalletSuinsName || 'iwallet').replace(/[^a-z0-9._-]/gi, '_');
+      a.href = url;
+      a.download = `${label}.iwallet-key.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupStatusMsg('✓ Encrypted .iwallet-key.json backup downloaded.');
+    } catch (err) {
+      setBackupStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleImportZkBackup(file: File) {
+    setBackupStatusMsg(null);
+    try {
+      const pass = backupPassphrase.trim();
+      if (pass.length < 6) {
+        throw new Error('Enter your backup passphrase before importing the file.');
+      }
+      const text = await file.text();
+      const parsed = JSON.parse(text) as EncryptedZkBackupFile;
+      const rec = await importEncryptedKeyBackup(parsed, pass);
+      setLocalZkSecretStatus({
+        checked: true,
+        hasLocalSecret: Boolean(rec.zk_secret && rec.w),
+        identityHashHex: rec.identityHashHex,
+      });
+      setBackupStatusMsg(
+        `✓ Restored local Poseidon secret for ${shortAddr(rec.identityHashHex)} on this device.`
+      );
+    } catch (err) {
+      setBackupStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRotateToDeviceCustodialVault() {
+    if (!authSession) return;
+    if (
+      !window.confirm(
+        `Provision a fresh IIdentityV2 vault whose Poseidon secret lives strictly on this device and rebind your .${SUINS_PARENT_DOMAIN} name?`
+      )
+    ) {
+      return;
+    }
+    setRotatingVault(true);
+    setBackupStatusMsg(null);
+    try {
+      const currentSub = (
+        authSession.iwalletSuinsName ||
+        authSession.iwalletAgentName ||
+        'agent'
+      )
+        .trim()
+        .toLowerCase();
+      const res = await provisionAgentIWallet({
+        gmail: authSession.gmail,
+        googleName: authSession.googleName,
+        passkeyAddress: authSession.passkeyAddress,
+        passkeyPublicKey: authSession.passkeyPublicKey,
+        passkeyCredentialId: authSession.passkeyCredentialId,
+        suinsName: currentSub,
+        agentCallName: authSession.agentCallName || undefined,
+        agentPronunciation: authSession.agentPronunciation || undefined,
+        forceNew: true,
+      });
+      setAuthSession(res.session);
+      setLocalZkSecretStatus({
+        checked: true,
+        hasLocalSecret: true,
+        identityHashHex: res.session.iwalletIdentityHashHex || null,
+      });
+      if (res.receipt) setLatestReceipt(res.receipt);
+      if (res.session.iwalletIdentityId) {
+        verifyIIdentityOnChain(res.session.iwalletIdentityId).then((v) => {
+          if (v) setOnChainIWallet(v);
+        });
+      }
+      setBackupStatusMsg(
+        '✓ Rotated to a fresh device-custodial IIdentityV2 vault (Poseidon secret on this device only).'
+      );
+    } catch (err) {
+      setBackupStatusMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRotatingVault(false);
+    }
+  }
+
+  useEffect(() => {
+    setAgentPortfolio(null);
+    setActiveDrawer('none');
+    if (!effectiveUserAddress) return;
+    const qs = new URLSearchParams();
+    if (effectiveUserAddress) qs.set('address', effectiveUserAddress);
+    if (effectiveGmail) qs.set('gmail', effectiveGmail);
+    const addrQuery = qs.toString() ? `?${qs.toString()}` : '';
+    backendFetch(`${getBackendBaseUrl()}/api/status${addrQuery}`)
+      .then((r) => r.json())
+      .then((data: ServerStatus) => {
+        setServerStatus(data);
+        setSyncedPolicyId(data.policyObjectId || '');
+        if (effectiveUserAddress) {
+          fetchAgentPortfolio(undefined, false);
+        }
+      })
+      .catch(() => {});
+  }, [effectiveUserAddress, effectiveGmail]);
+
+  const fetchWalletBalance = async (address: string) => {
+    setLoadingBalance(true);
+    try {
+      const chainRes = await verifyIIdentityOnChain(address);
+      if (chainRes) {
+        setWalletSuiBalance(chainRes.formattedSui);
+        if (chainRes.onChainVerified) {
+          setOnChainIWallet(chainRes);
+        }
+        return;
+      }
+      const fallback = await backendFetch(
+        `${getBackendBaseUrl()}/api/wallet-balance?address=${encodeURIComponent(address)}`
+      );
+      if (fallback.ok) {
+        const data = await fallback.json();
+        if (data.formattedSui !== undefined) {
+          setWalletSuiBalance(data.formattedSui);
+        }
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setLoadingBalance(false);
+    }
+  };
+
+  useEffect(() => {
+    const targetAddr =
+      verifiedIdentityId ||
+      serverStatus?.iwalletIdentityId ||
+      authSession?.iwalletIdentityId;
+    if (!targetAddr) {
+      setWalletSuiBalance(null);
+      return;
+    }
+    fetchWalletBalance(targetAddr);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchWalletBalance(targetAddr);
+      fetchAgentPortfolio(undefined, false);
+    }, 10000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    verifiedIdentityId,
+    serverStatus?.iwalletIdentityId,
+    authSession?.iwalletIdentityId,
+  ]);
+
+  const fetchMarketFeed = async (overrideAddress?: string, showAllOverride?: boolean) => {
+    try {
+      const addr = overrideAddress !== undefined ? overrideAddress : effectiveUserAddress || undefined;
+      const showAll = showAllOverride !== undefined ? showAllOverride : !onlyMyAddress;
+      if (!addr && !showAll) {
+        setTokens([]);
+        setSelectedTokenSymbol('');
+        return;
+      }
+      const qs = new URLSearchParams();
+      if (addr) qs.set('address', addr);
+      if (showAll) qs.set('all', 'true');
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/tokens${queryStr}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.tokens)) {
+        setTokens(data.tokens);
+        setSelectedTokenSymbol((prev) => {
+          if (prev && data.tokens.some((t: EnrichedToken) => t.token_symbol === prev)) {
+            return prev;
+          }
+          return data.tokens[0]?.token_symbol || '';
+        });
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    setTokens([]);
+    setSelectedTokenSymbol('');
+    setOnlyMyAddress(true);
+    if (!effectiveUserAddress) return;
+    fetchMarketFeed(effectiveUserAddress || undefined, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUserAddress]);
+
+  useEffect(() => {
+    if (!effectiveUserAddress || activeDrawer !== 'market') return;
+    fetchMarketFeed(effectiveUserAddress || undefined, !onlyMyAddress);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchMarketFeed(effectiveUserAddress || undefined, !onlyMyAddress);
+    }, 6000);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveUserAddress, onlyMyAddress, activeDrawer]);
+
+  function speakLadyVoice(text: string) {
+    if (!ttsEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setAiState('idle');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    // Strip URLs, 0x... hex addresses, Move type strings, and base58 digests so TTS never calls out long hashes
+    const clean = text
+      .replace(/https?:\/\/\S+/gi, 'on Suiscan')
+      .replace(/\b(?:your\s+)?(?:iwallet|vault|deposit)\s+address\s+is\s*:?\s*0x[a-fA-F0-9]{8,}\.?/gi, '')
+      .replace(/0x[a-fA-F0-9]{8,}(?:::\w+::\w+)?/g, '')
+      .replace(/\b[1-9A-HJ-NP-Za-km-z]{42,45}\b/g, '')
+      .replace(/[*_`#[\]()]/g, '')
+      .replace(/:\s*\./g, '.')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!clean) {
+      setAiState('idle');
+      return;
+    }
+    let spokenText = clean;
+    const savedCallName = (authSession?.agentCallName || agentCallNameInput || '').trim();
+    const savedPron = (authSession?.agentPronunciation || agentPronunciationInput || '').trim();
+    if (savedCallName && savedPron) {
+      const escapedCall = savedCallName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const spokenPron = savedPron.replace(/[-_]+/g, ' ');
+      spokenText = spokenText.replace(new RegExp(`\\b${escapedCall}\\b`, 'gi'), spokenPron);
+    }
+    const utter = new SpeechSynthesisUtterance(spokenText);
+    const voices = window.speechSynthesis.getVoices();
+    const femaleKeywords = [
+      'Google UK English Female',
+      'Google US English',
+      'Samantha',
+      'Victoria',
+      'Zira',
+      'Aria',
+      'Jenny',
+      'Sonia',
+      'Female',
+      'female',
+    ];
+    for (const kw of femaleKeywords) {
+      const match = voices.find((v) => v.name.includes(kw) && v.lang.startsWith('en'));
+      if (match) {
+        utter.voice = match;
+        break;
+      }
+    }
+    utter.rate = 1.02;
+    utter.pitch = 1.05;
+    utter.volume = Math.max(0, Math.min(1, lumaVolume / 100));
+    utter.onstart = () => setAiState('speaking');
+    utter.onend = () => setAiState('idle');
+    utter.onerror = () => setAiState('idle');
+    window.speechSynthesis.speak(utter);
+  }
+
+  function nowTimeLabel() {
+    return new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+
+  async function handleCreateAndSyncPolicy() {
+    if (!currentAccount || !authSession) {
+      startGoogleOAuthRedirect().catch((err) =>
+        alert(err instanceof Error ? err.message : String(err))
+      );
+      return;
+    }
+
+    setSigningPolicy(true);
+    try {
+      setActiveDrawer('none');
+      await sendVoiceOrChatPrompt(
+        `Set my Agent iWallet spending policy cap to ${Number(maxBudgetSui || 0.5)} SUI`
+      );
+    } finally {
+      setSigningPolicy(false);
+    }
+  }
+
+  async function handleLaunchFormSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!effectiveUserAddress) {
+      startGoogleOAuthRedirect().catch((err) =>
+        alert(err instanceof Error ? err.message : String(err))
+      );
+      return;
+    }
+
+    setLaunching(true);
+    setActiveDrawer('none');
+    setAiState('thinking');
+    setVoiceStatus(
+      `Agent executing [txn1, txn2]: ZK Groth16 -> Check iWallet Balance -> Pull ${fundingAmountSui} SUI -> Launch $${tokenSymbol}...`
+    );
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: `Launch $${tokenSymbol} (${tokenName})` },
+    ]);
+
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tokenSymbol,
+          tokenName,
+          tokenDesc,
+          logoUrl,
+          fundingAmountSui: Number(fundingAmountSui || 0.1),
+          policyObjectId: syncedPolicyId || agentPortfolio?.identityId || undefined,
+          userAddress: effectiveUserAddress || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${data.error}` }]);
+        setAiState('idle');
+      } else {
+        const recs: ExecutionReceipt[] = Array.isArray(data.receipts) ? data.receipts : [];
+        if (recs.length > 0) {
+          setLatestReceipt(recs[recs.length - 1]);
+        }
+        if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
+          enqueuePendingZkIntents(data.pendingZkIntents);
+        }
+        setMessages((prev) => [
+          ...prev,
+          { role: 'agent', text: data.reply, steps: data.steps || [], receipts: recs },
+        ]);
+        await fetchMarketFeed();
+        await fetchAgentPortfolio();
+        if (effectiveUserAddress) {
+          fetchWalletBalance(effectiveUserAddress);
+        }
+        setSelectedTokenSymbol(tokenSymbol.toUpperCase());
+        speakLadyVoice(data.reply);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${msg}` }]);
+      setAiState('idle');
+    } finally {
+      setLaunching(false);
+      setVoiceStatus('Tap the sphere to speak');
+    }
+  }
+
+  async function handleDirectCurveTrade(
+    action: 'BUY' | 'SELL' | 'CLOSE' | 'GRADUATE',
+    token: EnrichedToken
+  ) {
+    setTradingAction(action);
+    try {
+      const prompt =
+        action === 'BUY'
+          ? `Buy $${token.token_symbol} from the bonding curve with ${Number(tradeAmountSui || 0.05)} SUI`
+          : action === 'SELL'
+          ? `Sell my $${token.token_symbol} tokens back to the bonding curve`
+          : action === 'GRADUATE'
+          ? `Graduate $${token.token_symbol} tunnel to the Cetus vault`
+          : `Close the $${token.token_symbol} bonding curve tunnel`;
+      await sendVoiceOrChatPrompt(prompt);
+    } finally {
+      setTradingAction(null);
+    }
+  }
+
+  async function handleAgentCurveTrade(
+    action: 'BUY' | 'SELL' | 'CLOSE' | 'GRADUATE',
+    token: EnrichedToken
+  ) {
+    if (!authSession) {
+      startGoogleOAuthRedirect().catch((err) =>
+        alert(err instanceof Error ? err.message : String(err))
+      );
+      return;
+    }
+    return handleDirectCurveTrade(action, token);
+  }
+
+  async function sendVoiceOrChatPrompt(text: string) {
+    if (!text.trim()) return;
+    if (!effectiveUserAddress) {
+      startGoogleOAuthRedirect().catch((err) =>
+        alert(err instanceof Error ? err.message : String(err))
+      );
+      return;
+    }
+
+    const wakeMatch = normalizeSpokenAgentWakeCall(text);
+    const effectiveText = wakeMatch.normalizedText || text.trim();
+
+    setMessages((prev) => [...prev, { role: 'user', text: effectiveText }]);
+    setAiState('thinking');
+    setVoiceStatus(
+      wakeMatch.called
+        ? `✨ Calling ${wakeMatch.callName} (${wakeMatch.pronunciation}) -> ZK Groth16 -> iWallet...`
+        : 'Agent evaluating txn -> ZK Groth16 -> Checking iWallet balance...'
+    );
+
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: effectiveText,
+          policyObjectId: syncedPolicyId || undefined,
+          userAddress: effectiveUserAddress || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${data.error}` }]);
+        setAiState('idle');
+      } else {
+        if (data.policyId) setSyncedPolicyId(data.policyId);
+        const recs: ExecutionReceipt[] = Array.isArray(data.receipts) ? data.receipts : [];
+        if (recs.length > 0) {
+          setLatestReceipt(recs[recs.length - 1]);
+        }
+        if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
+          enqueuePendingZkIntents(data.pendingZkIntents);
+        }
+        setMessages((prev) => [
+          ...prev,
+          { role: 'agent', text: data.reply, steps: data.steps || [], receipts: recs },
+        ]);
+        fetchMarketFeed();
+        fetchAgentPortfolio();
+        speakLadyVoice(data.reply);
+
+        if (data.pendingDeposit && effectiveUserAddress) {
+          await executeAmbientDepositToIWallet(
+            String(data.pendingDeposit.asset || 'SUI'),
+            String(data.pendingDeposit.amount || '0.1')
+          );
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${msg}` }]);
+      setAiState('idle');
+    } finally {
+      setVoiceStatus('Tap the sphere to speak');
+    }
+  }
+
+  async function fetchAgentPortfolio(overrideAgentName?: string, announceAssessment?: boolean) {
+    try {
+      const qs = new URLSearchParams();
+      if (overrideAgentName) {
+        qs.set('agentName', overrideAgentName);
+      } else if (effectiveUserAddress) {
+        qs.set('address', effectiveUserAddress);
+      }
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/agent-portfolio${queryStr}`, {
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setAgentPortfolio(data);
+        if (data.sui?.balanceSui !== undefined) {
+          setServerStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  agentSuiBalance: data.sui.balanceSui,
+                  agentFormattedSui: data.sui.balanceSui.toLocaleString('en-US', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 4,
+                  }),
+                }
+              : prev
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleSelectBotAccount(botName: string) {
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/select-iwallet-agent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentName: botName, userAddress: effectiveUserAddress || undefined }),
+      });
+      const data = await res.json();
+      if (data.ok && data.portfolio) {
+        setAgentPortfolio(data.portfolio);
+      } else {
+        await fetchAgentPortfolio(botName);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleProvisionNewBot(e: React.FormEvent) {
+    e.preventDefault();
+    setProvisioningBot(true);
+    try {
+      const desired = newBotNameInput.trim();
+      setNewBotNameInput('');
+      await sendVoiceOrChatPrompt(
+        desired
+          ? `Create my Agent iWallet named ${desired} with a ${Number(maxBudgetSui || 0.5)} SUI spending cap`
+          : `Create my Agent iWallet with a ${Number(maxBudgetSui || 0.5)} SUI spending cap`
+      );
+    } finally {
+      setProvisioningBot(false);
+    }
+  }
+
+  async function handleAgentSendAsset(e: React.FormEvent) {
+    e.preventDefault();
+    const targetRecipient = transferRecipient.trim() || effectiveUserAddress || '';
+    if (!targetRecipient) {
+      alert(`Enter a recipient 0x... Sui address / .${SUINS_PARENT_DOMAIN} SuiNS name.`);
+      return;
+    }
+
+    setSendingAsset(true);
+    try {
+      setActiveDrawer('none');
+      await sendVoiceOrChatPrompt(
+        `Send ${transferAmount} ${transferAsset} to ${targetRecipient}`
+      );
+    } finally {
+      setSendingAsset(false);
+    }
+  }
+
+  async function executeAmbientDepositToIWallet(targetAsset: string, targetAmount: string) {
+    setDepositingAsset(true);
+    try {
+      await fetchAgentPortfolio();
+      const targetName =
+        agentPortfolio?.suinsName ||
+        serverStatus?.iwalletSuinsName ||
+        agentPortfolio?.identityId ||
+        serverStatus?.iwalletIdentityId ||
+        `your Agent .${SUINS_PARENT_DOMAIN} subdomain`;
+      const infoMsg = `Send ${targetAmount} ${targetAsset} directly to ${targetName} (${agentPortfolio?.identityId || serverStatus?.iwalletIdentityId || ''}) from any Sui wallet on or off the platform, then ask me to stage received coins.`;
+      setMessages((prev) => [...prev, { role: 'agent', text: infoMsg }]);
+    } finally {
+      setDepositingAsset(false);
+    }
+  }
+
+  async function handleStageReceivedCoins() {
+    setStagingReceived(true);
+    try {
+      await sendVoiceOrChatPrompt('Stage all received coins into my Agent iWallet');
+    } finally {
+      setStagingReceived(false);
+    }
+  }
+
+  async function startVoiceRecognition() {
+    if (audioPermission !== 'granted') {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        setVoiceStatus('Please authorize microphone access in your browser to use audio.');
+        return;
+      }
+    }
+
+    const SpeechRecognition =
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      alert('Use Chrome, Brave, or Edge for voice input.');
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'en-US';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+
+    recognition.onstart = () => {
+      setAiState('listening');
+      const callLabel = authSession?.agentCallName
+        ? `Listening for "${authSession.agentCallName}" (${authSession.agentPronunciation || authSession.agentCallName})...`
+        : 'Listening...';
+      setVoiceStatus(callLabel);
+      setLiveTranscript('');
+    };
+
+    recognition.onresult = (event: any) => {
+      let interim = '';
+      let finalText = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const t = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += t;
+        else interim += t;
+      }
+      const rawDisplay = finalText || interim;
+      const wakePreview = normalizeSpokenAgentWakeCall(rawDisplay);
+      setLiveTranscript(wakePreview.normalizedText || rawDisplay);
+      if (finalText) {
+        sendVoiceOrChatPrompt(wakePreview.normalizedText || finalText.trim());
+      }
+    };
+
+    recognition.onerror = (event: any) => {
+      if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+        setAudioPermission('denied');
+        setVoiceStatus('Microphone access denied. Please authorize audio in browser permissions.');
+      }
+      setAiState('idle');
+    };
+    recognition.onend = () => {
+      if (aiStateRef.current === 'listening') setAiState('idle');
+    };
+
+    window.speechSynthesis?.cancel();
+    recognition.start();
+  }
+
+  const sendPromptRef = useRef(sendVoiceOrChatPrompt);
+  sendPromptRef.current = sendVoiceOrChatPrompt;
+  const startVoiceRef = useRef(startVoiceRecognition);
+  startVoiceRef.current = startVoiceRecognition;
+  const requestAudioRef = useRef(requestAudioPermission);
+  requestAudioRef.current = requestAudioPermission;
+
+  const stableSendPrompt = useCallback((text: string) => {
+    sendPromptRef.current(text);
+  }, []);
+  const stableStartVoice = useCallback(() => {
+    startVoiceRef.current();
+  }, []);
+  const stableRequestAudio = useCallback(() => requestAudioRef.current(), []);
+  const handleDismissReceipt = useCallback(() => setLatestReceipt(null), []);
+  const handleOpenMarketDrawer = useCallback(() => setActiveDrawer('market'), []);
+
+  const latestAgentMessage =
+    [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
+
+  const filteredTokens = tokens.filter((t) => {
+    if (!onlyMyAddress) return true;
+    if (!effectiveUserAddress) return false;
+    return t.creator_address?.toLowerCase() === effectiveUserAddress.toLowerCase();
+  });
+
+  const activeToken =
+    filteredTokens.find((t) => t.token_symbol === selectedTokenSymbol) ||
+    filteredTokens[0] ||
+    null;
+
+  function renderBondingCurveSvg(tok: EnrichedToken) {
+    const W = 400;
+    const H = 155;
+    const padX = 28;
+    const padY = 20;
+
+    // Constant product curve visualization: Price P(x) = x^2 / k as SUI reserve x grows from 0.05 to 500 SUI
+    // We use a smooth normalized power curve so both early (0.1 - 5 SUI) and late (up to 500 SUI) stages look crisp
+    const curSui = Math.max(0.05, tok.reserveSui || 0.1);
+    const maxAxisSui = Math.max(2.0, Math.min(500, curSui * 4));
+    const numPts = 48;
+    const pts: Array<{ x: number; y: number; sui: number }> = [];
+
+    for (let i = 0; i <= numPts; i++) {
+      const ratio = i / numPts;
+      const suiVal = ratio * maxAxisSui;
+      // In x * y = k, spot price P(x) is proportional to x^2
+      const normY = Math.pow(ratio, 1.65);
+      const sx = padX + ratio * (W - padX * 2);
+      const sy = H - padY - normY * (H - padY * 2);
+      pts.push({ x: sx, y: sy, sui: suiVal });
+    }
+
+    const pathD = pts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+      .join(' ');
+    const areaD = `${pathD} L ${pts[pts.length - 1].x.toFixed(1)} ${(H - padY).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(H - padY).toFixed(1)} Z`;
+
+    const curRatio = Math.min(1, curSui / maxAxisSui);
+    const curX = padX + curRatio * (W - padX * 2);
+    const curY = H - padY - Math.pow(curRatio, 1.65) * (H - padY * 2);
+
+    return (
+      <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', overflow: 'visible' }}>
+        <defs>
+          <linearGradient id="curveGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.38" />
+            <stop offset="60%" stopColor="#a855f7" stopOpacity="0.12" />
+            <stop offset="100%" stopColor="#05060a" stopOpacity="0.0" />
+          </linearGradient>
+          <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#60a5fa" />
+            <stop offset="50%" stopColor="#c084fc" />
+            <stop offset="100%" stopColor="#34d399" />
+          </linearGradient>
+        </defs>
+
+        {/* Grid lines */}
+        {[0.25, 0.5, 0.75].map((g, idx) => (
+          <line
+            key={idx}
+            x1={padX}
+            y1={padY + g * (H - padY * 2)}
+            x2={W - padX}
+            y2={padY + g * (H - padY * 2)}
+            stroke="rgba(255,255,255,0.06)"
+            strokeDasharray="3 3"
+          />
+        ))}
+
+        {/* Shaded area under curve */}
+        <path d={areaD} fill="url(#curveGrad)" />
+
+        {/* Bonding curve line */}
+        <path d={pathD} fill="none" stroke="url(#lineGrad)" strokeWidth="2.5" strokeLinecap="round" />
+
+        {/* Vertical crosshair at current reserve */}
+        <line
+          x1={curX}
+          y1={curY}
+          x2={curX}
+          y2={H - padY}
+          stroke="rgba(52, 211, 153, 0.45)"
+          strokeDasharray="2 2"
+        />
+
+        {/* Current live reserve marker */}
+        <circle cx={curX} cy={curY} r="7" fill="rgba(52, 211, 153, 0.25)" />
+        <circle cx={curX} cy={curY} r="4" fill="#34d399" stroke="#05060a" strokeWidth="1.5" />
+
+        <text
+          x={Math.min(W - 65, Math.max(padX, curX - 28))}
+          y={Math.max(14, curY - 10)}
+          fill="#6ee7b7"
+          fontSize="10"
+          fontWeight="600"
+        >
+          {curSui.toFixed(3)} SUI
+        </text>
+
+        {/* Axis labels */}
+        <text x={padX} y={H - 4} fill="#64748b" fontSize="9">
+          0 SUI (Seed)
+        </text>
+        <text x={W - padX} y={H - 4} fill="#94a3b8" fontSize="9" textAnchor="end">
+          Target: 500 SUI → Cetus DEX
+        </text>
+      </svg>
+    );
+  }
+
+  function renderTradeHistorySvg(tok: EnrichedToken) {
+    const W = 400;
+    const H = 155;
+    const padX = 28;
+    const padY = 22;
+
+    const history = tok.trades && tok.trades.length > 0
+      ? tok.trades
+      : [
+          {
+            id: 0,
+            side: 'SEED' as const,
+            sui_amount_mist: tok.reserveSuiMist,
+            reserve_sui_mist: tok.reserveSuiMist,
+            reserve_token_raw: '1000000000000000',
+            price_sui: tok.spotPriceSui,
+            tx_digest: null,
+            trader: 'agent',
+            created_at: '',
+          },
+        ];
+
+    const values = history.map((h) => Number(h.reserve_sui_mist) / 1_000_000_000);
+    const minV = Math.min(...values, 0);
+    const maxV = Math.max(...values, minV + 0.1);
+
+    const pts = history.map((h, i) => {
+      const x =
+        history.length === 1
+          ? W / 2
+          : padX + (i / (history.length - 1)) * (W - padX * 2);
+      const val = Number(h.reserve_sui_mist) / 1_000_000_000;
+      const norm = (val - minV) / (maxV - minV || 1);
+      const y = H - padY - norm * (H - padY * 2);
+      return { x, y, val, side: h.side };
+    });
+
+    const lineD =
+      pts.length === 1
+        ? `M ${padX} ${pts[0].y} L ${W - padX} ${pts[0].y}`
+        : pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+
+    return (
+      <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }}>
+        {[0.25, 0.5, 0.75].map((g, idx) => (
+          <line
+            key={idx}
+            x1={padX}
+            y1={padY + g * (H - padY * 2)}
+            x2={W - padX}
+            y2={padY + g * (H - padY * 2)}
+            stroke="rgba(255,255,255,0.06)"
+            strokeDasharray="3 3"
+          />
+        ))}
+        <path d={lineD} fill="none" stroke="#60a5fa" strokeWidth="2.2" strokeLinecap="round" />
+        {pts.map((p, i) => (
+          <g key={i}>
+            <circle
+              cx={p.x}
+              cy={p.y}
+              r="4"
+              fill={p.side === 'SELL' ? '#f43f5e' : p.side === 'BUY' ? '#34d399' : '#60a5fa'}
+              stroke="#05060a"
+              strokeWidth="1.5"
+            />
+          </g>
+        ))}
+        <text x={padX} y={H - 4} fill="#64748b" fontSize="9">
+          {history.length} tunnel state events
+        </text>
+        <text x={W - padX} y={H - 4} fill="#93c5fd" fontSize="9" textAnchor="end">
+          Latest TVL: {tok.reserveSui.toFixed(3)} SUI
+        </text>
+      </svg>
+    );
+  }
+
+  const activeAgentLabel =
+    onChainIWallet?.agentName ||
+    agentPortfolio?.agentName ||
+    serverStatus?.iwalletAgentName ||
+    authSession?.iwalletAgentName ||
+    (currentAccount ? 'On-Chain iWallet' : 'Provision iWallet');
+  const activeAgentSui =
+    agentPortfolio?.sui?.balanceSui !== undefined
+      ? `${agentPortfolio.sui.balanceSui.toFixed(2)} SUI`
+      : onChainIWallet?.formattedSui
+      ? `${onChainIWallet.formattedSui} SUI`
+      : walletSuiBalance !== null
+      ? `${walletSuiBalance} SUI`
+      : serverStatus?.agentFormattedSui
+      ? `${serverStatus.agentFormattedSui} SUI`
+      : '0.00 SUI';
+
+  const renderPendingZkIntentsBanner = (compact = false) => {
+    if (pendingZkIntents.length === 0) return null;
+    return (
+      <div
+        style={{
+          width: '100%',
+          maxWidth: compact ? '100%' : 560,
+          marginTop: 8,
+          background:
+            'linear-gradient(180deg, rgba(24, 15, 4, 0.94) 0%, rgba(12, 6, 2, 0.98) 100%)',
+          border: '1px solid rgba(52, 211, 153, 0.5)',
+          borderRadius: 18,
+          padding: compact ? '12px 13px' : '14px 16px',
+          textAlign: 'left',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+          boxShadow: '0 18px 45px rgba(0, 0, 0, 0.65)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: 700,
+              letterSpacing: '0.05em',
+              padding: '3px 9px',
+              borderRadius: 999,
+              background: 'rgba(16, 185, 129, 0.16)',
+              border: '1px solid rgba(52, 211, 153, 0.45)',
+              color: '#6ee7b7',
+            }}
+          >
+            🔐 ON-DEVICE ZK PROOF REQUIRED ({pendingZkIntents.length})
+          </span>
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 11,
+              color: 'rgba(255, 247, 237, 0.78)',
+              cursor: 'pointer',
+            }}
+            title="When enabled, future requests during this session auto-prove locally in browser WASM without extra clicks."
+          >
+            <input
+              type="checkbox"
+              checked={autoProveInBrowser}
+              onChange={(e) => setAutoProveInBrowser(e.target.checked)}
+            />
+            Auto-Prove in Browser
+          </label>
+        </div>
+
+        {intentProveError && (
+          <div
+            style={{
+              fontSize: 11.5,
+              color: '#fda4af',
+              background: 'rgba(244, 63, 94, 0.12)',
+              border: '1px solid rgba(244, 63, 94, 0.35)',
+              borderRadius: 10,
+              padding: '7px 10px',
+            }}
+          >
+            {intentProveError}
+          </div>
+        )}
+
+        {pendingZkIntents.map((intent) => {
+          const isProving = provingIntentId === intent.intentId;
+          return (
+            <div
+              key={intent.intentId}
+              style={{
+                background: 'rgba(255, 255, 255, 0.03)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: 12,
+                padding: '10px 12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fff7ed' }}>
+                  {intent.action.replace(/_/g, ' ').toUpperCase()}:{' '}
+                  {intent.asset &&
+                  String(intent.amountHuman || '')
+                    .trim()
+                    .toUpperCase()
+                    .endsWith(String(intent.asset).trim().toUpperCase())
+                    ? intent.amountHuman
+                    : `${intent.amountHuman} ${intent.asset}`}
+                </span>
+                <span style={{ fontSize: 10, fontFamily: 'monospace', color: '#94a3b8' }}>
+                  Agent: {intent.agentName}
+                </span>
+              </div>
+              <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', fontFamily: 'monospace' }}>
+                Recipient:{' '}
+                {intent.suinsRecipient
+                  ? `${intent.suinsRecipient} (${shortAddr(intent.recipient)})`
+                  : shortAddr(intent.recipient) || intent.recipient}
+              </div>
+              <div style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
+                Commitment: {shortAddr(intent.identityHashHex)} • Intent Hash:{' '}
+                {shortAddr(intent.intentHashHex)}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                <button
+                  type="button"
+                  disabled={Boolean(provingIntentId)}
+                  onClick={() => handleApproveAndProveIntent(intent)}
+                  style={{
+                    flex: 1,
+                    background: isProving
+                      ? 'rgba(16, 185, 129, 0.28)'
+                      : 'linear-gradient(135deg, #10b981, #059669)',
+                    border: 'none',
+                    color: isProving ? '#a7f3d0' : '#05060a',
+                    borderRadius: 9,
+                    padding: '8px 12px',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: provingIntentId ? 'wait' : 'pointer',
+                  }}
+                >
+                  {isProving
+                    ? 'Generating Groth16 Proof on This Device...'
+                    : '✓ Approve & Generate ZK Proof on This Device'}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(provingIntentId)}
+                  onClick={() =>
+                    setPendingZkIntents((prev) =>
+                      prev.filter((item) => item.intentId !== intent.intentId)
+                    )
+                  }
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    border: '1px solid rgba(244, 63, 94, 0.35)',
+                    color: '#fda4af',
+                    borderRadius: 9,
+                    padding: '8px 11px',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  if (!authChecked || !authSession) {
+    return (
+      <div
+        style={{
+          minHeight: '100dvh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#080503',
+        }}
+      >
+        <style>{`
+          @keyframes iwalletSpinOuter {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+          }
+        `}</style>
+        <div
+          style={{
+            width: 44,
+            height: 44,
+            borderRadius: '50%',
+            border: '2.5px solid rgba(255, 148, 41, 0.18)',
+            borderTopColor: '#ff9429',
+            animation: 'iwalletSpinOuter 0.9s linear infinite',
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        minHeight: '100dvh',
+        height: '100dvh',
+        backgroundColor: '#090200',
+        backgroundImage:
+          studioView === 'chat'
+            ? 'radial-gradient(circle at 50% 0%, rgba(255, 115, 0, 0.36) 0%, rgba(16, 5, 1, 0.96) 38%, #070200 100%)'
+            : studioView === 'voice'
+            ? 'radial-gradient(circle at 50% 24%, #ff7b00 0%, #d44600 32%, #290901 66%, #080200 96%)'
+            : 'linear-gradient(180deg, #f36800 0%, #b83700 34%, #250801 66%, #0a0300 100%)',
+        boxShadow:
+          studioView === 'chat'
+            ? 'inset 0 0 85px rgba(255, 102, 0, 0.65), inset 0 20px 60px rgba(255, 136, 0, 0.35)'
+            : 'inset 0 0 55px rgba(255, 110, 0, 0.25)',
+        color: '#fff7ed',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        position: 'relative',
+        overflow: 'hidden',
+        transition: 'background-image 0.4s ease, box-shadow 0.4s ease',
+      }}
+    >
+      {/* ULTRA-MINIMALISTIC TOP HEADER */}
+      <header
+        className="luma-header"
+        style={{
+          width: '100%',
+          maxWidth: 1180,
+          margin: '0 auto',
+          padding: '22px 32px',
+          boxSizing: 'border-box',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          zIndex: 25,
+          gap: 12,
+        }}
+      >
+        {/* Left: Minimal Brand Button */}
+        <div
+          onClick={() => navigateView('hub')}
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: '50%',
+            background: 'rgba(18, 7, 2, 0.38)',
+            border: '1px solid rgba(255, 255, 255, 0.2)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            backdropFilter: 'blur(8px)',
+          }}
+          title="iWallet Studio"
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={{ color: '#fff7ed' }}
+          >
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 17l10 5 10-5" />
+            <path d="M2 12l10 5 10-5" />
+          </svg>
+        </div>
+
+        {/* Right: Google Account & On-Chain Verified IIdentityV2 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            onClick={() => {
+              if (authSession) {
+                setAccountModalOpen(true);
+              } else {
+                startGoogleOAuthRedirect().catch((err) =>
+                  alert(err instanceof Error ? err.message : String(err))
+                );
+              }
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              background: authSession
+                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(15, 23, 42, 0.85) 100%)'
+                : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+              border: authSession
+                ? '1px solid rgba(52, 211, 153, 0.5)'
+                : '1px solid rgba(255, 214, 165, 0.55)',
+              color: '#fff7ed',
+              padding: '8px 14px',
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              boxShadow: authSession
+                ? '0 8px 24px rgba(16, 185, 129, 0.22)'
+                : '0 8px 24px rgba(255, 122, 0, 0.35)',
+            }}
+            title={
+              authSession
+                ? `Signed in via Google as ${authSession.gmail}${verifiedIdentityId ? ` • IIdentityV2 ${verifiedIdentityId}` : ''}`
+                : 'Sign in with Google'
+            }
+          >
+            {authSession?.googlePicture ? (
+              <img
+                src={authSession.googlePicture}
+                alt=""
+                referrerPolicy="no-referrer"
+                style={{ width: 18, height: 18, borderRadius: '50%', objectFit: 'cover' }}
+              />
+            ) : (
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: authSession ? '#34d399' : '#fff7ed',
+                  boxShadow: authSession ? '0 0 8px #34d399' : 'none',
+                }}
+              />
+            )}
+            {authSession ? (
+              <span>
+                {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail} •{' '}
+                <strong style={{ color: '#6ee7b7' }}>{activeAgentSui}</strong>
+              </span>
+            ) : (
+              <span>Sign in with Google</span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* =========================================================
+          SINGLE ULTRA-MINIMALISTIC VIEW
+          Interactive 3D Chromatic Energy Morph + Single Minimal Pill Input
+         ========================================================= */}
+      <main
+        className="luma-main"
+        style={{
+          flex: 1,
+          width: '100%',
+          maxWidth: 640,
+          margin: '0 auto',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 12,
+          padding: '8px 24px 28px',
+          boxSizing: 'border-box',
+          minHeight: 0,
+        }}
+      >
+        {/* Center: Scrollable region so orb + subtitle + receipt card never clip or overlap composer */}
+        <div
+          className="luma-center-scroll"
+          style={{
+            flex: 1,
+            width: '100%',
+            minHeight: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            padding: '4px 10px 10px',
+            boxSizing: 'border-box',
+          }}
+        >
+          <div
+            style={{
+              marginTop: 'auto',
+              marginBottom: 'auto',
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: isMobile ? 10 : 12,
+            }}
+          >
+            <RustThreeOrb
+              aiState={aiState}
+              size={isMobile ? 165 : 210}
+              compact={Boolean(latestReceipt || pendingZkIntents.length > 0)}
+              paused={Boolean(
+                accountModalOpen ||
+                  !hasVerifiedPasskey ||
+                  !authSession.iwalletIdentityId ||
+                  !authSession.iwalletSuinsName ||
+                  !authSession.agentCallName ||
+                  editingAgentVoiceModal
+              )}
+              onClick={stableStartVoice}
+            />
+
+            <div
+              style={{
+                fontSize: aiState === 'idle' ? 12.5 : 15,
+                fontWeight: 400,
+                letterSpacing: '0.015em',
+                color:
+                  aiState === 'idle'
+                    ? 'rgba(255, 247, 237, 0.48)'
+                    : '#fff7ed',
+                maxWidth: 460,
+                lineHeight: 1.45,
+                minHeight: 24,
+                wordBreak: 'break-word',
+                userSelect: 'text',
+                transition: 'color 0.25s ease',
+              }}
+            >
+              {aiState === 'listening'
+                ? liveTranscript || 'Listening...'
+                : aiState === 'thinking'
+                ? voiceStatus || 'Processing on-chain...'
+                : aiState === 'speaking'
+                ? latestAgentMessage
+                : latestAgentMessage && messages.length > 1
+                ? latestAgentMessage
+                : 'Tap the 3D energy morph to speak'}
+            </div>
+
+            {/* Pending On-Device ZK Proof Authorization Card */}
+            {renderPendingZkIntentsBanner()}
+
+            {/* Latest On-Chain Receipt Preview if available */}
+            {latestReceipt && (
+              <ReceiptCard
+                receipt={latestReceipt}
+                onDismiss={handleDismissReceipt}
+                onOpenMarket={handleOpenMarketDrawer}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Composer with isolated keystroke state */}
+        <ComposerBar
+          audioPermission={audioPermission}
+          requestingAudio={requestingAudio}
+          onRequestAudio={stableRequestAudio}
+          onStartVoice={stableStartVoice}
+          onSendPrompt={stableSendPrompt}
+        />
+      </main>
+
+      {/* MINIMAL POPOVER DRAWER: RISK SEAL */}
+      {activeDrawer === 'seal' && (
+        <div
+          className="luma-drawer"
+          style={{
+            position: 'fixed',
+            top: 76,
+            right: 32,
+            width: 340,
+            background: 'rgba(12, 16, 26, 0.92)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: 20,
+            padding: 22,
+            backdropFilter: 'blur(8px)',
+            zIndex: 40,
+            boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>Risk Policy Seal</span>
+            <button
+              onClick={() => setActiveDrawer('none')}
+              style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer' }}
+            >
+              ✕
+            </button>
+          </div>
+          <p style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5, marginBottom: 16 }}>
+            Updates your on-chain <code>IIdentityV2</code> policy spending cap on Sui Testnet.
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="number"
+              step="0.05"
+              min="0.05"
+              value={maxBudgetSui}
+              onChange={(e) => setMaxBudgetSui(e.target.value)}
+              style={{
+                width: 80,
+                background: 'rgba(255,255,255,0.05)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: '#fff',
+                padding: '9px 12px',
+                borderRadius: 12,
+                fontSize: 13,
+              }}
+            />
+            <button
+              onClick={handleCreateAndSyncPolicy}
+              disabled={signingPolicy}
+              style={{
+                flex: 1,
+                background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
+                color: '#05060a',
+                border: 'none',
+                borderRadius: 12,
+                fontWeight: 600,
+                fontSize: 13,
+                cursor: 'pointer',
+              }}
+            >
+              {signingPolicy ? 'Signing...' : `Sign ${maxBudgetSui} SUI Seal`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MINIMAL POPOVER DRAWER: UNIQUE PER-WALLET IWALLET VAULT */}
+      {activeDrawer === 'wallet' && (
+        <div
+          className="luma-drawer"
+          style={{
+            position: 'fixed',
+            top: 76,
+            right: 32,
+            width: 380,
+            background: 'rgba(12, 16, 26, 0.94)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: 20,
+            padding: 22,
+            backdropFilter: 'blur(8px)',
+            zIndex: 40,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+            boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>
+              {agentPortfolio?.hasIWallet
+                ? `Unique iWallet — ${agentPortfolio.agentName}`
+                : 'Create Unique iWallet for Connected Wallet'}
+            </span>
+            <button
+              onClick={() => setActiveDrawer('none')}
+              style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer' }}
+            >
+              ✕
+            </button>
+          </div>
+
+          {verifiedIdentityId && (
+            <div
+              style={{
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid rgba(255,255,255,0.08)',
+                borderRadius: 12,
+                padding: '10px 12px',
+                fontSize: 12,
+                color: '#94a3b8',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+                <div
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.08)',
+                    border: '1px solid rgba(52, 211, 153, 0.28)',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                    fontSize: 11,
+                    color: '#a7f3d0',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <strong>✓ On-Chain Verified IIdentityV2:</strong> Verified directly on Sui Testnet (
+                  <code>::prototype::IIdentityV2</code>)
+                  {verifiedPasskeyOwner ? (
+                    <>
+                      {' '}
+                      • Passkey Owner: <code>{shortAddr(verifiedPasskeyOwner)}</code>
+                    </>
+                  ) : null}
+                  . Fund from your Slush wallet via your <code>.{SUINS_PARENT_DOMAIN}</code> subdomain or object ID.
+                </div>
+
+              {(agentPortfolio?.suinsName ||
+                serverStatus?.iwalletSuinsName ||
+                authSession?.iwalletSuinsName) && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    paddingBottom: 8,
+                    borderBottom: '1px solid rgba(255,255,255,0.07)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>Agent SuiNS (.{SUINS_PARENT_DOMAIN}):</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const suinsVal = String(
+                          agentPortfolio?.suinsName ||
+                            serverStatus?.iwalletSuinsName ||
+                            authSession?.iwalletSuinsName ||
+                            ''
+                        );
+                        navigator.clipboard.writeText(suinsVal);
+                        setCopiedReceiptField(suinsVal);
+                        setTimeout(() => setCopiedReceiptField(''), 1500);
+                      }}
+                      style={{
+                        background: 'rgba(110, 231, 183, 0.14)',
+                        border: '1px solid rgba(110, 231, 183, 0.35)',
+                        color: '#6ee7b7',
+                        borderRadius: 6,
+                        padding: '2px 8px',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {copiedReceiptField ===
+                      (agentPortfolio?.suinsName ||
+                        serverStatus?.iwalletSuinsName ||
+                        authSession?.iwalletSuinsName)
+                        ? '✓ Copied'
+                        : 'Copy SuiNS'}
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      color: '#6ee7b7',
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      userSelect: 'all',
+                    }}
+                  >
+                    {agentPortfolio?.suinsName ||
+                      serverStatus?.iwalletSuinsName ||
+                      authSession?.iwalletSuinsName}
+                  </div>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>On-Chain IIdentityV2 Object:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(verifiedIdentityId);
+                    setCopiedReceiptField(verifiedIdentityId);
+                    setTimeout(() => setCopiedReceiptField(''), 1500);
+                  }}
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    color: '#7dd3fc',
+                    borderRadius: 6,
+                    padding: '2px 8px',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {copiedReceiptField === verifiedIdentityId ? '✓ Copied' : 'Copy Object ID'}
+                </button>
+              </div>
+              <div
+                style={{
+                  color: '#e2e8f0',
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  wordBreak: 'break-all',
+                  userSelect: 'all',
+                }}
+              >
+                {verifiedIdentityId}
+              </div>
+            </div>
+          )}
+
+          {!agentPortfolio?.hasIWallet ? (
+            <form
+              onSubmit={handleProvisionNewBot}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <p style={{ fontSize: 12, color: '#cbd5e1', margin: 0, lineHeight: 1.5 }}>
+                This connected wallet does not have its own unique iWallet (`IIdentityV2` ZK Vault)
+                yet. Ask the platform by voice/chat (e.g. <em>&ldquo;Create my iWallet&rdquo;</em>)
+                or click below to mint one isolated to your wallet address.
+              </p>
+              <input
+                value={newBotNameInput}
+                onChange={(e) => setNewBotNameInput(e.target.value)}
+                placeholder={
+                  agentPortfolio?.suggestedAgentName
+                    ? `Optional name (default: ${agentPortfolio.suggestedAgentName})`
+                    : 'Optional custom iWallet name'
+                }
+                style={{
+                  background: 'rgba(255,255,255,0.05)',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                  borderRadius: 12,
+                  padding: '10px 12px',
+                  color: '#f8fafc',
+                  fontSize: 12,
+                }}
+              />
+              <button
+                type="submit"
+                disabled={provisioningBot || !effectiveUserAddress}
+                style={{
+                  background: 'linear-gradient(135deg, #38bdf8, #818cf8)',
+                  color: '#05060a',
+                  border: 'none',
+                  borderRadius: 12,
+                  padding: '11px 14px',
+                  fontWeight: 600,
+                  fontSize: 13,
+                  cursor: 'pointer',
+                }}
+              >
+                {provisioningBot
+                  ? 'Minting Unique IIdentityV2 Vault...'
+                  : '✨ Create My Unique iWallet'}
+              </button>
+            </form>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  background: 'rgba(56, 189, 248, 0.06)',
+                  border: '1px solid rgba(56, 189, 248, 0.2)',
+                  borderRadius: 12,
+                  padding: '10px 12px',
+                  fontSize: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8' }}>Vault Object (IIdentityV2):</span>
+                  <a
+                    href={`https://suiscan.xyz/testnet/object/${agentPortfolio.identityId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#7dd3fc', fontFamily: 'monospace', textDecoration: 'none' }}
+                  >
+                    {shortAddr(agentPortfolio.identityId)} ↗
+                  </a>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8' }}>Vault SUI Balance:</span>
+                  <span style={{ color: '#f8fafc', fontWeight: 600 }}>
+                    {(agentPortfolio.sui?.balanceSui ?? 0).toFixed(4)} SUI
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8' }}>Vault USDC Balance:</span>
+                  <span style={{ color: '#f8fafc', fontWeight: 600 }}>
+                    {agentPortfolio.usdc?.formattedBalance ?? '0.00 USDC'}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="number"
+                  step="0.05"
+                  value={depositAmount}
+                  onChange={(e) => setDepositAmount(e.target.value)}
+                  placeholder="Amount (SUI)"
+                  style={{
+                    width: 110,
+                    background: 'rgba(255,255,255,0.05)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: 10,
+                    padding: '9px 10px',
+                    color: '#f8fafc',
+                    fontSize: 12,
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={depositingAsset}
+                  onClick={() => executeAmbientDepositToIWallet('SUI', depositAmount || '0.1')}
+                  style={{
+                    flex: 1,
+                    background: 'rgba(110, 231, 183, 0.14)',
+                    border: '1px solid rgba(110, 231, 183, 0.35)',
+                    color: '#6ee7b7',
+                    borderRadius: 10,
+                    padding: '9px 12px',
+                    fontWeight: 600,
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {depositingAsset ? 'Depositing...' : `Deposit ${depositAmount || '0.1'} SUI ↙`}
+                </button>
+              </div>
+
+              {/* Send Funds from iWallet (Groth16 ZK Proof) */}
+              <form
+                onSubmit={handleAgentSendAsset}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  paddingTop: 10,
+                  borderTop: '1px solid rgba(255,255,255,0.08)',
+                }}
+              >
+                <span style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1' }}>
+                  Send Funds from iWallet (Groth16 ZK Proof)
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <select
+                    value={transferAsset}
+                    onChange={(e) => setTransferAsset(e.target.value)}
+                    style={{
+                      background: 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      borderRadius: 10,
+                      padding: '8px 10px',
+                      color: '#f8fafc',
+                      fontSize: 12,
+                    }}
+                  >
+                    <option value="SUI">SUI</option>
+                    <option value="USDC">USDC</option>
+                    {agentPortfolio.tokens?.map((t) => (
+                      <option key={t.coinType} value={t.symbol}>
+                        {t.symbol}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={transferAmount}
+                    onChange={(e) => setTransferAmount(e.target.value)}
+                    placeholder="Amount (e.g. 0.05 or ALL)"
+                    style={{
+                      flex: 1,
+                      background: 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      borderRadius: 10,
+                      padding: '8px 10px',
+                      color: '#f8fafc',
+                      fontSize: 12,
+                    }}
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={transferRecipient}
+                  onChange={(e) => setTransferRecipient(e.target.value)}
+                  placeholder={`Recipient 0x... (default: ${shortAddr(effectiveUserAddress || '')})`}
+                  style={{
+                    background: 'rgba(255,255,255,0.05)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                    color: '#f8fafc',
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={sendingAsset}
+                  style={{
+                    background: 'linear-gradient(135deg, #ff8a2b, #f97316)',
+                    border: 'none',
+                    color: '#05060a',
+                    borderRadius: 10,
+                    padding: '9px 12px',
+                    fontWeight: 700,
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {sendingAsset ? 'Proving & Sending...' : `Send ${transferAmount || '0.05'} ${transferAsset} ↗`}
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MINIMAL POPOVER DRAWER: LAUNCH TOKEN FORM */}
+      {activeDrawer === 'launch' && (
+        <form
+          onSubmit={handleLaunchFormSubmit}
+          style={{
+            position: 'fixed',
+            top: 76,
+            right: 32,
+            width: 360,
+            background: 'rgba(12, 16, 26, 0.92)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: 20,
+            padding: 22,
+            backdropFilter: 'blur(8px)',
+            zIndex: 40,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>Launch Token & Open Tunnel</span>
+            <button
+              type="button"
+              onClick={() => setActiveDrawer('none')}
+              style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer' }}
+            >
+              ✕
+            </button>
+          </div>
+
+          <input
+            value={tokenSymbol}
+            onChange={(e) => setTokenSymbol(e.target.value)}
+            placeholder="Symbol (e.g. SUIAGENT)"
+            required
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              color: '#fff',
+              padding: '10px 12px',
+              borderRadius: 12,
+              fontSize: 13,
+            }}
+          />
+          <input
+            value={tokenName}
+            onChange={(e) => setTokenName(e.target.value)}
+            placeholder="Token Name"
+            required
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              color: '#fff',
+              padding: '10px 12px',
+              borderRadius: 12,
+              fontSize: 13,
+            }}
+          />
+          <input
+            value={tokenDesc}
+            onChange={(e) => setTokenDesc(e.target.value)}
+            placeholder="Description"
+            required
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              color: '#fff',
+              padding: '10px 12px',
+              borderRadius: 12,
+              fontSize: 13,
+            }}
+          />
+          <input
+            value={logoUrl}
+            onChange={(e) => setLogoUrl(e.target.value)}
+            placeholder="Logo URL"
+            required
+            style={{
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              color: '#fff',
+              padding: '10px 12px',
+              borderRadius: 12,
+              fontSize: 13,
+            }}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, color: '#94a3b8' }}>Initial Tunnel Seed (SUI)</span>
+            <input
+              type="number"
+              step="0.05"
+              min="0.01"
+              value={fundingAmountSui}
+              onChange={(e) => setFundingAmountSui(e.target.value)}
+              required
+              style={{
+                width: 96,
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                color: '#fff',
+                padding: '8px 12px',
+                borderRadius: 12,
+                fontSize: 13,
+              }}
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={launching}
+            style={{
+              background: '#f8fafc',
+              color: '#05060a',
+              border: 'none',
+              padding: '11px',
+              borderRadius: 12,
+              fontWeight: 600,
+              fontSize: 13,
+              cursor: 'pointer',
+              marginTop: 4,
+            }}
+          >
+            {launching ? 'Launching...' : 'Deploy & Open Tunnel'}
+          </button>
+        </form>
+      )}
+
+      {/* MINIMAL POPOVER DRAWER: BONDING CURVE GRAPH & MULTI-AGENT MARKET TERMINAL */}
+      {activeDrawer === 'market' && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 76,
+            right: 32,
+            width: 460,
+            maxHeight: '82vh',
+            background: 'rgba(10, 14, 24, 0.95)',
+            border: '1px solid rgba(96, 165, 250, 0.22)',
+            borderRadius: 22,
+            padding: 20,
+            backdropFilter: 'blur(8px)',
+            zIndex: 40,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+            boxShadow: '0 28px 70px rgba(0,0,0,0.75)',
+            overflowY: 'auto',
+          }}
+        >
+          {/* Drawer Header */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: '#34d399',
+                  boxShadow: '0 0 10px #34d399',
+                }}
+              />
+              <span style={{ fontSize: 14, fontWeight: 700, letterSpacing: '-0.01em' }}>
+                Bonding Curve & Multi-Agent Terminal
+              </span>
+            </div>
+            <button
+              onClick={() => setActiveDrawer('none')}
+              style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer' }}
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Connected Wallet Filter Toggle */}
+          {currentAccount?.address && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyMyAddress(true);
+                  fetchMarketFeed(currentAccount.address, false);
+                }}
+                style={{
+                  flex: 1,
+                  background: onlyMyAddress ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.03)',
+                  border: onlyMyAddress
+                    ? '1px solid rgba(168,85,247,0.45)'
+                    : '1px solid rgba(255,255,255,0.08)',
+                  color: onlyMyAddress ? '#c084fc' : '#94a3b8',
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                👛 My Wallet Coins ({shortAddr(currentAccount.address)})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyMyAddress(false);
+                  fetchMarketFeed(currentAccount.address, true);
+                }}
+                style={{
+                  flex: 1,
+                  background: !onlyMyAddress ? 'rgba(56,189,248,0.16)' : 'rgba(255,255,255,0.03)',
+                  border: !onlyMyAddress
+                    ? '1px solid rgba(56,189,248,0.4)'
+                    : '1px solid rgba(255,255,255,0.08)',
+                  color: !onlyMyAddress ? '#38bdf8' : '#94a3b8',
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                🌐 All Multi-Agent Tokens
+              </button>
+            </div>
+          )}
+
+          {filteredTokens.length === 0 || !activeToken ? (
+            <div
+              style={{
+                padding: '28px 16px',
+                textAlign: 'center',
+                background: 'rgba(255,255,255,0.02)',
+                borderRadius: 16,
+                border: '1px dashed rgba(255,255,255,0.1)',
+              }}
+            >
+              <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 12 }}>
+                {currentAccount?.address
+                  ? `No meme coins launched by iWallet ${shortAddr(currentAccount.address)} yet.`
+                  : 'Complete Passkey Onboarding to provision your iWallet and launch meme coins.'}
+              </p>
+              <button
+                onClick={() => setActiveDrawer('launch')}
+                style={{
+                  background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
+                  color: '#05060a',
+                  border: 'none',
+                  padding: '8px 16px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                + Launch First Token
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Token Selector Pills */}
+              <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
+                {filteredTokens.map((t) => {
+                    const isSel = t.token_symbol === activeToken.token_symbol;
+                    const isMine =
+                      currentAccount?.address &&
+                      t.creator_address?.toLowerCase() === currentAccount.address.toLowerCase();
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() => setSelectedTokenSymbol(t.token_symbol)}
+                        style={{
+                          background: isSel
+                            ? 'linear-gradient(135deg, rgba(56,189,248,0.25), rgba(168,85,247,0.25))'
+                            : 'rgba(255,255,255,0.04)',
+                          border: isSel
+                            ? '1px solid rgba(56,189,248,0.5)'
+                            : '1px solid rgba(255,255,255,0.08)',
+                          color: isSel ? '#f8fafc' : '#94a3b8',
+                          padding: '6px 12px',
+                          borderRadius: 999,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        ${t.token_symbol}{' '}
+                        {isMine && <span style={{ color: '#c084fc' }}>★ </span>}
+                        <span style={{ opacity: 0.7, fontWeight: 400 }}>
+                          ({t.reserveSui.toFixed(2)} SUI)
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {/* Token Headline & Live Telemetry KPIs */}
+              <div
+                style={{
+                  background: 'rgba(255,255,255,0.03)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  borderRadius: 16,
+                  padding: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                      ${activeToken.token_symbol}{' '}
+                      <span style={{ fontSize: 12, fontWeight: 400, color: '#94a3b8' }}>
+                        {activeToken.token_name}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        marginTop: 4,
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      {activeToken.tunnel_object_id && (
+                        <a
+                          href={`https://suiscan.xyz/testnet/object/${activeToken.tunnel_object_id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: '#38bdf8', textDecoration: 'underline' }}
+                          title={activeToken.tunnel_object_id}
+                        >
+                          Tunnel: {shortAddr(activeToken.tunnel_object_id)} ↗
+                        </a>
+                      )}
+                      {activeToken.publish_digest && (
+                        <a
+                          href={`https://suiscan.xyz/testnet/tx/${activeToken.publish_digest}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: '#a78bfa', textDecoration: 'underline' }}
+                          title={`Publish Tx: ${activeToken.publish_digest}`}
+                        >
+                          Publish Tx ↗
+                        </a>
+                      )}
+                      {activeToken.tunnel_digest && (
+                        <a
+                          href={`https://suiscan.xyz/testnet/tx/${activeToken.tunnel_digest}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: '#34d399', textDecoration: 'underline' }}
+                          title={`Open Tunnel Tx: ${activeToken.tunnel_digest}`}
+                        >
+                          Tunnel Tx ↗
+                        </a>
+                      )}
+                      {serverStatus?.agentAddress && (
+                        <a
+                          href={`https://suiscan.xyz/testnet/account/${serverStatus.agentAddress}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: '#cbd5e1', textDecoration: 'underline' }}
+                          title={`Agent Wallet on Suiscan Testnet: ${serverStatus.agentAddress}`}
+                        >
+                          Agent: {shortAddr(serverStatus.agentAddress)} ↗
+                        </a>
+                      )}
+                      {currentAccount?.address && (
+                        <a
+                          href={`https://suiscan.xyz/testnet/object/${currentAccount.address}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: '#93c5fd', textDecoration: 'underline' }}
+                          title={`Your iWallet (IIdentityV2) on Suiscan Testnet: ${currentAccount.address}`}
+                        >
+                          iWallet: {shortAddr(currentAccount.address)} ↗
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      letterSpacing: '0.06em',
+                      padding: '4px 9px',
+                      borderRadius: 999,
+                      background:
+                        activeToken.status === 'ACTIVE_TUNNEL'
+                          ? 'rgba(52, 211, 153, 0.14)'
+                          : 'rgba(96, 165, 250, 0.14)',
+                      color: activeToken.status === 'ACTIVE_TUNNEL' ? '#34d399' : '#60a5fa',
+                      border: '1px solid rgba(52, 211, 153, 0.3)',
+                    }}
+                  >
+                    {activeToken.status}
+                  </span>
+                </div>
+
+                {/* 3 KPI Boxes */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                  <div
+                    style={{
+                      background: 'rgba(5,6,10,0.65)',
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: '1px solid rgba(255,255,255,0.05)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: '#64748b' }}>Spot Price</div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0', marginTop: 2 }}>
+                      {activeToken.spotPriceSui.toExponential(3)} SUI
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      background: 'rgba(5,6,10,0.65)',
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: '1px solid rgba(255,255,255,0.05)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: '#64748b' }}>Curve Reserve</div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#38bdf8', marginTop: 2 }}>
+                      {activeToken.reserveSui.toFixed(3)} SUI
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      background: 'rgba(5,6,10,0.65)',
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: '1px solid rgba(255,255,255,0.05)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: '#64748b' }}>Implied MCap</div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#c084fc', marginTop: 2 }}>
+                      {activeToken.marketCapSui.toFixed(2)} SUI
+                    </div>
+                  </div>
+                </div>
+
+                {/* 500 SUI Cetus Graduation Progress Bar */}
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11,
+                      color: '#94a3b8',
+                      marginBottom: 5,
+                    }}
+                  >
+                    <span>Cetus CLMM Graduation Target (500 SUI)</span>
+                    <span style={{ color: '#34d399', fontWeight: 600 }}>
+                      {activeToken.graduationProgressPct.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      height: 7,
+                      width: '100%',
+                      background: 'rgba(255,255,255,0.06)',
+                      borderRadius: 999,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.max(3, activeToken.graduationProgressPct)}%`,
+                        background: 'linear-gradient(90deg, #38bdf8, #a855f7, #34d399)',
+                        borderRadius: 999,
+                        transition: 'width 0.4s ease',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Graph Mode Switcher: Curve Math vs Trade History vs Agent Discovery API */}
+              <div style={{ display: 'flex', gap: 6 }}>
+                {(
+                  [
+                    { id: 'curve', label: '📈 Bonding Curve (x·y=k)' },
+                    { id: 'history', label: '⚡ TVL Chart' },
+                    { id: 'agent-api', label: '🤖 Agent Discovery Feed' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setChartTab(tab.id)}
+                    style={{
+                      flex: 1,
+                      background:
+                        chartTab === tab.id ? 'rgba(96,165,250,0.16)' : 'rgba(255,255,255,0.03)',
+                      border:
+                        chartTab === tab.id
+                          ? '1px solid rgba(96,165,250,0.4)'
+                          : '1px solid rgba(255,255,255,0.07)',
+                      color: chartTab === tab.id ? '#93c5fd' : '#94a3b8',
+                      padding: '7px 8px',
+                      borderRadius: 10,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Interactive Graph / Agent Feed Viewport */}
+              <div
+                style={{
+                  background: '#05070e',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  borderRadius: 16,
+                  padding: 12,
+                }}
+              >
+                {chartTab === 'curve' && renderBondingCurveSvg(activeToken)}
+                {chartTab === 'history' && renderTradeHistorySvg(activeToken)}
+                {chartTab === 'agent-api' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                        Other AI Agents can discover & trade via MCP or REST:
+                      </span>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(
+                            JSON.stringify(activeToken.agentTradeSpec, null, 2)
+                          );
+                          setCopiedSpec(true);
+                          setTimeout(() => setCopiedSpec(false), 1800);
+                        }}
+                        style={{
+                          background: 'rgba(56,189,248,0.15)',
+                          border: '1px solid rgba(56,189,248,0.35)',
+                          color: '#38bdf8',
+                          padding: '3px 9px',
+                          borderRadius: 8,
+                          fontSize: 10,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {copiedSpec ? '✓ Copied JSON' : 'Copy Agent Payload'}
+                      </button>
+                    </div>
+                    <pre
+                      style={{
+                        fontSize: 10,
+                        color: '#a5b4fc',
+                        background: 'rgba(255,255,255,0.02)',
+                        padding: 10,
+                        borderRadius: 10,
+                        overflowX: 'auto',
+                        maxHeight: 140,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {JSON.stringify(
+                        {
+                          feedEndpoint: `${getBackendBaseUrl()}/api/tokens?symbol=${activeToken.token_symbol}`,
+                          mcpTool: 'get_token_market_feed',
+                          ...activeToken.agentTradeSpec,
+                        },
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </div>
+                )}
+              </div>
+
+              {/* One-Click Autonomous Agent Trade Controls */}
+              <div
+                style={{
+                  background: 'rgba(255,255,255,0.03)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  borderRadius: 16,
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
+                  <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 500 }}>
+                    Instant Tunnel Trade (SUI)
+                  </span>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {['0.02', '0.05', '0.1', '0.25'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTradeAmountSui(preset)}
+                        style={{
+                          background:
+                            tradeAmountSui === preset
+                              ? 'rgba(56,189,248,0.2)'
+                              : 'rgba(255,255,255,0.05)',
+                          border: '1px solid rgba(255,255,255,0.1)',
+                          color: tradeAmountSui === preset ? '#38bdf8' : '#cbd5e1',
+                          padding: '3px 8px',
+                          borderRadius: 6,
+                          fontSize: 10,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {preset} SUI
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.005"
+                    value={tradeAmountSui}
+                    onChange={(e) => setTradeAmountSui(e.target.value)}
+                    style={{
+                      width: 82,
+                      background: 'rgba(5,6,10,0.8)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      color: '#fff',
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      fontSize: 12,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={tradingAction !== null || activeToken.status !== 'ACTIVE_TUNNEL'}
+                    onClick={() => handleAgentCurveTrade('BUY', activeToken)}
+                    style={{
+                      flex: 1,
+                      background: 'linear-gradient(135deg, #10b981, #059669)',
+                      color: '#05060a',
+                      border: 'none',
+                      borderRadius: 10,
+                      fontWeight: 700,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      padding: '8px 10px',
+                    }}
+                    title="Agent proves Groth16 authorization and buys from your IIdentityV2 vault"
+                  >
+                    {tradingAction === 'BUY' ? 'Buying...' : `⚡ Buy (${tradeAmountSui} SUI)`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tradingAction !== null || activeToken.status !== 'ACTIVE_TUNNEL'}
+                    onClick={() => handleAgentCurveTrade('SELL', activeToken)}
+                    style={{
+                      flex: 1,
+                      background: 'rgba(244, 63, 94, 0.16)',
+                      color: '#fda4af',
+                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                      borderRadius: 10,
+                      fontWeight: 600,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      padding: '8px 10px',
+                    }}
+                    title="Agent proves Groth16 authorization to sell tokens back to the curve"
+                  >
+                    {tradingAction === 'SELL' ? 'Selling...' : '⚡ Sell to Curve'}
+                  </button>
+                </div>
+
+                {/* Secondary Autonomous Agent Trade Buttons */}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    disabled={tradingAction !== null || activeToken.status !== 'ACTIVE_TUNNEL'}
+                    onClick={() => handleDirectCurveTrade('BUY', activeToken)}
+                    style={{
+                      flex: 1,
+                      background: 'rgba(56, 189, 248, 0.12)',
+                      color: '#38bdf8',
+                      border: '1px solid rgba(56, 189, 248, 0.3)',
+                      borderRadius: 10,
+                      fontWeight: 600,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      padding: '6px 10px',
+                    }}
+                    title="Autonomous AI Agent wallet executes on Sui Testnet"
+                  >
+                    {tradingAction === 'BUY' ? 'Agent Buying...' : `🤖 Agent Auto-Buy`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tradingAction !== null || activeToken.status !== 'ACTIVE_TUNNEL'}
+                    onClick={() => handleDirectCurveTrade('SELL', activeToken)}
+                    style={{
+                      flex: 1,
+                      background: 'rgba(168, 85, 247, 0.12)',
+                      color: '#c084fc',
+                      border: '1px solid rgba(168, 85, 247, 0.3)',
+                      borderRadius: 10,
+                      fontWeight: 600,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      padding: '6px 10px',
+                    }}
+                    title="Autonomous AI Agent wallet sells back to the curve"
+                  >
+                    {tradingAction === 'SELL' ? 'Agent Selling...' : '🤖 Agent Auto-Sell'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    disabled={tradingAction !== null || activeToken.status !== 'ACTIVE_TUNNEL'}
+                    onClick={() => handleAgentCurveTrade('CLOSE', activeToken)}
+                    style={{
+                      flex: 1,
+                      background: 'rgba(255,255,255,0.04)',
+                      color: '#94a3b8',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      borderRadius: 10,
+                      fontSize: 11,
+                      padding: '7px 10px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tradingAction === 'CLOSE'
+                      ? 'Settling...'
+                      : 'Settle & Close Tunnel'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tradingAction !== null || !activeToken.isGraduated}
+                    onClick={() => handleAgentCurveTrade('GRADUATE', activeToken)}
+                    style={{
+                      flex: 1,
+                      background: activeToken.isGraduated
+                        ? 'linear-gradient(135deg, #38bdf8, #a855f7)'
+                        : 'rgba(255,255,255,0.03)',
+                      color: activeToken.isGraduated ? '#05060a' : '#475569',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                      borderRadius: 10,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '7px 10px',
+                      cursor: activeToken.isGraduated ? 'pointer' : 'not-allowed',
+                    }}
+                    title="Unlocks automatically when BondingCurveTunnel reaches 500 SUI"
+                  >
+                    🎓 Graduate to Cetus
+                  </button>
+                </div>
+
+                {/* Live On-Chain Testnet Transactions Peculiar to Connected Address & Tunnel */}
+                {activeToken.trades && activeToken.trades.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 4,
+                      paddingTop: 8,
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 10,
+                        color: '#94a3b8',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span>
+                        {onlyMyAddress && currentAccount?.address
+                          ? `Transactions for ${shortAddr(currentAccount.address)}`
+                          : 'On-Chain Testnet Transactions (Suiscan)'}
+                      </span>
+                      <span>Click Digest to Verify ↗</span>
+                    </div>
+                    <div
+                      style={{
+                        maxHeight: 110,
+                        overflowY: 'auto',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                      }}
+                    >
+                      {[...activeToken.trades]
+                        .reverse()
+                        .filter(
+                          (tr) =>
+                            !onlyMyAddress ||
+                            !currentAccount?.address ||
+                            tr.trader?.toLowerCase() === currentAccount.address.toLowerCase()
+                        )
+                        .map((tr) => {
+                          const isMyTx =
+                            currentAccount?.address &&
+                            tr.trader?.toLowerCase() === currentAccount.address.toLowerCase();
+                          return (
+                            <div
+                              key={tr.id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                fontSize: 10,
+                                padding: '4px 8px',
+                                borderRadius: 6,
+                                background: isMyTx
+                                  ? 'rgba(56, 189, 248, 0.1)'
+                                  : 'rgba(255, 255, 255, 0.02)',
+                                border: isMyTx
+                                  ? '1px solid rgba(56, 189, 248, 0.25)'
+                                  : '1px solid rgba(255, 255, 255, 0.04)',
+                              }}
+                            >
+                              <span style={{ color: '#e2e8f0' }}>
+                                <strong
+                                  style={{
+                                    color:
+                                      tr.side === 'BUY'
+                                        ? '#34d399'
+                                        : tr.side === 'SELL'
+                                        ? '#f43f5e'
+                                        : '#60a5fa',
+                                  }}
+                                >
+                                  {tr.side}
+                                </strong>{' '}
+                                {(Number(tr.sui_amount_mist) / 1_000_000_000).toFixed(3)} SUI •{' '}
+                                <span style={{ color: isMyTx ? '#38bdf8' : '#94a3b8' }}>
+                                  {isMyTx ? '👛 You' : shortAddr(tr.trader)}
+                                </span>
+                              </span>
+                              {tr.tx_digest && (
+                                <a
+                                  href={`https://suiscan.xyz/testnet/tx/${tr.tx_digest}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{
+                                    color: '#93c5fd',
+                                    fontFamily: 'monospace',
+                                    textDecoration: 'underline',
+                                  }}
+                                >
+                                  {shortAddr(tr.tx_digest)} ↗
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* MINIMAL POPOVER DRAWER: EXECUTION LOGS */}
+      {activeDrawer === 'logs' && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 76,
+            right: 32,
+            width: 420,
+            maxHeight: '72vh',
+            background: 'rgba(12, 16, 26, 0.94)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: 20,
+            padding: 20,
+            backdropFilter: 'blur(8px)',
+            zIndex: 40,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: '#94a3b8' }}>
+              MCP Execution Activity
+            </span>
+            <button
+              onClick={() => setActiveDrawer('none')}
+              style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer' }}
+            >
+              ✕
+            </button>
+          </div>
+          <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {renderPendingZkIntentsBanner(true)}
+            {messages.map((m, i) => (
+              <div
+                key={i}
+                style={{
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  padding: '10px 12px',
+                  borderRadius: 12,
+                  background:
+                    m.role === 'user' ? 'rgba(96,165,250,0.12)' : 'rgba(255,255,255,0.03)',
+                  color: '#e2e8f0',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                {m.text}
+                {m.receipts?.map((r, ri) => (
+                  <div
+                    key={ri}
+                    onClick={() => setLatestReceipt(r)}
+                    style={{
+                      marginTop: 8,
+                      padding: 10,
+                      borderRadius: 10,
+                      background: 'rgba(16, 185, 129, 0.08)',
+                      border: '1px solid rgba(52, 211, 153, 0.3)',
+                      cursor: 'pointer',
+                    }}
+                    title="Click to view full receipt on main stage"
+                  >
+                    <div style={{ fontWeight: 700, color: '#34d399', fontSize: 11 }}>
+                      🧾 {r.title}
+                    </div>
+                    {r.transactions.map((tx, ti) => (
+                      <div key={ti} style={{ fontSize: 10, color: '#93c5fd', fontFamily: 'monospace', marginTop: 4 }}>
+                        {tx.label}: {tx.digest}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {(!m.receipts || m.receipts.length === 0) &&
+                  m.steps?.map((s, si) => (
+                    <pre
+                      key={si}
+                      style={{
+                        marginTop: 8,
+                        padding: 8,
+                        borderRadius: 8,
+                        background: '#05060a',
+                        color: '#94a3b8',
+                        fontSize: 11,
+                        overflowX: 'auto',
+                      }}
+                    >
+                      {`${s.tool}\n${s.result}`}
+                    </pre>
+                  ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* SIGN-UP ONBOARDING MODAL: PASSKEY PROFILE (OWNER) + IIDENTITYV2 + .IWALLET.SUI + VOICE NAME */}
+      {authSession &&
+        (!hasVerifiedPasskey ||
+          !authSession.iwalletIdentityId ||
+          !authSession.iwalletSuinsName ||
+          !authSession.agentCallName ||
+          editingAgentVoiceModal) && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(4, 2, 0, 0.88)',
+            zIndex: 85,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 18,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 465,
+              background:
+                'linear-gradient(180deg, rgba(22, 11, 5, 0.98) 0%, rgba(9, 4, 2, 0.99) 100%)',
+              border: '1px solid rgba(255, 138, 43, 0.45)',
+              borderRadius: 24,
+              padding: 26,
+              boxShadow: '0 28px 80px rgba(0, 0, 0, 0.88)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 15,
+              color: '#fff7ed',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 18, fontWeight: 700 }}>
+                  {!authSession.iwalletIdentityId || !authSession.iwalletSuinsName
+                    ? 'Name Your Agent & iWallet'
+                    : 'Update Agent Name Pronunciation'}
+                </div>
+                <div
+                  style={{
+                    fontSize: 12.2,
+                    color: 'rgba(255, 247, 237, 0.72)',
+                    marginTop: 5,
+                    lineHeight: 1.48,
+                  }}
+                >
+                  Signed in via Google as{' '}
+                  <strong>{authSession.googleName ? `${authSession.googleName} (${authSession.gmail})` : authSession.gmail}</strong>.
+                  Pick one unique person-like name — call your agent by that name, ask her to act for you, and receive funds at{' '}
+                  <code>&lt;name&gt;.{SUINS_PARENT_DOMAIN}</code>.
+                </div>
+              </div>
+              {editingAgentVoiceModal &&
+              authSession.iwalletIdentityId &&
+              authSession.iwalletSuinsName &&
+              authSession.agentCallName ? (
+                <button
+                  type="button"
+                  onClick={() => setEditingAgentVoiceModal(false)}
+                  style={{
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#fff7ed',
+                    width: 28,
+                    height: 28,
+                    borderRadius: 999,
+                    cursor: 'pointer',
+                    fontSize: 12,
+                    flexShrink: 0,
+                  }}
+                >
+                  ✕
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    border: '1px solid rgba(244, 63, 94, 0.35)',
+                    color: '#fda4af',
+                    borderRadius: 999,
+                    padding: '4px 10px',
+                    cursor: 'pointer',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    flexShrink: 0,
+                  }}
+                >
+                  Sign Out
+                </button>
+              )}
+            </div>
+
+            {(!hasVerifiedPasskey || !authSession.iwalletIdentityId || !authSession.iwalletSuinsName) && (
+              <div
+                style={{
+                  background: hasVerifiedPasskey
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : 'rgba(245, 158, 11, 0.09)',
+                  border: hasVerifiedPasskey
+                    ? '1px solid rgba(52, 211, 153, 0.3)'
+                    : '1px solid rgba(251, 191, 36, 0.35)',
+                  borderRadius: 12,
+                  padding: '9px 12px',
+                  fontSize: 11.5,
+                  color: hasVerifiedPasskey ? '#a7f3d0' : '#fde68a',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>
+                    Passkey Owner (<code>IIdentityV2.owner</code>):
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: 'monospace',
+                      color: hasVerifiedPasskey ? '#6ee7b7' : '#fcd34d',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {hasVerifiedPasskey && authSession.passkeyAddress
+                      ? `${shortAddr(authSession.passkeyAddress)} ✓`
+                      : 'Passkey Not Created Yet (Will prompt WebAuthn)'}
+                  </span>
+                </div>
+                {!hasVerifiedPasskey && (
+                  <div style={{ fontSize: 10.8, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.4 }}>
+                    {typeof window !== 'undefined' && window.location.protocol === 'https:'
+                      ? `HTTPS active (${window.location.hostname}) — Face ID / Touch ID & iPhone/Android Passkeys are ready when you click Create below.`
+                      : 'Running on localhost — save the new Passkey in this Chrome browser profile (or use the HTTPS tunnel URL for iPhone Face ID QR creation).'}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleProvisionIWallet}
+              style={{ display: 'flex', flexDirection: 'column', gap: 13 }}
+            >
+              {/* 1. Single Unified Person-Like Name (Call Name + .iwallet.sui SuiNS Handle) */}
+              {!authSession.iwalletSuinsName ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                    1. Unique Name for Your Agent &amp; iWallet
+                  </label>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 165, 90, 0.4)',
+                      borderRadius: 12,
+                      padding: '4px 12px 4px 14px',
+                    }}
+                  >
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      disabled={onboardingBusy}
+                      value={agentCallNameInput}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setAgentCallNameInput(v);
+                        if (!agentPronunciationInput || agentPronunciationInput === agentCallNameInput) {
+                          setAgentPronunciationInput(v);
+                        }
+                      }}
+                      placeholder="e.g. Chinedu, Zuri, Kairo (min 3 chars)"
+                      style={{
+                        flex: 1,
+                        background: 'transparent',
+                        border: 'none',
+                        padding: '8px 0',
+                        color: '#fff7ed',
+                        fontSize: 13.5,
+                        outline: 'none',
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: '#ffb366',
+                        fontFamily: 'monospace',
+                        paddingLeft: 8,
+                      }}
+                    >
+                      .{SUINS_PARENT_DOMAIN}
+                    </span>
+                  </div>
+                  {agentCallNameInput.trim() && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          background: 'rgba(16, 185, 129, 0.08)',
+                          border: '1px solid rgba(52, 211, 153, 0.25)',
+                          borderRadius: 10,
+                          padding: '7px 10px',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <span style={{ color: '#d1fae5' }}>
+                          Call her: <strong>{agentCallNameInput.trim()}</strong>
+                        </span>
+                        <span style={{ color: '#34d399', fontFamily: 'monospace', fontWeight: 700 }}>
+                          Pay handle:{' '}
+                          {deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name'}.{SUINS_PARENT_DOMAIN}
+                        </span>
+                      </div>
+                      {nameAvailability.status === 'checking' && (
+                        <div style={{ fontSize: 11, color: '#fcd34d' }}>
+                          Checking SuiNS &amp; registry availability...
+                        </div>
+                      )}
+                      {nameAvailability.status === 'available' &&
+                        nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
+                          <div style={{ fontSize: 11, color: '#6ee7b7', fontWeight: 600 }}>
+                            ✓ {nameAvailability.checkedLabel}.{SUINS_PARENT_DOMAIN} is available
+                          </div>
+                        )}
+                      {nameAvailability.status === 'taken' &&
+                        nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
+                          <div style={{ fontSize: 11, color: '#fda4af', fontWeight: 600 }}>
+                            ✕ {nameAvailability.reason}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    background: 'rgba(16, 185, 129, 0.09)',
+                    border: '1px solid rgba(52, 211, 153, 0.3)',
+                    borderRadius: 10,
+                    padding: '9px 12px',
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Agent &amp; iWallet Name:</span>
+                    <span style={{ color: '#ecfdf5', fontWeight: 700 }}>
+                      {authSession.agentCallName || deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Receive Funds SuiNS:</span>
+                    <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
+                      {authSession.iwalletSuinsName}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* 2. How It Is Pronounced (Phonetic Input + Speak & Listen Helpers) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                    {!authSession.iwalletSuinsName ? '2. ' : '1. '}How It Is Pronounced (Phonetic)
+                  </label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={handleSpeakToSetPronunciation}
+                      disabled={onboardingBusy || recordingPronunciation}
+                      style={{
+                        background: recordingPronunciation
+                          ? 'rgba(239, 68, 68, 0.25)'
+                          : 'rgba(255, 138, 43, 0.16)',
+                        border: '1px solid rgba(255, 165, 90, 0.4)',
+                        color: '#fed7aa',
+                        borderRadius: 8,
+                        padding: '3px 8px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                      title="Speak into your microphone to set how you pronounce your agent's name"
+                    >
+                      {recordingPronunciation ? '🎙️ Listening...' : '🎙️ Speak It'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePreviewPronunciation}
+                      disabled={onboardingBusy}
+                      style={{
+                        background: 'rgba(16, 185, 129, 0.16)',
+                        border: '1px solid rgba(52, 211, 153, 0.4)',
+                        color: '#6ee7b7',
+                        borderRadius: 8,
+                        padding: '3px 8px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                      title="Hear how the voice engine pronounces your agent's name"
+                    >
+                      🔊 Hear Pronunciation
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  required
+                  disabled={onboardingBusy}
+                  value={agentPronunciationInput}
+                  onChange={(e) => setAgentPronunciationInput(e.target.value)}
+                  placeholder="Phonetic spelling, e.g. Kai-roh, Zoo-ree, Nai-lah"
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    border: '1px solid rgba(255, 165, 90, 0.4)',
+                    borderRadius: 12,
+                    padding: '10px 14px',
+                    color: '#fff7ed',
+                    fontSize: 13.5,
+                    outline: 'none',
+                  }}
+                />
+                {(recordingPronunciation || aiState === 'speaking') && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: '8px 0 4px',
+                    }}
+                  >
+                    <VoiceBarcodeWave
+                      mode={recordingPronunciation ? 'listening' : 'speaking'}
+                      width={180}
+                      height={54}
+                      compact
+                    />
+                  </div>
+                )}
+                <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.62)', lineHeight: 1.4 }}>
+                  {!authSession.iwalletSuinsName ? (
+                    <>
+                      Call her <strong>&ldquo;{agentCallNameInput.trim() || 'your name'}&rdquo;</strong>{' '}
+                      (pronounced <strong>&ldquo;{agentPronunciationInput.trim() || agentCallNameInput.trim() || 'your name'}&rdquo;</strong>)
+                      and receive funds at{' '}
+                      <code>
+                        {(deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name')}.{SUINS_PARENT_DOMAIN}
+                      </code>.
+                    </>
+                  ) : (
+                    <>
+                      When you say <strong>&ldquo;{agentPronunciationInput.trim() || authSession.agentCallName || 'your agent name'}&rdquo;</strong> in voice mode,{' '}
+                      <strong>{authSession.agentCallName || deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)}</strong> will recognize you are calling her.
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {onboardingError && (
+                <div style={{ fontSize: 12, color: '#fda4af' }}>{onboardingError}</div>
+              )}
+
+              <button
+                type="submit"
+                disabled={onboardingBusy || nameAvailability.status === 'taken'}
+                style={{
+                  background:
+                    nameAvailability.status === 'taken'
+                      ? 'rgba(255, 255, 255, 0.12)'
+                      : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                  border:
+                    nameAvailability.status === 'taken'
+                      ? '1px solid rgba(253, 164, 175, 0.35)'
+                      : '1px solid rgba(255, 214, 165, 0.55)',
+                  color: '#fff7ed',
+                  borderRadius: 12,
+                  padding: '12px 18px',
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                  cursor: onboardingBusy
+                    ? 'wait'
+                    : nameAvailability.status === 'taken'
+                      ? 'not-allowed'
+                      : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                }}
+              >
+                {onboardingBusy ? (
+                  <>
+                    <span
+                      style={{
+                        width: 15,
+                        height: 15,
+                        borderRadius: '50%',
+                        border: '2px solid rgba(255,255,255,0.28)',
+                        borderTopColor: '#fff',
+                        display: 'inline-block',
+                        animation: 'spin 0.8s linear infinite',
+                      }}
+                    />
+                    <span>
+                      {onboardingStep ||
+                        `Provisioning "${agentCallNameInput.trim() || 'Agent'}"...`}
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    {!authSession.iwalletSuinsName
+                      ? hasVerifiedPasskey
+                        ? `Create ${agentCallNameInput.trim() || 'Agent'} & .${SUINS_PARENT_DOMAIN}`
+                        : 'Create Passkey & Claim Name'
+                      : 'Save Pronunciation'}
+                  </span>
+                )}
+              </button>
+
+              {!hasVerifiedPasskey && (
+                <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 2 }}>
+                  <button
+                    type="button"
+                    disabled={onboardingBusy}
+                    onClick={handleRecoverExistingPasskey}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'rgba(254, 215, 170, 0.78)',
+                      fontSize: 11.2,
+                      textDecoration: 'underline',
+                      cursor: onboardingBusy ? 'wait' : 'pointer',
+                      padding: '2px 6px',
+                    }}
+                    title="Only if you already created a Passkey on this exact website/domain earlier"
+                  >
+                    Already created a Passkey on this domain? Recover existing Passkey
+                  </button>
+                </div>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ACCOUNT DETAILS MODAL (Google Auth + Non-Custodial Passkey Owner + On-Chain IIdentityV2) */}
+      {accountModalOpen && authSession && Boolean(authSession.iwalletIdentityId) && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(4, 2, 0, 0.86)',
+            zIndex: 80,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 18,
+          }}
+          onClick={() => setAccountModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 520,
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              background:
+                'linear-gradient(180deg, rgba(22, 11, 5, 0.97) 0%, rgba(9, 4, 2, 0.99) 100%)',
+              border: '1px solid rgba(255, 138, 43, 0.42)',
+              borderRadius: 24,
+              padding: 24,
+              boxShadow: '0 28px 80px rgba(0, 0, 0, 0.85)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 16,
+              color: '#fff7ed',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {authSession.googlePicture && (
+                  <img
+                    src={authSession.googlePicture}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: '50%',
+                      border: '1px solid rgba(52, 211, 153, 0.45)',
+                    }}
+                  />
+                )}
+                <div>
+                  <div style={{ fontSize: 17, fontWeight: 700 }}>
+                    {authSession.googleName || authSession.gmail}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.68)', marginTop: 3 }}>
+                    Google OAuth • Passkey Non-Custodial Owner • Groth16 Agent <code>IIdentityV2</code>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAccountModalOpen(false)}
+                style={{
+                  background: 'rgba(255,255,255,0.07)',
+                  border: '1px solid rgba(255,255,255,0.15)',
+                  color: '#fff7ed',
+                  width: 30,
+                  height: 30,
+                  borderRadius: 999,
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  flexShrink: 0,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  background: 'rgba(16, 185, 129, 0.09)',
+                  border: '1px solid rgba(52, 211, 153, 0.35)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 9,
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Google Account:</span>
+                  <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700 }}>
+                    {authSession.gmail}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Verification Status:</span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(16, 185, 129, 0.2)',
+                      border: '1px solid rgba(52, 211, 153, 0.45)',
+                      color: '#6ee7b7',
+                      fontFamily: 'monospace',
+                    }}
+                  >
+                    ✓ On-Chain Verified (::prototype::IIdentityV2)
+                  </span>
+                </div>
+
+                {verifiedPasskeyOwner && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>
+                      Passkey Owner (<code>IIdentityV2.owner</code>):
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <a
+                        href={`https://suiscan.xyz/testnet/account/${verifiedPasskeyOwner}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
+                        title={verifiedPasskeyOwner}
+                      >
+                        {shortAddr(verifiedPasskeyOwner)} ↗
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(verifiedPasskeyOwner);
+                          setCopiedReceiptField(verifiedPasskeyOwner);
+                          setTimeout(() => setCopiedReceiptField(''), 1500);
+                        }}
+                        style={{
+                          background: 'rgba(255,255,255,0.1)',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          color: '#fff7ed',
+                          borderRadius: 6,
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {copiedReceiptField === verifiedPasskeyOwner ? '✓' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: '#fed7aa', fontWeight: 600 }}>
+                    Agent iWallet (IIdentityV2):
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <a
+                      href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'underline' }}
+                      title={verifiedIdentityId || authSession.iwalletIdentityId || ''}
+                    >
+                      {shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')} ↗
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idVal = verifiedIdentityId || authSession.iwalletIdentityId || '';
+                        navigator.clipboard.writeText(idVal);
+                        setCopiedReceiptField(idVal);
+                        setTimeout(() => setCopiedReceiptField(''), 1500);
+                      }}
+                      style={{
+                        background: 'rgba(255,255,255,0.1)',
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        color: '#fff7ed',
+                        borderRadius: 6,
+                        padding: '2px 7px',
+                        fontSize: 10,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {copiedReceiptField === (verifiedIdentityId || authSession.iwalletIdentityId)
+                        ? '✓'
+                        : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                {(onChainIWallet?.agentName || authSession.iwalletAgentName) && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>On-Chain Agent ID Name:</span>
+                    <span style={{ fontFamily: 'monospace', color: '#e2e8f0' }}>
+                      {onChainIWallet?.agentName || authSession.iwalletAgentName}
+                    </span>
+                  </div>
+                )}
+
+                {(onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex) && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>On-Chain Poseidon Hash:</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontFamily: 'monospace', color: '#cbd5e1', fontSize: 11 }}>
+                        {shortAddr(
+                          onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || ''
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const hVal =
+                            onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || '';
+                          navigator.clipboard.writeText(hVal);
+                          setCopiedReceiptField(hVal);
+                          setTimeout(() => setCopiedReceiptField(''), 1500);
+                        }}
+                        style={{
+                          background: 'rgba(255,255,255,0.1)',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          color: '#fff7ed',
+                          borderRadius: 6,
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {copiedReceiptField ===
+                        (onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex)
+                          ? '✓'
+                          : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {(onChainIWallet?.activePolicy || authSession.activePolicy) && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>On-Chain Policy Cap:</span>
+                    <span style={{ fontFamily: 'monospace', color: '#6ee7b7', fontWeight: 700 }}>
+                      {(
+                        onChainIWallet?.activePolicy?.budgetCapSui ??
+                        authSession.activePolicy?.budgetCapSui ??
+                        0
+                      ).toFixed(2)}{' '}
+                      SUI
+                    </span>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Agent &amp; iWallet SuiNS:</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
+                      {authSession.iwalletSuinsName || 'Unclaimed'}
+                    </span>
+                    {authSession.iwalletSuinsName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(authSession.iwalletSuinsName!);
+                          setCopiedReceiptField(authSession.iwalletSuinsName!);
+                          setTimeout(() => setCopiedReceiptField(''), 1500);
+                        }}
+                        style={{
+                          background: 'rgba(255,255,255,0.1)',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          color: '#fff7ed',
+                          borderRadius: 6,
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {copiedReceiptField === authSession.iwalletSuinsName ? '✓' : 'Copy'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {authSession.gasStationTxDigest && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Provisioning Tx:</span>
+                    <a
+                      href={`https://suiscan.xyz/testnet/tx/${authSession.gasStationTxDigest}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
+                    >
+                      {shortAddr(authSession.gasStationTxDigest)} ↗
+                    </a>
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    borderTop: '1px solid rgba(52, 211, 153, 0.25)',
+                    paddingTop: 8,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <span style={{ color: '#fed7aa', fontWeight: 600 }}>
+                    Unified Name &amp; Pronunciation:
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
+                      {authSession.agentCallName || 'Not set'}
+                      {authSession.agentPronunciation &&
+                      authSession.agentPronunciation !== authSession.agentCallName
+                        ? ` (${authSession.agentPronunciation})`
+                        : ''}
+                    </span>
+                    {authSession.agentCallName && (
+                      <button
+                        type="button"
+                        onClick={handlePreviewPronunciation}
+                        style={{
+                          background: 'rgba(16, 185, 129, 0.16)',
+                          border: '1px solid rgba(52, 211, 153, 0.35)',
+                          color: '#6ee7b7',
+                          borderRadius: 6,
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          cursor: 'pointer',
+                        }}
+                        title="Hear your agent pronounce its name"
+                      >
+                        🔊 Hear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAgentCallNameInput(authSession.agentCallName || '');
+                        setAgentPronunciationInput(
+                          authSession.agentPronunciation || authSession.agentCallName || ''
+                        );
+                        setAccountModalOpen(false);
+                        setEditingAgentVoiceModal(true);
+                      }}
+                      style={{
+                        background: 'rgba(255,255,255,0.1)',
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        color: '#fff7ed',
+                        borderRadius: 6,
+                        padding: '2px 7px',
+                        fontSize: 10,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Edit Pronunciation
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ color: '#fed7aa', fontWeight: 600 }}>On-Chain Balance:</span>
+                  <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700 }}>
+                    {activeAgentSui}
+                  </span>
+                </div>
+              </div>
+
+              {/* Device-Custodial Poseidon Secret, Encrypted Backup & SuiNS NFT Status */}
+              <div
+                style={{
+                  background: localZkSecretStatus.hasLocalSecret
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : 'rgba(245, 158, 11, 0.09)',
+                  border: localZkSecretStatus.hasLocalSecret
+                    ? '1px solid rgba(52, 211, 153, 0.32)'
+                    : '1px solid rgba(251, 191, 36, 0.38)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  fontSize: 11.5,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: '#fff7ed', fontWeight: 700 }}>
+                    ZK Key Custody (Poseidon + Groth16)
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: localZkSecretStatus.hasLocalSecret
+                        ? 'rgba(16, 185, 129, 0.2)'
+                        : 'rgba(245, 158, 11, 0.2)',
+                      color: localZkSecretStatus.hasLocalSecret ? '#6ee7b7' : '#fcd34d',
+                    }}
+                  >
+                    {localZkSecretStatus.hasLocalSecret
+                      ? 'Stored on this device ✓'
+                      : authSession.custodyMode === 'legacy-server'
+                      ? 'Legacy Server Vault'
+                      : 'Backup Import Needed'}
+                  </span>
+                </div>
+
+                {(authSession.iwalletSuinsNftId || serverStatus?.iwalletSuinsNftId) && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>SuiNS Subdomain NFT:</span>
+                    <a
+                      href={
+                        authSession.suinsExplorerUrl ||
+                        serverStatus?.iwalletSuinsExplorerUrl ||
+                        `https://suiscan.xyz/testnet/object/${
+                          authSession.iwalletSuinsNftId || serverStatus?.iwalletSuinsNftId
+                        }`
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
+                    >
+                      {shortAddr(
+                        authSession.iwalletSuinsNftId || serverStatus?.iwalletSuinsNftId || ''
+                      )}{' '}
+                      ↗
+                    </a>
+                  </div>
+                )}
+
+                <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.4 }}>
+                  Poseidon secrets &amp; Groth16 proving stay exclusively in this browser (never uploaded to the server or database). Export an encrypted <code>.iwallet-key.json</code> backup to move devices.
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="password"
+                    value={backupPassphrase}
+                    onChange={(e) => setBackupPassphrase(e.target.value)}
+                    placeholder="Backup passphrase (min 6 chars)"
+                    style={{
+                      flex: 1,
+                      minWidth: 160,
+                      background: 'rgba(0, 0, 0, 0.35)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
+                      borderRadius: 8,
+                      padding: '6px 10px',
+                      color: '#fff7ed',
+                      fontSize: 11.5,
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={!localZkSecretStatus.hasLocalSecret}
+                    onClick={handleExportZkBackup}
+                    style={{
+                      background: localZkSecretStatus.hasLocalSecret
+                        ? 'rgba(56, 189, 248, 0.18)'
+                        : 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(56, 189, 248, 0.4)',
+                      color: localZkSecretStatus.hasLocalSecret ? '#7dd3fc' : '#64748b',
+                      borderRadius: 8,
+                      padding: '6px 10px',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: localZkSecretStatus.hasLocalSecret ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    Export Backup
+                  </button>
+                  <label
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      border: '1px solid rgba(52, 211, 153, 0.38)',
+                      color: '#6ee7b7',
+                      borderRadius: 8,
+                      padding: '6px 10px',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Import Backup
+                    <input
+                      type="file"
+                      accept=".json"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleImportZkBackup(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {(authSession.custodyMode === 'legacy-server' ||
+                  !localZkSecretStatus.hasLocalSecret) && (
+                  <button
+                    type="button"
+                    disabled={rotatingVault}
+                    onClick={handleRotateToDeviceCustodialVault}
+                    style={{
+                      background: 'rgba(255, 138, 43, 0.18)',
+                      border: '1px solid rgba(255, 138, 43, 0.45)',
+                      color: '#fed7aa',
+                      borderRadius: 9,
+                      padding: '7px 11px',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: rotatingVault ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {rotatingVault
+                      ? 'Provisioning Fresh Device-Custodial Vault...'
+                      : 'Rotate to Fresh Device-Custodial Vault'}
+                  </button>
+                )}
+
+                {backupStatusMsg && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: backupStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                    }}
+                  >
+                    {backupStatusMsg}
+                  </div>
+                )}
+              </div>
+
+              {/* Fund Agent iWallet Externally from Slush Wallet */}
+              <div
+                style={{
+                  background: 'rgba(255, 138, 43, 0.08)',
+                  border: '1px solid rgba(255, 138, 43, 0.28)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#ffb366' }}>
+                  Fund Agent iWallet from Slush Wallet
+                </div>
+                <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.45 }}>
+                  Send SUI or USDC from your <strong>Slush wallet</strong> directly to{' '}
+                  <code>{authSession.iwalletSuinsName || shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')}</code>{' '}
+                  (<code>{shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')}</code>), then stage incoming coins into your vault:
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target =
+                        authSession.iwalletSuinsName ||
+                        verifiedIdentityId ||
+                        authSession.iwalletIdentityId ||
+                        '';
+                      navigator.clipboard.writeText(target);
+                      setCopiedReceiptField(target);
+                      setTimeout(() => setCopiedReceiptField(''), 1500);
+                    }}
+                    style={{
+                      flex: 1,
+                      background: 'linear-gradient(135deg, #10b981, #059669)',
+                      border: 'none',
+                      color: '#05060a',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      fontWeight: 700,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {copiedReceiptField ===
+                    (authSession.iwalletSuinsName ||
+                      verifiedIdentityId ||
+                      authSession.iwalletIdentityId)
+                      ? '✓ Copied Deposit Address'
+                      : `Copy ${authSession.iwalletSuinsName || 'IIdentityV2 Address'}`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stagingReceived}
+                    onClick={() => handleStageReceivedCoins()}
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.08)',
+                      border: '1px solid rgba(255, 255, 255, 0.18)',
+                      color: '#fff7ed',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      fontWeight: 600,
+                      fontSize: 11.5,
+                      cursor: 'pointer',
+                    }}
+                    title="Stages incoming transfer-to-object coins into your IIdentityV2 vault"
+                  >
+                    {stagingReceived ? 'Staging...' : 'Stage Incoming Coins'}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountModalOpen(false);
+                    setActiveDrawer('wallet');
+                  }}
+                  style={{
+                    background: 'rgba(255, 138, 43, 0.16)',
+                    border: '1px solid rgba(255, 138, 43, 0.4)',
+                    color: '#ffb366',
+                    borderRadius: 10,
+                    padding: '8px 14px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Open iWallet Vault Drawer
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    border: '1px solid rgba(244, 63, 94, 0.35)',
+                    color: '#fda4af',
+                    borderRadius: 10,
+                    padding: '8px 14px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Day 3 — Memory &amp; Liquidity (Walrus MemWal &amp; DeepBook)</title>
+  <style>
+    /* Minimal theme: monochrome + one accent */
+    :root {
+      --bg: #0a0a0a;
+      --fg: #fafafa;
+      --muted: #a1a1aa;
+      --faint: #27272a;
+      --accent: #5eead4;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    body.light {
+      --bg: #ffffff;
+      --fg: #0a0a0a;
+      --muted: #52525b;
+      --faint: #e4e4e7;
+      --accent: #0f766e;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      height: 100vh;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      transition: background .2s, color .2s;
+    }
+
+    main {
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 10vw;
+    }
+
+    .slide { display: none; width: 100%; max-width: 1100px; animation: in .35s ease; }
+    .slide.active { display: block; }
+    @keyframes in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 14px;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 28px;
+    }
+
+    h1 {
+      font-size: clamp(40px, 5.4vw, 76px);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.05;
+    }
+    h1.xl { font-size: clamp(52px, 7vw, 104px); }
+
+    .lead {
+      margin-top: 28px;
+      font-size: clamp(18px, 1.6vw, 24px);
+      line-height: 1.55;
+      color: var(--muted);
+      max-width: 820px;
+    }
+
+    .accent { color: var(--accent); }
+    .muted { color: var(--muted); }
+
+    hr { border: 0; border-top: 1px solid var(--faint); margin: 44px 0; }
+
+    /* Columns */
+    .cols { display: grid; gap: 56px; margin-top: 56px; }
+    .cols.c2 { grid-template-columns: 1fr 1fr; }
+    .cols.c3 { grid-template-columns: repeat(3, 1fr); }
+    .cols.c4 { grid-template-columns: repeat(4, 1fr); }
+
+    .item .n {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .item h3 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 10px; }
+    .item p { font-size: 17px; line-height: 1.6; color: var(--muted); }
+
+    /* Lists */
+    ul.clean { list-style: none; margin-top: 48px; }
+    ul.clean li {
+      display: flex;
+      gap: 24px;
+      align-items: baseline;
+      padding: 18px 0;
+      border-bottom: 1px solid var(--faint);
+      font-size: 22px;
+    }
+    ul.clean li:first-child { border-top: 1px solid var(--faint); }
+    ul.clean li .k { font-family: var(--mono); font-size: 14px; color: var(--accent); min-width: 34px; }
+    ul.clean li .v { color: var(--muted); font-size: 17px; margin-left: auto; text-align: right; }
+
+    /* Flow */
+    .flow { display: flex; align-items: center; gap: 18px; margin-top: 56px; flex-wrap: wrap; }
+    .flow .step { font-size: 20px; font-weight: 500; }
+    .flow .step small { display: block; font-family: var(--mono); font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .flow .arr { color: var(--accent); font-size: 22px; }
+
+    code {
+      font-family: var(--mono);
+      font-size: .88em;
+      color: var(--fg);
+      background: var(--faint);
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+
+    pre {
+      margin-top: 44px;
+      font-family: var(--mono);
+      font-size: 15px;
+      line-height: 1.75;
+      color: var(--fg);
+      padding-left: 22px;
+      border-left: 2px solid var(--accent);
+      white-space: pre;
+      overflow-x: auto;
+    }
+    pre .c { color: var(--muted); }
+    pre .a { color: var(--accent); }
+
+    /* Order book ladder */
+    .book { margin-top: 48px; font-family: var(--mono); font-size: 14px; max-width: 760px; }
+    .row { display: grid; grid-template-columns: 90px 1fr 120px; align-items: center; gap: 18px; padding: 5px 0; }
+    .bar { height: 10px; border-radius: 2px; background: var(--fg); opacity: .85; }
+    .bar.bid { background: var(--accent); }
+    .mid { border-top: 1px dashed var(--muted); border-bottom: 1px dashed var(--muted); color: var(--accent); padding: 8px 0; margin: 6px 0; }
+    .row .p { color: var(--muted); }
+    .row .s { text-align: right; color: var(--muted); }
+
+    /* Chrome */
+    .hud {
+      position: fixed;
+      left: 0; right: 0; bottom: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 18px 32px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      opacity: .55;
+      transition: opacity .2s;
+    }
+    .hud:hover { opacity: 1; }
+    .hud button {
+      background: none;
+      border: 0;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      margin-left: 16px;
+    }
+    .hud button:hover { color: var(--fg); }
+
+    .progress { position: fixed; top: 0; left: 0; height: 2px; background: var(--accent); transition: width .25s; }
+
+    #notes {
+      position: fixed;
+      left: 32px; right: 32px; bottom: 56px;
+      padding: 18px 22px;
+      background: var(--bg);
+      border: 1px solid var(--faint);
+      border-radius: 8px;
+      font-size: 15px;
+      line-height: 1.6;
+      color: var(--muted);
+      display: none;
+    }
+    #notes.show { display: block; }
+
+    @media (max-width: 900px) {
+      .cols.c3, .cols.c4, .cols.c2 { grid-template-columns: 1fr; gap: 28px; }
+      main { padding: 0 6vw; }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress" id="progress"></div>
+
+  <main>
+
+    <!-- 1 · TITLE -->
+    <section class="slide active" data-time="00:00 – 03:00"
+      data-notes="Welcome to Day 3. Days 1 and 2 gave the agent hands (MCP), a fence (the Seal) and a racetrack (the Tunnel). Today we give it a memory, and somewhere serious to put its liquidity. Memory is the core of today: with MemWal on Walrus, every trade, every decision and every reason behind it is stored as verifiable, portable memory. Then we migrate graduated liquidity into DeepBook.">
+      <div class="eyebrow">Day 3</div>
+      <h1 class="xl">Memory &amp;<br/>Liquidity</h1>
+      <p class="lead"><span class="accent">Walrus MemWal &amp; DeepBook.</span> Lock down token metadata and migrate graduated liquidity into Sui's institutional-grade primitives.</p>
+    </section>
+
+    <!-- 2 · RECAP -->
+    <section class="slide" data-time="03:00 – 06:00"
+      data-notes="Quick recap. Supply is fixed, code is immutable, metadata is frozen, the curve graduates at 500 SUI. But ask: what does the agent actually remember? Right now its trade history and reasoning live in a local SQLite file and an LLM context window. Restart the process or switch models and the agent starts from zero. That's the first and biggest gap. The second is where graduated liquidity goes.">
+      <div class="eyebrow">Where we are</div>
+      <h1>The agent can act.<br/><span class="muted">It can't remember.</span></h1>
+      <ul class="clean">
+        <li><span class="k">✓</span>Hands<span class="v">MCP server holds the keys</span></li>
+        <li><span class="k">✓</span>Fence<span class="v"><code>AgentPolicy</code> caps exposure</span></li>
+        <li><span class="k">✓</span>Racetrack<span class="v"><code>BondingCurveTunnel&lt;T&gt;</code> → 500 SUI</span></li>
+        <li><span class="k accent">01</span>Memory<span class="v">trades &amp; decisions die with the session</span></li>
+        <li><span class="k accent">02</span>Liquidity<span class="v">where does the 500 SUI live next?</span></li>
+      </ul>
+    </section>
+
+    <!-- 3 · GOLDFISH -->
+    <section class="slide" data-time="06:00 – 09:00"
+      data-notes="The goldfish problem. Today the agent's memory is a local test.db and whatever fits in the context window. It's private, so nobody can audit why the agent bought. It's mutable, so the history can be quietly rewritten. And it's stuck in one runtime, so switching the OpenRouter model or moving machines means amnesia. For an autonomous trader handling real money, that's unacceptable.">
+      <div class="eyebrow">Act I · Memory</div>
+      <h1>A trader with<br/>no memory is a <span class="accent">goldfish.</span></h1>
+      <div class="cols c3">
+        <div class="item"><div class="n">01</div><h3>Ephemeral</h3><p>Context window resets every session. Restart = amnesia.</p></div>
+        <div class="item"><div class="n">02</div><h3>Unverifiable</h3><p>Local <code>test.db</code> can be edited. No one can audit <em>why</em> it traded.</p></div>
+        <div class="item"><div class="n">03</div><h3>Locked-in</h3><p>History is tied to one machine, one runtime, one model.</p></div>
+      </div>
+    </section>
+
+    <!-- 4 · MEMWAL -->
+    <section class="slide" data-time="09:00 – 13:00"
+      data-notes="MemWal — Walrus Memory — is a memory layer for AI agents built on Walrus and Sui. Memory content is stored as blobs on Walrus, pointers and ownership live on Sui. Three properties: portable — the memory belongs to the agent's account, not the runtime, so we can swap models in OpenRouter and keep the brain. Verifiable — memory lives on Walrus with on-chain references, so anyone can check integrity. Private and programmable — memory is encrypted, with access rules that travel with the data.">
+      <div class="eyebrow">MemWal · Walrus Memory</div>
+      <h1>A memory layer<br/>the agent owns.</h1>
+      <div class="cols c3">
+        <div class="item"><div class="n">01</div><h3>Portable</h3><p>Memory belongs to the agent's account — not the runtime, not the model.</p></div>
+        <div class="item"><div class="n">02</div><h3>Verifiable</h3><p>Stored as Walrus blobs, referenced on Sui. Integrity anyone can check.</p></div>
+        <div class="item"><div class="n">03</div><h3>Private</h3><p>Encrypted by default. Access rules travel with the data.</p></div>
+      </div>
+    </section>
+
+    <!-- 5 · WHAT IT REMEMBERS -->
+    <section class="slide" data-time="13:00 – 17:00"
+      data-notes="What does the agent remember? Everything that matters for accountability. Launches, every buy and sell with its digest, the reasoning that led to it, seal events like hitting the exposure cap, and graduation. The key field is 'reason': not just what happened, but why the agent decided it. And every record carries the on-chain tx digest, so memory and chain cross-verify each other.">
+      <div class="eyebrow">What the agent remembers</div>
+      <h1>Every action.<br/><span class="muted">Every reason.</span></h1>
+      <pre>{
+  <span class="a">"type"</span>:     "TRADE",
+  <span class="a">"token"</span>:    "GOLDMAN",
+  <span class="a">"action"</span>:   "BUY",
+  <span class="a">"sui"</span>:      0.05,
+  <span class="a">"price"</span>:    0.000124,
+  <span class="a">"reason"</span>:   "Curve at 24% to graduation; volume up 3x in 10m.",
+  <span class="a">"exposure"</span>: "0.30 / 0.50 SUI",
+  <span class="a">"digest"</span>:   "9fQk…2Lx"     <span class="c">// cross-checks memory against chain</span>
+}</pre>
+    </section>
+
+    <!-- 6 · THE LOOP -->
+    <section class="slide" data-time="17:00 – 22:00"
+      data-notes="This is the heart of today. The agent loop changes from 'reason then act' to four steps. Recall: before any decision, pull relevant memories — past trades on this token, what worked, current exposure. Reason: the LLM decides with that context. Act: the MCP Hands execute the PTB, still behind the Seal. Remember: write the outcome and the reasoning back to MemWal. Each cycle makes the next decision better informed.">
+      <div class="eyebrow">The core loop</div>
+      <h1>Recall. Reason.<br/>Act. <span class="accent">Remember.</span></h1>
+      <div class="flow">
+        <div class="step"><small>01 · MemWal</small>Recall</div><span class="arr">→</span>
+        <div class="step"><small>02 · LLM</small>Reason</div><span class="arr">→</span>
+        <div class="step"><small>03 · MCP + Seal</small>Act</div><span class="arr">→</span>
+        <div class="step"><small>04 · MemWal</small>Remember</div><span class="arr">↺</span>
+      </div>
+      <p class="lead">The chain records <em>what</em> happened. MemWal records <em>why</em> — and feeds it into the next decision.</p>
+    </section>
+
+    <!-- 7 · CODE -->
+    <section class="slide" data-time="22:00 – 26:00"
+      data-notes="In code. One MemWal client in the MCP server, created with the agent's delegate key and the MemWalAccount ID. The delegate key lives in the Hands, like the Sui keypair, and the Brain never sees it. Namespace is passed per call. Before the trade: recall this token's history with sort recent, because by default recall ranks only by meaning and the newest trade might not come back. Also recall cross-token lessons from strategy. After the trade: one rememberBulkAndWait writes the trade record into the token's namespace and the exposure note into risk. Note that live exposure itself comes from the AgentPolicy on-chain: the chain holds the state, and memory holds the reasons.">
+      <div class="eyebrow">Wiring it in · mcp_server.ts</div>
+      <h1>Recall before.<br/>Remember after.</h1>
+      <pre><span class="a">const</span> memory = MemWal.create({ key, accountId });          <span class="c">// delegate key stays in the Hands</span>
+<span class="a">const</span> ns = (s) =&gt; <span class="a">`testnet-${s}`</span>;
+
+<span class="c">// before — namespace is chosen per call</span>
+<span class="a">const</span> past    = <span class="a">await</span> memory.recall({ query: <span class="a">"GOLDMAN trades"</span>, namespace: ns(<span class="a">"token-goldman"</span>), sort: <span class="a">"recent"</span> });
+<span class="a">const</span> lessons = <span class="a">await</span> memory.recall({ query: <span class="a">"early-curve entries"</span>, namespace: ns(<span class="a">"strategy"</span>) });
+
+<span class="c">// act — seal-checked PTB (Day 2)</span>
+<span class="a">const</span> res = <span class="a">await</span> buyFromCurve(policyId, tunnelId, coinType, amount);
+
+<span class="c">// after — one write, two namespaces</span>
+<span class="a">await</span> memory.rememberBulkAndWait([
+  { text: JSON.stringify({ ...trade, reason, digest: res.digest }), namespace: ns(<span class="a">"token-goldman"</span>) },
+  { text: <span class="a">`exposure ${used}/${cap} SUI · ${res.digest}`</span>,           namespace: ns(<span class="a">"risk"</span>) },
+]);</pre>
+    </section>
+
+    <!-- 8 · NAMESPACES -->
+    <section class="slide" data-time="26:00 – 29:00"
+      data-notes="Namespaces. In MemWal a memory space is owner plus namespace plus app ID, and recall only ever searches one space. So a namespace is a separate folder of memory inside one account. One namespace per token, so a recall about GOLDMAN never pulls in PEPE trades. Strategy holds lessons for every token. Risk holds Seal events. Lifecycle holds the launch, the logo blob ID, graduation and the DeepBook pool ID. On startup the agent calls listNamespaces to see which tokens it has history for, which is how it picks up where it left off on a new machine or model. Important from the docs: namespaces organise memory, they do not restrict access. A delegate key can read every namespace in the account. So the MCP server, not the LLM, decides which namespace each call uses, and the Brain can never write into risk or lifecycle on its own. Prefix with the network so testnet memory never feeds mainnet decisions.">
+      <div class="eyebrow">MemWal namespaces</div>
+      <h1>One account.<br/><span class="muted">Many memories.</span></h1>
+      <ul class="clean">
+        <li><span class="k accent">01</span><code>testnet-token-goldman</code><span class="v">this token's trades &amp; reasons</span></li>
+        <li><span class="k accent">02</span><code>testnet-strategy</code><span class="v">lessons for every token</span></li>
+        <li><span class="k accent">03</span><code>testnet-risk</code><span class="v">Seal events · cap hits</span></li>
+        <li><span class="k accent">04</span><code>testnet-lifecycle</code><span class="v">launch · logo blob · graduation · pool ID</span></li>
+      </ul>
+      <p class="lead" style="font-size:17px">Namespaces <span class="accent">organise</span> memory; they don't restrict who reads it. The Hands choose the namespace, never the LLM. <code>listNamespaces()</code> on startup = the agent knows what it has history for.</p>
+    </section>
+
+    <!-- 9 · SCALE -->
+    <section class="slide" data-time="29:00 – 32:00"
+      data-notes="The obvious question: thousands of users, thousands of agents. Who holds the MemWal keys? Not the users, and not the agents. The platform owns the MemWal accounts and holds the delegate keys server-side. Users never see a key. Agents never see one either: they only call two MCP tools, memory_recall and memory_remember, and those tools have no namespace argument. The server identifies the agent from its authenticated session, its agent identity, and builds the namespace itself: iw, network, agent ID, scope. So an agent can't even ask for another agent's memory. Why not one key per agent? Because MemWal delegate keys can't be limited to one namespace, so a per-agent key would still unlock every namespace in the account. And an account allows only 20 keys anyway. Isolation comes from the design: keys stay on the server, and agents reach memory only through our tools. At scale we spread agents across several platform accounts, which also spreads rate limits, store decisions rather than every price tick, use the tx digest as the idempotency key, and run our own relayer.">
+      <div class="eyebrow">Thousands of agents</div>
+      <h1>Zero keys for users.<br/><span class="accent">Zero keys for agents.</span></h1>
+      <div class="flow">
+        <div class="step"><small>Agent · LLM</small><code>memory_recall({ query })</code></div><span class="arr">→</span>
+        <div class="step"><small>iWallet server</small>agentId from session</div><span class="arr">→</span>
+        <div class="step"><small>Namespace</small><code>iw-testnet-{agentId}-{scope}</code></div><span class="arr">→</span>
+        <div class="step"><small>MemWal</small>platform account</div>
+      </div>
+      <ul class="clean" style="margin-top:40px">
+        <li><span class="k accent">01</span>No namespace argument in the tool<span class="v">an agent can't ask for another's memory</span></li>
+        <li><span class="k accent">02</span>Keys live on the server only<span class="v">platform delegate keys, never sent to agents</span></li>
+        <li><span class="k accent">03</span>Recall searches one namespace<span class="v">speed stays flat at any scale</span></li>
+      </ul>
+    </section>
+
+    <!-- 10 · WHY IT MATTERS -->
+    <section class="slide" data-time="32:00 – 33:00"
+      data-notes="Why this matters beyond convenience. Auditability: a user or regulator can replay the agent's reasoning next to its on-chain digests. Portability: swap GPT for Gemini in OpenRouter and the agent keeps its history. Revocable: the platform's delegate keys are registered on-chain and can be revoked and rotated at any time, and freezing the account is an emergency kill switch.">
+      <div class="eyebrow">Why it matters</div>
+      <h1>Memory becomes<br/>infrastructure.</h1>
+      <div class="cols c3">
+        <div class="item"><div class="n">01</div><h3>Auditable</h3><p>Replay every decision beside its on-chain digest.</p></div>
+        <div class="item"><div class="n">02</div><h3>Model-agnostic</h3><p>Swap the OpenRouter model. The agent keeps its history.</p></div>
+        <div class="item"><div class="n">03</div><h3>Revocable</h3><p>Platform keys rotate on-chain. Account freeze is the kill switch.</p></div>
+      </div>
+    </section>
+
+    <!-- 11 · METADATA LOCK -->
+    <section class="slide" data-time="33:00 – 34:00"
+      data-notes="One more memory: the token's own identity. We already freeze CoinMetadata, but icon_url is just a pointer to a server someone controls. Store the logo on Walrus first, point icon_url at the blob, then freeze. Now both the pointer and the content are locked. The agent also remembers the blob ID in MemWal as part of the launch record.">
+      <div class="eyebrow">Locking token metadata</div>
+      <h1>Frozen <span class="muted">≠</span> permanent.</h1>
+      <p class="lead">Freezing <code>CoinMetadata</code> locks the pointer, not the content. Store the logo on Walrus first, then freeze.</p>
+      <pre><span class="c">// coin.move — icon resolves to content-addressed Walrus blob</span>
+<span class="a">let</span> icon_url = url::new_unsafe(<span class="a">b"$AGGREGATOR/v1/blobs/Xk3…9qA"</span>.to_ascii_string());
+transfer::public_freeze_object(metadata);   <span class="c">// pointer + content: both locked</span></pre>
+    </section>
+
+    <!-- 12 · ACT II -->
+    <section class="slide" data-time="34:00 – 35:00"
+      data-notes="Act II. The curve hits 500 SUI and stops. A bonding curve is great for discovery from zero, but it's not where serious capital trades. Market makers and aggregators want an order book. On Sui, that's DeepBook.">
+      <div class="eyebrow">Act II · Liquidity</div>
+      <h1>Curves discover.<br/><span class="accent">Order books</span> scale.</h1>
+      <p class="lead">At 500 SUI the bonding curve has done its job. Graduated capital belongs on DeepBook — Sui's native central limit order book.</p>
+    </section>
+
+    <!-- 13 · PRIMITIVES -->
+    <section class="slide" data-time="35:00 – 38:00"
+      data-notes="Four primitives. Pool holds the book for a pair. BalanceManager holds the funds used to trade. TradeCap lets a holder place and cancel orders without being able to withdraw — this is what makes agent custody safe. DEEP is used for pool creation and trading fees.">
+      <div class="eyebrow">DeepBook primitives</div>
+      <h1>Four objects.</h1>
+      <div class="cols c4">
+        <div class="item"><div class="n">Pool</div><h3><code>Pool&lt;T, SUI&gt;</code></h3><p>The order book for one pair.</p></div>
+        <div class="item"><div class="n">Funds</div><h3><code>BalanceManager</code></h3><p>Holds balances used to trade.</p></div>
+        <div class="item"><div class="n">Rights</div><h3><code>TradeCap</code></h3><p>Place &amp; cancel. Cannot withdraw.</p></div>
+        <div class="item"><div class="n">Fees</div><h3><code>DEEP</code></h3><p>Pool creation &amp; trading fees.</p></div>
+      </div>
+    </section>
+
+    <!-- 14 · MIGRATION -->
+    <section class="slide" data-time="38:00 – 42:00"
+      data-notes="The migration. Same principle as Day 2's Cetus vault: the agent never touches the coins. Consume the graduated tunnel, create a permissionless Pool of T against SUI, deposit reserves into a BalanceManager held by the vault, seed a ladder of limit orders at the graduation price. And the final step closes the loop: the whole graduation is written to MemWal.">
+      <div class="eyebrow">Migration</div>
+      <h1>Tunnel → Book.<br/><span class="muted">Zero custody gap.</span></h1>
+      <div class="flow">
+        <div class="step"><small>01</small>Consume tunnel</div><span class="arr">→</span>
+        <div class="step"><small>02</small>Create pool</div><span class="arr">→</span>
+        <div class="step"><small>03</small>Deposit</div><span class="arr">→</span>
+        <div class="step"><small>04</small>Seed ladder</div><span class="arr">→</span>
+        <div class="step"><small>05</small><span class="accent">Remember</span></div>
+      </div>
+      <pre>p₀ = locked_sui / locked_tokens                <span class="c">// graduation price</span>
+GraduationVault&lt;T&gt; { manager, trade_cap }      <span class="c">// no withdraw path</span></pre>
+    </section>
+
+    <!-- 15 · LADDER -->
+    <section class="slide" data-time="42:00 – 45:00"
+      data-notes="Seeded liquidity: a ladder of post-only limit orders around p0, asks above, bids below, size concentrated near mid. Day-one traders get a real book and aggregators can route into it immediately. Every rung placed is a remembered action.">
+      <div class="eyebrow">Seeding the book</div>
+      <h1>A ladder, not a curve.</h1>
+      <div class="book">
+        <div class="row"><span class="p">p₀ +8%</span><div class="bar" style="width:30%"></div><span class="s">ask</span></div>
+        <div class="row"><span class="p">p₀ +4%</span><div class="bar" style="width:55%"></div><span class="s">ask</span></div>
+        <div class="row"><span class="p">p₀ +1%</span><div class="bar" style="width:85%"></div><span class="s">ask</span></div>
+        <div class="row mid"><span>p₀</span><span>graduation price</span><span class="s" style="color:var(--accent)">mid</span></div>
+        <div class="row"><span class="p">p₀ −1%</span><div class="bar bid" style="width:85%"></div><span class="s">bid</span></div>
+        <div class="row"><span class="p">p₀ −4%</span><div class="bar bid" style="width:55%"></div><span class="s">bid</span></div>
+        <div class="row"><span class="p">p₀ −8%</span><div class="bar bid" style="width:30%"></div><span class="s">bid</span></div>
+      </div>
+    </section>
+
+    <!-- 16 · TOOLS -->
+    <section class="slide" data-time="45:00 – 48:00"
+      data-notes="The agent's full toolset for today. Memory calls wrap everything; DeepBook calls are real iwallet MCP tools. Same Brain/Hands split: the LLM emits intent, the Hands hold the Sui key and the MemWal delegate key.">
+      <div class="eyebrow">Agent toolset</div>
+      <h1>Memory wraps<br/>every call.</h1>
+      <ul class="clean">
+        <li><span class="k accent">M</span><code>recall</code> · <code>remember</code><span class="v">MemWal — before &amp; after every action</span></li>
+        <li><span class="k">01</span><code>createPermissionlessPool</code><span class="v">open <code>Pool&lt;T, SUI&gt;</code></span></li>
+        <li><span class="k">02</span><code>createBalanceManager</code> · <code>depositIntoManager</code><span class="v">move reserves</span></li>
+        <li><span class="k">03</span><code>placeLimitOrder</code><span class="v">seed each rung</span></li>
+        <li><span class="k">04</span><code>getLevel2TicksFromMid</code> · <code>midPrice</code><span class="v">verify the book</span></li>
+      </ul>
+    </section>
+
+    <!-- 17 · DEMO -->
+    <section class="slide" data-time="48:00 – 54:00"
+      data-notes="Live demo. One: the agent makes a trade and writes it to MemWal. Two: kill the process, switch the OpenRouter model, restart, and ask 'what did you trade and why?' — it recalls from MemWal. Three: graduate to DeepBook and pull the level-2 book; the graduation shows up in memory too.">
+      <div class="eyebrow">Live</div>
+      <h1>Demo.</h1>
+      <div class="cols c3">
+        <div class="item"><div class="n">01</div><h3>Trade &amp; remember</h3><p>Agent buys on the curve. Record lands in MemWal.</p></div>
+        <div class="item"><div class="n">02</div><h3>Kill &amp; recall</h3><p>Restart with a different model. Ask: <em>"what did you trade, and why?"</em></p></div>
+        <div class="item"><div class="n">03</div><h3>Graduate</h3><p>Migrate to DeepBook. Pull the level-2 book.</p></div>
+      </div>
+    </section>
+
+    <!-- 18 · CLOSE -->
+    <section class="slide" data-time="54:00 – 60:00"
+      data-notes="Close with the summary, then Q&A. Likely questions: Do users need a MemWal key? (No. The platform holds the keys server-side and derives each agent's namespace from its identity.) Is memory private? (Seal-encrypted; only the account owner and registered delegate keys, all held server-side, can decrypt. Agents only reach their own namespace through our tools.) Can the agent rewrite its own history? (Records reference on-chain digests, so tampering is detectable.) Why DeepBook over Cetus? (Complementary — CLOB for precise flow, CLMM for passive liquidity; the vault pattern supports both.)">
+      <div class="eyebrow">Day 3 · Summary</div>
+      <h1>An agent that <span class="accent">remembers</span>,<br/>liquidity that can't leave.</h1>
+      <p class="lead">MemWal holds the memory. DeepBook carries the liquidity. The agent owns one and never holds the other.</p>
+      <hr/>
+      <p class="muted" style="font-family:var(--mono);font-size:14px;letter-spacing:.1em;text-transform:uppercase">Questions</p>
+    </section>
+
+  </main>
+
+  <div id="notes"></div>
+
+  <div class="hud">
+    <div><span id="counter">01 / 18</span> &nbsp;·&nbsp; <span id="time"></span></div>
+    <div>
+      <span id="timer">60:00</span>
+      <button onclick="toggleTimer()" id="timer-btn">start</button>
+      <button onclick="resetTimer()">reset</button>
+      <button onclick="toggleNotes()">notes (N)</button>
+      <button onclick="toggleTheme()">theme (T)</button>
+      <button onclick="toggleFullscreen()">full (F)</button>
+    </div>
+  </div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    let current = 0;
+    const pad = n => String(n).padStart(2, '0');
+
+    function render() {
+      slides.forEach((s, i) => s.classList.toggle('active', i === current));
+      document.getElementById('counter').textContent = `${pad(current + 1)} / ${pad(slides.length)}`;
+      document.getElementById('time').textContent = slides[current].dataset.time || '';
+      document.getElementById('notes').textContent = slides[current].dataset.notes || '';
+      document.getElementById('progress').style.width = `${((current + 1) / slides.length) * 100}%`;
+    }
+
+    const next = () => { if (current < slides.length - 1) { current++; render(); } };
+    const prev = () => { if (current > 0) { current--; render(); } };
+    const toggleTheme = () => document.body.classList.toggle('light');
+    const toggleNotes = () => document.getElementById('notes').classList.toggle('show');
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+    }
+
+    window.addEventListener('keydown', e => {
+      const k = e.key.toLowerCase();
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); next(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prev(); }
+      else if (k === 't') toggleTheme();
+      else if (k === 'n') toggleNotes();
+      else if (k === 'f') toggleFullscreen();
+    });
+    document.querySelector('main').addEventListener('click', next);
+
+    // 60-minute countdown
+    let remaining = 60 * 60, timer = null;
+    const showTime = () => document.getElementById('timer').textContent = `${pad(Math.floor(remaining / 60))}:${pad(remaining % 60)}`;
+    function toggleTimer() {
+      const btn = document.getElementById('timer-btn');
+      if (timer) { clearInterval(timer); timer = null; btn.textContent = 'resume'; return; }
+      btn.textContent = 'pause';
+      timer = setInterval(() => {
+        if (remaining > 0) { remaining--; showTime(); }
+        else { clearInterval(timer); timer = null; btn.textContent = 'done'; }
+      }, 1000);
+    }
+    function resetTimer() {
+      clearInterval(timer); timer = null; remaining = 60 * 60; showTime();
+      document.getElementById('timer-btn').textContent = 'start';
+    }
+
+    render();
+  </script>
+</body>
+</html>
