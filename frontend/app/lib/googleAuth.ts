@@ -1306,6 +1306,7 @@ export async function deleteAgentWithPasskey(params: {
     body: JSON.stringify({
       challengeToken: params.challengeToken,
       passkeySignature: params.passkeySignature,
+      resetPasskeyAlso: Boolean(params.resetPasskeyAlso),
     }),
   });
   const data = await parseApiJsonResponse(res, 'delete agent');

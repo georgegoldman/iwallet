@@ -100,29 +100,76 @@ export async function updateUserRecordUsernameInDb(params: {
   must(await sb.from('user_records').update(patch).eq('user_address', addr), 'updateUserRecordUsernameInDb');
 }
 
+function stripPasskeyFromPreferences(rawPrefs?: string | null): string | null {
+  if (!rawPrefs || !rawPrefs.trim()) return null;
+  try {
+    const parsed = JSON.parse(rawPrefs);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const next = { ...parsed };
+    delete next.passkeyAddress;
+    delete next.passkeyPublicKey;
+    delete next.passkeyCredentialId;
+    delete next.suinsNftId;
+    delete next.suinsTxDigest;
+    return Object.keys(next).length > 0 ? JSON.stringify(next) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function clearUserRecordAgentFieldsInDb(params: {
   userAddress?: string | null;
   gmail?: string | null;
+  clearPasskeyPreferences?: boolean;
 }): Promise<void> {
-  const patch: Row = {
+  const basePatch: Row = {
     iwallet_agent_name: null,
     iwallet_identity_id: null,
     iwallet_suins_name: null,
     agent_call_name: null,
     agent_pronunciation: null,
     active_policy_id: null,
+    max_budget_sui: null,
     gas_station_tx_digest: null,
+    chat_messages_json: null,
+    latest_receipt_json: null,
     updated_at: nowIso(),
   };
+  if (params.clearPasskeyPreferences) {
+    basePatch.auth_mode = null;
+  }
+
   const addr = params.userAddress?.trim().toLowerCase();
   const mail = params.gmail?.trim().toLowerCase();
+
+  const applyClear = async (label: string, filterFn: (q: any) => any) => {
+    const patch: Row = { ...basePatch };
+    if (params.clearPasskeyPreferences) {
+      const existingRows = (must(
+        await filterFn(sb.from('user_records').select('user_address, preferences_json')),
+        `${label} lookup`
+      ) || []) as Array<{ user_address: string; preferences_json?: string | null }>;
+      for (const row of existingRows) {
+        const rowPatch: Row = {
+          ...patch,
+          preferences_json: stripPasskeyFromPreferences(row.preferences_json),
+        };
+        must(
+          await sb.from('user_records').update(rowPatch).eq('user_address', row.user_address),
+          `${label} update`
+        );
+      }
+      return;
+    }
+    must(await filterFn(sb.from('user_records').update(patch)), label);
+  };
+
   if (addr) {
-    must(await sb.from('user_records').update(patch).eq('user_address', addr), 'clearUserRecordAgentFieldsInDb by addr');
+    await applyClear('clearUserRecordAgentFieldsInDb by addr', (q) => q.eq('user_address', addr));
   }
   if (mail) {
-    must(
-      await sb.from('user_records').update(patch).ilike('gmail_email', likeEscape(mail)),
-      'clearUserRecordAgentFieldsInDb by gmail'
+    await applyClear('clearUserRecordAgentFieldsInDb by gmail', (q) =>
+      q.ilike('gmail_email', likeEscape(mail))
     );
   }
 }

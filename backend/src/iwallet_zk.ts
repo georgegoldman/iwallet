@@ -1034,8 +1034,8 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
 
   if (
     upper === 'SUI' ||
-    raw === SUI_COIN_TYPE ||
-    raw === '0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI'
+    raw.toLowerCase() === SUI_COIN_TYPE.toLowerCase() ||
+    raw.toLowerCase() === '0x0000000000000000000000000000000000000000000000000000000000000002::sui::sui'
   ) {
     return { symbol: 'SUI', name: 'Sui Network', coinType: SUI_COIN_TYPE, decimals: 9 };
   }
@@ -1087,7 +1087,8 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
 export async function readStagedBalanceMist(
   identityId: string,
   coinType: string,
-  packageId: string = IWALLET_PACKAGE_ID
+  packageId: string = IWALLET_PACKAGE_ID,
+  bagKey?: string
 ): Promise<bigint> {
   try {
     const tx = new Transaction();
@@ -1095,7 +1096,7 @@ export async function readStagedBalanceMist(
     tx.moveCall({
       target: `${packageId}::prototype::staged_balance_v2`,
       typeArguments: [coinType],
-      arguments: [tx.object(identityId), tx.pure.string(coinType)],
+      arguments: [tx.object(identityId), tx.pure.string(bagKey || coinType)],
     });
     const sim = await client.simulateTransaction({
       transaction: tx,
@@ -1109,6 +1110,76 @@ export async function readStagedBalanceMist(
     // Key not in staged_balances bag yet -> 0n
   }
   return 0n;
+}
+
+/**
+ * Lists all `(bagKey, coinType)` pairs inside an `IIdentityV2.staged_balances` Bag,
+ * decoding Sui gRPC `0x1::string::String` BCS dynamic field names (`df.name.bcs`).
+ */
+export async function listStagedBalanceBagEntries(
+  stagedBagId: string
+): Promise<Array<{ bagKey: string; coinType: string }>> {
+  if (!stagedBagId) return [];
+  const entries: Array<{ bagKey: string; coinType: string }> = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const bagRes = await (client as any)
+      .listDynamicFields?.({ parentId: stagedBagId, cursor })
+      .catch(() => null);
+    for (const df of bagRes?.dynamicFields || []) {
+      let keyStr = '';
+      if (
+        df?.name?.bcs instanceof Uint8Array &&
+        String(df?.name?.type || '').endsWith('::string::String')
+      ) {
+        try {
+          keyStr = bcs.string().parse(df.name.bcs);
+        } catch {
+          keyStr = '';
+        }
+      } else if (typeof df?.name?.json === 'string') {
+        keyStr = df.name.json;
+      } else if (typeof df?.name?.value === 'string') {
+        keyStr = df.name.value;
+      }
+      const match =
+        typeof df?.valueType === 'string' ? df.valueType.match(/Balance<([^>]+)>/) : null;
+      const coinType = (match?.[1] || (keyStr.includes('::') ? keyStr : '')).trim();
+      const bagKey = (keyStr || coinType).trim();
+      if (coinType && coinType.includes('::') && bagKey) {
+        entries.push({ bagKey, coinType });
+      }
+    }
+    if (!bagRes?.hasNextPage || !bagRes?.cursor) break;
+    cursor = bagRes.cursor;
+  }
+  return entries;
+}
+
+/**
+ * Lists all incoming coin balances owned directly by an address / `IIdentityV2` object ID,
+ * normalizing across Sui gRPC (`balance` / `coinBalance`) and GraphQL shapes.
+ */
+export async function listAllOwnerIncomingBalances(
+  ownerId: string
+): Promise<Array<{ coinType: string; totalBalance: bigint }>> {
+  if (!ownerId) return [];
+  const out: Array<{ coinType: string; totalBalance: bigint }> = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const res = await (client as any)
+      .listBalances?.({ owner: ownerId, cursor })
+      .catch(() => null);
+    for (const b of res?.balances || []) {
+      const coinType = String(b?.coinType || '').trim();
+      if (!coinType) continue;
+      const totalBalance = BigInt(b?.balance ?? b?.coinBalance ?? b?.totalBalance ?? '0');
+      out.push({ coinType, totalBalance });
+    }
+    if (!res?.hasNextPage || !res?.cursor) break;
+    cursor = res.cursor;
+  }
+  return out;
 }
 
 /**
@@ -1340,15 +1411,13 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
   }
 
   // Run SUI holding, USDC holding, and dynamic token discovery in parallel (strictly checking the iWallet IIdentityV2 address!)
-  const [suiHolding, usdcHolding, bagFieldsRes, incomingBalancesRes] = await Promise.all([
+  const [suiHolding, usdcHolding, bagEntries, incomingBalances] = await Promise.all([
     getAssetHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9),
     getAssetHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6),
     agent.identity_id && stagedBagId && stagedBagSize !== 0
-      ? (client as any).listDynamicFields?.({ parentId: stagedBagId }).catch(() => null)
-      : (await Promise.resolve(null)),
-    agent.identity_id
-      ? (client as any).listBalances?.({ owner: agent.identity_id }).catch(() => null)
-      : (await Promise.resolve(null)),
+      ? listStagedBalanceBagEntries(stagedBagId)
+      : Promise.resolve([]),
+    agent.identity_id ? listAllOwnerIncomingBalances(agent.identity_id) : Promise.resolve([]),
   ]);
 
   // Dynamically discover ALL token types held inside IIdentityV2 (staged_balances Bag + incoming Receiving<Coin<T>>)
@@ -1374,22 +1443,11 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
   };
 
   if (agent.identity_id) {
-    for (const df of bagFieldsRes?.dynamicFields || []) {
-      const keyStr =
-        typeof df?.name?.json === 'string'
-          ? df.name.json
-          : typeof df?.name?.value === 'string'
-          ? df.name.value
-          : '';
-      if (keyStr && keyStr.includes('::')) {
-        await addCandidateCoinType(keyStr);
-      } else if (typeof df?.valueType === 'string') {
-        const match = df.valueType.match(/Balance<([^>]+)>/);
-        if (match?.[1]) await addCandidateCoinType(match[1]);
-      }
+    for (const entry of bagEntries) {
+      await addCandidateCoinType(entry.coinType);
     }
-    for (const b of incomingBalancesRes?.balances || []) {
-      if (b?.coinType) await addCandidateCoinType(String(b.coinType));
+    for (const b of incomingBalances) {
+      if (b.coinType) await addCandidateCoinType(b.coinType);
     }
   }
 
@@ -3144,24 +3202,37 @@ export async function provisionNewIWalletAgent(options: {
     }
   }
 
-  // Fail-fast on SuiNS name collisions BEFORE minting a new IIdentityV2 on-chain
+  // Fail-fast on SuiNS name collisions BEFORE minting a new IIdentityV2 on-chain (fail-closed)
   if (!options.allowAutoSuffix) {
     const preLabel = deriveDefaultSuiNSLabelForAgent(requestedSuins || options.agentCallName || name);
     const preSubDomain = `${preLabel}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
-    const preResolved = await resolveSuiNSName(preSubDomain).catch(() => null);
-    const preOwnedByCaller = Boolean(
-      preResolved?.isIWalletVault &&
-        preResolved?.ownerAddress?.toLowerCase() === userOwner.toLowerCase()
-    );
-    if (
-      preResolved?.found &&
-      preResolved.targetAddress &&
-      preResolved.targetAddress.toLowerCase() !== ZERO_ADDR &&
-      !preOwnedByCaller
-    ) {
+    const preState = await inspectSuiNSRecordOnChainStrict(preSubDomain);
+    if (preState.status === 'rpc_error') {
       throw new Error(
-        `SUINS_NAME_TAKEN: "${preSubDomain}" is already registered on Sui Testnet. Please choose another unique name.`
+        `Unable to verify "${preSubDomain}" availability on Sui Testnet right now. Please retry in a moment.`
       );
+    }
+    const preTargetLower = (preState.targetAddress || '').trim().toLowerCase();
+    const preHasTarget = Boolean(preTargetLower && preTargetLower !== ZERO_ADDR);
+    const preOwnedByCaller = Boolean(
+      preHasTarget &&
+        preState.isIWalletVault &&
+        preState.ownerAddress?.toLowerCase() === userOwner.toLowerCase()
+    );
+    if (preState.status === 'found' && !preOwnedByCaller) {
+      if (preHasTarget) {
+        throw new Error(
+          `SUINS_NAME_TAKEN: "${preSubDomain}" is already registered on Sui Testnet. Please choose another unique name.`
+        );
+      }
+      if (preState.isUnexpiredNodeNft) {
+        const ownedWrapperId = await findOwnedSubdomainWrapperId(preSubDomain).catch(() => null);
+        if (!ownedWrapperId) {
+          throw new Error(
+            `SUINS_NAME_TAKEN: "${preSubDomain}" holds an active node NFT on Sui Testnet. Please choose another unique name.`
+          );
+        }
+      }
     }
   }
 

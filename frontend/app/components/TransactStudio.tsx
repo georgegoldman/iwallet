@@ -1072,6 +1072,7 @@ export default function TransactStudio({
 
   useEffect(() => {
     if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    if (sessionStorageHydratedRef.current) return;
     const savedVol = sessionStorage.getItem('iwallet_luma_volume');
     if (savedVol) setLumaVolume(Number(savedVol) || 54);
     try {
@@ -1282,12 +1283,17 @@ export default function TransactStudio({
             return next;
           });
         }
-        const hydratedMsgs = Array.isArray(data.messages) && data.messages.length > 0 ? data.messages : null;
+        const hydratedMsgs =
+          effectiveUserAddress && Array.isArray(data.messages) && data.messages.length > 0
+            ? data.messages
+            : null;
         if (hydratedMsgs) {
           setMessages((prev) => (prev.length === 0 ? hydratedMsgs : prev));
         }
         const hydratedReceipt =
-          data.latestReceipt && typeof data.latestReceipt === 'object' ? data.latestReceipt : null;
+          effectiveUserAddress && data.latestReceipt && typeof data.latestReceipt === 'object'
+            ? data.latestReceipt
+            : null;
         if (hydratedReceipt) {
           setLatestReceipt((prev) => prev || hydratedReceipt);
         }
@@ -1832,6 +1838,18 @@ export default function TransactStudio({
         if (renamed.receipt) {
           setLatestReceipt(renamed.receipt);
         }
+        setServerStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                iwalletSuinsName: renamed.iwalletSuinsName,
+                iwalletSuinsSubname: renamed.iwalletSuinsName,
+                iwalletSuinsNftId: null,
+                iwalletSuinsExplorerUrl: renamed.suiscanTxUrl || prev.iwalletSuinsExplorerUrl,
+              }
+            : null
+        );
+        void fetchAgentPortfolio(undefined, false);
         setAiState('idle');
         const spokenPron = renamed.agentPronunciation.replace(/[-_]+/g, ' ');
         speakLadyVoice(
@@ -1886,6 +1904,7 @@ export default function TransactStudio({
             setWalletSuiBalance(chainRes.formattedSui);
           }
         });
+        void fetchAgentPortfolio(undefined, false);
       }
       setAiState('idle');
       const spokenPron = chosenPronunciation.replace(/[-_]+/g, ' ');
@@ -2105,6 +2124,7 @@ export default function TransactStudio({
   }
 
   function handleLogout() {
+    sessionStorageHydratedRef.current = false;
     clearGoogleSession();
     setAuthSession(null);
     setOnChainIWallet(null);
@@ -6301,9 +6321,9 @@ export default function TransactStudio({
 
               {deleteVaultHoldings.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {deleteVaultHoldings.map((h) => (
+                  {deleteVaultHoldings.map((h, idx) => (
                     <div
-                      key={h.coinType}
+                      key={`${h.coinType}:${idx}`}
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
@@ -6318,7 +6338,7 @@ export default function TransactStudio({
                         {h.symbol} ({h.name})
                       </span>
                       <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#fda4af' }}>
-                        {h.formattedBalance} {h.symbol}
+                        {h.formattedBalance}
                       </span>
                     </div>
                   ))}

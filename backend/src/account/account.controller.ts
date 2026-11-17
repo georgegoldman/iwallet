@@ -591,6 +591,7 @@ export class AccountController {
       const user = requireUser();
       const challengeToken = String(body?.challengeToken || '').trim();
       const passkeySignature = String(body?.passkeySignature || '').trim();
+      const resetPasskeyAlso = Boolean(body?.resetPasskeyAlso);
       if (!challengeToken || !passkeySignature) {
         throw new Error('Missing challengeToken or passkeySignature.');
       }
@@ -598,6 +599,7 @@ export class AccountController {
       const deleted = await deleteIWalletAgentForUser({
         challengeToken,
         passkeySignature,
+        resetPasskeyAlso,
       });
 
       const refreshedSession = await this.auth.issueSessionForUser({
@@ -605,7 +607,7 @@ export class AccountController {
         sub: user.sub,
         name: user.name,
         picture: user.picture,
-        address: deleted.passkeyAddress,
+        address: resetPasskeyAlso ? '' : deleted.passkeyAddress,
         kind: 'user',
         method: 'google',
       });

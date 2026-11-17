@@ -40,6 +40,8 @@ import {
   getIWalletVaultPortfolio,
   inspectSuiNSRecordOnChainStrict,
   isVerifiedPasskeyBinding,
+  listAllOwnerIncomingBalances,
+  listStagedBalanceBagEntries,
   newSuinsTransaction,
   readStagedBalanceMist,
   removeLocalIWalletAgent,
@@ -295,89 +297,91 @@ export async function getLiveVaultNonZeroHoldings(
   stagedBagId?: string,
   stagedBagSize: number = -1
 ): Promise<VaultNonZeroHolding[]> {
-  const portfolio = await getIWalletVaultPortfolio(identityId);
-  const candidateMap = new Map<string, { coinType: string; bagKey: string }>();
+  const [portfolio, bagEntries, incomingBals] = await Promise.all([
+    getIWalletVaultPortfolio(identityId),
+    stagedBagId && stagedBagSize !== 0 ? listStagedBalanceBagEntries(stagedBagId) : Promise.resolve([]),
+    listAllOwnerIncomingBalances(identityId),
+  ]);
 
-  const registerCoin = (coinType: string, bagKey?: string) => {
-    const cleanType = coinType.trim();
+  const coinGroups = new Map<
+    string,
+    { meta: Awaited<ReturnType<typeof resolveIWalletCoinType>>; bagKeys: Set<string> }
+  >();
+
+  const registerCoin = async (rawCoinType: string, explicitBagKey?: string) => {
+    const cleanType = rawCoinType.trim();
     if (!cleanType) return;
-    const key = cleanType.toLowerCase();
-    if (!candidateMap.has(key)) {
-      candidateMap.set(key, { coinType: cleanType, bagKey: bagKey || cleanType });
-    } else if (bagKey && bagKey !== cleanType) {
-      candidateMap.get(key)!.bagKey = bagKey;
+    const meta = await resolveIWalletCoinType(cleanType);
+    const groupKey = meta.coinType.toLowerCase();
+    let group = coinGroups.get(groupKey);
+    if (!group) {
+      group = { meta, bagKeys: new Set<string>() };
+      coinGroups.set(groupKey, group);
     }
+    group.bagKeys.add((explicitBagKey || meta.coinType).trim());
   };
 
-  registerCoin(SUI_COIN_TYPE, SUI_COIN_TYPE);
-  if (portfolio.usdc?.coinType) registerCoin(portfolio.usdc.coinType, portfolio.usdc.coinType);
+  await registerCoin(SUI_COIN_TYPE, SUI_COIN_TYPE);
+  if (portfolio.usdc?.coinType) {
+    await registerCoin(portfolio.usdc.coinType, portfolio.usdc.coinType);
+  }
   for (const tok of portfolio.tokens || []) {
-    if (tok.coinType) registerCoin(tok.coinType, tok.coinType);
+    if (tok.coinType) await registerCoin(tok.coinType, tok.coinType);
   }
-
-  // Dynamically scan all staged_balances Bag keys and live incoming balances for custom tokens
-  if (stagedBagId && stagedBagSize !== 0) {
-    const bagRes = await (client as any).listDynamicFields?.({ parentId: stagedBagId }).catch(() => null);
-    for (const df of bagRes?.dynamicFields || []) {
-      const keyStr =
-        typeof df?.name?.json === 'string'
-          ? df.name.json
-          : typeof df?.name?.value === 'string'
-          ? df.name.value
-          : '';
-      const match = typeof df?.valueType === 'string' ? df.valueType.match(/Balance<([^>]+)>/) : null;
-      const coinType = match?.[1] || keyStr;
-      if (coinType && coinType.includes('::')) {
-        registerCoin(coinType, keyStr || coinType);
-      }
-    }
+  for (const entry of bagEntries) {
+    await registerCoin(entry.coinType, entry.bagKey);
   }
-  const incomingBals = await (client as any).listBalances?.({ owner: identityId }).catch(() => null);
-  for (const b of incomingBals?.balances || []) {
-    if (b?.coinType && BigInt(b.totalBalance || '0') > 0n) {
-      registerCoin(String(b.coinType));
+  for (const b of incomingBals) {
+    if (b.totalBalance > 0n) {
+      await registerCoin(b.coinType, b.coinType);
     }
   }
 
   const holdings: VaultNonZeroHolding[] = [];
-  for (const entry of candidateMap.values()) {
-    const [meta, stagedVal, receivingCoins] = await Promise.all([
-      resolveIWalletCoinType(entry.coinType),
-      readStagedBalanceMist(identityId, entry.bagKey, IWALLET_PACKAGE_ID),
-      listAllIncomingCoins(identityId, entry.coinType),
+  for (const { meta, bagKeys } of coinGroups.values()) {
+    const keyList = Array.from(bagKeys);
+    if (!keyList.includes(meta.coinType)) keyList.push(meta.coinType);
+
+    const [receivingCoins, stagedResults] = await Promise.all([
+      listAllIncomingCoins(identityId, meta.coinType),
+      Promise.all(
+        keyList.map(async (bagKey) => ({
+          bagKey,
+          stagedMist: await readStagedBalanceMist(identityId, meta.coinType, IWALLET_PACKAGE_ID, bagKey),
+        }))
+      ),
     ]);
-    let effectiveBagKey = entry.bagKey;
-    let stagedMist = stagedVal;
-    // Retry canonical short SUI key if padded key wasn't used
-    if (stagedMist === 0n && entry.bagKey !== meta.coinType) {
-      const alt = await readStagedBalanceMist(identityId, meta.coinType, IWALLET_PACKAGE_ID);
-      if (alt > 0n) {
-        stagedMist = alt;
-        effectiveBagKey = meta.coinType;
-      }
-    }
 
     const receivingMist = receivingCoins.reduce((sum, c) => sum + BigInt(c.balance), 0n);
-    const totalMist = stagedMist + receivingMist;
-    if (totalMist <= 0n) continue;
+    const firstNonZeroIdx = stagedResults.findIndex((r) => r.stagedMist > 0n);
+    const canonicalIdx = stagedResults.findIndex((r) => r.bagKey === meta.coinType);
+    const attachIdx = firstNonZeroIdx >= 0 ? firstNonZeroIdx : canonicalIdx >= 0 ? canonicalIdx : 0;
 
-    const div = Math.pow(10, meta.decimals);
-    const human = Number(totalMist) / div;
-    holdings.push({
-      coinType: meta.coinType,
-      bagKey: effectiveBagKey,
-      symbol: meta.symbol,
-      name: meta.name,
-      decimals: meta.decimals,
-      stagedRaw: stagedMist.toString(),
-      receivingRaw: receivingMist.toString(),
-      totalRaw: totalMist.toString(),
-      formattedBalance: `${human.toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 6,
-      })} ${meta.symbol}`,
-      receivingCoins,
-    });
+    for (let i = 0; i < stagedResults.length; i++) {
+      const { bagKey, stagedMist } = stagedResults[i];
+      const entryReceivingCoins = i === attachIdx ? receivingCoins : [];
+      const entryReceivingMist = i === attachIdx ? receivingMist : 0n;
+      const totalMist = stagedMist + entryReceivingMist;
+      if (totalMist <= 0n) continue;
+
+      const div = Math.pow(10, meta.decimals);
+      const human = Number(totalMist) / div;
+      holdings.push({
+        coinType: meta.coinType,
+        bagKey,
+        symbol: meta.symbol,
+        name: meta.name,
+        decimals: meta.decimals,
+        stagedRaw: stagedMist.toString(),
+        receivingRaw: entryReceivingMist.toString(),
+        totalRaw: totalMist.toString(),
+        formattedBalance: `${human.toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 6,
+        })} ${meta.symbol}`,
+        receivingCoins: entryReceivingCoins,
+      });
+    }
   }
 
   return holdings;
@@ -610,10 +614,14 @@ async function appendSubdomainRemovalToTx(params: {
   }
   if (state.status === 'not_found') return false;
 
+  const ZERO_SUI_ADDRESS = '0x' + '0'.repeat(64);
   const ownedWrapperId = await findOwnedSubdomainWrapperId(params.subDomain).catch(() => null);
   const suinsTx = newSuinsTransaction(params.tx);
   const targetLower = (state.targetAddress || '').trim().toLowerCase();
-  const isSameVaultTarget = !targetLower || targetLower === params.expectedTargetId.toLowerCase();
+  const isSameVaultTarget =
+    !targetLower ||
+    targetLower === ZERO_SUI_ADDRESS ||
+    targetLower === params.expectedTargetId.toLowerCase();
   const isLeaf = !state.nftId || !state.isUnexpiredNodeNft;
 
   if (ownedWrapperId) {
@@ -785,6 +793,7 @@ export async function renameIWalletUsernameForUser(params: {
 export async function deleteIWalletAgentForUser(params: {
   challengeToken: string;
   passkeySignature: string;
+  resetPasskeyAlso?: boolean;
 }) {
   const ctx = await requireVerifiedOwnedAccount();
   const challenge = await verifyAndConsumePasskeyChallenge({
@@ -851,15 +860,20 @@ export async function deleteIWalletAgentForUser(params: {
   await clearUserRecordAgentFieldsInDb({
     userAddress: ctx.passkeyOwner,
     gmail: ctx.user.gmail,
+    clearPasskeyPreferences: Boolean(params.resetPasskeyAlso),
   });
 
   removeLocalIWalletAgent(ctx.identityId);
   removeLocalIWalletAgent(agentInternalName);
+  if (ctx.onChain.storedAgent?.name && ctx.onChain.storedAgent.name !== agentInternalName) {
+    removeLocalIWalletAgent(ctx.onChain.storedAgent.name);
+  }
 
   return {
     deletedIdentityId: ctx.identityId,
     releasedSuinsName: ctx.currentSuins,
     passkeyAddress: ctx.passkeyOwner,
+    passkeyUnlinked: Boolean(params.resetPasskeyAlso),
     digest: txDigest,
     suiscanTxUrl: txDigest ? `https://suiscan.xyz/testnet/tx/${txDigest}` : null,
   };
