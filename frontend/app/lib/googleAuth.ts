@@ -19,12 +19,10 @@ import {
   generateClientPoseidonIdentity,
   saveLocalZkSecret,
 } from './zkClient';
+import { normalizeBackendOrigin, parseApiJsonResponse } from './backendUrl';
 
-const RAW_BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001';
-const LOCAL_BACKEND_URL = RAW_BACKEND_URL.replace('localhost:3005', 'localhost:3001').replace(
-  /\/$/,
-  ''
-);
+const LOCAL_BACKEND_URL =
+  normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL) || 'http://localhost:3001';
 
 /**
  * Resolves the API base URL at runtime:
@@ -873,7 +871,7 @@ export async function checkAgentCallNameAvailability(params: {
   if (params.address) qs.set('address', params.address);
   if (params.gmail) qs.set('gmail', params.gmail);
   const res = await backendFetch(`${getBackendBaseUrl()}/api/agent-voice-identity?${qs.toString()}`);
-  const data = await res.json();
+  const data = await parseApiJsonResponse(res, 'name availability check');
   if (!data.ok) {
     return { available: false, reason: data.error || 'Failed to check agent name availability' };
   }
@@ -899,7 +897,7 @@ export async function saveAgentVoiceIdentity(params: {
       agentPronunciation: (params.agentPronunciation || params.agentCallName).trim(),
     }),
   });
-  const data = await res.json();
+  const data = await parseApiJsonResponse(res, 'save voice identity');
   if (!data.ok) {
     throw new Error(data.error || 'Failed to save agent name and pronunciation');
   }
@@ -978,7 +976,7 @@ export async function provisionAgentIWallet(params: {
       vkBytesHex: publicCommitment.vkBytesHex,
     }),
   });
-  const data = await res.json();
+  const data = await parseApiJsonResponse(res, 'onboard user');
   if (!data.ok) {
     throw new Error(data.error || 'Failed to provision on-chain Agent IIdentityV2');
   }
@@ -1058,7 +1056,7 @@ export async function executePendingZkIntent(proof: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(proof),
   });
-  const data = await res.json();
+  const data = await parseApiJsonResponse(res, 'ZK intent execution');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to execute ZK-authorized intent');
   }

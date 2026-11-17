@@ -1,10 +1,26 @@
 import type { NextConfig } from 'next';
+import { normalizeBackendOrigin } from './app/lib/backendUrl';
 
-const internalBackendOrigin = (
-  process.env.INTERNAL_BACKEND_URL ||
-  process.env.NEXT_PUBLIC_BACKEND_URL ||
-  'http://127.0.0.1:3001'
-).replace(/\/$/, '');
+const internalBackendOrigin = normalizeBackendOrigin(
+  process.env.INTERNAL_BACKEND_URL || process.env.NEXT_PUBLIC_BACKEND_URL || 'http://127.0.0.1:3001'
+);
+
+function isSelfVercelOrigin(origin: string): boolean {
+  if (!origin) return true;
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    const vercelHosts = [
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      process.env.VERCEL_URL,
+      process.env.VERCEL_BRANCH_URL,
+    ]
+      .map((h) => (h || '').trim().toLowerCase())
+      .filter(Boolean);
+    return vercelHosts.includes(host);
+  } catch {
+    return true;
+  }
+}
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -16,6 +32,9 @@ const nextConfig: NextConfig = {
     ...(process.env.NEXT_DEV_ALLOWED_ORIGIN ? [process.env.NEXT_DEV_ALLOWED_ORIGIN] : []),
   ],
   async rewrites() {
+    if (!internalBackendOrigin || isSelfVercelOrigin(internalBackendOrigin)) {
+      return { beforeFiles: [], afterFiles: [], fallback: [] };
+    }
     return {
       beforeFiles: [],
       afterFiles: [],

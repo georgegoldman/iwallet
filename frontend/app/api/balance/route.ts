@@ -1,13 +1,13 @@
 import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');
 import { NextResponse } from 'next/server';
+import { normalizeBackendOrigin } from '../../lib/backendUrl';
 
 const SUI_TESTNET_GRAPHQL = 'https://graphql.testnet.sui.io/graphql';
-const BACKEND_URL = (
-  process.env.INTERNAL_BACKEND_URL ||
-  process.env.NEXT_PUBLIC_BACKEND_URL ||
-  'http://localhost:3001'
-).replace(/\/$/, '');
+const BACKEND_URL =
+  normalizeBackendOrigin(process.env.INTERNAL_BACKEND_URL) ||
+  normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL) ||
+  'http://localhost:3001';
 const IWALLET_PACKAGE_ID = (
   process.env.NEXT_PUBLIC_IWALLET_PACKAGE_ID ||
   process.env.IWALLET_PACKAGE_ID ||
