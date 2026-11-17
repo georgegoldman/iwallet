@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { findPlatformNameMatches, listPlatformSubnames } from '../../suins_match.js';
+import {
+  findPlatformNameMatches,
+  listOnChainPlatformUsers,
+  spellOutUsername,
+} from '../../suins_match.js';
 import { fetchIWalletOnChainHistory } from '../../account/onchain-history.js';
 import {
   IWALLET_PACKAGE_ID,
@@ -102,29 +106,42 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'find_platform_names',
     description:
-      'Lists every `<name>.iwallet.sui` subdomain registered on the iWallet platform and fuzzy-matches a spoken or typed name against them, tolerating speech-to-text diction/intonation errors (e.g. "chinonso" vs "chinoso"). Use this when a recipient name is unclear or not found, then read the closest match back to the user by voice and ask for confirmation before sending. Omit `query` to list all platform subnames.',
+      'Lists every on-chain verified `<name>.iwallet.sui` user on the iWallet platform (`@username`) or fuzzy-matches a spoken/typed name against on-chain users only. For transfers, prefer calling `send_asset` directly with `confirmed: false` so it resolves on-chain and produces the spelled-out confirmation preview.',
     schema: {
       query: z
         .string()
         .optional()
         .describe(
-          'Spoken or typed name to match (e.g. "chinonso", "chinonso.sui", "@chinoso"). Omit to list every platform subname.'
+          'Spoken or typed name to match (e.g. "@david", "david", "chinonso"). Omit to list all on-chain platform users.'
         ),
       limit: z.number().int().min(1).max(20).default(5).describe('Maximum matches to return'),
     },
-    handler: async ({ query, limit }) => {
+    handler: async ({ query, limit }, user) => {
       try {
         if (!query || !query.trim()) {
-          const all = await listPlatformSubnames();
-          return asText({ count: all.length, subnames: all });
+          const all = await listOnChainPlatformUsers({
+            callerAddress: user.address,
+            callerAgentId: user.agentId,
+          });
+          return asText({ count: all.length, users: all });
         }
         const matches = await findPlatformNameMatches(query, limit);
+        const enriched = matches.map((m) => {
+          const spelled = spellOutUsername(m.label, m.name);
+          return {
+            ...m,
+            handle: `@${m.label}`,
+            spelledLetters: spelled.spelledDash,
+            spelledSpeech: spelled.spelledSpeech,
+          };
+        });
+        const best = enriched[0];
         return asText({
           query,
-          matches,
-          instruction: matches.length
-            ? 'Speak the best match to the user (name only, e.g. "Did you mean chinoso?") and WAIT for an explicit yes before calling send_asset with the full matched name.'
-            : 'No similar platform name found. Ask the user to repeat or spell the name.',
+          matches: enriched,
+          instruction: best
+            ? `Spell out the closest on-chain match letter-by-letter ("${best.spelledLetters}") and state the full domain ("${best.name}"): e.g. "Did you mean ${best.spelledLetters} (@${best.label} — ${best.name})?" and WAIT for explicit user confirmation before calling send_asset with recipientAddress="${best.name}" and confirmed=true.`
+            : 'No verified on-chain platform user matched that name. Ask the user to repeat, spell the name, or type @ to view available on-chain users.',
         });
       } catch (error) {
         return asError('Error matching platform names', error);

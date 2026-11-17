@@ -1288,6 +1288,35 @@ export async function renameAgentUsernameWithPasskey(params: {
   };
 }
 
+export interface PlatformDirectoryUser {
+  username: string;
+  handle: string;
+  domain: string;
+  identityId: string;
+  callName: string | null;
+  spelled: string;
+  isSelf: boolean;
+  onChainVerified: true;
+}
+
+export async function fetchPlatformUsers(query?: string): Promise<{
+  parentDomain: string;
+  users: PlatformDirectoryUser[];
+}> {
+  const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/platform-users${qs}`, {
+    cache: 'no-store',
+  });
+  const data = await parseApiJsonResponse(res, 'fetch platform users');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to load platform users');
+  }
+  return {
+    parentDomain: String(data.parentDomain || SUINS_PARENT_DOMAIN),
+    users: Array.isArray(data.users) ? (data.users as PlatformDirectoryUser[]) : [],
+  };
+}
+
 export async function deleteAgentWithPasskey(params: {
   challengeToken: string;
   passkeySignature: string;

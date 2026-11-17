@@ -38,6 +38,7 @@ export function sanitizeForSpeech(text: string): string {
     )
     .replace(/0x[a-fA-F0-9]{8,}(?:::\w+::\w+)?/g, '')
     .replace(/\b[1-9A-HJ-NP-Za-km-z]{42,45}\b/g, '')
+    .replace(/\b(?:[A-Z]-){2,}[A-Z]\b/g, (match) => match.split('-').join(', '))
     .replace(/[*_`#[\]()]/g, '')
     .replace(/:\s*\./g, '.')
     .replace(/\s{2,}/g, ' ')
@@ -379,23 +380,30 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const assetSym = String(parsed.assetSymbol || args.asset || 'SUI').toUpperCase();
     const amtFmt = String(parsed.amountFormatted || `${args.amount || ''} ${assetSym}`);
     const recip = String(parsed.recipientAddress || args.recipientAddress || '');
+    const recipSuins = String(
+      parsed.recipientSuinsName || args.recipientSuinsName || ''
+    ).trim();
+    const recipLabel = recipSuins ? `@${recipSuins.split('.')[0]} (${recipSuins})` : '';
     const identityId = String(parsed.identityId || parsed.senderAddress || '');
     return {
       type: 'TRANSFER',
       title: `iWallet ZK-SNARK Transfer Receipt — ${amtFmt}`,
-      subtitle: `Groth16 Proof Verified (withdraw_with_proof_v2) → ${recip.slice(0, 8)}…${recip.slice(-4)}`,
+      subtitle: recipSuins
+        ? `Groth16 Proof Verified (withdraw_with_proof_v2) → ${recipSuins} (${recip.slice(0, 8)}…${recip.slice(-4)})`
+        : `Groth16 Proof Verified (withdraw_with_proof_v2) → ${recip.slice(0, 8)}…${recip.slice(-4)}`,
       status: 'CONFIRMED',
       timestamp: now,
       summarySteps: [
         `Computed Poseidon identity witness & Keccak256 intent commitment (nonce #${parsed.nonceUsed ?? 0})`,
         `Generated 128-byte BN254 Groth16 Zero-Knowledge Proof over iwallet.wasm & iwallet_final.zkey`,
         `Verified ZK proof & active_policy allowlist on-chain via prototype::withdraw_with_proof_v2<${assetSym}>`,
-        `Delivered ${amtFmt} from IIdentityV2 Vault to recipient & logged in SQLite`,
+        `Delivered ${amtFmt} from IIdentityV2 Vault to ${recipSuins || recip} & logged transfer`,
       ],
       metrics: [
         { label: 'Direction', value: 'ZK WITHDRAW ↗' },
         { label: 'Asset', value: `$${assetSym}` },
         { label: 'Amount', value: amtFmt },
+        ...(recipSuins ? [{ label: 'Recipient', value: recipSuins }] : []),
         { label: 'ZK Proof', value: 'BN254 Groth16 ✓' },
       ],
       transactions: [
@@ -418,7 +426,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         ...(recip
           ? [
               {
-                label: 'Recipient Wallet',
+                label: recipLabel ? `Recipient Wallet (${recipLabel})` : 'Recipient Wallet',
                 id: recip,
                 suiscanUrl: `https://suiscan.xyz/testnet/account/${recip}`,
               },

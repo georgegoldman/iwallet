@@ -488,13 +488,20 @@ export async function executePendingZkIntentOnServer(params: {
 
   switch (intent.action) {
     case 'send_asset': {
+      const recipientSuins =
+        intent.suinsRecipient ||
+        (typeof intent.actionPayload?.recipientSuinsName === 'string'
+          ? intent.actionPayload.recipientSuinsName
+          : undefined);
       toolArgs = {
         recipientAddress: intent.recipient,
+        recipientSuinsName: recipientSuins,
         asset: intent.coinType,
         amountRaw: intent.amountBase,
       };
       result = (await withdrawWithIWalletZkProof({
         recipientAddress: intent.recipient,
+        recipientSuinsName: recipientSuins,
         asset: intent.coinType,
         amountInBaseUnits: intent.amountBase,
         agentName: intent.agentName,

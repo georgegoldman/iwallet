@@ -727,6 +727,17 @@ export async function renameIWalletUsernameForUser(params: {
     ).catch(() => {});
   }
 
+  const verifiedNewSub = await resolveSuiNSName(newSubDomain).catch(() => null);
+  if (
+    !verifiedNewSub?.found ||
+    !verifiedNewSub.targetAddress ||
+    verifiedNewSub.targetAddress.toLowerCase() !== ctx.identityId.toLowerCase()
+  ) {
+    throw new Error(
+      `SUINS_ONCHAIN_VERIFICATION_FAILED: "${newSubDomain}" was not confirmed on-chain pointing to IIdentityV2 (${ctx.identityId}).`
+    );
+  }
+
   await updateIWalletAgentUsernameInDb({
     identityId: ctx.identityId,
     suinsName: newSubDomain,
@@ -741,6 +752,9 @@ export async function renameIWalletUsernameForUser(params: {
     agentPronunciation: cleanPronunciation,
     gasStationTxDigest: txDigest || undefined,
   });
+
+  const { invalidatePlatformUsersCache } = await import('../suins_match.js');
+  invalidatePlatformUsersCache();
 
   if (ctx.onChain.storedAgent) {
     saveIWalletAgent({
@@ -855,6 +869,9 @@ export async function deleteIWalletAgentForUser(params: {
   if (ctx.onChain.storedAgent?.name && ctx.onChain.storedAgent.name !== agentInternalName) {
     removeLocalIWalletAgent(ctx.onChain.storedAgent.name);
   }
+
+  const { invalidatePlatformUsersCache } = await import('../suins_match.js');
+  invalidatePlatformUsersCache();
 
   return {
     deletedIdentityId: ctx.identityId,

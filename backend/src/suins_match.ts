@@ -1,17 +1,26 @@
 import { sb } from './supabase.js';
-import { phoneticSkeleton } from './user_data.js';
+import { normalizeUnifiedNameLabel, phoneticSkeleton } from './user_data.js';
 
-export const PLATFORM_PARENT = (process.env.SUINS_PARENT_DOMAIN || 'iwallet.sui').trim().toLowerCase();
+export const PLATFORM_PARENT = (process.env.SUINS_PARENT_DOMAIN || 'iwallet.sui')
+  .trim()
+  .toLowerCase();
+
+const ZERO_SUI_ADDRESS = '0x' + '0'.repeat(64);
+const PLATFORM_CACHE_TTL_MS = 20_000;
+const ONCHAIN_VERIFY_CONCURRENCY = 6;
 
 export interface PlatformName {
-  /** Full SuiNS name, e.g. `chinoso.iwallet.sui` */
+  /** Full SuiNS name, e.g. `david.iwallet.sui` */
   name: string;
-  /** Leaf label, e.g. `chinoso` */
+  /** Leaf label, e.g. `david` */
   label: string;
+  /** On-chain verified target address (`IIdentityV2` object ID) */
   address: string | null;
   /** Other spoken handles for the same account (agent names, call names, pronunciations) */
   aliases: string[];
   source: string;
+  /** True only when verified live on Sui Testnet SuiNS pointing to an IIdentityV2 vault */
+  onChainVerified?: boolean;
 }
 
 export interface PlatformNameMatch extends PlatformName {
@@ -20,8 +29,66 @@ export interface PlatformNameMatch extends PlatformName {
   reason: 'exact' | 'phonetic' | 'alias' | 'similar';
 }
 
+export interface OnChainPlatformUser {
+  username: string;
+  handle: string;
+  domain: string;
+  identityId: string;
+  callName: string | null;
+  spelled: string;
+  isSelf: boolean;
+  onChainVerified: true;
+}
+
+export interface SpelledUsername {
+  label: string;
+  domain: string;
+  /** Hyphenated uppercase letters for display, e.g. `D-A-V-I-D` */
+  spelledDash: string;
+  /** Comma-separated uppercase letters for clear TTS speech, e.g. `D, A, V, I, D` */
+  spelledSpeech: string;
+}
+
+export interface SuiNSResolveResultLike {
+  found: boolean;
+  name: string;
+  targetAddress: string | null;
+  isIWalletVault: boolean;
+}
+
+export type PlatformRecipientResolution =
+  | {
+      status: 'exact_onchain';
+      label: string;
+      domain: string;
+      targetAddress: string;
+      isIWalletVault: boolean;
+      spelled: SpelledUsername;
+    }
+  | {
+      status: 'fuzzy_onchain';
+      label: string;
+      candidateDomain: string;
+      suggestions: Array<PlatformNameMatch & { spelled: SpelledUsername }>;
+    }
+  | {
+      status: 'not_found';
+      label: string;
+      candidateDomain: string;
+    };
+
+let cachedOnChainSubnames: { expiresAt: number; items: PlatformName[] } | null = null;
+let inFlightDirectoryLoad: Promise<PlatformName[]> | null = null;
+
+export function invalidatePlatformUsersCache(): void {
+  cachedOnChainSubnames = null;
+}
+
 const isPlatformName = (n?: string | null): n is string =>
   !!n && n.toLowerCase().endsWith(`.${PLATFORM_PARENT}`);
+
+const isValidNonZeroAddress = (addr?: string | null): addr is string =>
+  Boolean(addr && /^0x[0-9a-fA-F]{16,}$/.test(addr.trim()) && !/^0x0+$/i.test(addr.trim()));
 
 async function safeAll<T>(table: string, columns: string): Promise<T[]> {
   try {
@@ -33,8 +100,80 @@ async function safeAll<T>(table: string, columns: string): Promise<T[]> {
   }
 }
 
-/** Fetches every `<label>.iwallet.sui` subdomain known to the platform registry. */
-export async function listPlatformSubnames(): Promise<PlatformName[]> {
+/** Strips `@`, `.sui`, `.iwallet.sui` so only the spoken/typed label remains. */
+export function extractSpokenLabel(raw: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(new RegExp(`\\.${PLATFORM_PARENT.replace(/\./g, '\\.')}$`, 'i'), '')
+    .replace(/\.iwallet\.sui$/i, '')
+    .replace(/\.iwallet$/i, '')
+    .replace(/\.sui$/i, '');
+  const { label } = normalizeUnifiedNameLabel(cleaned, PLATFORM_PARENT);
+  return label || cleaned.replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, '');
+}
+
+/** Spells out a username letter-by-letter for both screen display and TTS voice clarity. */
+export function spellOutUsername(rawLabel: string, fullDomain?: string): SpelledUsername {
+  const label = extractSpokenLabel(rawLabel);
+  const domain = (fullDomain || (label ? `${label}.${PLATFORM_PARENT}` : '')).trim().toLowerCase();
+  const tokens = label
+    .toUpperCase()
+    .split('')
+    .filter(Boolean)
+    .map((ch) => (ch === '-' ? 'dash' : ch));
+  return {
+    label,
+    domain,
+    spelledDash: tokens.join('-'),
+    spelledSpeech: tokens.join(', '),
+  };
+}
+
+/**
+ * Verifies candidate platform records strictly against on-chain SuiNS records.
+ * Any DB record whose `.iwallet.sui` subdomain does not resolve on-chain to a live
+ * non-zero `IIdentityV2` vault is excluded.
+ */
+export async function verifyPlatformCandidatesOnChain(
+  candidates: PlatformName[],
+  resolveFn: (domain: string) => Promise<SuiNSResolveResultLike | null>
+): Promise<PlatformName[]> {
+  const verified: PlatformName[] = [];
+  for (let i = 0; i < candidates.length; i += ONCHAIN_VERIFY_CONCURRENCY) {
+    const batch = candidates.slice(i, i + ONCHAIN_VERIFY_CONCURRENCY);
+    const resolvedBatch = await Promise.all(
+      batch.map(async (entry) => {
+        try {
+          const onChain = await resolveFn(entry.name);
+          if (
+            !onChain?.found ||
+            !isValidNonZeroAddress(onChain.targetAddress) ||
+            onChain.targetAddress.toLowerCase() === ZERO_SUI_ADDRESS ||
+            !onChain.isIWalletVault
+          ) {
+            return null;
+          }
+          return {
+            ...entry,
+            name: (onChain.name || entry.name).trim().toLowerCase(),
+            address: onChain.targetAddress.trim().toLowerCase(),
+            onChainVerified: true,
+          } satisfies PlatformName;
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const item of resolvedBatch) {
+      if (item) verified.push(item);
+    }
+  }
+  return verified;
+}
+
+async function loadCandidateSubnamesFromDb(): Promise<PlatformName[]> {
   const byName = new Map<string, PlatformName>();
   const add = (
     name: string | null | undefined,
@@ -60,13 +199,76 @@ export async function listPlatformSubnames(): Promise<PlatformName[]> {
     });
   };
 
-  for (const r of await safeAll<any>('iwallet_user_agents', 'suins_name, identity_id, user_address, agent_name, agent_call_name, agent_pronunciation')) {
-    add(r.suins_name, r.identity_id, [r.agent_name, r.agent_call_name, r.agent_pronunciation], 'iwallet_user_agents');
+  for (const r of await safeAll<any>(
+    'iwallet_user_agents',
+    'suins_name, identity_id, user_address, agent_name, agent_call_name, agent_pronunciation'
+  )) {
+    add(
+      r.suins_name,
+      r.identity_id,
+      [r.agent_name, r.agent_call_name, r.agent_pronunciation],
+      'iwallet_user_agents'
+    );
   }
-  for (const r of await safeAll<any>('user_records', 'user_address, iwallet_suins_name, iwallet_identity_id, iwallet_agent_name, agent_call_name, agent_pronunciation')) {
-    add(r.iwallet_suins_name, r.iwallet_identity_id, [r.iwallet_agent_name, r.agent_call_name, r.agent_pronunciation], 'user_records');
+  for (const r of await safeAll<any>(
+    'user_records',
+    'user_address, iwallet_suins_name, iwallet_identity_id, iwallet_agent_name, agent_call_name, agent_pronunciation'
+  )) {
+    add(
+      r.iwallet_suins_name,
+      r.iwallet_identity_id,
+      [r.iwallet_agent_name, r.agent_call_name, r.agent_pronunciation],
+      'user_records'
+    );
   }
   return [...byName.values()];
+}
+
+/**
+ * Fetches every `<label>.iwallet.sui` subdomain that is **verified on-chain** via SuiNS
+ * pointing to an active `IIdentityV2` vault. Un-on-chain DB rows are never returned.
+ */
+export async function listPlatformSubnames(options?: {
+  bypassCache?: boolean;
+  resolveFn?: (domain: string) => Promise<SuiNSResolveResultLike | null>;
+  candidatesOverride?: PlatformName[];
+}): Promise<PlatformName[]> {
+  if (!options?.bypassCache && !options?.resolveFn && !options?.candidatesOverride) {
+    if (cachedOnChainSubnames && cachedOnChainSubnames.expiresAt > Date.now()) {
+      return cachedOnChainSubnames.items;
+    }
+    if (inFlightDirectoryLoad) {
+      return inFlightDirectoryLoad;
+    }
+  }
+
+  const runLoad = async (): Promise<PlatformName[]> => {
+    const candidates = options?.candidatesOverride ?? (await loadCandidateSubnamesFromDb());
+    if (candidates.length === 0) return [];
+    const resolveFn =
+      options?.resolveFn ??
+      (async (domain: string) => {
+        const { resolveSuiNSName } = await import('./iwallet_zk.js');
+        return resolveSuiNSName(domain);
+      });
+    const verified = await verifyPlatformCandidatesOnChain(candidates, resolveFn);
+    if (!options?.resolveFn && !options?.candidatesOverride) {
+      cachedOnChainSubnames = {
+        expiresAt: Date.now() + PLATFORM_CACHE_TTL_MS,
+        items: verified,
+      };
+    }
+    return verified;
+  };
+
+  if (!options?.bypassCache && !options?.resolveFn && !options?.candidatesOverride) {
+    inFlightDirectoryLoad = runLoad().finally(() => {
+      inFlightDirectoryLoad = null;
+    });
+    return inFlightDirectoryLoad;
+  }
+
+  return runLoad();
 }
 
 function levenshtein(a: string, b: string): number {
@@ -89,29 +291,17 @@ function similarity(a: string, b: string): number {
   return max === 0 ? 0 : 1 - levenshtein(a, b) / max;
 }
 
-/** Strips `@`, `.sui`, `.iwallet.sui` so only the spoken label remains. */
-export function extractSpokenLabel(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/^@/, '')
-    .replace(new RegExp(`\\.${PLATFORM_PARENT.replace('.', '\\.')}$`), '')
-    .replace(/\.sui$/, '')
-    .replace(/[\s_]+/g, '-');
-}
-
-/**
- * Fuzzy-matches a spoken/typed name against every platform subdomain, tolerating
- * speech-to-text diction/intonation errors (e.g. "chinonso" vs "chinoso").
- */
-export async function findPlatformNameMatches(query: string, limit = 5): Promise<PlatformNameMatch[]> {
+export function scorePlatformSubnames(
+  query: string,
+  entries: PlatformName[],
+  limit = 5
+): PlatformNameMatch[] {
   const label = extractSpokenLabel(query);
   if (!label) return [];
   const qSkel = phoneticSkeleton(label);
-  const all = await listPlatformSubnames();
   const matches: PlatformNameMatch[] = [];
 
-  for (const entry of all) {
+  for (const entry of entries) {
     let best = 0;
     let reason: PlatformNameMatch['reason'] = 'similar';
 
@@ -130,8 +320,14 @@ export async function findPlatformNameMatches(query: string, limit = 5): Promise
       }
       for (const alias of entry.aliases) {
         const aLabel = extractSpokenLabel(alias);
+        if (!aLabel) continue;
         const aSkel = phoneticSkeleton(aLabel);
-        let s = aLabel === label ? 0.97 : qSkel && aSkel && qSkel === aSkel ? 0.92 : similarity(qSkel, aSkel) * 0.9;
+        const s =
+          aLabel === label
+            ? 0.97
+            : qSkel && aSkel && qSkel === aSkel
+            ? 0.92
+            : similarity(qSkel, aSkel) * 0.9;
         if (s > best) {
           best = s;
           reason = 'alias';
@@ -141,4 +337,143 @@ export async function findPlatformNameMatches(query: string, limit = 5): Promise
     if (best >= 0.6) matches.push({ ...entry, score: Number(best.toFixed(3)), reason });
   }
   return matches.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/**
+ * Fuzzy-matches a spoken/typed name against strictly on-chain verified platform subdomains.
+ */
+export async function findPlatformNameMatches(
+  query: string,
+  limit = 5,
+  options?: { entriesOverride?: PlatformName[] }
+): Promise<PlatformNameMatch[]> {
+  const all = options?.entriesOverride ?? (await listPlatformSubnames());
+  return scorePlatformSubnames(query, all, limit);
+}
+
+/**
+ * Returns the platform's live on-chain verified `@username` directory for composer autocomplete.
+ */
+export async function listOnChainPlatformUsers(params?: {
+  query?: string;
+  callerAddress?: string;
+  callerAgentId?: string;
+  entriesOverride?: PlatformName[];
+}): Promise<OnChainPlatformUser[]> {
+  const all = params?.entriesOverride ?? (await listPlatformSubnames());
+  const cleanCallerAddr = (params?.callerAddress || '').trim().toLowerCase();
+  const cleanCallerAgentId = (params?.callerAgentId || '').trim().toLowerCase();
+  const rawQuery = (params?.query || '').trim().toLowerCase().replace(/^@+/, '');
+
+  const users: OnChainPlatformUser[] = all
+    .filter((entry): entry is PlatformName & { address: string } => isValidNonZeroAddress(entry.address))
+    .map((entry) => {
+      const addrLower = entry.address.toLowerCase();
+      const isSelf = Boolean(
+        (cleanCallerAgentId && addrLower === cleanCallerAgentId) ||
+          (cleanCallerAddr && addrLower === cleanCallerAddr)
+      );
+      const preferredCallName =
+        entry.aliases.find((a) => !a.includes('_') && extractSpokenLabel(a) === entry.label) ||
+        entry.aliases.find((a) => !a.includes('_')) ||
+        null;
+      return {
+        username: entry.label,
+        handle: `@${entry.label}`,
+        domain: entry.name,
+        identityId: addrLower,
+        callName: preferredCallName,
+        spelled: spellOutUsername(entry.label, entry.name).spelledDash,
+        isSelf,
+        onChainVerified: true as const,
+      };
+    });
+
+  const filtered = rawQuery
+    ? users.filter(
+        (u) =>
+          u.username.includes(rawQuery) ||
+          u.domain.includes(rawQuery) ||
+          (u.callName || '').toLowerCase().includes(rawQuery)
+      )
+    : users;
+
+  return filtered.sort((a, b) => {
+    if (a.isSelf !== b.isSelf) return a.isSelf ? 1 : -1;
+    if (rawQuery) {
+      const aPrefix = a.username.startsWith(rawQuery) ? 0 : 1;
+      const bPrefix = b.username.startsWith(rawQuery) ? 0 : 1;
+      if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+    }
+    return a.username.localeCompare(b.username);
+  });
+}
+
+/**
+ * Resolves a `@username`, bare `username`, or `.iwallet.sui` / `.sui` name strictly on-chain.
+ * Never falls back to un-on-chain database records.
+ */
+export async function resolvePlatformRecipient(
+  rawRecipient: string,
+  options?: {
+    resolveFn?: (name: string) => Promise<SuiNSResolveResultLike | null>;
+    entriesOverride?: PlatformName[];
+  }
+): Promise<PlatformRecipientResolution> {
+  const clean = rawRecipient.trim();
+  const label = extractSpokenLabel(clean);
+  const cleanedLower = clean.toLowerCase().replace(/^@+/, '');
+  const candidateDomain =
+    cleanedLower.endsWith(`.${PLATFORM_PARENT}`)
+      ? cleanedLower
+      : cleanedLower.endsWith('.sui')
+      ? !cleanedLower.slice(0, -4).includes('.') && label
+        ? `${label}.${PLATFORM_PARENT}`
+        : cleanedLower
+      : label
+      ? `${label}.${PLATFORM_PARENT}`
+      : cleanedLower;
+
+  const resolveFn =
+    options?.resolveFn ??
+    (async (domain: string) => {
+      const { resolveSuiNSName } = await import('./iwallet_zk.js');
+      return resolveSuiNSName(domain);
+    });
+
+  const exact = await resolveFn(clean);
+  if (exact?.found && isValidNonZeroAddress(exact.targetAddress)) {
+    const resolvedDomain = (exact.name || candidateDomain).trim().toLowerCase();
+    const resolvedLabel = extractSpokenLabel(resolvedDomain) || label;
+    return {
+      status: 'exact_onchain',
+      label: resolvedLabel,
+      domain: resolvedDomain,
+      targetAddress: exact.targetAddress.trim(),
+      isIWalletVault: Boolean(exact.isIWalletVault),
+      spelled: spellOutUsername(resolvedLabel, resolvedDomain),
+    };
+  }
+
+  const fuzzyMatches = await findPlatformNameMatches(clean, 3, {
+    entriesOverride: options?.entriesOverride,
+  });
+  const verifiedMatches = fuzzyMatches.filter((m) => isValidNonZeroAddress(m.address));
+  if (verifiedMatches.length > 0) {
+    return {
+      status: 'fuzzy_onchain',
+      label,
+      candidateDomain,
+      suggestions: verifiedMatches.map((m) => ({
+        ...m,
+        spelled: spellOutUsername(m.label, m.name),
+      })),
+    };
+  }
+
+  return {
+    status: 'not_found',
+    label,
+    candidateDomain,
+  };
 }

@@ -15,11 +15,13 @@ import {
   executePendingZkIntent,
   fetchAccountHoldings,
   fetchAccountPasskeyChallenge,
+  fetchPlatformUsers,
   getBackendBaseUrl,
   getStoredGoogleSession,
   GoogleAuthSession,
   isValidPasskeyCredential,
   OnChainIWalletVerification,
+  PlatformDirectoryUser,
   prepareAccountAssetSweep,
   processGoogleOAuthCallbackHash,
   provisionAgentIWallet,
@@ -611,16 +613,29 @@ const ComposerBar = React.memo(function ComposerBar({
   onRequestAudio,
   onStartVoice,
   onSendPrompt,
+  isAuthenticated,
 }: {
   audioPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   requestingAudio: boolean;
   onRequestAudio: () => Promise<boolean>;
   onStartVoice: () => void;
   onSendPrompt: (text: string) => void;
+  isAuthenticated: boolean;
 }) {
   const [chatInput, setChatInput] = useState('');
   const [fileComingSoon, setFileComingSoon] = useState(false);
   const soonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionSpan, setMentionSpan] = useState<{ start: number; end: number } | null>(null);
+  const [mentionUsers, setMentionUsers] = useState<PlatformDirectoryUser[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [mentionError, setMentionError] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const directoryCacheRef = useRef<{ fetchedAt: number; users: PlatformDirectoryUser[] } | null>(
+    null
+  );
 
   useEffect(() => {
     return () => {
@@ -628,11 +643,121 @@ const ComposerBar = React.memo(function ComposerBar({
     };
   }, []);
 
+  const updateMentionFromValue = useCallback((val: string, caret: number | null) => {
+    const pos = caret ?? val.length;
+    const beforeCaret = val.slice(0, pos);
+    const match = beforeCaret.match(/(?:^|\s)@([a-zA-Z0-9._-]*)$/);
+    if (!match) {
+      setMentionQuery(null);
+      setMentionSpan(null);
+      return;
+    }
+    const queryStr = match[1] || '';
+    const atStart = beforeCaret.lastIndexOf('@');
+    setMentionQuery(queryStr);
+    setMentionSpan({ start: atStart, end: pos });
+    setMentionIndex(0);
+  }, []);
+
+  useEffect(() => {
+    if (mentionQuery === null || !isAuthenticated) return;
+    const now = Date.now();
+    if (directoryCacheRef.current && now - directoryCacheRef.current.fetchedAt < 20_000) {
+      setMentionUsers(directoryCacheRef.current.users);
+      setMentionError(null);
+      return;
+    }
+    let cancelled = false;
+    setMentionLoading(true);
+    setMentionError(null);
+    fetchPlatformUsers()
+      .then((res) => {
+        if (cancelled) return;
+        directoryCacheRef.current = { fetchedAt: Date.now(), users: res.users };
+        setMentionUsers(res.users);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMentionError(err instanceof Error ? err.message : 'Unable to load on-chain users');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMentionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mentionQuery, isAuthenticated]);
+
+  const filteredMentionUsers = React.useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.trim().toLowerCase();
+    if (!q) return mentionUsers;
+    return mentionUsers.filter(
+      (u) =>
+        u.username.includes(q) ||
+        u.domain.includes(q) ||
+        (u.callName || '').toLowerCase().includes(q)
+    );
+  }, [mentionQuery, mentionUsers]);
+
+  const insertMentionUser = useCallback(
+    (userItem: PlatformDirectoryUser) => {
+      if (!mentionSpan) return;
+      const before = chatInput.slice(0, mentionSpan.start);
+      const after = chatInput.slice(mentionSpan.end);
+      const inserted = `${userItem.handle} `;
+      const nextVal = `${before}${inserted}${after.replace(/^\s+/, '')}`;
+      const nextCaret = before.length + inserted.length;
+      setChatInput(nextVal);
+      setMentionQuery(null);
+      setMentionSpan(null);
+      requestAnimationFrame(() => {
+        if (inputRef.current) {
+          inputRef.current.focus();
+          inputRef.current.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [chatInput, mentionSpan]
+  );
+
+  const openMentionPicker = useCallback(async () => {
+    if (audioPermission !== 'granted') {
+      const granted = await onRequestAudio();
+      if (!granted) return;
+    }
+    const input = inputRef.current;
+    const caret = input?.selectionStart ?? chatInput.length;
+    const before = chatInput.slice(0, caret);
+    const after = chatInput.slice(caret);
+    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const prefix = needsSpace ? `${before} @` : `${before}@`;
+    const nextVal = `${prefix}${after}`;
+    setChatInput(nextVal);
+    updateMentionFromValue(nextVal, prefix.length);
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.setSelectionRange(prefix.length, prefix.length);
+      }
+    });
+  }, [audioPermission, chatInput, onRequestAudio, updateMentionFromValue]);
+
+  const mentionOpen = mentionQuery !== null && isAuthenticated;
+
   return (
     <form
       className="luma-composer"
       onSubmit={async (e) => {
         e.preventDefault();
+        if (mentionOpen && filteredMentionUsers.length > 0) {
+          const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
+          if (picked) {
+            insertMentionUser(picked);
+            return;
+          }
+        }
         if (audioPermission !== 'granted') {
           await onRequestAudio();
           return;
@@ -643,6 +768,8 @@ const ComposerBar = React.memo(function ComposerBar({
         }
         const v = chatInput;
         setChatInput('');
+        setMentionQuery(null);
+        setMentionSpan(null);
         onSendPrompt(v);
       }}
       style={{
@@ -663,6 +790,135 @@ const ComposerBar = React.memo(function ComposerBar({
         position: 'relative',
       }}
     >
+      {mentionOpen && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 'calc(100% + 10px)',
+            background: 'linear-gradient(180deg, rgba(22, 11, 5, 0.97) 0%, rgba(10, 5, 2, 0.99) 100%)',
+            border: '1px solid rgba(255, 165, 90, 0.35)',
+            borderRadius: 18,
+            padding: 10,
+            boxShadow: '0 22px 60px rgba(0, 0, 0, 0.78)',
+            backdropFilter: 'blur(12px)',
+            zIndex: 30,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            maxHeight: 250,
+            overflowY: 'auto',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '2px 6px 4px',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+              fontSize: 10.5,
+              color: '#fdba74',
+              fontWeight: 700,
+              letterSpacing: '0.06em',
+            }}
+          >
+            <span>ON-CHAIN PLATFORM USERS (.{SUINS_PARENT_DOMAIN})</span>
+            <span style={{ color: '#94a3b8', fontWeight: 500 }}>
+              {mentionLoading ? 'Verifying on-chain...' : `${filteredMentionUsers.length} verified`}
+            </span>
+          </div>
+
+          {mentionError ? (
+            <div style={{ fontSize: 11.5, color: '#fda4af', padding: '6px 8px' }}>
+              {mentionError}
+            </div>
+          ) : mentionLoading && filteredMentionUsers.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: '#cbd5e1', padding: '8px 8px' }}>
+              Loading on-chain SuiNS users...
+            </div>
+          ) : filteredMentionUsers.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: '#94a3b8', padding: '8px 8px' }}>
+              No on-chain verified user matching @{mentionQuery || ''} found.
+            </div>
+          ) : (
+            filteredMentionUsers.map((u, idx) => {
+              const active = idx === mentionIndex;
+              return (
+                <button
+                  key={u.domain}
+                  type="button"
+                  onMouseEnter={() => setMentionIndex(idx)}
+                  onMouseDown={(ev) => {
+                    ev.preventDefault();
+                    insertMentionUser(u);
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '8px 10px',
+                    borderRadius: 11,
+                    border: active
+                      ? '1px solid rgba(255, 148, 41, 0.5)'
+                      : '1px solid transparent',
+                    background: active ? 'rgba(255, 148, 41, 0.14)' : 'rgba(255, 255, 255, 0.02)',
+                    color: '#fff7ed',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 13, fontWeight: 700, color: '#ffedd5' }}>
+                        {u.handle}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: '#34d399',
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          border: '1px solid rgba(52, 211, 153, 0.28)',
+                          borderRadius: 999,
+                          padding: '1px 7px',
+                        }}
+                      >
+                        {u.domain}
+                      </span>
+                      {u.isSelf && (
+                        <span style={{ fontSize: 10, color: '#94a3b8' }}>(You)</span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'monospace' }}>
+                      {u.spelled}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-end',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#cbd5e1' }}>
+                      {u.identityId.slice(0, 6)}…{u.identityId.slice(-4)}
+                    </span>
+                    <span style={{ fontSize: 9.5, color: '#34d399', fontWeight: 600 }}>
+                      On-Chain ✓
+                    </span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+
       {audioPermission !== 'granted' && (
         <div
           style={{
@@ -706,10 +962,37 @@ const ComposerBar = React.memo(function ComposerBar({
       )}
 
       <input
+        ref={inputRef}
         value={chatInput}
         onFocus={() => {
           if (audioPermission !== 'granted') {
             onRequestAudio();
+          }
+        }}
+        onClick={(e) => {
+          updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+        }}
+        onKeyDown={(e) => {
+          if (!mentionOpen) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            setMentionQuery(null);
+            setMentionSpan(null);
+            return;
+          }
+          if (filteredMentionUsers.length === 0) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
+          } else if (e.key === 'Tab' || e.key === 'Enter') {
+            const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
+            if (picked) {
+              e.preventDefault();
+              insertMentionUser(picked);
+            }
           }
         }}
         onChange={(e) => {
@@ -717,12 +1000,14 @@ const ComposerBar = React.memo(function ComposerBar({
             onRequestAudio();
             return;
           }
-          setChatInput(e.target.value);
+          const next = e.target.value;
+          setChatInput(next);
+          updateMentionFromValue(next, e.target.selectionStart);
         }}
         readOnly={audioPermission !== 'granted'}
         placeholder={
           audioPermission === 'granted'
-            ? 'Ask AI a question or describe your idea'
+            ? `Type @ to browse .${SUINS_PARENT_DOMAIN} users (e.g. send 30 SUI to @david)`
             : 'Authorize audio permission to use the audio field...'
         }
         style={{
@@ -771,6 +1056,33 @@ const ComposerBar = React.memo(function ComposerBar({
               attachment
             </span>
           </button>
+
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={() => void openMentionPicker()}
+              style={{
+                height: 36,
+                padding: '0 12px',
+                borderRadius: 999,
+                background: mentionOpen ? 'rgba(255, 148, 41, 0.22)' : 'rgba(255, 255, 255, 0.06)',
+                border: mentionOpen
+                  ? '1px solid rgba(255, 148, 41, 0.55)'
+                  : '1px solid rgba(255, 255, 255, 0.12)',
+                color: mentionOpen ? '#ffedd5' : 'rgba(255, 247, 237, 0.82)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+              title={`Browse available on-chain .${SUINS_PARENT_DOMAIN} users`}
+            >
+              <span>@</span>
+              <span style={{ fontSize: 11, color: '#fdba74' }}>Users</span>
+            </button>
+          )}
 
           {fileComingSoon && (
             <span
@@ -874,6 +1186,16 @@ export default function TransactStudio({
 
   // On-Device Poseidon Custody & Two-Phase Groth16 Proving State
   const [pendingZkIntents, setPendingZkIntents] = useState<PendingZkIntentClient[]>([]);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    handle: string;
+    domain: string;
+    spelledLetters: string;
+    spelledSpeech: string;
+    targetAddress: string;
+    asset: string;
+    amount: string;
+    exactMatch: boolean;
+  } | null>(null);
   const [autoProveInBrowser, setAutoProveInBrowser] = useState<boolean>(false);
   const [provingIntentId, setProvingIntentId] = useState<string | null>(null);
   const [intentProveError, setIntentProveError] = useState<string | null>(null);
@@ -2481,6 +2803,7 @@ export default function TransactStudio({
       .replace(/\b(?:your\s+)?(?:iwallet|vault|deposit)\s+address\s+is\s*:?\s*0x[a-fA-F0-9]{8,}\.?/gi, '')
       .replace(/0x[a-fA-F0-9]{8,}(?:::\w+::\w+)?/g, '')
       .replace(/\b[1-9A-HJ-NP-Za-km-z]{42,45}\b/g, '')
+      .replace(/\b(?:[A-Z]-){2,}[A-Z]\b/g, (match) => match.split('-').join(', '))
       .replace(/[*_`#[\]()]/g, '')
       .replace(/:\s*\./g, '.')
       .replace(/\s{2,}/g, ' ')
@@ -2667,6 +2990,15 @@ export default function TransactStudio({
     const wakeMatch = normalizeSpokenAgentWakeCall(text);
     const effectiveText = wakeMatch.normalizedText || text.trim();
 
+    const activePendingConfirm = pendingConfirmation;
+    const recentHistory = messages
+      .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
+      .slice(-10)
+      .map((m) => ({
+        role: m.role === 'agent' ? ('assistant' as const) : ('user' as const),
+        content: m.text.trim(),
+      }));
+
     setMessages((prev) => [...prev, { role: 'user', text: effectiveText }]);
     setAiState('thinking');
     setVoiceStatus(
@@ -2681,6 +3013,8 @@ export default function TransactStudio({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: effectiveText,
+          history: recentHistory,
+          pendingConfirmation: activePendingConfirm || undefined,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
         }),
@@ -2697,6 +3031,11 @@ export default function TransactStudio({
         }
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
+          setPendingConfirmation(null);
+        } else if (data.pendingConfirmation && data.pendingConfirmation.domain) {
+          setPendingConfirmation(data.pendingConfirmation);
+        } else {
+          setPendingConfirmation(null);
         }
         setMessages((prev) => [
           ...prev,
@@ -3245,7 +3584,11 @@ export default function TransactStudio({
               <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', fontFamily: 'monospace' }}>
                 Recipient:{' '}
                 {intent.suinsRecipient
-                  ? `${intent.suinsRecipient} (${shortAddr(intent.recipient)})`
+                  ? (() => {
+                      const lbl = intent.suinsRecipient.split('.')[0] || '';
+                      const spelled = lbl.toUpperCase().split('').join('-');
+                      return `@${lbl} • ${spelled} • ${intent.suinsRecipient} (${shortAddr(intent.recipient)})`;
+                    })()
                   : shortAddr(intent.recipient) || intent.recipient}
               </div>
               <div style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
@@ -3532,7 +3875,7 @@ export default function TransactStudio({
             <RustThreeOrb
               aiState={aiState}
               size={isMobile ? 165 : 210}
-              compact={Boolean(latestReceipt || pendingZkIntents.length > 0)}
+              compact={Boolean(latestReceipt || pendingZkIntents.length > 0 || pendingConfirmation)}
               paused={Boolean(
                 accountModalOpen ||
                   !hasVerifiedPasskey ||
@@ -3572,6 +3915,91 @@ export default function TransactStudio({
                 : 'Tap the 3D energy morph to speak'}
             </div>
 
+            {/* Transfer Recipient Preview Confirmation Card (Did you mean ...?) */}
+            {pendingConfirmation && (
+              <div
+                style={{
+                  width: '100%',
+                  maxWidth: 560,
+                  marginTop: 8,
+                  background:
+                    'linear-gradient(180deg, rgba(28, 16, 6, 0.95) 0%, rgba(12, 6, 2, 0.98) 100%)',
+                  border: '1px solid rgba(251, 191, 36, 0.48)',
+                  borderRadius: 18,
+                  padding: '13px 15px',
+                  textAlign: 'left',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  boxShadow: '0 18px 45px rgba(0, 0, 0, 0.65)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#fbbf24', letterSpacing: '0.06em' }}>
+                    🔍 RECIPIENT CONFIRMATION PREVIEW
+                  </span>
+                  <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#34d399' }}>
+                    On-Chain Verified ✓
+                  </span>
+                </div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fff7ed' }}>
+                  {pendingConfirmation.spelledLetters} —{' '}
+                  <span style={{ color: '#fdba74' }}>{pendingConfirmation.handle}</span> (
+                  <span style={{ fontFamily: 'monospace', color: '#6ee7b7' }}>
+                    {pendingConfirmation.domain}
+                  </span>
+                  )
+                </div>
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', fontFamily: 'monospace' }}>
+                  {pendingConfirmation.amount
+                    ? `Send ${pendingConfirmation.amount} ${pendingConfirmation.asset}`
+                    : `Send ${pendingConfirmation.asset}`}{' '}
+                  → {shortAddr(pendingConfirmation.targetAddress)}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+                  <button
+                    type="button"
+                    disabled={aiState === 'thinking'}
+                    onClick={() =>
+                      void sendVoiceOrChatPrompt(
+                        `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
+                      )
+                    }
+                    style={{
+                      flex: 1,
+                      background: 'linear-gradient(135deg, #fbbf24, #d97706)',
+                      border: 'none',
+                      color: '#05060a',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: aiState === 'thinking' ? 'wait' : 'pointer',
+                    }}
+                  >
+                    ✓ Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiState === 'thinking'}
+                    onClick={() => setPendingConfirmation(null)}
+                    style={{
+                      background: 'rgba(244, 63, 94, 0.14)',
+                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                      color: '#fda4af',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Pending On-Device ZK Proof Authorization Card */}
             {renderPendingZkIntentsBanner()}
 
@@ -3593,6 +4021,7 @@ export default function TransactStudio({
           onRequestAudio={stableRequestAudio}
           onStartVoice={stableStartVoice}
           onSendPrompt={stableSendPrompt}
+          isAuthenticated={Boolean(authSession)}
         />
       </main>
 

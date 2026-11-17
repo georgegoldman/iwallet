@@ -70,15 +70,21 @@ export class AgentService {
       'All important Sui Object IDs are automatically saved to the database and automatically pulled when needed—you never need to ask the user to manually type Object IDs! ' +
       tokenSummary +
       `AMBIENT VOICE iWALLET (PASSKEY OWNER + AGENT IIdentityV2 + .${parentDom} SUINS + USER-MACHINE GROTH16 ZK-SNARK): ` +
-      '- SENDING TO ADDRESSES OR NAMES (`send_asset`): When the user asks you to send/transfer money (SUI, USDC, or any token) to a destination `0x...` address or `.sui` / `.' +
+      '- SENDING TO `@username` / PLATFORM NAMES OR ADDRESSES (`send_asset`): Platform transfers use `@username` handles that map strictly on-chain to `<username>.' +
       parentDom +
-      '` domain, call `send_asset`! Every platform name is a subdomain of `' +
+      '` (so `"david"` or `"@david"` resolves on-chain to `david.' +
       parentDom +
-      '` (a spoken "alice" or "alice.sui" means `alice.' +
+      '`). Whenever the user asks to send/transfer funds to a name, `@username`, `.sui` / `.' +
       parentDom +
-      '`). Speech recognition can mishear names, so if `send_asset` returns NEEDS_CONFIRMATION (or a name is not found) use the suggestions / `find_platform_names`, read the closest name back to the user by voice ("Did you mean alice? Send 20 SUI to alice.' +
+      '` domain, or `0x...` address, call `send_asset` immediately! For any named recipient on the initial request, pass `confirmed: false` so `send_asset` resolves on-chain and returns a precision preview (`NEEDS_CONFIRMATION`). NEVER call `find_platform_names` before calling `send_asset` unless the user explicitly asks to list platform users (`@` directory). When `send_asset` returns `NEEDS_CONFIRMATION`, ALWAYS **spell out the username letter-by-letter** (`spelledLetters`, e.g., `D-A-V-I-D`) together with `@handle` and the full domain (`david.' +
       parentDom +
-      '?") and NEVER send until the user explicitly confirms; then call `send_asset` again with the full confirmed name. ' +
+      '`), amount, and asset—for example: "Did you mean D-A-V-I-D (@david — david.' +
+      parentDom +
+      ')? Reply yes to send 30 SUI to david.' +
+      parentDom +
+      '." Wait for explicit confirmation ("yes", "confirm", "correct", etc.); as soon as the user confirms in the next message, immediately call `send_asset` again with the confirmed `.' +
+      parentDom +
+      '` domain, the exact same asset & amount, and `confirmed: true`. ' +
       '- SENDING & EXECUTING TRANSACTIONS: When a spend tool (`send_asset`, `launch_and_tunnel`, `buy_from_curve`, `sell_to_curve`) returns `status: "REQUIRES_CLIENT_ZK_PROOF"`, inform the user concisely that the intent is prepared for on-device Groth16 proving (`Approve & Prove on This Device`). ' +
       '- CHECKING BALANCES / iWALLET ADDRESS / SUINS / DEPOSIT ADDRESS: Whenever the user asks for their balance, wallet address, iWallet address, SuiNS name, or deposit address, call `get_agent_wallet_assets` and report their Agent SuiNS subdomain (`' +
       (userIWallet?.suins_name || `<name>.${parentDom}`) +
@@ -99,7 +105,17 @@ export class AgentService {
    */
   async runAgentTurn(
     userInput: string,
-    useSystemTts: boolean = false
+    useSystemTts: boolean = false,
+    options?: {
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      pendingConfirmation?: {
+        handle?: string;
+        domain?: string;
+        spelledLetters?: string;
+        asset?: string;
+        amount?: string;
+      } | null;
+    }
   ): Promise<{
     reply: string;
     steps: ToolExecutionStep[];
@@ -111,11 +127,49 @@ export class AgentService {
       agentName?: string;
       identityId?: string;
     } | null;
+    pendingConfirmation?: {
+      handle: string;
+      domain: string;
+      spelledLetters: string;
+      spelledSpeech: string;
+      targetAddress: string;
+      asset: string;
+      amount: string;
+      exactMatch: boolean;
+    } | null;
     pendingZkIntents?: Array<Record<string, any>>;
   }> {
     const user = requireUser();
+    const sanitizedHistory: OpenAI.Chat.ChatCompletionMessageParam[] = (options?.history || [])
+      .filter(
+        (m) =>
+          m &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string' &&
+          m.content.trim().length > 0
+      )
+      .slice(-10)
+      .map((m) => ({
+        role: m.role,
+        content: m.content.trim().slice(0, 2000),
+      }));
+
+    const pc = options?.pendingConfirmation;
+    const pendingConfirmNote =
+      pc && pc.domain
+        ? `\nACTIVE TRANSFER CONFIRMATION PREVIEW: You previously asked the user to confirm sending ${
+            pc.amount || ''
+          } ${pc.asset || 'SUI'} to ${pc.domain} (${pc.spelledLetters || pc.handle || pc.domain}). ` +
+          `If the user's current reply confirms ("yes", "yeah", "yep", "confirm", "correct", "go ahead", "send it", "ok"), ` +
+          `immediately call \`send_asset\` with recipientAddress="${pc.domain}", asset="${
+            pc.asset || 'SUI'
+          }", ${pc.amount ? `amount=${JSON.stringify(pc.amount)}, ` : ''}confirmed=true. ` +
+          `If the user declines ("no", "cancel"), do NOT send and instead ask who they want to send to.`
+        : '';
+
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
-      { role: 'system', content: await this.getSystemPrompt(user) },
+      { role: 'system', content: (await this.getSystemPrompt(user)) + pendingConfirmNote },
+      ...sanitizedHistory,
       { role: 'user', content: userInput },
     ];
 
@@ -188,6 +242,16 @@ export class AgentService {
       agentName?: string;
       identityId?: string;
     } | null = null;
+    let pendingConfirmation: {
+      handle: string;
+      domain: string;
+      spelledLetters: string;
+      spelledSpeech: string;
+      targetAddress: string;
+      asset: string;
+      amount: string;
+      exactMatch: boolean;
+    } | null = null;
     const pendingZkIntents: Array<Record<string, any>> = [];
     for (const s of steps) {
       try {
@@ -200,12 +264,33 @@ export class AgentService {
             identityId: parsed.identityId,
           };
         }
+        if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.domain) {
+          pendingConfirmation = {
+            handle: String(parsed.handle || ''),
+            domain: String(parsed.domain || ''),
+            spelledLetters: String(parsed.spelledLetters || ''),
+            spelledSpeech: String(parsed.spelledSpeech || ''),
+            targetAddress: String(parsed.targetAddress || ''),
+            asset: String(parsed.asset || s.args?.asset || 'SUI'),
+            amount:
+              parsed.amount !== undefined
+                ? String(parsed.amount)
+                : s.args?.amount !== undefined
+                ? String(s.args.amount)
+                : '',
+            exactMatch: Boolean(parsed.exactMatch),
+          };
+        }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
           pendingZkIntents.push(parsed.pendingZkIntent);
         }
       } catch {
         // ignore
       }
+    }
+
+    if (pendingZkIntents.length > 0 || receipts.some((r) => r.type === 'TRANSFER')) {
+      pendingConfirmation = null;
     }
 
     if (useSystemTts) {
@@ -217,6 +302,7 @@ export class AgentService {
       receipts,
       policyId: (await getLatestPolicyFromDb(user.address)) || '',
       pendingDeposit,
+      pendingConfirmation,
       pendingZkIntents,
     };
   }

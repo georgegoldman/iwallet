@@ -12,8 +12,10 @@ import {
   isAgentCallNameAvailable,
   saveUserAgentVoiceIdentity,
   saveUserRecordToDb,
+  verifyUserSuinsOnChain,
 } from '../user_data.js';
-import { isVerifiedPasskeyBinding } from '../iwallet_zk.js';
+import { PLATFORM_SUINS_PARENT_DOMAIN, isVerifiedPasskeyBinding } from '../iwallet_zk.js';
+import { listOnChainPlatformUsers } from '../suins_match.js';
 
 const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
 const nz = (v: string): string | null => (v ? v : null);
@@ -83,12 +85,21 @@ export class UserDataController {
         );
       }
 
+      const requestedSuins = str(body.iwalletSuinsName);
       const agentCallName = str(body.agentCallName);
       const agentPronunciation = str(body.agentPronunciation) || agentCallName;
-      if (agentCallName) {
-        const check = await isAgentCallNameAvailable(agentCallName, userAddress, gmail);
-        if (!check.available) {
-          throw new HttpException({ ok: false, error: check.reason }, 400);
+
+      // Strictly block storing any username/SuiNS name unless verified on-chain for this user
+      let verifiedSuinsName: string | null = null;
+      let verifiedCallName: string | null = null;
+      const usernameCandidate = requestedSuins || agentCallName;
+      if (usernameCandidate) {
+        const onChainCheck = await verifyUserSuinsOnChain(usernameCandidate, userAddress, gmail).catch(
+          () => ({ verified: false, subDomain: '', targetAddress: null, reason: '' })
+        );
+        if (onChainCheck.verified) {
+          verifiedSuinsName = onChainCheck.subDomain;
+          verifiedCallName = agentCallName || null;
         }
       }
 
@@ -112,9 +123,9 @@ export class UserDataController {
         authMode: safeAuthMode,
         iwalletAgentName: nz(str(body.iwalletAgentName)),
         iwalletIdentityId: nz(str(body.iwalletIdentityId)),
-        iwalletSuinsName: nz(str(body.iwalletSuinsName)),
-        agentCallName: nz(agentCallName),
-        agentPronunciation: nz(agentPronunciation),
+        iwalletSuinsName: verifiedSuinsName,
+        agentCallName: verifiedCallName,
+        agentPronunciation: verifiedCallName ? nz(agentPronunciation) : null,
         activePolicyId: nz(str(body.activePolicyId)),
         maxBudgetSui: nz(str(body.maxBudgetSui)),
         gasStationTxDigest: nz(str(body.gasStationTxDigest)),
@@ -123,9 +134,14 @@ export class UserDataController {
         preferencesJson: nz(jsonString(body.preferences)),
       });
 
-      if (agentCallName) {
+      if (verifiedCallName) {
         try {
-          await saveUserAgentVoiceIdentity(userAddress, gmail, agentCallName, agentPronunciation);
+          await saveUserAgentVoiceIdentity(
+            userAddress,
+            gmail,
+            verifiedCallName,
+            agentPronunciation
+          );
         } catch {
           // already persisted via the user record above
         }
@@ -195,6 +211,21 @@ export class UserDataController {
         400
       );
     }
+  }
+
+  @Get('platform-users')
+  async getPlatformUsers(@Query('q') q?: string) {
+    const caller = requireUser();
+    const users = await listOnChainPlatformUsers({
+      query: q,
+      callerAddress: caller.address,
+      callerAgentId: caller.agentId,
+    });
+    return {
+      ok: true,
+      parentDomain: PLATFORM_SUINS_PARENT_DOMAIN,
+      users,
+    };
   }
 
   @Get('balances')

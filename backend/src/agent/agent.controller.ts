@@ -53,12 +53,39 @@ export class AgentController {
   @HttpCode(200)
   async chat(@Body() body: Record<string, any>) {
     try {
-      const { message } = body ?? {};
+      const { message, history, pendingConfirmation } = body ?? {};
       if (!message || !String(message).trim()) {
         throw new HttpException({ error: 'Message is required' }, 400);
       }
+      const cleanHistory = Array.isArray(history)
+        ? history
+            .filter(
+              (m: any) =>
+                m &&
+                (m.role === 'user' || m.role === 'assistant') &&
+                typeof m.content === 'string' &&
+                m.content.trim().length > 0
+            )
+            .slice(-10)
+            .map((m: any) => ({ role: m.role as 'user' | 'assistant', content: String(m.content) }))
+        : undefined;
+      const cleanPendingConfirmation =
+        pendingConfirmation && typeof pendingConfirmation === 'object' && pendingConfirmation.domain
+          ? {
+              handle: pendingConfirmation.handle ? String(pendingConfirmation.handle) : undefined,
+              domain: String(pendingConfirmation.domain),
+              spelledLetters: pendingConfirmation.spelledLetters
+                ? String(pendingConfirmation.spelledLetters)
+                : undefined,
+              asset: pendingConfirmation.asset ? String(pendingConfirmation.asset) : undefined,
+              amount: pendingConfirmation.amount ? String(pendingConfirmation.amount) : undefined,
+            }
+          : null;
       console.log(`\n🎙️ [Voice/Web User]: ${message}`);
-      const result = await this.agent.runAgentTurn(String(message), false);
+      const result = await this.agent.runAgentTurn(String(message), false, {
+        history: cleanHistory,
+        pendingConfirmation: cleanPendingConfirmation,
+      });
       console.log(`🤖 [Agent]: ${result.reply}\n`);
 
       return result;

@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { Transaction } from '@mysten/sui/transactions';
+import { resolvePlatformRecipient } from '../../suins_match.js';
 import {
   attachIWalletTraceLink,
   client,
   findIWalletAgentStrict,
-  resolveSuiNSName,
   sponsorAndSignTransaction,
 } from '../../index.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
@@ -13,7 +13,7 @@ export const MINT_NFT_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'mint_nft',
     description:
-      'Mints an on-chain NFT / Collectible object on Sui Testnet for the user Agent iWallet (`IIdentityV2`) or a specified recipient address / `.iwallet.sui` SuiNS subdomain.',
+      'Mints an on-chain NFT / Collectible object on Sui Testnet for the user Agent iWallet (`IIdentityV2`) or a specified recipient address / `@username` / `.iwallet.sui` SuiNS subdomain.',
     schema: {
       name: z.string().default('iWallet Agent Genesis NFT').describe('Name of the NFT to mint'),
       description: z
@@ -27,7 +27,7 @@ export const MINT_NFT_TOOLS: McpToolDefinition<any>[] = [
       recipientAddress: z
         .string()
         .optional()
-        .describe('Optional recipient 0x... address or .iwallet.sui subdomain (defaults to the user Agent IIdentityV2 vault)'),
+        .describe('Optional recipient 0x... address, @username, or .iwallet.sui subdomain (defaults to the user Agent IIdentityV2 vault)'),
     },
     handler: async ({ name, description, imageUrl, recipientAddress }, user) => {
       try {
@@ -35,10 +35,13 @@ export const MINT_NFT_TOOLS: McpToolDefinition<any>[] = [
         let targetRecipient =
           recipientAddress?.trim() || activeIWallet?.identity_id || user.address;
         if (!targetRecipient.startsWith('0x')) {
-          const resolved = await resolveSuiNSName(targetRecipient).catch(() => null);
-          if (resolved?.found && resolved.targetAddress) {
-            targetRecipient = resolved.targetAddress;
+          const resolved = await resolvePlatformRecipient(targetRecipient);
+          if (resolved.status !== 'exact_onchain') {
+            throw new Error(
+              `Recipient "${resolved.candidateDomain}" is not registered on-chain on Sui Testnet.`
+            );
           }
+          targetRecipient = resolved.targetAddress;
         }
 
         const tx = new Transaction();

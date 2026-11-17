@@ -738,6 +738,7 @@ export async function getAgentPortfolio(agentNameOrAddress?: string) {
  */
 export async function sendAgentAsset(params: {
     recipientAddress: string;
+    recipientSuinsName?: string;
     asset?: string; // 'SUI', 'USDC', token symbol (e.g. 'GOLDMAN'), or full Move coinType
     amount?: number | string; // Human-readable amount (e.g. 0.05 SUI, 2 USDC)
     amountRaw?: string | number | bigint; // Base units (MIST or micro-USDC)
@@ -748,6 +749,7 @@ export async function sendAgentAsset(params: {
 }) {
     return withdrawWithIWalletZkProof({
         recipientAddress: params.recipientAddress,
+        recipientSuinsName: params.recipientSuinsName,
         asset: params.asset,
         amount: params.amount,
         amountInBaseUnits: params.amountRaw,

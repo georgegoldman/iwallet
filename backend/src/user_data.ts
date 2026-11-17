@@ -377,6 +377,102 @@ export async function isAgentCallNameAvailable(
   return { available: true, verifiedOnChain: true, reason: '' };
 }
 
+/**
+ * Verifies that `<label>.iwallet.sui` exists on-chain on Sui Testnet and points to an
+ * `IIdentityV2` vault owned by or linked to the caller. Prevents creating or persisting
+ * any username off-chain when it is not registered on-chain.
+ */
+export async function verifyUserSuinsOnChain(
+  nameOrDomain: string,
+  userAddress?: string,
+  gmail?: string,
+  inspectFn?: (domain: string) => Promise<{
+    status: 'found' | 'not_found' | 'rpc_error';
+    targetAddress: string | null;
+    isIWalletVault: boolean;
+    ownerAddress: string | null;
+  }>
+): Promise<{
+  verified: boolean;
+  subDomain: string;
+  targetAddress: string | null;
+  reason: string;
+}> {
+  const { label } = normalizeUnifiedNameLabel(nameOrDomain);
+  if (!label || label.length < 3) {
+    return {
+      verified: false,
+      subDomain: '',
+      targetAddress: null,
+      reason: 'Username must be at least 3 letters or numbers.',
+    };
+  }
+  const { PLATFORM_SUINS_PARENT_DOMAIN, inspectSuiNSRecordOnChainStrict } = await import(
+    './iwallet_zk.js'
+  );
+  const subDomain = `${label}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+  const inspect = inspectFn ?? inspectSuiNSRecordOnChainStrict;
+  const chainState = await inspect(subDomain);
+
+  if (chainState.status === 'rpc_error') {
+    return {
+      verified: false,
+      subDomain,
+      targetAddress: null,
+      reason: `Unable to verify "${subDomain}" on Sui Testnet right now. Please retry.`,
+    };
+  }
+  if (chainState.status !== 'found' || !chainState.targetAddress || !chainState.isIWalletVault) {
+    return {
+      verified: false,
+      subDomain,
+      targetAddress: null,
+      reason: `SUINS_NOT_ONCHAIN: "${subDomain}" does not exist on-chain yet. Complete on-chain SuiNS registration before saving a username.`,
+    };
+  }
+
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const targetLower = chainState.targetAddress.trim().toLowerCase();
+  const ownerLower = (chainState.ownerAddress || '').trim().toLowerCase();
+
+  if (addr && (addr === targetLower || (ownerLower && addr === ownerLower))) {
+    return { verified: true, subDomain, targetAddress: targetLower, reason: '' };
+  }
+
+  const existingRec =
+    (addr ? await getUserRecordByAddressOrEmail(addr) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail) : null);
+  if (existingRec?.iwallet_identity_id?.trim().toLowerCase() === targetLower) {
+    return { verified: true, subDomain, targetAddress: targetLower, reason: '' };
+  }
+
+  if (addr || mail) {
+    const agentRows = (must(
+      await sb
+        .from('iwallet_user_agents')
+        .select('identity_id')
+        .or(
+          [addr ? ciEq('user_address', addr) : '', mail ? ciEq('authorized_gmail', mail) : '']
+            .filter(Boolean)
+            .join(',')
+        )
+        .limit(10),
+      'verifyUserSuinsOnChain agentRows'
+    ) || []) as Array<{ identity_id?: string | null }>;
+    if (agentRows.some((r) => (r.identity_id || '').trim().toLowerCase() === targetLower)) {
+      return { verified: true, subDomain, targetAddress: targetLower, reason: '' };
+    }
+  }
+
+  return {
+    verified: false,
+    subDomain,
+    targetAddress: targetLower,
+    reason: `SUINS_OWNER_MISMATCH: "${subDomain}" is owned by another iWallet on-chain.`,
+  };
+}
+
 export async function saveUserAgentVoiceIdentity(
   userAddress: string,
   gmail: string,
@@ -405,10 +501,21 @@ export async function saveUserAgentVoiceIdentity(
   const check = await isAgentCallNameAvailable(name, userAddress, gmail);
   if (!check.available) throw new Error(check.reason);
 
+  const onChainCheck = await verifyUserSuinsOnChain(name, userAddress, gmail);
+  if (!onChainCheck.verified) {
+    throw new Error(onChainCheck.reason);
+  }
+
   const patch = { agent_call_name: name, agent_pronunciation: pron };
 
   if (addr) {
-    await saveUserRecordToDb({ userAddress: addr, gmailEmail: mail, agentCallName: name, agentPronunciation: pron });
+    await saveUserRecordToDb({
+      userAddress: addr,
+      gmailEmail: mail,
+      iwalletSuinsName: onChainCheck.subDomain,
+      agentCallName: name,
+      agentPronunciation: pron,
+    });
     must(
       await sb.from('iwallet_user_agents').update(patch).ilike('user_address', likeEscape(addr)),
       'saveUserAgentVoiceIdentity iwallet_user_agents'

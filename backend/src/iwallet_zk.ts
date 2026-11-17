@@ -1981,6 +1981,7 @@ async function resolveZkWithdrawalContext(params: {
   amount?: number | string;
   amountInBaseUnits?: number | string | bigint;
   recipientAddress?: string;
+  recipientSuinsName?: string;
   autoAllowlist?: boolean;
 }) {
   const agent = await resolveIWalletAgent(params.agentName);
@@ -1989,7 +1990,7 @@ async function resolveZkWithdrawalContext(params: {
   }
 
   let recipient = (params.recipientAddress || agent.identity_id).trim();
-  let resolvedSuinsRecipient: string | null = null;
+  let resolvedSuinsRecipient: string | null = params.recipientSuinsName?.trim() || null;
   if (recipient && (!recipient.startsWith('0x') || recipient.toLowerCase().endsWith('.sui'))) {
     const resolved = await resolveSuiNSName(recipient);
     if (!resolved.found || !resolved.targetAddress) {
@@ -2290,6 +2291,7 @@ export async function prepareIWalletZkWithdrawalIntent(params: {
   amount?: number | string;
   amountInBaseUnits?: number | string | bigint;
   recipientAddress?: string;
+  recipientSuinsName?: string;
   autoAllowlist?: boolean;
 }) {
   const ctx = await resolveZkWithdrawalContext(params);
@@ -2410,6 +2412,7 @@ export async function prepareZkIntentForAction(params: {
   amount?: number | string;
   amountInBaseUnits?: number | string | bigint;
   recipientAddress?: string;
+  recipientSuinsName?: string;
   autoAllowlist?: boolean;
   actionPayload?: Record<string, any>;
 }): Promise<{
@@ -2424,6 +2427,7 @@ export async function prepareZkIntentForAction(params: {
     amount: params.amount,
     amountInBaseUnits: params.amountInBaseUnits,
     recipientAddress: params.recipientAddress,
+    recipientSuinsName: params.recipientSuinsName,
     autoAllowlist: params.autoAllowlist,
   });
 
@@ -2473,6 +2477,7 @@ export async function prepareZkIntentForAction(params: {
  */
 export async function withdrawWithIWalletZkProof(params: {
   recipientAddress: string;
+  recipientSuinsName?: string;
   asset?: string; // 'SUI', 'USDC', or launched token symbol/coinType
   amount?: number | string; // human-readable (e.g. 0.05 SUI, 2 USDC)
   amountInBaseUnits?: number | string | bigint; // exact base units (MIST or micro-USDC)
@@ -2485,7 +2490,7 @@ export async function withdrawWithIWalletZkProof(params: {
   };
 }) {
   let recipient = String(params.recipientAddress || '').trim();
-  let resolvedSuinsRecipient: string | null = null;
+  let resolvedSuinsRecipient: string | null = params.recipientSuinsName?.trim() || null;
 
   // Support sending funds from iWallet directly to a .sui SuiNS domain or @name!
   if (recipient && (!recipient.startsWith('0x') || recipient.toLowerCase().endsWith('.sui'))) {
@@ -2518,6 +2523,7 @@ export async function withdrawWithIWalletZkProof(params: {
       amount: resolvedAmount,
       amountInBaseUnits: params.amountInBaseUnits,
       recipientAddress: recipient,
+      recipientSuinsName: resolvedSuinsRecipient || undefined,
       autoAllowlist: params.autoAllowlist,
       actionPayload: {
         recipientAddress: recipient,
@@ -2533,6 +2539,7 @@ export async function withdrawWithIWalletZkProof(params: {
     amount: resolvedAmount,
     amountInBaseUnits: params.amountInBaseUnits,
     recipientAddress: recipient,
+    recipientSuinsName: resolvedSuinsRecipient || undefined,
     autoAllowlist: params.autoAllowlist,
   };
   const {
@@ -2754,20 +2761,24 @@ export async function resolveSuiNSName(rawName: string): Promise<{
   // Every name on the platform is a subdomain of `iwallet.sui`, so a bare label or a
   // single-label `.sui` name (e.g. "chinonso" or "chinonso.sui") is checked as
   // `<label>.iwallet.sui` first, and only then as the literal top-level `<label>.sui`.
-  const bareLabel = rawName
-    .trim()
-    .toLowerCase()
-    .replace(/^@/, '')
-    .replace(/_/g, '-')
-    .replace(/\.sui$/, '');
+  const cleaned = rawName.trim().toLowerCase().replace(/^@+/, '').replace(/_/g, '-');
+  const suffix = `.${PLATFORM_SUINS_PARENT_DOMAIN}`;
   let normalized: string;
   let subCandidate: string;
-  if (bareLabel && !bareLabel.includes('.')) {
-    normalized = `${bareLabel}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
-    subCandidate = `${bareLabel}.sui`;
+  if (cleaned.endsWith(suffix)) {
+    normalized = cleaned;
+    subCandidate = cleaned;
+  } else if (cleaned.endsWith('.sui') && !cleaned.slice(0, -4).includes('.')) {
+    const label = deriveDefaultSuiNSLabelForAgent(cleaned);
+    normalized = `${label}${suffix}`;
+    subCandidate = `${label}.sui`;
+  } else if (!cleaned.includes('.')) {
+    const label = deriveDefaultSuiNSLabelForAgent(cleaned);
+    normalized = `${label}${suffix}`;
+    subCandidate = `${label}.sui`;
   } else {
-    normalized = normalizeSuiNSDomainInput(rawName);
-    subCandidate = `${deriveDefaultSuiNSLabelForAgent(rawName)}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+    normalized = normalizeSuiNSDomainInput(cleaned);
+    subCandidate = `${deriveDefaultSuiNSLabelForAgent(cleaned)}${suffix}`;
   }
 
   let record: any = null;
@@ -2958,11 +2969,14 @@ export async function registerSuiNSForIWallet(params?: {
   agentName?: string;
   userAddress?: string;
   allowAutoSuffix?: boolean;
+  agentRecord?: StoredIWalletAgent;
+  persistAfterVerify?: boolean;
 }) {
   const suinsClient = getSuinsExtendedClient();
   const caller = currentUser();
   const connectedUser = caller?.address || params?.userAddress || '';
-  const agent = await resolveIWalletAgent(params?.agentName || connectedUser || undefined);
+  const agent =
+    params?.agentRecord || (await resolveIWalletAgent(params?.agentName || connectedUser || undefined));
   if (!agent.identity_id) {
     throw new Error(`iWallet agent "${agent.name}" does not have an on-chain IIdentityV2 object ID.`);
   }
@@ -3075,6 +3089,18 @@ export async function registerSuiNSForIWallet(params?: {
   }
 
   const activeSuinsName = subDomain;
+  // Strictly confirm on-chain resolution before persisting any username metadata
+  const verifiedSub = await resolveSuiNSName(activeSuinsName).catch(() => null);
+  if (
+    !verifiedSub?.found ||
+    !verifiedSub.targetAddress ||
+    verifiedSub.targetAddress.toLowerCase() !== identityId.toLowerCase()
+  ) {
+    throw new Error(
+      `SUINS_ONCHAIN_VERIFICATION_FAILED: "${activeSuinsName}" could not be verified on-chain pointing to IIdentityV2 (${identityId}).`
+    );
+  }
+
   if (registeredNftId) {
     await saveProtocolObjectId(
       `iwallet_suins_nft_${agent.name}`,
@@ -3090,23 +3116,28 @@ export async function registerSuiNSForIWallet(params?: {
     );
   }
 
-  const updatedAgent: StoredIWalletAgent = {
-    ...agent,
-    suins_name: activeSuinsName,
-    suins_subname: subDomain,
-    suins_nft_id: registeredNftId || agent.suins_nft_id,
-  };
-  saveIWalletAgent(updatedAgent);
+  if (params?.persistAfterVerify !== false) {
+    const updatedAgent: StoredIWalletAgent = {
+      ...agent,
+      suins_name: activeSuinsName,
+      suins_subname: subDomain,
+      suins_nft_id: registeredNftId || agent.suins_nft_id,
+    };
+    saveIWalletAgent(updatedAgent);
 
-  await saveIWalletUserAgentToDb({
-    userAddress: agent.owner_address || connectedUser || agentAddress,
-    agentName: agent.name,
-    identityId,
-    identityHashHex: agent.identity_hash_hex,
-    budgetCapMist: agent.policy?.budget_cap || '500000000',
-    suinsName: activeSuinsName,
-    txDigest: txDigest || undefined,
-  });
+    await saveIWalletUserAgentToDb({
+      userAddress: agent.owner_address || connectedUser || agentAddress,
+      agentName: agent.name,
+      identityId,
+      identityHashHex: agent.identity_hash_hex,
+      budgetCapMist: agent.policy?.budget_cap || '500000000',
+      suinsName: activeSuinsName,
+      txDigest: txDigest || undefined,
+    });
+  }
+
+  const { invalidatePlatformUsersCache } = await import('./suins_match.js');
+  invalidatePlatformUsersCache();
 
   const explorerUrl = registeredNftId
     ? `https://suiscan.xyz/testnet/object/${registeredNftId}`
@@ -3513,23 +3544,24 @@ export async function provisionNewIWalletAgent(options: {
     created_at: new Date().toISOString(),
   };
 
-  saveIWalletAgent(stored);
-
-  // Register SuiNS leaf subdomain `<label>.iwallet.sui` under `iwallet.sui` (strictly pointing to IIdentityV2)
+  // Register & verify SuiNS leaf subdomain `<label>.iwallet.sui` on-chain BEFORE saving any username
   const suinsRes = await registerSuiNSForIWallet({
     suinsName: requestedSuins || options.agentCallName || options.suinsName || name,
     agentName: name,
     userAddress: userOwner,
     allowAutoSuffix: Boolean(options.allowAutoSuffix),
+    agentRecord: stored,
+    persistAfterVerify: false,
   });
   const suinsName = suinsRes.suinsName || null;
-
-  if (suinsName) {
-    stored.suins_name = suinsName;
-    stored.suins_subname = suinsName;
-    stored.suins_nft_id = suinsRes.nftId || undefined;
-    saveIWalletAgent(stored);
+  if (!suinsName) {
+    throw new Error('SUINS_ONCHAIN_REQUIRED: Username must exist on-chain before saving.');
   }
+
+  stored.suins_name = suinsName;
+  stored.suins_subname = suinsName;
+  stored.suins_nft_id = suinsRes.nftId || undefined;
+  saveIWalletAgent(stored);
 
   await saveIWalletUserAgentToDb({
     userAddress: userOwner,

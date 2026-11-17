@@ -1,22 +1,24 @@
 import { z } from 'zod';
-import { findPlatformNameMatches } from '../../suins_match.js';
+import {
+  resolvePlatformRecipient,
+  type PlatformRecipientResolution,
+} from '../../suins_match.js';
 import { type AuthUser } from '../../auth/user-context.js';
 import {
   sendAgentAsset,
   stageIWalletReceivedCoins,
   allowlistIWalletRecipient,
-  resolveSuiNSName,
   findIWalletAgentStrict,
 } from '../../index.js';
 import { getLatestPolicyFromDb } from '../../db.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
-const transferCoinSchema = {
+export const transferCoinSchema = {
   recipientAddress: z
     .string()
     .optional()
     .describe(
-      'Recipient 0x... Sui address, `.sui` / `.iwallet.sui` SuiNS domain (e.g. "chinoso.iwallet.sui"), or "MY_WALLET"'
+      'Recipient `@username` (e.g. "@david"), bare platform username (e.g. "david"), `.iwallet.sui` / `.sui` SuiNS domain (e.g. "david.iwallet.sui"), `0x...` Sui address, or "MY_WALLET"'
     ),
   asset: z
     .string()
@@ -34,6 +36,12 @@ const transferCoinSchema = {
     .string()
     .optional()
     .describe('Optional exact raw base units (MIST for SUI, 10^6 for USDC) to send'),
+  confirmed: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Set to true ONLY after the user has explicitly confirmed the spelled-out recipient preview ("Did you mean D-A-V-I-D (@david — david.iwallet.sui)?"). Leave false on the initial transfer request so the user sees the spelled-out preview first.'
+    ),
   agentName: z
     .string()
     .optional()
@@ -47,21 +55,33 @@ const transferCoinSchema = {
     ),
 };
 
-async function executeTransferCoin(
+export interface TransferToolDeps {
+  resolveRecipient?: (raw: string) => Promise<PlatformRecipientResolution>;
+  sendAssetFn?: typeof sendAgentAsset;
+  findAgentFn?: typeof findIWalletAgentStrict;
+  getLatestPolicyFn?: typeof getLatestPolicyFromDb;
+}
+
+export async function executeTransferCoin(
   {
     recipientAddress,
     asset,
     amount,
     amountRaw,
+    confirmed,
     enforcePolicy,
   }: z.infer<z.ZodObject<typeof transferCoinSchema>>,
-  user: AuthUser
+  user: AuthUser,
+  deps?: TransferToolDeps
 ) {
   try {
-    const activeIWallet = await findIWalletAgentStrict(user.address);
+    const findAgent = deps?.findAgentFn ?? findIWalletAgentStrict;
+    const activeIWallet = await findAgent(user.address);
     const resolvedAgentName = activeIWallet?.name || undefined;
 
     let resolvedRecipient = recipientAddress ? recipientAddress.trim() : '';
+    let resolvedSuinsName: string | undefined;
+
     if (
       !resolvedRecipient ||
       resolvedRecipient.toUpperCase() === 'MY_WALLET' ||
@@ -71,33 +91,91 @@ async function executeTransferCoin(
       resolvedRecipient = user.address;
     }
     if (!resolvedRecipient) {
-      throw new Error('Missing recipient 0x... Sui address or .iwallet.sui SuiNS domain.');
+      throw new Error('Missing recipient @username, .iwallet.sui domain, or 0x... Sui address.');
     }
 
     if (!resolvedRecipient.startsWith('0x')) {
-      const exact = await resolveSuiNSName(resolvedRecipient).catch(() => null);
-      if (!exact?.found || !exact.targetAddress) {
-        const matches = await findPlatformNameMatches(resolvedRecipient, 3);
-        if (matches.length) {
-          return asText({
-            status: 'NEEDS_CONFIRMATION',
-            sent: false,
-            heard: resolvedRecipient,
-            suggestions: matches.map((m) => ({
-              name: m.name,
-              address: m.address,
-              score: m.score,
-            })),
-            instruction: `Nothing was sent. "${resolvedRecipient}" is not registered, but the closest platform name is "${matches[0].name}". Tell the user by voice what you heard and ask: "Did you mean ${matches[0].label}?" including the amount and asset. Only after the user explicitly confirms, call send_asset again with recipientAddress set to "${matches[0].name}". If they say no, offer the next suggestion or ask them to spell the name.`,
-          });
-        }
+      const resolveRecip = deps?.resolveRecipient ?? ((raw: string) => resolvePlatformRecipient(raw));
+      const resolution = await resolveRecip(resolvedRecipient);
+      const amountDisplay =
+        amount !== undefined && String(amount).trim() !== ''
+          ? String(amount).trim()
+          : amountRaw
+          ? `${amountRaw} base units`
+          : '';
+      const assetDisplay = String(asset || 'SUI').toUpperCase();
+      const amountPhrase = amountDisplay ? `${amountDisplay} ${assetDisplay}` : assetDisplay;
+
+      if (resolution.status === 'not_found') {
+        throw new Error(
+          `Platform user "@${resolution.label || resolvedRecipient}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Type @ in the chat composer to view available on-chain users.`
+        );
       }
+
+      if (resolution.status === 'fuzzy_onchain') {
+        const best = resolution.suggestions[0];
+        const spelled = best.spelled;
+        return asText({
+          status: 'NEEDS_CONFIRMATION',
+          sent: false,
+          exactMatch: false,
+          heard: resolvedRecipient,
+          handle: `@${best.label}`,
+          domain: best.name,
+          targetAddress: best.address,
+          spelledLetters: spelled.spelledDash,
+          spelledSpeech: spelled.spelledSpeech,
+          asset: assetDisplay,
+          amount: amountDisplay || undefined,
+          suggestions: resolution.suggestions.map((m) => ({
+            handle: `@${m.label}`,
+            name: m.name,
+            spelled: m.spelled.spelledDash,
+            address: m.address,
+            score: m.score,
+          })),
+          instruction: `Nothing was sent. "${resolution.candidateDomain}" is not registered on-chain, but the closest on-chain user is "@${best.label}" (${best.name}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask: "I couldn't find ${resolution.candidateDomain} on-chain. Did you mean ${spelled.spelledDash} (@${best.label} — ${best.name}) to send ${amountPhrase}?" Wait for explicit confirmation, then call send_asset with recipientAddress="${best.name}" and confirmed=true.`,
+        });
+      }
+
+      if (resolution.status === 'exact_onchain' && confirmed !== true) {
+        const { spelled } = resolution;
+        return asText({
+          status: 'NEEDS_CONFIRMATION',
+          sent: false,
+          exactMatch: true,
+          heard: resolvedRecipient,
+          handle: `@${resolution.label}`,
+          domain: resolution.domain,
+          targetAddress: resolution.targetAddress,
+          spelledLetters: spelled.spelledDash,
+          spelledSpeech: spelled.spelledSpeech,
+          asset: assetDisplay,
+          amount: amountDisplay || undefined,
+          suggestions: [
+            {
+              handle: `@${resolution.label}`,
+              name: resolution.domain,
+              spelled: spelled.spelledDash,
+              address: resolution.targetAddress,
+              score: 1,
+            },
+          ],
+          instruction: `Nothing was sent yet (precision confirmation preview). Resolved "@${resolution.label}" on-chain to ${resolution.domain} (${resolution.targetAddress}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask the user: "Did you mean ${spelled.spelledDash} (@${resolution.label} — ${resolution.domain})? Reply yes to send ${amountPhrase} to ${resolution.domain}." Only after the user explicitly confirms, call send_asset again with recipientAddress="${resolution.domain}", asset="${asset}", amount=${JSON.stringify(amount ?? amountRaw)}, and confirmed=true.`,
+        });
+      }
+
+      resolvedRecipient = resolution.targetAddress;
+      resolvedSuinsName = resolution.domain;
     }
 
-    const resolvedPolicyId = (await getLatestPolicyFromDb(user.address)) || undefined;
+    const getPolicy = deps?.getLatestPolicyFn ?? getLatestPolicyFromDb;
+    const resolvedPolicyId = (await getPolicy(user.address)) || undefined;
 
-    const result = await sendAgentAsset({
+    const sendFn = deps?.sendAssetFn ?? sendAgentAsset;
+    const result = await sendFn({
       recipientAddress: resolvedRecipient,
+      recipientSuinsName: resolvedSuinsName,
       asset,
       amount,
       amountRaw,
@@ -115,17 +193,17 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'transfer_coin',
     description:
-      'Transfers SUI, USDC, or any custom coin from the user Agent iWallet (`IIdentityV2`) vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to a recipient `0x...` Sui address or `.iwallet.sui` SuiNS subdomain.',
+      'Transfers SUI, USDC, or any custom coin from the user Agent iWallet (`IIdentityV2`) vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, `<name>.iwallet.sui` SuiNS subdomain, or `0x...` Sui address. Requires confirmed=true after user confirms the spelled-out preview for named recipients.',
     schema: transferCoinSchema,
-    handler: executeTransferCoin,
+    handler: (args, user) => executeTransferCoin(args, user),
   }),
 
   defineTool({
     name: 'send_asset',
     description:
-      'Sends SUI, USDC, or any launched/held custom token (e.g., GOLDMAN, PEPE) from the AI agent iWallet IIdentityV2 vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to a recipient `0x...` Sui address OR `.sui` / `.iwallet.sui` SuiNS domain.',
+      'Sends SUI, USDC, or any launched/held custom token (e.g., GOLDMAN, PEPE) from the AI agent iWallet IIdentityV2 vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, bare username (e.g. "david" -> "david.iwallet.sui"), `.sui` / `.iwallet.sui` domain, or `0x...` address. Call with confirmed=false first to preview and spell out the recipient ("Did you mean D-A-V-I-D?"), then confirmed=true once the user says yes.',
     schema: transferCoinSchema,
-    handler: executeTransferCoin,
+    handler: (args, user) => executeTransferCoin(args, user),
   }),
 
   defineTool({
