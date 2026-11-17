@@ -1,0 +1,8 @@
+node_modules
+dist
+build_dir
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
