@@ -23,6 +23,7 @@ const EPolicyExpired: u64 = 5;
 const EBudgetExceeded: u64 = 6;
 const EInvalidProtocolScope: u64 = 7;
 const ENotOwner: u64 = 8;
+const EZeroAmount: u64 = 11;
 
 // ── Events ──
 public struct AgentExecutionEvent has copy, drop {
@@ -192,15 +193,12 @@ public fun create_iidentity_for_owner_v2(
     addr
 }
 
-// ── V2: Receive coins (Transfer-to-Object Receiving<Coin<T>> -> staged_balances Bag) ──
-public fun receive_coin_v2<T>(
+fun stage_balance_internal<T>(
     identity: &mut IIdentityV2,
     key: String,
-    sent_coin: Receiving<coin::Coin<T>>,
+    received_balance: balance::Balance<T>,
 ) {
-    let coin = transfer::public_receive<coin::Coin<T>>(&mut identity.id, sent_coin);
-    let amount = coin.value();
-    let received_balance = coin::into_balance(coin);
+    let amount = received_balance.value();
     if (identity.staged_balances.contains(key)) {
         balance::join(identity.staged_balances.borrow_mut(key), received_balance);
     } else {
@@ -213,24 +211,35 @@ public fun receive_coin_v2<T>(
     });
 }
 
+// ── V2: Receive coins (Transfer-to-Object Receiving<Coin<T>> -> staged_balances Bag) ──
+public fun receive_coin_v2<T>(
+    identity: &mut IIdentityV2,
+    key: String,
+    sent_coin: Receiving<coin::Coin<T>>,
+) {
+    let coin = transfer::public_receive<coin::Coin<T>>(&mut identity.id, sent_coin);
+    stage_balance_internal<T>(identity, key, coin::into_balance(coin));
+}
+
+// ── V2: Receive Address Balance / FundsAccumulator funds (`send_funds` -> staged_balances Bag) ──
+public fun receive_funds_v2<T>(
+    identity: &mut IIdentityV2,
+    key: String,
+    amount: u64,
+) {
+    assert!(amount > 0, EZeroAmount);
+    let withdrawal = balance::withdraw_funds_from_object<T>(&mut identity.id, amount);
+    let received_balance = balance::redeem_funds<T>(withdrawal);
+    stage_balance_internal<T>(identity, key, received_balance);
+}
+
 // ── V2: Direct PTB Coin Deposit (Coin<T> -> staged_balances Bag for any token type T) ──
 public fun deposit_coin_v2<T>(
     identity: &mut IIdentityV2,
     key: String,
     coin: coin::Coin<T>,
 ) {
-    let amount = coin.value();
-    let received_balance = coin::into_balance(coin);
-    if (identity.staged_balances.contains(key)) {
-        balance::join(identity.staged_balances.borrow_mut(key), received_balance);
-    } else {
-        identity.staged_balances.add(key, received_balance);
-    };
-    event::emit(VaultDepositEvent {
-        identity_id: identity.id.uid_to_address(),
-        coin_type: key,
-        amount,
-    });
+    stage_balance_internal<T>(identity, key, coin::into_balance(coin));
 }
 
 // ── V2: Check if a token key exists in staged_balances Bag ──

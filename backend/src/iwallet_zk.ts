@@ -1181,15 +1181,42 @@ export async function listStagedBalanceBagEntries(
   return entries;
 }
 
+export interface IncomingOwnerBalanceSummary {
+  coinType: string;
+  canonicalKey: string;
+  totalBalance: bigint;
+  coinBalance: bigint;
+  addressBalance: bigint;
+}
+
+export interface IncomingAssetSources {
+  coinObjects: Array<{ objectId: string; version: string; digest: string; balance: string }>;
+  coinObjectsMist: bigint;
+  addressBalanceMist: bigint;
+  totalIncomingMist: bigint;
+}
+
+/**
+ * Normalizes a Move coin type for map lookups (`0x0000...0002::sui::SUI` -> `0x2::sui::sui`).
+ */
+export function canonicalCoinTypeKey(coinType?: string | null): string {
+  const clean = (coinType || '').trim();
+  const parts = clean.split('::');
+  if (parts.length !== 3) return clean.toLowerCase();
+  const rawPkg = parts[0].toLowerCase().replace(/^0x0*/, '');
+  const normPkg = `0x${rawPkg || '0'}`;
+  return `${normPkg}::${parts[1].toLowerCase()}::${parts[2].toLowerCase()}`;
+}
+
 /**
  * Lists all incoming coin balances owned directly by an address / `IIdentityV2` object ID,
- * normalizing across Sui gRPC (`balance` / `coinBalance`) and GraphQL shapes.
+ * normalizing across Sui gRPC (`balance`, `coinBalance`, `addressBalance`) shapes.
  */
 export async function listAllOwnerIncomingBalances(
   ownerId: string
-): Promise<Array<{ coinType: string; totalBalance: bigint }>> {
+): Promise<IncomingOwnerBalanceSummary[]> {
   if (!ownerId) return [];
-  const out: Array<{ coinType: string; totalBalance: bigint }> = [];
+  const out: IncomingOwnerBalanceSummary[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < 10; page++) {
     const res = await (client as any)
@@ -1198,13 +1225,126 @@ export async function listAllOwnerIncomingBalances(
     for (const b of res?.balances || []) {
       const coinType = String(b?.coinType || '').trim();
       if (!coinType) continue;
-      const totalBalance = BigInt(b?.balance ?? b?.coinBalance ?? b?.totalBalance ?? '0');
-      out.push({ coinType, totalBalance });
+      const totalBalance = BigInt(b?.balance ?? b?.totalBalance ?? b?.coinBalance ?? '0');
+      const coinBalance = BigInt(b?.coinBalance ?? '0');
+      const addressBalance =
+        b?.addressBalance !== undefined && b?.addressBalance !== null
+          ? BigInt(b.addressBalance)
+          : totalBalance > coinBalance
+            ? totalBalance - coinBalance
+            : 0n;
+      out.push({
+        coinType,
+        canonicalKey: canonicalCoinTypeKey(coinType),
+        totalBalance,
+        coinBalance,
+        addressBalance,
+      });
     }
     if (!res?.hasNextPage || !res?.cursor) break;
     cursor = res.cursor;
   }
   return out;
+}
+
+/**
+ * Collects both legacy `Receiving<Coin<T>>` objects (`listCoins`) and Sui Address Balances
+ * (`FundsAccumulator` / `send_funds` -> `addressBalance`) for a single coin type on `identityId`.
+ */
+export async function collectIncomingAssetSources(
+  identityId: string,
+  coinType: string,
+  preFetchedBalances?: Map<string, IncomingOwnerBalanceSummary>
+): Promise<IncomingAssetSources> {
+  const coinObjects: Array<{ objectId: string; version: string; digest: string; balance: string }> = [];
+  let coinObjectsMist = 0n;
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const res = await client
+      .listCoins({ owner: identityId, coinType, cursor })
+      .catch(() => ({ objects: [] as any[], hasNextPage: false, cursor: undefined }));
+    for (const c of res.objects || []) {
+      const bal = BigInt(c.balance || '0');
+      if (bal > 0n && c.objectId && c.version && c.digest) {
+        coinObjectsMist += bal;
+        coinObjects.push({
+          objectId: String(c.objectId),
+          version: String(c.version),
+          digest: String(c.digest),
+          balance: bal.toString(),
+        });
+      }
+    }
+    if (!res.hasNextPage || !res.cursor) break;
+    cursor = res.cursor;
+  }
+
+  let balMap = preFetchedBalances;
+  if (!balMap) {
+    const allBals = await listAllOwnerIncomingBalances(identityId);
+    balMap = new Map(allBals.map((b) => [b.canonicalKey, b]));
+  }
+  const balEntry = balMap.get(canonicalCoinTypeKey(coinType));
+  const addressBalanceMist = balEntry && balEntry.addressBalance > 0n ? balEntry.addressBalance : 0n;
+
+  return {
+    coinObjects,
+    coinObjectsMist,
+    addressBalanceMist,
+    totalIncomingMist: coinObjectsMist + addressBalanceMist,
+  };
+}
+
+/**
+ * Appends `receive_coin_v2` (for Transfer-to-Object coins) and `receive_funds_v2` (for
+ * `send_funds` Address Balances) into a PTB to stage incoming funds into `IIdentityV2.staged_balances`.
+ */
+export function appendStageAssetCalls(
+  tx: Transaction,
+  params: {
+    identityId: string;
+    coinType: string;
+    bagKey?: string;
+    coinObjects: Array<{ objectId: string; version: string; digest: string }>;
+    addressBalanceMist: bigint;
+    packageId?: string;
+  }
+): number {
+  const pkg = params.packageId || IWALLET_PACKAGE_ID;
+  const key = params.bagKey || params.coinType;
+  let calls = 0;
+
+  for (const c of params.coinObjects) {
+    tx.moveCall({
+      target: `${pkg}::prototype::receive_coin_v2`,
+      typeArguments: [params.coinType],
+      arguments: [
+        tx.object(params.identityId),
+        tx.pure.string(key),
+        tx.receivingRef({
+          objectId: c.objectId,
+          version: c.version,
+          digest: c.digest,
+        }),
+      ],
+    });
+    calls += 1;
+  }
+
+  if (params.addressBalanceMist > 0n) {
+    tx.moveCall({
+      target: `${pkg}::prototype::receive_funds_v2`,
+      typeArguments: [params.coinType],
+      arguments: [
+        tx.object(params.identityId),
+        tx.pure.string(key),
+        tx.pure.u64(params.addressBalanceMist),
+      ],
+    });
+    calls += 1;
+  }
+
+  return calls;
 }
 
 /**
@@ -1381,27 +1521,30 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     }
   }
 
-  // Helper to check total balance (staged in IIdentityV2 bag + incoming Transfer-to-Object coins) in parallel
+  const [bagEntries, incomingBalances] = await Promise.all([
+    agent.identity_id && stagedBagId && stagedBagSize !== 0
+      ? listStagedBalanceBagEntries(stagedBagId)
+      : Promise.resolve([]),
+    agent.identity_id ? listAllOwnerIncomingBalances(agent.identity_id) : Promise.resolve([]),
+  ]);
+  const incomingBalMap = new Map(incomingBalances.map((b) => [b.canonicalKey, b]));
+
+  // Helper to check total balance (staged in IIdentityV2 bag + incoming Coin<T> objects + Address Balances) in parallel
   async function getAssetHolding(coinType: string, symbol: string, name: string, decimals: number) {
     let stagedRaw = 0n;
     let receivingRaw = 0n;
     const receivingObjectIds: string[] = [];
 
     if (agent.identity_id) {
-      const [staged, coinsRes] = await Promise.all([
+      const [staged, incomingSrc] = await Promise.all([
         stagedBagSize === 0
-          ? (await Promise.resolve(0n))
-          : (await readStagedBalanceMist(agent.identity_id, coinType, packageId)),
-        client
-          .listCoins({
-            owner: agent.identity_id,
-            coinType,
-          })
-          .catch(() => ({ objects: [] as any[] })),
+          ? Promise.resolve(0n)
+          : readStagedBalanceMist(agent.identity_id, coinType, packageId),
+        collectIncomingAssetSources(agent.identity_id, coinType, incomingBalMap),
       ]);
       stagedRaw = staged;
-      for (const c of coinsRes.objects || []) {
-        receivingRaw += BigInt(c.balance || 0);
+      receivingRaw = incomingSrc.totalIncomingMist;
+      for (const c of incomingSrc.coinObjects) {
         receivingObjectIds.push(c.objectId);
       }
     }
@@ -1435,14 +1578,10 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     };
   }
 
-  // Run SUI holding, USDC holding, and dynamic token discovery in parallel (strictly checking the iWallet IIdentityV2 address!)
-  const [suiHolding, usdcHolding, bagEntries, incomingBalances] = await Promise.all([
+  // Run SUI holding and USDC holding lookups in parallel using the pre-fetched incoming balance map
+  const [suiHolding, usdcHolding] = await Promise.all([
     getAssetHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9),
     getAssetHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6),
-    agent.identity_id && stagedBagId && stagedBagSize !== 0
-      ? listStagedBalanceBagEntries(stagedBagId)
-      : Promise.resolve([]),
-    agent.identity_id ? listAllOwnerIncomingBalances(agent.identity_id) : Promise.resolve([]),
   ]);
 
   // Dynamically discover ALL token types held inside IIdentityV2 (staged_balances Bag + incoming Receiving<Coin<T>>)
@@ -1639,8 +1778,8 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
 
 /**
  * Explicitly claims and stages any incoming Transfer-to-Object `Receiving<Coin<T>>` coins
- * sent to the IIdentityV2 vault (e.g. from Slush wallet or any Sui wallet) into `identity.staged_balances`
- * via `prototype::receive_coin_v2<T>`.
+ * (`prototype::receive_coin_v2<T>`) AND Sui `send_funds` Address Balances (`prototype::receive_funds_v2<T>`)
+ * sent to the IIdentityV2 vault into `identity.staged_balances`.
  */
 export async function stageIWalletReceivedCoins(params?: {
   agentName?: string;
@@ -1652,6 +1791,9 @@ export async function stageIWalletReceivedCoins(params?: {
     throw new Error(`Agent '${agent.name}' has no on-chain IIdentityV2 object ID.`);
   }
   const packageId = IWALLET_PACKAGE_ID;
+  const incomingBalances = await listAllOwnerIncomingBalances(agent.identity_id);
+  const incomingBalMap = new Map(incomingBalances.map((b) => [b.canonicalKey, b]));
+
   let targets: Array<{ symbol: string; name: string; coinType: string; decimals: number }>;
   if (params?.asset) {
     targets = [await resolveIWalletCoinType(params.asset)];
@@ -1660,53 +1802,64 @@ export async function stageIWalletReceivedCoins(params?: {
     const addTarget = async (ct: string) => {
       if (!ct) return;
       const meta = await resolveIWalletCoinType(ct);
-      targetMap.set(meta.coinType.toLowerCase(), meta);
+      targetMap.set(canonicalCoinTypeKey(meta.coinType), meta);
     };
     await addTarget('SUI');
     await addTarget('USDC');
     for (const t of await getAllLaunchedTokens()) {
       if (t.coin_type) await addTarget(t.coin_type);
     }
-    try {
-      const incomingBal = await (client as any).listBalances?.({ owner: agent.identity_id });
-      for (const b of incomingBal?.balances || []) {
-        if (b?.coinType) await addTarget(String(b.coinType));
-      }
-    } catch {
-      // ignore
+    for (const b of incomingBalances) {
+      if (b.coinType) await addTarget(b.coinType);
     }
     targets = Array.from(targetMap.values());
   }
 
   const tx = new Transaction();
-  const stagedSummary: Array<{ symbol: string; coinType: string; objectId: string; balanceRaw: string }> = [];
+  const stagedSummary: Array<{
+    symbol: string;
+    coinType: string;
+    objectId: string;
+    balanceRaw: string;
+    amountFormatted: string;
+    source: 'coin_object' | 'address_balance';
+  }> = [];
 
   for (const t of targets) {
     try {
-      const coinsRes = await client.listCoins({
-        owner: agent.identity_id,
+      const src = await collectIncomingAssetSources(agent.identity_id, t.coinType, incomingBalMap);
+      const callsAdded = appendStageAssetCalls(tx, {
+        identityId: agent.identity_id,
         coinType: t.coinType,
+        bagKey: t.coinType,
+        coinObjects: src.coinObjects,
+        addressBalanceMist: src.addressBalanceMist,
+        packageId,
       });
-      for (const c of coinsRes.objects || []) {
-        const receivingRef = tx.receivingRef({
-          objectId: c.objectId,
-          version: c.version,
-          digest: c.digest,
-        });
-        tx.moveCall({
-          target: `${packageId}::prototype::receive_coin_v2`,
-          typeArguments: [t.coinType],
-          arguments: [
-            tx.object(agent.identity_id),
-            tx.pure.string(t.coinType),
-            receivingRef,
-          ],
-        });
+      if (callsAdded === 0) continue;
+
+      const div = Math.pow(10, t.decimals || (t.symbol === 'USDC' ? 6 : 9));
+      const fmt = (raw: bigint) =>
+        `${(Number(raw) / div).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${t.symbol}`;
+
+      for (const c of src.coinObjects) {
         stagedSummary.push({
           symbol: t.symbol,
           coinType: t.coinType,
           objectId: c.objectId,
-          balanceRaw: String(c.balance || '0'),
+          balanceRaw: c.balance,
+          amountFormatted: fmt(BigInt(c.balance)),
+          source: 'coin_object',
+        });
+      }
+      if (src.addressBalanceMist > 0n) {
+        stagedSummary.push({
+          symbol: t.symbol,
+          coinType: t.coinType,
+          objectId: `address-balance:${agent.identity_id}`,
+          balanceRaw: src.addressBalanceMist.toString(),
+          amountFormatted: fmt(src.addressBalanceMist),
+          source: 'address_balance',
         });
       }
     } catch {
@@ -1719,7 +1872,7 @@ export async function stageIWalletReceivedCoins(params?: {
       status: 'no_pending_coins',
       agentName: agent.name,
       identityId: agent.identity_id,
-      message: 'All coins in the IIdentityV2 vault are already staged in staged_balances.',
+      message: 'All coins and Address Balances in the IIdentityV2 vault are already staged in staged_balances.',
       stagedCoins: [],
     };
   }
@@ -1736,12 +1889,11 @@ export async function stageIWalletReceivedCoins(params?: {
   const digest = res.Transaction.digest;
 
   for (const item of stagedSummary) {
-    const div = item.symbol === 'USDC' ? 1e6 : 1e9;
     await recordAssetTransfer({
       direction: 'RECEIVE',
       assetSymbol: item.symbol,
       coinType: item.coinType,
-      amountFormatted: `${(Number(item.balanceRaw) / div).toFixed(4).replace(/\.?0+$/, '')} ${item.symbol}`,
+      amountFormatted: item.amountFormatted,
       amountRaw: item.balanceRaw,
       senderAddress: params?.funderAddress || agent.owner_address || 'external-sui-wallet',
       recipientAddress: agent.identity_id,
@@ -1752,7 +1904,7 @@ export async function stageIWalletReceivedCoins(params?: {
 
   return {
     status: 'success',
-    action: 'receive_coin_v2',
+    action: stagedSummary.some((s) => s.source === 'address_balance') ? 'receive_funds_v2' : 'receive_coin_v2',
     agentName: agent.name,
     identityId: agent.identity_id,
     digest,
@@ -1912,16 +2064,11 @@ async function resolveZkWithdrawalContext(params: {
                 receivingRaw: BigInt(found.receivingRaw || '0'),
               };
             }
-            const [staged, coinsRes] = await Promise.all([
+            const [staged, incomingSrc] = await Promise.all([
               readStagedBalanceMist(agent.identity_id!, resolvedAsset.coinType, packageId),
-              client
-                .listCoins({ owner: agent.identity_id!, coinType: resolvedAsset.coinType })
-                .catch(() => ({ objects: [] as any[] })),
+              collectIncomingAssetSources(agent.identity_id!, resolvedAsset.coinType),
             ]);
-            let rec = 0n;
-            for (const c of coinsRes.objects || []) {
-              rec += BigInt(c.balance || 0);
-            }
+            const rec = incomingSrc.totalIncomingMist;
             return {
               totalRaw: staged + rec,
               stagedRaw: staged,
@@ -2076,32 +2223,19 @@ async function appendStageAndWithdrawCalls(
     }
   }
 
-  // Stage any pending Receiving<Coin<T>> objects sent into the vault via receive_coin_v2
+  // Stage any pending Receiving<Coin<T>> objects AND send_funds Address Balances into staged_balances
   try {
-    const ownedRes = await client.listCoins({
-      owner: identityId,
+    const incomingSrc = await collectIncomingAssetSources(identityId, resolvedAsset.coinType);
+    appendStageAssetCalls(tx, {
+      identityId,
       coinType: resolvedAsset.coinType,
+      bagKey: resolvedAsset.coinType,
+      coinObjects: incomingSrc.coinObjects,
+      addressBalanceMist: incomingSrc.addressBalanceMist,
+      packageId,
     });
-    const ownedCoins = ownedRes.objects || [];
-
-    for (let i = 0; i < ownedCoins.length; i++) {
-      const extraRef = tx.receivingRef({
-        objectId: ownedCoins[i].objectId,
-        version: ownedCoins[i].version,
-        digest: ownedCoins[i].digest,
-      });
-      tx.moveCall({
-        target: `${packageId}::prototype::receive_coin_v2`,
-        typeArguments: [resolvedAsset.coinType],
-        arguments: [
-          tx.object(identityId),
-          tx.pure.string(resolvedAsset.coinType),
-          extraRef,
-        ],
-      });
-    }
   } catch {
-    // ignore if no pending Receiving<Coin<T>> objects
+    // ignore if no pending incoming assets
   }
 
   const optSentCoin = tx.moveCall({

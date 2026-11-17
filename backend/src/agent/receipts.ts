@@ -445,29 +445,41 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   }
 
   if (step.tool === 'stage_received_assets' && Array.isArray(parsed.stagedCoins)) {
-    const stagedList = parsed.stagedCoins;
+    const stagedList = parsed.stagedCoins as Array<Record<string, any>>;
+    const nonePending = parsed.status === 'no_pending_coins' || stagedList.length === 0;
+    const txDigest = parsed.digest ? String(parsed.digest) : '';
+    const moveCallLabel = parsed.action === 'receive_funds_v2' ? 'receive_funds_v2' : 'receive_coin_v2';
     return {
       type: 'RECEIVE',
-      title: `iWallet Transfer-to-Object Stage Receipt`,
-      subtitle: `Claimed ${stagedList.length} Receiving<Coin<T>> object(s) into IIdentityV2 staged_balances`,
+      title: nonePending ? `iWallet Stage Check — Already Staged` : `iWallet Vault Stage Receipt`,
+      subtitle: nonePending
+        ? String(parsed.message || 'All vault balances are already staged in staged_balances')
+        : `Claimed ${stagedList.length} incoming asset(s) into IIdentityV2 staged_balances`,
       status: 'CONFIRMED',
       timestamp: now,
-      summarySteps: [
-        `Scanned Transfer-to-Object queue on IIdentityV2 Vault`,
-        `Executed prototype::receive_coin_v2<T> to absorb incoming coins into staged_balances`,
-        `Assets are now staged and ready for Groth16 ZK-SNARK withdrawals`,
-      ],
+      summarySteps: nonePending
+        ? [
+            `Scanned Transfer-to-Object coins & Sui Address Balances on IIdentityV2 Vault`,
+            `No pending un-staged deposits found — assets are already ready in staged_balances`,
+          ]
+        : [
+            `Scanned Transfer-to-Object Coin<T> objects & Sui Address Balances on IIdentityV2 Vault`,
+            `Executed prototype::${moveCallLabel}<T> to stage incoming funds into staged_balances`,
+            ...stagedList.map((c) => `Staged ${c.amountFormatted || `${c.balanceRaw} ${c.symbol || ''}`} ✓`),
+          ],
       metrics: [
-        { label: 'Coins Staged', value: `${stagedList.length} Coin(s)` },
-        { label: 'Move Call', value: 'receive_coin_v2 ✓' },
+        { label: 'Assets Staged', value: `${stagedList.length}` },
+        { label: 'Move Call', value: nonePending ? 'No Pending Coins' : `${moveCallLabel} ✓` },
       ],
-      transactions: stagedList
-        .filter((c: any) => c.digest)
-        .map((c: any) => ({
-          label: `Stage $${c.symbol} (${c.amountFormatted})`,
-          digest: String(c.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${c.digest}`,
-        })),
+      transactions: txDigest
+        ? [
+            {
+              label: `Stage ${stagedList.map((c) => c.amountFormatted || c.symbol).join(', ')}`,
+              digest: txDigest,
+              suiscanUrl: `https://suiscan.xyz/testnet/tx/${txDigest}`,
+            },
+          ]
+        : [],
       objects: [
         ...(parsed.identityId
           ? [

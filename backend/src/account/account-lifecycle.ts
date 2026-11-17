@@ -33,7 +33,10 @@ import {
   IWALLET_PACKAGE_ID,
   PLATFORM_SUINS_PARENT_DOMAIN,
   SUI_COIN_TYPE,
+  appendStageAssetCalls,
   attachIWalletTraceLink,
+  canonicalCoinTypeKey,
+  collectIncomingAssetSources,
   ensurePlatformParentSuiNS,
   fetchOnChainIWalletForAddress,
   findOwnedSubdomainWrapperId,
@@ -260,37 +263,14 @@ export interface VaultNonZeroHolding {
   decimals: number;
   stagedRaw: string;
   receivingRaw: string;
+  addressBalanceRaw: string;
   totalRaw: string;
   formattedBalance: string;
   receivingCoins: Array<{ objectId: string; version: string; digest: string; balance: string }>;
 }
 
-async function listAllIncomingCoins(ownerId: string, coinType: string) {
-  const out: Array<{ objectId: string; version: string; digest: string; balance: string }> = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < 10; page++) {
-    const res = await client
-      .listCoins({ owner: ownerId, coinType, cursor })
-      .catch(() => ({ objects: [] as any[], hasNextPage: false, cursor: undefined }));
-    for (const c of res.objects || []) {
-      const bal = BigInt(c.balance || '0');
-      if (bal > 0n && c.objectId && c.version && c.digest) {
-        out.push({
-          objectId: String(c.objectId),
-          version: String(c.version),
-          digest: String(c.digest),
-          balance: bal.toString(),
-        });
-      }
-    }
-    if (!res.hasNextPage || !res.cursor) break;
-    cursor = res.cursor;
-  }
-  return out;
-}
-
 /**
- * Inspects live Sui Testnet state inside `IIdentityV2` (staged_balances Bag + incoming Transfer-to-Object coins)
+ * Inspects live Sui Testnet state inside `IIdentityV2` (staged_balances Bag + incoming Transfer-to-Object coins + Address Balances)
  * and returns every coin/token holding with a non-zero balance.
  */
 export async function getLiveVaultNonZeroHoldings(
@@ -303,6 +283,7 @@ export async function getLiveVaultNonZeroHoldings(
     stagedBagId && stagedBagSize !== 0 ? listStagedBalanceBagEntries(stagedBagId) : Promise.resolve([]),
     listAllOwnerIncomingBalances(identityId),
   ]);
+  const incomingBalMap = new Map(incomingBals.map((b) => [b.canonicalKey, b]));
 
   const coinGroups = new Map<
     string,
@@ -313,7 +294,7 @@ export async function getLiveVaultNonZeroHoldings(
     const cleanType = rawCoinType.trim();
     if (!cleanType) return;
     const meta = await resolveIWalletCoinType(cleanType);
-    const groupKey = meta.coinType.toLowerCase();
+    const groupKey = canonicalCoinTypeKey(meta.coinType);
     let group = coinGroups.get(groupKey);
     if (!group) {
       group = { meta, bagKeys: new Set<string>() };
@@ -343,8 +324,8 @@ export async function getLiveVaultNonZeroHoldings(
     const keyList = Array.from(bagKeys);
     if (!keyList.includes(meta.coinType)) keyList.push(meta.coinType);
 
-    const [receivingCoins, stagedResults] = await Promise.all([
-      listAllIncomingCoins(identityId, meta.coinType),
+    const [incomingSrc, stagedResults] = await Promise.all([
+      collectIncomingAssetSources(identityId, meta.coinType, incomingBalMap),
       Promise.all(
         keyList.map(async (bagKey) => ({
           bagKey,
@@ -353,15 +334,16 @@ export async function getLiveVaultNonZeroHoldings(
       ),
     ]);
 
-    const receivingMist = receivingCoins.reduce((sum, c) => sum + BigInt(c.balance), 0n);
     const firstNonZeroIdx = stagedResults.findIndex((r) => r.stagedMist > 0n);
     const canonicalIdx = stagedResults.findIndex((r) => r.bagKey === meta.coinType);
     const attachIdx = firstNonZeroIdx >= 0 ? firstNonZeroIdx : canonicalIdx >= 0 ? canonicalIdx : 0;
 
     for (let i = 0; i < stagedResults.length; i++) {
       const { bagKey, stagedMist } = stagedResults[i];
-      const entryReceivingCoins = i === attachIdx ? receivingCoins : [];
-      const entryReceivingMist = i === attachIdx ? receivingMist : 0n;
+      const isAttached = i === attachIdx;
+      const entryReceivingCoins = isAttached ? incomingSrc.coinObjects : [];
+      const entryAddressBal = isAttached ? incomingSrc.addressBalanceMist : 0n;
+      const entryReceivingMist = isAttached ? incomingSrc.totalIncomingMist : 0n;
       const totalMist = stagedMist + entryReceivingMist;
       if (totalMist <= 0n) continue;
 
@@ -375,6 +357,7 @@ export async function getLiveVaultNonZeroHoldings(
         decimals: meta.decimals,
         stagedRaw: stagedMist.toString(),
         receivingRaw: entryReceivingMist.toString(),
+        addressBalanceRaw: entryAddressBal.toString(),
         totalRaw: totalMist.toString(),
         formattedBalance: `${human.toLocaleString('en-US', {
           minimumFractionDigits: 2,
@@ -439,17 +422,13 @@ export async function prepareIWalletOwnerSweep(params: { destinationAddress: str
   const coinsToTransfer: any[] = [];
 
   for (const h of holdings) {
-    for (const c of h.receivingCoins) {
-      tx.moveCall({
-        target: `${IWALLET_PACKAGE_ID}::prototype::receive_coin_v2`,
-        typeArguments: [h.coinType],
-        arguments: [
-          tx.object(ctx.identityId),
-          tx.pure.string(h.bagKey),
-          tx.receivingRef({ objectId: c.objectId, version: c.version, digest: c.digest }),
-        ],
-      });
-    }
+    appendStageAssetCalls(tx, {
+      identityId: ctx.identityId,
+      coinType: h.coinType,
+      bagKey: h.bagKey,
+      coinObjects: h.receivingCoins,
+      addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+    });
 
     const [withdrawnCoin] = tx.moveCall({
       target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,

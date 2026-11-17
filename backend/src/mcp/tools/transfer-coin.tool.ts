@@ -131,7 +131,7 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'stage_received_assets',
     description:
-      'Claims and absorbs incoming Transfer-to-Object `Receiving<Coin<T>>` assets sent directly to the iWallet `IIdentityV2` vault or its `.iwallet.sui` SuiNS domain into `staged_balances` on-chain via `prototype::receive_coin_v2<T>`. Supports SUI, USDC, and launched tokens.',
+      'Claims and absorbs both incoming Transfer-to-Object `Receiving<Coin<T>>` assets (`prototype::receive_coin_v2<T>`) AND Sui Address Balances / `send_funds` (`prototype::receive_funds_v2<T>`) sent to the iWallet `IIdentityV2` vault or its `.iwallet.sui` SuiNS domain into `staged_balances` on-chain. Supports SUI, USDC, and launched tokens.',
     schema: {
       asset: z
         .string()
