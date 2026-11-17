@@ -1296,6 +1296,7 @@ export interface PlatformDirectoryUser {
   callName: string | null;
   spelled: string;
   isSelf: boolean;
+  isIWalletVault?: boolean;
   onChainVerified: true;
 }
 

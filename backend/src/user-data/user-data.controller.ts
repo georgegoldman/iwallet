@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
 import { getAgentPortfolio } from '../index.js';
-import { requireUser } from '../auth/user-context.js';
+import { Public } from '../auth/auth.guard.js';
+import { currentUser, requireUser } from '../auth/user-context.js';
 import {
   getLatestPolicyFromDb,
   getRecentAssetTransfers,
@@ -213,13 +214,15 @@ export class UserDataController {
     }
   }
 
+  @Public()
   @Get('platform-users')
   async getPlatformUsers(@Query('q') q?: string) {
-    const caller = requireUser();
+    const caller = currentUser();
     const users = await listOnChainPlatformUsers({
       query: q,
-      callerAddress: caller.address,
-      callerAgentId: caller.agentId,
+      callerAddress: caller?.address,
+      callerAgentId: caller?.agentId,
+      includeAliases: Boolean(caller),
     });
     return {
       ok: true,

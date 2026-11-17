@@ -10,6 +10,54 @@ import { buildReceiptFromStep, type ExecutionReceipt, type ToolExecutionStep } f
 import { speakSystemTts } from './speech.js';
 
 const MODEL_ID = 'gpt-4o-mini';
+const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+
+export interface PendingConfirmationState {
+  handle: string;
+  domain: string;
+  spelledLetters: string;
+  spelledSpeech: string;
+  targetAddress: string;
+  asset: string;
+  amount: string;
+  exactMatch: boolean;
+}
+
+/**
+ * Classifies short confirmation/cancellation replies so "yes" / "no" deterministically
+ * resolve an active spelled-out transfer preview without relying on LLM guesswork.
+ */
+export function extractConfirmationIntent(
+  rawInput: string,
+  pendingDomain?: string
+): 'confirm' | 'cancel' | 'other' {
+  const raw = (rawInput || '').trim().replace(/\s+/g, ' ');
+  if (!raw) return 'other';
+  if (
+    /^(?:yes|yeah|yep|yup|ya|sure|ok|okay|confirm|confirmed|correct|approved?|go ahead|proceed|send it|do it|yes please|yes send(?: it)?|yes confirm(?:ed)?)[.!?\s]*$/i.test(
+      raw
+    )
+  ) {
+    return 'confirm';
+  }
+  if (pendingDomain) {
+    const cleanDomain = pendingDomain.trim().toLowerCase();
+    const label = cleanDomain.split('.')[0] || '';
+    const lower = raw.toLowerCase();
+    if (
+      /^(?:yes|confirm|confirmed)[,\s:]+/i.test(raw) &&
+      (lower.includes(cleanDomain) || (label && lower.includes(`@${label}`)))
+    ) {
+      return 'confirm';
+    }
+  }
+  if (
+    /^(?:no|nope|nah|cancel|cancelled|stop|abort|never\s*mind|don'?t send)[.!?\s]*$/i.test(raw)
+  ) {
+    return 'cancel';
+  }
+  return 'other';
+}
 
 /**
  * AgentService (`src/agent/agent.service.ts`).
@@ -19,8 +67,44 @@ const MODEL_ID = 'gpt-4o-mini';
 @Injectable()
 export class AgentService {
   private readonly openai = new OpenAI({ apiKey: process.env.OPENROUTER_API_KEY });
+  private readonly pendingConfirmationsByUser = new Map<
+    string,
+    PendingConfirmationState & { expiresAt: number }
+  >();
 
   constructor(private readonly mcp: McpService) {}
+
+  private getUserConfirmationKey(user: AuthUser): string {
+    return (user.address || user.sub || user.gmail || '').trim().toLowerCase();
+  }
+
+  private getServerPendingConfirmation(user: AuthUser): PendingConfirmationState | null {
+    const key = this.getUserConfirmationKey(user);
+    if (!key) return null;
+    const entry = this.pendingConfirmationsByUser.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt < Date.now()) {
+      this.pendingConfirmationsByUser.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  private setServerPendingConfirmation(
+    user: AuthUser,
+    pending: PendingConfirmationState | null
+  ): void {
+    const key = this.getUserConfirmationKey(user);
+    if (!key) return;
+    if (!pending) {
+      this.pendingConfirmationsByUser.delete(key);
+      return;
+    }
+    this.pendingConfirmationsByUser.set(key, {
+      ...pending,
+      expiresAt: Date.now() + CONFIRMATION_TTL_MS,
+    });
+  }
 
   get tools() {
     return this.mcp.getTools();
@@ -99,9 +183,100 @@ export class AgentService {
     );
   }
 
+  private async finalizeTurnResponse(params: {
+    user: AuthUser;
+    steps: ToolExecutionStep[];
+    initialReply: string;
+    useSystemTts: boolean;
+  }) {
+    const { user, steps, useSystemTts } = params;
+    let reply = params.initialReply || 'Done.';
+
+    for (const s of steps) {
+      if (s.result.includes('INSUFFICIENT_IWALLET_BALANCE')) {
+        reply = s.result
+          .replace(/^Error[^:]*:\s*/i, '')
+          .replace(/^INSUFFICIENT_IWALLET_BALANCE:\s*/i, '');
+      } else if (
+        s.result.includes('Unsupported state or unable to authenticate data') ||
+        s.result.includes('does not have a unique iWallet')
+      ) {
+        reply = `I don't have an authorized iWallet ZK vault for your account yet. Please say "Create my iWallet" to provision your Agent iWallet.`;
+      }
+    }
+
+    const receipts = steps
+      .map((s) => buildReceiptFromStep(s))
+      .filter((r): r is ExecutionReceipt => r !== null);
+
+    let pendingDeposit: {
+      asset: string;
+      amount: string;
+      agentName?: string;
+      identityId?: string;
+    } | null = null;
+    let pendingConfirmation: PendingConfirmationState | null = null;
+    const pendingZkIntents: Array<Record<string, any>> = [];
+
+    for (const s of steps) {
+      try {
+        const parsed = JSON.parse(s.result);
+        if (s.tool === 'request_deposit_to_iwallet' && parsed?.status === 'ready_for_deposit') {
+          pendingDeposit = {
+            asset: String(parsed.asset || 'SUI'),
+            amount: String(parsed.amount || '0.1'),
+            agentName: parsed.agentName,
+            identityId: parsed.identityId,
+          };
+        }
+        if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.domain) {
+          pendingConfirmation = {
+            handle: String(parsed.handle || ''),
+            domain: String(parsed.domain || ''),
+            spelledLetters: String(parsed.spelledLetters || ''),
+            spelledSpeech: String(parsed.spelledSpeech || ''),
+            targetAddress: String(parsed.targetAddress || ''),
+            asset: String(parsed.asset || s.args?.asset || 'SUI'),
+            amount:
+              parsed.amount !== undefined
+                ? String(parsed.amount)
+                : s.args?.amount !== undefined
+                ? String(s.args.amount)
+                : '',
+            exactMatch: Boolean(parsed.exactMatch),
+          };
+        }
+        if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
+          pendingZkIntents.push(parsed.pendingZkIntent);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (pendingZkIntents.length > 0 || receipts.some((r) => r.type === 'TRANSFER')) {
+      pendingConfirmation = null;
+    }
+    this.setServerPendingConfirmation(user, pendingConfirmation);
+
+    if (useSystemTts) {
+      speakSystemTts(reply);
+    }
+    return {
+      reply,
+      steps,
+      receipts,
+      policyId: (await getLatestPolicyFromDb(user.address).catch(() => '')) || '',
+      pendingDeposit,
+      pendingConfirmation,
+      pendingZkIntents,
+    };
+  }
+
   /**
    * Core agent loop used by the Web Voice/Chat UI (`/api/chat`).
-   * Sends user input directly to the LLM and executes any requested MCP tools through `McpService`.
+   * Handles deterministic pending transfer confirmations ("yes" / "no") and otherwise
+   * runs the OpenRouter/OpenAI LLM loop through `McpService`.
    */
   async runAgentTurn(
     userInput: string,
@@ -112,8 +287,11 @@ export class AgentService {
         handle?: string;
         domain?: string;
         spelledLetters?: string;
+        spelledSpeech?: string;
+        targetAddress?: string;
         asset?: string;
         amount?: string;
+        exactMatch?: boolean;
       } | null;
     }
   ): Promise<{
@@ -127,19 +305,94 @@ export class AgentService {
       agentName?: string;
       identityId?: string;
     } | null;
-    pendingConfirmation?: {
-      handle: string;
-      domain: string;
-      spelledLetters: string;
-      spelledSpeech: string;
-      targetAddress: string;
-      asset: string;
-      amount: string;
-      exactMatch: boolean;
-    } | null;
+    pendingConfirmation?: PendingConfirmationState | null;
     pendingZkIntents?: Array<Record<string, any>>;
   }> {
     const user = requireUser();
+
+    const serverPending = this.getServerPendingConfirmation(user);
+    const reqPending =
+      options?.pendingConfirmation && options.pendingConfirmation.domain
+        ? {
+            handle: String(options.pendingConfirmation.handle || ''),
+            domain: String(options.pendingConfirmation.domain),
+            spelledLetters: String(options.pendingConfirmation.spelledLetters || ''),
+            spelledSpeech: String(options.pendingConfirmation.spelledSpeech || ''),
+            targetAddress: String(options.pendingConfirmation.targetAddress || ''),
+            asset: String(options.pendingConfirmation.asset || 'SUI'),
+            amount: String(options.pendingConfirmation.amount || ''),
+            exactMatch: Boolean(options.pendingConfirmation.exactMatch),
+          }
+        : null;
+    const activePending = reqPending || serverPending;
+    const confirmIntent = activePending
+      ? extractConfirmationIntent(userInput, activePending.domain)
+      : 'other';
+
+    if (activePending && confirmIntent === 'cancel') {
+      this.setServerPendingConfirmation(user, null);
+      const cancelReply = 'Transfer cancelled. Who would you like to send to instead?';
+      if (useSystemTts) speakSystemTts(cancelReply);
+      return {
+        reply: cancelReply,
+        steps: [],
+        receipts: [],
+        policyId: (await getLatestPolicyFromDb(user.address).catch(() => '')) || '',
+        pendingDeposit: null,
+        pendingConfirmation: null,
+        pendingZkIntents: [],
+      };
+    }
+
+    if (activePending && confirmIntent === 'confirm') {
+      this.setServerPendingConfirmation(user, null);
+      const sendArgs: Record<string, any> = {
+        recipientAddress: activePending.domain,
+        asset: activePending.asset || 'SUI',
+        ...(activePending.amount ? { amount: activePending.amount } : {}),
+        confirmed: true,
+      };
+      const steps: ToolExecutionStep[] = [];
+      let rawText = '';
+      await this.mcp.withUserSession(user, async (mcpSession) => {
+        const res = await mcpSession.callTool('send_asset', sendArgs);
+        rawText = res.rawText;
+        steps.push({
+          tool: 'send_asset',
+          args: sendArgs,
+          result: rawText,
+        });
+      });
+
+      let initialReply = `Confirmed ${activePending.handle || activePending.domain} (${activePending.domain}).`;
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+          initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${activePending.domain}. Prepared ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} for on-device Groth16 proving. Click Approve & Generate ZK Proof on your device.`;
+        } else if (parsed?.digest) {
+          initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${activePending.domain}.`;
+        } else if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.instruction) {
+          initialReply = String(parsed.instruction);
+        } else if (rawText.startsWith('Error')) {
+          initialReply = rawText.replace(/^Error[^:]*:\s*/i, '');
+        }
+      } catch {
+        if (rawText) initialReply = rawText;
+      }
+
+      return this.finalizeTurnResponse({
+        user,
+        steps,
+        initialReply,
+        useSystemTts,
+      });
+    }
+
+    // Any new non-confirmation message clears stale pending state before starting the turn
+    if (serverPending && confirmIntent === 'other') {
+      this.setServerPendingConfirmation(user, null);
+    }
+
     const sanitizedHistory: OpenAI.Chat.ChatCompletionMessageParam[] = (options?.history || [])
       .filter(
         (m) =>
@@ -154,17 +407,16 @@ export class AgentService {
         content: m.content.trim().slice(0, 2000),
       }));
 
-    const pc = options?.pendingConfirmation;
     const pendingConfirmNote =
-      pc && pc.domain
+      activePending && activePending.domain
         ? `\nACTIVE TRANSFER CONFIRMATION PREVIEW: You previously asked the user to confirm sending ${
-            pc.amount || ''
-          } ${pc.asset || 'SUI'} to ${pc.domain} (${pc.spelledLetters || pc.handle || pc.domain}). ` +
-          `If the user's current reply confirms ("yes", "yeah", "yep", "confirm", "correct", "go ahead", "send it", "ok"), ` +
-          `immediately call \`send_asset\` with recipientAddress="${pc.domain}", asset="${
-            pc.asset || 'SUI'
-          }", ${pc.amount ? `amount=${JSON.stringify(pc.amount)}, ` : ''}confirmed=true. ` +
-          `If the user declines ("no", "cancel"), do NOT send and instead ask who they want to send to.`
+            activePending.amount || ''
+          } ${activePending.asset || 'SUI'} to ${activePending.domain} (${
+            activePending.spelledLetters || activePending.handle || activePending.domain
+          }). ` +
+          `If the user confirms, immediately call \`send_asset\` with recipientAddress="${activePending.domain}", asset="${
+            activePending.asset || 'SUI'
+          }", ${activePending.amount ? `amount=${JSON.stringify(activePending.amount)}, ` : ''}confirmed=true.`
         : '';
 
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
@@ -219,91 +471,11 @@ export class AgentService {
       });
     }
 
-    let reply = msg?.content || 'Done.';
-    for (const s of steps) {
-      if (s.result.includes('INSUFFICIENT_IWALLET_BALANCE')) {
-        reply = s.result
-          .replace(/^Error[^:]*:\s*/i, '')
-          .replace(/^INSUFFICIENT_IWALLET_BALANCE:\s*/i, '');
-      } else if (
-        s.result.includes('Unsupported state or unable to authenticate data') ||
-        s.result.includes('does not have a unique iWallet')
-      ) {
-        reply = `I don't have an authorized iWallet ZK vault for your account yet. Please say "Create my iWallet" to provision your Agent iWallet.`;
-      }
-    }
-    const receipts = steps
-      .map((s) => buildReceiptFromStep(s))
-      .filter((r): r is ExecutionReceipt => r !== null);
-
-    let pendingDeposit: {
-      asset: string;
-      amount: string;
-      agentName?: string;
-      identityId?: string;
-    } | null = null;
-    let pendingConfirmation: {
-      handle: string;
-      domain: string;
-      spelledLetters: string;
-      spelledSpeech: string;
-      targetAddress: string;
-      asset: string;
-      amount: string;
-      exactMatch: boolean;
-    } | null = null;
-    const pendingZkIntents: Array<Record<string, any>> = [];
-    for (const s of steps) {
-      try {
-        const parsed = JSON.parse(s.result);
-        if (s.tool === 'request_deposit_to_iwallet' && parsed?.status === 'ready_for_deposit') {
-          pendingDeposit = {
-            asset: String(parsed.asset || 'SUI'),
-            amount: String(parsed.amount || '0.1'),
-            agentName: parsed.agentName,
-            identityId: parsed.identityId,
-          };
-        }
-        if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.domain) {
-          pendingConfirmation = {
-            handle: String(parsed.handle || ''),
-            domain: String(parsed.domain || ''),
-            spelledLetters: String(parsed.spelledLetters || ''),
-            spelledSpeech: String(parsed.spelledSpeech || ''),
-            targetAddress: String(parsed.targetAddress || ''),
-            asset: String(parsed.asset || s.args?.asset || 'SUI'),
-            amount:
-              parsed.amount !== undefined
-                ? String(parsed.amount)
-                : s.args?.amount !== undefined
-                ? String(s.args.amount)
-                : '',
-            exactMatch: Boolean(parsed.exactMatch),
-          };
-        }
-        if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
-          pendingZkIntents.push(parsed.pendingZkIntent);
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    if (pendingZkIntents.length > 0 || receipts.some((r) => r.type === 'TRANSFER')) {
-      pendingConfirmation = null;
-    }
-
-    if (useSystemTts) {
-      speakSystemTts(reply);
-    }
-    return {
-      reply,
+    return this.finalizeTurnResponse({
+      user,
       steps,
-      receipts,
-      policyId: (await getLatestPolicyFromDb(user.address)) || '',
-      pendingDeposit,
-      pendingConfirmation,
-      pendingZkIntents,
-    };
+      initialReply: msg?.content || 'Done.',
+      useSystemTts,
+    });
   }
 }

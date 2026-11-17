@@ -14,13 +14,15 @@ export interface PlatformName {
   name: string;
   /** Leaf label, e.g. `david` */
   label: string;
-  /** On-chain verified target address (`IIdentityV2` object ID) */
+  /** On-chain verified target address (`IIdentityV2` object ID or Sui address) */
   address: string | null;
   /** Other spoken handles for the same account (agent names, call names, pronunciations) */
   aliases: string[];
   source: string;
-  /** True only when verified live on Sui Testnet SuiNS pointing to an IIdentityV2 vault */
+  /** True only when verified live on Sui Testnet SuiNS */
   onChainVerified?: boolean;
+  /** True when the on-chain target address is a matching IIdentityV2 vault object */
+  isIWalletVault?: boolean;
 }
 
 export interface PlatformNameMatch extends PlatformName {
@@ -37,6 +39,7 @@ export interface OnChainPlatformUser {
   callName: string | null;
   spelled: string;
   isSelf: boolean;
+  isIWalletVault: boolean;
   onChainVerified: true;
 }
 
@@ -133,8 +136,8 @@ export function spellOutUsername(rawLabel: string, fullDomain?: string): Spelled
 
 /**
  * Verifies candidate platform records strictly against on-chain SuiNS records.
- * Any DB record whose `.iwallet.sui` subdomain does not resolve on-chain to a live
- * non-zero `IIdentityV2` vault is excluded.
+ * Any record whose `.iwallet.sui` subdomain does not resolve on-chain to a live
+ * non-zero Sui target address is excluded.
  */
 export async function verifyPlatformCandidatesOnChain(
   candidates: PlatformName[],
@@ -150,8 +153,7 @@ export async function verifyPlatformCandidatesOnChain(
           if (
             !onChain?.found ||
             !isValidNonZeroAddress(onChain.targetAddress) ||
-            onChain.targetAddress.toLowerCase() === ZERO_SUI_ADDRESS ||
-            !onChain.isIWalletVault
+            onChain.targetAddress.toLowerCase() === ZERO_SUI_ADDRESS
           ) {
             return null;
           }
@@ -160,6 +162,7 @@ export async function verifyPlatformCandidatesOnChain(
             name: (onChain.name || entry.name).trim().toLowerCase(),
             address: onChain.targetAddress.trim().toLowerCase(),
             onChainVerified: true,
+            isIWalletVault: Boolean(onChain.isIWalletVault),
           } satisfies PlatformName;
         } catch {
           return null;
@@ -171,6 +174,93 @@ export async function verifyPlatformCandidatesOnChain(
     }
   }
   return verified;
+}
+
+export function mergePlatformCandidates(
+  dbCandidates: PlatformName[],
+  discoveredDomainNames: string[]
+): PlatformName[] {
+  const byName = new Map<string, PlatformName>();
+  for (const c of dbCandidates) {
+    byName.set(c.name.trim().toLowerCase(), c);
+  }
+  for (const rawDomain of discoveredDomainNames) {
+    if (!isPlatformName(rawDomain)) continue;
+    const key = rawDomain.trim().toLowerCase();
+    if (byName.has(key)) continue;
+    const label = key.slice(0, -(PLATFORM_PARENT.length + 1));
+    if (!label || label.includes('.')) continue;
+    byName.set(key, {
+      name: key,
+      label,
+      address: null,
+      aliases: [],
+      source: 'suins_onchain_events',
+    });
+  }
+  return [...byName.values()];
+}
+
+async function loadOnChainSubdomainCandidatesFromGraphQL(): Promise<string[]> {
+  try {
+    const { DEFAULT_IWALLET_SUINS_PARENT_NFT_ID, ensurePlatformParentSuiNS } = await import(
+      './iwallet_zk.js'
+    );
+    let parentNftId = DEFAULT_IWALLET_SUINS_PARENT_NFT_ID;
+    if (!parentNftId || !parentNftId.startsWith('0x')) {
+      const parentInfo = await ensurePlatformParentSuiNS().catch(() => null);
+      parentNftId = parentInfo?.parentNftId || '';
+    }
+    if (!parentNftId || !parentNftId.startsWith('0x')) return [];
+
+    const gqlUrl =
+      (process.env.SUI_GRAPHQL_URL || '').trim() || 'https://graphql.testnet.sui.io/graphql';
+    const res = await fetch(gqlUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: `query SubdomainsUnderParent($id: SuiAddress!) {
+          transactions(last: 100, filter: { affectedObject: $id }) {
+            nodes {
+              effects {
+                events {
+                  nodes {
+                    contents {
+                      json
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }`,
+        variables: { id: parentNftId },
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as any;
+    const nodes = payload?.data?.transactions?.nodes;
+    if (!Array.isArray(nodes)) return [];
+
+    const escapedParent = PLATFORM_PARENT.replace(/\./g, '\\.');
+    const domainRe = new RegExp(`\\b[a-z0-9-]+\\.${escapedParent}\\b`, 'gi');
+    const found = new Set<string>();
+    for (const tx of nodes) {
+      const events = tx?.effects?.events?.nodes;
+      if (!Array.isArray(events)) continue;
+      for (const ev of events) {
+        const rawStr = JSON.stringify(ev?.contents?.json || '');
+        const matches = rawStr.match(domainRe);
+        if (matches) {
+          for (const m of matches) found.add(m.toLowerCase());
+        }
+      }
+    }
+    return [...found];
+  } catch {
+    return [];
+  }
 }
 
 async function loadCandidateSubnamesFromDb(): Promise<PlatformName[]> {
@@ -243,7 +333,16 @@ export async function listPlatformSubnames(options?: {
   }
 
   const runLoad = async (): Promise<PlatformName[]> => {
-    const candidates = options?.candidatesOverride ?? (await loadCandidateSubnamesFromDb());
+    let candidates: PlatformName[];
+    if (options?.candidatesOverride) {
+      candidates = options.candidatesOverride;
+    } else {
+      const [dbCandidates, gqlDomains] = await Promise.all([
+        loadCandidateSubnamesFromDb(),
+        loadOnChainSubdomainCandidatesFromGraphQL(),
+      ]);
+      candidates = mergePlatformCandidates(dbCandidates, gqlDomains);
+    }
     if (candidates.length === 0) return [];
     const resolveFn =
       options?.resolveFn ??
@@ -252,7 +351,7 @@ export async function listPlatformSubnames(options?: {
         return resolveSuiNSName(domain);
       });
     const verified = await verifyPlatformCandidatesOnChain(candidates, resolveFn);
-    if (!options?.resolveFn && !options?.candidatesOverride) {
+    if (!options?.resolveFn && !options?.candidatesOverride && verified.length > 0) {
       cachedOnChainSubnames = {
         expiresAt: Date.now() + PLATFORM_CACHE_TTL_MS,
         items: verified,
@@ -358,12 +457,14 @@ export async function listOnChainPlatformUsers(params?: {
   query?: string;
   callerAddress?: string;
   callerAgentId?: string;
+  includeAliases?: boolean;
   entriesOverride?: PlatformName[];
 }): Promise<OnChainPlatformUser[]> {
   const all = params?.entriesOverride ?? (await listPlatformSubnames());
   const cleanCallerAddr = (params?.callerAddress || '').trim().toLowerCase();
   const cleanCallerAgentId = (params?.callerAgentId || '').trim().toLowerCase();
   const rawQuery = (params?.query || '').trim().toLowerCase().replace(/^@+/, '');
+  const includeAliases = params?.includeAliases !== false;
 
   const users: OnChainPlatformUser[] = all
     .filter((entry): entry is PlatformName & { address: string } => isValidNonZeroAddress(entry.address))
@@ -373,10 +474,11 @@ export async function listOnChainPlatformUsers(params?: {
         (cleanCallerAgentId && addrLower === cleanCallerAgentId) ||
           (cleanCallerAddr && addrLower === cleanCallerAddr)
       );
-      const preferredCallName =
-        entry.aliases.find((a) => !a.includes('_') && extractSpokenLabel(a) === entry.label) ||
-        entry.aliases.find((a) => !a.includes('_')) ||
-        null;
+      const preferredCallName = includeAliases
+        ? entry.aliases.find((a) => !a.includes('_') && extractSpokenLabel(a) === entry.label) ||
+          entry.aliases.find((a) => !a.includes('_')) ||
+          null
+        : null;
       return {
         username: entry.label,
         handle: `@${entry.label}`,
@@ -385,6 +487,7 @@ export async function listOnChainPlatformUsers(params?: {
         callName: preferredCallName,
         spelled: spellOutUsername(entry.label, entry.name).spelledDash,
         isSelf,
+        isIWalletVault: entry.isIWalletVault !== false,
         onChainVerified: true as const,
       };
     });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   extractSpokenLabel,
   listOnChainPlatformUsers,
+  mergePlatformCandidates,
   resolvePlatformRecipient,
   spellOutUsername,
   verifyPlatformCandidatesOnChain,
@@ -11,7 +12,8 @@ import {
 import { executeTransferCoin } from './mcp/tools/transfer-coin.tool.js';
 import { sanitizeForSpeech } from './agent/receipts.js';
 import { verifyUserSuinsOnChain } from './user_data.js';
-import type { AuthUser } from './auth/user-context.js';
+import { AgentService, extractConfirmationIntent } from './agent/agent.service.js';
+import { runAsUser, type AuthUser } from './auth/user-context.js';
 
 const DAVID_VAULT = '0x1111111111111111111111111111111111111111111111111111111111111111';
 const CHINOSO_VAULT = '0x2222222222222222222222222222222222222222222222222222222222222222';
@@ -54,7 +56,7 @@ describe('Platform Username Spelling & Speech Formatting', () => {
 });
 
 describe('Strict On-Chain Username Directory & Verification', () => {
-  it('excludes DB candidates that are not verified on-chain as IIdentityV2 vaults', async () => {
+  it('merges GraphQL-discovered subdomains and keeps all valid non-zero on-chain targets', async () => {
     const dbCandidates: PlatformName[] = [
       {
         name: 'david.iwallet.sui',
@@ -70,29 +72,30 @@ describe('Strict On-Chain Username Directory & Verification', () => {
         aliases: ['Offchain'],
         source: 'user_records',
       },
-      {
-        name: 'notvault.iwallet.sui',
-        label: 'notvault',
-        address: CHINOSO_VAULT,
-        aliases: ['NotVault'],
-        source: 'user_records',
-      },
     ];
+    const merged = mergePlatformCandidates(dbCandidates, [
+      'david.iwallet.sui',
+      'georgegoldman.iwallet.sui',
+      'deleted.iwallet.sui',
+    ]);
 
-    const verified = await verifyPlatformCandidatesOnChain(dbCandidates, async (domain) => {
+    const verified = await verifyPlatformCandidatesOnChain(merged, async (domain) => {
       if (domain === 'david.iwallet.sui') {
         return { found: true, name: domain, targetAddress: DAVID_VAULT, isIWalletVault: true };
       }
-      if (domain === 'notvault.iwallet.sui') {
+      if (domain === 'georgegoldman.iwallet.sui') {
         return { found: true, name: domain, targetAddress: CHINOSO_VAULT, isIWalletVault: false };
       }
       return { found: false, name: domain, targetAddress: null, isIWalletVault: false };
     });
 
-    assert.equal(verified.length, 1);
+    assert.equal(verified.length, 2);
     assert.equal(verified[0].name, 'david.iwallet.sui');
     assert.equal(verified[0].address, DAVID_VAULT);
-    assert.equal(verified[0].onChainVerified, true);
+    assert.equal(verified[0].isIWalletVault, true);
+    assert.equal(verified[1].name, 'georgegoldman.iwallet.sui');
+    assert.equal(verified[1].address, CHINOSO_VAULT);
+    assert.equal(verified[1].isIWalletVault, false);
   });
 
   it('lists @username directory entries with .iwallet.sui domain and filters by query', async () => {
@@ -325,5 +328,100 @@ describe('Preview-First Transfer Confirmation & Execution', () => {
 
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /not registered on-chain/i);
+  });
+});
+
+describe('Deterministic Server-Side Confirmation ("yes" / "no")', () => {
+  it('classifies confirmation and cancellation replies accurately', () => {
+    assert.equal(extractConfirmationIntent('yes', 'david.iwallet.sui'), 'confirm');
+    assert.equal(extractConfirmationIntent('  Confirm! ', 'david.iwallet.sui'), 'confirm');
+    assert.equal(
+      extractConfirmationIntent('Yes, send 30 SUI to david.iwallet.sui', 'david.iwallet.sui'),
+      'confirm'
+    );
+    assert.equal(extractConfirmationIntent('cancel', 'david.iwallet.sui'), 'cancel');
+    assert.equal(extractConfirmationIntent('no', 'david.iwallet.sui'), 'cancel');
+    assert.equal(
+      extractConfirmationIntent('send 10 usdc to georgegoldman', 'david.iwallet.sui'),
+      'other'
+    );
+  });
+
+  it('executes send_asset(confirmed=true) directly on "yes" without calling OpenAI', async () => {
+    const toolCalls: Array<{ name: string; args: Record<string, any> }> = [];
+    const fakeMcp = {
+      getOpenAITools: () => [],
+      getTools: () => [],
+      withUserSession: async (_user: AuthUser, fn: (session: any) => Promise<any>) =>
+        fn({
+          callTool: async (name: string, args: Record<string, any>) => {
+            toolCalls.push({ name, args });
+            return {
+              rawText: JSON.stringify({
+                status: 'REQUIRES_CLIENT_ZK_PROOF',
+                pendingZkIntent: {
+                  intentId: 'intent-1',
+                  action: 'send_asset',
+                  asset: args.asset,
+                  amountHuman: String(args.amount),
+                  recipient: DAVID_VAULT,
+                  suinsRecipient: args.recipientAddress,
+                },
+              }),
+            };
+          },
+        }),
+    };
+
+    const agent = new AgentService(fakeMcp as any);
+    const out = await runAsUser(TEST_USER, () =>
+      agent.runAgentTurn('yes', false, {
+        pendingConfirmation: {
+          handle: '@david',
+          domain: 'david.iwallet.sui',
+          spelledLetters: 'D-A-V-I-D',
+          asset: 'SUI',
+          amount: '30',
+          exactMatch: true,
+        },
+      })
+    );
+
+    assert.equal(toolCalls.length, 1);
+    assert.equal(toolCalls[0].name, 'send_asset');
+    assert.equal(toolCalls[0].args.recipientAddress, 'david.iwallet.sui');
+    assert.equal(toolCalls[0].args.amount, '30');
+    assert.equal(toolCalls[0].args.asset, 'SUI');
+    assert.equal(toolCalls[0].args.confirmed, true);
+    assert.equal(out.pendingZkIntents?.length, 1);
+    assert.equal(out.pendingConfirmation, null);
+    assert.match(out.reply, /david\.iwallet\.sui/i);
+  });
+
+  it('cancels pending confirmation cleanly when user types "no"', async () => {
+    const fakeMcp = {
+      getOpenAITools: () => [],
+      getTools: () => [],
+      withUserSession: async () => {
+        throw new Error('Should not execute MCP tool on cancel');
+      },
+    };
+    const agent = new AgentService(fakeMcp as any);
+    const out = await runAsUser(TEST_USER, () =>
+      agent.runAgentTurn('no', false, {
+        pendingConfirmation: {
+          handle: '@david',
+          domain: 'david.iwallet.sui',
+          spelledLetters: 'D-A-V-I-D',
+          asset: 'SUI',
+          amount: '30',
+          exactMatch: true,
+        },
+      })
+    );
+
+    assert.match(out.reply, /cancelled/i);
+    assert.equal(out.pendingConfirmation, null);
+    assert.equal(out.pendingZkIntents?.length, 0);
   });
 });

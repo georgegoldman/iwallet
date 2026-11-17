@@ -644,9 +644,9 @@ const ComposerBar = React.memo(function ComposerBar({
   }, []);
 
   const updateMentionFromValue = useCallback((val: string, caret: number | null) => {
-    const pos = caret ?? val.length;
+    const pos = caret !== null && caret > 0 ? caret : val.length;
     const beforeCaret = val.slice(0, pos);
-    const match = beforeCaret.match(/(?:^|\s)@([a-zA-Z0-9._-]*)$/);
+    const match = beforeCaret.match(/(?:^|[^a-zA-Z0-9._-])@([a-zA-Z0-9._-]*)$/);
     if (!match) {
       setMentionQuery(null);
       setMentionSpan(null);
@@ -659,35 +659,42 @@ const ComposerBar = React.memo(function ComposerBar({
     setMentionIndex(0);
   }, []);
 
-  useEffect(() => {
-    if (mentionQuery === null || !isAuthenticated) return;
+  const loadDirectory = useCallback(async (force = false) => {
     const now = Date.now();
-    if (directoryCacheRef.current && now - directoryCacheRef.current.fetchedAt < 20_000) {
+    if (
+      !force &&
+      directoryCacheRef.current &&
+      directoryCacheRef.current.users.length > 0 &&
+      now - directoryCacheRef.current.fetchedAt < 20_000
+    ) {
       setMentionUsers(directoryCacheRef.current.users);
       setMentionError(null);
       return;
     }
-    let cancelled = false;
     setMentionLoading(true);
     setMentionError(null);
-    fetchPlatformUsers()
-      .then((res) => {
-        if (cancelled) return;
+    try {
+      const res = await fetchPlatformUsers();
+      if (res.users.length > 0) {
         directoryCacheRef.current = { fetchedAt: Date.now(), users: res.users };
-        setMentionUsers(res.users);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setMentionError(err instanceof Error ? err.message : 'Unable to load on-chain users');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setMentionLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mentionQuery, isAuthenticated]);
+      }
+      setMentionUsers(res.users);
+    } catch (err) {
+      setMentionError(err instanceof Error ? err.message : 'Unable to load on-chain users');
+    } finally {
+      setMentionLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDirectory(true);
+  }, [isAuthenticated, loadDirectory]);
+
+  useEffect(() => {
+    if (mentionQuery !== null) {
+      void loadDirectory(false);
+    }
+  }, [mentionQuery, loadDirectory]);
 
   const filteredMentionUsers = React.useMemo(() => {
     if (mentionQuery === null) return [];
@@ -722,29 +729,7 @@ const ComposerBar = React.memo(function ComposerBar({
     [chatInput, mentionSpan]
   );
 
-  const openMentionPicker = useCallback(async () => {
-    if (audioPermission !== 'granted') {
-      const granted = await onRequestAudio();
-      if (!granted) return;
-    }
-    const input = inputRef.current;
-    const caret = input?.selectionStart ?? chatInput.length;
-    const before = chatInput.slice(0, caret);
-    const after = chatInput.slice(caret);
-    const needsSpace = before.length > 0 && !/\s$/.test(before);
-    const prefix = needsSpace ? `${before} @` : `${before}@`;
-    const nextVal = `${prefix}${after}`;
-    setChatInput(nextVal);
-    updateMentionFromValue(nextVal, prefix.length);
-    requestAnimationFrame(() => {
-      if (inputRef.current) {
-        inputRef.current.focus();
-        inputRef.current.setSelectionRange(prefix.length, prefix.length);
-      }
-    });
-  }, [audioPermission, chatInput, onRequestAudio, updateMentionFromValue]);
-
-  const mentionOpen = mentionQuery !== null && isAuthenticated;
+  const mentionOpen = mentionQuery !== null;
 
   return (
     <form
@@ -758,11 +743,11 @@ const ComposerBar = React.memo(function ComposerBar({
             return;
           }
         }
-        if (audioPermission !== 'granted') {
-          await onRequestAudio();
-          return;
-        }
         if (!chatInput.trim()) {
+          if (audioPermission !== 'granted') {
+            await onRequestAudio();
+            return;
+          }
           onStartVoice();
           return;
         }
@@ -776,7 +761,7 @@ const ComposerBar = React.memo(function ComposerBar({
         width: '100%',
         maxWidth: 560,
         flexShrink: 0,
-        zIndex: 10,
+        zIndex: 35,
         background:
           'linear-gradient(180deg, rgba(24, 10, 4, 0.92) 0%, rgba(10, 4, 1, 0.98) 100%)',
         border: '1px solid rgba(255, 165, 90, 0.18)',
@@ -803,11 +788,11 @@ const ComposerBar = React.memo(function ComposerBar({
             padding: 10,
             boxShadow: '0 22px 60px rgba(0, 0, 0, 0.78)',
             backdropFilter: 'blur(12px)',
-            zIndex: 30,
+            zIndex: 80,
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
-            maxHeight: 250,
+            maxHeight: 'min(260px, 42dvh)',
             overflowY: 'auto',
           }}
         >
@@ -964,12 +949,10 @@ const ComposerBar = React.memo(function ComposerBar({
       <input
         ref={inputRef}
         value={chatInput}
-        onFocus={() => {
-          if (audioPermission !== 'granted') {
-            onRequestAudio();
-          }
-        }}
         onClick={(e) => {
+          updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+        }}
+        onKeyUp={(e) => {
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
         }}
         onKeyDown={(e) => {
@@ -996,20 +979,11 @@ const ComposerBar = React.memo(function ComposerBar({
           }
         }}
         onChange={(e) => {
-          if (audioPermission !== 'granted') {
-            onRequestAudio();
-            return;
-          }
           const next = e.target.value;
           setChatInput(next);
           updateMentionFromValue(next, e.target.selectionStart);
         }}
-        readOnly={audioPermission !== 'granted'}
-        placeholder={
-          audioPermission === 'granted'
-            ? `Type @ to browse .${SUINS_PARENT_DOMAIN} users (e.g. send 30 SUI to @david)`
-            : 'Authorize audio permission to use the audio field...'
-        }
+        placeholder={`Type @ to pick a .${SUINS_PARENT_DOMAIN} user (e.g. send 30 SUI to @david)`}
         style={{
           width: '100%',
           background: 'transparent',
@@ -1017,8 +991,8 @@ const ComposerBar = React.memo(function ComposerBar({
           color: '#fff7ed',
           fontSize: 14.5,
           outline: 'none',
-          cursor: audioPermission === 'granted' ? 'text' : 'pointer',
-          opacity: audioPermission === 'granted' ? 1 : 0.65,
+          cursor: 'text',
+          opacity: 1,
         }}
       />
 
@@ -1057,33 +1031,6 @@ const ComposerBar = React.memo(function ComposerBar({
             </span>
           </button>
 
-          {isAuthenticated && (
-            <button
-              type="button"
-              onClick={() => void openMentionPicker()}
-              style={{
-                height: 36,
-                padding: '0 12px',
-                borderRadius: 999,
-                background: mentionOpen ? 'rgba(255, 148, 41, 0.22)' : 'rgba(255, 255, 255, 0.06)',
-                border: mentionOpen
-                  ? '1px solid rgba(255, 148, 41, 0.55)'
-                  : '1px solid rgba(255, 255, 255, 0.12)',
-                color: mentionOpen ? '#ffedd5' : 'rgba(255, 247, 237, 0.82)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-              title={`Browse available on-chain .${SUINS_PARENT_DOMAIN} users`}
-            >
-              <span>@</span>
-              <span style={{ fontSize: 11, color: '#fdba74' }}>Users</span>
-            </button>
-          )}
-
           {fileComingSoon && (
             <span
               style={{
@@ -1120,10 +1067,10 @@ const ComposerBar = React.memo(function ComposerBar({
             overflow: 'hidden',
           }}
           title={
-            audioPermission !== 'granted'
-              ? 'Authorize Audio'
-              : chatInput.trim()
+            chatInput.trim()
               ? 'Send'
+              : audioPermission !== 'granted'
+              ? 'Authorize Audio'
               : 'Speak'
           }
         >
