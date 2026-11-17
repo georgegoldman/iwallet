@@ -136,6 +136,31 @@ export function isMatchingIWalletObjectType(objectType?: string | null): boolean
   );
 }
 
+/**
+ * Appends `iwallet::prototype::link_transaction_v2` to a PTB so sponsored or cross-protocol
+ * transactions (SuiNS, Memcoin Launchpad, Cetus, Mint NFT) remain cryptographically linked and
+ * queryable on-chain via `affectedObject: identityId` and `IdentityTxLinkedEvent`.
+ */
+export function attachIWalletTraceLink(
+  tx: Transaction,
+  identityId: string | null | undefined,
+  protocol: string,
+  action: string,
+  reference: string = ''
+): void {
+  const cleanId = (identityId || '').trim();
+  if (!/^0x[0-9a-fA-F]{16,}$/.test(cleanId)) return;
+  tx.moveCall({
+    target: `${IWALLET_PACKAGE_ID}::prototype::link_transaction_v2`,
+    arguments: [
+      tx.object(cleanId),
+      tx.pure.string(protocol),
+      tx.pure.string(action),
+      tx.pure.string(reference),
+    ],
+  });
+}
+
 export const SUI_COIN_TYPE = '0x2::sui::SUI';
 export const USDC_TESTNET_TYPE =
   '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
@@ -2888,6 +2913,8 @@ export async function registerSuiNSForIWallet(params?: {
         targetAddress: identityId,
       });
     }
+
+    attachIWalletTraceLink(tx, identityId, 'suins', 'register_subdomain', subDomain);
 
     const res = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },

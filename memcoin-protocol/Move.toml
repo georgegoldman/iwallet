@@ -1,8 +1,11 @@
 [package]
-name = "move"
+name = "memcoin_protocol"
 edition = "2024"         # edition = "legacy" to use legacy (pre-2024) Move
 # license = ""           # e.g., "MIT", "GPL", "Apache 2.0"
 # authors = ["..."]      # e.g., ["Joe Smith (joesmith@noemail.com)", "John Snow (johnsnow@noemail.com)"]
+
+[addresses]
+memcoin_protocol = "0x0"
 
 [dependencies]
 cetus_clmm = { git = "https://github.com/CetusProtocol/cetus-contracts.git", subdir = "packages/cetus_clmm", rev = "testnet-v0.0.2", override = true }

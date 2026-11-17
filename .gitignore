@@ -75,5 +75,5 @@ tsconfig.tsbuildinfo
 **/build_dir/
 **/target/
 seal_policy/build/
-move/build/
-move/obj_output
+iwallet-protocol/build/
+memcoin-protocol/build/

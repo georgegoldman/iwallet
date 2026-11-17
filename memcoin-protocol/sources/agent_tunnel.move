@@ -1,8 +1,10 @@
-module 0x0::agent_tunnel;
+module memcoin_protocol::agent_tunnel;
 
+use std::string::{Self, String};
 use sui::coin::{Self, Coin, TreasuryCap};
 use sui::sui::SUI;
 use sui::balance::Balance;
+use sui::event;
 
 /// Hardcoded Graduation Target: 500 SUI (500 * 10^9 MIST)
 const GRADUATION_TARGET_MIST: u64 = 500_000_000_000;
@@ -23,6 +25,30 @@ public struct BondingCurveTunnel<phantom T> has key {
     is_graduated: bool,
 }
 
+public struct TunnelOpenedEvent has copy, drop {
+    tunnel_id: address,
+    agent_pub_key: vector<u8>,
+    sui_amount: u64,
+    token_amount: u64,
+}
+
+public struct TunnelTradeEvent has copy, drop {
+    tunnel_id: address,
+    side: String,
+    sui_amount: u64,
+    token_amount: u64,
+    reserve_sui: u64,
+    reserve_tokens: u64,
+    is_graduated: bool,
+}
+
+public struct TunnelClosedEvent has copy, drop {
+    tunnel_id: address,
+    settlement_address: address,
+    sui_amount: u64,
+    token_amount: u64,
+}
+
 /// Opens the tunnel for a NEW dynamically created coin
 public fun open_tunnel<T>(
     agent_key: vector<u8>,
@@ -32,6 +58,8 @@ public fun open_tunnel<T>(
 ) {
     // 1. Mint the exact total supply required for the bonding curve using the cap
     let total_supply = coin::mint(&mut treasury_cap, 1_000_000_000_000_000, ctx);
+    let sui_amount = sui_funding.value();
+    let token_amount = total_supply.value();
 
     // 2. THE RUG-PULL PREVENTION:
     // We instantly destroy the TreasuryCap by sending it to a dead address.
@@ -39,13 +67,22 @@ public fun open_tunnel<T>(
     transfer::public_transfer(treasury_cap, @0x0);
 
     // 3. Escrow the funds in the generic tunnel
+    let id = object::new(ctx);
+    let tunnel_id = id.uid_to_address();
     let tunnel = BondingCurveTunnel<T> {
-        id: object::new(ctx),
+        id,
         agent_pub_key: agent_key,
         locked_sui: sui_funding.into_balance(),
         locked_tokens: total_supply.into_balance(),
         is_graduated: false,
     };
+
+    event::emit(TunnelOpenedEvent {
+        tunnel_id,
+        agent_pub_key: agent_key,
+        sui_amount,
+        token_amount,
+    });
 
     transfer::share_object(tunnel);
 }
@@ -78,6 +115,16 @@ public fun buy_from_curve<T>(
         tunnel.is_graduated = true;
     };
 
+    event::emit(TunnelTradeEvent {
+        tunnel_id: tunnel.id.uid_to_address(),
+        side: string::utf8(b"BUY"),
+        sui_amount: sui_in,
+        token_amount: tokens_out,
+        reserve_sui: tunnel.locked_sui.value(),
+        reserve_tokens: tunnel.locked_tokens.value(),
+        is_graduated: tunnel.is_graduated,
+    });
+
     coin::from_balance(bought_balance, ctx)
 }
 
@@ -102,6 +149,16 @@ public fun sell_to_curve<T>(
 
     tunnel.locked_tokens.join(tokens_in_coin.into_balance());
     let payout_sui = tunnel.locked_sui.split(sui_out);
+
+    event::emit(TunnelTradeEvent {
+        tunnel_id: tunnel.id.uid_to_address(),
+        side: string::utf8(b"SELL"),
+        sui_amount: sui_out,
+        token_amount: tokens_in,
+        reserve_sui: tunnel.locked_sui.value(),
+        reserve_tokens: tunnel.locked_tokens.value(),
+        is_graduated: tunnel.is_graduated,
+    });
 
     coin::from_balance(payout_sui, ctx)
 }
@@ -138,12 +195,22 @@ public fun close_tunnel<T>(
         locked_tokens,
         is_graduated: _,
     } = tunnel;
+    let tunnel_id = id.uid_to_address();
+    let sui_amount = locked_sui.value();
+    let token_amount = locked_tokens.value();
 
     let sui_coin = coin::from_balance(locked_sui, ctx);
     let token_coin = coin::from_balance(locked_tokens, ctx);
 
     transfer::public_transfer(sui_coin, agent_address);
     transfer::public_transfer(token_coin, agent_address);
+
+    event::emit(TunnelClosedEvent {
+        tunnel_id,
+        settlement_address: agent_address,
+        sui_amount,
+        token_amount,
+    });
 
     id.delete();
 }

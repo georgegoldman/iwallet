@@ -1,15 +1,16 @@
-module 0x0::cetus_graduation;
+module memcoin_protocol::cetus_graduation;
 
 use std::string;
 use sui::balance::Balance;
 use sui::coin::{Self, Coin};
 use sui::sui::SUI;
 use sui::clock::Clock;
+use sui::event;
 use cetus_clmm::config::GlobalConfig;
 use cetus_clmm::factory::{Self, Pools};
 use cetus_clmm::pool::{Self, Pool};
 use cetus_clmm::position::Position;
-use 0x0::agent_tunnel::{Self, BondingCurveTunnel};
+use memcoin_protocol::agent_tunnel::{Self, BondingCurveTunnel};
 
 /// A secure on-chain escrow.
 /// It holds the funds securely between the Pool Creation PTB and the Liquidity PTB.
@@ -17,6 +18,18 @@ public struct GraduationVault<phantom T> has key {
     id: UID,
     sui_reserves: Balance<SUI>,
     token_reserves: Balance<T>,
+}
+
+public struct GraduationInitiatedEvent has copy, drop {
+    vault_id: address,
+    sui_reserves: u64,
+    token_reserves: u64,
+}
+
+public struct GraduationExecutedEvent has copy, drop {
+    vault_id: address,
+    sui_added: u64,
+    tokens_added: u64,
 }
 
 /// STEP A (Direct From Graduated Tunnel): Unpacks a graduated BondingCurveTunnel (>= 500 SUI),
@@ -57,11 +70,21 @@ public fun initiate_graduation<T>(
 
     // 2. THE FIX: Lock the reserves in the Graduation Vault.
     // The agent does NOT get the money back. It is trapped here.
+    let sui_reserves_val = sui_reserves.value();
+    let token_reserves_val = token_reserves.value();
+    let id = object::new(ctx);
+    let vault_id = id.uid_to_address();
     let vault = GraduationVault<T> {
-        id: object::new(ctx),
+        id,
         sui_reserves: coin::into_balance(sui_reserves),
         token_reserves: coin::into_balance(token_reserves),
     };
+
+    event::emit(GraduationInitiatedEvent {
+        vault_id,
+        sui_reserves: sui_reserves_val,
+        token_reserves: token_reserves_val,
+    });
 
     // Share the vault so the agent can access it in the next block
     transfer::share_object(vault);
@@ -83,6 +106,7 @@ public fun execute_graduation<T>(
         mut sui_reserves,
         mut token_reserves,
     } = vault;
+    let vault_id = id.uid_to_address();
 
     // 2. Inject the funds directly into the Cetus Pool via flash-receipt pattern
     let receipt = pool::add_liquidity_fix_coin<SUI, T>(
@@ -105,6 +129,12 @@ public fun execute_graduation<T>(
         balance_b,
         receipt,
     );
+
+    event::emit(GraduationExecutedEvent {
+        vault_id,
+        sui_added: amount_need_sui,
+        tokens_added: amount_need_token,
+    });
 
     // 3. THE ANTI-RUG MECHANISM
     // Freeze the Position NFT forever. The liquidity is permanently locked.

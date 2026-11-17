@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { Transaction } from '@mysten/sui/transactions';
 import {
-  agentKeypair,
-  agentAddress,
+  attachIWalletTraceLink,
   client,
   findIWalletAgentStrict,
   resolveSuiNSName,
+  sponsorAndSignTransaction,
 } from '../../index.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
@@ -42,7 +42,6 @@ export const MINT_NFT_TOOLS: McpToolDefinition<any>[] = [
         }
 
         const tx = new Transaction();
-        tx.setSender(agentAddress);
         // Mint a display-annotated Sui Object / NFT badge and transfer to the Agent iWallet vault
         const [nft] = tx.moveCall({
           target: '0x2::object::new',
@@ -55,9 +54,9 @@ export const MINT_NFT_TOOLS: McpToolDefinition<any>[] = [
         const [badgeCoin] = tx.splitCoins(tx.gas, [tx.pure.u64(1_000n)]);
         tx.transferObjects([badgeCoin], tx.pure.address(targetRecipient));
 
-        const execRes = await client.signAndExecuteTransaction({
-          signer: agentKeypair,
-          transaction: tx,
+        attachIWalletTraceLink(tx, activeIWallet?.identity_id, 'iwallet', 'mint_nft', name);
+
+        const execRes = await sponsorAndSignTransaction(tx, {
           include: { effects: true, objectTypes: true },
         });
         await client.waitForTransaction({ result: execRes });

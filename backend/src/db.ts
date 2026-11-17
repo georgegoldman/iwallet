@@ -32,8 +32,8 @@ const DEFAULT_PROTOCOL_OBJECTS: Array<{ key: string; object_id: string; descript
     key: 'launchpad_package_id',
     object_id:
       process.env.LAUNCHPAD_PACKAGE_ID ||
-      '0x478f437dc429e9dd10a0a41ce6d26b16c699c8a007b0a0a921e644a2a5732601',
-    description: 'Deployed iWallet Launchpad & BondingCurveTunnel Move Package ID on Sui Testnet',
+      '0xda37b7d5ea23bc412c0035c0a794b1edce7ba7f3ff3cbdabe83f162a0172e160',
+    description: 'Published memcoin_protocol Move Package ID (agent_policy, agent_tunnel, cetus_graduation) on Sui Testnet',
   },
   {
     key: 'cetus_global_config_id',

@@ -40,6 +40,7 @@ import {
     IWALLET_STRUCT_PACKAGE_ID,
     USDC_TESTNET_TYPE,
     resolveIWalletCoinType,
+    attachIWalletTraceLink,
 } from './iwallet_zk.js';
 import {
     gasStationClient,
@@ -90,16 +91,36 @@ export {
     IWALLET_STRUCT_PACKAGE_ID,
     USDC_TESTNET_TYPE,
     resolveIWalletCoinType,
+    attachIWalletTraceLink,
     selectGasCoinInMist,
     sponsorAndSignTransaction,
     GasStationService,
 };
 
-// Pulled dynamically from SQLite protocol_objects table (with fallback default)
-export const LAUNCHPAD_PACKAGE_ID = await getProtocolObjectId(
-    'launchpad_package_id',
-    '0x478f437dc429e9dd10a0a41ce6d26b16c699c8a007b0a0a921e644a2a5732601'
-);
+const DEFAULT_MEMCOIN_PACKAGE_ID = '0xda37b7d5ea23bc412c0035c0a794b1edce7ba7f3ff3cbdabe83f162a0172e160';
+
+// Pulled dynamically from env or Supabase protocol_objects table (with fallback default)
+export const LAUNCHPAD_PACKAGE_ID =
+    (process.env.LAUNCHPAD_PACKAGE_ID || '').trim() ||
+    (await getProtocolObjectId('launchpad_package_id', DEFAULT_MEMCOIN_PACKAGE_ID));
+
+export async function resolveMemcoinPackageForObject(
+    objectId?: string | null,
+    fallbackPackageId: string = LAUNCHPAD_PACKAGE_ID
+): Promise<string> {
+    if (!objectId || !objectId.startsWith('0x')) return fallbackPackageId;
+    try {
+        const obj = await client.getObject({ objectId });
+        const typeStr = (obj as any)?.object?.type || (obj as any)?.data?.type || '';
+        const pkgPrefix = typeof typeStr === 'string' ? typeStr.split('::')[0] : '';
+        if (pkgPrefix && /^0x[0-9a-fA-F]{16,}$/.test(pkgPrefix)) {
+            return pkgPrefix;
+        }
+    } catch {
+        // Fallback to active LAUNCHPAD_PACKAGE_ID
+    }
+    return fallbackPackageId;
+}
 export const CETUS_GLOBAL_CONFIG_ID = await getProtocolObjectId(
     'cetus_global_config_id',
     '0x9774e359588ead122af1c7e7f64e14ade261cfeecdb5d0eb4a5b3b4c8ab8bd3e'
@@ -184,19 +205,23 @@ export async function launchAndTunnel(
  */
 export async function closeTunnel(tunnelObjectId: string, coinType: string) {
     console.error(`\n🛑 Closing Tunnel: ${tunnelObjectId}...`);
-    const portfolio = await getIWalletVaultPortfolio().catch(() => null);
+    const [portfolio, pkgId] = await Promise.all([
+        getIWalletVaultPortfolio().catch(() => null),
+        resolveMemcoinPackageForObject(tunnelObjectId),
+    ]);
     const settlementAddress = portfolio?.identityId || agentAddress;
     const closeTx = new Transaction();
 
     // Call the Move function that unpacks the shared object by value
     closeTx.moveCall({
-        target: `${LAUNCHPAD_PACKAGE_ID}::agent_tunnel::close_tunnel`,
+        target: `${pkgId}::agent_tunnel::close_tunnel`,
         typeArguments: [coinType],
         arguments: [
             closeTx.object(tunnelObjectId),          // Passed by value to trigger deletion
             closeTx.pure.address(settlementAddress)  // Sent back to user's IIdentityV2 shared vault
         ]
     });
+    attachIWalletTraceLink(closeTx, portfolio?.identityId, 'memcoin', 'close_tunnel', `${coinType} (${tunnelObjectId})`);
 
     const closeResult = await sponsorAndSignTransaction(closeTx);
 
@@ -225,6 +250,7 @@ export async function closeTunnel(tunnelObjectId: string, coinType: string) {
  */
 export async function createRiskPolicy(maxExposureMist: string | number | bigint) {
     console.error(`\n🛡️ Creating AgentPolicy with max exposure: ${maxExposureMist} MIST...`);
+    const portfolio = await getIWalletVaultPortfolio().catch(() => null);
     const tx = new Transaction();
 
     const [policy] = tx.moveCall({
@@ -240,6 +266,7 @@ export async function createRiskPolicy(maxExposureMist: string | number | bigint
         typeArguments: [`${LAUNCHPAD_PACKAGE_ID}::agent_policy::AgentPolicy`],
         arguments: [policy],
     });
+    attachIWalletTraceLink(tx, portfolio?.identityId, 'memcoin', 'create_risk_policy', String(maxExposureMist));
 
     const result = await sponsorAndSignTransaction(tx, {
         include: {
@@ -435,15 +462,20 @@ export async function verifyAgentPolicyOwnership(
  */
 export async function validateAgentTrade(policyObjectId: string, tradeAmountMist: string | number | bigint) {
     console.error(`\n🔍 Validating trade of ${tradeAmountMist} MIST against policy ${policyObjectId}...`);
+    const [portfolio, pkgId] = await Promise.all([
+        getIWalletVaultPortfolio().catch(() => null),
+        resolveMemcoinPackageForObject(policyObjectId),
+    ]);
     const tx = new Transaction();
 
     tx.moveCall({
-        target: `${LAUNCHPAD_PACKAGE_ID}::agent_policy::validate_agent_trade`,
+        target: `${pkgId}::agent_policy::validate_agent_trade`,
         arguments: [
             tx.object(policyObjectId),
             tx.pure.u64(BigInt(tradeAmountMist)),
         ],
     });
+    attachIWalletTraceLink(tx, portfolio?.identityId, 'memcoin', 'validate_agent_trade', `${policyObjectId}:${tradeAmountMist}`);
 
     const result = await sponsorAndSignTransaction(tx);
 
@@ -472,6 +504,7 @@ export async function initiateGraduation(
     tokenReservesObjectId: string
 ) {
     console.error(`\n🎓 Initiating Cetus Graduation (Step A) for ${coinType}...`);
+    const portfolio = await getIWalletVaultPortfolio().catch(() => null);
     const tx = new Transaction();
 
     tx.moveCall({
@@ -485,6 +518,7 @@ export async function initiateGraduation(
             tx.object('0x6'), // Sui System Clock
         ],
     });
+    attachIWalletTraceLink(tx, portfolio?.identityId, 'memcoin', 'initiate_graduation', coinType);
 
     const result = await sponsorAndSignTransaction(tx, {
         include: {
@@ -532,10 +566,14 @@ export async function executeGraduation(
     positionNftId: string
 ) {
     console.error(`\n🔒 Executing Cetus Graduation Liquidity Lock (Step B) for ${coinType}...`);
+    const [portfolio, pkgId] = await Promise.all([
+        getIWalletVaultPortfolio().catch(() => null),
+        resolveMemcoinPackageForObject(graduationVaultId),
+    ]);
     const tx = new Transaction();
 
     tx.moveCall({
-        target: `${LAUNCHPAD_PACKAGE_ID}::cetus_graduation::execute_graduation`,
+        target: `${pkgId}::cetus_graduation::execute_graduation`,
         typeArguments: [coinType],
         arguments: [
             tx.object(cetusGlobalConfigId),
@@ -545,6 +583,7 @@ export async function executeGraduation(
             tx.object('0x6'), // Sui System Clock
         ],
     });
+    attachIWalletTraceLink(tx, portfolio?.identityId, 'memcoin', 'execute_graduation', `${coinType} (${graduationVaultId})`);
 
     const result = await sponsorAndSignTransaction(tx);
 
@@ -619,10 +658,14 @@ export async function graduateTunnelToVault(
     tunnelObjectId: string
 ) {
     console.error(`\n🎓 Graduating BondingCurveTunnel (${tunnelObjectId}) to Cetus Pool & GraduationVault...`);
+    const [portfolio, pkgId] = await Promise.all([
+        getIWalletVaultPortfolio().catch(() => null),
+        resolveMemcoinPackageForObject(tunnelObjectId),
+    ]);
     const tx = new Transaction();
 
     tx.moveCall({
-        target: `${LAUNCHPAD_PACKAGE_ID}::cetus_graduation::graduate_tunnel_to_vault`,
+        target: `${pkgId}::cetus_graduation::graduate_tunnel_to_vault`,
         typeArguments: [coinType],
         arguments: [
             tx.object(cetusGlobalConfigId),
@@ -631,6 +674,7 @@ export async function graduateTunnelToVault(
             tx.object('0x6'),
         ],
     });
+    attachIWalletTraceLink(tx, portfolio?.identityId, 'memcoin', 'graduate_tunnel_to_vault', `${coinType} (${tunnelObjectId})`);
 
     const result = await sponsorAndSignTransaction(tx, {
         include: {

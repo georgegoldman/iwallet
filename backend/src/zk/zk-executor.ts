@@ -9,6 +9,7 @@ import {
 import {
   IWALLET_PACKAGE_ID,
   assembleIWalletZkWithdrawalWithClientProof,
+  attachIWalletTraceLink,
   buildIWalletZkWithdrawalInTx,
   getAgentCustodyMode,
   getIWalletVaultPortfolio,
@@ -22,7 +23,7 @@ import {
   saveLaunchedTokenToDb,
   updateTokenLastBoughtCoin,
 } from '../db.js';
-import { compileDynamicToken } from '../index.js';
+import { compileDynamicToken, resolveMemcoinPackageForObject } from '../index.js';
 import { markZkIntentRedeemed, verifySignedZkIntentToken } from './zk-intent.js';
 
 export interface ClientProofSubmission {
@@ -31,11 +32,13 @@ export interface ClientProofSubmission {
   publicInputsBytesHex: string;
 }
 
-async function resolveLaunchpadPackageId(): Promise<string> {
-  return getProtocolObjectId(
-    'launchpad_package_id',
-    '0x478f437dc429e9dd10a0a41ce6d26b16c699c8a007b0a0a921e644a2a5732601'
-  );
+const DEFAULT_MEMCOIN_PACKAGE_ID = '0xda37b7d5ea23bc412c0035c0a794b1edce7ba7f3ff3cbdabe83f162a0172e160';
+
+async function resolveLaunchpadPackageId(objectId?: string | null): Promise<string> {
+  const activePkg =
+    (process.env.LAUNCHPAD_PACKAGE_ID || '').trim() ||
+    (await getProtocolObjectId('launchpad_package_id', DEFAULT_MEMCOIN_PACKAGE_ID));
+  return objectId ? resolveMemcoinPackageForObject(objectId, activePkg) : activePkg;
 }
 
 export async function finalizeLaunchAndTunnelTx(params: {
@@ -183,6 +186,7 @@ export async function prepareOrExecuteLaunchAndTunnel(
   const publishTx = new Transaction();
   const [upgradeCap] = publishTx.publish({ modules, dependencies });
   publishTx.transferObjects([upgradeCap], '0x0');
+  attachIWalletTraceLink(publishTx, preflightPortfolio.identityId, 'memcoin', 'publish_token', tokenSymbol);
 
   const publishResult = await sponsorAndSignTransaction(publishTx, {
     include: { effects: true, objectTypes: true },
@@ -271,7 +275,7 @@ export async function prepareOrExecuteBuyFromCurve(
     }
   }
 
-  const launchpadPackageId = await resolveLaunchpadPackageId();
+  const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
   const tx = new Transaction();
   const zkRes = clientProof
     ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
@@ -384,7 +388,7 @@ export async function prepareOrExecuteSellToCurve(
     }
   }
 
-  const launchpadPackageId = await resolveLaunchpadPackageId();
+  const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
   const tx = new Transaction();
   const zkRes = clientProof
     ? await assembleIWalletZkWithdrawalWithClientProof(tx, {

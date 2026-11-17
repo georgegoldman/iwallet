@@ -85,6 +85,7 @@ export class AgentService {
       '`), the Agent `IIdentityV2` object address (`' +
       (userIWallet?.identity_id || '0x...') +
       '`), and the balances inside the Agent iWallet (`sui.formattedBalance`, `usdc.formattedBalance`, and `tokens`). ' +
+      '- ON-CHAIN TRANSACTION HISTORY (`get_iwallet_onchain_history`): Whenever the user asks for their transaction history, recent activity, past transfers, deposits, SuiNS renames, sweeps, or launched/traded tokens on-chain, call `get_iwallet_onchain_history` (pass `fetchAll: true` when they ask for all/complete history), then summarize the chronological timeline clearly in natural language (remember: never read raw hashes or URLs aloud; the On-Chain History Receipt card displays all digests and Suiscan links on screen). ' +
       'CRITICAL RESPONSE STYLE FOR VOICE & UI: ' +
       '1) The TTS voice engine automatically strips `0x...` hex strings before speaking aloud, so any `0x...` address you include in your text response will be shown as a string on screen without being read out loud by voice! ' +
       `2) When the user asks for their iWallet address, SuiNS name, deposit address, or balance, start your response with a clean spoken sentence like "Here is your iWallet balance." followed by the \`.${parentDom}\` SuiNS name and the full \`0x...\` iWallet \`IIdentityV2\` address string (\`identityId\`) on screen. ` +

@@ -823,5 +823,38 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
+  if (step.tool === 'get_iwallet_onchain_history' && Array.isArray(parsed.transactions)) {
+    const txs = parsed.transactions as Array<Record<string, any>>;
+    const vaultId = String(parsed.identityId || '');
+    const suinsLabel = parsed.suinsName ? `${parsed.suinsName} • ` : '';
+    return {
+      type: 'OTHER',
+      title: `On-Chain iWallet History (${txs.length} Tx)`,
+      subtitle: `${suinsLabel}Sui Testnet GraphQL audit for ${vaultId ? `${vaultId.slice(0, 8)}...${vaultId.slice(-4)}` : 'IIdentityV2'}`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: txs.slice(0, 8).map((t) => String(t.summary || `${t.protocol}: ${t.action}`)),
+      metrics: [
+        { label: 'Transactions', value: `${txs.length} Found` },
+        { label: 'Fetched', value: String(parsed.totalFetched ?? txs.length) },
+        { label: 'Has More', value: parsed.hasMoreOnChain ? 'Yes' : 'Complete ✓' },
+      ],
+      transactions: txs.slice(0, 20).map((t) => ({
+        label: String(t.summary || `${t.protocol}:${t.action}`),
+        digest: String(t.digest || ''),
+        suiscanUrl: String(t.suiscanUrl || `https://suiscan.xyz/testnet/tx/${t.digest}`),
+      })),
+      objects: vaultId
+        ? [
+            {
+              label: `iWallet IIdentityV2 Vault`,
+              id: vaultId,
+              suiscanUrl: `https://suiscan.xyz/testnet/object/${vaultId}`,
+            },
+          ]
+        : [],
+    };
+  }
+
   return null;
 }

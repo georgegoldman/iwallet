@@ -33,6 +33,7 @@ import {
   IWALLET_PACKAGE_ID,
   PLATFORM_SUINS_PARENT_DOMAIN,
   SUI_COIN_TYPE,
+  attachIWalletTraceLink,
   ensurePlatformParentSuiNS,
   fetchOnChainIWalletForAddress,
   findOwnedSubdomainWrapperId,
@@ -720,6 +721,8 @@ export async function renameIWalletUsernameForUser(params: {
       });
     }
 
+    attachIWalletTraceLink(tx, ctx.identityId, 'suins', 'rename_username', newSubDomain);
+
     const res = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },
     });
@@ -822,28 +825,33 @@ export async function deleteIWalletAgentForUser(params: {
   redeemedJtis.set(challenge.jti, Date.now() + CHALLENGE_TTL_SECONDS * 1000);
 
   let txDigest = '';
+  const tx = new Transaction();
   if (ctx.currentSuins) {
     const parentInfo = await ensurePlatformParentSuiNS();
-    const tx = new Transaction();
-    const removed = await appendSubdomainRemovalToTx({
+    await appendSubdomainRemovalToTx({
       tx,
       subDomain: ctx.currentSuins,
       parentNftId: parentInfo.parentNftId,
       expectedTargetId: ctx.identityId,
     });
-    if (removed) {
-      const res = await sponsorAndSignTransaction(tx, {
-        include: { effects: true, objectTypes: true },
-      });
-      if (res.$kind === 'FailedTransaction') {
-        throw new Error(
-          `SuiNS subdomain deletion failed on-chain: ${res.FailedTransaction.status.error?.message || 'unknown error'}`
-        );
-      }
-      await client.waitForTransaction({ result: res });
-      txDigest = res.Transaction.digest;
-    }
   }
+  attachIWalletTraceLink(
+    tx,
+    ctx.identityId,
+    'suins',
+    'delete_agent',
+    ctx.currentSuins || ctx.identityId
+  );
+  const res = await sponsorAndSignTransaction(tx, {
+    include: { effects: true, objectTypes: true },
+  });
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `Agent deletion trace/SuiNS transaction failed on-chain: ${res.FailedTransaction.status.error?.message || 'unknown error'}`
+    );
+  }
+  await client.waitForTransaction({ result: res });
+  txDigest = res.Transaction.digest;
 
   const agentInternalName = ctx.agentRow?.agent_name || ctx.onChain.name;
   await deleteProtocolObjectKeys([

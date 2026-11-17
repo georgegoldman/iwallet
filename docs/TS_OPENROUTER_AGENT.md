@@ -46,11 +46,11 @@ flowchart LR
 * **How it works**: An AI agent simply issues a natural-language tool call like *"Launch a meme coin called $PEPE."* Behind the scenes, `compileDynamicToken` and `launchAndTunnel` inject the token metadata into Move templates, compile bytecode in milliseconds, publish the package to Sui, and immediately burn both the `UpgradeCap` and `TreasuryCap` to `@0x0` so the supply can never be inflated.
 
 ### 2. The High-Frequency Tunnel (The Speed)
-* **File**: [`move/sources/agent_tunnel.move`](./move/sources/agent_tunnel.move)
+* **File**: [`memcoin-protocol/sources/agent_tunnel.move`](./memcoin-protocol/sources/agent_tunnel.move)
 * **How it works**: Rather than executing every micro-trade on-chain, `open_tunnel` locks initial SUI funding and the entire token supply inside a generic `BondingCurveTunnel<T>` state channel. The AI can execute **10,000+ trades per second off-chain with zero gas fees**. When trading finishes, `close_tunnel` unpacks the shared object by value, settles the final balances on-chain, and reclaims the Sui storage rebate.
 
 ### 3. The Un-Ruggable Guardrails (The Safety)
-* **Files**: [`move/sources/agent_policy.move`](./move/sources/agent_policy.move), [`move/sources/cetus_graduation.move`](./move/sources/cetus_graduation.move)
+* **Files**: [`memcoin-protocol/sources/agent_policy.move`](./memcoin-protocol/sources/agent_policy.move), [`memcoin-protocol/sources/cetus_graduation.move`](./memcoin-protocol/sources/cetus_graduation.move)
 * **How it works**:
   * **Mathematical Spending Caps (`AgentPolicy`)**: `create_risk_policy` and `validate_agent_trade` enforce a strict `max_sui_exposure` limit at the Move VM level. Even if the AI hallucinates, any trade exceeding the human-defined cap aborts on-chain (`EExceedsRiskLimit`).
   * **Zero-Custody DEX Graduation (`GraduationVault<T>`)**: When a token graduates to **Cetus CLMM**, `initiate_graduation` spawns the pool and traps the SUI and token reserves inside an on-chain `GraduationVault<T>`—the agent never touches the raw coins. In Step B, `execute_graduation` injects the liquidity into Cetus using its flash-receipt pattern (`add_liquidity_fix_coin` → `repay_add_liquidity`) and **permanently freezes the Cetus `Position` NFT** (`transfer::public_freeze_object`), making liquidity 100% un-ruggable.

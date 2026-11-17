@@ -34,7 +34,7 @@ use_environment = "testnet"
 manifest_digest = "7AFB66695545775FBFBB2D3078ADFD084244D5002392E837FDE21D9EA1C6D01C"
 deps = { MoveStdlib = "MoveStdlib" }
 
-[pinned.testnet.move]
+[pinned.testnet.memcoin_protocol]
 source = { root = true }
 use_environment = "testnet"
 manifest_digest = "01B68A106C04E0C8E197E38036CDEDDD00921A4B0149FDCA1C62BC678BD52684"

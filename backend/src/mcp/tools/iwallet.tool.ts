@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { findPlatformNameMatches, listPlatformSubnames } from '../../suins_match.js';
+import { fetchIWalletOnChainHistory } from '../../account/onchain-history.js';
 import {
   IWALLET_PACKAGE_ID,
   getAgentPortfolio,
@@ -284,6 +285,73 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
         return asText(result);
       } catch (error) {
         return asError('Error provisioning unique iWallet account', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'get_iwallet_onchain_history',
+    description:
+      'Queries Sui Testnet GraphQL directly for every on-chain transaction linked to or affecting the user iWallet (`IIdentityV2` object ID), including ZK Groth16 spends (`AgentExecutionEvent`), Vault deposits (`VaultDepositEvent`), Passkey sweeps (`OwnerWithdrawEvent`), SuiNS registrations/renames/deletions, NFT mints, and Memcoin Launchpad transactions linked via `link_transaction_v2` (`IdentityTxLinkedEvent`). Set `fetchAll: true` when the user asks for all/complete transaction history.',
+    schema: {
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .default(20)
+        .describe('Maximum recent transactions to fetch (ignored if fetchAll is true; default 20)'),
+      fetchAll: z
+        .boolean()
+        .default(false)
+        .describe('Set to true when the user asks for all/complete on-chain transaction history (up to 200 most recent transactions)'),
+      protocol: z
+        .string()
+        .optional()
+        .describe('Optional filter by protocol (e.g. "iwallet", "suins", "memcoin", "external_transfer")'),
+      action: z
+        .string()
+        .optional()
+        .describe('Optional substring filter by action (e.g. "withdraw", "deposit", "rename", "launch", "publish", "close")'),
+      identityId: z
+        .string()
+        .optional()
+        .describe('Optional explicit IIdentityV2 object ID or .iwallet.sui name (defaults to the authenticated user active iWallet)'),
+    },
+    handler: async ({ limit, fetchAll, protocol, action, identityId }, user) => {
+      try {
+        let resolvedId = (identityId || '').trim();
+        if (resolvedId && !resolvedId.startsWith('0x')) {
+          const resolvedSuins = await resolveSuiNSName(resolvedId).catch(() => null);
+          if (resolvedSuins?.found && resolvedSuins.targetAddress) {
+            resolvedId = resolvedSuins.targetAddress;
+          }
+        }
+        const activeIWallet = await findIWalletAgentStrict(user.address || user.gmail).catch(() => null);
+        if (!resolvedId) {
+          resolvedId = activeIWallet?.identity_id || '';
+        }
+        if (!resolvedId) {
+          throw new Error(
+            'No active iWallet IIdentityV2 found for your account yet. Complete Passkey onboarding first or provide an identityId.'
+          );
+        }
+
+        const history = await fetchIWalletOnChainHistory({
+          identityId: resolvedId,
+          limit,
+          fetchAll,
+          protocol,
+          action,
+        });
+
+        return asText({
+          ...history,
+          agentName: activeIWallet?.name || null,
+          suinsName: activeIWallet?.suins_name || null,
+        });
+      } catch (error) {
+        return asError('Error fetching on-chain iWallet transaction history', error);
       }
     },
   }),
