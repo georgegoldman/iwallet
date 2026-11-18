@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Transaction } from '@mysten/sui/transactions';
 import RustThreeOrb from './RustThreeOrb';
@@ -4418,8 +4419,31 @@ export default function TransactStudio({
           </svg>
         </div>
 
-        {/* Right: Google Account & On-Chain Verified IIdentityV2 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}>
+        {/* Right: Docs & Google Account & On-Chain Verified IIdentityV2 */}
+        <div
+          className="luma-header-actions"
+          style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}
+        >
+          <Link
+            href="/doc"
+            className="luma-docs-pill"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              background: 'rgba(15, 23, 42, 0.5)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              color: 'rgba(255, 247, 237, 0.86)',
+              padding: '8px 13px',
+              borderRadius: 999,
+              fontSize: 12,
+              fontWeight: 500,
+              textDecoration: 'none',
+              backdropFilter: 'blur(8px)',
+            }}
+            title="iWallet User Guide & Documentation"
+          >
+            Docs
+          </Link>
           <button
             type="button"
             onClick={() => {
@@ -7161,9 +7185,24 @@ export default function TransactStudio({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fed7aa' }}>
-                    Spending Budget Calibration (Passkey)
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fed7aa' }}>
+                      Spending Budget Calibration (Passkey)
+                    </span>
+                    <Link
+                      href="/doc#guardrails"
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        fontSize: 10,
+                        color: 'rgba(253, 186, 116, 0.85)',
+                        textDecoration: 'underline',
+                        textUnderlineOffset: '2px',
+                      }}
+                    >
+                      How Guardrails Work ↗
+                    </Link>
+                  </div>
                   <span
                     style={{
                       fontSize: 10,
@@ -7476,6 +7515,21 @@ export default function TransactStudio({
                       Passkey spending limits everywhere.
                     </>
                   )}
+                  <div style={{ marginTop: 6 }}>
+                    <Link
+                      href="/doc#iwallet-key-json"
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        fontSize: 10.5,
+                        color: '#6ee7b7',
+                        textDecoration: 'underline',
+                        textUnderlineOffset: '2px',
+                      }}
+                    >
+                      Step-by-step .iwallet-key.json &amp; Seal Docs ↗
+                    </Link>
+                  </div>
                 </div>
 
                 {authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret && (

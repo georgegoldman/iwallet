@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import LandingEnergyMorph, { VolumetricSmokeBackdrop } from './components/LandingEnergyMorph';
 import TransactStudio from './components/TransactStudio';
 import { getStoredGoogleSession, startGoogleOAuthRedirect } from './lib/googleAuth';
@@ -222,25 +223,47 @@ export default function RootPage() {
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={startGoogleSignIn}
-          style={{
-            background: 'rgba(255, 255, 255, 0.16)',
-            border: '1px solid rgba(255, 255, 255, 0.38)',
-            color: '#ffffff',
-            padding: '10px 22px',
-            borderRadius: 999,
-            fontSize: 13,
-            fontWeight: 500,
-            cursor: 'pointer',
-            backdropFilter: 'blur(18px)',
-            WebkitBackdropFilter: 'blur(18px)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.25)',
-          }}
-        >
-          Start transacting
-        </button>
+        <div className="luma-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Link
+            href="/doc"
+            className="luma-docs-pill"
+            style={{
+              background: 'rgba(15, 23, 42, 0.24)',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+              color: '#fff7ed',
+              padding: '10px 16px',
+              borderRadius: 999,
+              fontSize: 13,
+              fontWeight: 500,
+              textDecoration: 'none',
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+              transition: 'border-color 0.16s ease, background 0.16s ease',
+            }}
+          >
+            Docs
+          </Link>
+          <button
+            type="button"
+            className="luma-start-btn"
+            onClick={startGoogleSignIn}
+            style={{
+              background: 'rgba(255, 255, 255, 0.16)',
+              border: '1px solid rgba(255, 255, 255, 0.38)',
+              color: '#ffffff',
+              padding: '10px 22px',
+              borderRadius: 999,
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: 'pointer',
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.25)',
+            }}
+          >
+            Start transacting
+          </button>
+        </div>
       </header>
 
       {/* LAYER 5: Editorial Composition Positioned Over the Lower Portrait Silhouette */}

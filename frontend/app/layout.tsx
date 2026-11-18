@@ -89,6 +89,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               border-radius: 22px !important;
               gap: 14px !important;
             }
+            .luma-header-actions {
+              gap: 6px !important;
+              flex-shrink: 0 !important;
+            }
+            .luma-docs-pill {
+              padding: 7px 11px !important;
+              font-size: 11.5px !important;
+            }
+            .luma-start-btn {
+              padding: 8px 13px !important;
+              font-size: 12px !important;
+              white-space: nowrap !important;
+            }
           }
         `}</style>
       </head>

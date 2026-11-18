@@ -1,3 +1,5 @@
+pub mod bridge;
+
 const MAX_VERTICES: usize = 16384;
 
 static mut BASE_POS: [f32; MAX_VERTICES * 3] = [0.0; MAX_VERTICES * 3];
