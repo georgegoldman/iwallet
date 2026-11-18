@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { SignJWT, jwtVerify } from 'jose';
 import {
-  getLatestIWalletAgentForUser,
+  getIWalletAgentsForUser,
   getProtocolObjectId,
   saveProtocolObjectId,
 } from '../db.js';
@@ -50,10 +50,16 @@ export interface Session {
  *   1. Google OAuth ID token            -> human user (off-chain Google auth; Passkey address owns IIdentityV2)
  *   2. Groth16 proof over a challenge   -> iWallet AGENT, verified against its on-chain IIdentityV2
  */
+const UNBOUND_HYDRATE_TTL_MS = 15_000;
+
 @Injectable()
 export class AuthService {
   private secretPromise: Promise<Uint8Array> | null = null;
   private readonly challenges = new Map<string, Challenge>();
+  private readonly unboundResolutionCache = new Map<
+    string,
+    { resolved: { address: string; agentId?: string; agentName?: string }; expiresAt: number }
+  >();
 
   private async getSecret(): Promise<Uint8Array> {
     if (!this.secretPromise) {
@@ -178,6 +184,46 @@ export class AuthService {
     );
   }
 
+  invalidateUserResolutionCache(gmail?: string | null): void {
+    const clean = (gmail || '').trim().toLowerCase();
+    if (clean) this.unboundResolutionCache.delete(clean);
+  }
+
+  /**
+   * Hydrates an older pre-onboarding Google session JWT (`address: ""`) if the user has since
+   * completed Passkey + `IIdentityV2` onboarding, using a short TTL cache to avoid repeated RPC calls.
+   */
+  async hydrateUnboundUser(user: AuthUser): Promise<AuthUser> {
+    if (user.kind === 'agent' || (user.address && user.address.startsWith('0x')) || !user.gmail) {
+      return user;
+    }
+    const cleanGmail = user.gmail.trim().toLowerCase();
+    const now = Date.now();
+    const cached = this.unboundResolutionCache.get(cleanGmail);
+    let resolved: { address: string; agentId?: string; agentName?: string };
+    if (cached && cached.expiresAt > now) {
+      resolved = cached.resolved;
+    } else {
+      resolved = await this.resolveUserByGmail(cleanGmail).catch(() => ({ address: '' }));
+      if (this.unboundResolutionCache.size > 5000) {
+        this.unboundResolutionCache.clear();
+      }
+      this.unboundResolutionCache.set(cleanGmail, {
+        resolved,
+        expiresAt: now + UNBOUND_HYDRATE_TTL_MS,
+      });
+    }
+    if (!resolved.address || !resolved.address.startsWith('0x')) {
+      return user;
+    }
+    return {
+      ...user,
+      address: resolved.address,
+      agentId: resolved.agentId || user.agentId,
+      agentName: resolved.agentName || user.agentName,
+    };
+  }
+
   /**
    * Maps a verified Google OAuth email to its Passkey owner address (`0x...`) and
    * on-chain verified Agent (`IIdentityV2`) on Sui Testnet, if already onboarded.
@@ -186,24 +232,26 @@ export class AuthService {
     gmail: string
   ): Promise<{ address: string; agentId?: string; agentName?: string }> {
     const cleanGmail = gmail.trim().toLowerCase();
-    const [latestAgent, userRecord] = await Promise.all([
-      getLatestIWalletAgentForUser(cleanGmail),
+    const [agentRows, userRecord] = await Promise.all([
+      getIWalletAgentsForUser(cleanGmail),
       getUserRecordByAddressOrEmail(cleanGmail),
     ]);
 
-    let prefs: Record<string, any> = {};
-    if (userRecord?.preferences_json) {
+    const parsePrefs = (raw?: string | null): Record<string, any> => {
+      if (!raw) return {};
       try {
-        prefs = JSON.parse(userRecord.preferences_json);
+        return JSON.parse(raw) || {};
       } catch {
-        prefs = {};
+        return {};
       }
-    }
+    };
+
+    const gmailPrefs = parsePrefs(userRecord?.preferences_json);
 
     const candidateIds = Array.from(
       new Set(
         [
-          latestAgent?.identity_id,
+          ...agentRows.map((r) => r.identity_id),
           userRecord?.iwallet_identity_id,
         ].filter((id): id is string => Boolean(id && id.trim().startsWith('0x')))
       )
@@ -215,12 +263,27 @@ export class AuthService {
         const verifiedId = onChain.identityId.toLowerCase();
         const onChainOwner = (onChain.owner || '').trim().toLowerCase();
         const custodyMode = getAgentCustodyMode(onChain.storedAgent);
+
+        let ownerPrefs = gmailPrefs;
+        if (
+          onChainOwner &&
+          (!userRecord?.user_address ||
+            userRecord.user_address.trim().toLowerCase() !== onChainOwner ||
+            !ownerPrefs.passkeyPublicKey)
+        ) {
+          const ownerRec = await getUserRecordByAddressOrEmail(onChainOwner).catch(() => null);
+          const parsedOwnerPrefs = parsePrefs(ownerRec?.preferences_json);
+          if (parsedOwnerPrefs.passkeyPublicKey) {
+            ownerPrefs = parsedOwnerPrefs;
+          }
+        }
+
         const passkeyOk =
           onChainOwner !== gasStationAddress.toLowerCase() &&
           isVerifiedPasskeyBinding({
             passkeyAddress: onChainOwner,
-            passkeyPublicKey: prefs.passkeyPublicKey,
-            passkeyCredentialId: prefs.passkeyCredentialId,
+            passkeyPublicKey: ownerPrefs.passkeyPublicKey,
+            passkeyCredentialId: ownerPrefs.passkeyCredentialId,
           });
         if (!passkeyOk || custodyMode !== 'user-machine') {
           continue;

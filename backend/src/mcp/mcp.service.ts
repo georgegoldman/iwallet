@@ -3,7 +3,12 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { requireUser, type AuthUser } from '../auth/user-context.js';
+import {
+  getAuthPrincipalKey,
+  getAuthSessionPrefix,
+  requireUser,
+  type AuthUser,
+} from '../auth/user-context.js';
 import { createIWalletMcpServer } from './mcp.server.js';
 import {
   closeUserSessionSubprocess,
@@ -93,13 +98,14 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
     user: AuthUser,
     fn: (session: McpUserSession) => Promise<T>
   ): Promise<T> {
-    const sessionId = `${user.address.slice(2, 10)}-${crypto.randomUUID().slice(0, 8)}`;
+    const principalKey = getAuthPrincipalKey(user);
+    const sessionId = `${getAuthSessionPrefix(user)}-${crypto.randomUUID().slice(0, 8)}`;
     try {
       const session: McpUserSession = {
         sessionId,
         callTool: async <R = any>(toolName: string, args: Record<string, any>) => {
           console.log(
-            `\x1b[33m[Voice -> MCP Server -> Tool: ${toolName} (session:${sessionId} user:${user.address.slice(0, 10)}...)]\x1b[0m`
+            `\x1b[33m[Voice -> MCP Server -> Tool: ${toolName} (session:${sessionId} user:${(principalKey || 'anon').slice(0, 14)}...)]\x1b[0m`
           );
           const result = await this.client.callTool({
             name: toolName,

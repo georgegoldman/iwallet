@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+STATE_DIR="/tmp/iwallet-local"
+mkdir -p "$STATE_DIR"
+
+BACKEND_PID_FILE="$STATE_DIR/backend.pid"
+FRONTEND_PID_FILE="$STATE_DIR/frontend.pid"
+BACKEND_LOG="$STATE_DIR/backend.log"
+FRONTEND_LOG="$STATE_DIR/frontend.log"
+
+MODE="foreground"
+case "${1:-}" in
+  --background|-b) MODE="background" ;;
+  --stop|stop) MODE="stop" ;;
+  --status|status) MODE="status" ;;
+  --help|-h)
+    cat <<'EOF'
+Usage: ./scripts/dev-local.sh [option]
+  (default)         Run backend (:3001) and frontend (:3000) in foreground (Ctrl+C stops both)
+  --background, -b  Start both servers in the background and wait until healthy
+  --status, status  Show local server process and HTTP health status
+  --stop, stop      Stop running local backend and frontend servers
+EOF
+    exit 0
+    ;;
+  "") ;;
+  *)
+    echo "Unknown option: $1" >&2
+    exit 1
+    ;;
+esac
+
+kill_pid_group() {
+  local pid_file="$1"
+  if [[ -f "$pid_file" ]]; then
+    local pid
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      for _ in $(seq 1 15); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+          break
+        fi
+        sleep 0.2
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$pid_file"
+  fi
+}
+
+stop_servers() {
+  kill_pid_group "$FRONTEND_PID_FILE"
+  kill_pid_group "$BACKEND_PID_FILE"
+  if command -v fuser >/dev/null 2>&1; then
+    fuser -k -TERM 3000/tcp >/dev/null 2>&1 || true
+    fuser -k -TERM 3001/tcp >/dev/null 2>&1 || true
+  fi
+  echo "Stopped local iWallet backend (:3001) and frontend (:3000)."
+}
+
+check_status() {
+  local b_http f_http users_json
+  b_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
+  f_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
+  echo "Backend  http://127.0.0.1:3001/health -> HTTP $b_http (log: $BACKEND_LOG)"
+  echo "Frontend http://127.0.0.1:3000        -> HTTP $f_http (log: $FRONTEND_LOG)"
+  if [[ "$b_http" == "200" ]]; then
+    users_json="$(curl -sf http://127.0.0.1:3001/api/platform-users || true)"
+    if [[ -n "$users_json" ]]; then
+      node -e "
+        const data = JSON.parse(process.argv[1]);
+        const list = (data.users || []).map(u => u.handle + ' (' + u.domain + ')').join(', ');
+        console.log('Verified platform users:', data.users?.length || 0, list ? '-> ' + list : '');
+      " "$users_json" 2>/dev/null || echo "Platform users payload received."
+    fi
+  fi
+  [[ "$b_http" == "200" && "$f_http" == "200" ]]
+}
+
+if [[ "$MODE" == "stop" ]]; then
+  stop_servers
+  exit 0
+fi
+
+if [[ "$MODE" == "status" ]]; then
+  check_status
+  exit $?
+fi
+
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "Error: pnpm is required in PATH." >&2
+  exit 1
+fi
+
+if [[ ! -f "$ROOT_DIR/backend/.env" ]]; then
+  echo "Warning: $ROOT_DIR/backend/.env not found. Copy backend/.env.example before relying on SuiNS/agent features." >&2
+fi
+
+if [[ ! -f "$ROOT_DIR/frontend/.env.local" ]]; then
+  echo "Error: $ROOT_DIR/frontend/.env.local not found. Create it with NEXT_PUBLIC_BACKEND_URL=http://localhost:3001." >&2
+  exit 1
+fi
+
+stop_servers >/dev/null 2>&1 || true
+
+echo "Starting local iWallet backend (http://localhost:3001)..."
+setsid pnpm --dir "$ROOT_DIR/backend" run dev </dev/null >"$BACKEND_LOG" 2>&1 &
+echo $! > "$BACKEND_PID_FILE"
+
+echo "Starting local iWallet frontend (http://localhost:3000)..."
+setsid pnpm --dir "$ROOT_DIR/frontend" run dev </dev/null >"$FRONTEND_LOG" 2>&1 &
+echo $! > "$FRONTEND_PID_FILE"
+
+if [[ "$MODE" == "foreground" ]]; then
+  trap 'echo ""; stop_servers; exit 0' INT TERM EXIT
+fi
+
+echo "Waiting for local servers to become ready..."
+ready=0
+for _ in $(seq 1 90); do
+  b_ok="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
+  f_ok="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
+  if [[ "$b_ok" == "200" && "$f_ok" == "200" ]]; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+
+if [[ "$ready" -ne 1 ]]; then
+  echo "Timed out waiting for local servers. Tail logs below:" >&2
+  echo "=== backend ($BACKEND_LOG) ===" >&2
+  tail -n 30 "$BACKEND_LOG" >&2 || true
+  echo "=== frontend ($FRONTEND_LOG) ===" >&2
+  tail -n 30 "$FRONTEND_LOG" >&2 || true
+  [[ "$MODE" == "foreground" ]] && exit 1
+  exit 1
+fi
+
+echo ""
+check_status
+echo ""
+echo "Local UX test URL: http://localhost:3000"
+
+if [[ "$MODE" == "foreground" ]]; then
+  echo "Press Ctrl+C to stop both servers."
+  while true; do
+    sleep 2
+  done
+fi

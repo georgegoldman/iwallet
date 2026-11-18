@@ -1,7 +1,7 @@
 import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');
 import { z } from 'zod';
-import { runAsUser, type AuthUser } from '../../auth/user-context.js';
+import { getAuthPrincipalKey, runAsUser, type AuthUser } from '../../auth/user-context.js';
 import { MCP_TOOLS_BY_NAME, asError } from '../tools/index.js';
 
 export interface WorkerExecMessage {
@@ -27,10 +27,12 @@ if (!rawUser) {
 }
 
 let boundUser: AuthUser;
+let boundPrincipalKey = '';
 try {
   boundUser = JSON.parse(rawUser) as AuthUser;
-  if (!boundUser || typeof boundUser.address !== 'string' || !boundUser.address.startsWith('0x')) {
-    throw new Error('Invalid AuthUser address');
+  boundPrincipalKey = getAuthPrincipalKey(boundUser);
+  if (!boundUser || !boundPrincipalKey) {
+    throw new Error('Invalid AuthUser principal');
   }
 } catch (err) {
   console.error('[MCP Worker] Failed to parse IWALLET_SESSION_USER:', err);
@@ -49,12 +51,10 @@ process.on('message', async (msg: IncomingWorkerMessage) => {
   if (msg.type === 'EXEC_TOOL') {
     const { requestId, toolName, args, user } = msg;
     try {
-      if (
-        !user ||
-        user.address.trim().toLowerCase() !== boundUser.address.trim().toLowerCase()
-      ) {
+      const msgPrincipalKey = getAuthPrincipalKey(user);
+      if (!user || !msgPrincipalKey || msgPrincipalKey !== boundPrincipalKey) {
         throw new Error(
-          `Session isolation violation in subprocess pid=${process.pid}: bound to ${boundUser.address}, got ${user?.address}`
+          `Session isolation violation in subprocess pid=${process.pid}: bound to ${boundPrincipalKey}, got ${msgPrincipalKey || 'anonymous'}`
         );
       }
 
@@ -93,5 +93,5 @@ process.send?.({
   type: 'READY',
   pid: process.pid,
   sessionId,
-  userAddress: boundUser.address,
+  userAddress: boundUser.address || boundUser.agentId || boundUser.gmail,
 });

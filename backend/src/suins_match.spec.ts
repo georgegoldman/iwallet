@@ -13,7 +13,18 @@ import { executeTransferCoin } from './mcp/tools/transfer-coin.tool.js';
 import { sanitizeForSpeech } from './agent/receipts.js';
 import { verifyUserSuinsOnChain } from './user_data.js';
 import { AgentService, extractConfirmationIntent } from './agent/agent.service.js';
-import { runAsUser, type AuthUser } from './auth/user-context.js';
+import {
+  getAuthPrincipalKey,
+  getAuthSessionPrefix,
+  runAsUser,
+  type AuthUser,
+} from './auth/user-context.js';
+import { runToolInIsolatedSessionSubprocess } from './mcp/worker/session-runner.js';
+import {
+  parsePolicyBudgetAmountToRaw,
+  parsePolicyBudgetSuiToMist,
+} from './account/account-lifecycle.js';
+import { formatExceedsPolicyBudgetMessage } from './iwallet_zk.js';
 
 const DAVID_VAULT = '0x1111111111111111111111111111111111111111111111111111111111111111';
 const CHINOSO_VAULT = '0x2222222222222222222222222222222222222222222222222222222222222222';
@@ -423,5 +434,234 @@ describe('Deterministic Server-Side Confirmation ("yes" / "no")', () => {
     assert.match(out.reply, /cancelled/i);
     assert.equal(out.pendingConfirmation, null);
     assert.equal(out.pendingZkIntents?.length, 0);
+  });
+
+  it('surfaces a clean error on MCP subprocess failures instead of stalling', async () => {
+    const fakeMcp = {
+      getOpenAITools: () => [],
+      getTools: () => [],
+      withUserSession: async (_user: AuthUser, fn: (session: any) => Promise<any>) =>
+        fn({
+          callTool: async () => ({
+            isError: true,
+            rawText: 'MCP error -32603: MCP session subprocess exited prematurely with code 1',
+          }),
+        }),
+    };
+    const agent = new AgentService(fakeMcp as any);
+    const out = await runAsUser(TEST_USER, () =>
+      agent.runAgentTurn('yes', false, {
+        pendingConfirmation: {
+          handle: '@david',
+          domain: 'david.iwallet.sui',
+          spelledLetters: 'D-A-V-I-D',
+          asset: 'SUI',
+          amount: '5',
+          exactMatch: true,
+        },
+      })
+    );
+
+    assert.match(out.reply, /internal tool session error/i);
+    assert.doesNotMatch(out.reply, /one moment, please/i);
+  });
+});
+
+describe('Auth Principal & Unbound MCP Worker Isolation', () => {
+  it('computes canonical principal keys and session prefixes for bound and unbound users', () => {
+    assert.equal(getAuthPrincipalKey(TEST_USER), CALLER_OWNER);
+    assert.equal(getAuthSessionPrefix(TEST_USER), '33333333');
+
+    const unboundGoogleUser: AuthUser = {
+      gmail: 'Alice.Test@Example.com',
+      sub: 'google-sub-1',
+      address: '',
+      kind: 'user',
+      method: 'google',
+    };
+    assert.equal(getAuthPrincipalKey(unboundGoogleUser), 'gmail:alice.test@example.com');
+    assert.equal(getAuthSessionPrefix(unboundGoogleUser), 'alicetes');
+
+    const agentOnlyUser: AuthUser = {
+      gmail: '',
+      sub: CALLER_VAULT,
+      address: '',
+      agentId: CALLER_VAULT,
+      kind: 'agent',
+      method: 'agent-zk',
+    };
+    assert.equal(getAuthPrincipalKey(agentOnlyUser), `agent:${CALLER_VAULT}`);
+    assert.equal(getAuthSessionPrefix(agentOnlyUser), '44444444');
+
+    const emptyUser: AuthUser = { gmail: '', sub: '', address: '' };
+    assert.equal(getAuthPrincipalKey(emptyUser), '');
+    assert.equal(getAuthSessionPrefix(emptyUser), 'user');
+  });
+
+  it('executeTransferCoin falls back to user.gmail when user.address is empty', async () => {
+    let seenFindArg = '';
+    let seenPolicyArg = '';
+    const unboundUser: AuthUser = {
+      gmail: 'caller@example.com',
+      sub: 'sub-unbound',
+      address: '',
+      kind: 'user',
+      method: 'google',
+    };
+
+    const res = await executeTransferCoin(
+      {
+        recipientAddress: '@david',
+        asset: 'SUI',
+        amount: 5,
+        confirmed: true,
+        enforcePolicy: true,
+      },
+      unboundUser,
+      {
+        findAgentFn: async (arg) => {
+          seenFindArg = String(arg || '');
+          return { name: 'caller_agent', identity_id: CALLER_VAULT } as any;
+        },
+        getLatestPolicyFn: async (arg) => {
+          seenPolicyArg = String(arg || '');
+          return CALLER_VAULT;
+        },
+        resolveRecipient: async () => ({
+          status: 'exact_onchain',
+          label: 'david',
+          domain: 'david.iwallet.sui',
+          targetAddress: DAVID_VAULT,
+          isIWalletVault: true,
+          spelled: spellOutUsername('david', 'david.iwallet.sui'),
+        }),
+        sendAssetFn: async (params) =>
+          ({
+            status: 'REQUIRES_CLIENT_ZK_PROOF',
+            recipient: params.recipientAddress,
+            recipientSuinsName: params.recipientSuinsName,
+          }) as any,
+      }
+    );
+
+    assert.equal(seenFindArg, 'caller@example.com');
+    assert.equal(seenPolicyArg, CALLER_VAULT);
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.status, 'REQUIRES_CLIENT_ZK_PROOF');
+  });
+
+  it('spawns tool-worker cleanly for unbound Google user (address="") and rejects anonymous principals', async () => {
+    await assert.rejects(
+      () =>
+        runToolInIsolatedSessionSubprocess({
+          sessionId: 'anon-reject-test',
+          user: { gmail: '', sub: '', address: '' },
+          toolName: 'save_object_id',
+          args: { key: 'invalid_key', objectId: '0x123' },
+          autoSpinDown: true,
+        }),
+      /without an authenticated user principal/i
+    );
+
+    const unboundUser: AuthUser = {
+      gmail: 'unbound-worker-test@example.com',
+      sub: 'sub-worker-1',
+      address: '',
+      kind: 'user',
+      method: 'google',
+    };
+    const out = await runToolInIsolatedSessionSubprocess({
+      sessionId: `unbound-${Date.now()}`,
+      user: unboundUser,
+      toolName: 'save_object_id',
+      args: { key: 'invalid_key', objectId: '0x123' },
+      autoSpinDown: true,
+    });
+
+    assert.equal(out.result.isError, true);
+    assert.match(out.result.content[0].text, /Forbidden: protocol-level object IDs/i);
+  });
+});
+
+describe('Spending Policy Budget Conversion & Error Surfacing', () => {
+  it('parses valid SUI budget caps into exact MIST and rejects out-of-range inputs', () => {
+    const p5 = parsePolicyBudgetSuiToMist(5);
+    assert.equal(p5.budgetCapSui, 5);
+    assert.equal(p5.budgetCapMist, 5_000_000_000n);
+
+    const pFrac = parsePolicyBudgetSuiToMist('12.5');
+    assert.equal(pFrac.budgetCapSui, 12.5);
+    assert.equal(pFrac.budgetCapMist, 12_500_000_000n);
+
+    assert.throws(() => parsePolicyBudgetSuiToMist(0), /INVALID_POLICY_BUDGET/i);
+    assert.throws(() => parsePolicyBudgetSuiToMist(-3), /INVALID_POLICY_BUDGET/i);
+    assert.throws(() => parsePolicyBudgetSuiToMist('abc'), /INVALID_POLICY_BUDGET/i);
+    assert.throws(() => parsePolicyBudgetSuiToMist(250_000), /INVALID_POLICY_BUDGET/i);
+  });
+
+  it('surfaces EXCEEDS_POLICY_BUDGET cleanly from AgentService', async () => {
+    const fakeMcp = {
+      getOpenAITools: () => [],
+      getTools: () => [],
+      withUserSession: async (_user: AuthUser, fn: (session: any) => Promise<any>) =>
+        fn({
+          callTool: async () => ({
+            isError: true,
+            rawText:
+              'Error sending asset with iWallet ZK proof: EXCEEDS_POLICY_BUDGET: Requested 5 SUI exceeds remaining policy budget cap (0.5 SUI remaining of 0.5 SUI cap). Open your Profile to raise your Spending Budget with Passkey.',
+          }),
+        }),
+    };
+    const agent = new AgentService(fakeMcp as any);
+    const out = await runAsUser(TEST_USER, () =>
+      agent.runAgentTurn('yes', false, {
+        pendingConfirmation: {
+          handle: '@david',
+          domain: 'david.iwallet.sui',
+          spelledLetters: 'D-A-V-I-D',
+          asset: 'SUI',
+          amount: '5',
+          exactMatch: true,
+        },
+      })
+    );
+
+    assert.match(out.reply, /Requested 5 SUI exceeds remaining policy budget cap/i);
+    assert.match(out.reply, /Profile/i);
+  });
+
+  it('converts per-coin budget caps accurately for 6-decimal USDC and large custom tokens', () => {
+    const usdc50 = parsePolicyBudgetAmountToRaw('50.25', 6, 'USDC');
+    assert.equal(usdc50.budgetCapHuman, 50.25);
+    assert.equal(usdc50.budgetCapRaw, 50_250_000n);
+
+    const pepe2m = parsePolicyBudgetAmountToRaw('2,500,000', 9, 'PEPE');
+    assert.equal(pepe2m.budgetCapHuman, 2_500_000);
+    assert.equal(pepe2m.budgetCapRaw, 2_500_000_000_000_000n);
+
+    assert.throws(() => parsePolicyBudgetAmountToRaw(2_000_000_000, 9, 'PEPE'), /INVALID_POLICY_BUDGET/i);
+  });
+
+  it('formats per-coin EXCEEDS_POLICY_BUDGET messages with coin-native units', () => {
+    const dedicatedMsg = formatExceedsPolicyBudgetMessage({
+      symbol: 'USDC',
+      decimals: 6,
+      amountBase: 25_000_000n,
+      budgetCapRaw: 10_000_000n,
+      amountSpentRaw: 2_500_000n,
+      hasDedicatedPolicy: true,
+    });
+    assert.match(dedicatedMsg, /Requested 25 USDC exceeds remaining USDC policy budget cap/i);
+    assert.match(dedicatedMsg, /7\.5 USDC remaining of 10 USDC cap/i);
+
+    const fallbackMsg = formatExceedsPolicyBudgetMessage({
+      symbol: 'GOLDMAN',
+      decimals: 9,
+      amountBase: 5_000_000_000_000n,
+      budgetCapRaw: 500_000_000n,
+      amountSpentRaw: 0n,
+      hasDedicatedPolicy: false,
+    });
+    assert.match(fallbackMsg, /select GOLDMAN, and set a dedicated GOLDMAN Spending Budget/i);
   });
 });

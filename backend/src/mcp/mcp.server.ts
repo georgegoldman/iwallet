@@ -4,7 +4,12 @@ import { pathToFileURL } from 'node:url';
 dns.setDefaultResultOrder('ipv4first');
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { requireUser, type AuthUser } from '../auth/user-context.js';
+import {
+  getAuthPrincipalKey,
+  getAuthSessionPrefix,
+  requireUser,
+  type AuthUser,
+} from '../auth/user-context.js';
 import { MCP_TOOLS } from './tools/index.js';
 import { runToolInIsolatedSessionSubprocess } from './worker/session-runner.js';
 
@@ -19,26 +24,28 @@ function resolveSessionMeta(
   const m = extra?._meta?.['iwallet/user'];
   const address = typeof m?.address === 'string' ? m.address.trim().toLowerCase() : '';
   const gmail = typeof m?.gmail === 'string' ? m.gmail.trim().toLowerCase() : '';
+  const agentId = typeof m?.agentId === 'string' ? m.agentId.trim().toLowerCase() : '';
   let metaUser: AuthUser | undefined;
-  if (address.startsWith('0x')) {
-    metaUser = {
-      address,
-      gmail,
-      sub: String(m?.sub || ''),
-      kind: m?.kind === 'agent' ? 'agent' : 'user',
-      method: m?.method,
-      agentId: m?.agentId,
-      agentName: m?.agentName,
-    };
+  const candidateMetaUser: AuthUser = {
+    address: address.startsWith('0x') ? address : '',
+    gmail,
+    sub: String(m?.sub || gmail || agentId || ''),
+    kind: m?.kind === 'agent' ? 'agent' : 'user',
+    method: m?.method,
+    agentId: agentId.startsWith('0x') ? agentId : undefined,
+    agentName: m?.agentName,
+  };
+  if (getAuthPrincipalKey(candidateMetaUser)) {
+    metaUser = candidateMetaUser;
   }
 
   if (
     boundUser &&
     metaUser &&
-    metaUser.address.toLowerCase() !== boundUser.address.toLowerCase()
+    getAuthPrincipalKey(metaUser) !== getAuthPrincipalKey(boundUser)
   ) {
     throw new Error(
-      `Principal mismatch in MCP session: bound to ${boundUser.address}, got ${metaUser.address}`
+      `Principal mismatch in MCP session: bound to ${getAuthPrincipalKey(boundUser)}, got ${getAuthPrincipalKey(metaUser)}`
     );
   }
 
@@ -46,7 +53,7 @@ function resolveSessionMeta(
   const explicitSessionId = typeof m?.sessionId === 'string' ? m.sessionId.trim() : '';
   const sessionId =
     explicitSessionId ||
-    `${effectiveUser.address.slice(2, 10)}-${crypto.randomUUID().slice(0, 8)}`;
+    `${getAuthSessionPrefix(effectiveUser)}-${crypto.randomUUID().slice(0, 8)}`;
 
   return {
     user: effectiveUser,
@@ -96,7 +103,7 @@ export async function runStdioMcpServer() {
   if (rawBound) {
     try {
       const parsed = JSON.parse(rawBound);
-      if (parsed && typeof parsed.address === 'string' && parsed.address.startsWith('0x')) {
+      if (parsed && getAuthPrincipalKey(parsed)) {
         boundUser = parsed as AuthUser;
       }
     } catch {

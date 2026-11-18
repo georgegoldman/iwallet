@@ -197,11 +197,21 @@ export class AgentService {
         reply = s.result
           .replace(/^Error[^:]*:\s*/i, '')
           .replace(/^INSUFFICIENT_IWALLET_BALANCE:\s*/i, '');
+      } else if (s.result.includes('EXCEEDS_POLICY_BUDGET')) {
+        reply = s.result
+          .replace(/^Error[^:]*:\s*/i, '')
+          .replace(/^EXCEEDS_POLICY_BUDGET:\s*/i, '');
       } else if (
         s.result.includes('Unsupported state or unable to authenticate data') ||
         s.result.includes('does not have a unique iWallet')
       ) {
         reply = `I don't have an authorized iWallet ZK vault for your account yet. Please say "Create my iWallet" to provision your Agent iWallet.`;
+      } else if (
+        /^MCP error -\d+:/i.test(s.result) ||
+        /MCP session subprocess exited prematurely/i.test(s.result)
+      ) {
+        reply =
+          'I hit an internal tool session error while checking your iWallet. Please refresh the page or ensure your Passkey onboarding is active and try again.';
       }
     }
 
@@ -444,7 +454,10 @@ export class AgentService {
           for (const toolCall of msg.tool_calls) {
             if (toolCall.type !== 'function') continue;
             const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
-            const { rawText } = await mcpSession.callTool(toolCall.function.name, toolArgs);
+            const { rawText, isError } = await mcpSession.callTool(
+              toolCall.function.name,
+              toolArgs
+            );
 
             steps.push({
               tool: toolCall.function.name,
@@ -452,10 +465,17 @@ export class AgentService {
               result: rawText,
             });
 
+            const toolContent =
+              isError &&
+              (/^MCP error -\d+:/i.test(rawText) ||
+                /MCP session subprocess exited prematurely/i.test(rawText))
+                ? `${rawText}\nDo NOT say "One moment, please" or pretend to keep investigating. Report clearly that an internal tool session error occurred.`
+                : rawText;
+
             messages.push({
               role: 'tool',
               tool_call_id: toolCall.id,
-              content: rawText,
+              content: toolContent,
             });
           }
 

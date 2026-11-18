@@ -1048,19 +1048,34 @@ export async function verifyAgentAuthProof(params: {
 // COIN TYPE & DECIMAL RESOLUTION (SUI, USDC, DEEP, & LAUNCHED TOKENS)
 // ============================================================================
 
+const coinMetadataCache = new Map<
+  string,
+  { symbol: string; name: string; coinType: string; decimals: number }
+>();
+
+function formatCoinTypePreservingCase(rawCoinType: string): string {
+  const clean = rawCoinType.trim();
+  const parts = clean.split('::');
+  if (parts.length !== 3) return clean;
+  const rawAddr = parts[0].toLowerCase().replace(/^0x0*/, '');
+  return `0x${rawAddr || '0'}::${parts[1]}::${parts[2]}`;
+}
+
 export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<{
   symbol: string;
   name: string;
   coinType: string;
   decimals: number;
 }> {
-  const raw = String(assetOrCoinType || 'SUI').trim();
+  const inputRaw = String(assetOrCoinType || 'SUI').trim();
+  const raw =
+    !inputRaw.startsWith('0x') && inputRaw.includes('::') ? `0x${inputRaw}` : inputRaw;
   const upper = raw.toUpperCase();
+  const canon = raw.includes('::') ? canonicalCoinTypeKey(raw) : '';
 
   if (
     upper === 'SUI' ||
-    raw.toLowerCase() === SUI_COIN_TYPE.toLowerCase() ||
-    raw.toLowerCase() === '0x0000000000000000000000000000000000000000000000000000000000000002::sui::sui'
+    canon === canonicalCoinTypeKey(SUI_COIN_TYPE)
   ) {
     return { symbol: 'SUI', name: 'Sui Network', coinType: SUI_COIN_TYPE, decimals: 9 };
   }
@@ -1068,13 +1083,13 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
   if (
     upper === 'USDC' ||
     upper === 'DBUSDC' ||
-    raw.toLowerCase() === USDC_TESTNET_TYPE.toLowerCase() ||
-    raw.toLowerCase() === USDC_MAINNET_TYPE.toLowerCase()
+    canon === canonicalCoinTypeKey(USDC_TESTNET_TYPE) ||
+    canon === canonicalCoinTypeKey(USDC_MAINNET_TYPE)
   ) {
     return { symbol: 'USDC', name: 'USD Coin (Testnet)', coinType: USDC_TESTNET_TYPE, decimals: 6 };
   }
 
-  if (upper === 'DEEP' || raw.toLowerCase() === DEEP_TESTNET_TYPE.toLowerCase()) {
+  if (upper === 'DEEP' || canon === canonicalCoinTypeKey(DEEP_TESTNET_TYPE)) {
     return { symbol: 'DEEP', name: 'DeepBook Token', coinType: DEEP_TESTNET_TYPE, decimals: 6 };
   }
 
@@ -1090,16 +1105,50 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
     }
   }
 
-  const sym = (raw.split('::').pop() || 'TOKEN').toUpperCase();
+  const normalizedType = formatCoinTypePreservingCase(raw);
   const savedByType = (await getAllLaunchedTokens()).find(
-    (t) => t.coin_type.toLowerCase() === raw.toLowerCase()
+    (t) => canonicalCoinTypeKey(t.coin_type) === canon
   );
-  return {
-    symbol: savedByType?.token_symbol || sym,
-    name: savedByType?.token_name || `${sym} Token`,
-    coinType: raw,
-    decimals: raw.toLowerCase().includes('::usdc::') ? 6 : 9,
+  if (savedByType) {
+    return {
+      symbol: savedByType.token_symbol,
+      name: savedByType.token_name,
+      coinType: normalizedType,
+      decimals: 9,
+    };
+  }
+
+  if (canon && coinMetadataCache.has(canon)) {
+    return coinMetadataCache.get(canon)!;
+  }
+
+  const sym = (normalizedType.split('::').pop() || 'TOKEN').toUpperCase();
+  let metaDecimals = normalizedType.toLowerCase().includes('::usdc::') ? 6 : 9;
+  let metaSymbol = sym;
+  let metaName = `${sym} Token`;
+
+  if (normalizedType.includes('::')) {
+    const onChainMeta = await (client as any)
+      .getCoinMetadata?.({ coinType: normalizedType })
+      .catch(() => null);
+    const md = onChainMeta?.coinMetadata;
+    if (md && typeof md.decimals === 'number') {
+      metaDecimals = md.decimals;
+      if (md.symbol) metaSymbol = String(md.symbol).trim() || metaSymbol;
+      if (md.name) metaName = String(md.name).trim() || metaName;
+    }
+  }
+
+  const resolved = {
+    symbol: metaSymbol,
+    name: metaName,
+    coinType: normalizedType,
+    decimals: metaDecimals,
   };
+  if (canon) {
+    coinMetadataCache.set(canon, resolved);
+  }
+  return resolved;
 }
 
 // ============================================================================
@@ -1179,6 +1228,198 @@ export async function listStagedBalanceBagEntries(
     cursor = bagRes.cursor;
   }
   return entries;
+}
+
+export interface OnChainCoinPolicy {
+  coinType: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  budgetCapRaw: string;
+  budgetCapHuman: number;
+  amountSpentRaw: string;
+  amountSpentHuman: number;
+  remainingRaw: string;
+  remainingHuman: number;
+  expirationMs: number;
+  isExpired: boolean;
+}
+
+const COIN_POLICY_KEY_BCS = bcs.struct('CoinPolicyKey', {
+  coin_type: bcs.string(),
+});
+
+const COIN_POLICY_CAP_BCS = bcs.struct('CoinPolicyCap', {
+  budget_cap: bcs.u64(),
+  amount_spent: bcs.u64(),
+  expiration_ms: bcs.u64(),
+});
+
+export function formatPolicyAmountHuman(raw: bigint, decimals: number): string {
+  const div = Math.pow(10, Math.max(0, decimals));
+  return (Number(raw) / div).toFixed(Math.min(6, Math.max(2, decimals))).replace(/\.?0+$/, '') || '0';
+}
+
+function buildOnChainCoinPolicySummary(params: {
+  meta: { symbol: string; name: string; coinType: string; decimals: number };
+  budgetCapRaw: bigint;
+  amountSpentRaw: bigint;
+  expirationMs: number;
+}): OnChainCoinPolicy {
+  const div = Math.pow(10, params.meta.decimals);
+  const remainingRaw =
+    params.budgetCapRaw > params.amountSpentRaw
+      ? params.budgetCapRaw - params.amountSpentRaw
+      : 0n;
+  return {
+    coinType: params.meta.coinType,
+    symbol: params.meta.symbol,
+    name: params.meta.name,
+    decimals: params.meta.decimals,
+    budgetCapRaw: params.budgetCapRaw.toString(),
+    budgetCapHuman: Number(params.budgetCapRaw) / div,
+    amountSpentRaw: params.amountSpentRaw.toString(),
+    amountSpentHuman: Number(params.amountSpentRaw) / div,
+    remainingRaw: remainingRaw.toString(),
+    remainingHuman: Number(remainingRaw) / div,
+    expirationMs: params.expirationMs,
+    isExpired: params.expirationMs > 0 && Date.now() > params.expirationMs,
+  };
+}
+
+/**
+ * Reads the dedicated per-coin `CoinPolicyCap` dynamic field attached to `IIdentityV2`
+ * via `prototype::coin_policy_v3<T>`. Returns `null` when no dedicated cap has been set.
+ */
+export async function readCoinPolicyOnChain(
+  identityId: string,
+  coinType: string,
+  packageId: string = IWALLET_PACKAGE_ID
+): Promise<OnChainCoinPolicy | null> {
+  if (!identityId || !coinType) return null;
+  const meta = await resolveIWalletCoinType(coinType);
+  try {
+    const tx = new Transaction();
+    tx.setSender(agentAddress);
+    tx.moveCall({
+      target: `${packageId}::prototype::coin_policy_v3`,
+      typeArguments: [meta.coinType],
+      arguments: [tx.object(identityId)],
+    });
+    const sim = await client.simulateTransaction({
+      transaction: tx,
+      include: { commandResults: true },
+    });
+    const rets = sim.commandResults?.[0]?.returnValues;
+    if (rets && rets.length >= 4 && rets[0]?.bcs) {
+      const exists = bcs.bool().parse(rets[0].bcs);
+      if (!exists) return null;
+      const budgetCapRaw = BigInt(bcs.u64().parse(rets[1].bcs));
+      const amountSpentRaw = BigInt(bcs.u64().parse(rets[2].bcs));
+      const expirationMs = Number(bcs.u64().parse(rets[3].bcs));
+      return buildOnChainCoinPolicySummary({
+        meta,
+        budgetCapRaw,
+        amountSpentRaw,
+        expirationMs,
+      });
+    }
+  } catch {
+    // Fallback to dynamic-field scan below when packageId or RPC differs
+  }
+  const all = await listAllCoinPoliciesOnChain(identityId);
+  const canon = canonicalCoinTypeKey(meta.coinType);
+  return all.find((p) => canonicalCoinTypeKey(p.coinType) === canon) || null;
+}
+
+/**
+ * Lists all dedicated per-coin `CoinPolicyCap` dynamic fields stored on an `IIdentityV2` UID.
+ */
+export async function listAllCoinPoliciesOnChain(
+  identityId: string
+): Promise<OnChainCoinPolicy[]> {
+  if (!identityId) return [];
+  const results: OnChainCoinPolicy[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const res = await (client as any)
+      .listDynamicFields?.({ parentId: identityId, cursor })
+      .catch(() => null);
+    const entries = (res?.dynamicFields || []).filter((df: any) =>
+      String(df?.valueType || '').endsWith('::prototype::CoinPolicyCap')
+    );
+
+    const parsed = await Promise.all(
+      entries.map(async (df: any) => {
+        try {
+          let rawKey = '';
+          if (df?.name?.bcs instanceof Uint8Array) {
+            const decodedKey = COIN_POLICY_KEY_BCS.parse(df.name.bcs);
+            rawKey = String(decodedKey?.coin_type || '').trim();
+          }
+          if (!rawKey) return null;
+
+          const dfDetail = await (client as any)
+            .getDynamicField?.({ parentId: identityId, name: df.name })
+            .catch(() => null);
+          const valBcs = dfDetail?.dynamicField?.value?.bcs;
+          if (!(valBcs instanceof Uint8Array)) return null;
+
+          const decodedCap = COIN_POLICY_CAP_BCS.parse(valBcs);
+          const meta = await resolveIWalletCoinType(
+            rawKey.startsWith('0x') ? rawKey : `0x${rawKey}`
+          );
+          return buildOnChainCoinPolicySummary({
+            meta,
+            budgetCapRaw: BigInt(decodedCap.budget_cap),
+            amountSpentRaw: BigInt(decodedCap.amount_spent),
+            expirationMs: Number(decodedCap.expiration_ms),
+          });
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    for (const item of parsed) {
+      if (item) results.push(item);
+    }
+    if (!res?.hasNextPage || !res?.cursor) break;
+    cursor = res.cursor;
+  }
+  return results;
+}
+
+export function formatExceedsPolicyBudgetMessage(params: {
+  symbol: string;
+  decimals: number;
+  amountBase: bigint;
+  budgetCapRaw: bigint;
+  amountSpentRaw: bigint;
+  hasDedicatedPolicy: boolean;
+}): string {
+  const { symbol, decimals, amountBase, budgetCapRaw, amountSpentRaw, hasDedicatedPolicy } = params;
+  const remainingRaw = budgetCapRaw > amountSpentRaw ? budgetCapRaw - amountSpentRaw : 0n;
+  const reqHuman = formatPolicyAmountHuman(amountBase, decimals);
+
+  if (hasDedicatedPolicy || symbol === 'SUI') {
+    const remHuman = formatPolicyAmountHuman(remainingRaw, decimals);
+    const capHuman = formatPolicyAmountHuman(budgetCapRaw, decimals);
+    const scope = symbol === 'SUI' && !hasDedicatedPolicy ? 'policy' : `${symbol} policy`;
+    const action = symbol === 'SUI' ? 'raise your Spending Budget' : `raise your ${symbol} Spending Budget`;
+    return (
+      `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} exceeds remaining ${scope} budget cap ` +
+      `(${remHuman} ${symbol} remaining of ${capHuman} ${symbol} cap). Open your Profile to ${action} with Passkey.`
+    );
+  }
+
+  const remHuman = formatPolicyAmountHuman(remainingRaw, 9);
+  const capHuman = formatPolicyAmountHuman(budgetCapRaw, 9);
+  return (
+    `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${symbol} (${amountBase.toString()} raw units) ` +
+    `exceeds the default fallback budget cap (${remHuman} of ${capHuman} MIST units). ` +
+    `Open your Profile, select ${symbol}, and set a dedicated ${symbol} Spending Budget with Passkey.`
+  );
 }
 
 export interface IncomingOwnerBalanceSummary {
@@ -2118,13 +2359,48 @@ async function resolveZkWithdrawalContext(params: {
       policy!.isExpired);
 
   if (!isOwnerRelayer && policy) {
-    if (policy.isExpired) {
-      throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
+    if ((policy as any).revoked) {
+      throw new Error('POLICY_REVOKED: The active iWallet AgentPolicy has been revoked by the Passkey owner.');
     }
-    if (BigInt(policy.amountSpentMist) + amountBase > BigInt(policy.budgetCapMist)) {
-      throw new Error(
-        `EXCEEDS_POLICY_BUDGET: Requested ${reqHuman} ${resolvedAsset.symbol} exceeds remaining policy budget cap.`
-      );
+    const coinPolicy = await readCoinPolicyOnChain(agent.identity_id!, resolvedAsset.coinType, packageId);
+    if (coinPolicy) {
+      if (coinPolicy.isExpired) {
+        throw new Error(
+          `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. Open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
+        );
+      }
+      const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');
+      const spentRaw = BigInt(coinPolicy.amountSpentRaw || '0');
+      if (spentRaw + amountBase > capRaw) {
+        throw new Error(
+          formatExceedsPolicyBudgetMessage({
+            symbol: resolvedAsset.symbol,
+            decimals: resolvedAsset.decimals,
+            amountBase,
+            budgetCapRaw: capRaw,
+            amountSpentRaw: spentRaw,
+            hasDedicatedPolicy: true,
+          })
+        );
+      }
+    } else {
+      if (policy.isExpired) {
+        throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
+      }
+      const capMist = BigInt(policy.budgetCapMist || '0');
+      const spentMist = BigInt(policy.amountSpentMist || '0');
+      if (spentMist + amountBase > capMist) {
+        throw new Error(
+          formatExceedsPolicyBudgetMessage({
+            symbol: resolvedAsset.symbol,
+            decimals: resolvedAsset.decimals,
+            amountBase,
+            budgetCapRaw: capMist,
+            amountSpentRaw: spentMist,
+            hasDedicatedPolicy: false,
+          })
+        );
+      }
     }
     if (
       policy.allowRecipients.length > 0 &&

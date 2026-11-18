@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import type { AuthUser } from '../../auth/user-context.js';
+import { getAuthPrincipalKey, type AuthUser } from '../../auth/user-context.js';
 import type { McpToolResult } from '../tools/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -67,7 +67,12 @@ async function spawnSessionSubprocess(
   sessionId: string,
   user: AuthUser
 ): Promise<SessionSubprocess> {
-  const userKey = user.address.trim().toLowerCase();
+  const userKey = getAuthPrincipalKey(user);
+  if (!userKey) {
+    throw new Error(
+      'Cannot start MCP tool session without an authenticated user principal (0x address, agentId, or verified gmail).'
+    );
+  }
   const execArgv = isCompiledJs ? [] : ['--import', 'tsx'];
 
   const child = fork(WORKER_SCRIPT_PATH, [], {
@@ -174,11 +179,17 @@ export async function acquireSessionSubprocess(
   sessionId: string,
   user: AuthUser
 ): Promise<SessionSubprocess> {
+  const principalKey = getAuthPrincipalKey(user);
+  if (!principalKey) {
+    throw new Error(
+      'Cannot acquire MCP tool session without an authenticated user principal (0x address, agentId, or verified gmail).'
+    );
+  }
   const existing = activeSessions.get(sessionId);
   if (existing && !existing.closed && isPidAlive(existing.pid)) {
-    if (existing.userAddress !== user.address.trim().toLowerCase()) {
+    if (existing.userAddress !== principalKey) {
       throw new Error(
-        `Session ${sessionId} is bound to ${existing.userAddress}; cannot be used by ${user.address}`
+        `Session ${sessionId} is bound to ${existing.userAddress}; cannot be used by ${principalKey}`
       );
     }
     return existing;

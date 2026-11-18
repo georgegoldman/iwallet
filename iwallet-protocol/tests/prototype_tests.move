@@ -6,6 +6,8 @@ module iwallet::prototype_tests {
     use sui::test_scenario;
     use iwallet::prototype::{Self, IIdentityV2};
 
+    public struct TEST_USDC has drop {}
+
     fun sample_vk_bytes(): vector<u8> {
         x"0e7fd6346a2d7372f6707d8f937eeabd468ae3ca44dab35ffc96fbb3f1990c9a386eb857466905f67c357d83b32285a650853057a3a1670708003a38354c8a15090eeff3a2500e3fca62d6bc25cf7b747e016425b22f0ce0c71e702435db0d99edf692d95cbdde46ddda5ef7d422436779445c5e66006a42761e1f12efde0018c212f3aeb785e49712e7a9353349aaf1255dfb31b7bf60723a480d9293938e1961f8174103ab0098cccb74c4eb9eed74a532443c22715d24e54989368b7abd259998b8a815edb23de6348a095bbb1c65b137042d80b1820c54c1a45d2d24841a03000000000000003191131a07ab8c85a406cb1c9bad57990338ea7221e5c479028c5d76d151018ba3d8deeb1dfcbbe227c8398bf6111ab4784affe516f65a152d42d98beaa5370d399e71aa20326df97034e5024c0d236326955fb395b8a041ca9716e13c786e9c"
     }
@@ -62,6 +64,104 @@ module iwallet::prototype_tests {
             assert!(withdrawn.value() == 100_000_000, 1);
             assert!(prototype::staged_balance_v2<SUI>(&identity, sui_key) == 150_000_000, 2);
             coin::burn_for_testing(withdrawn);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    fun test_iidentity_v3_per_coin_policy_lifecycle() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+
+            let (exists_before, cap_before, spent_before, _) = prototype::coin_policy_v3<TEST_USDC>(&identity);
+            assert!(!exists_before && cap_before == 0 && spent_before == 0, 10);
+
+            // Set initial 50 USDC limit (6 decimals = 50_000_000)
+            prototype::set_coin_policy_v3<TEST_USDC>(
+                &mut identity,
+                50_000_000,
+                9_999_999_999_999,
+                test_scenario::ctx(&mut scenario),
+            );
+            let (exists_after, cap_after, spent_after, exp_after) = prototype::coin_policy_v3<TEST_USDC>(&identity);
+            assert!(exists_after, 11);
+            assert!(cap_after == 50_000_000, 12);
+            assert!(spent_after == 0, 13);
+            assert!(exp_after == 9_999_999_999_999, 14);
+
+            // Update existing per-coin limit to 150 USDC
+            prototype::set_coin_policy_v3<TEST_USDC>(
+                &mut identity,
+                150_000_000,
+                9_999_999_999_999,
+                test_scenario::ctx(&mut scenario),
+            );
+            let (exists_upd, cap_upd, _, _) = prototype::coin_policy_v3<TEST_USDC>(&identity);
+            assert!(exists_upd && cap_upd == 150_000_000, 15);
+
+            // SUI fallback remains unset unless explicitly customized
+            let (sui_custom, _, _, _) = prototype::coin_policy_v3<SUI>(&identity);
+            assert!(!sui_custom, 16);
+
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::ENotOwner)]
+    fun test_iidentity_v3_set_coin_policy_requires_owner() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::set_coin_policy_v3<TEST_USDC>(
+                &mut identity,
+                50_000_000,
+                9_999_999_999_999,
+                test_scenario::ctx(&mut scenario),
+            );
             test_scenario::return_shared(identity);
         };
 

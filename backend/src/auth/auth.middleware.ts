@@ -13,7 +13,11 @@ export function createAuthMiddleware(auth: AuthService) {
     if (!header.toLowerCase().startsWith('bearer ')) return next();
     const token = header.slice(7).trim();
     try {
-      const user = await auth.verifySession(token);
+      const verified = await auth.verifySession(token);
+      const user =
+        verified.kind === 'user' && !verified.address && verified.gmail
+          ? await auth.hydrateUnboundUser(verified)
+          : verified;
       req.user = user;
       return runAsUser(user, () => next());
     } catch (err) {

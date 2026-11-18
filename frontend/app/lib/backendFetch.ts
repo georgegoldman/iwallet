@@ -128,8 +128,15 @@ let inflight: Promise<string | null> | null = null;
 /** Returns a valid session token for `origin` (exchanging the signed Google ID token if needed). */
 async function ensureSession(origin: string): Promise<string | null> {
   const existing = loadSession(origin);
-  if (existing) return existing.token;
   const idToken = read(GOOGLE_JWT_KEY);
+  const storedGmail = (read(GMAIL_KEY) || '').trim().toLowerCase();
+  if (existing) {
+    const sessionGmail = (existing.user?.gmail || '').trim().toLowerCase();
+    if (!idToken || !storedGmail || !sessionGmail || sessionGmail === storedGmail) {
+      return existing.token;
+    }
+    clearBackendSession();
+  }
   if (!idToken) return null;
   inflight ??= (async () => {
     try {

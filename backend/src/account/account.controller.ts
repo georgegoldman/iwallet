@@ -14,13 +14,16 @@ import {
   PLATFORM_SUINS_PARENT_DOMAIN,
   getAgentCustodyMode,
   isVerifiedPasskeyBinding,
+  listAllCoinPoliciesOnChain,
 } from '../iwallet_zk.js';
 import {
   deleteIWalletAgentForUser,
   executeIWalletOwnerSweep,
+  executeIWalletPolicyBudgetUpdate,
   getLiveVaultNonZeroHoldings,
   issueAccountPasskeyChallenge,
   prepareIWalletOwnerSweep,
+  prepareIWalletPolicyBudgetUpdate,
   renameIWalletUsernameForUser,
   requireVerifiedOwnedAccount,
   type AccountPasskeyAction,
@@ -118,12 +121,33 @@ export class AccountController {
             }
           }
 
+          const effectiveGmail =
+            user.gmail || agentRow?.authorized_gmail || userRec?.gmail_email || '';
+          const needsSessionRefresh =
+            !user.address ||
+            user.address.toLowerCase() !== passkeyAddress ||
+            (user.agentId || '').toLowerCase() !== onChain.identityId.toLowerCase();
+          const refreshedSession = needsSessionRefresh
+            ? await this.auth.issueSessionForUser({
+                gmail: effectiveGmail,
+                sub: user.sub,
+                name: user.name,
+                picture: user.picture,
+                address: passkeyAddress,
+                agentId: onChain.identityId.toLowerCase(),
+                agentName: onChain.name,
+                kind: 'user',
+                method: 'google',
+              })
+            : undefined;
+
           return {
             ok: true,
             exists: true,
             onChainVerified: true,
+            ...(refreshedSession ? { session: refreshedSession } : {}),
             account: {
-              gmail: user.gmail || agentRow?.authorized_gmail || userRec?.gmail_email || '',
+              gmail: effectiveGmail,
               name: user.name || null,
               picture: user.picture || null,
               passkeyAddress,
@@ -252,6 +276,7 @@ export class AccountController {
         ).catch(() => {});
       }
 
+      this.auth.invalidateUserResolutionCache(user.gmail);
       // Issue a fresh 30-day backend session bound to the new passkeyAddress + iwalletIdentityId
       const refreshedSession = await this.auth.issueSessionForUser({
         gmail: user.gmail,
@@ -401,11 +426,14 @@ export class AccountController {
   async getAccountHoldings() {
     try {
       const ctx = await requireVerifiedOwnedAccount();
-      const holdings = await getLiveVaultNonZeroHoldings(
-        ctx.identityId,
-        ctx.onChain.stagedBagId,
-        ctx.onChain.stagedBagSize
-      );
+      const [holdings, coinPolicies] = await Promise.all([
+        getLiveVaultNonZeroHoldings(
+          ctx.identityId,
+          ctx.onChain.stagedBagId,
+          ctx.onChain.stagedBagSize
+        ),
+        listAllCoinPoliciesOnChain(ctx.identityId).catch(() => []),
+      ]);
       return {
         ok: true,
         identityId: ctx.identityId,
@@ -413,6 +441,8 @@ export class AccountController {
         iwalletSuinsName: ctx.currentSuins,
         hasAssets: holdings.length > 0,
         holdings,
+        activePolicy: ctx.onChain.activePolicy,
+        coinPolicies,
       };
     } catch (err) {
       this.toBadRequest(err);
@@ -497,6 +527,104 @@ export class AccountController {
   }
 
   /**
+   * Prepares a Gas-Station-sponsored PTB calling `prototype::set_policy_v2` (SUI) or
+   * `prototype::set_coin_policy_v3<T>` (USDC / DEEP / custom tokens), signed by the Passkey owner.
+   */
+  @Post('account/prepare-policy-budget')
+  @HttpCode(200)
+  async preparePolicyBudget(@Body() body: Record<string, any>) {
+    try {
+      const budgetCapSui = body?.budgetCapSui;
+      const budgetCapAmount = body?.budgetCapAmount;
+      const coinType = body?.coinType ? String(body.coinType).trim() : undefined;
+      const symbol = body?.symbol ? String(body.symbol).trim() : undefined;
+      const expirationDays = body?.expirationDays ? Number(body.expirationDays) : undefined;
+      const res = await prepareIWalletPolicyBudgetUpdate({
+        budgetCapSui,
+        budgetCapAmount,
+        coinType,
+        symbol,
+        expirationDays,
+      });
+      return { ok: true, ...res };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Verifies the Passkey owner's signature over the prepared budget PTB,
+   * co-signs with the Gas Station, and executes on Sui Testnet.
+   */
+  @Post('account/execute-policy-budget')
+  @HttpCode(200)
+  async executePolicyBudget(@Body() body: Record<string, any>) {
+    try {
+      const policyTicket = String(body?.policyTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!policyTicket || !txBytesBase64 || !passkeySignature) {
+        throw new Error('Missing policyTicket, txBytesBase64, or passkeySignature.');
+      }
+
+      const res = await executeIWalletPolicyBudgetUpdate({
+        policyTicket,
+        txBytesBase64,
+        passkeySignature,
+      });
+
+      const coinSym = res.symbol || 'SUI';
+      const capNum = Number(res.budgetCapHuman ?? res.budgetCapSui ?? 0);
+      const capFormatted = capNum.toLocaleString('en-US', {
+        minimumFractionDigits: capNum >= 100 ? 0 : 2,
+        maximumFractionDigits: 4,
+      });
+      const fnLabel = res.isSui === false ? 'prototype::set_coin_policy_v3' : 'prototype::set_policy_v2';
+      const receipt: ExecutionReceipt = {
+        type: 'POLICY',
+        title: `${coinSym} Spending Budget Updated — ${capFormatted} ${coinSym}`,
+        subtitle: `Passkey Signed • Gas-Station Sponsored • ${fnLabel}`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        summarySteps: [
+          `Authorized ${coinSym} spending cap (${capFormatted} ${coinSym}) via Passkey owner`,
+          `Gas Station sponsored transaction gas and submitted on Sui Testnet`,
+          res.isSui === false
+            ? `Updated CoinPolicyCap<${coinSym}> on IIdentityV2 (${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)})`
+            : `Updated active_policy on IIdentityV2 (${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)})`,
+        ],
+        metrics: [
+          { label: `${coinSym} Budget Cap`, value: `${capFormatted} ${coinSym}` },
+          { label: 'Remaining Allowance', value: `${capFormatted} ${coinSym}` },
+          { label: 'Passkey Signer', value: `${res.passkeyAddress.slice(0, 8)}...${res.passkeyAddress.slice(-4)}` },
+        ],
+        transactions: [
+          {
+            label: `Update ${coinSym} Policy Tx`,
+            digest: res.digest,
+            suiscanUrl: res.suiscanUrl,
+          },
+        ],
+        objects: [
+          {
+            label: 'Agent IIdentityV2',
+            id: res.identityId,
+            suiscanUrl: `https://suiscan.xyz/testnet/object/${res.identityId}`,
+          },
+        ],
+      };
+
+      return { ok: true, ...res, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
    * Renames the user's unified Agent & `.iwallet.sui` leaf subdomain after verifying their
    * WebAuthn Passkey signature over a single-use challenge.
    */
@@ -522,6 +650,7 @@ export class AccountController {
         passkeySignature,
       });
 
+      this.auth.invalidateUserResolutionCache(user.gmail);
       const refreshedSession = await this.auth.issueSessionForUser({
         gmail: user.gmail,
         sub: user.sub,
@@ -602,6 +731,7 @@ export class AccountController {
         resetPasskeyAlso,
       });
 
+      this.auth.invalidateUserResolutionCache(user.gmail);
       const refreshedSession = await this.auth.issueSessionForUser({
         gmail: user.gmail,
         sub: user.sub,

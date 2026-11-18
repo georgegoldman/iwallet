@@ -31,7 +31,9 @@ export const MINT_NFT_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async ({ name, description, imageUrl, recipientAddress }, user) => {
       try {
-        const activeIWallet = await findIWalletAgentStrict(user.address);
+        const activeIWallet = await findIWalletAgentStrict(
+          user.address || user.agentId || user.gmail
+        );
         let targetRecipient =
           recipientAddress?.trim() || activeIWallet?.identity_id || user.address;
         if (!targetRecipient.startsWith('0x')) {

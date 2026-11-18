@@ -622,6 +622,21 @@ export async function updateIWalletAgentUsernameInDb(params: {
   );
 }
 
+export async function updateIWalletAgentBudgetInDb(params: {
+  identityId: string;
+  budgetCapMist: string;
+}): Promise<void> {
+  const idClean = params.identityId.trim().toLowerCase();
+  if (!idClean) return;
+  must(
+    await sb
+      .from('iwallet_user_agents')
+      .update({ budget_cap_mist: String(params.budgetCapMist) })
+      .ilike('identity_id', likeEscape(idClean)),
+    'updateIWalletAgentBudgetInDb'
+  );
+}
+
 export async function unlinkDeletedIWalletAgentInDb(params: {
   identityId: string;
   userAddress?: string;

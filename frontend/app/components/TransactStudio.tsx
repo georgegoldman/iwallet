@@ -7,12 +7,14 @@ import RustThreeOrb from './RustThreeOrb';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
 import {
   ActivePolicySummary,
+  CoinPolicySummary,
   checkAgentCallNameAvailability,
   clearGoogleSession,
   deleteAgentWithPasskey,
   deriveUnifiedSuiNSLabel,
   executeAccountAssetSweep,
   executePendingZkIntent,
+  executePolicyBudgetUpdate,
   fetchAccountHoldings,
   fetchAccountPasskeyChallenge,
   fetchPlatformUsers,
@@ -23,6 +25,7 @@ import {
   OnChainIWalletVerification,
   PlatformDirectoryUser,
   prepareAccountAssetSweep,
+  preparePolicyBudgetUpdate,
   processGoogleOAuthCallbackHash,
   provisionAgentIWallet,
   recoverPasskeyUserProfile,
@@ -30,6 +33,7 @@ import {
   saveAgentVoiceIdentity,
   saveGoogleSession,
   signAccountPasskeyChallenge,
+  signSponsoredPasskeyTransaction,
   signSponsoredSweepTransaction,
   startGoogleOAuthRedirect,
   SUINS_PARENT_DOMAIN,
@@ -45,7 +49,9 @@ import {
   PendingZkIntentClient,
   provePendingZkIntentOnDevice,
 } from '../lib/zkClient';
-import { backendFetch } from '../lib/backendFetch';
+import { backendFetch, storeSession } from '../lib/backendFetch';
+import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCalibration';
+import BudgetCalibrationFader from './BudgetCalibrationFader';
 
 interface ServerStatus {
   authArchitecture?: string;
@@ -237,6 +243,29 @@ interface ChatMessage {
 
 function shortAddr(a?: string): string {
   return a && a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a || '';
+}
+
+const PROFILE_SUI_COIN_TYPE = '0x2::sui::SUI';
+const PROFILE_USDC_COIN_TYPE =
+  '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
+const PROFILE_DEEP_COIN_TYPE =
+  '0x36dbef866a1d79bf7529e268475a7cc1d9742c57d842694462a57216f523cc5c::deep::DEEP';
+
+function formatBudgetCoinNum(val: number): string {
+  if (!Number.isFinite(val)) return '0.00';
+  if (val >= 1000) return Math.round(val).toLocaleString('en-US');
+  if (val >= 100 && Number.isInteger(val)) return val.toLocaleString('en-US');
+  return val.toFixed(2);
+}
+
+function normalizeCoinTypeKey(coinType?: string | null): string {
+  const clean = (coinType || '').trim().toLowerCase();
+  const parts = clean.split('::');
+  if (parts.length === 3 && parts[0].startsWith('0x')) {
+    const addrHex = parts[0].slice(2).replace(/^0+/, '') || '0';
+    return `0x${addrHex}::${parts[1]}::${parts[2]}`;
+  }
+  return clean;
 }
 
 const ReceiptCard = React.memo(function ReceiptCard({
@@ -626,6 +655,7 @@ const ComposerBar = React.memo(function ComposerBar({
   const [fileComingSoon, setFileComingSoon] = useState(false);
   const soonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
 
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionSpan, setMentionSpan] = useState<{ start: number; end: number } | null>(null);
@@ -644,7 +674,7 @@ const ComposerBar = React.memo(function ComposerBar({
   }, []);
 
   const updateMentionFromValue = useCallback((val: string, caret: number | null) => {
-    const pos = caret !== null && caret > 0 ? caret : val.length;
+    const pos = caret !== null ? caret : val.length;
     const beforeCaret = val.slice(0, pos);
     const match = beforeCaret.match(/(?:^|[^a-zA-Z0-9._-])@([a-zA-Z0-9._-]*)$/);
     if (!match) {
@@ -699,13 +729,23 @@ const ComposerBar = React.memo(function ComposerBar({
   const filteredMentionUsers = React.useMemo(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.trim().toLowerCase();
-    if (!q) return mentionUsers;
-    return mentionUsers.filter(
-      (u) =>
-        u.username.includes(q) ||
-        u.domain.includes(q) ||
-        (u.callName || '').toLowerCase().includes(q)
-    );
+    const base = !q
+      ? mentionUsers
+      : mentionUsers.filter(
+          (u) =>
+            u.username.includes(q) ||
+            u.domain.includes(q) ||
+            (u.callName || '').toLowerCase().includes(q)
+        );
+    return [...base].sort((a, b) => {
+      if (a.isSelf !== b.isSelf) return a.isSelf ? 1 : -1;
+      if (q) {
+        const aPrefix = a.username.startsWith(q) ? 0 : 1;
+        const bPrefix = b.username.startsWith(q) ? 0 : 1;
+        if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+      }
+      return a.username.localeCompare(b.username);
+    });
   }, [mentionQuery, mentionUsers]);
 
   const insertMentionUser = useCallback(
@@ -733,6 +773,7 @@ const ComposerBar = React.memo(function ComposerBar({
 
   return (
     <form
+      ref={formRef}
       className="luma-composer"
       onSubmit={async (e) => {
         e.preventDefault();
@@ -777,6 +818,8 @@ const ComposerBar = React.memo(function ComposerBar({
     >
       {mentionOpen && (
         <div
+          role="listbox"
+          aria-label="On-chain platform users"
           style={{
             position: 'absolute',
             left: 0,
@@ -830,10 +873,13 @@ const ComposerBar = React.memo(function ComposerBar({
           ) : (
             filteredMentionUsers.map((u, idx) => {
               const active = idx === mentionIndex;
+              const initial = (u.username[0] || '?').toUpperCase();
               return (
                 <button
                   key={u.domain}
                   type="button"
+                  role="option"
+                  aria-selected={active}
                   onMouseEnter={() => setMentionIndex(idx)}
                   onMouseDown={(ev) => {
                     ev.preventDefault();
@@ -846,7 +892,7 @@ const ComposerBar = React.memo(function ComposerBar({
                     justifyContent: 'space-between',
                     gap: 10,
                     padding: '8px 10px',
-                    borderRadius: 11,
+                    borderRadius: 12,
                     border: active
                       ? '1px solid rgba(255, 148, 41, 0.5)'
                       : '1px solid transparent',
@@ -856,31 +902,71 @@ const ComposerBar = React.memo(function ComposerBar({
                     textAlign: 'left',
                   }}
                 >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 13, fontWeight: 700, color: '#ffedd5' }}>
-                        {u.handle}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          color: '#34d399',
-                          background: 'rgba(16, 185, 129, 0.12)',
-                          border: '1px solid rgba(52, 211, 153, 0.28)',
-                          borderRadius: 999,
-                          padding: '1px 7px',
-                        }}
-                      >
-                        {u.domain}
-                      </span>
-                      {u.isSelf && (
-                        <span style={{ fontSize: 10, color: '#94a3b8' }}>(You)</span>
-                      )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <div
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: '#fff7ed',
+                        background: u.isSelf
+                          ? 'linear-gradient(135deg, rgba(148, 163, 184, 0.28), rgba(71, 85, 105, 0.42))'
+                          : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                        border: '1px solid rgba(255, 255, 255, 0.16)',
+                      }}
+                    >
+                      {initial}
                     </div>
-                    <span style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'monospace' }}>
-                      {u.spelled}
-                    </span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 700, color: '#ffedd5' }}>
+                          {u.handle}
+                        </span>
+                        <span
+                          title="Verified on-chain SuiNS subdomain"
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: '50%',
+                            background: '#10b981',
+                            color: '#04120c',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 9.5,
+                            fontWeight: 800,
+                            lineHeight: 1,
+                          }}
+                        >
+                          ✓
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: '#34d399',
+                            background: 'rgba(16, 185, 129, 0.12)',
+                            border: '1px solid rgba(52, 211, 153, 0.28)',
+                            borderRadius: 999,
+                            padding: '1px 7px',
+                          }}
+                        >
+                          {u.domain}
+                        </span>
+                        {u.isSelf && (
+                          <span style={{ fontSize: 10, color: '#94a3b8' }}>(You)</span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'monospace' }}>
+                        {u.spelled}
+                      </span>
+                    </div>
                   </div>
                   <div
                     style={{
@@ -894,7 +980,7 @@ const ComposerBar = React.memo(function ComposerBar({
                       {u.identityId.slice(0, 6)}…{u.identityId.slice(-4)}
                     </span>
                     <span style={{ fontSize: 9.5, color: '#34d399', fontWeight: 600 }}>
-                      On-Chain ✓
+                      On-Chain
                     </span>
                   </div>
                 </button>
@@ -951,6 +1037,16 @@ const ComposerBar = React.memo(function ComposerBar({
         value={chatInput}
         onClick={(e) => {
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+        }}
+        onSelect={(e) => {
+          updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+        }}
+        onBlur={(e) => {
+          const next = e.relatedTarget as Node | null;
+          if (!next || !formRef.current?.contains(next)) {
+            setMentionQuery(null);
+            setMentionSpan(null);
+          }
         }}
         onKeyUp={(e) => {
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
@@ -1171,6 +1267,22 @@ export default function TransactStudio({
   const [syncedPolicyId, setSyncedPolicyId] = useState<string>('');
   const [maxBudgetSui, setMaxBudgetSui] = useState<string>('0.5');
   const [signingPolicy, setSigningPolicy] = useState(false);
+  const [profileHoldings, setProfileHoldings] = useState<VaultHoldingSummary[]>([]);
+  const [profileHoldingsLoading, setProfileHoldingsLoading] = useState(false);
+  const [coinPolicies, setCoinPolicies] = useState<CoinPolicySummary[]>([]);
+  const [selectedPolicyCoinType, setSelectedPolicyCoinType] = useState<string>('0x2::sui::SUI');
+  const [budgetDraftSui, setBudgetDraftSui] = useState<number>(0.5);
+  const [preparedPolicyBudget, setPreparedPolicyBudget] = useState<{
+    coinType: string;
+    symbol: string;
+    budgetCapAmount: number;
+    policyTicket: string;
+    txBytesBase64: string;
+  } | null>(null);
+  const [preparingPolicyBudget, setPreparingPolicyBudget] = useState(false);
+  const [applyingPolicyBudget, setApplyingPolicyBudget] = useState(false);
+  const [policyBudgetError, setPolicyBudgetError] = useState<string | null>(null);
+  const [policyBudgetSuccess, setPolicyBudgetSuccess] = useState<string | null>(null);
   const [walletSuiBalance, setWalletSuiBalance] = useState<string | null>(null);
   const [loadingBalance, setLoadingBalance] = useState(false);
 
@@ -1214,8 +1326,226 @@ export default function TransactStudio({
   const effectiveUserAddress = verifiedIdentityId;
   const effectiveGmail = authSession?.gmail || null;
 
+  const activePolicyInfo =
+    onChainIWallet?.activePolicy || authSession?.activePolicy || serverStatus?.activePolicy || null;
+  const vaultSuiNum =
+    agentPortfolio?.sui?.balanceSui ??
+    onChainIWallet?.sui ??
+    Number(serverStatus?.agentSuiBalance ?? 0);
+
   // Live Token Market & Bonding Curve Graph State
   const [tokens, setTokens] = useState<EnrichedToken[]>([]);
+
+  const coinPolicyByKey = React.useMemo(() => {
+    const map = new Map<string, CoinPolicySummary>();
+    for (const cp of coinPolicies) {
+      map.set(normalizeCoinTypeKey(cp.coinType), cp);
+    }
+    return map;
+  }, [coinPolicies]);
+
+  const selectablePolicyCoins = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        symbol: string;
+        name: string;
+        coinType: string;
+        decimals: number;
+        numericBalance: number;
+        formattedBalance: string;
+        hasHolding: boolean;
+        hasDedicatedPolicy: boolean;
+      }
+    >();
+
+    const addCoin = (entry: {
+      symbol: string;
+      name?: string;
+      coinType: string;
+      decimals?: number;
+      numericBalance?: number;
+      formattedBalance?: string;
+      hasHolding?: boolean;
+    }) => {
+      const k = normalizeCoinTypeKey(entry.coinType);
+      if (!k) return;
+      const existing = map.get(k);
+      const sym = (entry.symbol || existing?.symbol || 'TOKEN').toUpperCase();
+      const decimals =
+        entry.decimals ??
+        existing?.decimals ??
+        (sym === 'USDC' || sym === 'DBUSDC' || sym === 'DEEP' ? 6 : 9);
+      const numBal = entry.numericBalance ?? existing?.numericBalance ?? 0;
+      const fmtBal =
+        entry.formattedBalance ||
+        existing?.formattedBalance ||
+        `${formatBudgetCoinNum(numBal)} ${sym}`;
+      map.set(k, {
+        symbol: sym,
+        name: entry.name || existing?.name || sym,
+        coinType: entry.coinType || existing?.coinType || '',
+        decimals,
+        numericBalance: numBal,
+        formattedBalance: fmtBal,
+        hasHolding: Boolean(entry.hasHolding || existing?.hasHolding || numBal > 0),
+        hasDedicatedPolicy:
+          k === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE) || coinPolicyByKey.has(k),
+      });
+    };
+
+    addCoin({
+      symbol: 'SUI',
+      name: 'Sui Native',
+      coinType: agentPortfolio?.sui?.coinType || PROFILE_SUI_COIN_TYPE,
+      decimals: 9,
+      numericBalance: vaultSuiNum,
+      formattedBalance:
+        agentPortfolio?.sui?.formattedBalance || `${Number(vaultSuiNum || 0).toFixed(4)} SUI`,
+      hasHolding: true,
+    });
+
+    const usdcBal = Number(BigInt(agentPortfolio?.usdc?.balanceRaw || '0')) / 1_000_000;
+    addCoin({
+      symbol: 'USDC',
+      name: 'USD Coin (Testnet)',
+      coinType: agentPortfolio?.usdc?.coinType || PROFILE_USDC_COIN_TYPE,
+      decimals: 6,
+      numericBalance: usdcBal,
+      formattedBalance: agentPortfolio?.usdc?.formattedBalance || '0.00 USDC',
+      hasHolding: usdcBal > 0,
+    });
+
+    addCoin({
+      symbol: 'DEEP',
+      name: 'DeepBook Token',
+      coinType: PROFILE_DEEP_COIN_TYPE,
+      decimals: 6,
+      numericBalance: 0,
+      formattedBalance: '0.00 DEEP',
+      hasHolding: false,
+    });
+
+    for (const tok of agentPortfolio?.tokens || []) {
+      let rawSum = 0n;
+      try {
+        rawSum = BigInt(tok.stagedRaw || '0') + BigInt(tok.receivingRaw || '0');
+      } catch {
+        rawSum = 0n;
+      }
+      const num = Number(rawSum) / 1e9;
+      addCoin({
+        symbol: tok.symbol,
+        name: tok.name || tok.symbol,
+        coinType: tok.coinType,
+        decimals: 9,
+        numericBalance: num,
+        formattedBalance: tok.balanceFormatted,
+        hasHolding: num > 0,
+      });
+    }
+
+    for (const h of profileHoldings) {
+      const dec = h.decimals ?? 9;
+      let rawSum = 0n;
+      try {
+        rawSum = BigInt(h.totalRaw || '0');
+      } catch {
+        rawSum = 0n;
+      }
+      const num = Number(rawSum) / Math.pow(10, dec);
+      addCoin({
+        symbol: h.symbol,
+        name: h.name || h.symbol,
+        coinType: h.coinType,
+        decimals: dec,
+        numericBalance: num,
+        formattedBalance: h.formattedBalance,
+        hasHolding: num > 0,
+      });
+    }
+
+    for (const cp of coinPolicies) {
+      addCoin({
+        symbol: cp.symbol,
+        name: cp.name || cp.symbol,
+        coinType: cp.coinType,
+        decimals: cp.decimals,
+      });
+    }
+
+    for (const t of tokens) {
+      if (t.coin_type) {
+        addCoin({
+          symbol: t.token_symbol,
+          name: t.token_name || t.token_symbol,
+          coinType: t.coin_type,
+          decimals: 9,
+        });
+      }
+    }
+
+    return Array.from(map.values());
+  }, [agentPortfolio, coinPolicies, coinPolicyByKey, profileHoldings, tokens, vaultSuiNum]);
+
+  const selectedCoinKey = normalizeCoinTypeKey(selectedPolicyCoinType);
+  const selectedPolicyCoin =
+    selectablePolicyCoins.find((c) => normalizeCoinTypeKey(c.coinType) === selectedCoinKey) ||
+    selectablePolicyCoins[0];
+  const isSelectedCoinSui =
+    normalizeCoinTypeKey(selectedPolicyCoin?.coinType) === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
+  const selectedDedicatedPolicy = isSelectedCoinSui
+    ? null
+    : coinPolicyByKey.get(normalizeCoinTypeKey(selectedPolicyCoin?.coinType)) || null;
+  const hasSelectedCoinDedicatedPolicy = isSelectedCoinSui || Boolean(selectedDedicatedPolicy);
+
+  const currentPolicyCapSui = isSelectedCoinSui
+    ? Number(activePolicyInfo?.budgetCapSui ?? 0.5)
+    : Number(selectedDedicatedPolicy?.budgetCapHuman ?? 0);
+  const currentPolicySpentSui = isSelectedCoinSui
+    ? Number(activePolicyInfo?.amountSpentSui ?? 0)
+    : Number(selectedDedicatedPolicy?.amountSpentHuman ?? 0);
+  const currentPolicyRemainingSui = isSelectedCoinSui
+    ? activePolicyInfo
+      ? Math.max(0, Number(BigInt(activePolicyInfo.remainingMist || '0')) / 1_000_000_000)
+      : currentPolicyCapSui
+    : selectedDedicatedPolicy
+    ? Math.max(0, Number(selectedDedicatedPolicy.remainingHuman ?? 0))
+    : 0;
+  const isPolicyExpired = isSelectedCoinSui
+    ? Boolean(activePolicyInfo?.isExpired)
+    : Boolean(selectedDedicatedPolicy?.isExpired);
+  const selectedCoinVaultBalance = Number(selectedPolicyCoin?.numericBalance ?? vaultSuiNum ?? 0);
+
+  const budgetCalibrationScale = React.useMemo(
+    () =>
+      buildCoinCalibrationScale({
+        symbol: selectedPolicyCoin?.symbol || 'SUI',
+        currentCap: currentPolicyCapSui,
+        hasDedicatedPolicy: hasSelectedCoinDedicatedPolicy,
+        vaultBalance: selectedCoinVaultBalance,
+      }),
+    [
+      selectedPolicyCoin?.symbol,
+      currentPolicyCapSui,
+      hasSelectedCoinDedicatedPolicy,
+      selectedCoinVaultBalance,
+    ]
+  );
+
+  const canSubmitPolicyBudget = Boolean(
+    authSession?.passkeyPublicKey &&
+      !applyingPolicyBudget &&
+      (isSelectedCoinSui
+        ? budgetDraftSui > currentPolicyCapSui + 0.0001 ||
+          currentPolicySpentSui > 0 ||
+          isPolicyExpired ||
+          !activePolicyInfo
+        : !hasSelectedCoinDedicatedPolicy ||
+          budgetDraftSui > currentPolicyCapSui + 0.0001 ||
+          currentPolicySpentSui > 0 ||
+          isPolicyExpired)
+  );
   const [selectedTokenSymbol, setSelectedTokenSymbol] = useState<string>('');
   const [chartTab, setChartTab] = useState<'curve' | 'history' | 'agent-api'>('curve');
   const [tradeAmountSui, setTradeAmountSui] = useState<string>('0.05');
@@ -1763,6 +2093,13 @@ export default function TransactStudio({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!data) return;
+        if (data.session?.token && data.session?.expiresAt) {
+          try {
+            storeSession(new URL(getBackendBaseUrl()).origin, data.session);
+          } catch {
+            // ignore malformed origin
+          }
+        }
         if (
           data.ok &&
           data.exists &&
@@ -2188,6 +2525,213 @@ export default function TransactStudio({
       setOnboardingBusy(false);
       setOnboardingStep(null);
       setVoiceStatus('Tap the sphere to speak');
+    }
+  }
+
+  function handleSelectPolicyCoin(nextCoinType: string) {
+    const k = normalizeCoinTypeKey(nextCoinType);
+    const target =
+      selectablePolicyCoins.find((c) => normalizeCoinTypeKey(c.coinType) === k) ||
+      selectablePolicyCoins[0];
+    if (!target) return;
+    const isTargetSui = normalizeCoinTypeKey(target.coinType) === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
+    const cp = isTargetSui ? null : coinPolicyByKey.get(k) || null;
+    const hasDed = isTargetSui || Boolean(cp);
+    const capVal = isTargetSui
+      ? Number(activePolicyInfo?.budgetCapSui ?? 0.5)
+      : Number(cp?.budgetCapHuman ?? 0);
+    const nextScale = buildCoinCalibrationScale({
+      symbol: target.symbol,
+      currentCap: capVal,
+      hasDedicatedPolicy: hasDed,
+      vaultBalance: target.numericBalance,
+    });
+    setSelectedPolicyCoinType(target.coinType);
+    setPreparedPolicyBudget(null);
+    setPolicyBudgetError(null);
+    setPolicyBudgetSuccess(null);
+    setBudgetDraftSui(nextScale.initialDraft);
+  }
+
+  async function refreshProfileVaultData() {
+    if (!authSession?.iwalletIdentityId && !verifiedIdentityId) return;
+    const idTarget = verifiedIdentityId || authSession?.iwalletIdentityId || '';
+    setProfileHoldingsLoading(true);
+    try {
+      const [holdingsRes] = await Promise.all([
+        fetchAccountHoldings().catch(() => null),
+        fetchAgentPortfolio(undefined, false),
+        idTarget ? verifyIIdentityOnChain(idTarget).then((c) => c && c.onChainVerified && setOnChainIWallet(c)) : Promise.resolve(),
+      ]);
+      if (holdingsRes?.holdings) {
+        setProfileHoldings(holdingsRes.holdings);
+      }
+      if (Array.isArray(holdingsRes?.coinPolicies)) {
+        setCoinPolicies(holdingsRes.coinPolicies);
+      }
+    } finally {
+      setProfileHoldingsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!accountModalOpen) {
+      setPreparedPolicyBudget(null);
+      return;
+    }
+    setPolicyBudgetError(null);
+    setPolicyBudgetSuccess(null);
+    const scale = buildCoinCalibrationScale({
+      symbol: selectedPolicyCoin?.symbol || 'SUI',
+      currentCap: currentPolicyCapSui,
+      hasDedicatedPolicy: hasSelectedCoinDedicatedPolicy,
+      vaultBalance: selectedCoinVaultBalance,
+    });
+    setBudgetDraftSui(scale.initialDraft);
+    void refreshProfileVaultData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountModalOpen]);
+
+  // Preload Gas-Station-sponsored set_policy_v2 / set_coin_policy_v3 tx bytes so Passkey signs synchronously on click
+  useEffect(() => {
+    if (!accountModalOpen || !canSubmitPolicyBudget || !selectedPolicyCoin) {
+      setPreparedPolicyBudget(null);
+      setPreparingPolicyBudget(false);
+      return;
+    }
+    let cancelled = false;
+    setPreparingPolicyBudget(true);
+    const targetCoinType = selectedPolicyCoin.coinType;
+    const targetSymbol = selectedPolicyCoin.symbol;
+    const timer = setTimeout(() => {
+      preparePolicyBudgetUpdate({
+        budgetCapAmount: budgetDraftSui,
+        coinType: targetCoinType,
+        symbol: targetSymbol,
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setPreparedPolicyBudget({
+              coinType: res.coinType,
+              symbol: res.symbol,
+              budgetCapAmount: res.budgetCapHuman ?? res.budgetCapSui,
+              policyTicket: res.policyTicket,
+              txBytesBase64: res.txBytesBase64,
+            });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setPreparedPolicyBudget(null);
+        })
+        .finally(() => {
+          if (!cancelled) setPreparingPolicyBudget(false);
+        });
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    accountModalOpen,
+    budgetDraftSui,
+    canSubmitPolicyBudget,
+    selectedPolicyCoin?.coinType,
+    selectedPolicyCoin?.symbol,
+  ]);
+
+  async function handleApplyPolicyBudget() {
+    if (!authSession || !selectedPolicyCoin) return;
+    if (!authSession.passkeyPublicKey) {
+      setPolicyBudgetError(
+        'Passkey public key missing on this session. Recover your Passkey first before updating your spending budget.'
+      );
+      return;
+    }
+    if (!canSubmitPolicyBudget) return;
+
+    setApplyingPolicyBudget(true);
+    setPolicyBudgetError(null);
+    setPolicyBudgetSuccess(null);
+    try {
+      const targetCoinType = selectedPolicyCoin.coinType;
+      const targetSymbol = selectedPolicyCoin.symbol;
+      let prepared =
+        preparedPolicyBudget &&
+        normalizeCoinTypeKey(preparedPolicyBudget.coinType) === normalizeCoinTypeKey(targetCoinType) &&
+        Math.abs(preparedPolicyBudget.budgetCapAmount - budgetDraftSui) < 0.0001
+          ? preparedPolicyBudget
+          : null;
+      if (!prepared) {
+        const freshPrep = await preparePolicyBudgetUpdate({
+          budgetCapAmount: budgetDraftSui,
+          coinType: targetCoinType,
+          symbol: targetSymbol,
+        });
+        prepared = {
+          coinType: freshPrep.coinType,
+          symbol: freshPrep.symbol,
+          budgetCapAmount: freshPrep.budgetCapHuman ?? freshPrep.budgetCapSui,
+          policyTicket: freshPrep.policyTicket,
+          txBytesBase64: freshPrep.txBytesBase64,
+        };
+      }
+
+      const passkeySignature = await signSponsoredPasskeyTransaction(
+        prepared.txBytesBase64,
+        authSession.passkeyPublicKey
+      );
+      const res = await executePolicyBudgetUpdate({
+        policyTicket: prepared.policyTicket,
+        txBytesBase64: prepared.txBytesBase64,
+        passkeySignature,
+      });
+
+      const nextPolicy = res.activePolicy;
+      const updatedSym = res.symbol || targetSymbol;
+      const updatedCap = Number(res.budgetCapHuman ?? res.budgetCapSui ?? budgetDraftSui);
+      setPreparedPolicyBudget(null);
+      if (res.isSui !== false) {
+        setMaxBudgetSui(String(updatedCap));
+      }
+      setBudgetDraftSui(updatedCap);
+      if (Array.isArray(res.coinPolicies)) {
+        setCoinPolicies(res.coinPolicies);
+      } else if (res.coinPolicy) {
+        setCoinPolicies((prev) => {
+          const next = prev.filter(
+            (cp) => normalizeCoinTypeKey(cp.coinType) !== normalizeCoinTypeKey(res.coinPolicy!.coinType)
+          );
+          return [...next, res.coinPolicy!];
+        });
+      }
+      if (res.isSui !== false && nextPolicy) {
+        setOnChainIWallet((prev) => (prev ? { ...prev, activePolicy: nextPolicy } : prev));
+        setServerStatus((prev) => (prev ? { ...prev, activePolicy: nextPolicy } : prev));
+        setAuthSession((prev) => {
+          if (!prev) return prev;
+          const nextSess: GoogleAuthSession = {
+            ...prev,
+            activePolicy: nextPolicy,
+          };
+          saveGoogleSession(nextSess);
+          return nextSess;
+        });
+      }
+      if (res.receipt) {
+        setLatestReceipt(res.receipt);
+      }
+      setPolicyBudgetSuccess(
+        `✓ ${updatedSym} spending limit updated to ${formatBudgetCoinNum(updatedCap)} ${updatedSym} on-chain.`
+      );
+      void refreshProfileVaultData();
+      speakLadyVoice(
+        `Your ${updatedSym} spending budget limit is now ${formatBudgetCoinNum(updatedCap)} ${updatedSym} on-chain.`
+      );
+    } catch (err) {
+      setPolicyBudgetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplyingPolicyBudget(false);
     }
   }
 
@@ -2813,15 +3357,19 @@ export default function TransactStudio({
       return;
     }
 
-    setSigningPolicy(true);
-    try {
-      setActiveDrawer('none');
-      await sendVoiceOrChatPrompt(
-        `Set my Agent iWallet spending policy cap to ${Number(maxBudgetSui || 0.5)} SUI`
-      );
-    } finally {
-      setSigningPolicy(false);
-    }
+    const requested = Number(maxBudgetSui || 0.5);
+    const scale = buildCoinCalibrationScale({
+      symbol: 'SUI',
+      currentCap: Number(activePolicyInfo?.budgetCapSui ?? 0.5),
+      hasDedicatedPolicy: true,
+      vaultBalance: vaultSuiNum,
+    });
+    setSelectedPolicyCoinType(PROFILE_SUI_COIN_TYPE);
+    setBudgetDraftSui(
+      clampBudgetIncrease(Number.isFinite(requested) ? requested : scale.floorSui, scale.floorSui, scale.maxSui)
+    );
+    setActiveDrawer('none');
+    setAccountModalOpen(true);
   }
 
   async function handleLaunchFormSubmit(e: React.FormEvent) {
@@ -3412,6 +3960,74 @@ export default function TransactStudio({
       : serverStatus?.agentFormattedSui
       ? `${serverStatus.agentFormattedSui} SUI`
       : '0.00 SUI';
+
+  const allProfileBalances = React.useMemo(() => {
+    const byKey = new Map<
+      string,
+      {
+        symbol: string;
+        name: string;
+        coinType: string;
+        formattedBalance: string;
+        stagedRaw: string;
+        receivingRaw: string;
+      }
+    >();
+
+    const suiKey = normalizeCoinTypeKey(agentPortfolio?.sui?.coinType || '0x2::sui::SUI');
+    byKey.set(suiKey, {
+      symbol: 'SUI',
+      name: 'Sui Native',
+      coinType: agentPortfolio?.sui?.coinType || '0x2::sui::SUI',
+      formattedBalance:
+        agentPortfolio?.sui?.formattedBalance ||
+        (agentPortfolio?.sui?.balanceSui !== undefined
+          ? `${agentPortfolio.sui.balanceSui.toFixed(4)} SUI`
+          : activeAgentSui),
+      stagedRaw: agentPortfolio?.sui?.stagedMist || onChainIWallet?.stagedMist || '0',
+      receivingRaw: agentPortfolio?.sui?.receivingMist || onChainIWallet?.receivingMist || '0',
+    });
+
+    const usdcCoinType =
+      agentPortfolio?.usdc?.coinType ||
+      '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
+    byKey.set(normalizeCoinTypeKey(usdcCoinType), {
+      symbol: 'USDC',
+      name: 'USD Coin',
+      coinType: usdcCoinType,
+      formattedBalance: agentPortfolio?.usdc?.formattedBalance || '0.00 USDC',
+      stagedRaw: agentPortfolio?.usdc?.stagedRaw || '0',
+      receivingRaw: agentPortfolio?.usdc?.receivingRaw || '0',
+    });
+
+    for (const tok of agentPortfolio?.tokens || []) {
+      const k = normalizeCoinTypeKey(tok.coinType);
+      if (!k) continue;
+      byKey.set(k, {
+        symbol: tok.symbol,
+        name: tok.name || tok.symbol,
+        coinType: tok.coinType,
+        formattedBalance: tok.balanceFormatted,
+        stagedRaw: tok.stagedRaw || '0',
+        receivingRaw: tok.receivingRaw || '0',
+      });
+    }
+
+    for (const h of profileHoldings) {
+      const k = normalizeCoinTypeKey(h.coinType);
+      if (!k) continue;
+      byKey.set(k, {
+        symbol: h.symbol,
+        name: h.name || h.symbol,
+        coinType: h.coinType,
+        formattedBalance: h.formattedBalance,
+        stagedRaw: h.stagedRaw || '0',
+        receivingRaw: h.receivingRaw || '0',
+      });
+    }
+
+    return Array.from(byKey.values());
+  }, [activeAgentSui, agentPortfolio, onChainIWallet, profileHoldings]);
 
   const renderPendingZkIntentsBanner = (compact = false) => {
     if (pendingZkIntents.length === 0) return null;
@@ -5936,7 +6552,7 @@ export default function TransactStudio({
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
-              maxWidth: 520,
+              maxWidth: 580,
               maxHeight: '90vh',
               overflowY: 'auto',
               background:
@@ -6285,6 +6901,393 @@ export default function TransactStudio({
                     {activeAgentSui}
                   </span>
                 </div>
+              </div>
+
+              {/* All Vault Balances (SUI, USDC, & Custom Tokens) */}
+              <div
+                style={{
+                  background: 'rgba(15, 23, 42, 0.56)',
+                  border: '1px solid rgba(56, 189, 248, 0.28)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#bae6fd' }}>
+                    All Vault Balances ({allProfileBalances.length})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={profileHoldingsLoading}
+                    onClick={() => void refreshProfileVaultData()}
+                    style={{
+                      background: 'rgba(56, 189, 248, 0.14)',
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      color: '#7dd3fc',
+                      borderRadius: 7,
+                      padding: '3px 9px',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: profileHoldingsLoading ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {profileHoldingsLoading ? 'Refreshing...' : '↻ Refresh'}
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {allProfileBalances.map((bal) => {
+                    const hasIncoming = (() => {
+                      try {
+                        return BigInt(bal.receivingRaw || '0') > 0n;
+                      } catch {
+                        return false;
+                      }
+                    })();
+                    const k = normalizeCoinTypeKey(bal.coinType);
+                    const isRowSui = k === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
+                    const isRowSelected = k === normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
+                    const rowCoinPolicy = isRowSui ? null : coinPolicyByKey.get(k);
+                    const rowCapText = isRowSui
+                      ? `Cap: ${formatBudgetCoinNum(Number(activePolicyInfo?.budgetCapSui ?? 0.5))} SUI`
+                      : rowCoinPolicy
+                      ? `Cap: ${formatBudgetCoinNum(rowCoinPolicy.budgetCapHuman)} ${bal.symbol}`
+                      : 'Default cap';
+                    return (
+                      <button
+                        key={bal.coinType}
+                        type="button"
+                        onClick={() => handleSelectPolicyCoin(bal.coinType)}
+                        title={`Select ${bal.symbol} to calibrate spending limit`}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          background: isRowSelected
+                            ? 'rgba(255, 148, 41, 0.12)'
+                            : 'rgba(0, 0, 0, 0.28)',
+                          border: isRowSelected
+                            ? '1px solid rgba(255, 148, 41, 0.65)'
+                            : '1px solid rgba(255, 255, 255, 0.08)',
+                          borderRadius: 10,
+                          padding: '8px 11px',
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          transition: 'border-color 0.15s ease, background 0.15s ease',
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 700, color: '#fff7ed' }}>{bal.symbol}</span>
+                            <span style={{ fontSize: 10.5, color: '#94a3b8' }}>{bal.name}</span>
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontFamily: 'monospace',
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                background:
+                                  isRowSui || rowCoinPolicy
+                                    ? 'rgba(16, 185, 129, 0.15)'
+                                    : 'rgba(148, 163, 184, 0.12)',
+                                border:
+                                  isRowSui || rowCoinPolicy
+                                    ? '1px solid rgba(52, 211, 153, 0.35)'
+                                    : '1px solid rgba(148, 163, 184, 0.24)',
+                                color: isRowSui || rowCoinPolicy ? '#6ee7b7' : '#94a3b8',
+                              }}
+                            >
+                              {rowCapText}
+                            </span>
+                            {hasIncoming && (
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 999,
+                                  background: 'rgba(245, 158, 11, 0.18)',
+                                  border: '1px solid rgba(251, 191, 36, 0.38)',
+                                  color: '#fcd34d',
+                                }}
+                              >
+                                Pending Incoming
+                              </span>
+                            )}
+                          </div>
+                          <span style={{ fontSize: 10, fontFamily: 'monospace', color: '#64748b' }}>
+                            {shortAddr(bal.coinType)}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 12.5 }}>
+                            {bal.formattedBalance}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: isRowSelected ? '#fdba74' : '#64748b',
+                              fontWeight: 700,
+                            }}
+                          >
+                            {isRowSelected ? '●' : '›'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Calibrated Vertical Volume-Style Spending Budget Calibration (Passkey Signed) */}
+              <div
+                style={{
+                  background:
+                    'linear-gradient(180deg, rgba(255, 138, 43, 0.09) 0%, rgba(16, 185, 129, 0.06) 100%)',
+                  border: '1px solid rgba(255, 148, 41, 0.36)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fed7aa' }}>
+                    Spending Budget Calibration (Passkey)
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: isPolicyExpired
+                        ? 'rgba(244, 63, 94, 0.18)'
+                        : hasSelectedCoinDedicatedPolicy
+                        ? 'rgba(16, 185, 129, 0.16)'
+                        : 'rgba(56, 189, 248, 0.16)',
+                      border: isPolicyExpired
+                        ? '1px solid rgba(244, 63, 94, 0.4)'
+                        : hasSelectedCoinDedicatedPolicy
+                        ? '1px solid rgba(52, 211, 153, 0.35)'
+                        : '1px solid rgba(56, 189, 248, 0.35)',
+                      color: isPolicyExpired
+                        ? '#fda4af'
+                        : hasSelectedCoinDedicatedPolicy
+                        ? '#6ee7b7'
+                        : '#7dd3fc',
+                    }}
+                  >
+                    {isPolicyExpired
+                      ? `${selectedPolicyCoin?.symbol || 'Coin'} Policy Expired`
+                      : hasSelectedCoinDedicatedPolicy
+                      ? `Remaining: ${formatBudgetCoinNum(currentPolicyRemainingSui)} ${selectedPolicyCoin?.symbol || 'SUI'}`
+                      : `Default Fallback Active`}
+                  </span>
+                </div>
+
+                {/* Sleek Pill Selector for Choosing Coin Limit */}
+                {(() => {
+                  const pillCoins = selectablePolicyCoins.filter(
+                    (c, idx) =>
+                      idx < 4 ||
+                      c.hasHolding ||
+                      c.hasDedicatedPolicy ||
+                      normalizeCoinTypeKey(c.coinType) === normalizeCoinTypeKey(selectedPolicyCoin?.coinType)
+                  );
+                  const pillKeys = new Set(pillCoins.map((c) => normalizeCoinTypeKey(c.coinType)));
+                  const extraCoins = selectablePolicyCoins.filter(
+                    (c) => !pillKeys.has(normalizeCoinTypeKey(c.coinType))
+                  );
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '6px',
+                        borderRadius: 11,
+                        background: 'rgba(0, 0, 0, 0.28)',
+                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                      }}
+                    >
+                      {pillCoins.map((coin) => {
+                        const isActive =
+                          normalizeCoinTypeKey(coin.coinType) ===
+                          normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
+                        return (
+                          <button
+                            key={`coin-pill-${coin.coinType}`}
+                            type="button"
+                            disabled={applyingPolicyBudget}
+                            onClick={() => handleSelectPolicyCoin(coin.coinType)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              padding: '5px 11px',
+                              borderRadius: 999,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              fontFamily: 'monospace',
+                              cursor: applyingPolicyBudget ? 'wait' : 'pointer',
+                              border: isActive
+                                ? '1px solid rgba(255, 148, 41, 0.8)'
+                                : coin.hasDedicatedPolicy
+                                ? '1px solid rgba(52, 211, 153, 0.3)'
+                                : '1px solid rgba(255, 255, 255, 0.12)',
+                              background: isActive
+                                ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(16, 185, 129, 0.22) 100%)'
+                                : 'rgba(255, 255, 255, 0.05)',
+                              color: isActive ? '#fff7ed' : '#cbd5e1',
+                              boxShadow: isActive ? '0 0 12px rgba(255, 148, 41, 0.22)' : 'none',
+                              transition: 'all 0.15s ease',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: '50%',
+                                background: isActive
+                                  ? '#fb923c'
+                                  : coin.hasDedicatedPolicy
+                                  ? '#34d399'
+                                  : '#64748b',
+                              }}
+                            />
+                            <span>{coin.symbol}</span>
+                          </button>
+                        );
+                      })}
+                      {extraCoins.length > 0 && (
+                        <select
+                          aria-label="Select another coin to set spending limit"
+                          value=""
+                          disabled={applyingPolicyBudget}
+                          onChange={(e) => {
+                            if (e.target.value) handleSelectPolicyCoin(e.target.value);
+                          }}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: 999,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            fontFamily: 'monospace',
+                            background: 'rgba(15, 23, 42, 0.9)',
+                            border: '1px solid rgba(148, 163, 184, 0.28)',
+                            color: '#cbd5e1',
+                            cursor: 'pointer',
+                            outline: 'none',
+                          }}
+                        >
+                          <option value="">+ Token ▾</option>
+                          {extraCoins.map((c) => (
+                            <option key={`extra-${c.coinType}`} value={c.coinType}>
+                              {c.symbol} — {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <BudgetCalibrationFader
+                  value={budgetDraftSui}
+                  unitLabel={selectedPolicyCoin?.symbol || 'SUI'}
+                  hasDedicatedPolicy={hasSelectedCoinDedicatedPolicy}
+                  currentCapSui={currentPolicyCapSui}
+                  amountSpentSui={currentPolicySpentSui}
+                  remainingSui={currentPolicyRemainingSui}
+                  vaultSuiBalance={selectedCoinVaultBalance}
+                  isExpired={isPolicyExpired}
+                  disabled={applyingPolicyBudget}
+                  onChange={(nextVal) => {
+                    setPolicyBudgetError(null);
+                    setPolicyBudgetSuccess(null);
+                    setBudgetDraftSui(nextVal);
+                  }}
+                />
+
+                {policyBudgetError && (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: '#fda4af',
+                      background: 'rgba(244, 63, 94, 0.12)',
+                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                      borderRadius: 9,
+                      padding: '7px 10px',
+                    }}
+                  >
+                    {policyBudgetError}
+                  </div>
+                )}
+
+                {policyBudgetSuccess && (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: '#6ee7b7',
+                      background: 'rgba(16, 185, 129, 0.14)',
+                      border: '1px solid rgba(52, 211, 153, 0.38)',
+                      borderRadius: 9,
+                      padding: '7px 10px',
+                    }}
+                  >
+                    {policyBudgetSuccess}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!canSubmitPolicyBudget}
+                  onClick={() => void handleApplyPolicyBudget()}
+                  style={{
+                    width: '100%',
+                    background: canSubmitPolicyBudget
+                      ? 'linear-gradient(135deg, #ff9429 0%, #10b981 100%)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    color: canSubmitPolicyBudget ? '#05060a' : '#94a3b8',
+                    borderRadius: 11,
+                    padding: '10px 14px',
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: applyingPolicyBudget
+                      ? 'wait'
+                      : canSubmitPolicyBudget
+                      ? 'pointer'
+                      : 'not-allowed',
+                  }}
+                >
+                  {applyingPolicyBudget
+                    ? 'Waiting for Passkey & Sui Testnet...'
+                    : !authSession.passkeyPublicKey
+                    ? 'Recover Passkey First to Update Budget'
+                    : canSubmitPolicyBudget
+                    ? `${hasSelectedCoinDedicatedPolicy ? 'Increase' : 'Set'} ${
+                        selectedPolicyCoin?.symbol || 'SUI'
+                      } Limit to ${formatBudgetCoinNum(
+                        clampBudgetIncrease(
+                          budgetDraftSui,
+                          budgetCalibrationScale.floorSui,
+                          budgetCalibrationScale.maxSui
+                        )
+                      )} ${selectedPolicyCoin?.symbol || 'SUI'} (Passkey Sign)`
+                    : preparingPolicyBudget
+                    ? 'Preparing Passkey Transaction...'
+                    : `Slide the Calibration Bar Up to Increase ${selectedPolicyCoin?.symbol || 'SUI'} Limit`}
+                </button>
               </div>
 
               {/* Device-Custodial Poseidon Secret, Encrypted Backup & SuiNS NFT Status */}

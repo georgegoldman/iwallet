@@ -208,6 +208,7 @@ function classifyHistoryEntry(
   const ownerWd = events.find((e) => e.shortName === 'OwnerWithdrawEvent');
   const created = events.find((e) => e.shortName === 'IdentityCreated');
   const policyUpd = events.find((e) => e.shortName === 'PolicyUpdatedEvent');
+  const coinPolicyUpd = events.find((e) => e.shortName === 'CoinPolicyUpdatedEvent');
 
   if (linked) {
     const protocol = String(linked.data.protocol || 'iwallet');
@@ -293,6 +294,16 @@ function classifyHistoryEntry(
       action: 'vault_deposit',
       reference: String(deposit.data.coin_type || ''),
       summary: `[iwallet] Vault deposit staged (${deposit.data.amount || '0'} ${sym}) — ${status}`,
+    };
+  }
+
+  if (coinPolicyUpd) {
+    const sym = shortCoinSymbol(coinPolicyUpd.data.coin_type);
+    return {
+      protocol: 'iwallet',
+      action: 'coin_policy_updated',
+      reference: String(coinPolicyUpd.data.coin_type || coinPolicyUpd.data.budget_cap || ''),
+      summary: `[iwallet] ${sym} policy cap updated (${coinPolicyUpd.data.budget_cap || '0'} base units) — ${status}`,
     };
   }
 

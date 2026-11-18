@@ -597,10 +597,10 @@ export async function signAccountPasskeyChallenge(
 }
 
 /**
- * Prompts the user's WebAuthn Passkey to sign a Gas-Station-sponsored `owner_withdraw_v2` sweep
- * transaction moving all remaining assets out of `IIdentityV2` to their destination account.
+ * Prompts the user's WebAuthn Passkey to sign any Gas-Station-sponsored PTB (`txBytesBase64`)
+ * where `tx.sender == IIdentityV2.owner` (e.g. `owner_withdraw_v2`, `set_policy_v2`).
  */
-export async function signSponsoredSweepTransaction(
+export async function signSponsoredPasskeyTransaction(
   txBytesBase64: string,
   passkeyPublicKey: string
 ): Promise<string> {
@@ -616,6 +616,17 @@ export async function signSponsoredSweepTransaction(
   } catch (err) {
     throw formatWebAuthnError(err, 'sign');
   }
+}
+
+/**
+ * Prompts the user's WebAuthn Passkey to sign a Gas-Station-sponsored `owner_withdraw_v2` sweep
+ * transaction moving all remaining assets out of `IIdentityV2` to their destination account.
+ */
+export async function signSponsoredSweepTransaction(
+  txBytesBase64: string,
+  passkeyPublicKey: string
+): Promise<string> {
+  return signSponsoredPasskeyTransaction(txBytesBase64, passkeyPublicKey);
 }
 
 /**
@@ -791,6 +802,7 @@ export async function startGoogleOAuthRedirect(): Promise<void> {
     prompt: 'select_account',
   });
 
+  clearBackendSession();
   window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
 
@@ -816,6 +828,7 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
   const googleName = decoded.name ? String(decoded.name).trim() : null;
   const googlePicture = decoded.picture ? String(decoded.picture).trim() : null;
 
+  clearBackendSession();
   localStorage.setItem(STORAGE_KEYS.JWT, jwt);
   sessionStorage.setItem(STORAGE_KEYS.JWT, jwt);
   localStorage.setItem(STORAGE_KEYS.GMAIL, gmail);
@@ -827,6 +840,9 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
     const checkRes = await backendFetch(`${getBackendBaseUrl()}/api/user-account`);
     if (checkRes.ok) {
       const checkData = await checkRes.json();
+      if (checkData?.session?.token && checkData?.session?.expiresAt) {
+        storeSession(new URL(getBackendBaseUrl()).origin, checkData.session);
+      }
       if (
         checkData?.ok &&
         checkData.exists &&
@@ -1158,6 +1174,21 @@ export interface VaultHoldingSummary {
   formattedBalance: string;
 }
 
+export interface CoinPolicySummary {
+  coinType: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  budgetCapRaw: string;
+  budgetCapHuman: number;
+  amountSpentRaw: string;
+  amountSpentHuman: number;
+  remainingRaw: string;
+  remainingHuman: number;
+  expirationMs: number;
+  isExpired: boolean;
+}
+
 export async function fetchAccountPasskeyChallenge(
   action: 'rename_username' | 'delete_agent',
   targetLabel?: string
@@ -1184,6 +1215,8 @@ export async function fetchAccountHoldings(): Promise<{
   iwalletSuinsName: string | null;
   hasAssets: boolean;
   holdings: VaultHoldingSummary[];
+  activePolicy?: ActivePolicySummary | null;
+  coinPolicies?: CoinPolicySummary[];
 }> {
   const res = await backendFetch(`${getBackendBaseUrl()}/api/account/holdings`, { cache: 'no-store' });
   const data = await parseApiJsonResponse(res, 'vault holdings');
@@ -1233,6 +1266,82 @@ export async function executeAccountAssetSweep(params: {
   const data = await parseApiJsonResponse(res, 'execute asset sweep');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to execute Passkey asset sweep');
+  }
+  return data;
+}
+
+export async function preparePolicyBudgetUpdate(
+  budgetCapAmountOrParams:
+    | number
+    | {
+        budgetCapAmount: number;
+        coinType?: string;
+        symbol?: string;
+        expirationDays?: number;
+      }
+): Promise<{
+  identityId: string;
+  passkeyAddress: string;
+  coinType: string;
+  symbol: string;
+  decimals: number;
+  isSui: boolean;
+  budgetCapRaw: string;
+  budgetCapHuman: number;
+  budgetCapMist: string;
+  budgetCapSui: number;
+  previousBudgetCapMist: string;
+  previousAmountSpentMist: string;
+  expirationMs: number;
+  policyTicket: string;
+  txBytesBase64: string;
+}> {
+  const payload =
+    typeof budgetCapAmountOrParams === 'number'
+      ? { budgetCapSui: budgetCapAmountOrParams, budgetCapAmount: budgetCapAmountOrParams }
+      : budgetCapAmountOrParams;
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/prepare-policy-budget`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare policy budget');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to prepare Passkey spending budget transaction');
+  }
+  return data;
+}
+
+export async function executePolicyBudgetUpdate(params: {
+  policyTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}): Promise<{
+  digest: string;
+  suiscanUrl: string;
+  identityId: string;
+  passkeyAddress: string;
+  coinType: string;
+  symbol: string;
+  decimals: number;
+  isSui: boolean;
+  budgetCapRaw: string;
+  budgetCapHuman: number;
+  budgetCapMist: string;
+  budgetCapSui: number;
+  coinPolicy?: CoinPolicySummary | null;
+  coinPolicies?: CoinPolicySummary[];
+  activePolicy: ActivePolicySummary;
+  receipt: any;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/execute-policy-budget`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute policy budget');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to update spending budget cap on-chain');
   }
   return data;
 }

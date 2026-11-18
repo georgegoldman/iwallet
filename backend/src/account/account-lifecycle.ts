@@ -6,6 +6,7 @@ import { client } from '../index.js';
 import { getBackendHmacSecret } from '../auth/hmac-secret.js';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
+  DEFAULT_GAS_BUDGET_MIST,
   buildUserSponsoredTransaction,
   gasStationAddress,
   sponsorAndSignTransaction,
@@ -18,6 +19,7 @@ import {
   recordAssetTransfer,
   saveProtocolObjectId,
   unlinkDeletedIWalletAgentInDb,
+  updateIWalletAgentBudgetInDb,
   updateIWalletAgentUsernameInDb,
   type IWalletUserAgentRecord,
 } from '../db.js';
@@ -26,6 +28,7 @@ import {
   getUserRecordByAddressOrEmail,
   isAgentCallNameAvailable,
   normalizeUnifiedNameLabel,
+  saveUserRecordToDb,
   updateUserRecordUsernameInDb,
   type UserRecord,
 } from '../user_data.js';
@@ -44,9 +47,11 @@ import {
   getIWalletVaultPortfolio,
   inspectSuiNSRecordOnChainStrict,
   isVerifiedPasskeyBinding,
+  listAllCoinPoliciesOnChain,
   listAllOwnerIncomingBalances,
   listStagedBalanceBagEntries,
   newSuinsTransaction,
+  readCoinPolicyOnChain,
   readStagedBalanceMist,
   removeLocalIWalletAgent,
   resolveIWalletCoinType,
@@ -58,6 +63,11 @@ const ACCOUNT_ISSUER = 'iwallet-account-lifecycle';
 const ACCOUNT_AUDIENCE = 'iwallet-passkey-owner';
 const CHALLENGE_TTL_SECONDS = 5 * 60;
 const SWEEP_GAS_BUDGET_MIST = 100_000_000n; // 0.1 SUI sponsored ceiling for multi-coin sweep
+const POLICY_BUDGET_MIN_SUI = 0.01;
+const POLICY_BUDGET_MAX_SUI = 100_000;
+const POLICY_BUDGET_MAX_TOKEN = 1_000_000_000;
+const DEFAULT_POLICY_EXPIRATION_DAYS = 30;
+const U64_MAX = 18_446_744_073_709_551_615n;
 
 const redeemedJtis = new Map<string, number>();
 
@@ -394,6 +404,363 @@ async function resolveSweepDestination(rawDestination: string, identityId: strin
   return clean;
 }
 
+async function signSponsoredTxTicket(params: {
+  purpose: string;
+  ctx: VerifiedOwnedAccountContext;
+  txBytes: Uint8Array;
+  extraPayload?: Record<string, unknown>;
+}): Promise<string> {
+  const txSha256 = crypto.createHash('sha256').update(params.txBytes).digest('hex');
+  const secret = await getBackendHmacSecret();
+  return new SignJWT({
+    purpose: params.purpose,
+    identityId: params.ctx.identityId,
+    passkeyOwner: params.ctx.passkeyOwner,
+    txSha256,
+    ...(params.extraPayload || {}),
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(ACCOUNT_ISSUER)
+    .setAudience(ACCOUNT_AUDIENCE)
+    .setSubject(params.ctx.user.sub)
+    .setJti(crypto.randomUUID())
+    .setIssuedAt()
+    .setExpirationTime(`${CHALLENGE_TTL_SECONDS}s`)
+    .sign(secret);
+}
+
+async function verifyAndRedeemSponsoredTxTicket(params: {
+  ticket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+  expectedPurpose: string;
+  label: string;
+  ctx: VerifiedOwnedAccountContext;
+}): Promise<{ payload: Record<string, any>; txBytes: Buffer }> {
+  const secret = await getBackendHmacSecret();
+  let verified: Awaited<ReturnType<typeof jwtVerify>>;
+  try {
+    verified = await jwtVerify(params.ticket, secret, {
+      issuer: ACCOUNT_ISSUER,
+      audience: ACCOUNT_AUDIENCE,
+    });
+  } catch {
+    throw new Error(`${params.label} ticket expired or invalid. Please try again.`);
+  }
+
+  const p = verified.payload as Record<string, any>;
+  const jti = String(p.jti || '');
+  if (!jti || redeemedJtis.has(jti)) {
+    throw new Error(`This ${params.label.toLowerCase()} transaction was already submitted.`);
+  }
+  if (
+    p.purpose !== params.expectedPurpose ||
+    String(p.sub || '') !== params.ctx.user.sub ||
+    String(p.identityId || '').toLowerCase() !== params.ctx.identityId ||
+    String(p.passkeyOwner || '').toLowerCase() !== params.ctx.passkeyOwner
+  ) {
+    throw new Error(`${params.label} ticket does not match your authenticated Passkey-owned vault.`);
+  }
+
+  const txBytes = Buffer.from(params.txBytesBase64, 'base64');
+  const actualSha = crypto.createHash('sha256').update(txBytes).digest('hex');
+  if (actualSha !== String(p.txSha256 || '')) {
+    throw new Error(`${params.label} transaction bytes integrity mismatch.`);
+  }
+
+  try {
+    await verifyTransactionSignature(txBytes, params.passkeySignature, {
+      address: params.ctx.passkeyOwner,
+    });
+  } catch (err) {
+    throw new Error(
+      `PASSKEY_TX_AUTH_FAILED: Transaction signature did not match IIdentityV2.owner (${params.ctx.passkeyOwner}). ${err instanceof Error ? err.message : ''}`.trim()
+    );
+  }
+
+  pruneRedeemedJtis();
+  redeemedJtis.set(jti, Number(p.exp || 0) * 1000 || Date.now() + CHALLENGE_TTL_SECONDS * 1000);
+  return { payload: p, txBytes };
+}
+
+/**
+ * Validates and converts a human-readable coin budget amount into raw `u64` base units.
+ */
+export function parsePolicyBudgetAmountToRaw(
+  rawAmount: number | string,
+  decimals: number = 9,
+  symbol: string = 'SUI'
+): {
+  budgetCapHuman: number;
+  budgetCapRaw: bigint;
+} {
+  const safeDecimals = Math.max(0, Math.min(18, Math.trunc(decimals)));
+  const isSui = symbol.toUpperCase() === 'SUI';
+  const minVal = POLICY_BUDGET_MIN_SUI;
+  const maxVal = isSui ? POLICY_BUDGET_MAX_SUI : POLICY_BUDGET_MAX_TOKEN;
+
+  const str = String(rawAmount ?? '').trim().replace(/,/g, '');
+  const num = Number(str);
+  if (!str || !Number.isFinite(num) || num < minVal || num > maxVal) {
+    throw new Error(
+      `INVALID_POLICY_BUDGET: ${symbol} budget cap must be between ${minVal} and ${maxVal.toLocaleString('en-US')} ${symbol}.`
+    );
+  }
+
+  // Exact string -> BigInt scaling avoids float rounding errors on large memecoin caps (e.g. 10^18).
+  const fixedStr = num.toFixed(safeDecimals);
+  const [wholePart = '0', fracPart = ''] = fixedStr.split('.');
+  const paddedFrac = (fracPart + '0'.repeat(safeDecimals)).slice(0, safeDecimals);
+  const budgetCapRaw =
+    BigInt(wholePart || '0') * 10n ** BigInt(safeDecimals) + BigInt(paddedFrac || '0');
+
+  if (budgetCapRaw <= 0n || budgetCapRaw > U64_MAX) {
+    throw new Error(`INVALID_POLICY_BUDGET: ${symbol} budget cap exceeds valid u64 range.`);
+  }
+
+  return {
+    budgetCapHuman: Number(fixedStr),
+    budgetCapRaw,
+  };
+}
+
+/**
+ * Validates and converts a human-readable SUI budget cap into MIST (`u64`).
+ */
+export function parsePolicyBudgetSuiToMist(rawSui: number | string): {
+  budgetCapSui: number;
+  budgetCapMist: bigint;
+} {
+  const parsed = parsePolicyBudgetAmountToRaw(rawSui, 9, 'SUI');
+  return {
+    budgetCapSui: parsed.budgetCapHuman,
+    budgetCapMist: parsed.budgetCapRaw,
+  };
+}
+
+/**
+ * Prepares a Gas-Station-sponsored PTB updating either SUI (`prototype::set_policy_v2`) or
+ * a dedicated per-coin limit (`prototype::set_coin_policy_v3<T>`), signed by the Passkey owner.
+ */
+export async function prepareIWalletPolicyBudgetUpdate(params: {
+  budgetCapSui?: number | string;
+  budgetCapAmount?: number | string;
+  coinType?: string;
+  symbol?: string;
+  expirationDays?: number;
+}) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const coinMeta = await resolveIWalletCoinType(params.coinType || params.symbol || 'SUI');
+  const isSui = canonicalCoinTypeKey(coinMeta.coinType) === canonicalCoinTypeKey(SUI_COIN_TYPE);
+  const requestedInput = params.budgetCapAmount ?? params.budgetCapSui;
+  const { budgetCapHuman, budgetCapRaw } = parsePolicyBudgetAmountToRaw(
+    requestedInput ?? '',
+    coinMeta.decimals,
+    coinMeta.symbol
+  );
+
+  const days = Math.max(1, Math.min(365, Number(params.expirationDays || DEFAULT_POLICY_EXPIRATION_DAYS)));
+  const expirationMs = BigInt(Date.now() + days * 86_400_000);
+  const tx = new Transaction();
+
+  let previousBudgetCapRaw = 0n;
+  let previousAmountSpentRaw = 0n;
+
+  if (isSui) {
+    const onChainPolicy = ctx.onChain.activePolicy;
+    previousBudgetCapRaw = BigInt(onChainPolicy?.budgetCapMist || '0');
+    previousAmountSpentRaw = BigInt(onChainPolicy?.amountSpentMist || '0');
+    const isExpired = Boolean(onChainPolicy?.isExpired);
+
+    if (onChainPolicy && !isExpired && budgetCapRaw < previousBudgetCapRaw) {
+      throw new Error(
+        `BUDGET_DECREASE_NOT_ALLOWED: Set the spending budget bar to at least ${onChainPolicy.budgetCapSui} SUI to increase your spending limit.`
+      );
+    }
+    if (
+      onChainPolicy &&
+      !isExpired &&
+      budgetCapRaw === previousBudgetCapRaw &&
+      previousAmountSpentRaw === 0n
+    ) {
+      throw new Error(
+        `BUDGET_UNCHANGED: Your on-chain spending budget cap is already ${onChainPolicy.budgetCapSui} SUI. Slide the calibration bar up to increase it.`
+      );
+    }
+
+    const allowRecipients = Array.isArray(onChainPolicy?.allowRecipients)
+      ? onChainPolicy.allowRecipients
+      : [];
+
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::set_policy_v2`,
+      arguments: [
+        tx.object(ctx.identityId),
+        tx.pure.u64(budgetCapRaw),
+        tx.pure.vector('address', allowRecipients),
+        tx.pure.u64(expirationMs),
+      ],
+    });
+  } else {
+    if (!ctx.onChain.activePolicy) {
+      throw new Error(
+        'MASTER_POLICY_MISSING: Your iWallet vault has no active master policy. Set a SUI Spending Budget first.'
+      );
+    }
+    const existingCoinPolicy = await readCoinPolicyOnChain(ctx.identityId, coinMeta.coinType);
+    previousBudgetCapRaw = BigInt(existingCoinPolicy?.budgetCapRaw || '0');
+    previousAmountSpentRaw = BigInt(existingCoinPolicy?.amountSpentRaw || '0');
+    const isCoinExpired = Boolean(existingCoinPolicy?.isExpired);
+
+    if (existingCoinPolicy && !isCoinExpired && budgetCapRaw < previousBudgetCapRaw) {
+      throw new Error(
+        `BUDGET_DECREASE_NOT_ALLOWED: Set the ${coinMeta.symbol} budget bar to at least ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol} to increase your ${coinMeta.symbol} limit.`
+      );
+    }
+    if (
+      existingCoinPolicy &&
+      !isCoinExpired &&
+      budgetCapRaw === previousBudgetCapRaw &&
+      previousAmountSpentRaw === 0n
+    ) {
+      throw new Error(
+        `BUDGET_UNCHANGED: Your on-chain ${coinMeta.symbol} spending budget cap is already ${existingCoinPolicy.budgetCapHuman} ${coinMeta.symbol}. Slide the calibration bar up to increase it.`
+      );
+    }
+
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::set_coin_policy_v3`,
+      typeArguments: [coinMeta.coinType],
+      arguments: [
+        tx.object(ctx.identityId),
+        tx.pure.u64(budgetCapRaw),
+        tx.pure.u64(expirationMs),
+      ],
+    });
+  }
+
+  const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, DEFAULT_GAS_BUDGET_MIST);
+  const policyTicket = await signSponsoredTxTicket({
+    purpose: 'account_policy_budget',
+    ctx,
+    txBytes,
+    extraPayload: {
+      coinType: coinMeta.coinType,
+      symbol: coinMeta.symbol,
+      decimals: coinMeta.decimals,
+      isSui,
+      budgetCapRaw: budgetCapRaw.toString(),
+      budgetCapHuman,
+      budgetCapMist: budgetCapRaw.toString(),
+      budgetCapSui: budgetCapHuman,
+      expirationMs: Number(expirationMs),
+    },
+  });
+
+  return {
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    coinType: coinMeta.coinType,
+    symbol: coinMeta.symbol,
+    decimals: coinMeta.decimals,
+    isSui,
+    budgetCapRaw: budgetCapRaw.toString(),
+    budgetCapHuman,
+    budgetCapMist: budgetCapRaw.toString(),
+    budgetCapSui: budgetCapHuman,
+    previousBudgetCapRaw: previousBudgetCapRaw.toString(),
+    previousAmountSpentRaw: previousAmountSpentRaw.toString(),
+    previousBudgetCapMist: previousBudgetCapRaw.toString(),
+    previousAmountSpentMist: previousAmountSpentRaw.toString(),
+    expirationMs: Number(expirationMs),
+    policyTicket,
+    txBytesBase64: Buffer.from(txBytes).toString('base64'),
+  };
+}
+
+/**
+ * Verifies the user's Passkey transaction signature over the prepared budget PTB,
+ * co-signs with the Gas Station, executes on Sui Testnet, and returns the updated policies.
+ */
+export async function executeIWalletPolicyBudgetUpdate(params: {
+  policyTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const { payload: p, txBytes } = await verifyAndRedeemSponsoredTxTicket({
+    ticket: params.policyTicket,
+    txBytesBase64: params.txBytesBase64,
+    passkeySignature: params.passkeySignature,
+    expectedPurpose: 'account_policy_budget',
+    label: 'Policy budget',
+    ctx,
+  });
+
+  const res = await submitUserSponsoredTransaction(txBytes, params.passkeySignature);
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `Spending policy update failed on-chain: ${res.FailedTransaction.status.error?.message || 'unknown error'}`
+    );
+  }
+  await client.waitForTransaction({ result: res });
+  const digest = res.Transaction.digest;
+
+  const isSui = p.isSui !== false;
+  const coinType = String(p.coinType || SUI_COIN_TYPE);
+  const symbol = String(p.symbol || 'SUI');
+  const decimals = Number(p.decimals ?? 9);
+  const budgetCapRaw = String(p.budgetCapRaw || p.budgetCapMist || '0');
+  const budgetCapHuman = Number(
+    p.budgetCapHuman ?? p.budgetCapSui ?? Number(budgetCapRaw) / Math.pow(10, decimals)
+  );
+
+  if (isSui) {
+    await Promise.allSettled([
+      updateIWalletAgentBudgetInDb({ identityId: ctx.identityId, budgetCapMist: budgetCapRaw }),
+      saveUserRecordToDb({
+        userAddress: ctx.passkeyOwner,
+        gmailEmail: ctx.user.gmail || null,
+        maxBudgetSui: String(budgetCapHuman),
+        gasStationTxDigest: digest,
+      }),
+    ]);
+  }
+
+  const [fresh, coinPolicies, updatedCoinPolicy] = await Promise.all([
+    fetchOnChainIWalletForAddress(ctx.identityId).catch(() => null),
+    listAllCoinPoliciesOnChain(ctx.identityId).catch(() => []),
+    isSui ? Promise.resolve(null) : readCoinPolicyOnChain(ctx.identityId, coinType).catch(() => null),
+  ]);
+
+  return {
+    digest,
+    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    coinType,
+    symbol,
+    decimals,
+    isSui,
+    budgetCapRaw,
+    budgetCapHuman,
+    budgetCapMist: budgetCapRaw,
+    budgetCapSui: budgetCapHuman,
+    coinPolicy: updatedCoinPolicy,
+    coinPolicies,
+    activePolicy: fresh?.activePolicy || {
+      budgetCapMist: isSui ? budgetCapRaw : String(ctx.onChain.activePolicy?.budgetCapMist || '0'),
+      budgetCapSui: isSui ? budgetCapHuman : Number(ctx.onChain.activePolicy?.budgetCapSui || 0),
+      amountSpentMist: isSui ? '0' : String(ctx.onChain.activePolicy?.amountSpentMist || '0'),
+      amountSpentSui: isSui ? 0 : Number(ctx.onChain.activePolicy?.amountSpentSui || 0),
+      remainingMist: isSui ? budgetCapRaw : String(ctx.onChain.activePolicy?.remainingMist || '0'),
+      allowRecipients: ctx.onChain.activePolicy?.allowRecipients || [],
+      expirationMs: Number(p.expirationMs || ctx.onChain.activePolicy?.expirationMs || 0),
+      isExpired: false,
+    },
+  };
+}
+
 /**
  * Prepares a Gas-Station-sponsored PTB that sweeps ALL staged + incoming assets inside
  * `IIdentityV2` to `destinationAddress`, requiring the Passkey owner's signature (`tx.sender == owner`).
@@ -445,31 +812,20 @@ export async function prepareIWalletOwnerSweep(params: { destinationAddress: str
   tx.transferObjects(coinsToTransfer, tx.pure.address(destination));
 
   const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, SWEEP_GAS_BUDGET_MIST);
-  const txSha256 = crypto.createHash('sha256').update(txBytes).digest('hex');
-  const secret = await getBackendHmacSecret();
-  const jti = crypto.randomUUID();
-
-  const sweepTicket = await new SignJWT({
+  const sweepTicket = await signSponsoredTxTicket({
     purpose: 'account_owner_sweep',
-    identityId: ctx.identityId,
-    passkeyOwner: ctx.passkeyOwner,
-    destinationAddress: destination,
-    txSha256,
-    assetsSummary: holdings.map((h) => ({
-      symbol: h.symbol,
-      coinType: h.coinType,
-      totalRaw: h.totalRaw,
-      formattedBalance: h.formattedBalance,
-    })),
-  })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuer(ACCOUNT_ISSUER)
-    .setAudience(ACCOUNT_AUDIENCE)
-    .setSubject(ctx.user.sub)
-    .setJti(jti)
-    .setIssuedAt()
-    .setExpirationTime(`${CHALLENGE_TTL_SECONDS}s`)
-    .sign(secret);
+    ctx,
+    txBytes,
+    extraPayload: {
+      destinationAddress: destination,
+      assetsSummary: holdings.map((h) => ({
+        symbol: h.symbol,
+        coinType: h.coinType,
+        totalRaw: h.totalRaw,
+        formattedBalance: h.formattedBalance,
+      })),
+    },
+  });
 
   return {
     empty: false,
@@ -492,50 +848,14 @@ export async function executeIWalletOwnerSweep(params: {
   passkeySignature: string;
 }) {
   const ctx = await requireVerifiedOwnedAccount();
-  const secret = await getBackendHmacSecret();
-
-  let verified: Awaited<ReturnType<typeof jwtVerify>>;
-  try {
-    verified = await jwtVerify(params.sweepTicket, secret, {
-      issuer: ACCOUNT_ISSUER,
-      audience: ACCOUNT_AUDIENCE,
-    });
-  } catch {
-    throw new Error('Asset sweep transaction ticket expired or invalid. Click Prepare Move Transaction again.');
-  }
-
-  const p = verified.payload as Record<string, any>;
-  const jti = String(p.jti || '');
-  if (!jti || redeemedJtis.has(jti)) {
-    throw new Error('This asset sweep transaction was already submitted.');
-  }
-  if (
-    p.purpose !== 'account_owner_sweep' ||
-    String(p.sub || '') !== ctx.user.sub ||
-    String(p.identityId || '').toLowerCase() !== ctx.identityId ||
-    String(p.passkeyOwner || '').toLowerCase() !== ctx.passkeyOwner
-  ) {
-    throw new Error('Sweep ticket does not match your authenticated Passkey-owned vault.');
-  }
-
-  const txBytes = Buffer.from(params.txBytesBase64, 'base64');
-  const actualSha = crypto.createHash('sha256').update(txBytes).digest('hex');
-  if (actualSha !== String(p.txSha256 || '')) {
-    throw new Error('Sweep transaction bytes integrity mismatch.');
-  }
-
-  try {
-    await verifyTransactionSignature(txBytes, params.passkeySignature, {
-      address: ctx.passkeyOwner,
-    });
-  } catch (err) {
-    throw new Error(
-      `PASSKEY_TX_AUTH_FAILED: Transaction signature did not match IIdentityV2.owner (${ctx.passkeyOwner}). ${err instanceof Error ? err.message : ''}`.trim()
-    );
-  }
-
-  pruneRedeemedJtis();
-  redeemedJtis.set(jti, Number(p.exp || 0) * 1000 || Date.now() + CHALLENGE_TTL_SECONDS * 1000);
+  const { payload: p, txBytes } = await verifyAndRedeemSponsoredTxTicket({
+    ticket: params.sweepTicket,
+    txBytesBase64: params.txBytesBase64,
+    passkeySignature: params.passkeySignature,
+    expectedPurpose: 'account_owner_sweep',
+    label: 'Asset sweep',
+    ctx,
+  });
 
   const res = await submitUserSponsoredTransaction(txBytes, params.passkeySignature);
   if (res.$kind === 'FailedTransaction') {

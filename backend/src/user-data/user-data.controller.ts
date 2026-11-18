@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  OnModuleInit,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { getAgentPortfolio } from '../index.js';
 import { Public } from '../auth/auth.guard.js';
 import { currentUser, requireUser } from '../auth/user-context.js';
@@ -37,7 +46,17 @@ const parseJson = (s: string | null | undefined, fallback: unknown): unknown => 
  * Off-chain user state routes: /api/user-records, /api/agent-voice-identity, /api/balances.
  */
 @Controller('api')
-export class UserDataController {
+export class UserDataController implements OnModuleInit {
+  onModuleInit(): void {
+    // Non-blocking warm-up so typing `@` in the composer opens instantaneously.
+    void listOnChainPlatformUsers().catch((err) => {
+      console.warn(
+        '[UserDataController] platform user cache pre-warm skipped:',
+        err instanceof Error ? err.message : String(err)
+      );
+    });
+  }
+
   @Get('user-records')
   async getUserRecords(@Query() _query: Record<string, string | undefined>) {
     // Always the authenticated caller's own records (query params are ignored)

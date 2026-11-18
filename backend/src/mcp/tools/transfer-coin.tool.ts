@@ -76,7 +76,7 @@ export async function executeTransferCoin(
 ) {
   try {
     const findAgent = deps?.findAgentFn ?? findIWalletAgentStrict;
-    const activeIWallet = await findAgent(user.address);
+    const activeIWallet = await findAgent(user.address || user.agentId || user.gmail);
     const resolvedAgentName = activeIWallet?.name || undefined;
 
     let resolvedRecipient = recipientAddress ? recipientAddress.trim() : '';
@@ -88,7 +88,7 @@ export async function executeTransferCoin(
       resolvedRecipient.toUpperCase() === 'USER' ||
       resolvedRecipient.toUpperCase() === 'ME'
     ) {
-      resolvedRecipient = user.address;
+      resolvedRecipient = user.address || activeIWallet?.owner_address || '';
     }
     if (!resolvedRecipient) {
       throw new Error('Missing recipient @username, .iwallet.sui domain, or 0x... Sui address.');
@@ -170,7 +170,8 @@ export async function executeTransferCoin(
     }
 
     const getPolicy = deps?.getLatestPolicyFn ?? getLatestPolicyFromDb;
-    const resolvedPolicyId = (await getPolicy(user.address)) || undefined;
+    const resolvedPolicyId =
+      (await getPolicy(user.address || activeIWallet?.identity_id || '')) || undefined;
 
     const sendFn = deps?.sendAssetFn ?? sendAgentAsset;
     const result = await sendFn({
@@ -224,7 +225,9 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async ({ asset }, user) => {
       try {
-        const activeIWallet = await findIWalletAgentStrict(user.address);
+        const activeIWallet = await findIWalletAgentStrict(
+          user.address || user.agentId || user.gmail
+        );
         const result = await stageIWalletReceivedCoins({
           asset,
           agentName: activeIWallet?.name || undefined,
@@ -248,7 +251,9 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async ({ addressToAllow }, user) => {
       try {
-        const activeIWallet = await findIWalletAgentStrict(user.address);
+        const activeIWallet = await findIWalletAgentStrict(
+          user.address || user.agentId || user.gmail
+        );
         const result = await allowlistIWalletRecipient({
           recipient: addressToAllow,
           agentName: activeIWallet?.name || undefined,

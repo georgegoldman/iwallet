@@ -8,6 +8,7 @@ use sui::coin;
 use sui::balance;
 use sui::transfer::Receiving;
 use sui::bag;
+use sui::dynamic_field;
 use sui::hash::keccak256;
 use sui::bcs;
 use sui::event;
@@ -36,6 +37,23 @@ public struct AgentExecutionEvent has copy, drop {
 
 public struct PolicyUpdatedEvent has copy, drop {
     identity_id: address,
+    budget_cap: u64,
+    expiration_ms: u64,
+}
+
+public struct CoinPolicyKey has copy, drop, store {
+    coin_type: String,
+}
+
+public struct CoinPolicyCap has store, drop {
+    budget_cap: u64,
+    amount_spent: u64,
+    expiration_ms: u64,
+}
+
+public struct CoinPolicyUpdatedEvent has copy, drop {
+    identity_id: address,
+    coin_type: String,
     budget_cap: u64,
     expiration_ms: u64,
 }
@@ -261,20 +279,43 @@ public fun withdraw_with_proof_v2<T>(
     ctx: &mut TxContext,
 ): coin::Coin<T> {
 
-    // check the policy against is was given
+    // Verify an active un-revoked master policy exists and check recipient allow-list.
     assert!(option::is_some(&identity.active_policy), EPolicyExpired);
-    let policy = option::borrow_mut(&mut identity.active_policy);
+    let now_ms = sui::clock::timestamp_ms(clock);
+    let coin_key = canonical_coin_key<T>();
+    let has_coin_policy = {
+        let policy_ref = option::borrow(&identity.active_policy);
+        assert!(!policy_ref.revoked, EPolicyExpired);
+        assert!(
+            std::vector::is_empty(&policy_ref.allow_recipients) ||
+            std::vector::contains(&policy_ref.allow_recipients, &recipient),
+            EInvalidProtocolScope
+        );
+        dynamic_field::exists<CoinPolicyKey>(&identity.id, CoinPolicyKey { coin_type: coin_key })
+    };
 
-    //check if the policy has expired
-    assert!(sui::clock::timestamp_ms(clock) <= policy.expiration_ms, EPolicyExpired);
-    assert!(policy.amount_spent + amount <= policy.budget_cap, EBudgetExceeded);
-    assert!(
-        std::vector::is_empty(&policy.allow_recipients) ||
-        std::vector::contains(&policy.allow_recipients, &recipient),
-        EInvalidProtocolScope
-    );
-
-    policy.amount_spent = policy.amount_spent + amount;
+    if (has_coin_policy) {
+        let coin_policy = dynamic_field::borrow_mut<CoinPolicyKey, CoinPolicyCap>(
+            &mut identity.id,
+            CoinPolicyKey { coin_type: coin_key }
+        );
+        assert!(now_ms <= coin_policy.expiration_ms, EPolicyExpired);
+        assert!(
+            coin_policy.amount_spent <= coin_policy.budget_cap &&
+            amount <= coin_policy.budget_cap - coin_policy.amount_spent,
+            EBudgetExceeded
+        );
+        coin_policy.amount_spent = coin_policy.amount_spent + amount;
+    } else {
+        let policy = option::borrow_mut(&mut identity.active_policy);
+        assert!(now_ms <= policy.expiration_ms, EPolicyExpired);
+        assert!(
+            policy.amount_spent <= policy.budget_cap &&
+            amount <= policy.budget_cap - policy.amount_spent,
+            EBudgetExceeded
+        );
+        policy.amount_spent = policy.amount_spent + amount;
+    };
 
     assert!(!identity.used_nonces.contains(nonce), ENonceAlreadyUsed);
 
@@ -392,6 +433,52 @@ public fun set_policy_v2(
         budget_cap,
         expiration_ms,
     });
+}
+
+public fun canonical_coin_key<T>(): String {
+    std::string::from_ascii(std::type_name::into_string(std::type_name::with_defining_ids<T>()))
+}
+
+// ── V3: Set per-coin spending policy (Passkey owner only) ──
+public fun set_coin_policy_v3<T>(
+    identity: &mut IIdentityV2,
+    budget_cap: u64,
+    expiration_ms: u64,
+    ctx: &mut TxContext
+) {
+    assert!(ctx.sender() == identity.owner, ENotOwner);
+
+    let coin_type = canonical_coin_key<T>();
+    let key = CoinPolicyKey { coin_type };
+    let cap = CoinPolicyCap {
+        budget_cap,
+        amount_spent: 0,
+        expiration_ms,
+    };
+
+    if (dynamic_field::exists(&identity.id, key)) {
+        let existing = dynamic_field::borrow_mut<CoinPolicyKey, CoinPolicyCap>(&mut identity.id, key);
+        *existing = cap;
+    } else {
+        dynamic_field::add(&mut identity.id, key, cap);
+    };
+
+    event::emit(CoinPolicyUpdatedEvent {
+        identity_id: identity.id.uid_to_address(),
+        coin_type,
+        budget_cap,
+        expiration_ms,
+    });
+}
+
+// ── V3: Inspect per-coin spending policy ──
+public fun coin_policy_v3<T>(identity: &IIdentityV2): (bool, u64, u64, u64) {
+    let key = CoinPolicyKey { coin_type: canonical_coin_key<T>() };
+    if (!dynamic_field::exists(&identity.id, key)) {
+        return (false, 0, 0, 0)
+    };
+    let cap = dynamic_field::borrow<CoinPolicyKey, CoinPolicyCap>(&identity.id, key);
+    (true, cap.budget_cap, cap.amount_spent, cap.expiration_ms)
 }
 
 // ── V2: Revoke policy ──
