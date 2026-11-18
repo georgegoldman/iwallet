@@ -112,7 +112,7 @@ export interface GoogleAuthSession {
   iwalletSuinsNftId?: string | null;
   suinsExplorerUrl?: string | null;
   suinsTxDigest?: string | null;
-  custodyMode?: 'user-machine' | 'local-cli' | 'legacy-server' | null;
+  custodyMode?: 'user-machine' | 'agent-seal' | 'local-cli' | 'legacy-server' | null;
   requiresClientZkProof?: boolean;
   activePolicy?: ActivePolicySummary | null;
   onChainVerified?: boolean;
@@ -464,6 +464,8 @@ export function saveGoogleSession(session: GoogleAuthSession): void {
 
   if (typeof session.requiresClientZkProof === 'boolean') {
     localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, String(session.requiresClientZkProof));
+  } else if (session.custodyMode === 'agent-seal') {
+    localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, 'false');
   } else if (session.custodyMode === 'user-machine') {
     localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, 'true');
   }
@@ -536,8 +538,12 @@ function formatWebAuthnError(err: unknown, mode: 'create' | 'recover' | 'sign'):
       );
     }
     if (mode === 'sign') {
+      const localHint =
+        host === 'localhost' || host === '127.0.0.1'
+          ? ' Passkeys are domain-bound by W3C WebAuthn—if this vault Passkey was created on your online domain, authorize guardrails from that domain (or test with a fresh localhost account).'
+          : '';
       return new Error(
-        `Passkey authentication was cancelled or timed out on "${host}". Confirm Face ID / Touch ID / device Passkey to authorize this change.`
+        `Passkey authentication was cancelled or timed out on "${host}". Confirm Face ID / Touch ID / device Passkey to authorize this change.${localHint}`
       );
     }
     return new Error(
@@ -1025,6 +1031,7 @@ export async function provisionAgentIWallet(params: {
   agentPronunciation?: string;
   budgetCapSui?: number;
   forceNew?: boolean;
+  sealMode?: 'agent-seal' | 'user-machine';
 }) {
   const cleanUnifiedName = (params.agentCallName || params.suinsName || '').trim();
   const cleanSuins = deriveUnifiedSuiNSLabel(params.suinsName || cleanUnifiedName);
@@ -1051,7 +1058,8 @@ export async function provisionAgentIWallet(params: {
     passkeyCredentialId = created.passkeyCredentialId;
   }
 
-  // Generate Poseidon identity purely on the user's device; only public hashes leave the browser.
+  const effectiveSealMode = params.sealMode || 'agent-seal';
+  // Generate Poseidon identity locally; in autonomous 'agent-seal' mode we also Seal-encrypt for MCP execution.
   const { record: localSecretRecord, publicCommitment } = await generateClientPoseidonIdentity({
     passkeyAddress,
   });
@@ -1070,6 +1078,16 @@ export async function provisionAgentIWallet(params: {
       agentPronunciation: params.agentPronunciation,
       budgetCapSui: params.budgetCapSui ?? 0.5,
       forceNew: Boolean(params.forceNew),
+      sealMode: effectiveSealMode,
+      ...(effectiveSealMode === 'agent-seal'
+        ? {
+            sealDelegation: {
+              zk_secret: localSecretRecord.zk_secret,
+              salt: localSecretRecord.salt,
+              w: localSecretRecord.w,
+            },
+          }
+        : {}),
       identityHashHex: publicCommitment.identityHashHex,
       identityHashDec: publicCommitment.identityHashDec,
       identityHashLeHex: publicCommitment.identityHashLeHex,
@@ -1114,9 +1132,9 @@ export async function provisionAgentIWallet(params: {
     iwalletSuinsNftId: data.iwalletSuinsNftId || null,
     suinsExplorerUrl: data.suinsExplorerUrl || null,
     suinsTxDigest: data.suinsTxDigest || null,
-    custodyMode: data.custodyMode || 'user-machine',
+    custodyMode: data.custodyMode || effectiveSealMode,
     requiresClientZkProof: Boolean(
-      data.requiresClientZkProof ?? (data.custodyMode || 'user-machine') === 'user-machine'
+      data.requiresClientZkProof ?? (data.custodyMode || effectiveSealMode) === 'user-machine'
     ),
     activePolicy: chainCheck?.activePolicy || data.onChain?.activePolicy || null,
     onChainVerified: chainCheck ? chainCheck.onChainVerified : Boolean(mintedIdentityId),
@@ -1134,6 +1152,43 @@ export async function provisionAgentIWallet(params: {
     receipt: data.receipt,
     portfolio: null,
   };
+}
+
+/**
+ * Threshold-encrypts an existing vault's local Poseidon secret under Mysten Seal so MCP tools
+ * execute transfers autonomously within Passkey-configured spending guardrails.
+ */
+export async function delegateSecretToSeal(params: {
+  zkSecret: string;
+  salt: string;
+}): Promise<{
+  ok: boolean;
+  custodyMode: 'agent-seal';
+  requiresClientZkProof: false;
+  identityId: string;
+  session?: { token: string; expiresAt: string; kind: string };
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/delegate-seal`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'delegate secret to Mysten Seal');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to enable autonomous Mysten Seal MCP execution');
+  }
+  if (data.session?.token && data.session?.expiresAt) {
+    storeSession(new URL(getBackendBaseUrl()).origin, data.session);
+  }
+  const existing = getStoredGoogleSession();
+  if (existing) {
+    saveGoogleSession({
+      ...existing,
+      custodyMode: 'agent-seal',
+      requiresClientZkProof: false,
+    });
+  }
+  return data;
 }
 
 /**

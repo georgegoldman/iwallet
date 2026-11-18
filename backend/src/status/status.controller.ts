@@ -15,6 +15,7 @@ import {
   PLATFORM_SUINS_PARENT_DOMAIN,
   SUI_COIN_TYPE,
   getAgentCustodyMode,
+  isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   readStagedBalanceMist,
   resolveSuiNSName,
@@ -60,7 +61,7 @@ export class StatusController {
     const custodyMode = getAgentCustodyMode(userIWallet?.storedAgent);
     const passkeyVerified = Boolean(
       userIWallet?.identityId &&
-        custodyMode === 'user-machine' &&
+        isPasskeyManagedCustodyMode(custodyMode) &&
         isVerifiedPasskeyBinding({
           passkeyAddress: userIWallet.owner,
           passkeyPublicKey: prefs.passkeyPublicKey,
@@ -116,9 +117,12 @@ export class StatusController {
       }
     }
     return {
-      authArchitecture: 'Google OAuth + Passkey Owner + User-Machine Poseidon ZK -> IIdentityV2',
+      authArchitecture:
+        custodyMode === 'agent-seal'
+          ? 'Google OAuth + Passkey Owner (Guardrails) + Mysten Seal Autonomous MCP -> IIdentityV2'
+          : 'Google OAuth + Passkey Owner + User-Machine Poseidon ZK -> IIdentityV2',
       custodyMode: passkeyVerified ? custodyMode : 'user-machine',
-      requiresClientZkProof: true,
+      requiresClientZkProof: passkeyVerified ? custodyMode === 'user-machine' : true,
       agentAddress: passkeyVerified && userIWallet?.identityId ? userIWallet.identityId : agentAddress,
       passkeyOwnerAddress: passkeyVerified ? userIWallet?.owner || connectedAddr || null : null,
       owner: passkeyVerified ? userIWallet?.owner || null : null,

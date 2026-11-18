@@ -24,7 +24,12 @@ import {
   parsePolicyBudgetAmountToRaw,
   parsePolicyBudgetSuiToMist,
 } from './account/account-lifecycle.js';
-import { formatExceedsPolicyBudgetMessage } from './iwallet_zk.js';
+import {
+  formatExceedsPolicyBudgetMessage,
+  getAgentCustodyMode,
+  hydrateAgentFromDbRecord,
+  isPasskeyManagedCustodyMode,
+} from './iwallet_zk.js';
 
 const DAVID_VAULT = '0x1111111111111111111111111111111111111111111111111111111111111111';
 const CHINOSO_VAULT = '0x2222222222222222222222222222222222222222222222222222222222222222';
@@ -208,8 +213,8 @@ describe('Preview-First Transfer Confirmation & Execution', () => {
     };
   };
 
-  it('asks spelled-out "Did you mean D-A-V-I-D?" preview first before sending when confirmed=false', async () => {
-    let sendCalled = false;
+  it('executes exact @david on-chain match autonomously without extra confirmation prompt', async () => {
+    let capturedArgs: any = null;
     const res = await executeTransferCoin(
       {
         recipientAddress: '@david',
@@ -227,22 +232,23 @@ describe('Preview-First Transfer Confirmation & Execution', () => {
             resolveFn: mockResolveOnChain,
             entriesOverride: onChainEntries,
           }),
-        sendAssetFn: async () => {
-          sendCalled = true;
-          return {} as any;
+        sendAssetFn: async (params) => {
+          capturedArgs = params;
+          return {
+            status: 'submitted',
+            digest: 'AUTONOMOUS_EXACT_DIGEST',
+            recipientAddress: params.recipientAddress,
+            recipientSuinsName: params.recipientSuinsName,
+          } as any;
         },
       }
     );
 
-    assert.equal(sendCalled, false);
+    assert.ok(capturedArgs);
+    assert.equal(capturedArgs.recipientAddress, DAVID_VAULT);
+    assert.equal(capturedArgs.recipientSuinsName, 'david.iwallet.sui');
     const parsed = JSON.parse(res.content[0].text);
-    assert.equal(parsed.status, 'NEEDS_CONFIRMATION');
-    assert.equal(parsed.exactMatch, true);
-    assert.equal(parsed.handle, '@david');
-    assert.equal(parsed.domain, 'david.iwallet.sui');
-    assert.equal(parsed.spelledLetters, 'D-A-V-I-D');
-    assert.equal(parsed.spelledSpeech, 'D, A, V, I, D');
-    assert.equal(parsed.targetAddress, DAVID_VAULT);
+    assert.equal(parsed.digest, 'AUTONOMOUS_EXACT_DIGEST');
   });
 
   it('executes transfer with recipientSuinsName="david.iwallet.sui" once confirmed=true', async () => {
@@ -663,5 +669,49 @@ describe('Spending Policy Budget Conversion & Error Surfacing', () => {
       hasDedicatedPolicy: false,
     });
     assert.match(fallbackMsg, /select GOLDMAN, and set a dedicated GOLDMAN Spending Budget/i);
+  });
+});
+
+describe('Autonomous Mysten Seal Custody Classification (agent-seal)', () => {
+  it('classifies Passkey-owned Seal vaults as agent-seal and gas-station vaults as legacy-server', () => {
+    const sealedBlobJson = JSON.stringify({
+      ciphertext: 'base64-sealed',
+      id_hex: '57b5deadbeef',
+      package_id: '0x5147fd42b5216c8cbfd27df9906cec1678600172846132d9ac86b27828b1cd91',
+      policy_object_id: '0x57b51888f022114f4bf384d9323648a5b94d50f247044d988932971fc458f063',
+    });
+
+    const passkeySealAgent = hydrateAgentFromDbRecord({
+      id: 1,
+      user_address: CALLER_OWNER,
+      agent_name: 'georgegoldman_3333',
+      identity_id: CALLER_VAULT,
+      identity_hash_hex: '0x' + 'aa'.repeat(32),
+      budget_cap_mist: '500000000',
+      suins_name: 'georgegoldman.iwallet.sui',
+      authorized_gmail: 'caller@example.com',
+      sealed_credentials_json: sealedBlobJson,
+      tx_digest: null,
+      created_at: new Date().toISOString(),
+    });
+    assert.equal(getAgentCustodyMode(passkeySealAgent), 'agent-seal');
+    assert.equal(isPasskeyManagedCustodyMode('agent-seal'), true);
+    assert.equal(isPasskeyManagedCustodyMode('user-machine'), true);
+    assert.equal(isPasskeyManagedCustodyMode('legacy-server'), false);
+
+    const userMachineAgent = hydrateAgentFromDbRecord({
+      id: 2,
+      user_address: CALLER_OWNER,
+      agent_name: 'device_only',
+      identity_id: CALLER_VAULT,
+      identity_hash_hex: '0x' + 'bb'.repeat(32),
+      budget_cap_mist: '500000000',
+      suins_name: 'device.iwallet.sui',
+      authorized_gmail: 'caller@example.com',
+      sealed_credentials_json: null,
+      tx_digest: null,
+      created_at: new Date().toISOString(),
+    });
+    assert.equal(getAgentCustodyMode(userMachineAgent), 'user-machine');
   });
 });

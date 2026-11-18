@@ -188,6 +188,12 @@ export interface AgentPolicyConfig {
   expiration_ms: number;
 }
 
+export type WalletCustodyMode = 'user-machine' | 'agent-seal' | 'local-cli' | 'legacy-server';
+
+export function isPasskeyManagedCustodyMode(mode?: string | null): boolean {
+  return mode === 'user-machine' || mode === 'agent-seal';
+}
+
 export interface StoredIWalletAgent {
   name: string;
   owner_address?: string;
@@ -200,10 +206,10 @@ export interface StoredIWalletAgent {
   encrypted_zk_secret: EncryptedField;
   encrypted_salt: EncryptedField;
   encrypted_w?: EncryptedField;
-  /** Seal-encrypted {zk_secret, salt, w}; absent in user-machine custody mode. */
+  /** Seal-encrypted {zk_secret, salt, w}; populated in agent-seal / legacy-server mode. */
   sealed_credentials?: SealedBlob;
-  /** 'user-machine' = secret & prover stay exclusively on user's device. */
-  custody_mode?: 'user-machine' | 'local-cli' | 'legacy-server';
+  /** 'agent-seal' = Passkey owns vault & guardrails, Mysten Seal runs MCP proofs; 'user-machine' = device-only WASM. */
+  custody_mode?: WalletCustodyMode;
   policy?: AgentPolicyConfig;
   coin_type?: string;
   package_id?: string;
@@ -406,8 +412,13 @@ export function hydrateAgentFromDbRecord(
   const encSalt = parseEnc(rec.encrypted_salt_json, localFallback?.encrypted_salt);
   const encW = parseEnc(rec.encrypted_w_json, localFallback?.encrypted_w);
   const kdfSalt = rec.kdf_salt || localFallback?.kdf_salt || '';
-  const custodyMode: 'user-machine' | 'local-cli' | 'legacy-server' = sealed?.ciphertext
-    ? 'legacy-server'
+  const ownerLower = (rec.user_address || localFallback?.owner_address || '').trim().toLowerCase();
+  const hasPasskeyOwner =
+    /^0x[0-9a-f]{64}$/.test(ownerLower) && ownerLower !== agentAddress.toLowerCase();
+  const custodyMode: WalletCustodyMode = sealed?.ciphertext
+    ? hasPasskeyOwner
+      ? 'agent-seal'
+      : 'legacy-server'
     : kdfSalt && encZkSecret?.ciphertext
     ? 'local-cli'
     : 'user-machine';
@@ -442,12 +453,15 @@ export function hydrateAgentFromDbRecord(
   };
 }
 
-export function getAgentCustodyMode(
-  agent?: StoredIWalletAgent | null
-): 'user-machine' | 'local-cli' | 'legacy-server' {
+export function getAgentCustodyMode(agent?: StoredIWalletAgent | null): WalletCustodyMode {
   if (!agent) return 'user-machine';
   if (agent.custody_mode) return agent.custody_mode;
-  if (agent.sealed_credentials?.ciphertext) return 'legacy-server';
+  if (agent.sealed_credentials?.ciphertext) {
+    const ownerLower = (agent.owner_address || '').trim().toLowerCase();
+    const hasPasskeyOwner =
+      /^0x[0-9a-f]{64}$/.test(ownerLower) && ownerLower !== agentAddress.toLowerCase();
+    return hasPasskeyOwner ? 'agent-seal' : 'legacy-server';
+  }
   if (agent.kdf_salt && agent.encrypted_zk_secret?.ciphertext) return 'local-cli';
   return 'user-machine';
 }
@@ -3464,6 +3478,7 @@ export async function provisionNewIWalletAgent(options: {
     identityHashLeHex: string;
     vkBytesHex?: string;
   };
+  sealedCredentials?: SealedBlob | null;
 }) {
   const caller = requireUser();
   const ZERO_ADDR = '0x' + '0'.repeat(64);
@@ -3513,7 +3528,7 @@ export async function provisionNewIWalletAgent(options: {
       existingOnChain.identityId &&
       existingOnChain.owner?.toLowerCase() === userOwner &&
       matchesClientCommitment &&
-      (!options.clientCommitment || existingCustody === 'user-machine')
+      (!options.clientCommitment || isPasskeyManagedCustodyMode(existingCustody))
     ) {
       const suinsRes = await registerSuiNSForIWallet({
         suinsName: requestedSuins || existingOnChain.storedAgent?.suins_name || existingOnChain.name,
@@ -3536,6 +3551,12 @@ export async function provisionNewIWalletAgent(options: {
           ...existingOnChain.storedAgent,
           owner_address: effectiveOwner,
           authorized_gmail: cleanGmail || existingOnChain.storedAgent.authorized_gmail,
+          ...(options.sealedCredentials
+            ? {
+                sealed_credentials: options.sealedCredentials,
+                custody_mode: 'agent-seal' as WalletCustodyMode,
+              }
+            : {}),
           suins_name: suinsName || undefined,
           suins_subname: suinsName || undefined,
           suins_nft_id: suinsRes.nftId || existingOnChain.storedAgent.suins_nft_id,
@@ -3554,6 +3575,9 @@ export async function provisionNewIWalletAgent(options: {
         authorizedGmail: cleanGmail,
         agentCallName: options.agentCallName,
         agentPronunciation: options.agentPronunciation,
+        ...(options.sealedCredentials
+          ? { sealedCredentialsJson: JSON.stringify(options.sealedCredentials) }
+          : {}),
       });
       await saveProtocolObjectId(
         `active_iwallet_agent_${effectiveOwner}`,
@@ -3566,7 +3590,7 @@ export async function provisionNewIWalletAgent(options: {
         suinsSubname: suinsRes.suinsSubname || suinsName || null,
         suinsNftId: suinsRes.nftId || null,
         suinsDigest: suinsRes.digest || '',
-        custodyMode: existingCustody,
+        custodyMode: options.sealedCredentials?.ciphertext ? 'agent-seal' : existingCustody,
         userAddress: effectiveOwner,
         owner: effectiveOwner,
         authorizedGmail: cleanGmail || null,
@@ -3608,7 +3632,7 @@ export async function provisionNewIWalletAgent(options: {
       isSameOwner &&
       !options.forceNew &&
       matchesClientCommitment &&
-      (!options.clientCommitment || existingCustody === 'user-machine')
+      (!options.clientCommitment || isPasskeyManagedCustodyMode(existingCustody))
     ) {
       const suinsRes = await registerSuiNSForIWallet({
         suinsName: requestedSuins || existing.suins_name || existing.name,
@@ -3716,10 +3740,10 @@ export async function provisionNewIWalletAgent(options: {
   let encSecret: { encrypted: EncryptedField; kdfSalt: string } = { encrypted: emptyField, kdfSalt: '' };
   let encSalt: { encrypted: EncryptedField } = { encrypted: emptyField };
   let encW: { encrypted: EncryptedField } = { encrypted: emptyField };
-  let custodyMode: 'user-machine' | 'local-cli' = 'local-cli';
+  let custodyMode: WalletCustodyMode = 'local-cli';
 
   if (options.clientCommitment) {
-    // True non-custodial user-machine custody: ONLY public commitment enters backend
+    // Passkey-owned vault: uses Mysten Seal autonomous MCP proving when sealedCredentials provided, else user-machine
     const leClean = options.clientCommitment.identityHashLeHex.replace(/^0x/i, '').trim();
     identityHashLE = Uint8Array.from(Buffer.from(leClean, 'hex'));
     if (identityHashLE.length !== 32) {
@@ -3727,7 +3751,7 @@ export async function provisionNewIWalletAgent(options: {
     }
     identityHashHex = '0x' + Buffer.from(identityHashLE).toString('hex');
     identityHashDec = String(options.clientCommitment.identityHashDec || '');
-    custodyMode = 'user-machine';
+    custodyMode = options.sealedCredentials?.ciphertext ? 'agent-seal' : 'user-machine';
   } else {
     // Local CLI/headless fallback (only when secrets intentionally live on the host CLI machine)
     const generated = await generatePoseidonIdentity();
@@ -3807,6 +3831,7 @@ export async function provisionNewIWalletAgent(options: {
     encrypted_zk_secret: encSecret.encrypted,
     encrypted_salt: encSalt.encrypted,
     encrypted_w: encW.encrypted,
+    ...(options.sealedCredentials ? { sealed_credentials: options.sealedCredentials } : {}),
     custody_mode: custodyMode,
     policy: {
       budget_cap: budgetCap.toString(),
@@ -3851,7 +3876,9 @@ export async function provisionNewIWalletAgent(options: {
     authorizedGmail: cleanGmail,
     agentCallName: options.agentCallName,
     agentPronunciation: options.agentPronunciation,
-    sealedCredentialsJson: null,
+    sealedCredentialsJson: options.sealedCredentials
+      ? JSON.stringify(options.sealedCredentials)
+      : null,
     kdfSalt: kdfSalt || null,
     encryptedZkSecretJson: null,
     encryptedSaltJson: null,
@@ -3924,6 +3951,13 @@ export async function onboardGooglePasskeyUser(params: {
   identityHashDec?: string;
   identityHashLeHex?: string;
   vkBytesHex?: string;
+  sealMode?: 'agent-seal' | 'user-machine';
+  sealDelegation?: {
+    zkSecret?: string;
+    zk_secret?: string;
+    salt?: string;
+    w?: string;
+  } | null;
   forceNew?: boolean;
   suinsName?: string;
   agentName?: string;
@@ -3940,7 +3974,11 @@ export async function onboardGooglePasskeyUser(params: {
     throw new Error('Forbidden: you can only onboard your own authenticated Google account.');
   }
 
-  if ((params as any).zkSecret || (params as any).zk_secret || (params as any).w || (params as any).salt) {
+  const wantsSeal = params.sealMode === 'agent-seal' || Boolean(params.sealDelegation);
+  if (
+    !wantsSeal &&
+    ((params as any).zkSecret || (params as any).zk_secret || (params as any).w || (params as any).salt)
+  ) {
     throw new Error(
       'USER_MACHINE_SECRET_VIOLATION: Never send zk_secret, salt, or w to the backend. Generate and keep them locally on the user machine.'
     );
@@ -3969,9 +4007,49 @@ export async function onboardGooglePasskeyUser(params: {
     );
   }
 
-  const idHashLeHex = String(params.identityHashLeHex || params.identityHashHex || '')
+  let idHashLeHex = String(params.identityHashLeHex || params.identityHashHex || '')
     .replace(/^0x/i, '')
     .trim();
+  let identityHashDec = params.identityHashDec;
+  let sealedCredentials: SealedBlob | null = null;
+
+  if (wantsSeal) {
+    if (!isSealEnabled()) {
+      throw new Error(
+        'SEAL_NOT_CONFIGURED: Autonomous Mysten Seal custody requires SEAL_POLICY_PACKAGE_ID and SEAL_POLICY_OBJECT_ID.'
+      );
+    }
+    const delSecret = String(
+      params.sealDelegation?.zkSecret ||
+        params.sealDelegation?.zk_secret ||
+        (params as any).zkSecret ||
+        (params as any).zk_secret ||
+        ''
+    ).trim();
+    const delSalt = String(params.sealDelegation?.salt || (params as any).salt || '').trim();
+    const generated =
+      delSecret && delSalt
+        ? await generatePoseidonIdentity(delSecret, delSalt)
+        : await generatePoseidonIdentity();
+
+    if (/^[0-9a-f]{64}$/i.test(idHashLeHex)) {
+      if (generated.identityHashHex.toLowerCase() !== `0x${idHashLeHex.toLowerCase()}`) {
+        throw new Error(
+          'SEAL_COMMITMENT_MISMATCH: Provided Seal delegation secret does not match identityHashHex.'
+        );
+      }
+    } else {
+      idHashLeHex = generated.identityHashHex.replace(/^0x/i, '');
+      identityHashDec = generated.identityHashDec;
+    }
+
+    sealedCredentials = await sealEncryptCredentials({
+      zk_secret: generated.zk_secret,
+      salt: generated.salt,
+      w: generated.w,
+    });
+  }
+
   if (!/^[0-9a-f]{64}$/i.test(idHashLeHex)) {
     throw new Error(
       'USER_MACHINE_SECRET_REQUIRED: Generate your Poseidon secret locally on your device and send only its public 32-byte identityHashHex commitment.'
@@ -4029,11 +4107,16 @@ export async function onboardGooglePasskeyUser(params: {
     forceNew: params.forceNew,
     clientCommitment: {
       identityHashHex: idHashHex,
-      identityHashDec: params.identityHashDec,
+      identityHashDec,
       identityHashLeHex: idHashLeHex,
       vkBytesHex: params.vkBytesHex,
     },
+    sealedCredentials,
   });
+
+  const finalCustodyMode: WalletCustodyMode =
+    provisioned.custodyMode || (sealedCredentials ? 'agent-seal' : 'user-machine');
+  const requiresClientZkProof = finalCustodyMode === 'user-machine';
 
   await saveUserRecordToDb({
     userAddress: cleanPasskeyAddress,
@@ -4051,7 +4134,7 @@ export async function onboardGooglePasskeyUser(params: {
       passkeyAddress: cleanPasskeyAddress,
       passkeyPublicKey: params.passkeyPublicKey || null,
       passkeyCredentialId: params.passkeyCredentialId || null,
-      custodyMode: provisioned.custodyMode || 'user-machine',
+      custodyMode: finalCustodyMode,
       suinsNftId: provisioned.suinsNftId || null,
       suinsTxDigest: provisioned.suinsDigest || null,
     }),
@@ -4059,9 +4142,12 @@ export async function onboardGooglePasskeyUser(params: {
 
   return {
     status: 'success' as const,
-    authProvider: 'Google OAuth + Passkey Owner + User-Machine Poseidon ZK -> IIdentityV2',
-    custodyMode: provisioned.custodyMode || 'user-machine',
-    requiresClientZkProof: true,
+    authProvider:
+      finalCustodyMode === 'agent-seal'
+        ? 'Google OAuth + Passkey Owner (Guardrails) + Mysten Seal Autonomous MCP -> IIdentityV2'
+        : 'Google OAuth + Passkey Owner + User-Machine Poseidon ZK -> IIdentityV2',
+    custodyMode: finalCustodyMode,
+    requiresClientZkProof,
     gmail: cleanGmail,
     passkeyAddress: cleanPasskeyAddress,
     owner: provisioned.owner || cleanPasskeyAddress,

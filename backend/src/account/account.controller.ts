@@ -13,10 +13,12 @@ import {
 import {
   PLATFORM_SUINS_PARENT_DOMAIN,
   getAgentCustodyMode,
+  isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   listAllCoinPoliciesOnChain,
 } from '../iwallet_zk.js';
 import {
+  delegateIWalletSecretToSeal,
   deleteIWalletAgentForUser,
   executeIWalletOwnerSweep,
   executeIWalletPolicyBudgetUpdate,
@@ -88,7 +90,7 @@ export class AccountController {
               passkeyPublicKey: prefs.passkeyPublicKey,
               passkeyCredentialId: prefs.passkeyCredentialId,
             });
-          if (!passkeyOk || custodyMode !== 'user-machine') {
+          if (!passkeyOk || !isPasskeyManagedCustodyMode(custodyMode)) {
             continue;
           }
           const passkeyAddress = onChainOwner;
@@ -154,7 +156,7 @@ export class AccountController {
               owner: onChain.owner,
               ownerMatchesPasskey: true,
               custodyMode,
-              requiresClientZkProof: true,
+              requiresClientZkProof: custodyMode === 'user-machine',
               passkeyPublicKey: prefs.passkeyPublicKey,
               passkeyCredentialId: prefs.passkeyCredentialId,
               iwalletAgentName: onChain.name,
@@ -212,6 +214,8 @@ export class AccountController {
         identityHashDec,
         identityHashLeHex,
         vkBytesHex,
+        sealMode,
+        sealDelegation,
         forceNew,
         zkSecret,
         zk_secret,
@@ -224,7 +228,8 @@ export class AccountController {
         budgetCapSui = 0.5,
       } = body ?? {};
 
-      if (zkSecret || zk_secret || w || salt) {
+      const wantsSeal = sealMode === 'agent-seal' || Boolean(sealDelegation);
+      if (!wantsSeal && (zkSecret || zk_secret || w || salt)) {
         throw new Error(
           'USER_MACHINE_SECRET_VIOLATION: Never send Poseidon secrets (zk_secret, salt, w) to the backend.'
         );
@@ -252,6 +257,8 @@ export class AccountController {
         identityHashDec: identityHashDec ? String(identityHashDec) : undefined,
         identityHashLeHex: identityHashLeHex ? String(identityHashLeHex) : undefined,
         vkBytesHex: vkBytesHex ? String(vkBytesHex) : undefined,
+        sealMode: sealMode === 'agent-seal' || sealMode === 'user-machine' ? sealMode : undefined,
+        sealDelegation: sealDelegation || undefined,
         forceNew: Boolean(forceNew),
         suinsName: suinsName ? String(suinsName) : undefined,
         agentName: agentName ? String(agentName) : undefined,
@@ -297,7 +304,10 @@ export class AccountController {
       const receipt: ExecutionReceipt = {
         type: 'POLICY',
         title: `Agent iWallet Onboarding Receipt — ${onboarded.gmail}`,
-        subtitle: `IIdentityV2 Created (Owner = Passkey) • SuiNS Assigned • User-Machine Poseidon Custody`,
+        subtitle:
+          onboarded.custodyMode === 'agent-seal'
+            ? `IIdentityV2 Created (Passkey Guardrails) • SuiNS Assigned • Autonomous Mysten Seal MCP`
+            : `IIdentityV2 Created (Owner = Passkey) • SuiNS Assigned • User-Machine Poseidon Custody`,
         status: 'CONFIRMED',
         timestamp: new Date().toLocaleTimeString([], {
           hour: '2-digit',
@@ -306,8 +316,10 @@ export class AccountController {
         }),
         summarySteps: [
           `Authenticated ${onboarded.gmail} via Google OAuth`,
-          `Created non-custodial Passkey owner (${onboarded.passkeyAddress.slice(0, 8)}...${onboarded.passkeyAddress.slice(-4)})`,
-          `Generated Poseidon secret (zk_secret, salt, w) exclusively on your device — only public commitment sent`,
+          `Created non-custodial Passkey owner (${onboarded.passkeyAddress.slice(0, 8)}...${onboarded.passkeyAddress.slice(-4)}) for policy guardrails`,
+          onboarded.custodyMode === 'agent-seal'
+            ? `Encrypted Poseidon spend key via Mysten Seal for autonomous MCP execution within Passkey limits`
+            : `Generated Poseidon secret (zk_secret, salt, w) exclusively on your device — only public commitment sent`,
           `Deployed Agent IIdentityV2 (${onboarded.iwalletIdentityId.slice(0, 8)}...${onboarded.iwalletIdentityId.slice(-4)}) on Sui Testnet with owner = Passkey`,
           `Assigned SuiNS subdomain "${onboarded.iwalletSuinsName}" directly to IIdentityV2`,
         ],
@@ -384,6 +396,49 @@ export class AccountController {
       if (err instanceof HttpException) throw err;
       const message = err instanceof Error ? err.message : String(err);
       throw new HttpException({ ok: false, error: message }, 400);
+    }
+  }
+
+  /**
+   * Delegates an existing Passkey-owned vault's Poseidon credential into Mysten Seal
+   * so MCP tools can compute Groth16 proofs autonomously within Passkey-configured spending limits.
+   */
+  @Post('account/delegate-seal')
+  @HttpCode(200)
+  async delegateSeal(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const zkSecret = String(body?.zkSecret || body?.zk_secret || '').trim();
+      const salt = String(body?.salt || '').trim();
+      if (!zkSecret || !salt) {
+        throw new Error('Missing zkSecret or salt.');
+      }
+
+      const res = await delegateIWalletSecretToSeal({ zkSecret, salt });
+      if (user.gmail) {
+        this.auth.invalidateUserResolutionCache(user.gmail);
+      }
+      const session = user.gmail
+        ? await this.auth.issueSessionForUser({
+            gmail: user.gmail,
+            sub: user.sub,
+            name: user.name,
+            picture: user.picture,
+            address: res.passkeyAddress,
+            agentId: res.identityId,
+            agentName: res.iwalletAgentName,
+            kind: 'user',
+            method: 'google',
+          })
+        : undefined;
+
+      return {
+        ok: true,
+        ...res,
+        ...(session ? { session } : {}),
+      };
+    } catch (err) {
+      this.toBadRequest(err);
     }
   }
 

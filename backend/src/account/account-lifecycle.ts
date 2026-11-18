@@ -17,12 +17,18 @@ import {
   getLatestIWalletAgentForUser,
   getProtocolObjectId,
   recordAssetTransfer,
+  saveIWalletUserAgentToDb,
   saveProtocolObjectId,
   unlinkDeletedIWalletAgentInDb,
   updateIWalletAgentBudgetInDb,
   updateIWalletAgentUsernameInDb,
   type IWalletUserAgentRecord,
 } from '../db.js';
+import {
+  generatePoseidonIdentity,
+  isSealEnabled,
+  sealEncryptCredentials,
+} from '../zk/index.js';
 import {
   clearUserRecordAgentFieldsInDb,
   getUserRecordByAddressOrEmail,
@@ -46,6 +52,7 @@ import {
   getAgentCustodyMode,
   getIWalletVaultPortfolio,
   inspectSuiNSRecordOnChainStrict,
+  isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   listAllCoinPoliciesOnChain,
   listAllOwnerIncomingBalances,
@@ -136,7 +143,7 @@ export async function requireVerifiedOwnedAccount(): Promise<VerifiedOwnedAccoun
         passkeyPublicKey: prefs.passkeyPublicKey,
         passkeyCredentialId: prefs.passkeyCredentialId,
       });
-    if (!passkeyOk || custodyMode !== 'user-machine') continue;
+    if (!passkeyOk || !isPasskeyManagedCustodyMode(custodyMode)) continue;
 
     const rawSuins = agentRow?.suins_name || userRec?.iwallet_suins_name || null;
     const suffix = `.${PLATFORM_SUINS_PARENT_DOMAIN}`;
@@ -1200,5 +1207,86 @@ export async function deleteIWalletAgentForUser(params: {
     passkeyUnlinked: Boolean(params.resetPasskeyAlso),
     digest: txDigest,
     suiscanTxUrl: txDigest ? `https://suiscan.xyz/testnet/tx/${txDigest}` : null,
+  };
+}
+
+/**
+ * Threshold-encrypts an existing account's Poseidon spend credential via Mysten Seal
+ * after verifying that `Poseidon(Poseidon(zk_secret, salt))` matches the live on-chain `IIdentityV2.identityHashHex`.
+ * Keeps Passkey ownership (`IIdentityV2.owner`) and spending guardrails strictly enforced on-chain
+ * while enabling autonomous MCP Groth16 proving under the hood (`custodyMode = 'agent-seal'`).
+ */
+export async function delegateIWalletSecretToSeal(params: {
+  zkSecret: string;
+  salt: string;
+}) {
+  if (!isSealEnabled()) {
+    throw new Error(
+      'SEAL_NOT_CONFIGURED: Mysten Seal is not configured (missing SEAL_POLICY_PACKAGE_ID / SEAL_POLICY_OBJECT_ID).'
+    );
+  }
+  const cleanSecret = String(params.zkSecret || '').trim();
+  const cleanSalt = String(params.salt || '').trim();
+  if (!cleanSecret || !cleanSalt) {
+    throw new Error('Missing Poseidon zkSecret or salt to delegate to Mysten Seal.');
+  }
+
+  const ctx = await requireVerifiedOwnedAccount();
+  const derived = await generatePoseidonIdentity(cleanSecret, cleanSalt);
+  const expectedHashHex = (ctx.onChain.identityHashHex || '').trim().toLowerCase();
+  if (!expectedHashHex || derived.identityHashHex.toLowerCase() !== expectedHashHex) {
+    throw new Error(
+      `SEAL_COMMITMENT_MISMATCH: Provided Poseidon credential (${derived.identityHashHex.slice(
+        0,
+        10
+      )}...) does not match your on-chain IIdentityV2 vault commitment (${expectedHashHex.slice(0, 10)}...).`
+    );
+  }
+
+  const sealed = await sealEncryptCredentials({
+    zk_secret: derived.zk_secret,
+    salt: derived.salt,
+    w: derived.w,
+  });
+
+  const agentInternalName = ctx.agentRow?.agent_name || ctx.onChain.name;
+  await saveIWalletUserAgentToDb({
+    userAddress: ctx.passkeyOwner,
+    agentName: agentInternalName,
+    identityId: ctx.identityId,
+    identityHashHex: expectedHashHex,
+    identityHashDec: derived.identityHashDec,
+    identityHashLe: expectedHashHex.replace(/^0x/i, ''),
+    budgetCapMist: ctx.onChain.activePolicy?.budgetCapMist || ctx.agentRow?.budget_cap_mist || '500000000',
+    suinsName: ctx.currentSuins,
+    authorizedGmail: ctx.user.gmail || ctx.agentRow?.authorized_gmail || null,
+    sealedCredentialsJson: JSON.stringify(sealed),
+  });
+
+  const nextPrefs = {
+    ...ctx.prefs,
+    custodyMode: 'agent-seal',
+  };
+  await saveUserRecordToDb({
+    userAddress: ctx.passkeyOwner,
+    gmailEmail: ctx.user.gmail || null,
+    preferencesJson: JSON.stringify(nextPrefs),
+  });
+
+  if (ctx.onChain.storedAgent) {
+    saveIWalletAgent({
+      ...ctx.onChain.storedAgent,
+      sealed_credentials: sealed,
+      custody_mode: 'agent-seal',
+    });
+  }
+
+  return {
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    iwalletAgentName: agentInternalName,
+    iwalletSuinsName: ctx.currentSuins,
+    custodyMode: 'agent-seal' as const,
+    requiresClientZkProof: false,
   };
 }

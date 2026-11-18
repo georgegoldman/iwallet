@@ -10,6 +10,7 @@ import {
   CoinPolicySummary,
   checkAgentCallNameAvailability,
   clearGoogleSession,
+  delegateSecretToSeal,
   deleteAgentWithPasskey,
   deriveUnifiedSuiNSLabel,
   executeAccountAssetSweep,
@@ -55,7 +56,7 @@ import BudgetCalibrationFader from './BudgetCalibrationFader';
 
 interface ServerStatus {
   authArchitecture?: string;
-  custodyMode?: 'user-machine' | 'local-cli' | 'legacy-server';
+  custodyMode?: 'user-machine' | 'agent-seal' | 'local-cli' | 'legacy-server';
   requiresClientZkProof?: boolean;
   agentAddress: string;
   passkeyOwnerAddress?: string | null;
@@ -1239,7 +1240,7 @@ export default function TransactStudio({
     amount: string;
     exactMatch: boolean;
   } | null>(null);
-  const [autoProveInBrowser, setAutoProveInBrowser] = useState<boolean>(false);
+  const [autoProveInBrowser, setAutoProveInBrowser] = useState<boolean>(true);
   const [provingIntentId, setProvingIntentId] = useState<string | null>(null);
   const [intentProveError, setIntentProveError] = useState<string | null>(null);
   const [localZkSecretStatus, setLocalZkSecretStatus] = useState<{
@@ -1249,6 +1250,7 @@ export default function TransactStudio({
   }>({ checked: false, hasLocalSecret: false, identityHashHex: null });
   const [backupPassphrase, setBackupPassphrase] = useState<string>('');
   const [backupStatusMsg, setBackupStatusMsg] = useState<string | null>(null);
+  const [delegatingSeal, setDelegatingSeal] = useState<boolean>(false);
   const [rotatingVault, setRotatingVault] = useState<boolean>(false);
 
   const [showMainStudio] = useState(true);
@@ -3048,12 +3050,66 @@ export default function TransactStudio({
       }
       return merged;
     });
-    if (autoProveInBrowser && localZkSecretStatus.hasLocalSecret) {
-      (async () => {
-        for (const item of incoming) {
-          await handleApproveAndProveIntent(item);
+  }
+
+  // Zero-click autonomous proving fallback while a vault is still in 'user-machine' custody
+  useEffect(() => {
+    if (
+      !autoProveInBrowser ||
+      !localZkSecretStatus.hasLocalSecret ||
+      provingIntentId ||
+      pendingZkIntents.length === 0
+    ) {
+      return;
+    }
+    void handleApproveAndProveIntent(pendingZkIntents[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoProveInBrowser, localZkSecretStatus.hasLocalSecret, pendingZkIntents, provingIntentId]);
+
+  async function handleDelegateSecretToSeal(override?: { zkSecret: string; salt: string }) {
+    if (!authSession) return;
+    setDelegatingSeal(true);
+    setBackupStatusMsg(null);
+    try {
+      let zkSecret = override?.zkSecret || '';
+      let salt = override?.salt || '';
+      if (!zkSecret || !salt) {
+        const rec = await loadLocalZkSecret({
+          identityHashHex:
+            onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || null,
+          identityId: verifiedIdentityId || authSession.iwalletIdentityId || null,
+          passkeyAddress: verifiedPasskeyOwner || authSession.passkeyAddress || null,
+        });
+        if (!rec?.zk_secret || !rec?.salt) {
+          throw new Error(
+            'Local Poseidon secret not found on this browser. Import your .iwallet-key.json backup first to enable autonomous MCP Seal mode.'
+          );
         }
-      })();
+        zkSecret = rec.zk_secret;
+        salt = rec.salt;
+      }
+
+      await delegateSecretToSeal({ zkSecret, salt });
+      setAuthSession((prev) => {
+        if (!prev) return prev;
+        const nextSess: GoogleAuthSession = {
+          ...prev,
+          custodyMode: 'agent-seal',
+          requiresClientZkProof: false,
+        };
+        saveGoogleSession(nextSess);
+        return nextSess;
+      });
+      setServerStatus((prev) =>
+        prev ? { ...prev, custodyMode: 'agent-seal', requiresClientZkProof: false } : prev
+      );
+      setBackupStatusMsg(
+        '✓ Autonomous Mysten Seal MCP enabled! AI transfers & trades now execute under the hood within your Passkey guardrails.'
+      );
+    } catch (err) {
+      setBackupStatusMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDelegatingSeal(false);
     }
   }
 
@@ -3102,8 +3158,15 @@ export default function TransactStudio({
         hasLocalSecret: Boolean(rec.zk_secret && rec.w),
         identityHashHex: rec.identityHashHex,
       });
-      setBackupStatusMsg(
-        `✓ Restored local Poseidon secret for ${shortAddr(rec.identityHashHex)} on this device.`
+      if (rec.zk_secret && rec.salt && authSession?.custodyMode !== 'agent-seal') {
+        await handleDelegateSecretToSeal({ zkSecret: rec.zk_secret, salt: rec.salt }).catch(
+          () => {}
+        );
+      }
+      setBackupStatusMsg((prevMsg) =>
+        prevMsg && prevMsg.includes('Mysten Seal')
+          ? prevMsg
+          : `✓ Restored Poseidon secret for ${shortAddr(rec.identityHashHex)} & synced Autonomous MCP.`
       );
     } catch (err) {
       setBackupStatusMsg(err instanceof Error ? err.message : String(err));
@@ -4104,6 +4167,45 @@ export default function TransactStudio({
             }}
           >
             {intentProveError}
+          </div>
+        )}
+
+        {!localZkSecretStatus.hasLocalSecret && authSession?.custodyMode !== 'agent-seal' && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: '1px solid rgba(52, 211, 153, 0.28)',
+              borderRadius: 10,
+              padding: '7px 10px',
+              fontSize: 11,
+              color: '#a7f3d0',
+            }}
+          >
+            <span>
+              Enable <strong>Mysten Seal Autonomous MCP</strong> in Profile (by importing{' '}
+              <code>.iwallet-key.json</code>) for zero-click transfers everywhere.
+            </span>
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              style={{
+                background: 'rgba(16, 185, 129, 0.2)',
+                border: '1px solid rgba(52, 211, 153, 0.45)',
+                color: '#6ee7b7',
+                borderRadius: 8,
+                padding: '4px 9px',
+                fontSize: 10.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Open Profile
+            </button>
           </div>
         )}
 
@@ -7309,7 +7411,7 @@ export default function TransactStudio({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <span style={{ color: '#fff7ed', fontWeight: 700 }}>
-                    ZK Key Custody (Poseidon + Groth16)
+                    ZK Key Custody &amp; Autonomous MCP (Mysten Seal)
                   </span>
                   <span
                     style={{
@@ -7317,14 +7419,20 @@ export default function TransactStudio({
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: 999,
-                      background: localZkSecretStatus.hasLocalSecret
-                        ? 'rgba(16, 185, 129, 0.2)'
-                        : 'rgba(245, 158, 11, 0.2)',
-                      color: localZkSecretStatus.hasLocalSecret ? '#6ee7b7' : '#fcd34d',
+                      background:
+                        authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
+                          ? 'rgba(16, 185, 129, 0.2)'
+                          : 'rgba(245, 158, 11, 0.2)',
+                      color:
+                        authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
+                          ? '#6ee7b7'
+                          : '#fcd34d',
                     }}
                   >
-                    {localZkSecretStatus.hasLocalSecret
-                      ? 'Stored on this device ✓'
+                    {authSession.custodyMode === 'agent-seal'
+                      ? 'Autonomous MCP (Seal ✓)'
+                      : localZkSecretStatus.hasLocalSecret
+                      ? 'Local Auto-Prove ✓'
                       : authSession.custodyMode === 'legacy-server'
                       ? 'Legacy Server Vault'
                       : 'Backup Import Needed'}
@@ -7355,8 +7463,42 @@ export default function TransactStudio({
                 )}
 
                 <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.4 }}>
-                  Poseidon secrets &amp; Groth16 proving stay exclusively in this browser (never uploaded to the server or database). Export an encrypted <code>.iwallet-key.json</code> backup to move devices.
+                  {authSession.custodyMode === 'agent-seal' ? (
+                    <>
+                      Your Passkey strictly controls spending guardrails. Agent execution uses{' '}
+                      <strong>Mysten Seal</strong> so MCP transfers &amp; trades settle autonomously under
+                      the hood across every browser with zero extra approval popups.
+                    </>
+                  ) : (
+                    <>
+                      Delegate your Poseidon key once to <strong>Mysten Seal</strong> (or import{' '}
+                      <code>.iwallet-key.json</code>) so MCP agents execute autonomously inside your
+                      Passkey spending limits everywhere.
+                    </>
+                  )}
                 </div>
+
+                {authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret && (
+                  <button
+                    type="button"
+                    disabled={delegatingSeal}
+                    onClick={() => void handleDelegateSecretToSeal()}
+                    style={{
+                      background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(56, 189, 248, 0.2))',
+                      border: '1px solid rgba(52, 211, 153, 0.55)',
+                      color: '#a7f3d0',
+                      borderRadius: 9,
+                      padding: '8px 11px',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: delegatingSeal ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {delegatingSeal
+                      ? 'Encrypting with Mysten Seal...'
+                      : '⚡ Enable Autonomous MCP Proving (Mysten Seal)'}
+                  </button>
+                )}
 
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                   <input
@@ -7422,7 +7564,7 @@ export default function TransactStudio({
                 </div>
 
                 {(authSession.custodyMode === 'legacy-server' ||
-                  !localZkSecretStatus.hasLocalSecret) && (
+                  (authSession.custodyMode !== 'agent-seal' && !localZkSecretStatus.hasLocalSecret)) && (
                   <button
                     type="button"
                     disabled={rotatingVault}

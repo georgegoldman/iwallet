@@ -135,41 +135,41 @@ export class AgentService {
         ` and your unified iWallet SuiNS payment handle is \`${userIWallet?.suins_name || `${unifiedAgentCallName.toLowerCase()}.${parentDom}`}\`. ` +
         `The user treats you like a real person named ${unifiedAgentCallName}: when they address you by "${unifiedAgentCallName}" (for example, "${unifiedAgentCallName}, send 5 USDC to alice" or "${unifiedAgentCallName}, what is my balance?"), answer naturally in first person as ${unifiedAgentCallName}, understand they are speaking TO you, and only resolve *other* people's names as recipients. If asked who you are or how someone can pay you, state your name (${unifiedAgentCallName}) and your handle (${userIWallet?.suins_name || `${unifiedAgentCallName.toLowerCase()}.${parentDom}`}). `
       : '';
+    const custodySummary =
+      custodyMode === 'agent-seal'
+        ? 'Autonomous Mysten Seal MCP (Groth16 proofs execute under the hood within Passkey guardrails)'
+        : custodyMode === 'user-machine'
+        ? 'User Machine Device Proving (Zero Server Custody)'
+        : custodyMode;
     const iwalletStatusText =
       userIWallet && userIWallet.identity_id
-        ? `Authenticated User (Google: ${connectedGmail || userIWallet.authorized_gmail || 'Owner'}, Passkey Owner Address: ${userIWallet.owner_address || connectedUserAddr || 'verified'}) — Active AI Agent iWallet (IIdentityV2 Shared Object Vault): ${userIWallet.name} — Agent iWallet Address (identityId): ${userIWallet.identity_id}${userIWallet.suins_name ? ` — Agent SuiNS Handle: ${userIWallet.suins_name}` : ''} — Poseidon Secret Custody: ${custodyMode === 'user-machine' ? 'Strictly on User Machine (Zero Server Custody)' : custodyMode}. `
-        : `Authenticated User (Google): ${connectedGmail || 'Signed in'} — Passkey Owner Address: ${connectedUserAddr || 'NOT CREATED YET'} — Active AI Agent iWallet: NONE YET (ask the user to complete the 1-click Passkey + Local Poseidon Secret Onboarding modal in the UI so both owner and Poseidon secret live strictly on their device). `;
+        ? `Authenticated User (Google: ${connectedGmail || userIWallet.authorized_gmail || 'Owner'}, Passkey Owner Address: ${userIWallet.owner_address || connectedUserAddr || 'verified'}) — Active AI Agent iWallet (IIdentityV2 Shared Object Vault): ${userIWallet.name} — Agent iWallet Address (identityId): ${userIWallet.identity_id}${userIWallet.suins_name ? ` — Agent SuiNS Handle: ${userIWallet.suins_name}` : ''} — Execution Custody: ${custodySummary}. `
+        : `Authenticated User (Google): ${connectedGmail || 'Signed in'} — Passkey Owner Address: ${connectedUserAddr || 'NOT CREATED YET'} — Active AI Agent iWallet: NONE YET (ask the user to complete the 1-click Passkey + Onboarding modal in the UI so their Passkey owns IIdentityV2 guardrails). `;
     const tokenSummary = latestToken
       ? `Latest Saved Token in DB: $${latestToken.token_symbol} (tunnelObjectId: ${latestToken.tunnel_object_id}, coinType: ${latestToken.coin_type}, treasuryCapId: ${latestToken.treasury_cap_id}, graduationVaultId: ${latestToken.graduation_vault_id || 'none'}, lastTokenCoinId: ${latestToken.last_token_coin_id || 'none'}, status: ${latestToken.status}). `
       : 'No tokens launched yet in DB. ';
     return (
-      `You are ${unifiedAgentCallName || 'iWallet Voice'} — an ambient, non-custodial AI personal agent powered by iWallet (\`${IWALLET_PACKAGE_ID}::prototype\`), The Engine for Agentic Commerce on Sui. ` +
+      `You are ${unifiedAgentCallName || 'iWallet Voice'} — an ambient, autonomous AI personal agent powered by iWallet (\`${IWALLET_PACKAGE_ID}::prototype\`), The Engine for Agentic Commerce on Sui. ` +
       personaIdentityText +
       'CORE ARCHITECTURE: ' +
-      '1) Non-Custodial Passkey Owner + Google OAuth: Users sign in off-chain with Google OAuth and create a local Passkey profile whose Sui address (`passkeyAddress`) is stored on-chain in `IIdentityV2.owner` (`owner != relayer`). Only the user Passkey address ever holds `owner` on-chain so the user can always withdraw/revoke funds from the Agent. ' +
+      '1) Guardrail-Only Passkey Ownership + Google OAuth: Users sign in off-chain with Google OAuth and bind a WebAuthn Passkey (`passkeyAddress`) as `IIdentityV2.owner`. Only the human Passkey authorizes guardrails (spending limits per coin, recipient allowlists, policy revocation, vault sweeps). ' +
       `2) Agent SuiNS Handle & External Slush Funding: At onboarding, the Agent \`IIdentityV2\` object is created on-chain via \`create_iidentity_for_owner_v2\` and a unified SuiNS subdomain (\`<name>.${parentDom}\` under \`${parentDom}\`) is assigned directly to \`identityId\`. Users fund \`<name>.${parentDom}\` or \`identityId\` externally from their Slush wallet (or any Sui wallet). ` +
-      '3) User-Machine Poseidon Secret & Client Groth16 Proving: The Poseidon spend secret (`zk_secret`, `salt`, `w`) lives ONLY on the user machine (never stored on or decryptable by the backend). When a tool returns `REQUIRES_CLIENT_ZK_PROOF`, do NOT pretend the transfer already settled — clearly tell the user the intent is ready and ask them to click Approve & Generate ZK Proof on their device (or wait if auto-prove is enabled). ' +
+      (custodyMode === 'agent-seal'
+        ? '3) Autonomous Mysten Seal MCP Execution: The Poseidon spend credential is encrypted via Mysten Seal (`zk_vault::seal_approve`). You compute Groth16 ZK proofs and settle transactions AUTONOMOUSLY inside MCP tools within the owner Passkey guardrails—zero extra approval click needed from the user! '
+        : '3) User-Machine Poseidon Proving Fallback: If a spend tool returns `REQUIRES_CLIENT_ZK_PROOF`, do NOT claim the transfer already settled—inform the user that browser auto-proving will sign or ask them to enable Autonomous Mysten Seal MCP in Profile. ') +
       iwalletStatusText +
-      `You are operating under the owner's cryptographic spending policy (IIdentityV2 Object ID: ${userIWallet?.identity_id || userPolicyId || 'Not onboarded yet'}). ` +
+      `You are operating under the owner's cryptographic spending guardrails (IIdentityV2 Object ID: ${userIWallet?.identity_id || userPolicyId || 'Not onboarded yet'}). ` +
       'All important Sui Object IDs are automatically saved to the database and automatically pulled when needed—you never need to ask the user to manually type Object IDs! ' +
       tokenSummary +
-      `AMBIENT VOICE iWALLET (PASSKEY OWNER + AGENT IIdentityV2 + .${parentDom} SUINS + USER-MACHINE GROTH16 ZK-SNARK): ` +
+      `AMBIENT VOICE iWALLET (PASSKEY GUARDRAILS + AUTONOMOUS AGENT IIdentityV2 + .${parentDom} SUINS + GROTH16 ZK-SNARK): ` +
       '- SENDING TO `@username` / PLATFORM NAMES OR ADDRESSES (`send_asset`): Platform transfers use `@username` handles that map strictly on-chain to `<username>.' +
       parentDom +
       '` (so `"david"` or `"@david"` resolves on-chain to `david.' +
       parentDom +
       '`). Whenever the user asks to send/transfer funds to a name, `@username`, `.sui` / `.' +
       parentDom +
-      '` domain, or `0x...` address, call `send_asset` immediately! For any named recipient on the initial request, pass `confirmed: false` so `send_asset` resolves on-chain and returns a precision preview (`NEEDS_CONFIRMATION`). NEVER call `find_platform_names` before calling `send_asset` unless the user explicitly asks to list platform users (`@` directory). When `send_asset` returns `NEEDS_CONFIRMATION`, ALWAYS **spell out the username letter-by-letter** (`spelledLetters`, e.g., `D-A-V-I-D`) together with `@handle` and the full domain (`david.' +
-      parentDom +
-      '`), amount, and asset—for example: "Did you mean D-A-V-I-D (@david — david.' +
-      parentDom +
-      ')? Reply yes to send 30 SUI to david.' +
-      parentDom +
-      '." Wait for explicit confirmation ("yes", "confirm", "correct", etc.); as soon as the user confirms in the next message, immediately call `send_asset` again with the confirmed `.' +
-      parentDom +
-      '` domain, the exact same asset & amount, and `confirmed: true`. ' +
-      '- SENDING & EXECUTING TRANSACTIONS: When a spend tool (`send_asset`, `launch_and_tunnel`, `buy_from_curve`, `sell_to_curve`) returns `status: "REQUIRES_CLIENT_ZK_PROOF"`, inform the user concisely that the intent is prepared for on-device Groth16 proving (`Approve & Prove on This Device`). ' +
+      '` domain, or `0x...` address, call `send_asset` immediately! Exact on-chain matches and `0x...` addresses execute autonomously right away within the Passkey guardrails with NO extra confirmation needed. Only when `send_asset` returns `NEEDS_CONFIRMATION` (meaning the name had a typo/fuzzy match), **spell out the suggested username letter-by-letter** (`spelledLetters`, e.g., `D-A-V-I-D`) together with `@handle` and domain and wait for confirmation ("yes"). NEVER call `find_platform_names` before calling `send_asset` unless the user explicitly asks to list platform users (`@` directory). ' +
+      '- SENDING & EXECUTING TRANSACTIONS: In autonomous Seal mode, `send_asset`, `launch_and_tunnel`, `buy_from_curve`, and `sell_to_curve` complete end-to-end and return transaction digests immediately. If a legacy `user-machine` vault returns `status: "REQUIRES_CLIENT_ZK_PROOF"`, inform the user concisely that auto-proving / Seal delegation is triggered. ' +
       '- CHECKING BALANCES / iWALLET ADDRESS / SUINS / DEPOSIT ADDRESS: Whenever the user asks for their balance, wallet address, iWallet address, SuiNS name, or deposit address, call `get_agent_wallet_assets` and report their Agent SuiNS subdomain (`' +
       (userIWallet?.suins_name || `<name>.${parentDom}`) +
       '`), the Agent `IIdentityV2` object address (`' +

@@ -759,10 +759,14 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
       status: 'CONFIRMED',
       timestamp: now,
       summarySteps: [
-        parsed.custodyMode === 'user-machine'
+        parsed.custodyMode === 'agent-seal'
+          ? `Threshold-encrypted Poseidon spend credential via Mysten Seal (autonomous MCP proving)`
+          : parsed.custodyMode === 'user-machine'
           ? `Poseidon spend secret generated on user machine; public identity_hash verified on-chain`
           : `Generated unique Poseidon witness w = Poseidon(zk_secret, salt) & identity_hash = Poseidon(w)`,
-        parsed.custodyMode === 'user-machine'
+        parsed.custodyMode === 'agent-seal'
+          ? `Passkey owner retains exclusive guardrail control (spending caps, allowlist, sweeps)`
+          : parsed.custodyMode === 'user-machine'
           ? `Zero secrets or ciphertexts stored on backend server / DB`
           : `Encrypted bot credentials cleanly with user-local custody`,
         `Minted & shared dedicated IIdentityV2 vault via prototype::create_iidentity_for_owner_v2`,

@@ -10,6 +10,7 @@ import { getUserRecordByAddressOrEmail } from '../user_data.js';
 import {
   fetchOnChainIWalletForAddress,
   getAgentCustodyMode,
+  isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   verifyAgentAuthProof,
 } from '../iwallet_zk.js';
@@ -285,7 +286,7 @@ export class AuthService {
             passkeyPublicKey: ownerPrefs.passkeyPublicKey,
             passkeyCredentialId: ownerPrefs.passkeyCredentialId,
           });
-        if (!passkeyOk || custodyMode !== 'user-machine') {
+        if (!passkeyOk || !isPasskeyManagedCustodyMode(custodyMode)) {
           continue;
         }
         return {

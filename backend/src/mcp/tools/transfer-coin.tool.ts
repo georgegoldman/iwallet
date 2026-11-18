@@ -40,7 +40,7 @@ export const transferCoinSchema = {
     .boolean()
     .default(false)
     .describe(
-      'Set to true ONLY after the user has explicitly confirmed the spelled-out recipient preview ("Did you mean D-A-V-I-D (@david — david.iwallet.sui)?"). Leave false on the initial transfer request so the user sees the spelled-out preview first.'
+      'Required only when a recipient label is ambiguous / fuzzy-matched ("Did you mean D-A-V-I-D?"). Exact on-chain matches (@david / david.iwallet.sui / 0x...) execute autonomously inside the user Passkey guardrails.'
     ),
   agentName: z
     .string()
@@ -138,33 +138,6 @@ export async function executeTransferCoin(
         });
       }
 
-      if (resolution.status === 'exact_onchain' && confirmed !== true) {
-        const { spelled } = resolution;
-        return asText({
-          status: 'NEEDS_CONFIRMATION',
-          sent: false,
-          exactMatch: true,
-          heard: resolvedRecipient,
-          handle: `@${resolution.label}`,
-          domain: resolution.domain,
-          targetAddress: resolution.targetAddress,
-          spelledLetters: spelled.spelledDash,
-          spelledSpeech: spelled.spelledSpeech,
-          asset: assetDisplay,
-          amount: amountDisplay || undefined,
-          suggestions: [
-            {
-              handle: `@${resolution.label}`,
-              name: resolution.domain,
-              spelled: spelled.spelledDash,
-              address: resolution.targetAddress,
-              score: 1,
-            },
-          ],
-          instruction: `Nothing was sent yet (precision confirmation preview). Resolved "@${resolution.label}" on-chain to ${resolution.domain} (${resolution.targetAddress}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask the user: "Did you mean ${spelled.spelledDash} (@${resolution.label} — ${resolution.domain})? Reply yes to send ${amountPhrase} to ${resolution.domain}." Only after the user explicitly confirms, call send_asset again with recipientAddress="${resolution.domain}", asset="${asset}", amount=${JSON.stringify(amount ?? amountRaw)}, and confirmed=true.`,
-        });
-      }
-
       resolvedRecipient = resolution.targetAddress;
       resolvedSuinsName = resolution.domain;
     }
@@ -194,7 +167,7 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'transfer_coin',
     description:
-      'Transfers SUI, USDC, or any custom coin from the user Agent iWallet (`IIdentityV2`) vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, `<name>.iwallet.sui` SuiNS subdomain, or `0x...` Sui address. Requires confirmed=true after user confirms the spelled-out preview for named recipients.',
+      'Transfers SUI, USDC, or any custom coin from the user Agent iWallet (`IIdentityV2`) vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, `<name>.iwallet.sui` SuiNS subdomain, or `0x...` Sui address autonomously within the owner Passkey guardrails.',
     schema: transferCoinSchema,
     handler: (args, user) => executeTransferCoin(args, user),
   }),
@@ -202,7 +175,7 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'send_asset',
     description:
-      'Sends SUI, USDC, or any launched/held custom token (e.g., GOLDMAN, PEPE) from the AI agent iWallet IIdentityV2 vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, bare username (e.g. "david" -> "david.iwallet.sui"), `.sui` / `.iwallet.sui` domain, or `0x...` address. Call with confirmed=false first to preview and spell out the recipient ("Did you mean D-A-V-I-D?"), then confirmed=true once the user says yes.',
+      'Sends SUI, USDC, or any launched/held custom token (e.g., GOLDMAN, PEPE) from the AI agent iWallet IIdentityV2 vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, bare username (e.g. "david" -> "david.iwallet.sui"), `.sui` / `.iwallet.sui` domain, or `0x...` address autonomously within Passkey spending limits (only pauses on fuzzy typos).',
     schema: transferCoinSchema,
     handler: (args, user) => executeTransferCoin(args, user),
   }),
