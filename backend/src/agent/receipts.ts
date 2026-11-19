@@ -471,6 +471,9 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const stagedList = parsed.stagedCoins as Array<Record<string, any>>;
     const nonePending = parsed.status === 'no_pending_coins' || stagedList.length === 0;
     const txDigest = parsed.digest ? String(parsed.digest) : '';
+    if (nonePending || !txDigest) {
+      return null;
+    }
     const moveCallLabel = parsed.action === 'receive_funds_v2' ? 'receive_funds_v2' : 'receive_coin_v2';
     return {
       type: 'RECEIVE',
@@ -585,103 +588,9 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
-  if (step.tool === 'resolve_suins_name' && parsed.name) {
-    const targetAddr = String(parsed.targetAddress || 'Not Resolved');
-    return {
-      type: 'RECEIVE',
-      title: `SuiNS Resolution — ${parsed.name}`,
-      subtitle: parsed.found
-        ? `Resolves to ${targetAddr}${parsed.isIWalletVault ? ' (iWallet IIdentityV2 Vault)' : ''}`
-        : `Domain "${parsed.name}" is not registered on Sui Testnet`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: [
-        `Queried SuiNS Registry on Sui Testnet for "${parsed.name}"`,
-        parsed.found
-          ? `Resolved targetAddress → ${targetAddr}`
-          : `No active SuiNS record found for "${parsed.name}"`,
-        ...(parsed.isIWalletVault
-          ? [
-              `Verified target is an on-chain iWallet IIdentityV2 shared vault (${parsed.agentName || 'iWallet'})`,
-            ]
-          : []),
-      ],
-      metrics: [
-        { label: 'SuiNS Name', value: String(parsed.name) },
-        { label: 'Status', value: parsed.found ? 'RESOLVED ✓' : 'AVAILABLE' },
-        {
-          label: 'Vault Type',
-          value: parsed.isIWalletVault ? 'IIdentityV2 ✓' : 'Standard Address',
-        },
-      ],
-      transactions: [],
-      objects: [
-        {
-          label: 'SuiNS Domain',
-          id: String(parsed.name),
-        },
-        ...(parsed.targetAddress
-          ? [
-              {
-                label: parsed.isIWalletVault
-                  ? `Target iWallet IIdentityV2 Vault (${parsed.agentName || 'iWallet'})`
-                  : 'Target Sui Address',
-                id: targetAddr,
-                suiscanUrl: parsed.isIWalletVault
-                  ? `https://suiscan.xyz/testnet/object/${targetAddr}`
-                  : `https://suiscan.xyz/testnet/account/${targetAddr}`,
-              },
-            ]
-          : []),
-      ],
-    };
-  }
-
-  if (step.tool === 'request_deposit_to_iwallet' && parsed.identityId) {
-    const assetSym = String(parsed.asset || args.asset || 'SUI').toUpperCase();
-    const amt = String(parsed.amount || args.amount || '0.1');
-    return {
-      type: 'RECEIVE',
-      title: `iWallet Ambient Receive — ${amt} $${assetSym}`,
-      subtitle: `Routing ${amt} $${assetSym} into your unique Bot IIdentityV2 Vault (${parsed.suinsName || parsed.agentName})`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: [
-        `Resolved your unique bot iWallet IIdentityV2 vault (${parsed.suinsName ? `${parsed.suinsName} → ` : ''}${parsed.identityId})`,
-        `Prepared deposit of ${amt} $${assetSym} into IIdentityV2 staged_balances Bag (prototype::deposit_coin_v2)`,
-        `Approve in Slush Wallet (or send directly to "${parsed.suinsName || parsed.identityId}")`,
-      ],
-      metrics: [
-        { label: 'Direction', value: 'AMBIENT RECEIVE ↙' },
-        ...(parsed.suinsName ? [{ label: 'SuiNS Name', value: String(parsed.suinsName) }] : []),
-        { label: 'Bot Vault', value: String(parsed.agentName || 'bot') },
-        { label: 'Amount', value: `${amt} $${assetSym}` },
-      ],
-      transactions: [],
-      objects: [
-        ...(parsed.suinsName
-          ? [
-              {
-                label: 'Your iWallet SuiNS Name (Send Funds Here)',
-                id: String(parsed.suinsName),
-              },
-            ]
-          : []),
-        {
-          label: `Your Bot IIdentityV2 Vault Deposit ID (${parsed.agentName})`,
-          id: String(parsed.identityId),
-          suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.identityId}`,
-        },
-        ...(parsed.identityHashHex
-          ? [
-              {
-                label: 'Poseidon Identity Commitment (LE)',
-                id: String(parsed.identityHashHex),
-              },
-            ]
-          : []),
-      ],
-    };
+  // Informational SuiNS lookups & ambient deposit prompts reply conversationally without a bulky ReceiptCard
+  if (step.tool === 'resolve_suins_name' || step.tool === 'request_deposit_to_iwallet') {
+    return null;
   }
 
   if (step.tool === 'create_agent_iwallet' && parsed.identityId) {
@@ -781,113 +690,14 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
-  // On-chain history lookups answer conversationally in chat without dumping a bulky ReceiptCard
-  if (step.tool === 'get_iwallet_onchain_history') {
-    return null;
-  }
-
-  if (step.tool === 'remember_user_fact' && parsed.saved && parsed.fact) {
-    const fact = parsed.fact as Record<string, any>;
-    const sem = parsed.semanticMemory as Record<string, any> | null;
-    const scope = (parsed.scope as Record<string, any>) || {};
-    const agentId = String(scope.agentIdentityId || fact.agentIdentityId || '');
-    const userKey = String(scope.userKey || fact.userKey || '');
-    return {
-      type: 'OTHER',
-      title: `Agent Memory Logged — ${fact.factKey}`,
-      subtitle: `Saved strictly to this Agent → User SQL Fact & pgvector store`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: [
-        `Logged SQL fact [${fact.category}] ${fact.factKey} = ${fact.factValue} in Supabase agent_user_facts`,
-        sem
-          ? `Embedded 1536d vector [${sem.memoryType}] in Supabase agent_semantic_memories (HNSW indexed)`
-          : `Pinned deterministic SQL fact for automatic pre-turn recall`,
-        `Verified strict tenancy lock (${agentId.slice(0, 10)}... => ${userKey.slice(0, 12)}...)`,
-      ],
-      metrics: [
-        { label: 'Fact Key', value: String(fact.factKey) },
-        { label: 'Value', value: String(fact.factValue).slice(0, 48) },
-        { label: 'SQL Table', value: 'agent_user_facts ✓' },
-        { label: 'pgvector', value: sem ? '1536d Embedded ✓' : 'SQL Fact Only' },
-      ],
-      transactions: [],
-      objects: agentId.startsWith('0x')
-        ? [
-            {
-              label: 'Bound Agent IIdentityV2 Vault',
-              id: agentId,
-              suiscanUrl: `https://suiscan.xyz/testnet/object/${agentId}`,
-            },
-          ]
-        : [],
-    };
-  }
-
+  // On-chain history & personal memory tools reply cleanly in conversational text without a ReceiptCard
   if (
-    step.tool === 'recall_agent_memory' &&
-    (Array.isArray(parsed.facts) || Array.isArray(parsed.semanticMemories))
+    step.tool === 'get_iwallet_onchain_history' ||
+    step.tool === 'remember_user_fact' ||
+    step.tool === 'recall_agent_memory' ||
+    step.tool === 'forget_user_memory'
   ) {
-    const facts = (parsed.facts as Array<Record<string, any>>) || [];
-    const sems = (parsed.semanticMemories as Array<Record<string, any>>) || [];
-    const scope = (parsed.scope as Record<string, any>) || {};
-    const agentId = String(scope.agentIdentityId || '');
-    return {
-      type: 'OTHER',
-      title: `Agent Memory Recall (${facts.length} SQL • ${sems.length} Vector)`,
-      subtitle: `Hybrid Supabase SQL + pgvector HNSW search for "${String(args.query || '')}"`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: [
-        ...facts.slice(0, 4).map((f) => `SQL Fact: ${f.factKey} = ${f.factValue}`),
-        ...sems
-          .slice(0, 4)
-          .map(
-            (m) =>
-              `Vector (${m.similarity !== undefined ? `${Math.round(Number(m.similarity) * 100)}%` : m.memoryType}): ${m.content}`
-          ),
-        ...(facts.length === 0 && sems.length === 0
-          ? ['No matching facts or semantic memories stored yet for this Agent → User scope']
-          : []),
-      ],
-      metrics: [
-        { label: 'SQL Facts', value: String(facts.length) },
-        { label: 'Vector Hits', value: String(sems.length) },
-        { label: 'Isolation', value: 'Agent → User ✓' },
-      ],
-      transactions: [],
-      objects: agentId.startsWith('0x')
-        ? [
-            {
-              label: 'Bound Agent IIdentityV2 Vault',
-              id: agentId,
-              suiscanUrl: `https://suiscan.xyz/testnet/object/${agentId}`,
-            },
-          ]
-        : [],
-    };
-  }
-
-  if (step.tool === 'forget_user_memory' && parsed.ok) {
-    const df = Number(parsed.deletedFacts ?? 0);
-    const ds = Number(parsed.deletedSemantic ?? 0);
-    return {
-      type: 'OTHER',
-      title: `Agent Memory Updated — Forgot ${df + ds} Item(s)`,
-      subtitle: `Removed from this Agent → User Supabase store`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: [
-        `Deleted ${df} SQL fact(s) from agent_user_facts`,
-        `Deleted ${ds} vector embedding(s) from agent_semantic_memories`,
-      ],
-      metrics: [
-        { label: 'Deleted Facts', value: String(df) },
-        { label: 'Deleted Vectors', value: String(ds) },
-      ],
-      transactions: [],
-      objects: [],
-    };
+    return null;
   }
 
   return null;

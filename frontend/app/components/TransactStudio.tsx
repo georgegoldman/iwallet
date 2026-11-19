@@ -663,6 +663,8 @@ const ComposerBar = React.memo(function ComposerBar({
   onSendPrompt,
   isAuthenticated,
   isLiveActive,
+  isStandbyWake,
+  isLiveConnecting,
 }: {
   audioPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   requestingAudio: boolean;
@@ -671,6 +673,8 @@ const ComposerBar = React.memo(function ComposerBar({
   onSendPrompt: (text: string) => void;
   isAuthenticated: boolean;
   isLiveActive?: boolean;
+  isStandbyWake?: boolean;
+  isLiveConnecting?: boolean;
 }) {
   const [chatInput, setChatInput] = useState('');
   const [fileComingSoon, setFileComingSoon] = useState(false);
@@ -806,11 +810,6 @@ const ComposerBar = React.memo(function ComposerBar({
           }
         }
         if (!chatInput.trim()) {
-          if (audioPermission !== 'granted') {
-            await onRequestAudio();
-            return;
-          }
-          onStartVoice();
           return;
         }
         const v = chatInput;
@@ -1011,7 +1010,7 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
       )}
 
-      {audioPermission !== 'granted' && (
+      {audioPermission === 'denied' && (
         <div
           style={{
             display: 'flex',
@@ -1166,46 +1165,84 @@ const ComposerBar = React.memo(function ComposerBar({
           )}
         </div>
 
-        <button
-          type="submit"
-          style={{
-            width: 40,
-            height: 40,
-            borderRadius: '50%',
-            background:
-              !chatInput.trim() && isLiveActive
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            disabled={isLiveConnecting}
+            onClick={() => onStartVoice()}
+            style={{
+              width: chatInput.trim() ? 38 : 40,
+              height: chatInput.trim() ? 38 : 40,
+              borderRadius: '50%',
+              background: isLiveActive
                 ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-            border:
-              !chatInput.trim() && isLiveActive
+                : isLiveConnecting
+                  ? 'rgba(251, 191, 36, 0.22)'
+                  : chatInput.trim()
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+              border: isLiveActive
                 ? '1px solid rgba(110, 231, 183, 0.75)'
-                : '1px solid rgba(255, 214, 165, 0.5)',
-            boxShadow:
-              !chatInput.trim() && isLiveActive
+                : isLiveConnecting
+                  ? '1px solid rgba(251, 191, 36, 0.55)'
+                  : chatInput.trim()
+                    ? '1px solid rgba(255, 214, 165, 0.24)'
+                    : '1px solid rgba(255, 214, 165, 0.5)',
+              boxShadow: isLiveActive
                 ? '0 0 22px rgba(16, 185, 129, 0.65)'
-                : '0 0 22px rgba(255, 122, 0, 0.6)',
-            color: '#ffffff',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            flexShrink: 0,
-            overflow: 'hidden',
-          }}
-          title={
-            chatInput.trim()
-              ? 'Send (OpenAI Tool Engine)'
-              : isLiveActive
-              ? 'Gemini Live Active — Click to End Live Voice'
-              : audioPermission !== 'granted'
-              ? 'Authorize Audio'
-              : 'Start Gemini Live Voice'
-          }
-        >
-          <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
-            {chatInput.trim() ? 'arrow_upward' : isLiveActive ? 'graphic_eq' : 'mic'}
-          </span>
-        </button>
+                : !chatInput.trim() && !isLiveConnecting
+                  ? '0 0 22px rgba(255, 122, 0, 0.6)'
+                  : 'none',
+              color: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: isLiveConnecting ? 'wait' : 'pointer',
+              flexShrink: 0,
+              overflow: 'hidden',
+              transition: 'all 0.18s ease',
+            }}
+            title={
+              isLiveConnecting
+                ? 'Connecting Gemini Live…'
+                : isLiveActive
+                  ? 'Gemini Live Active — Click to Pause into Standby'
+                  : isStandbyWake
+                    ? 'Standby (Hands-Free Wake Active) — Say your subdomain name or click to wake'
+                    : 'Start Gemini Live Voice'
+            }
+          >
+            <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
+              {isLiveActive ? 'graphic_eq' : isLiveConnecting ? 'hourglass_top' : 'mic'}
+            </span>
+          </button>
+
+          {chatInput.trim() && (
+            <button
+              type="submit"
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: '50%',
+                background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                border: '1px solid rgba(255, 214, 165, 0.5)',
+                boxShadow: '0 0 22px rgba(255, 122, 0, 0.6)',
+                color: '#ffffff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+                overflow: 'hidden',
+              }}
+              title="Send message"
+            >
+              <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
+                arrow_upward
+              </span>
+            </button>
+          )}
+        </div>
       </div>
     </form>
   );
@@ -1596,7 +1633,7 @@ export default function TransactStudio({
 
   // Voice & AI State
   const [aiState, setAiState] = useState<'idle' | 'listening' | 'thinking' | 'speaking'>('idle');
-  const [voiceStatus, setVoiceStatus] = useState('Tap the sphere to speak');
+  const [voiceStatus, setVoiceStatus] = useState('Tap the mic button below to speak');
   const [liveTranscript, setLiveTranscript] = useState('');
   const [ttsEnabled, setTtsEnabled] = useState(true);
   const [audioPermission, setAudioPermission] = useState<
@@ -1714,6 +1751,63 @@ export default function TransactStudio({
     };
   }, [authChecked, authSession]);
 
+  function sanitizeHydratedMessages(rawList: unknown): ChatMessage[] {
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+
+    const normalizeReceiptClock = (rawTs?: unknown): string | undefined => {
+      const s = typeof rawTs === 'string' ? rawTs.trim() : '';
+      if (!s) return undefined;
+      // Convert "02:55:16 PM" -> "02:55 PM"
+      return s.replace(/^(\d{1,2}:\d{2}):\d{2}(\s*[AP]M)$/i, '$1$2');
+    };
+
+    const filtered = rawList.filter((item): item is ChatMessage => {
+      if (!item || typeof item !== 'object') return false;
+      const m = item as ChatMessage;
+      if (typeof m.text !== 'string' || !m.text.trim()) return false;
+      // Drop pure non-Latin ASR noise bubbles & legacy system error boilerplate
+      if (!/[A-Za-z0-9]/.test(m.text)) return false;
+      if (
+        m.text.includes("Unfortunately, I'm still encountering issues") ||
+        m.text.includes('persistent authentication problem') ||
+        m.text.includes("It seems I'm unable to process the transaction") ||
+        m.text.includes('still experiencing issues with processing') ||
+        m.text.includes('Authenticated as ')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const normalized: ChatMessage[] = filtered.map((m) => {
+      const recTime = normalizeReceiptClock(m.receipts?.[0]?.timestamp);
+      const txOnlyReceipts = Array.isArray(m.receipts)
+        ? m.receipts.filter(
+            (r) =>
+              Array.isArray(r?.transactions) &&
+              r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))
+          )
+        : undefined;
+      return {
+        ...m,
+        timestamp: m.timestamp || recTime,
+        receipts: txOnlyReceipts && txOnlyReceipts.length > 0 ? txOnlyReceipts : undefined,
+        animateReveal: false,
+      };
+    });
+
+    // Backfill paired user message timestamp if the immediately following agent reply recovered one
+    for (let i = 0; i < normalized.length - 1; i++) {
+      const cur = normalized[i]!;
+      const next = normalized[i + 1]!;
+      if (cur.role === 'user' && !cur.timestamp && next.role === 'agent' && next.timestamp) {
+        cur.timestamp = next.timestamp;
+      }
+    }
+
+    return normalized;
+  }
+
   const sessionStorageHydratedRef = useRef(false);
 
   useEffect(() => {
@@ -1722,34 +1816,19 @@ export default function TransactStudio({
     const savedVol = sessionStorage.getItem('iwallet_luma_volume');
     if (savedVol) setLumaVolume(Number(savedVol) || 54);
     try {
+      sessionStorage.removeItem('iwallet_latest_receipt');
+      setLatestReceipt(null);
       if (isValidPasskeyCredential(authSession) && authSession.iwalletIdentityId) {
         const savedMsgs = sessionStorage.getItem('iwallet_messages');
         if (savedMsgs) {
           const parsed = JSON.parse(savedMsgs);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const cleaned = parsed
-              .filter(
-                (m: ChatMessage) =>
-                  m &&
-                  typeof m.text === 'string' &&
-                  !m.text.includes('Unfortunately, I\'m still encountering issues') &&
-                  !m.text.includes('persistent authentication problem') &&
-                  !m.text.includes('It seems I\'m unable to process the transaction') &&
-                  !m.text.includes('still experiencing issues with processing') &&
-                  !m.text.includes('Authenticated as ')
-              )
-              .map((m: ChatMessage) => ({ ...m, animateReveal: false }));
+          const cleaned = sanitizeHydratedMessages(parsed);
+          if (cleaned.length > 0) {
             setMessages(cleaned);
           }
         }
-        const savedRec = sessionStorage.getItem('iwallet_latest_receipt');
-        if (savedRec) {
-          setLatestReceipt(JSON.parse(savedRec));
-        }
       } else {
-        setLatestReceipt(null);
         setMessages([]);
-        sessionStorage.removeItem('iwallet_latest_receipt');
         sessionStorage.removeItem('iwallet_messages');
       }
     } catch {
@@ -1765,7 +1844,7 @@ export default function TransactStudio({
     const autoVoice = sessionStorage.getItem('iwallet_auto_voice');
     if (autoVoice === '1') {
       sessionStorage.removeItem('iwallet_auto_voice');
-      setTimeout(() => startVoiceRecognition(), 250);
+      setTimeout(() => void handleVoiceTrigger(), 250);
     }
   }, [authChecked, authSession]);
 
@@ -1778,19 +1857,6 @@ export default function TransactStudio({
       // ignore
     }
   }, [messages]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !sessionStorageHydratedRef.current) return;
-    try {
-      if (latestReceipt) {
-        sessionStorage.setItem('iwallet_latest_receipt', JSON.stringify(latestReceipt));
-      } else {
-        sessionStorage.removeItem('iwallet_latest_receipt');
-      }
-    } catch {
-      // ignore
-    }
-  }, [latestReceipt]);
 
   // Debounced live Sui Testnet availability check for both initial onboarding and username rename
   useEffect(() => {
@@ -1934,35 +2000,33 @@ export default function TransactStudio({
         }
         const hydratedMsgs =
           effectiveUserAddress && Array.isArray(data.messages) && data.messages.length > 0
-            ? data.messages
+            ? sanitizeHydratedMessages(data.messages)
             : null;
-        if (hydratedMsgs) {
-          setMessages((prev) => (prev.length === 0 ? hydratedMsgs : prev));
+        if (hydratedMsgs && hydratedMsgs.length > 0) {
+          setMessages((prev) => (prev.length === 0 ? hydratedMsgs : sanitizeHydratedMessages(prev)));
         }
-        const hydratedReceipt =
-          effectiveUserAddress && data.latestReceipt && typeof data.latestReceipt === 'object'
-            ? data.latestReceipt
-            : null;
-        if (hydratedReceipt) {
-          setLatestReceipt((prev) => prev || hydratedReceipt);
-        }
+        setLatestReceipt(null);
 
         if (effectiveUserAddress && effectiveUserAddress.startsWith('0x')) {
-          lastSyncedUserRecordRef.current = JSON.stringify({
-            userAddress: verifiedPasskeyOwner || effectiveUserAddress,
-            gmail: effectiveGmail || '',
-            authMode: hasVerifiedPasskey ? 'google-passkey' : '',
-            iwalletAgentName: authSession?.iwalletAgentName || '',
-            iwalletIdentityId: effectiveUserAddress,
-            iwalletSuinsName: authSession?.iwalletSuinsName || '',
-            agentCallName: nextCallName,
-            agentPronunciation: nextPron,
-            activePolicyId: nextPolicy || '',
-            maxBudgetSui: maxBudgetSui || '0.5',
-            gasStationTxDigest: authSession?.gasStationTxDigest || '',
-            messages: hydratedMsgs || messages,
-            latestReceipt: hydratedReceipt || latestReceipt,
-          });
+          // Only mark synced if Supabase already had latestReceipt cleared; otherwise allow the sync
+          // effect below to flush cleaned timestamps + latestReceipt: null to Supabase once!
+          if (!data.latestReceipt) {
+            lastSyncedUserRecordRef.current = JSON.stringify({
+              userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+              gmail: effectiveGmail || '',
+              authMode: hasVerifiedPasskey ? 'google-passkey' : '',
+              iwalletAgentName: authSession?.iwalletAgentName || '',
+              iwalletIdentityId: effectiveUserAddress,
+              iwalletSuinsName: authSession?.iwalletSuinsName || '',
+              agentCallName: nextCallName,
+              agentPronunciation: nextPron,
+              activePolicyId: nextPolicy || '',
+              maxBudgetSui: maxBudgetSui || '0.5',
+              gasStationTxDigest: authSession?.gasStationTxDigest || '',
+              messages: hydratedMsgs || messages,
+              latestReceipt: null,
+            });
+          }
         }
       })
       .catch(() => {})
@@ -1997,7 +2061,7 @@ export default function TransactStudio({
       maxBudgetSui: maxBudgetSui || '0.5',
       gasStationTxDigest: authSession?.gasStationTxDigest || '',
       messages,
-      latestReceipt,
+      latestReceipt: null,
     };
     const serialized = JSON.stringify(payload);
     if (serialized === lastSyncedUserRecordRef.current) return;
@@ -2574,7 +2638,7 @@ export default function TransactStudio({
     } finally {
       setOnboardingBusy(false);
       setOnboardingStep(null);
-      setVoiceStatus('Tap the sphere to speak');
+      setVoiceStatus('Tap the mic button below to speak');
     }
   }
 
@@ -3579,7 +3643,7 @@ export default function TransactStudio({
       setAiState('idle');
     } finally {
       setLaunching(false);
-      setVoiceStatus('Tap the sphere to speak');
+      setVoiceStatus('Tap the mic button below to speak');
     }
   }
 
@@ -3763,10 +3827,13 @@ export default function TransactStudio({
         }
       } else {
         if (data.policyId) setSyncedPolicyId(data.policyId);
-        const recs: ExecutionReceipt[] = Array.isArray(data.receipts) ? data.receipts : [];
-        if (recs.length > 0) {
-          setLatestReceipt(recs[recs.length - 1]);
-        }
+        const recs: ExecutionReceipt[] = Array.isArray(data.receipts)
+          ? data.receipts.filter(
+              (r: ExecutionReceipt) =>
+                Array.isArray(r?.transactions) &&
+                r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+            )
+          : [];
 
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
@@ -3783,7 +3850,7 @@ export default function TransactStudio({
             text: data.reply,
             timestamp: formatTurnClockTime(),
             steps: data.steps || [],
-            receipts: recs,
+            receipts: recs.length > 0 ? recs : undefined,
             animateReveal: true,
           },
         ]);
@@ -3810,7 +3877,7 @@ export default function TransactStudio({
         setAiState('idle');
       }
     } finally {
-      setVoiceStatus('Tap the sphere to speak');
+      setVoiceStatus('Tap the mic button below to speak');
     }
   }
 
@@ -4000,23 +4067,57 @@ export default function TransactStudio({
     [historyPanelOpen, historyPanelData, selectedHistoryDigest]
   );
 
+  const handsFreeReady = Boolean(
+    authChecked &&
+      authSession &&
+      hasVerifiedPasskey &&
+      authSession.iwalletIdentityId &&
+      authSession.iwalletSuinsName &&
+      authSession.agentCallName &&
+      !accountModalOpen &&
+      !editingAgentVoiceModal &&
+      !deleteAgentModalOpen
+  );
+
+  const wakeSubdomainLabel = React.useMemo(() => {
+    const suins = authSession?.iwalletSuinsName || '';
+    if (suins) {
+      return suins.split('.')[0]?.trim() || '';
+    }
+    return authSession?.agentCallName || '';
+  }, [authSession?.agentCallName, authSession?.iwalletSuinsName]);
+
+  const wakeIdentityMemo = React.useMemo(
+    () => ({
+      suinsName: authSession?.iwalletSuinsName || null,
+      agentCallName: authSession?.agentCallName || null,
+      agentPronunciation: authSession?.agentPronunciation || null,
+    }),
+    [
+      authSession?.agentCallName,
+      authSession?.agentPronunciation,
+      authSession?.iwalletSuinsName,
+    ]
+  );
+
   const {
     liveAvailable,
-    canConfigureLocally,
-    needsKeySetup,
     isLiveActive,
+    isStandbyWake,
     isConnecting: isLiveConnecting,
     isMuted: isLiveMuted,
     micLevel,
+    interactionLevel,
     liveError,
     startLiveSession,
     stopLiveSession,
     toggleMute: toggleLiveMute,
-    configureLocalGeminiKey,
-    dismissKeySetup,
   } = useGeminiLiveVoice({
     volumePct: lumaVolume,
     ttsEnabled,
+    handsFreeEnabled: handsFreeReady,
+    idleTimeoutMs: 120_000,
+    wakeIdentity: wakeIdentityMemo,
     activeHistoryContext: null,
     pendingConfirmation,
     onAiStateChange: setAiState,
@@ -4040,7 +4141,9 @@ export default function TransactStudio({
         setMessages((prev) => {
           const lastIdx = prev.length - 1;
           const last = prev[lastIdx];
-          if (last && last.role === 'agent' && last.fromLiveTool) {
+          // Replace in-place if the previous message was the pre-populated tool reply (`fromLiveTool`)
+          // or an immediate consecutive agent chunk from the same turn so agent bubbles never duplicate
+          if (last && last.role === 'agent' && (last.fromLiveTool || last.timestamp === ts)) {
             const updated = [...prev];
             updated[lastIdx] = {
               ...last,
@@ -4061,10 +4164,13 @@ export default function TransactStudio({
     },
     onTurnArtifacts: (payload) => {
       if (payload.policyId) setSyncedPolicyId(payload.policyId);
-      const recs: ExecutionReceipt[] = Array.isArray(payload.receipts) ? payload.receipts : [];
-      if (recs.length > 0) {
-        setLatestReceipt(recs[recs.length - 1]);
-      }
+      const recs: ExecutionReceipt[] = Array.isArray(payload.receipts)
+        ? payload.receipts.filter(
+            (r: ExecutionReceipt) =>
+              Array.isArray(r?.transactions) &&
+              r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+          )
+        : [];
 
       if (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) {
         enqueuePendingZkIntents(payload.pendingZkIntents);
@@ -4083,7 +4189,7 @@ export default function TransactStudio({
             text: payload.reply,
             timestamp: formatTurnClockTime(),
             steps: payload.steps || [],
-            receipts: recs,
+            receipts: recs.length > 0 ? recs : undefined,
             animateReveal: true,
             fromLiveTool: true,
           },
@@ -4105,12 +4211,15 @@ export default function TransactStudio({
 
   isLiveActiveRef.current = isLiveActive;
   const stopLiveSessionRef = useRef<(() => void) | null>(null);
-  stopLiveSessionRef.current = stopLiveSession;
+  stopLiveSessionRef.current = () => stopLiveSession({ enterStandby: true });
 
-  // Voice strictly connects to conversational Gemini Live (never silent robotic browser speech fallback)
+  // Voice strictly connects to conversational Gemini Live (or pauses into hands-free Standby)
   async function handleVoiceTrigger() {
     if (isLiveActive) {
-      stopLiveSession();
+      stopLiveSession({ enterStandby: true });
+      return;
+    }
+    if (isLiveConnecting) {
       return;
     }
     if (audioPermission !== 'granted') {
@@ -4122,16 +4231,6 @@ export default function TransactStudio({
     }
     await startLiveSession();
   }
-
-  const handleSaveGeminiKeyAndStart = useCallback(
-    async (apiKey: string) => {
-      const saved = await configureLocalGeminiKey(apiKey);
-      if (saved) {
-        await startLiveSession();
-      }
-    },
-    [configureLocalGeminiKey, startLiveSession]
-  );
 
   const sendPromptRef = useRef(sendVoiceOrChatPrompt);
   sendPromptRef.current = sendVoiceOrChatPrompt;
@@ -4147,23 +4246,7 @@ export default function TransactStudio({
     void startVoiceRef.current();
   }, []);
   const stableRequestAudio = useCallback(() => requestAudioRef.current(), []);
-  const handleDismissReceipt = useCallback(() => setLatestReceipt(null), []);
   const handleOpenMarketDrawer = useCallback(() => setActiveDrawer('market'), []);
-
-  const standaloneReceipt = React.useMemo(() => {
-    if (!latestReceipt) return null;
-    const targetDigest = latestReceipt.transactions?.[0]?.digest;
-    const alreadyInline = messages.some(
-      (m) =>
-        Array.isArray(m.receipts) &&
-        m.receipts.some((r) =>
-          targetDigest
-            ? r.transactions?.[0]?.digest === targetDigest
-            : r.title === latestReceipt.title && r.timestamp === latestReceipt.timestamp
-        )
-    );
-    return alreadyInline ? null : latestReceipt;
-  }, [latestReceipt, messages]);
 
   const latestAgentMessage =
     liveOutputText || [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
@@ -4701,11 +4784,10 @@ export default function TransactStudio({
       liveOutputText.trim() ||
       aiState !== 'idle' ||
       isLiveActive ||
+      isStandbyWake ||
       isLiveConnecting ||
-      needsKeySetup ||
       pendingConfirmation ||
-      pendingZkIntents.length > 0 ||
-      standaloneReceipt
+      pendingZkIntents.length > 0
   );
 
   return (
@@ -4786,31 +4868,33 @@ export default function TransactStudio({
           </svg>
         </div>
 
-        {/* Right: Docs & Google Account & On-Chain Verified IIdentityV2 */}
+        {/* Right: Google Account + Live Interactive 3D Orb + Subdomain (No Docs when authenticated) */}
         <div
           className="luma-header-actions"
           style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}
         >
-          <Link
-            href="/doc"
-            className="luma-docs-pill"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              background: 'rgba(15, 23, 42, 0.5)',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              color: 'rgba(255, 247, 237, 0.86)',
-              padding: '8px 13px',
-              borderRadius: 999,
-              fontSize: 12,
-              fontWeight: 500,
-              textDecoration: 'none',
-              backdropFilter: 'blur(8px)',
-            }}
-            title="iWallet User Guide & Documentation"
-          >
-            Docs
-          </Link>
+          {!authSession && (
+            <Link
+              href="/doc"
+              className="luma-docs-pill"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                background: 'rgba(15, 23, 42, 0.5)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                color: 'rgba(255, 247, 237, 0.86)',
+                padding: '8px 13px',
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 500,
+                textDecoration: 'none',
+                backdropFilter: 'blur(8px)',
+              }}
+              title="iWallet User Guide & Documentation"
+            >
+              Docs
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -4833,7 +4917,7 @@ export default function TransactStudio({
                 ? '1px solid rgba(52, 211, 153, 0.5)'
                 : '1px solid rgba(255, 214, 165, 0.55)',
               color: '#fff7ed',
-              padding: '8px 14px',
+              padding: authSession ? '5px 14px 5px 7px' : '8px 14px',
               borderRadius: 999,
               fontSize: 12,
               fontWeight: 600,
@@ -4854,7 +4938,14 @@ export default function TransactStudio({
                 src={authSession.googlePicture}
                 alt=""
                 referrerPolicy="no-referrer"
-                style={{ width: 18, height: 18, borderRadius: '50%', objectFit: 'cover' }}
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  objectFit: 'cover',
+                  border: '1px solid rgba(255, 255, 255, 0.28)',
+                  flexShrink: 0,
+                }}
               />
             ) : (
               <span
@@ -4864,11 +4955,37 @@ export default function TransactStudio({
                   borderRadius: '50%',
                   background: authSession ? '#34d399' : '#fff7ed',
                   boxShadow: authSession ? '0 0 8px #34d399' : 'none',
+                  flexShrink: 0,
                 }}
               />
             )}
+            {authSession && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 28,
+                  height: 28,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  margin: '-3px -1px',
+                  pointerEvents: 'none',
+                }}
+              >
+                <RustThreeOrb
+                  aiState={aiState}
+                  audioLevel={interactionLevel}
+                  size={28}
+                  keepSphereVisible={true}
+                  paused={Boolean(
+                    accountModalOpen || editingAgentVoiceModal || deleteAgentModalOpen
+                  )}
+                />
+              </span>
+            )}
             {authSession ? (
-              <span>
+              <span style={{ whiteSpace: 'nowrap' }}>
                 {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail} •{' '}
                 <strong style={{ color: '#6ee7b7' }}>{activeAgentSui}</strong>
               </span>
@@ -4919,51 +5036,95 @@ export default function TransactStudio({
           <SpatialConversationStage
             aiState={aiState}
             isMobile={isMobile}
-            orbPaused={Boolean(
-              accountModalOpen ||
-                !hasVerifiedPasskey ||
-                !authSession.iwalletIdentityId ||
-                !authSession.iwalletSuinsName ||
-                !authSession.agentCallName ||
-                editingAgentVoiceModal
-            )}
             agentDisplayName={
               authSession.agentCallName ||
               (authSession.iwalletSuinsName
                 ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
                 : 'iWallet AI')
             }
+            wakeSubdomainLabel={wakeSubdomainLabel}
             messages={messages}
             liveTranscript={liveTranscript}
             liveOutputText={liveOutputText}
             voiceStatus={voiceStatus}
             liveError={liveError}
             liveAvailable={liveAvailable}
-            needsKeySetup={needsKeySetup}
-            canConfigureLocally={canConfigureLocally}
             isLiveActive={isLiveActive}
+            isStandbyWake={isStandbyWake}
             isLiveConnecting={isLiveConnecting}
             isLiveMuted={isLiveMuted}
             micLevel={micLevel}
-            hasOverlayCards={Boolean(
-              pendingConfirmation || pendingZkIntents.length > 0 || standaloneReceipt
-            )}
-            onOrbClick={stableStartVoice}
-            onToggleLiveMute={toggleLiveMute}
-            onStopLive={stopLiveSession}
-            onSaveGeminiKey={handleSaveGeminiKeyAndStart}
-            onDismissKeySetup={dismissKeySetup}
-            renderTurnReceipts={(recs: ExecutionReceipt[]) => (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {recs.map((rec, rIdx) => (
-                    <ReceiptCard
-                      key={`${rec.transactions?.[0]?.digest || rec.title}-${rIdx}`}
-                      receipt={rec}
-                      onOpenMarket={handleOpenMarketDrawer}
-                    />
+            hasOverlayCards={Boolean(pendingConfirmation || pendingZkIntents.length > 0)}
+            renderTurnReceipts={(recs: ExecutionReceipt[]) => {
+              const txLinks = recs.flatMap((rec) =>
+                (rec.transactions || [])
+                  .filter((tx) => Boolean(tx?.suiscanUrl))
+                  .map((tx) => ({
+                    label: tx.label || 'View on Suiscan',
+                    url: tx.suiscanUrl,
+                    isCurve: rec.type === 'LAUNCH' || rec.type === 'BUY' || rec.type === 'SELL',
+                  }))
+              );
+              if (txLinks.length === 0) return null;
+              const hasCurve = txLinks.some((t) => t.isCurve);
+              return (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginTop: 2,
+                  }}
+                >
+                  {txLinks.map((tx, idx) => (
+                    <a
+                      key={`${tx.url}-${idx}`}
+                      href={tx.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 11px',
+                        borderRadius: 999,
+                        background: 'rgba(255, 247, 237, 0.08)',
+                        border: '1px solid rgba(255, 247, 237, 0.18)',
+                        backdropFilter: 'blur(12px)',
+                        WebkitBackdropFilter: 'blur(12px)',
+                        color: '#fed7aa',
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        textDecoration: 'none',
+                        letterSpacing: '0.01em',
+                      }}
+                    >
+                      <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                      <span>{txLinks.length > 1 ? tx.label : 'View on Suiscan'} ↗</span>
+                    </a>
                   ))}
+                  {hasCurve && (
+                    <button
+                      type="button"
+                      onClick={handleOpenMarketDrawer}
+                      style={{
+                        background: 'rgba(255, 247, 237, 0.07)',
+                        border: '1px solid rgba(255, 247, 237, 0.16)',
+                        color: '#fff7ed',
+                        padding: '4px 11px',
+                        borderRadius: 999,
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ◈ Curve
+                    </button>
+                  )}
                 </div>
-              )}
+              );
+            }}
               renderActiveOverlayCards={() => (
                 <>
                   {/* Transfer Recipient Preview Confirmation Card (Did you mean ...?) */}
@@ -5066,15 +5227,6 @@ export default function TransactStudio({
 
                   {/* Pending On-Device ZK Proof Authorization Card */}
                   {renderPendingZkIntentsBanner()}
-
-                  {/* Standalone On-Chain Receipt (e.g. Onboarding / Rename / Passkey Guardrail) */}
-                  {standaloneReceipt && (
-                    <ReceiptCard
-                      receipt={standaloneReceipt}
-                      onDismiss={handleDismissReceipt}
-                      onOpenMarket={handleOpenMarketDrawer}
-                    />
-                  )}
                 </>
               )}
             />
@@ -5090,6 +5242,8 @@ export default function TransactStudio({
             onSendPrompt={stableSendPrompt}
             isAuthenticated={Boolean(authSession)}
             isLiveActive={isLiveActive}
+            isStandbyWake={isStandbyWake}
+            isLiveConnecting={isLiveConnecting}
           />
         </div>
       </main>
@@ -7569,19 +7723,6 @@ export default function TransactStudio({
                     <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fed7aa' }}>
                       Spending Budget Calibration (Passkey)
                     </span>
-                    <Link
-                      href="/doc#guardrails"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        fontSize: 10,
-                        color: 'rgba(253, 186, 116, 0.85)',
-                        textDecoration: 'underline',
-                        textUnderlineOffset: '2px',
-                      }}
-                    >
-                      How Guardrails Work ↗
-                    </Link>
                   </div>
                   <span
                     style={{
@@ -7890,26 +8031,10 @@ export default function TransactStudio({
                     </>
                   ) : (
                     <>
-                      Delegate your Poseidon key once to <strong>Mysten Seal</strong> (or import{' '}
-                      <code>.iwallet-key.json</code>) so MCP agents execute autonomously inside your
-                      Passkey spending limits everywhere.
+                      Delegate your Poseidon key once to <strong>Mysten Seal</strong> so MCP agents
+                      execute autonomously inside your Passkey spending limits everywhere.
                     </>
                   )}
-                  <div style={{ marginTop: 6 }}>
-                    <Link
-                      href="/doc#iwallet-key-json"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        fontSize: 10.5,
-                        color: '#6ee7b7',
-                        textDecoration: 'underline',
-                        textUnderlineOffset: '2px',
-                      }}
-                    >
-                      Step-by-step .iwallet-key.json &amp; Seal Docs ↗
-                    </Link>
-                  </div>
                 </div>
 
                 {authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret && (

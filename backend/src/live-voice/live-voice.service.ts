@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { BadRequestException, ForbiddenException, Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import dotenv from 'dotenv';
 import {
   GoogleGenAI,
@@ -55,6 +55,7 @@ export interface ClientSocketLike {
 const WS_OPEN = 1;
 
 let lastEnvScanMs = 0;
+let lastEnvMtimeMs = -1;
 
 function resolveBackendEnvFilePath(): string {
   const cwdEnv = path.resolve(process.cwd(), '.env');
@@ -64,31 +65,53 @@ function resolveBackendEnvFilePath(): string {
 }
 
 export function getConfiguredGeminiApiKey(): string {
-  const fromMem = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
-  if (fromMem) return fromMem;
-
   const now = Date.now();
   if (now - lastEnvScanMs > 1500) {
     lastEnvScanMs = now;
     try {
       const envPath = resolveBackendEnvFilePath();
       if (fs.existsSync(envPath)) {
-        const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
-        const hotKey = (parsed.GEMINI_API_KEY || parsed.GOOGLE_API_KEY || '').trim();
-        if (hotKey) {
-          process.env.GEMINI_API_KEY = hotKey;
-          return hotKey;
+        const stat = fs.statSync(envPath);
+        if (stat.mtimeMs !== lastEnvMtimeMs) {
+          lastEnvMtimeMs = stat.mtimeMs;
+          const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+          const hotKey = (parsed.GEMINI_API_KEY || parsed.GOOGLE_API_KEY || '').trim();
+          if (hotKey) {
+            process.env.GEMINI_API_KEY = hotKey;
+          }
         }
       }
     } catch {
       // Ignore transient file read errors
     }
   }
-  return '';
+
+  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
 }
 
 export function getConfiguredGeminiVoiceName(): string {
   return (process.env.GEMINI_LIVE_VOICE || 'Aoede').trim() || 'Aoede';
+}
+
+/**
+ * Strips non-Latin script ASR hallucinations (Arabic, Cyrillic, Devanagari, CJK, Hangul, etc.)
+ * while preserving natural inter-word spacing on English transcript chunks.
+ */
+export function sanitizeEnglishTranscript(raw: string): string {
+  if (!raw) return '';
+  const hadLeadingSpace = /^\s/.test(raw);
+  const hadTrailingSpace = /\s$/.test(raw);
+  const cleaned = raw.replace(
+    /[^\u0009\u000A\u000D\u0020-\u007E\u00A0-\u024F\u2013-\u2026€£¥₦✓↗↙•]/g,
+    ''
+  );
+  if (!/[A-Za-z0-9]/.test(cleaned)) {
+    return '';
+  }
+  let out = cleaned.replace(/[ \t]{2,}/g, ' ').trim();
+  if (hadLeadingSpace) out = ` ${out}`;
+  if (hadTrailingSpace) out = `${out} `;
+  return out;
 }
 
 /**
@@ -99,6 +122,7 @@ export function getConfiguredGeminiVoiceName(): string {
 export class LiveVoiceSessionBridge {
   private geminiSession: GeminiLiveSessionLike | null = null;
   private isToolCallPending = false;
+  private turnHandledToolCall = false;
   private closed = false;
   private conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private activeHistoryContext: ActiveHistoryContextPayload | null = null;
@@ -109,7 +133,8 @@ export class LiveVoiceSessionBridge {
   constructor(
     private readonly user: AuthUser,
     private readonly clientWs: ClientSocketLike,
-    private readonly agentService: Pick<AgentService, 'runAgentTurn'>
+    private readonly agentService: Pick<AgentService, 'runAgentTurn'> &
+      Partial<Pick<AgentService, 'ingestLiveVoiceTurn'>>
   ) {}
 
   attachGeminiSession(session: GeminiLiveSessionLike, modelUsed: string, voiceName: string): void {
@@ -184,6 +209,17 @@ export class LiveVoiceSessionBridge {
       return;
     }
 
+    if (msg.type === 'wake_prompt' && typeof msg.text === 'string') {
+      const wakeText = msg.text.trim();
+      if (!wakeText || !this.geminiSession || this.isToolCallPending) return;
+      try {
+        this.geminiSession.sendRealtimeInput({ text: wakeText });
+      } catch {
+        // Ignore if upstream socket is closing
+      }
+      return;
+    }
+
     if (msg.type === 'audio_stream_end') {
       if (!this.geminiSession || this.isToolCallPending) return;
       try {
@@ -210,18 +246,26 @@ export class LiveVoiceSessionBridge {
         this.sendToClient({ type: 'interrupted' });
       }
 
-      const interimIn = sc.interimInputTranscription?.text;
-      if (interimIn) {
+      const interimIn = sanitizeEnglishTranscript(sc.interimInputTranscription?.text || '');
+      if (interimIn.trim()) {
         this.sendToClient({
           type: 'input_transcript',
-          text: interimIn,
+          text: interimIn.trim(),
           final: false,
         });
       }
 
-      const finalIn = sc.inputTranscription?.text;
+      const finalIn = sanitizeEnglishTranscript(sc.inputTranscription?.text || '');
       if (finalIn) {
-        this.pendingInputTranscript += finalIn;
+        if (
+          this.pendingInputTranscript &&
+          !/\s$/.test(this.pendingInputTranscript) &&
+          !/^\s/.test(finalIn)
+        ) {
+          this.pendingInputTranscript += ` ${finalIn}`;
+        } else {
+          this.pendingInputTranscript += finalIn;
+        }
         this.sendToClient({
           type: 'input_transcript',
           text: this.pendingInputTranscript.trim(),
@@ -229,9 +273,17 @@ export class LiveVoiceSessionBridge {
         });
       }
 
-      const outText = sc.outputTranscription?.text;
+      const outText = sanitizeEnglishTranscript(sc.outputTranscription?.text || '');
       if (outText) {
-        this.pendingOutputTranscript += outText;
+        if (
+          this.pendingOutputTranscript &&
+          !/\s$/.test(this.pendingOutputTranscript) &&
+          !/^\s/.test(outText)
+        ) {
+          this.pendingOutputTranscript += ` ${outText}`;
+        } else {
+          this.pendingOutputTranscript += outText;
+        }
         this.sendToClient({
           type: 'output_transcript',
           text: this.pendingOutputTranscript.trim(),
@@ -270,6 +322,10 @@ export class LiveVoiceSessionBridge {
             final: true,
           });
         }
+        if (!this.turnHandledToolCall && cleanUser && cleanAgent) {
+          this.agentService.ingestLiveVoiceTurn?.(this.user, cleanUser, cleanAgent);
+        }
+        this.turnHandledToolCall = false;
         this.pendingInputTranscript = '';
         this.pendingOutputTranscript = '';
         this.sendToClient({ type: 'turn_complete' });
@@ -338,6 +394,7 @@ export class LiveVoiceSessionBridge {
         }
 
         try {
+          this.turnHandledToolCall = true;
           const turnRes = await runAsUser(this.user, () =>
             this.agentService.runAgentTurn(requestText, false, {
               history: this.conversationHistory,
@@ -537,68 +594,8 @@ export class LiveVoiceService implements OnModuleDestroy {
     return {
       ok: true,
       available: Boolean(apiKey),
-      canConfigureLocally: process.env.NODE_ENV !== 'production',
       voiceName: getConfiguredGeminiVoiceName(),
       modelHint: explicitModel || DEFAULT_FALLBACK_LIVE_MODELS[0],
-    };
-  }
-
-  async configureLocalApiKey(rawKey: string) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new ForbiddenException('Configure GEMINI_API_KEY via server environment variables in production.');
-    }
-    const cleanKey = (rawKey || '').trim();
-    if (!cleanKey || cleanKey.length < 16) {
-      throw new BadRequestException('Please enter a valid Google AI Studio GEMINI_API_KEY.');
-    }
-
-    const verifyRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
-      { signal: AbortSignal.timeout(6000) }
-    ).catch((err) => {
-      throw new BadRequestException(
-        `Unable to reach Gemini API to verify key: ${err instanceof Error ? err.message : String(err)}`
-      );
-    });
-
-    if (!verifyRes.ok) {
-      throw new BadRequestException(
-        `Google AI Studio rejected GEMINI_API_KEY (HTTP ${verifyRes.status}). Check your key at aistudio.google.com/apikey.`
-      );
-    }
-
-    process.env.GEMINI_API_KEY = cleanKey;
-    this.cachedModels = null;
-
-    try {
-      const envPath = resolveBackendEnvFilePath();
-      const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
-      const lines = existing.split(/\r?\n/);
-      let replaced = false;
-      const updated = lines.map((line) => {
-        if (/^\s*GEMINI_API_KEY\s*=/.test(line)) {
-          replaced = true;
-          return `GEMINI_API_KEY=${cleanKey}`;
-        }
-        return line;
-      });
-      if (!replaced) {
-        if (updated.length > 0 && updated[updated.length - 1] !== '') {
-          updated.push('');
-        }
-        updated.push(`GEMINI_API_KEY=${cleanKey}`);
-      }
-      fs.writeFileSync(envPath, `${updated.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
-    } catch {
-      // Key is still active in memory even if .env is read-only
-    }
-
-    const models = await this.resolveCandidateLiveModels(cleanKey);
-    return {
-      ok: true,
-      available: true,
-      voiceName: getConfiguredGeminiVoiceName(),
-      modelHint: models[0] || DEFAULT_FALLBACK_LIVE_MODELS[0],
     };
   }
 
@@ -763,10 +760,28 @@ export class LiveVoiceService implements OnModuleDestroy {
       let connectedModel = candidateModels[0] || DEFAULT_FALLBACK_LIVE_MODELS[0]!;
       let lastConnectError: unknown = null;
 
-      const buildLiveConfig = (affective: boolean) => ({
+      const subLabel = persona.suinsName ? persona.suinsName.split('.')[0] : '';
+      const customVocabulary = Array.from(
+        new Set(
+          [
+            persona.callName,
+            persona.pronunciation,
+            subLabel,
+            persona.suinsName || '',
+            'iWallet',
+            'SUI',
+            'USDC',
+          ]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
+
+      const buildLiveConfig = (affective: boolean, withTranscriptionHints: boolean) => ({
         responseModalities: [Modality.AUDIO],
         ...(affective ? { enableAffectiveDialog: true } : {}),
         speechConfig: {
+          languageCode: 'en-US',
           voiceConfig: {
             prebuiltVoiceConfig: {
               voiceName,
@@ -774,7 +789,12 @@ export class LiveVoiceService implements OnModuleDestroy {
           },
         },
         systemInstruction: persona.systemInstruction,
-        inputAudioTranscription: {},
+        inputAudioTranscription: withTranscriptionHints
+          ? {
+              languageCodes: ['en-US'],
+              ...(customVocabulary.length > 0 ? { customVocabulary } : {}),
+            }
+          : {},
         outputAudioTranscription: {},
         realtimeInputConfig: {
           automaticActivityDetection: {
@@ -798,7 +818,7 @@ export class LiveVoiceService implements OnModuleDestroy {
                     request: {
                       type: Type.STRING,
                       description:
-                        'Exact natural-language command or question from the user (e.g. "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
+                        'Exact natural-language English command or question from the user (e.g. "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
                     },
                   },
                   required: ['request'],
@@ -834,28 +854,25 @@ export class LiveVoiceService implements OnModuleDestroy {
       };
 
       for (const candidateModel of candidateModels.slice(0, 3)) {
-        try {
-          connectedSession = await aiAlpha.live.connect({
-            model: candidateModel,
-            config: buildLiveConfig(true),
-            callbacks: liveCallbacks,
-          });
-          connectedModel = candidateModel;
-          break;
-        } catch (alphaErr) {
-          lastConnectError = alphaErr;
+        const attempts: Array<{ client: GoogleGenAI; affective: boolean; hints: boolean }> = [
+          { client: aiAlpha, affective: true, hints: true },
+          { client: aiAlpha, affective: true, hints: false },
+          { client: aiBeta, affective: false, hints: false },
+        ];
+        for (const attempt of attempts) {
           try {
-            connectedSession = await aiBeta.live.connect({
+            connectedSession = await attempt.client.live.connect({
               model: candidateModel,
-              config: buildLiveConfig(false),
+              config: buildLiveConfig(attempt.affective, attempt.hints),
               callbacks: liveCallbacks,
             });
             connectedModel = candidateModel;
             break;
-          } catch (betaErr) {
-            lastConnectError = betaErr;
+          } catch (connectErr) {
+            lastConnectError = connectErr;
           }
         }
+        if (connectedSession) break;
       }
 
       if (!connectedSession) {

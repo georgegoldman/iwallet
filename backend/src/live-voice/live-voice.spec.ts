@@ -4,6 +4,7 @@ import type { LiveServerMessage } from '@google/genai';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
   LiveVoiceSessionBridge,
+  sanitizeEnglishTranscript,
   type ClientSocketLike,
   type GeminiLiveSessionLike,
 } from './live-voice.service.js';
@@ -219,5 +220,54 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
 
     assert.ok(sent.some((m) => m.type === 'audio_chunk' && m.data === 'PCM24K=='));
     assert.ok(sent.some((m) => m.type === 'interrupted'));
+  });
+
+  it('enforces English-only transcripts, forwards hands-free wake_prompt, and ingests direct voice turns into memory', async () => {
+    assert.equal(sanitizeEnglishTranscript('هي هي هي اه زين او هيدين'), '');
+    assert.equal(sanitizeEnglishTranscript('مرحبا check my @david 5 USDC balance'), 'check my @david 5 USDC balance');
+
+    const { socket, sent } = createMockClientSocket();
+    const { session, realtimeInputs } = createMockGeminiSession();
+    const ingested: Array<{ u: string; a: string }> = [];
+
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+      async runAgentTurn() {
+        throw new Error('should not call tool on direct conversational turn');
+      },
+      ingestLiveVoiceTurn(_user, u, a) {
+        ingested.push({ u, a });
+      },
+    });
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Hands-free wake prompt forwards text directly to Gemini Live
+    bridge.handleClientMessage(
+      JSON.stringify({ type: 'wake_prompt', text: 'What is my SUI balance?' })
+    );
+    assert.equal(realtimeInputs.length, 1);
+    assert.deepEqual(realtimeInputs[0], { text: 'What is my SUI balance?' });
+
+    // Non-English ASR hallucination chunk is dropped cleanly
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'هي هي هي' },
+      },
+    } as unknown as LiveServerMessage);
+    assert.equal(sent.filter((m) => m.type === 'input_transcript').length, 0);
+
+    // Valid English chunks accumulate and persist to memory on turnComplete
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'My brother is @david' },
+        outputTranscription: { text: "Got it, I'll remember David is your brother!" },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(ingested.length, 1);
+    assert.deepEqual(ingested[0], {
+      u: 'My brother is @david',
+      a: "Got it, I'll remember David is your brother!",
+    });
   });
 });

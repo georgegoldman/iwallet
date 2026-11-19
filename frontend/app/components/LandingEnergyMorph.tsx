@@ -349,18 +349,23 @@ export function VolumetricSmokeBackdrop() {
 export default function LandingEnergyMorph({
   size = 250,
   aiState = 'idle',
+  audioLevel = 0,
   paused = false,
   onClick,
 }: {
   size?: number;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
+  audioLevel?: number;
   paused?: boolean;
   onClick?: () => void;
 }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const aiStateRef = useRef(aiState);
   aiStateRef.current = aiState;
+  const audioLevelRef = useRef(audioLevel);
+  audioLevelRef.current = audioLevel;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const resumeLoopRef = useRef<(() => void) | null>(null);
@@ -374,6 +379,12 @@ export default function LandingEnergyMorph({
   useEffect(() => {
     if (rendererRef.current) {
       rendererRef.current.setSize(size, size);
+      rendererRef.current.setPixelRatio(
+        Math.min(window.devicePixelRatio || 1, size <= 44 ? 2.5 : 1.5)
+      );
+    }
+    if (cameraRef.current) {
+      cameraRef.current.position.set(0, 0, size <= 44 ? 3.55 : 4.65);
     }
   }, [size]);
 
@@ -383,8 +394,9 @@ export default function LandingEnergyMorph({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
-    // Pulled back to z = 4.65 so the 3D morph and its outer glow never touch or clip at the canvas edges
-    camera.position.set(0, 0, 4.65);
+    // Tightly frame compact inline header pill sizes (<=44px) while keeping generous breathing room at full size
+    camera.position.set(0, 0, size <= 44 ? 3.55 : 4.65);
+    cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -393,7 +405,7 @@ export default function LandingEnergyMorph({
     });
     rendererRef.current = renderer;
     renderer.setSize(size, size);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, size <= 44 ? 2.5 : 1.5));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -529,6 +541,7 @@ export default function LandingEnergyMorph({
     let animId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
+    let smoothedAudio = 0;
 
     const animate = (now: number) => {
       if (isCancelled || pausedRef.current || document.hidden) {
@@ -542,18 +555,29 @@ export default function LandingEnergyMorph({
       pointer.x += (pointer.targetX - pointer.x) * 0.08;
       pointer.y += (pointer.targetY - pointer.y) * 0.08;
 
+      const rawAudio = Math.max(0, Math.min(1, Number(audioLevelRef.current) || 0));
+      smoothedAudio += (rawAudio - smoothedAudio) * (rawAudio > smoothedAudio ? 0.34 : 0.14);
+
       const state = aiStateRef.current;
       let mode = 0;
       let energy = 0.12;
       if (state === 'listening') {
-        mode = 1;
-        energy = 0.58 + Math.sin(elapsed * 6.5) * 0.25 + Math.cos(elapsed * 10.0) * 0.15;
+        // Stay calm while quietly listening; surge interactively the instant you speak (`smoothedAudio`)
+        const speakingIntoMic = smoothedAudio > 0.025;
+        mode = speakingIntoMic ? 1 : 0;
+        energy = speakingIntoMic
+          ? 0.42 + smoothedAudio * 1.15 + Math.sin(elapsed * 7.5) * 0.16
+          : 0.16 + Math.sin(elapsed * 2.8) * 0.05;
       } else if (state === 'thinking') {
         mode = 2;
-        energy = 0.5 + Math.sin(elapsed * 9.5) * 0.22;
+        energy = 0.58 + Math.sin(elapsed * 9.5) * 0.24;
       } else if (state === 'speaking') {
         mode = 3;
-        energy = 0.72 + Math.sin(elapsed * 8.0) * 0.28 + Math.sin(elapsed * 14.0) * 0.18;
+        energy =
+          0.66 +
+          smoothedAudio * 0.95 +
+          Math.sin(elapsed * 8.0) * 0.24 +
+          Math.sin(elapsed * 14.0) * 0.15;
       } else {
         mode = 0;
         energy = 0.12 + Math.sin(elapsed * 2.2) * 0.04;
@@ -581,9 +605,16 @@ export default function LandingEnergyMorph({
         geometry.computeVertexNormals();
       }
 
-      morphMesh.rotation.z = Math.sin(elapsed * 0.35) * 0.12;
-      morphMesh.rotation.y = pointer.x * 0.28 + Math.sin(elapsed * 0.5) * 0.14;
-      morphMesh.rotation.x = -pointer.y * 0.24 + Math.cos(elapsed * 0.4) * 0.1;
+      const activeBoost =
+        state === 'speaking' || state === 'thinking'
+          ? 0.08 + smoothedAudio * 0.12
+          : smoothedAudio * 0.15;
+      morphMesh.scale.setScalar(1 + activeBoost);
+      morphMesh.rotation.z = Math.sin(elapsed * (0.35 + smoothedAudio * 1.1)) * 0.14;
+      morphMesh.rotation.y =
+        pointer.x * 0.28 + Math.sin(elapsed * (0.5 + smoothedAudio * 1.3)) * (0.14 + activeBoost);
+      morphMesh.rotation.x =
+        -pointer.y * 0.24 + Math.cos(elapsed * (0.4 + smoothedAudio * 1.1)) * (0.1 + activeBoost * 0.8);
 
       uniforms.uTime.value = elapsed;
       uniforms.uEnergy.value = energy;
@@ -634,7 +665,7 @@ export default function LandingEnergyMorph({
         justifyContent: 'center',
         cursor: onClick ? 'pointer' : 'default',
       }}
-      title="Click to Start Transacting"
+      title={onClick ? 'Click to Start Transacting' : undefined}
     >
       {/* Chromatic Indigo & Fiery Crimson-Orange Outer Aura without expensive CSS blur pass */}
       <div

@@ -150,7 +150,8 @@ export class UserDataController implements OnModuleInit {
         maxBudgetSui: nz(str(body.maxBudgetSui)),
         gasStationTxDigest: nz(str(body.gasStationTxDigest)),
         chatMessagesJson: nz(jsonString(body.messages)),
-        latestReceiptJson: nz(jsonString(body.latestReceipt)),
+        latestReceiptJson: body.latestReceipt ? nz(jsonString(body.latestReceipt)) : null,
+        clearLatestReceipt: 'latestReceipt' in body && body.latestReceipt === null,
         preferencesJson: nz(jsonString(body.preferences)),
       });
 

@@ -48,6 +48,7 @@ export interface SaveUserRecordParams {
   gasStationTxDigest?: string | null;
   chatMessagesJson?: string | null;
   latestReceiptJson?: string | null;
+  clearLatestReceipt?: boolean;
   preferencesJson?: string | null;
 }
 
@@ -69,13 +70,16 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
     ['latest_receipt_json', trim(p.latestReceiptJson)],
     ['preferences_json', trim(p.preferencesJson)],
   ];
-  // COALESCE semantics: null values never overwrite what is already stored
+  // COALESCE semantics: null values never overwrite what is already stored unless explicitly cleared
   const existing = must(
     await sb.from('user_records').select('*').eq('user_address', addr).maybeSingle(),
     'saveUserRecordToDb lookup'
   ) as Row | null;
   const row: Row = { user_address: addr, updated_at: nowIso() };
   for (const [name, value] of cols) row[name] = value ?? existing?.[name] ?? null;
+  if (p.clearLatestReceipt) {
+    row.latest_receipt_json = null;
+  }
   must(await sb.from('user_records').upsert(row, { onConflict: 'user_address' }), 'saveUserRecordToDb');
 }
 

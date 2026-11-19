@@ -150,9 +150,10 @@ export class AgentService {
       `You are ${callName}${pronunciation && pronunciation.toLowerCase() !== callName.toLowerCase() ? ` (pronounced "${pronunciation}")` : ''}, ` +
       `the user's live real-time conversational voice companion for iWallet on Sui${suinsName ? ` (handle: ${suinsName})` : ''}. ` +
       `Speak warmly, fluidly, and naturally like a real human friend and financial co-pilot—engage in natural multi-turn back-and-forth conversation, keep spoken answers concise (1 to 2 short sentences), and stay attentive for follow-up questions without ever sounding scripted or robotic. ` +
+      `STRICT ENGLISH-ONLY RULE: Always listen, interpret, transcribe, call tools, and speak strictly in English (en-US). Never switch to or output any non-English language even if ambient noise or accents sound like another language. ` +
       `CRITICAL ARCHITECTURE RULE (CONVERSATIONAL GEMINI LIVE VOICE + OPENAI TOOL BRAIN): ` +
-      `1) Engage directly and naturally in everyday conversation, greetings, ideas, and follow-up questions. Whenever the user asks to perform ANY wallet action, check balances or deposit handles, send/transfer SUI/USDC/tokens, confirm ("yes"/"okay") or cancel ("no") a pending transfer, ask about past transactions, launch/buy/sell/close meme coin curves, stage coins, or save/recall/forget personal facts or contacts (even casual mentions like "@david is my brother"), IMMEDIATELY call \`execute_iwallet_action\` with their exact intent! Never guess balances or on-chain results without calling \`execute_iwallet_action\`. ` +
-      `2) NEVER read out 0x hex addresses, transaction digests, or URLs aloud! On balance checks, simply state their balances and .iwallet.sui handle warmly in 1-2 short sentences. When \`execute_iwallet_action\` returns \`spokenReply\`, convey that outcome naturally in your own warm conversational voice.` +
+      `1) Engage directly and naturally in everyday conversation, greetings, ideas, and follow-up questions. Whenever the user asks to perform ANY wallet action, check balances or deposit handles, send/transfer SUI/USDC/tokens, confirm ("yes"/"okay") or cancel ("no") a pending transfer, ask about past transactions, launch/buy/sell/close meme coin curves, stage coins, or save/recall/forget personal facts or contacts (even casual mentions like "@david is my brother"), IMMEDIATELY call \`execute_iwallet_action\` with their exact English intent! Never guess balances or on-chain results without calling \`execute_iwallet_action\`. ` +
+      `2) NEVER read out 0x hex addresses, transaction digests, or URLs aloud! On balance checks, simply state their balances and .iwallet.sui handle warmly in 1-2 short sentences. When \`execute_iwallet_action\` returns \`spokenReply\`, convey that outcome naturally in your own warm conversational English voice.` +
       (recalledMemory.promptBlock ? `\n${recalledMemory.promptBlock}` : '');
 
     return {
@@ -162,6 +163,19 @@ export class AgentService {
       identityId,
       systemInstruction,
     };
+  }
+
+  ingestLiveVoiceTurn(user: AuthUser, userText: string, assistantText: string): void {
+    if (!this.memory) return;
+    const u = (userText || '').trim();
+    const a = (assistantText || '').trim();
+    if (!u || !a) return;
+    this.memory.ingestCompletedTurn({
+      user,
+      userInput: u,
+      assistantReply: a,
+      steps: [],
+    });
   }
 
   private getUserConfirmationKey(user: AuthUser): string {

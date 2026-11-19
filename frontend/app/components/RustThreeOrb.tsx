@@ -6,16 +6,18 @@ import VoiceBarcodeWave from './VoiceBarcodeWave';
 
 export interface RustThreeOrbProps {
   aiState: 'idle' | 'listening' | 'thinking' | 'speaking';
+  audioLevel?: number;
   size?: number;
   compact?: boolean;
   paused?: boolean;
-  /** When true, keeps the 3D sphere continuously visible & animated across all voice states (e.g. docked corner ball). */
+  /** When true, keeps the 3D sphere continuously visible & animated across all voice states. */
   keepSphereVisible?: boolean;
   onClick?: () => void;
 }
 
 export default function RustThreeOrb({
   aiState,
+  audioLevel = 0,
   size = 240,
   compact = false,
   paused = false,
@@ -53,6 +55,7 @@ export default function RustThreeOrb({
         <LandingEnergyMorph
           size={size}
           aiState={aiState}
+          audioLevel={audioLevel}
           paused={isVoiceWave || paused}
           onClick={onClick}
         />

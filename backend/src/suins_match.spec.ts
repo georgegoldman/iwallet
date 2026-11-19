@@ -97,6 +97,16 @@ describe('Platform Username Spelling & Speech Formatting', () => {
       }),
     });
     assert.equal(balanceReceipt, null);
+
+    // Non-transaction tools (memory, SuiNS lookup, no-op staging) also emit null receipts
+    for (const nonTxStep of [
+      { tool: 'resolve_suins_name', args: {}, result: JSON.stringify({ name: 'david.iwallet.sui', found: true }) },
+      { tool: 'remember_user_fact', args: {}, result: JSON.stringify({ saved: true, fact: { factKey: 'k', factValue: 'v' } }) },
+      { tool: 'recall_agent_memory', args: {}, result: JSON.stringify({ facts: [], semanticMemories: [] }) },
+      { tool: 'stage_received_assets', args: {}, result: JSON.stringify({ status: 'no_pending_coins', stagedCoins: [] }) },
+    ]) {
+      assert.equal(buildReceiptFromStep(nonTxStep), null, `Expected null receipt for ${nonTxStep.tool}`);
+    }
   });
 });
 
