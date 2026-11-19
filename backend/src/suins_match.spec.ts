@@ -346,6 +346,87 @@ describe('Preview-First Transfer Confirmation & Execution', () => {
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /not registered on-chain/i);
   });
+
+  it('strictly checks <label>.iwallet.sui first and never falls back to external michael.sui or prompts ZK approval', async () => {
+    const EXTERNAL_MICHAEL_SUI = '0xbef60000000000000000000000000000000000000000000000000000000011b5';
+    const queriedDomains: string[] = [];
+    const mockStrictOrLeakyResolver = async (domain: string) => {
+      queriedDomains.push(domain);
+      // Simulate external `michael.sui` existing publicly on SuiNS while `michael.iwallet.sui` does NOT exist
+      if (domain === 'michael.sui') {
+        return {
+          found: true,
+          name: 'michael.sui',
+          targetAddress: EXTERNAL_MICHAEL_SUI,
+          isIWalletVault: false,
+        };
+      }
+      return {
+        found: false,
+        name: domain,
+        targetAddress: null,
+        isIWalletVault: false,
+      };
+    };
+
+    for (const input of ['Michael', '@michael', 'michael.sui']) {
+      const res = await resolvePlatformRecipient(input, {
+        resolveFn: mockStrictOrLeakyResolver,
+        entriesOverride: onChainEntries,
+      });
+      assert.equal(res.status, 'not_found', `Expected not_found for "${input}"`);
+      assert.equal(res.candidateDomain, 'michael.iwallet.sui');
+    }
+    // Verify resolvePlatformRecipient ONLY queried michael.iwallet.sui and never michael.sui
+    assert.deepEqual(queriedDomains, [
+      'michael.iwallet.sui',
+      'michael.iwallet.sui',
+      'michael.iwallet.sui',
+    ]);
+
+    // Even if a buggy custom resolveFn returned `name: "michael.sui"`, resolvePlatformRecipient still blocks it
+    const leakyRes = await resolvePlatformRecipient('Michael', {
+      resolveFn: async () => ({
+        found: true,
+        name: 'michael.sui',
+        targetAddress: EXTERNAL_MICHAEL_SUI,
+        isIWalletVault: false,
+      }),
+      entriesOverride: onChainEntries,
+    });
+    assert.equal(leakyRes.status, 'not_found');
+
+    // Verify executeTransferCoin stops BEFORE sendAgentAsset is ever called (zero ZK approval prompt)
+    let sendCalled = false;
+    const transferRes = await executeTransferCoin(
+      {
+        recipientAddress: 'Michael',
+        asset: 'SUI',
+        amount: 3,
+        confirmed: false,
+        enforcePolicy: true,
+      },
+      TEST_USER,
+      {
+        findAgentFn: async () => ({ name: 'georgegoldman_c85c90_2668' } as any),
+        getLatestPolicyFn: async () => CALLER_VAULT,
+        resolveRecipient: (raw) =>
+          resolvePlatformRecipient(raw, {
+            resolveFn: mockStrictOrLeakyResolver,
+            entriesOverride: onChainEntries,
+          }),
+        sendAssetFn: async () => {
+          sendCalled = true;
+          return { status: 'REQUIRES_CLIENT_ZK_PROOF' } as any;
+        },
+      }
+    );
+
+    assert.equal(sendCalled, false, 'sendAgentAsset must NEVER be called for unregistered Michael');
+    assert.equal(transferRes.isError, true);
+    assert.match(transferRes.content[0].text, /SUBDOMAIN_NOT_FOUND/);
+    assert.match(transferRes.content[0].text, /michael\.iwallet\.sui/i);
+  });
 });
 
 describe('Deterministic Server-Side Confirmation ("yes" / "no")', () => {

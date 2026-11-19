@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import {
+  extractSpokenLabel,
   findPlatformNameMatches,
   listOnChainPlatformUsers,
   spellOutUsername,
 } from '../../suins_match.js';
+import { PLATFORM_SUINS_PARENT_DOMAIN } from '../../iwallet_zk.js';
 import { fetchIWalletOnChainHistory } from '../../account/onchain-history.js';
 import {
   IWALLET_PACKAGE_ID,
@@ -309,19 +311,19 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_iwallet_onchain_history',
     description:
-      'Queries Sui Testnet GraphQL directly for every on-chain transaction linked to or affecting the user iWallet (`IIdentityV2` object ID), including ZK Groth16 spends (`AgentExecutionEvent`), Vault deposits (`VaultDepositEvent`), Passkey sweeps (`OwnerWithdrawEvent`), SuiNS registrations/renames/deletions, NFT mints, and Memcoin Launchpad transactions linked via `link_transaction_v2` (`IdentityTxLinkedEvent`). Set `fetchAll: true` when the user asks for all/complete transaction history.',
+      'Queries Sui Testnet GraphQL directly for every on-chain transaction linked to or affecting the user iWallet (`IIdentityV2` object ID) or any requested `@username` / `<name>.iwallet.sui` user, returning numbered scrollable rows (`#1..#N`) so the UI opens the interactive History Rows Panel without reading rows aloud one by one.',
     schema: {
       limit: z
         .number()
         .int()
         .min(1)
-        .max(100)
-        .default(20)
-        .describe('Maximum recent transactions to fetch (ignored if fetchAll is true; default 20)'),
+        .max(250)
+        .default(100)
+        .describe('Maximum recent transactions to fetch (ignored if fetchAll is true; default 100)'),
       fetchAll: z
         .boolean()
-        .default(false)
-        .describe('Set to true when the user asks for all/complete on-chain transaction history (up to 200 most recent transactions)'),
+        .default(true)
+        .describe('Defaults to true so all scrollable history rows (up to 250 per page) are pulled up on screen'),
       protocol: z
         .string()
         .optional()
@@ -330,42 +332,81 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
         .string()
         .optional()
         .describe('Optional substring filter by action (e.g. "withdraw", "deposit", "rename", "launch", "publish", "close")'),
+      targetUser: z
+        .string()
+        .optional()
+        .describe('Optional platform @username, plain username, .iwallet.sui domain, or 0x... vault ID when the user asks to pull up another user history (e.g. "@david" or "david.iwallet.sui")'),
       identityId: z
         .string()
         .optional()
-        .describe('Optional explicit IIdentityV2 object ID or .iwallet.sui name (defaults to the authenticated user active iWallet)'),
+        .describe('Optional explicit IIdentityV2 object ID, @username, or .iwallet.sui name (defaults to the authenticated user active iWallet)'),
     },
-    handler: async ({ limit, fetchAll, protocol, action, identityId }, user) => {
+    handler: async ({ limit, fetchAll, protocol, action, targetUser, identityId }, user) => {
       try {
-        let resolvedId = (identityId || '').trim();
-        if (resolvedId && !resolvedId.startsWith('0x')) {
-          const resolvedSuins = await resolveSuiNSName(resolvedId).catch(() => null);
-          if (resolvedSuins?.found && resolvedSuins.targetAddress) {
-            resolvedId = resolvedSuins.targetAddress;
+        const activeIWallet = await findIWalletAgentStrict(
+          user.address || user.agentId || user.gmail
+        ).catch(() => null);
+        const ownIdentityId = (activeIWallet?.identity_id || user.agentId || '').trim();
+        const ownSuins = (activeIWallet?.suins_name || '').trim() || null;
+
+        const rawTarget = (targetUser || identityId || '').trim();
+        let resolvedId = '';
+        let resolvedSuins: string | null = null;
+        let resolvedHandle: string | null = null;
+
+        if (!rawTarget || rawTarget.toLowerCase() === 'me' || rawTarget.toLowerCase() === 'self') {
+          resolvedId = ownIdentityId;
+          resolvedSuins = ownSuins;
+          if (resolvedSuins) {
+            resolvedHandle = `@${extractSpokenLabel(resolvedSuins)}`;
           }
+        } else if (/^0x[0-9a-fA-F]{16,}$/.test(rawTarget)) {
+          resolvedId = rawTarget;
+        } else {
+          const cleanNoAt = rawTarget.replace(/^@+/, '').trim().toLowerCase();
+          const candidateDomain = cleanNoAt.endsWith('.sui')
+            ? cleanNoAt
+            : `${extractSpokenLabel(cleanNoAt)}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+          const resolvedSuinsRes = await resolveSuiNSName(candidateDomain).catch(() => null);
+          if (!resolvedSuinsRes?.found || !resolvedSuinsRes.targetAddress) {
+            throw new Error(
+              `No verified on-chain iWallet user found for "${rawTarget}" (${candidateDomain}).`
+            );
+          }
+          resolvedId = resolvedSuinsRes.targetAddress;
+          resolvedSuins = (resolvedSuinsRes.name || candidateDomain).toLowerCase();
+          resolvedHandle = `@${extractSpokenLabel(resolvedSuins)}`;
         }
-        const activeIWallet = await findIWalletAgentStrict(user.address || user.gmail).catch(() => null);
-        if (!resolvedId) {
-          resolvedId = activeIWallet?.identity_id || '';
-        }
+
         if (!resolvedId) {
           throw new Error(
-            'No active iWallet IIdentityV2 found for your account yet. Complete Passkey onboarding first or provide an identityId.'
+            'No active iWallet IIdentityV2 found for your account yet. Complete Passkey onboarding first or provide a @username / identityId.'
           );
         }
 
         const history = await fetchIWalletOnChainHistory({
           identityId: resolvedId,
           limit,
-          fetchAll,
+          fetchAll: fetchAll !== undefined ? fetchAll : true,
           protocol,
           action,
         });
 
+        const isSelf = Boolean(
+          ownIdentityId && ownIdentityId.toLowerCase() === resolvedId.toLowerCase()
+        );
+        const finalSuins = resolvedSuins || history.subjectSuinsName || (isSelf ? ownSuins : null);
+        const finalHandle =
+          resolvedHandle ||
+          history.subjectHandle ||
+          (finalSuins ? `@${extractSpokenLabel(finalSuins)}` : null);
+
         return asText({
           ...history,
-          agentName: activeIWallet?.name || null,
-          suinsName: activeIWallet?.suins_name || null,
+          isSelf,
+          handle: finalHandle,
+          agentName: isSelf ? activeIWallet?.name || null : null,
+          suinsName: finalSuins,
         });
       } catch (error) {
         return asError('Error fetching on-chain iWallet transaction history', error);

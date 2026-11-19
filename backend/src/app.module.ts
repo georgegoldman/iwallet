@@ -3,7 +3,9 @@ import { AccountModule } from './account/account.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { IWalletModule } from './iwallet/iwallet.module.js';
+import { LiveVoiceModule } from './live-voice/live-voice.module.js';
 import { McpModule } from './mcp/mcp.module.js';
+import { MemoryModule } from './memory/memory.module.js';
 import { PolicyModule } from './policy/policy.module.js';
 import { StatusModule } from './status/status.module.js';
 import { UiModule } from './ui/ui.module.js';
@@ -14,7 +16,9 @@ import { UserDataModule } from './user-data/user-data.module.js';
     AuthModule,
     AccountModule,
     McpModule,
+    MemoryModule,
     AgentModule,
+    LiveVoiceModule,
     StatusModule,
     IWalletModule,
     PolicyModule,

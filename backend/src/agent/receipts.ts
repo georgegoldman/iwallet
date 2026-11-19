@@ -880,5 +880,109 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
+  if (step.tool === 'remember_user_fact' && parsed.saved && parsed.fact) {
+    const fact = parsed.fact as Record<string, any>;
+    const sem = parsed.semanticMemory as Record<string, any> | null;
+    const scope = (parsed.scope as Record<string, any>) || {};
+    const agentId = String(scope.agentIdentityId || fact.agentIdentityId || '');
+    const userKey = String(scope.userKey || fact.userKey || '');
+    return {
+      type: 'OTHER',
+      title: `Agent Memory Logged — ${fact.factKey}`,
+      subtitle: `Saved strictly to this Agent → User SQL Fact & pgvector store`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Logged SQL fact [${fact.category}] ${fact.factKey} = ${fact.factValue} in Supabase agent_user_facts`,
+        sem
+          ? `Embedded 1536d vector [${sem.memoryType}] in Supabase agent_semantic_memories (HNSW indexed)`
+          : `Pinned deterministic SQL fact for automatic pre-turn recall`,
+        `Verified strict tenancy lock (${agentId.slice(0, 10)}... => ${userKey.slice(0, 12)}...)`,
+      ],
+      metrics: [
+        { label: 'Fact Key', value: String(fact.factKey) },
+        { label: 'Value', value: String(fact.factValue).slice(0, 48) },
+        { label: 'SQL Table', value: 'agent_user_facts ✓' },
+        { label: 'pgvector', value: sem ? '1536d Embedded ✓' : 'SQL Fact Only' },
+      ],
+      transactions: [],
+      objects: agentId.startsWith('0x')
+        ? [
+            {
+              label: 'Bound Agent IIdentityV2 Vault',
+              id: agentId,
+              suiscanUrl: `https://suiscan.xyz/testnet/object/${agentId}`,
+            },
+          ]
+        : [],
+    };
+  }
+
+  if (
+    step.tool === 'recall_agent_memory' &&
+    (Array.isArray(parsed.facts) || Array.isArray(parsed.semanticMemories))
+  ) {
+    const facts = (parsed.facts as Array<Record<string, any>>) || [];
+    const sems = (parsed.semanticMemories as Array<Record<string, any>>) || [];
+    const scope = (parsed.scope as Record<string, any>) || {};
+    const agentId = String(scope.agentIdentityId || '');
+    return {
+      type: 'OTHER',
+      title: `Agent Memory Recall (${facts.length} SQL • ${sems.length} Vector)`,
+      subtitle: `Hybrid Supabase SQL + pgvector HNSW search for "${String(args.query || '')}"`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        ...facts.slice(0, 4).map((f) => `SQL Fact: ${f.factKey} = ${f.factValue}`),
+        ...sems
+          .slice(0, 4)
+          .map(
+            (m) =>
+              `Vector (${m.similarity !== undefined ? `${Math.round(Number(m.similarity) * 100)}%` : m.memoryType}): ${m.content}`
+          ),
+        ...(facts.length === 0 && sems.length === 0
+          ? ['No matching facts or semantic memories stored yet for this Agent → User scope']
+          : []),
+      ],
+      metrics: [
+        { label: 'SQL Facts', value: String(facts.length) },
+        { label: 'Vector Hits', value: String(sems.length) },
+        { label: 'Isolation', value: 'Agent → User ✓' },
+      ],
+      transactions: [],
+      objects: agentId.startsWith('0x')
+        ? [
+            {
+              label: 'Bound Agent IIdentityV2 Vault',
+              id: agentId,
+              suiscanUrl: `https://suiscan.xyz/testnet/object/${agentId}`,
+            },
+          ]
+        : [],
+    };
+  }
+
+  if (step.tool === 'forget_user_memory' && parsed.ok) {
+    const df = Number(parsed.deletedFacts ?? 0);
+    const ds = Number(parsed.deletedSemantic ?? 0);
+    return {
+      type: 'OTHER',
+      title: `Agent Memory Updated — Forgot ${df + ds} Item(s)`,
+      subtitle: `Removed from this Agent → User Supabase store`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Deleted ${df} SQL fact(s) from agent_user_facts`,
+        `Deleted ${ds} vector embedding(s) from agent_semantic_memories`,
+      ],
+      metrics: [
+        { label: 'Deleted Facts', value: String(df) },
+        { label: 'Deleted Vectors', value: String(ds) },
+      ],
+      transactions: [],
+      objects: [],
+    };
+  }
+
   return null;
 }

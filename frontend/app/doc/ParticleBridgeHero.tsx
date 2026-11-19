@@ -76,22 +76,86 @@ function capsuleNormalizedDist(
   return Math.hypot(px - cx, py - cy) / r;
 }
 
-/** 3D Dune surface sampling aligned cleanly with reference composition. */
+/** Primary diagonal standing ridge (feet rest directly on this luminous crest). */
+function primaryRidgeY(x: number): number {
+  const rx = Math.max(0, x);
+  return -0.20 - 0.155 * x + 0.055 * Math.sin(x * 0.65 + 0.4) - 0.008 * rx * rx;
+}
+
+/** Secondary mid-slope curling ridge sweeping smoothly under the figures. */
+function midRidgeY(x: number): number {
+  const rx = Math.max(0, x - 0.3);
+  return -0.44 - 0.15 * x + 0.095 * Math.cos(x * 0.58 - 0.55) - 0.018 * rx * rx;
+}
+
+/** Foreground S-curve crest arcing center-right and plunging above the CTA button. */
+function foregroundRidgeY(x: number): number {
+  const rx = Math.max(0, x - 0.6);
+  const lx = Math.max(0, -x - 0.8);
+  return (
+    -0.76 -
+    0.08 * x +
+    0.24 * Math.exp(-Math.pow((x - 1.05) / 1.55, 2)) -
+    0.068 * rx * rx -
+    0.045 * lx * lx
+  );
+}
+
+/** Far-right background counter-ridge adding distant valley depth. */
+function farRightRidgeY(x: number): number {
+  return -0.58 + 0.13 * (x - 1.2) + 0.05 * Math.sin(x * 1.4);
+}
+
+/** Upper contour of the translucent stippled veil arching from far-left crest to clasped hands. */
+function leftVeilTopY(x: number): number {
+  if (x <= -0.52) {
+    const t = Math.max(0, Math.min(1, (x + 2.75) / 2.23));
+    return 0.18 + (0.87 - 0.18) * Math.pow(Math.sin(t * Math.PI * 0.5), 1.15);
+  }
+  const t = Math.max(0, Math.min(1, (x + 0.52) / 0.485));
+  return 0.87 - (0.87 - 0.60) * Math.pow(t, 1.3);
+}
+
+/** Smoothly clears the lower-left headline trough so typography rests on pure obsidian. */
+function lowerLeftHeadlineFade(x: number, y: number): number {
+  if (x > -0.35 || y > -0.42) return 1.0;
+  const xFade = Math.max(0, Math.min(1, (x + 2.3) / 1.95));
+  const yFade = Math.max(0, Math.min(1, (y + 1.08) / 0.66));
+  const keep = Math.max(xFade * 0.72, yFade);
+  return keep * keep;
+}
+
+/** 3D Dune surface sheet interpolated cleanly from back horizon (v = 0) to foreground sweep (v = 1). */
 function sampleDuneSurfaceWorld(
   u: number,
-  depth: number
+  v: number
 ): { x: number; y: number; z: number; crest: number } {
-  const x = (u - 0.5) * 9.0;
-  const z = 1.25 - depth * 3.15;
-  const slopeY = 0.28 - u * 0.95 - depth * 0.82;
-  const primaryWave =
-    Math.sin(u * 4.0 - depth * 1.55) * 0.23 +
-    Math.cos(u * 6.9 + depth * 2.15) * 0.075;
-  const horizonRidge = Math.exp(-Math.pow((depth - 0.19 - 0.1 * Math.cos(u * 3.1)) / 0.105, 2));
-  const secondaryRidge = Math.exp(-Math.pow((depth - 0.45 - 0.15 * Math.sin(u * 2.8)) / 0.125, 2));
-  const foregroundCrest = Math.exp(-Math.pow((depth - 0.76 + 0.14 * Math.cos(u * 2.4)) / 0.135, 2));
-  const crest = Math.min(1, horizonRidge * 0.78 + secondaryRidge * 0.95 + foregroundCrest * 0.88);
-  const y = slopeY + primaryWave + horizonRidge * 0.14 + secondaryRidge * 0.16 + foregroundCrest * 0.13;
+  const x = (u - 0.5) * 9.2;
+  // Physically ordered perspective: back horizon ridge at z < 0, foreground sweeping waves at z > 0
+  const z = -1.35 + v * 2.45;
+  const r1 = primaryRidgeY(x);
+  const r2 = midRidgeY(x);
+  const r3 = foregroundRidgeY(x);
+
+  let y: number;
+  if (v < 0.24) {
+    const t = v / 0.24;
+    y = r1 + (1 - t) * 0.08 - (1 - t) * (1 - t) * 0.16;
+  } else if (v < 0.56) {
+    const t = (v - 0.24) / 0.32;
+    const s = t * t * (3 - 2 * t);
+    y = r1 * (1 - s) + r2 * s;
+  } else {
+    const t = (v - 0.56) / 0.44;
+    const s = t * t * (3 - 2 * t);
+    y = r2 * (1 - s) + r3 * s;
+  }
+
+  const c1 = Math.exp(-Math.pow((v - 0.24) / 0.068, 2));
+  const c2 = Math.exp(-Math.pow((v - 0.55) / 0.085, 2));
+  const c3 = Math.exp(-Math.pow((v - 0.86) / 0.095, 2));
+  const crest = Math.min(1, c1 * 1.0 + c2 * 0.82 + c3 * 0.92);
+  y += c1 * 0.045 + c2 * 0.032 + c3 * 0.042;
   return { x, y, z, crest };
 }
 
@@ -104,8 +168,8 @@ interface BuiltCloud {
 }
 
 function buildBridgePointCloud(): BuiltCloud {
-  const MAX = 13200;
-  const rand = createPrng(20261118);
+  const MAX = 18800;
+  const rand = createPrng(20261119);
 
   const basePos = new Float32Array(MAX * 3);
   const meta = new Float32Array(MAX * 3);
@@ -137,95 +201,201 @@ function buildBridgePointCloud(): BuiltCloud {
   };
 
   // 1. Quiet deep-space sky dust (layer 0)
-  for (let i = 0; i < 240; i += 1) {
+  for (let i = 0; i < 300; i += 1) {
     push(
-      (rand() - 0.5) * 10.2,
-      0.15 + rand() * 2.1,
-      -0.8 - rand() * 3.0,
+      (rand() - 0.5) * 9.8,
+      -0.05 + rand() * 1.85,
+      -1.1 - rand() * 2.8,
       0,
       rand() * Math.PI * 2,
       rand(),
-      0.14 + rand() * 0.32,
-      1.1 + rand() * 1.4
+      0.12 + rand() * 0.34,
+      0.95 + rand() * 1.25
     );
   }
 
-  // 2. Sweeping 3D Monochrome Dune Ridges (layer 1)
-  const cols = 148;
-  const rows = 78;
+  // 2. Sweeping 3D Monochrome 4-Ridge Dunes (layer 1)
+  // 2a. Continuous stippled dune topography across primary, mid, and foreground waves
+  const cols = 165;
+  const rows = 84;
   for (let r = 0; r < rows; r += 1) {
-    const baseDepth = r / (rows - 1);
+    const baseV = r / (rows - 1);
     for (let c = 0; c < cols; c += 1) {
-      if (idx >= MAX - 4800) break;
-      const u = (c + (rand() - 0.5) * 0.94) / (cols - 1);
-      const depth = Math.max(0, Math.min(1, baseDepth + (rand() - 0.5) * 0.014));
-      const { x, y, z, crest } = sampleDuneSurfaceWorld(u, depth);
-      const keepProb = 0.28 + crest * 0.72;
+      if (idx >= MAX - 10200) break;
+      const u = (c + (rand() - 0.5) * 0.92) / (cols - 1);
+      const v = Math.max(0, Math.min(1, baseV + (rand() - 0.5) * 0.013));
+      const { x, y, z, crest } = sampleDuneSurfaceWorld(u, v);
+      const pocketFade = lowerLeftHeadlineFade(x, y);
+      if (pocketFade < 0.04) continue;
+
+      const keepProb = (0.18 + crest * 0.72) * (0.45 + 0.55 * pocketFade);
       if (rand() > keepProb) continue;
 
       const edgeFade = Math.sin(Math.min(1, Math.max(0, u)) * Math.PI);
-      const depthFade = 0.35 + (1 - Math.abs(depth - 0.45) * 0.85) * 0.65;
+      const depthFade = 0.42 + (1 - Math.abs(v - 0.48) * 0.72) * 0.58;
       const a = Math.min(
-        0.9,
-        (0.16 + crest * 0.62) * (0.45 + 0.55 * edgeFade) * depthFade * (0.65 + rand() * 0.5)
+        0.92,
+        (0.14 + crest * 0.68) *
+          (0.38 + 0.62 * edgeFade) *
+          depthFade *
+          pocketFade *
+          (0.62 + rand() * 0.48)
       );
 
       push(
         x,
-        y + (rand() - 0.5) * 0.032,
-        z + (rand() - 0.5) * 0.04,
+        y + (rand() - 0.5) * 0.028,
+        z + (rand() - 0.5) * 0.045,
         1,
-        u * 4.5 + depth * 3.2 + rand() * 0.8,
+        u * 4.8 + v * 3.1 + rand() * 0.7,
         crest,
         a,
-        1.25 + crest * 1.45 + rand() * 0.85
+        1.0 + crest * 1.15 + rand() * 0.65
       );
     }
   }
 
-  // Fine mist ribbons sweeping directly along crest peaks
-  for (let i = 0; i < 1850; i += 1) {
-    if (idx >= MAX - 4400) break;
-    const u = rand();
-    const band = i % 3;
-    const targetDepth = band === 0 ? 0.19 : band === 1 ? 0.45 : 0.76;
-    const depth = Math.max(0, Math.min(1, targetDepth + (rand() - 0.5) * 0.075));
-    const { x, y, z, crest } = sampleDuneSurfaceWorld(u, depth);
+  // 2b. Luminous crisp stipple spine lines along all 3 primary/mid/foreground crests
+  const pushRidgeSpine = (
+    count: number,
+    uMin: number,
+    uMax: number,
+    zCenter: number,
+    evalY: (x: number) => number,
+    spreadDown: number,
+    brightScale: number
+  ) => {
+    for (let i = 0; i < count && idx < MAX - 5900; i += 1) {
+      const u = uMin + rand() * (uMax - uMin);
+      const x = (u - 0.5) * 9.2;
+      const spineY = evalY(x);
+      // Concentrate strongly on the luminous upper edge, feather softly downward into the slope
+      const off = Math.pow(rand(), 2.2) * spreadDown;
+      const y = spineY - off + (rand() - 0.5) * 0.018;
+      const pocketFade = lowerLeftHeadlineFade(x, y);
+      if (pocketFade < 0.05) continue;
+
+      const closeness = 1 - off / Math.max(spreadDown, 0.001);
+      const edgeFade = Math.sin(Math.min(1, Math.max(0, u)) * Math.PI);
+      const a = Math.min(
+        0.96,
+        (0.22 + closeness * 0.72) *
+          brightScale *
+          (0.4 + 0.6 * edgeFade) *
+          pocketFade *
+          (0.68 + rand() * 0.42)
+      );
+      push(
+        x,
+        y,
+        zCenter + (rand() - 0.5) * 0.08 + off * 0.45,
+        1,
+        u * 5.2 + rand() * 1.4,
+        Math.min(1, 0.45 + closeness * 0.55),
+        a,
+        0.95 + closeness * 1.05 + rand() * 0.55
+      );
+    }
+  };
+
+  // Spine 1: bright primary ridge directly beneath both figures' feet
+  pushRidgeSpine(2100, 0.01, 0.99, -0.22, primaryRidgeY, 0.24, 1.0);
+  // Spine 2: secondary sweeping mid-slope ridge
+  pushRidgeSpine(1100, 0.08, 0.99, 0.22, midRidgeY, 0.22, 0.78);
+  // Spine 3: bold foreground sweeping crest arching right & down toward CTA
+  pushRidgeSpine(1350, 0.16, 0.99, 0.76, foregroundRidgeY, 0.26, 0.92);
+
+  // 2c. Far-right distant counter-ridge behind the main slope (valley relief)
+  for (let i = 0; i < 620 && idx < MAX - 5800; i += 1) {
+    const t = rand();
+    const x = 1.35 + t * 3.25;
+    const off = Math.pow(rand(), 2.0) * 0.24;
+    const y = farRightRidgeY(x) - off + (rand() - 0.5) * 0.02;
+    const closeness = 1 - off / 0.24;
+    const fadeIn = Math.min(1, t * 2.2);
     push(
       x,
-      y + (rand() - 0.5) * 0.055,
-      z + (rand() - 0.5) * 0.06,
+      y,
+      -1.18 + (rand() - 0.5) * 0.12,
       1,
-      u * 5.2 + rand() * 2.0,
-      crest,
-      (0.22 + crest * 0.52) * (0.45 + rand() * 0.55),
-      1.15 + rand() * 1.6
+      x * 2.1 + rand() * 1.2,
+      0.35 + closeness * 0.5,
+      (0.16 + closeness * 0.52) * fadeIn * (0.65 + rand() * 0.45),
+      0.95 + closeness * 0.95 + rand() * 0.5
     );
   }
 
-  // Helper to sample true 3D volumetric human silhouettes
+  // 2d. Subtle far-left horizon crest tuft/accent (organic depth on left skyline)
+  for (let i = 0; i < 110 && idx < MAX - 5700; i += 1) {
+    const ang = rand() * Math.PI * 2;
+    const rad = Math.pow(rand(), 0.7);
+    const tx = -2.62 + Math.cos(ang) * rad * 0.15;
+    const baseY = primaryRidgeY(tx);
+    const ty = baseY + Math.abs(Math.sin(ang)) * rad * 0.105;
+    push(
+      tx,
+      ty,
+      -0.42 + (rand() - 0.5) * 0.08,
+      1,
+      rand() * Math.PI * 2,
+      0.65,
+      0.22 + (1 - rad) * 0.45,
+      0.95 + rand() * 0.85
+    );
+  }
+
+  // 3. Translucent Upper-Left Ridge Veil flowing from far-left over left figure to clasped hands (layer 4)
+  for (let i = 0; i < 980 && idx < MAX - 4800; i += 1) {
+    const t = rand();
+    const x = -2.72 + t * 2.68; // [-2.72, -0.04]
+    const yTop = leftVeilTopY(x);
+    const yBot = primaryRidgeY(x) + 0.02;
+    if (yTop <= yBot + 0.02) continue;
+
+    // Concentrate delicately near the sweeping curved top edge, dissolving softly below
+    const bias = Math.pow(rand(), 1.85);
+    const y = yTop - bias * (yTop - yBot);
+    const edgeRim = 1 - bias;
+    const endFade = Math.min(1, t * 4.5) * Math.min(1, (1 - t) * 5.0 + 0.35);
+    const a = (0.07 + edgeRim * 0.28) * endFade * (0.6 + rand() * 0.55);
+
+    push(
+      x,
+      y,
+      -0.28 + (rand() - 0.5) * 0.09,
+      4,
+      x * 2.4 + rand() * 1.5,
+      edgeRim,
+      a,
+      0.9 + edgeRim * 0.55 + rand() * 0.4
+    );
+  }
+
+  // Helper to sample true 3D volumetric human silhouettes with chiaroscuro rim shading
   const sampleSilhouette3D = (
     layer: 2 | 3,
     targetCount: number,
     centerZ: number,
-    evalShape: (x: number, y: number) => { inside: boolean; rimWeight: number }
+    bounds: { xMin: number; xMax: number; yMin: number; yMax: number },
+    evalShape: (x: number, y: number) => { inside: boolean; density: number; brightness: number }
   ) => {
     let accepted = 0;
     let guard = 0;
     const isRight = layer === 3;
-    while (accepted < targetCount && guard < targetCount * 18 && idx < MAX) {
+    const spanX = bounds.xMax - bounds.xMin;
+    const spanY = bounds.yMax - bounds.yMin;
+    while (accepted < targetCount && guard < targetCount * 22 && idx < MAX) {
       guard += 1;
-      const sx = -1.45 + rand() * 2.85;
-      const sy = -0.42 + rand() * 1.45;
+      const sx = bounds.xMin + rand() * spanX;
+      const sy = bounds.yMin + rand() * spanY;
       const res = evalShape(sx, sy);
       if (!res.inside) continue;
-      if (rand() > res.rimWeight) continue;
+      if (rand() > res.density) continue;
       accepted += 1;
 
       const cylAngle = rand() * Math.PI * 2;
-      const depthThick = 0.095 * (1.0 - res.rimWeight * 0.35);
+      const depthThick = (isRight ? 0.088 : 0.078) * (1.0 - res.brightness * 0.32);
       const sz = centerZ + Math.sin(cylAngle) * depthThick;
-      const footDissolve = sy < -0.14 ? Math.max(0.2, 1.0 - (-0.14 - sy) / 0.22) : 1.0;
 
       push(
         sx,
@@ -233,86 +403,134 @@ function buildBridgePointCloud(): BuiltCloud {
         sz,
         layer,
         rand() * Math.PI * 2,
-        res.rimWeight,
+        res.brightness,
         Math.min(
-          isRight ? 0.96 : 0.72,
-          res.rimWeight * footDissolve * (isRight ? 0.55 + rand() * 0.45 : 0.34 + rand() * 0.38)
+          isRight ? 0.98 : 0.68,
+          res.brightness * (isRight ? 0.64 + rand() * 0.42 : 0.36 + rand() * 0.36)
         ),
-        (isRight ? 1.45 : 1.28) + rand() * (isRight ? 1.5 : 1.25)
+        (isRight ? 1.08 : 1.0) + res.brightness * (isRight ? 0.95 : 0.65) + rand() * 0.55
       );
     }
   };
 
-  // Left misty Autonomous Agent silhouette standing near x = -0.68
-  sampleSilhouette3D(2, 1500, -0.14, (x, y) => {
-    const head = Math.hypot((x + 0.69) / 0.098, (y - 0.72) / 0.118);
-    const neck = capsuleNormalizedDist(x, y, -0.68, 0.61, -0.68, 0.55, 0.052, 0.064);
-    const torso = capsuleNormalizedDist(x, y, -0.68, 0.53, -0.71, 0.11, 0.145, 0.112);
-    const legs = Math.min(
-      capsuleNormalizedDist(x, y, -0.75, 0.13, -0.78, -0.31, 0.068, 0.052),
-      capsuleNormalizedDist(x, y, -0.65, 0.13, -0.63, -0.31, 0.068, 0.052)
-    );
-    // Slender upper arm, forearm & articulated open hand clasping at (-0.045, 0.55)
-    const arm = Math.min(
-      capsuleNormalizedDist(x, y, -0.57, 0.51, -0.35, 0.505, 0.046, 0.036),
-      capsuleNormalizedDist(x, y, -0.35, 0.505, -0.14, 0.54, 0.035, 0.024)
-    );
-    const hand = Math.min(
-      capsuleNormalizedDist(x, y, -0.14, 0.54, -0.04, 0.555, 0.032, 0.022),
-      capsuleNormalizedDist(x, y, -0.11, 0.555, -0.055, 0.58, 0.014, 0.011)
-    );
-    const d = Math.min(head, neck, torso, legs, arm, hand);
-    if (d > 1.04) return { inside: false, rimWeight: 0 };
-    const isHand = Math.min(arm, hand) < 1.04;
-    const rim = Math.min(1, (isHand ? 0.56 : 0.36) + (x + 0.82) * 1.35 + (d > 0.62 ? 0.22 : 0));
-    return { inside: true, rimWeight: Math.max(0.24, rim) };
-  });
+  // 4. Left Misty Autonomous Agent Silhouette standing at x = -0.44 (closer, natural arm reach!)
+  sampleSilhouette3D(
+    2,
+    1850,
+    -0.14,
+    { xMin: -0.66, xMax: 0.02, yMin: -0.22, yMax: 0.92 },
+    (x, y) => {
+      const head = Math.hypot((x + 0.44) / 0.082, (y - 0.76) / 0.104);
+      const neck = capsuleNormalizedDist(x, y, -0.44, 0.66, -0.44, 0.59, 0.044, 0.058);
+      const shoulders = capsuleNormalizedDist(x, y, -0.50, 0.555, -0.37, 0.555, 0.068, 0.064);
+      const torso = capsuleNormalizedDist(x, y, -0.44, 0.54, -0.45, 0.14, 0.13, 0.116);
+      const legs = Math.min(
+        capsuleNormalizedDist(x, y, -0.49, 0.16, -0.49, -0.18, 0.066, 0.052),
+        capsuleNormalizedDist(x, y, -0.40, 0.16, -0.39, -0.18, 0.066, 0.052)
+      );
+      // Natural slightly bent reaching right arm -> wrist -> cupped hand clasping at (-0.035, 0.595)
+      const upperArm = capsuleNormalizedDist(x, y, -0.37, 0.555, -0.22, 0.55, 0.045, 0.035);
+      const forearm = capsuleNormalizedDist(x, y, -0.22, 0.55, -0.095, 0.585, 0.034, 0.024);
+      const hand = Math.min(
+        capsuleNormalizedDist(x, y, -0.095, 0.585, -0.03, 0.595, 0.028, 0.020),
+        capsuleNormalizedDist(x, y, -0.075, 0.60, -0.04, 0.618, 0.013, 0.010)
+      );
+      const d = Math.min(head, neck, shoulders, torso, legs, upperArm, forearm, hand);
+      if (d > 1.03) return { inside: false, density: 0, brightness: 0 };
 
-  // Right crisp Guardrail Owner silhouette standing near x = +0.58
-  sampleSilhouette3D(3, 2500, -0.08, (x, y) => {
-    const head = Math.hypot((x - 0.57) / 0.098, (y - 0.69) / 0.118);
-    const neck = capsuleNormalizedDist(x, y, 0.58, 0.58, 0.59, 0.51, 0.052, 0.065);
-    const torso = capsuleNormalizedDist(x, y, 0.59, 0.50, 0.62, 0.07, 0.142, 0.11);
-    const legs = Math.min(
-      capsuleNormalizedDist(x, y, 0.57, 0.08, 0.55, -0.35, 0.07, 0.052),
-      capsuleNormalizedDist(x, y, 0.67, 0.08, 0.69, -0.35, 0.07, 0.052)
-    );
-    // Graceful upward-reaching arm -> wrist -> clasped palm & fingers meeting at (-0.045, 0.55)
-    const reachingArm = Math.min(
-      capsuleNormalizedDist(x, y, 0.49, 0.49, 0.25, 0.52, 0.046, 0.036),
-      capsuleNormalizedDist(x, y, 0.25, 0.52, 0.03, 0.545, 0.035, 0.024)
-    );
-    const reachingHand = Math.min(
-      capsuleNormalizedDist(x, y, 0.03, 0.545, -0.055, 0.555, 0.031, 0.021),
-      capsuleNormalizedDist(x, y, 0.01, 0.56, -0.04, 0.582, 0.014, 0.011)
-    );
-    const trailingArm = Math.min(
-      capsuleNormalizedDist(x, y, 0.69, 0.47, 0.79, 0.30, 0.040, 0.032),
-      capsuleNormalizedDist(x, y, 0.79, 0.30, 0.87, 0.18, 0.029, 0.022)
-    );
-    const d = Math.min(head, neck, torso, legs, reachingArm, reachingHand, trailingArm);
-    if (d > 1.03) return { inside: false, rimWeight: 0 };
-    const isHand = Math.min(reachingArm, reachingHand) < 1.03;
-    const bright = Math.max(
-      isHand ? 0.62 : 0.44,
-      Math.min(1, 0.54 + (x - 0.45) * 1.4 + (y - 0.1) * 0.35)
-    );
-    return { inside: true, rimWeight: bright };
-  });
+      const isArmOrHand = Math.min(upperArm, forearm, hand) < 1.03;
+      const footFade = y < -0.04 ? Math.max(0.22, 1 - (-0.04 - y) / 0.16) : 1.0;
+      // Ethereal left-edge rim + brighter reaching forearm/hand
+      const rim = d > 0.62 ? 0.2 : 0.0;
+      const rightLight = Math.max(0, (x + 0.58) * 0.95);
+      const brightness = Math.min(
+        0.92,
+        Math.max(0.26, (isArmOrHand ? 0.54 : 0.34) + rightLight * 0.32 + rim) * footFade
+      );
+      const density = isArmOrHand ? 0.95 : Math.max(0.45, 0.72 * footFade);
+      return { inside: true, density, brightness };
+    }
+  );
 
-  // 4. Delicate micro-sparks strictly around the clasped hands (no bridge dome over forearms!)
+  // 5. Right Bright Chiaroscuro Guardrail Owner Silhouette standing at x = +0.38
+  sampleSilhouette3D(
+    3,
+    2900,
+    -0.07,
+    { xMin: -0.08, xMax: 0.68, yMin: -0.28, yMax: 0.90 },
+    (x, y) => {
+      const head = Math.hypot((x - 0.37) / 0.084, (y - 0.745) / 0.106);
+      const neck = capsuleNormalizedDist(x, y, 0.37, 0.645, 0.38, 0.575, 0.046, 0.062);
+      const shoulders = capsuleNormalizedDist(x, y, 0.27, 0.545, 0.48, 0.53, 0.068, 0.068);
+      const torso = capsuleNormalizedDist(x, y, 0.385, 0.535, 0.40, 0.08, 0.146, 0.122);
+      // Solid luminous gathered coat/stance column grounded directly onto the bright ridge at y = -0.25
+      const legs = Math.min(
+        capsuleNormalizedDist(x, y, 0.355, 0.10, 0.37, -0.255, 0.076, 0.058),
+        capsuleNormalizedDist(x, y, 0.44, 0.10, 0.445, -0.255, 0.076, 0.058)
+      );
+      // Graceful curved reaching left arm -> wrist -> articulated clasped hand meeting at (-0.035, 0.595)
+      const reachUpper = capsuleNormalizedDist(x, y, 0.28, 0.54, 0.14, 0.558, 0.046, 0.036);
+      const reachForearm = capsuleNormalizedDist(x, y, 0.14, 0.558, 0.015, 0.59, 0.035, 0.025);
+      const reachHand = Math.min(
+        capsuleNormalizedDist(x, y, 0.015, 0.59, -0.045, 0.596, 0.028, 0.019),
+        capsuleNormalizedDist(x, y, -0.005, 0.605, -0.038, 0.62, 0.013, 0.010)
+      );
+      // Iconic trailing right arm & luminous open hand on the right edge
+      const trailUpper = capsuleNormalizedDist(x, y, 0.48, 0.52, 0.55, 0.34, 0.044, 0.035);
+      const trailForearm = capsuleNormalizedDist(x, y, 0.55, 0.34, 0.59, 0.19, 0.033, 0.023);
+      const trailHand = Math.min(
+        capsuleNormalizedDist(x, y, 0.59, 0.19, 0.618, 0.135, 0.024, 0.016),
+        capsuleNormalizedDist(x, y, 0.595, 0.175, 0.635, 0.15, 0.013, 0.009)
+      );
+
+      const d = Math.min(
+        head,
+        neck,
+        shoulders,
+        torso,
+        legs,
+        reachUpper,
+        reachForearm,
+        reachHand,
+        trailUpper,
+        trailForearm,
+        trailHand
+      );
+      if (d > 1.03) return { inside: false, density: 0, brightness: 0 };
+
+      const isReach = Math.min(reachUpper, reachForearm, reachHand) < 1.03;
+      const isTrailHand = trailHand < 1.03;
+      const isCrown = head < 1.03 && y > 0.71;
+      const isRightRim = x > 0.43 && y > 0.05 && d > 0.48;
+      const isLowerGlow = y < -0.04;
+
+      // Sculptural chiaroscuro lighting matching _ (3).jpeg
+      let brightness = 0.52 + Math.max(0, (x - 0.24) * 0.85) + (d > 0.58 ? 0.16 : 0);
+      if (isReach) brightness = Math.max(brightness, 0.78 + (y - 0.52) * 1.4);
+      if (isTrailHand) brightness = 0.98;
+      if (isCrown) brightness = Math.max(brightness, 0.88);
+      if (isRightRim) brightness = Math.max(brightness, 0.92);
+      if (isLowerGlow) brightness = Math.max(brightness, 0.80 + (-0.04 - y) * 0.7);
+      brightness = Math.min(1.0, brightness);
+
+      const density = isReach || isTrailHand || isCrown ? 0.98 : Math.min(0.96, 0.68 + brightness * 0.28);
+      return { inside: true, density, brightness };
+    }
+  );
+
+  // 6. Delicate micro-sparks strictly around the clasped hands (-0.035, 0.595, -0.08) (layer 5)
   for (let i = 0; i < 85 && idx < MAX; i += 1) {
     const ang = rand() * Math.PI * 2;
-    const rad = Math.pow(rand(), 1.6) * 0.045;
+    const rad = Math.pow(rand(), 1.65) * 0.032;
     push(
-      -0.045 + Math.cos(ang) * rad,
-      0.55 + Math.sin(ang) * rad * 0.65,
-      -0.09 + Math.sin(ang * 1.3) * rad,
-      4,
+      -0.035 + Math.cos(ang) * rad,
+      0.595 + Math.sin(ang) * rad * 0.62,
+      -0.08 + Math.sin(ang * 1.3) * rad,
+      5,
       rand() * Math.PI * 2,
       rand(),
-      0.32 + rand() * 0.55,
-      1.15 + rand() * 1.25
+      0.34 + rand() * 0.54,
+      0.95 + rand() * 0.9
     );
   }
 
@@ -334,8 +552,8 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
     const startScatteredRef = useRef<boolean>(startScattered);
     const pulseRef = useRef<{ startedAt: number; x: number; y: number }>({
       startedAt: -10,
-      x: -0.05,
-      y: 0.44,
+      x: -0.035,
+      y: 0.595,
     });
 
     startScatteredRef.current = startScattered;
@@ -343,7 +561,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
     useImperativeHandle(
       ref,
       () => ({
-        triggerPulse: (worldX = -0.05, worldY = 0.44) => {
+        triggerPulse: (worldX = -0.035, worldY = 0.595) => {
           pulseRef.current = {
             startedAt: elapsedRef.current,
             x: worldX,
@@ -353,7 +571,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
         restartScatter: () => {
           const w = wasmRef.current;
           if (w && cloudCountRef.current > 0) {
-            w.init_bridge_physics(cloudCountRef.current, 20261118, 1);
+            w.init_bridge_physics(cloudCountRef.current, 20261119, 1);
           }
         },
       }),
@@ -394,8 +612,8 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
       const scene = new THREE.Scene();
       const aspect = width / Math.max(height, 1);
       const camera = new THREE.PerspectiveCamera(40, aspect, 0.1, 30);
-      const computeCamZ = (asp: number) => (asp < 1.65 ? 5.95 : 5.25);
-      camera.position.set(0, 0.08, computeCamZ(aspect));
+      const computeCamZ = (asp: number) => (asp < 1.35 ? 4.85 : asp < 1.85 ? 4.55 : 4.20);
+      camera.position.set(0, -0.04, computeCamZ(aspect));
 
       const geometry = new THREE.BufferGeometry();
       const positions = new Float32Array(cloud.basePos);
@@ -433,12 +651,12 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
             vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
             float dist = max(1.2, -mvPosition.z);
             gl_PointSize = clamp(
-              aSize * uScaleFactor * uPixelRatio * (5.2 / dist) * (1.0 + aEnergy * 0.42),
+              aSize * uScaleFactor * uPixelRatio * (4.35 / dist) * (1.0 + aEnergy * 0.36),
               1.0,
-              22.0
+              15.5
             );
-            float depthFade = smoothstep(-9.2, -2.8, mvPosition.z);
-            vAlpha = clamp(aAlpha * (0.68 + 0.32 * depthFade) + aEnergy * 0.38, 0.0, 1.0);
+            float depthFade = smoothstep(-8.8, -2.4, mvPosition.z);
+            vAlpha = clamp(aAlpha * (0.70 + 0.30 * depthFade) + aEnergy * 0.34, 0.0, 1.0);
             gl_Position = projectionMatrix * mvPosition;
           }
         `,
@@ -449,8 +667,8 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
             vec2 c = gl_PointCoord - vec2(0.5);
             float d = length(c);
             if (d > 0.5) discard;
-            float core = pow(smoothstep(0.5, 0.05, d), 1.3);
-            vec3 col = mix(vec3(0.88, 0.89, 0.92), vec3(1.0, 1.0, 1.0), clamp(vEnergy * 0.85, 0.0, 1.0));
+            float core = pow(smoothstep(0.5, 0.14, d), 1.15);
+            vec3 col = mix(vec3(0.89, 0.90, 0.92), vec3(1.0, 1.0, 1.0), clamp(vEnergy * 0.85, 0.0, 1.0));
             gl_FragColor = vec4(col, vAlpha * core);
           }
         `,
@@ -467,7 +685,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
       let posPtr = 0;
       let energyPtr = 0;
 
-      fetch('/orb_physics.wasm?v=8')
+      fetch('/orb_physics.wasm?v=9')
         .then((res) => res.arrayBuffer())
         .then((bytes) => WebAssembly.instantiate(bytes, {}))
         .then((result) => {
@@ -480,7 +698,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
 
           exports.init_bridge_physics(
             cloud.count,
-            20261118,
+            20261119,
             startScatteredRef.current ? 1 : 0
           );
 
@@ -598,11 +816,11 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
         }
 
         // Smooth 3D camera parallax sway
-        const camTargetX = (pointer.active ? pointer.ndcX * 0.22 : Math.sin(elapsed * 0.32) * 0.1);
-        const camTargetY = 0.08 + (pointer.active ? pointer.ndcY * 0.12 : Math.cos(elapsed * 0.28) * 0.05);
+        const camTargetX = pointer.active ? pointer.ndcX * 0.2 : Math.sin(elapsed * 0.32) * 0.09;
+        const camTargetY = -0.04 + (pointer.active ? pointer.ndcY * 0.11 : Math.cos(elapsed * 0.28) * 0.045);
         camera.position.x += (camTargetX - camera.position.x) * 0.06;
         camera.position.y += (camTargetY - camera.position.y) * 0.06;
-        camera.lookAt(0, 0.05, -0.15);
+        camera.lookAt(0, -0.06, -0.15);
 
         if (wasmExports) {
           const pulseAge =
@@ -677,7 +895,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
         style={{
           position: 'relative',
           width: '100%',
-          height: 'clamp(245px, 52vw, 500px)',
+          height: 'clamp(280px, 48vw, 550px)',
           overflow: 'hidden',
           touchAction: 'pan-y',
         }}
@@ -698,7 +916,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
             inset: 0,
             pointerEvents: 'none',
             background:
-              'linear-gradient(180deg, rgba(10,10,10,0.58) 0%, rgba(10,10,10,0) 20%, rgba(10,10,10,0) 76%, rgba(10,10,10,0.92) 97%, #0a0a0a 100%)',
+              'linear-gradient(180deg, rgba(10,10,10,0.48) 0%, rgba(10,10,10,0) 16%, rgba(10,10,10,0) 82%, rgba(10,10,10,0.88) 97%, #0a0a0a 100%)',
           }}
         />
       </div>

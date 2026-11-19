@@ -1546,3 +1546,174 @@ export async function deleteAgentWithPasskey(params: {
     receipt: data.receipt,
   };
 }
+
+// =============================================================================
+// PER-AGENT -> PER-USER DUAL MEMORY LAYER API HELPERS (SQL Facts + pgvector)
+// =============================================================================
+
+export interface AgentMemoryFactItem {
+  id: number;
+  agentIdentityId: string;
+  userKey: string;
+  category: string;
+  factKey: string;
+  factValue: string;
+  confidence: number;
+  importance: number;
+  pinned: boolean;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSemanticMemoryItem {
+  id: number;
+  agentIdentityId: string;
+  userKey: string;
+  memoryType: string;
+  content: string;
+  summary: string | null;
+  tags: string[];
+  importance: number;
+  accessCount: number;
+  similarity?: number;
+  hybridScore?: number;
+  createdAt: string;
+}
+
+export interface AgentMemorySnapshot {
+  scope: {
+    agentIdentityId: string;
+    userKey: string;
+    userAddress: string | null;
+    userGmail: string | null;
+    agentLabel: string | null;
+  };
+  schemaReady: boolean;
+  pgvectorRpcReady: boolean;
+  missingReason: string | null;
+  facts: AgentMemoryFactItem[];
+  semanticMemories: AgentSemanticMemoryItem[];
+}
+
+export async function fetchAgentMemorySnapshot(): Promise<AgentMemorySnapshot> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory`, {
+    cache: 'no-store',
+  });
+  const data = await parseApiJsonResponse(res, 'fetch agent memory');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to load agent memory');
+  }
+  return {
+    scope: data.scope,
+    schemaReady: Boolean(data.schemaReady),
+    pgvectorRpcReady: Boolean(data.pgvectorRpcReady),
+    missingReason: data.missingReason || null,
+    facts: Array.isArray(data.facts) ? data.facts : [],
+    semanticMemories: Array.isArray(data.semanticMemories) ? data.semanticMemories : [],
+  };
+}
+
+export async function addAgentMemoryFact(params: {
+  category?: string;
+  factKey: string;
+  factValue: string;
+  semanticContext?: string;
+}): Promise<{ fact: AgentMemoryFactItem; semanticMemory: AgentSemanticMemoryItem | null }> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory/facts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'save agent fact');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to save fact');
+  }
+  return {
+    fact: data.fact,
+    semanticMemory: data.semanticMemory || null,
+  };
+}
+
+export async function searchAgentMemory(query: string): Promise<{
+  facts: AgentMemoryFactItem[];
+  semanticMemories: AgentSemanticMemoryItem[];
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+  });
+  const data = await parseApiJsonResponse(res, 'search agent memory');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to search agent memory');
+  }
+  return {
+    facts: Array.isArray(data.facts) ? data.facts : [],
+    semanticMemories: Array.isArray(data.semanticMemories) ? data.semanticMemories : [],
+  };
+}
+
+export async function deleteAgentMemoryFact(id: number): Promise<void> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory/facts/${id}`, {
+    method: 'DELETE',
+  });
+  const data = await parseApiJsonResponse(res, 'delete agent fact');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to delete fact');
+  }
+}
+
+export async function deleteAgentSemanticMemory(id: number): Promise<void> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory/semantic/${id}`, {
+    method: 'DELETE',
+  });
+  const data = await parseApiJsonResponse(res, 'delete semantic memory');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to delete semantic memory');
+  }
+}
+
+export async function clearAllAgentMemory(): Promise<void> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory/clear`, {
+    method: 'DELETE',
+  });
+  const data = await parseApiJsonResponse(res, 'clear agent memory');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to clear agent memory');
+  }
+}
+
+export async function fetchAccountHistory(params?: {
+  target?: string;
+  protocol?: string;
+  action?: string;
+  limit?: number;
+  objCursor?: string | null;
+  addrCursor?: string | null;
+  rowOffset?: number;
+}) {
+  const { normalizeHistoryPanelData } = await import('./historyVoiceCommands');
+  const qs = new URLSearchParams();
+  if (params?.target && params.target.trim()) qs.set('target', params.target.trim());
+  if (params?.protocol && params.protocol.trim()) qs.set('protocol', params.protocol.trim());
+  if (params?.action && params.action.trim()) qs.set('action', params.action.trim());
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.objCursor) qs.set('objCursor', params.objCursor);
+  if (params?.addrCursor) qs.set('addrCursor', params.addrCursor);
+  if (params?.rowOffset !== undefined) qs.set('rowOffset', String(params.rowOffset));
+
+  const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/history${queryStr}`, {
+    cache: 'no-store',
+  });
+  const data = await parseApiJsonResponse(res, 'fetch account history');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to load transaction history');
+  }
+  const normalized = normalizeHistoryPanelData(data);
+  if (!normalized) {
+    throw new Error('Invalid history response payload');
+  }
+  return normalized;
+}

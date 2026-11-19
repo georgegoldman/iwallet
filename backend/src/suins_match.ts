@@ -513,8 +513,9 @@ export async function listOnChainPlatformUsers(params?: {
 }
 
 /**
- * Resolves a `@username`, bare `username`, or `.iwallet.sui` / `.sui` name strictly on-chain.
- * Never falls back to un-on-chain database records.
+ * Resolves a `@username`, bare `username`, or `.iwallet.sui` / `.sui` name strictly on-chain
+ * under `<label>.iwallet.sui`. Never falls back to unrelated public `<label>.sui` domains
+ * or un-on-chain database records.
  */
 export async function resolvePlatformRecipient(
   rawRecipient: string,
@@ -526,36 +527,35 @@ export async function resolvePlatformRecipient(
   const clean = rawRecipient.trim();
   const label = extractSpokenLabel(clean);
   const cleanedLower = clean.toLowerCase().replace(/^@+/, '');
-  const candidateDomain =
-    cleanedLower.endsWith(`.${PLATFORM_PARENT}`)
-      ? cleanedLower
-      : cleanedLower.endsWith('.sui')
-      ? !cleanedLower.slice(0, -4).includes('.') && label
-        ? `${label}.${PLATFORM_PARENT}`
-        : cleanedLower
-      : label
+  const candidateDomain = cleanedLower.endsWith(`.${PLATFORM_PARENT}`)
+    ? cleanedLower
+    : label
       ? `${label}.${PLATFORM_PARENT}`
-      : cleanedLower;
+      : `${cleanedLower}.${PLATFORM_PARENT}`;
 
   const resolveFn =
     options?.resolveFn ??
     (async (domain: string) => {
       const { resolveSuiNSName } = await import('./iwallet_zk.js');
-      return resolveSuiNSName(domain);
+      return resolveSuiNSName(domain, { allowExternalSuiFallback: false });
     });
 
-  const exact = await resolveFn(clean);
+  const exact = await resolveFn(candidateDomain);
   if (exact?.found && isValidNonZeroAddress(exact.targetAddress)) {
     const resolvedDomain = (exact.name || candidateDomain).trim().toLowerCase();
-    const resolvedLabel = extractSpokenLabel(resolvedDomain) || label;
-    return {
-      status: 'exact_onchain',
-      label: resolvedLabel,
-      domain: resolvedDomain,
-      targetAddress: exact.targetAddress.trim(),
-      isIWalletVault: Boolean(exact.isIWalletVault),
-      spelled: spellOutUsername(resolvedLabel, resolvedDomain),
-    };
+    // Strict guardrail: recipient handle resolution must be a verified `.iwallet.sui` subdomain,
+    // never an unrelated top-level `<label>.sui` domain.
+    if (resolvedDomain.endsWith(`.${PLATFORM_PARENT}`)) {
+      const resolvedLabel = extractSpokenLabel(resolvedDomain) || label;
+      return {
+        status: 'exact_onchain',
+        label: resolvedLabel,
+        domain: resolvedDomain,
+        targetAddress: exact.targetAddress.trim(),
+        isIWalletVault: Boolean(exact.isIWalletVault),
+        spelled: spellOutUsername(resolvedLabel, resolvedDomain),
+      };
+    }
   }
 
   const fuzzyMatches = await findPlatformNameMatches(clean, 3, {

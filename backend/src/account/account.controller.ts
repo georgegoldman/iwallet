@@ -1,9 +1,12 @@
 import { Body, Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
 import {
   fetchOnChainIWalletForAddress,
+  findIWalletAgentStrict,
   onboardGooglePasskeyUser,
   resolveSuiNSName,
 } from '../index.js';
+import { fetchIWalletOnChainHistory } from './onchain-history.js';
+import { extractSpokenLabel } from '../suins_match.js';
 import { getLatestIWalletAgentForUser, getProtocolObjectId } from '../db.js';
 import {
   getUserAgentVoiceIdentity,
@@ -33,6 +36,7 @@ import {
 import { AuthService } from '../auth/auth.service.js';
 import { requireUser } from '../auth/user-context.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
+import { bindUnassignedMemoriesToOnboardedAgent } from '../memory/memory.store.js';
 import { type ExecutionReceipt } from '../agent/receipts.js';
 
 @Controller('api')
@@ -283,6 +287,14 @@ export class AccountController {
         ).catch(() => {});
       }
 
+      if (!forceNew && onboarded.iwalletIdentityId && onboarded.passkeyAddress) {
+        await bindUnassignedMemoriesToOnboardedAgent({
+          newAgentIdentityId: onboarded.iwalletIdentityId,
+          passkeyAddress: onboarded.passkeyAddress,
+          gmail: onboarded.gmail,
+        }).catch(() => {});
+      }
+
       this.auth.invalidateUserResolutionCache(user.gmail);
       // Issue a fresh 30-day backend session bound to the new passkeyAddress + iwalletIdentityId
       const refreshedSession = await this.auth.issueSessionForUser({
@@ -498,6 +510,102 @@ export class AccountController {
         holdings,
         activePolicy: ctx.onChain.activePolicy,
         coinPolicies,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Fetches scrollable, numbered on-chain history rows for the authenticated user's own
+   * `IIdentityV2` vault (default) or any verified `@username` / `<name>.iwallet.sui` / `0x...` target.
+   */
+  @Get('account/history')
+  async getAccountHistory(
+    @Query('target') rawTarget?: string,
+    @Query('protocol') protocol?: string,
+    @Query('action') action?: string,
+    @Query('limit') rawLimit?: string,
+    @Query('objCursor') objCursor?: string,
+    @Query('addrCursor') addrCursor?: string,
+    @Query('rowOffset') rawRowOffset?: string
+  ) {
+    try {
+      const user = requireUser();
+      const ownAgent = await findIWalletAgentStrict(
+        user.address || user.agentId || user.gmail
+      ).catch(() => null);
+      const ownIdentityId = (ownAgent?.identity_id || user.agentId || '').trim();
+      const ownSuins = (ownAgent?.suins_name || '').trim() || null;
+
+      const targetClean = (rawTarget || '').trim();
+      let resolvedId = '';
+      let resolvedSuins: string | null = null;
+      let resolvedHandle: string | null = null;
+
+      if (!targetClean || targetClean.toLowerCase() === 'me' || targetClean.toLowerCase() === 'self') {
+        resolvedId = ownIdentityId;
+        resolvedSuins = ownSuins;
+        if (!resolvedId) {
+          const ctx = await requireVerifiedOwnedAccount().catch(() => null);
+          if (ctx?.identityId) {
+            resolvedId = ctx.identityId;
+            resolvedSuins = ctx.currentSuins || null;
+          }
+        }
+        if (!resolvedId) {
+          throw new Error(
+            'Complete Passkey onboarding first before viewing your iWallet transaction history.'
+          );
+        }
+        if (resolvedSuins) {
+          resolvedHandle = `@${extractSpokenLabel(resolvedSuins)}`;
+        }
+      } else if (/^0x[0-9a-fA-F]{16,}$/.test(targetClean)) {
+        resolvedId = targetClean;
+      } else {
+        const cleanNoAt = targetClean.replace(/^@+/, '').trim().toLowerCase();
+        const candidateDomain = cleanNoAt.endsWith('.sui')
+          ? cleanNoAt
+          : `${extractSpokenLabel(cleanNoAt)}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+        const resolved = await resolveSuiNSName(candidateDomain).catch(() => null);
+        if (!resolved?.found || !resolved.targetAddress) {
+          throw new Error(
+            `No verified on-chain iWallet user found for "${targetClean}" (${candidateDomain}).`
+          );
+        }
+        resolvedId = resolved.targetAddress;
+        resolvedSuins = (resolved.name || candidateDomain).toLowerCase();
+        resolvedHandle = `@${extractSpokenLabel(resolvedSuins)}`;
+      }
+
+      const parsedLimit = rawLimit ? Number(rawLimit) : undefined;
+      const history = await fetchIWalletOnChainHistory({
+        identityId: resolvedId,
+        fetchAll: parsedLimit === undefined || !Number.isFinite(parsedLimit),
+        limit: parsedLimit && Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+        protocol: protocol ? String(protocol) : undefined,
+        action: action ? String(action) : undefined,
+        objCursor: objCursor ? String(objCursor) : undefined,
+        addrCursor: addrCursor ? String(addrCursor) : undefined,
+        rowOffset: rawRowOffset && Number.isFinite(Number(rawRowOffset)) ? Number(rawRowOffset) : 0,
+      });
+
+      const isSelf = Boolean(
+        ownIdentityId && ownIdentityId.toLowerCase() === resolvedId.toLowerCase()
+      );
+      const finalSuins = resolvedSuins || history.subjectSuinsName || (isSelf ? ownSuins : null);
+      const finalHandle =
+        resolvedHandle ||
+        history.subjectHandle ||
+        (finalSuins ? `@${extractSpokenLabel(finalSuins)}` : null);
+
+      return {
+        ok: true,
+        isSelf,
+        handle: finalHandle,
+        suinsName: finalSuins,
+        ...history,
       };
     } catch (err) {
       this.toBadRequest(err);

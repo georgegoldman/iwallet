@@ -20,7 +20,6 @@ const MATRIX_COLUMNS: MatrixColumn[] = [
       { label: 'Voice Sphere (/voice)', href: '#voice-chat' },
       { label: 'Conversational Chat (/chat)', href: '#voice-chat' },
       { label: '@username.iwallet.sui', href: '#identity' },
-      { label: 'Stage Slush Funds', href: '#payments' },
       { label: 'Live Balances & Receipts', href: '#payments' },
     ],
   },
@@ -39,8 +38,7 @@ const MATRIX_COLUMNS: MatrixColumn[] = [
     links: [
       { label: 'Spending Budget Calibration', href: '#guardrails' },
       { label: 'Multi-Coin Per-Asset Caps', href: '#guardrails' },
-      { label: 'Autonomous Mysten Seal', href: '#autonomous-mcp' },
-      { label: 'What is .iwallet-key.json', href: '#iwallet-key-json' },
+      { label: 'Mysten Seal', href: '#autonomous-mcp' },
       { label: 'Export & Import Backup', href: '#export-import' },
     ],
   },
@@ -212,7 +210,7 @@ export default function DocumentationPage() {
           align-items: flex-end;
           justify-content: space-between;
           gap: 32px;
-          margin-top: -12px;
+          margin-top: -44px;
           padding-bottom: 64px;
         }
         .doc-hero-headline {
@@ -603,7 +601,7 @@ export default function DocumentationPage() {
             flex-direction: column;
             align-items: flex-start;
             gap: 22px;
-            margin-top: 0;
+            margin-top: -8px;
             padding-bottom: 40px;
           }
           .doc-matrix {
@@ -919,11 +917,11 @@ export default function DocumentationPage() {
             </div>
           </section>
 
-          {/* Section 6: Guardrails & Autonomous Seal Execution (Security Sub-Section) */}
+          {/* Section 6: Guardrails & Mysten Seal Execution (Security Sub-Section) */}
           <section id="guardrails" className="doc-section">
             <div className="doc-section-rail">
               <span className="doc-section-kicker">06 · Security Layer</span>
-              <h2 className="doc-section-title">Guardrails &amp; Autonomous Seal</h2>
+              <h2 className="doc-section-title">Guardrails &amp; Mysten Seal</h2>
             </div>
             <div className="doc-section-body">
               <p>

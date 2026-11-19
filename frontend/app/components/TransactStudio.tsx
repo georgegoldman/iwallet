@@ -6,6 +6,9 @@ import { useRouter } from 'next/navigation';
 import { Transaction } from '@mysten/sui/transactions';
 import RustThreeOrb from './RustThreeOrb';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
+import AgentMemoryPanel from './AgentMemoryPanel';
+import HistoryRowsPanel from './HistoryRowsPanel';
+import SpatialConversationStage from './SpatialConversationStage';
 import {
   ActivePolicySummary,
   CoinPolicySummary,
@@ -17,6 +20,7 @@ import {
   executeAccountAssetSweep,
   executePendingZkIntent,
   executePolicyBudgetUpdate,
+  fetchAccountHistory,
   fetchAccountHoldings,
   fetchAccountPasskeyChallenge,
   fetchPlatformUsers,
@@ -54,6 +58,15 @@ import {
 import { backendFetch, storeSession } from '../lib/backendFetch';
 import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCalibration';
 import BudgetCalibrationFader from './BudgetCalibrationFader';
+import {
+  buildActiveHistoryContext,
+  filterHistoryRows,
+  matchActiveHistoryVoiceCommand,
+  normalizeHistoryPanelData,
+  type HistoryFilterTab,
+  type HistoryPanelData,
+} from '../lib/historyVoiceCommands';
+import { useGeminiLiveVoice } from '../lib/useGeminiLiveVoice';
 
 interface ServerStatus {
   authArchitecture?: string;
@@ -237,10 +250,13 @@ interface AgentPortfolioData {
 }
 
 interface ChatMessage {
+  id?: string;
   role: 'user' | 'agent';
   text: string;
   steps?: ToolStep[];
   receipts?: ExecutionReceipt[];
+  animateReveal?: boolean;
+  fromLiveTool?: boolean;
 }
 
 function shortAddr(a?: string): string {
@@ -645,6 +661,7 @@ const ComposerBar = React.memo(function ComposerBar({
   onStartVoice,
   onSendPrompt,
   isAuthenticated,
+  isLiveActive,
 }: {
   audioPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   requestingAudio: boolean;
@@ -652,6 +669,7 @@ const ComposerBar = React.memo(function ComposerBar({
   onStartVoice: () => void;
   onSendPrompt: (text: string) => void;
   isAuthenticated: boolean;
+  isLiveActive?: boolean;
 }) {
   const [chatInput, setChatInput] = useState('');
   const [fileComingSoon, setFileComingSoon] = useState(false);
@@ -1153,9 +1171,18 @@ const ComposerBar = React.memo(function ComposerBar({
             width: 40,
             height: 40,
             borderRadius: '50%',
-            background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-            border: '1px solid rgba(255, 214, 165, 0.5)',
-            boxShadow: '0 0 22px rgba(255, 122, 0, 0.6)',
+            background:
+              !chatInput.trim() && isLiveActive
+                ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+                : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+            border:
+              !chatInput.trim() && isLiveActive
+                ? '1px solid rgba(110, 231, 183, 0.75)'
+                : '1px solid rgba(255, 214, 165, 0.5)',
+            boxShadow:
+              !chatInput.trim() && isLiveActive
+                ? '0 0 22px rgba(16, 185, 129, 0.65)'
+                : '0 0 22px rgba(255, 122, 0, 0.6)',
             color: '#ffffff',
             display: 'flex',
             alignItems: 'center',
@@ -1166,14 +1193,16 @@ const ComposerBar = React.memo(function ComposerBar({
           }}
           title={
             chatInput.trim()
-              ? 'Send'
+              ? 'Send (OpenAI Tool Engine)'
+              : isLiveActive
+              ? 'Gemini Live Active — Click to End Live Voice'
               : audioPermission !== 'granted'
               ? 'Authorize Audio'
-              : 'Speak'
+              : 'Start Gemini Live Voice'
           }
         >
           <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
-            {chatInput.trim() ? 'arrow_upward' : 'mic'}
+            {chatInput.trim() ? 'arrow_upward' : isLiveActive ? 'graphic_eq' : 'mic'}
           </span>
         </button>
       </div>
@@ -1578,6 +1607,20 @@ export default function TransactStudio({
   const [copiedReceiptField, setCopiedReceiptField] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
+  // Scrollable User History Rows & Detail Panel State (Hides 3D Orb While Open)
+  const [historyPanelOpen, setHistoryPanelOpen] = useState(false);
+  const [historyPanelData, setHistoryPanelData] = useState<HistoryPanelData | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [selectedHistoryDigest, setSelectedHistoryDigest] = useState<string | null>(null);
+  const [historyCategoryFilter, setHistoryCategoryFilter] = useState<HistoryFilterTab>('all');
+  const [historySearchQuery, setHistorySearchQuery] = useState<string>('');
+  const [historyTargetQuery, setHistoryTargetQuery] = useState<string>('');
+
+  const [liveOutputText, setLiveOutputText] = useState<string>('');
+  const isLiveActiveRef = useRef(false);
+
   const aiStateRef = useRef(aiState);
   aiStateRef.current = aiState;
   const userRecordsHydratedRef = useRef(false);
@@ -1683,16 +1726,18 @@ export default function TransactStudio({
         if (savedMsgs) {
           const parsed = JSON.parse(savedMsgs);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const cleaned = parsed.filter(
-              (m: ChatMessage) =>
-                m &&
-                typeof m.text === 'string' &&
-                !m.text.includes('Unfortunately, I\'m still encountering issues') &&
-                !m.text.includes('persistent authentication problem') &&
-                !m.text.includes('It seems I\'m unable to process the transaction') &&
-                !m.text.includes('still experiencing issues with processing') &&
-                !m.text.includes('Authenticated as ')
-            );
+            const cleaned = parsed
+              .filter(
+                (m: ChatMessage) =>
+                  m &&
+                  typeof m.text === 'string' &&
+                  !m.text.includes('Unfortunately, I\'m still encountering issues') &&
+                  !m.text.includes('persistent authentication problem') &&
+                  !m.text.includes('It seems I\'m unable to process the transaction') &&
+                  !m.text.includes('still experiencing issues with processing') &&
+                  !m.text.includes('Authenticated as ')
+              )
+              .map((m: ChatMessage) => ({ ...m, animateReveal: false }));
             setMessages(cleaned);
           }
         }
@@ -1726,7 +1771,8 @@ export default function TransactStudio({
   useEffect(() => {
     if (typeof window === 'undefined' || !sessionStorageHydratedRef.current) return;
     try {
-      sessionStorage.setItem('iwallet_messages', JSON.stringify(messages));
+      const serializable = messages.map(({ animateReveal: _anim, fromLiveTool: _live, ...rest }) => rest);
+      sessionStorage.setItem('iwallet_messages', JSON.stringify(serializable));
     } catch {
       // ignore
     }
@@ -2953,6 +2999,10 @@ export default function TransactStudio({
     setPendingZkIntents([]);
     setIntentProveError(null);
     setAccountModalOpen(false);
+    setHistoryPanelOpen(false);
+    setHistoryPanelData(null);
+    setSelectedHistoryDigest(null);
+    stopLiveSessionRef.current?.();
     router.replace('/');
   }
 
@@ -3346,7 +3396,11 @@ export default function TransactStudio({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveUserAddress, onlyMyAddress, activeDrawer]);
 
-  function speakLadyVoice(text: string) {
+  function speakLadyVoice(text: string, forceBrowserTts = false) {
+    // When a continuous Gemini Live audio stream is active, native 24kHz audio handles voice output
+    if (isLiveActiveRef.current && !forceBrowserTts) {
+      return;
+    }
     if (!ttsEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       setAiState('idle');
       return;
@@ -3472,7 +3526,10 @@ export default function TransactStudio({
       });
       const data = await res.json();
       if (data.error) {
-        setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${data.error}` }]);
+        setMessages((prev) => [
+          ...prev,
+          { role: 'agent', text: `Error: ${data.error}`, animateReveal: true },
+        ]);
         setAiState('idle');
       } else {
         const recs: ExecutionReceipt[] = Array.isArray(data.receipts) ? data.receipts : [];
@@ -3484,7 +3541,13 @@ export default function TransactStudio({
         }
         setMessages((prev) => [
           ...prev,
-          { role: 'agent', text: data.reply, steps: data.steps || [], receipts: recs },
+          {
+            role: 'agent',
+            text: data.reply,
+            steps: data.steps || [],
+            receipts: recs,
+            animateReveal: true,
+          },
         ]);
         await fetchMarketFeed();
         await fetchAgentPortfolio();
@@ -3537,6 +3600,92 @@ export default function TransactStudio({
     return handleDirectCurveTrade(action, token);
   }
 
+  async function loadHistorySilent(targetOverride?: string) {
+    if (!authSession) {
+      startGoogleOAuthRedirect().catch((err) =>
+        alert(err instanceof Error ? err.message : String(err))
+      );
+      return;
+    }
+    const cleanTarget = (targetOverride ?? '').trim();
+    setHistoryPanelOpen(true);
+    setHistoryLoading(true);
+    setHistoryError(null);
+    setHistoryTargetQuery(cleanTarget);
+    setSelectedHistoryDigest(null);
+    setHistoryCategoryFilter('all');
+    setHistorySearchQuery('');
+    if (latestReceipt?.title?.startsWith('On-Chain iWallet History')) {
+      setLatestReceipt(null);
+    }
+    try {
+      const panel = await fetchAccountHistory({
+        target: cleanTarget || undefined,
+      });
+      setHistoryPanelData(panel);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Unable to load history rows');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function loadMoreHistorySilent() {
+    if (!historyPanelData?.hasMoreOnChain || !historyPanelData.nextCursor || historyLoadingMore) {
+      return;
+    }
+    setHistoryLoadingMore(true);
+    setHistoryError(null);
+    try {
+      const more = await fetchAccountHistory({
+        target: historyTargetQuery || undefined,
+        objCursor: historyPanelData.nextCursor.objCursor,
+        addrCursor: historyPanelData.nextCursor.addrCursor,
+        rowOffset: historyPanelData.transactions.length,
+      });
+      setHistoryPanelData((prev) => {
+        if (!prev) return more;
+        const existingDigests = new Set(prev.transactions.map((r) => r.digest));
+        const appended = more.transactions.filter((r) => !existingDigests.has(r.digest));
+        const merged = [...prev.transactions, ...appended].map((r, idx) => ({
+          ...r,
+          rowNumber: idx + 1,
+        }));
+        return {
+          ...prev,
+          transactions: merged,
+          returnedCount: merged.length,
+          totalFetched: prev.totalFetched + appended.length,
+          hasMoreOnChain: more.hasMoreOnChain,
+          nextCursor: more.nextCursor,
+        };
+      });
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Unable to load older history rows');
+    } finally {
+      setHistoryLoadingMore(false);
+    }
+  }
+
+  function handleCloseHistoryPanel() {
+    setHistoryPanelOpen(false);
+    setSelectedHistoryDigest(null);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (aiStateRef.current === 'speaking') {
+      setAiState('idle');
+    }
+  }
+
+  function handleToggleHistoryHeader() {
+    if (historyPanelOpen) {
+      handleCloseHistoryPanel();
+      return;
+    }
+    void loadHistorySilent('');
+  }
+
   async function sendVoiceOrChatPrompt(text: string) {
     if (!text.trim()) return;
     if (!effectiveUserAddress) {
@@ -3549,7 +3698,46 @@ export default function TransactStudio({
     const wakeMatch = normalizeSpokenAgentWakeCall(text);
     const effectiveText = wakeMatch.normalizedText || text.trim();
 
+    // Fast-path (<5ms): handle direct voice/text row selection & navigation when History Panel is open
+    if (historyPanelOpen && historyPanelData && !pendingConfirmation) {
+      const visibleRows = filterHistoryRows(
+        historyPanelData.transactions,
+        historyCategoryFilter,
+        historySearchQuery
+      );
+      const localHistoryCmd = matchActiveHistoryVoiceCommand(effectiveText, {
+        rows: historyPanelData.transactions,
+        visibleRows,
+        selectedDigest: selectedHistoryDigest,
+      });
+      if (localHistoryCmd) {
+        setLiveTranscript('');
+        setMessages((prev) => [
+          ...prev,
+          { role: 'user', text: effectiveText },
+          { role: 'agent', text: localHistoryCmd.spokenReply, animateReveal: true },
+        ]);
+        if (localHistoryCmd.type === 'select_row') {
+          setSelectedHistoryDigest(localHistoryCmd.row.digest);
+        } else if (localHistoryCmd.type === 'back_to_list') {
+          setSelectedHistoryDigest(null);
+        } else if (localHistoryCmd.type === 'close_panel') {
+          setHistoryPanelOpen(false);
+          setSelectedHistoryDigest(null);
+        } else if (localHistoryCmd.type === 'filter_category') {
+          setHistoryCategoryFilter(localHistoryCmd.category);
+          setSelectedHistoryDigest(null);
+        }
+        speakLadyVoice(localHistoryCmd.spokenReply);
+        return;
+      }
+    }
+
     const activePendingConfirm = pendingConfirmation;
+    const activeHistoryContext =
+      historyPanelOpen && historyPanelData
+        ? buildActiveHistoryContext(historyPanelData, selectedHistoryDigest)
+        : undefined;
     const recentHistory = messages
       .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
       .slice(-10)
@@ -3558,6 +3746,7 @@ export default function TransactStudio({
         content: m.text.trim(),
       }));
 
+    setLiveTranscript('');
     setMessages((prev) => [...prev, { role: 'user', text: effectiveText }]);
     setAiState('thinking');
     setVoiceStatus(
@@ -3574,13 +3763,17 @@ export default function TransactStudio({
           message: effectiveText,
           history: recentHistory,
           pendingConfirmation: activePendingConfirm || undefined,
+          activeHistoryContext,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
         }),
       });
       const data = await res.json();
       if (data.error) {
-        setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${data.error}` }]);
+        setMessages((prev) => [
+          ...prev,
+          { role: 'agent', text: `Error: ${data.error}`, animateReveal: true },
+        ]);
         setAiState('idle');
       } else {
         if (data.policyId) setSyncedPolicyId(data.policyId);
@@ -3588,6 +3781,50 @@ export default function TransactStudio({
         if (recs.length > 0) {
           setLatestReceipt(recs[recs.length - 1]);
         }
+
+        const incomingHistPanel = data.historyPanel
+          ? normalizeHistoryPanelData(data.historyPanel)
+          : null;
+        if (incomingHistPanel) {
+          setHistoryPanelData(incomingHistPanel);
+          setHistoryTargetQuery(
+            incomingHistPanel.isSelf
+              ? ''
+              : incomingHistPanel.handle || incomingHistPanel.suinsName || incomingHistPanel.identityId
+          );
+          setHistoryCategoryFilter('all');
+          setHistorySearchQuery('');
+          setHistoryError(null);
+          setHistoryPanelOpen(true);
+          if (latestReceipt?.title?.startsWith('On-Chain iWallet History')) {
+            setLatestReceipt(null);
+          }
+          if (typeof data.selectedHistoryRow === 'number') {
+            const matched = incomingHistPanel.transactions.find(
+              (r) => r.rowNumber === data.selectedHistoryRow
+            );
+            setSelectedHistoryDigest(matched ? matched.digest : null);
+          } else {
+            setSelectedHistoryDigest(null);
+          }
+        } else if (typeof data.selectedHistoryRow === 'number' && historyPanelData) {
+          const matched = historyPanelData.transactions.find(
+            (r) => r.rowNumber === data.selectedHistoryRow
+          );
+          if (matched) {
+            setSelectedHistoryDigest(matched.digest);
+            setHistoryPanelOpen(true);
+          }
+        } else if (
+          (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) ||
+          (data.pendingConfirmation && data.pendingConfirmation.domain) ||
+          recs.length > 0
+        ) {
+          // A new confirmation or transaction receipt arrived — reveal stage & orb
+          setHistoryPanelOpen(false);
+          setSelectedHistoryDigest(null);
+        }
+
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
           setPendingConfirmation(null);
@@ -3598,7 +3835,13 @@ export default function TransactStudio({
         }
         setMessages((prev) => [
           ...prev,
-          { role: 'agent', text: data.reply, steps: data.steps || [], receipts: recs },
+          {
+            role: 'agent',
+            text: data.reply,
+            steps: data.steps || [],
+            receipts: recs,
+            animateReveal: true,
+          },
         ]);
         fetchMarketFeed();
         fetchAgentPortfolio();
@@ -3798,10 +4041,191 @@ export default function TransactStudio({
     recognition.start();
   }
 
+  const activeHistoryContextForLive = React.useMemo(
+    () =>
+      historyPanelOpen && historyPanelData
+        ? buildActiveHistoryContext(historyPanelData, selectedHistoryDigest)
+        : null,
+    [historyPanelOpen, historyPanelData, selectedHistoryDigest]
+  );
+
+  const {
+    liveAvailable,
+    isLiveActive,
+    isConnecting: isLiveConnecting,
+    isMuted: isLiveMuted,
+    micLevel,
+    liveError,
+    startLiveSession,
+    stopLiveSession,
+    toggleMute: toggleLiveMute,
+  } = useGeminiLiveVoice({
+    volumePct: lumaVolume,
+    ttsEnabled,
+    activeHistoryContext: activeHistoryContextForLive,
+    pendingConfirmation,
+    onAiStateChange: setAiState,
+    onStatusText: setVoiceStatus,
+    onInputTranscript: (txt, isFinal) => {
+      if (isFinal && txt.trim()) {
+        setLiveTranscript('');
+        setMessages((prev) => [...prev, { role: 'user', text: txt.trim() }]);
+      } else {
+        setLiveTranscript(txt);
+      }
+    },
+    onOutputTranscript: (txt, isFinal) => {
+      setLiveOutputText(txt);
+      if (isFinal && txt.trim()) {
+        const finalAgentText = txt.trim();
+        setMessages((prev) => {
+          const lastIdx = prev.length - 1;
+          const last = prev[lastIdx];
+          if (last && last.role === 'agent' && last.fromLiveTool) {
+            const updated = [...prev];
+            updated[lastIdx] = {
+              ...last,
+              text: finalAgentText,
+              fromLiveTool: false,
+              animateReveal: false,
+            };
+            return updated;
+          }
+          return [...prev, { role: 'agent', text: finalAgentText, animateReveal: false }];
+        });
+        setLiveOutputText('');
+      }
+    },
+    onTurnArtifacts: (payload) => {
+      if (payload.policyId) setSyncedPolicyId(payload.policyId);
+      const recs: ExecutionReceipt[] = Array.isArray(payload.receipts) ? payload.receipts : [];
+      if (recs.length > 0) {
+        setLatestReceipt(recs[recs.length - 1]);
+      }
+
+      const incomingHistPanel = payload.historyPanel
+        ? normalizeHistoryPanelData(payload.historyPanel)
+        : null;
+      if (incomingHistPanel) {
+        setHistoryPanelData(incomingHistPanel);
+        setHistoryTargetQuery(
+          incomingHistPanel.isSelf
+            ? ''
+            : incomingHistPanel.handle ||
+                incomingHistPanel.suinsName ||
+                incomingHistPanel.identityId
+        );
+        setHistoryCategoryFilter('all');
+        setHistorySearchQuery('');
+        setHistoryError(null);
+        setHistoryPanelOpen(true);
+        if (latestReceipt?.title?.startsWith('On-Chain iWallet History')) {
+          setLatestReceipt(null);
+        }
+        if (typeof payload.selectedHistoryRow === 'number') {
+          const matched = incomingHistPanel.transactions.find(
+            (r) => r.rowNumber === payload.selectedHistoryRow
+          );
+          setSelectedHistoryDigest(matched ? matched.digest : null);
+        } else {
+          setSelectedHistoryDigest(null);
+        }
+      } else if (typeof payload.selectedHistoryRow === 'number' && historyPanelData) {
+        const matched = historyPanelData.transactions.find(
+          (r) => r.rowNumber === payload.selectedHistoryRow
+        );
+        if (matched) {
+          setSelectedHistoryDigest(matched.digest);
+          setHistoryPanelOpen(true);
+        }
+      } else if (
+        (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) ||
+        (payload.pendingConfirmation && payload.pendingConfirmation.domain) ||
+        recs.length > 0
+      ) {
+        setHistoryPanelOpen(false);
+        setSelectedHistoryDigest(null);
+      }
+
+      if (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) {
+        enqueuePendingZkIntents(payload.pendingZkIntents);
+        setPendingConfirmation(null);
+      } else if (payload.pendingConfirmation && payload.pendingConfirmation.domain) {
+        setPendingConfirmation(payload.pendingConfirmation);
+      } else {
+        setPendingConfirmation(null);
+      }
+
+      if (recs.length > 0 || (payload.steps && payload.steps.length > 0)) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'agent',
+            text: payload.reply,
+            steps: payload.steps || [],
+            receipts: recs,
+            animateReveal: true,
+            fromLiveTool: true,
+          },
+        ]);
+      }
+
+      fetchMarketFeed();
+      fetchAgentPortfolio();
+
+      if (payload.pendingDeposit && effectiveUserAddress) {
+        void executeAmbientDepositToIWallet(
+          String(payload.pendingDeposit.asset || 'SUI'),
+          String(payload.pendingDeposit.amount || '0.1')
+        );
+      }
+    },
+    onHistoryNav: (nav) => {
+      if (nav.action === 'close_panel') {
+        setHistoryPanelOpen(false);
+        setSelectedHistoryDigest(null);
+      } else if (nav.action === 'back_to_list') {
+        setSelectedHistoryDigest(null);
+      } else if (nav.action === 'filter_category' && nav.category) {
+        setHistoryCategoryFilter(nav.category);
+        setSelectedHistoryDigest(null);
+      } else if (nav.action === 'select_row' && typeof nav.rowNumber === 'number' && historyPanelData) {
+        const matched = historyPanelData.transactions.find((r) => r.rowNumber === nav.rowNumber);
+        if (matched) {
+          setSelectedHistoryDigest(matched.digest);
+          setHistoryPanelOpen(true);
+        }
+      }
+    },
+  });
+
+  isLiveActiveRef.current = isLiveActive;
+  const stopLiveSessionRef = useRef<(() => void) | null>(null);
+  stopLiveSessionRef.current = stopLiveSession;
+
+  async function handleVoiceTrigger() {
+    if (isLiveActive) {
+      stopLiveSession();
+      return;
+    }
+    if (audioPermission !== 'granted') {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        setVoiceStatus('Please authorize microphone access in your browser to use audio.');
+        return;
+      }
+    }
+    const startedLive = await startLiveSession();
+    if (!startedLive) {
+      // Graceful fallback when GEMINI_API_KEY is not yet configured in backend/.env
+      await startVoiceRecognition();
+    }
+  }
+
   const sendPromptRef = useRef(sendVoiceOrChatPrompt);
   sendPromptRef.current = sendVoiceOrChatPrompt;
-  const startVoiceRef = useRef(startVoiceRecognition);
-  startVoiceRef.current = startVoiceRecognition;
+  const startVoiceRef = useRef(handleVoiceTrigger);
+  startVoiceRef.current = handleVoiceTrigger;
   const requestAudioRef = useRef(requestAudioPermission);
   requestAudioRef.current = requestAudioPermission;
 
@@ -3809,14 +4233,46 @@ export default function TransactStudio({
     sendPromptRef.current(text);
   }, []);
   const stableStartVoice = useCallback(() => {
-    startVoiceRef.current();
+    void startVoiceRef.current();
   }, []);
   const stableRequestAudio = useCallback(() => requestAudioRef.current(), []);
   const handleDismissReceipt = useCallback(() => setLatestReceipt(null), []);
   const handleOpenMarketDrawer = useCallback(() => setActiveDrawer('market'), []);
+  const handleClearConversationStage = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setMessages([]);
+    setLiveTranscript('');
+    setLiveOutputText('');
+    setPendingConfirmation(null);
+    setLatestReceipt(null);
+    setAiState('idle');
+    try {
+      sessionStorage.removeItem('iwallet_messages');
+      sessionStorage.removeItem('iwallet_latest_receipt');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const standaloneReceipt = React.useMemo(() => {
+    if (!latestReceipt) return null;
+    const targetDigest = latestReceipt.transactions?.[0]?.digest;
+    const alreadyInline = messages.some(
+      (m) =>
+        Array.isArray(m.receipts) &&
+        m.receipts.some((r) =>
+          targetDigest
+            ? r.transactions?.[0]?.digest === targetDigest
+            : r.title === latestReceipt.title && r.timestamp === latestReceipt.timestamp
+        )
+    );
+    return alreadyInline ? null : latestReceipt;
+  }, [latestReceipt, messages]);
 
   const latestAgentMessage =
-    [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
+    liveOutputText || [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
 
   const filteredTokens = tokens.filter((t) => {
     if (!onlyMyAddress) return true;
@@ -4419,11 +4875,42 @@ export default function TransactStudio({
           </svg>
         </div>
 
-        {/* Right: Docs & Google Account & On-Chain Verified IIdentityV2 */}
+        {/* Right: History, Docs & Google Account & On-Chain Verified IIdentityV2 */}
         <div
           className="luma-header-actions"
           style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}
         >
+          {authSession && verifiedIdentityId && (
+            <button
+              type="button"
+              onClick={handleToggleHistoryHeader}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                background: historyPanelOpen
+                  ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.32) 0%, rgba(224, 79, 0, 0.28) 100%)'
+                  : 'rgba(15, 23, 42, 0.5)',
+                border: historyPanelOpen
+                  ? '1px solid rgba(255, 165, 90, 0.65)'
+                  : '1px solid rgba(255, 255, 255, 0.16)',
+                color: historyPanelOpen ? '#fff7ed' : 'rgba(255, 247, 237, 0.88)',
+                padding: '8px 13px',
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: historyPanelOpen ? 700 : 500,
+                cursor: 'pointer',
+                backdropFilter: 'blur(8px)',
+              }}
+              title={
+                historyPanelOpen
+                  ? 'Close History & return to 3D orb'
+                  : 'Pull up scrollable history rows (silent)'
+              }
+            >
+              <span>{historyPanelOpen ? '✕ History' : 'History'}</span>
+            </button>
+          )}
           <Link
             href="/doc"
             className="luma-docs-pill"
@@ -4514,58 +5001,74 @@ export default function TransactStudio({
 
       {/* =========================================================
           SINGLE ULTRA-MINIMALISTIC VIEW
-          Interactive 3D Chromatic Energy Morph + Single Minimal Pill Input
+          Spatial Corner-Orb Conversation Stage + Single Minimal Pill Input
          ========================================================= */}
       <main
         className="luma-main"
         style={{
           flex: 1,
           width: '100%',
-          maxWidth: 640,
+          maxWidth: historyPanelOpen ? 680 : 980,
           margin: '0 auto',
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
           alignItems: 'center',
           gap: 12,
-          padding: '8px 24px 28px',
+          padding: isMobile ? '6px 14px 20px' : '8px 28px 28px',
           boxSizing: 'border-box',
           minHeight: 0,
+          transition: 'max-width 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
-        {/* Center: Scrollable region so orb + subtitle + receipt card never clip or overlap composer */}
+        {/* Center: When History shows, 3D orb disappears and HistoryRowsPanel fills the stage */}
         <div
           className="luma-center-scroll"
           style={{
             flex: 1,
             width: '100%',
             minHeight: 0,
-            overflowY: 'auto',
-            overflowX: 'hidden',
+            overflow: 'hidden',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            padding: '4px 10px 10px',
+            padding: historyPanelOpen ? '4px 10px 10px' : '0',
             boxSizing: 'border-box',
           }}
         >
-          <div
-            style={{
-              marginTop: 'auto',
-              marginBottom: 'auto',
-              width: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              textAlign: 'center',
-              gap: isMobile ? 10 : 12,
-            }}
-          >
-            <RustThreeOrb
+          {historyPanelOpen ? (
+            <HistoryRowsPanel
+              panel={historyPanelData}
+              loading={historyLoading}
+              loadingMore={historyLoadingMore}
+              error={historyError}
+              selectedDigest={selectedHistoryDigest}
+              categoryFilter={historyCategoryFilter}
+              searchQuery={historySearchQuery}
               aiState={aiState}
-              size={isMobile ? 165 : 210}
-              compact={Boolean(latestReceipt || pendingZkIntents.length > 0 || pendingConfirmation)}
-              paused={Boolean(
+              isLiveActive={isLiveActive}
+              isLiveMuted={isLiveMuted}
+              liveTranscript={liveTranscript}
+              voiceStatus={voiceStatus}
+              latestAgentMessage={latestAgentMessage}
+              onSelectRowSilent={(digest) => setSelectedHistoryDigest(digest)}
+              onCategoryChange={(cat) => setHistoryCategoryFilter(cat)}
+              onSearchChange={(q) => setHistorySearchQuery(q)}
+              onRefresh={() => void loadHistorySilent(historyTargetQuery)}
+              onLoadMore={() => void loadMoreHistorySilent()}
+              onLookupTargetUser={(target) => void loadHistorySilent(target)}
+              onResetToSelf={() => void loadHistorySilent('')}
+              onStartVoice={stableStartVoice}
+              onToggleLiveMute={toggleLiveMute}
+              onStopLive={stopLiveSession}
+              onReadRowAloud={(spoken) => speakLadyVoice(spoken, true)}
+              onClose={handleCloseHistoryPanel}
+            />
+          ) : (
+            <SpatialConversationStage
+              aiState={aiState}
+              isMobile={isMobile}
+              orbPaused={Boolean(
                 accountModalOpen ||
                   !hasVerifiedPasskey ||
                   !authSession.iwalletIdentityId ||
@@ -4573,145 +5076,169 @@ export default function TransactStudio({
                   !authSession.agentCallName ||
                   editingAgentVoiceModal
               )}
-              onClick={stableStartVoice}
+              agentDisplayName={
+                authSession.agentCallName ||
+                (authSession.iwalletSuinsName
+                  ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+                  : 'iWallet AI')
+              }
+              messages={messages}
+              liveTranscript={liveTranscript}
+              liveOutputText={liveOutputText}
+              voiceStatus={voiceStatus}
+              liveError={liveError}
+              liveAvailable={liveAvailable}
+              isLiveActive={isLiveActive}
+              isLiveConnecting={isLiveConnecting}
+              isLiveMuted={isLiveMuted}
+              micLevel={micLevel}
+              hasOverlayCards={Boolean(
+                pendingConfirmation || pendingZkIntents.length > 0 || standaloneReceipt
+              )}
+              onOrbClick={stableStartVoice}
+              onToggleLiveMute={toggleLiveMute}
+              onStopLive={stopLiveSession}
+              onClearConversation={handleClearConversationStage}
+              renderTurnReceipts={(recs: ExecutionReceipt[]) => (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {recs.map((rec, rIdx) => (
+                    <ReceiptCard
+                      key={`${rec.transactions?.[0]?.digest || rec.title}-${rIdx}`}
+                      receipt={rec}
+                      onOpenMarket={handleOpenMarketDrawer}
+                    />
+                  ))}
+                </div>
+              )}
+              renderActiveOverlayCards={() => (
+                <>
+                  {/* Transfer Recipient Preview Confirmation Card (Did you mean ...?) */}
+                  {pendingConfirmation && (
+                    <div
+                      style={{
+                        width: '100%',
+                        maxWidth: 560,
+                        background:
+                          'linear-gradient(180deg, rgba(28, 16, 6, 0.95) 0%, rgba(12, 6, 2, 0.98) 100%)',
+                        border: '1px solid rgba(251, 191, 36, 0.48)',
+                        borderRadius: 18,
+                        padding: '13px 15px',
+                        textAlign: 'left',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        boxShadow: '0 18px 45px rgba(0, 0, 0, 0.65)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: '#fbbf24',
+                            letterSpacing: '0.06em',
+                          }}
+                        >
+                          🔍 RECIPIENT CONFIRMATION PREVIEW
+                        </span>
+                        <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#34d399' }}>
+                          On-Chain Verified ✓
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fff7ed' }}>
+                        {pendingConfirmation.spelledLetters} —{' '}
+                        <span style={{ color: '#fdba74' }}>{pendingConfirmation.handle}</span> (
+                        <span style={{ fontFamily: 'monospace', color: '#6ee7b7' }}>
+                          {pendingConfirmation.domain}
+                        </span>
+                        )
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#cbd5e1', fontFamily: 'monospace' }}>
+                        {pendingConfirmation.amount
+                          ? `Send ${pendingConfirmation.amount} ${pendingConfirmation.asset}`
+                          : `Send ${pendingConfirmation.asset}`}{' '}
+                        → {shortAddr(pendingConfirmation.targetAddress)}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+                        <button
+                          type="button"
+                          disabled={aiState === 'thinking'}
+                          onClick={() =>
+                            void sendVoiceOrChatPrompt(
+                              `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
+                            )
+                          }
+                          style={{
+                            flex: 1,
+                            background: 'linear-gradient(135deg, #fbbf24, #d97706)',
+                            border: 'none',
+                            color: '#05060a',
+                            borderRadius: 10,
+                            padding: '8px 12px',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: aiState === 'thinking' ? 'wait' : 'pointer',
+                          }}
+                        >
+                          ✓ Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={aiState === 'thinking'}
+                          onClick={() => setPendingConfirmation(null)}
+                          style={{
+                            background: 'rgba(244, 63, 94, 0.14)',
+                            border: '1px solid rgba(244, 63, 94, 0.35)',
+                            color: '#fda4af',
+                            borderRadius: 10,
+                            padding: '8px 12px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Pending On-Device ZK Proof Authorization Card */}
+                  {renderPendingZkIntentsBanner()}
+
+                  {/* Standalone On-Chain Receipt (e.g. Onboarding / Rename / Passkey Guardrail) */}
+                  {standaloneReceipt && (
+                    <ReceiptCard
+                      receipt={standaloneReceipt}
+                      onDismiss={handleDismissReceipt}
+                      onOpenMarket={handleOpenMarketDrawer}
+                    />
+                  )}
+                </>
+              )}
             />
-
-            <div
-              style={{
-                fontSize: aiState === 'idle' ? 12.5 : 15,
-                fontWeight: 400,
-                letterSpacing: '0.015em',
-                color:
-                  aiState === 'idle'
-                    ? 'rgba(255, 247, 237, 0.48)'
-                    : '#fff7ed',
-                maxWidth: 460,
-                lineHeight: 1.45,
-                minHeight: 24,
-                wordBreak: 'break-word',
-                userSelect: 'text',
-                transition: 'color 0.25s ease',
-              }}
-            >
-              {aiState === 'listening'
-                ? liveTranscript || 'Listening...'
-                : aiState === 'thinking'
-                ? voiceStatus || 'Processing on-chain...'
-                : aiState === 'speaking'
-                ? latestAgentMessage
-                : latestAgentMessage && messages.length > 1
-                ? latestAgentMessage
-                : 'Tap the 3D energy morph to speak'}
-            </div>
-
-            {/* Transfer Recipient Preview Confirmation Card (Did you mean ...?) */}
-            {pendingConfirmation && (
-              <div
-                style={{
-                  width: '100%',
-                  maxWidth: 560,
-                  marginTop: 8,
-                  background:
-                    'linear-gradient(180deg, rgba(28, 16, 6, 0.95) 0%, rgba(12, 6, 2, 0.98) 100%)',
-                  border: '1px solid rgba(251, 191, 36, 0.48)',
-                  borderRadius: 18,
-                  padding: '13px 15px',
-                  textAlign: 'left',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                  boxShadow: '0 18px 45px rgba(0, 0, 0, 0.65)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: '#fbbf24', letterSpacing: '0.06em' }}>
-                    🔍 RECIPIENT CONFIRMATION PREVIEW
-                  </span>
-                  <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#34d399' }}>
-                    On-Chain Verified ✓
-                  </span>
-                </div>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fff7ed' }}>
-                  {pendingConfirmation.spelledLetters} —{' '}
-                  <span style={{ color: '#fdba74' }}>{pendingConfirmation.handle}</span> (
-                  <span style={{ fontFamily: 'monospace', color: '#6ee7b7' }}>
-                    {pendingConfirmation.domain}
-                  </span>
-                  )
-                </div>
-                <div style={{ fontSize: 11.5, color: '#cbd5e1', fontFamily: 'monospace' }}>
-                  {pendingConfirmation.amount
-                    ? `Send ${pendingConfirmation.amount} ${pendingConfirmation.asset}`
-                    : `Send ${pendingConfirmation.asset}`}{' '}
-                  → {shortAddr(pendingConfirmation.targetAddress)}
-                </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-                  <button
-                    type="button"
-                    disabled={aiState === 'thinking'}
-                    onClick={() =>
-                      void sendVoiceOrChatPrompt(
-                        `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
-                      )
-                    }
-                    style={{
-                      flex: 1,
-                      background: 'linear-gradient(135deg, #fbbf24, #d97706)',
-                      border: 'none',
-                      color: '#05060a',
-                      borderRadius: 10,
-                      padding: '8px 12px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      cursor: aiState === 'thinking' ? 'wait' : 'pointer',
-                    }}
-                  >
-                    ✓ Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
-                  </button>
-                  <button
-                    type="button"
-                    disabled={aiState === 'thinking'}
-                    onClick={() => setPendingConfirmation(null)}
-                    style={{
-                      background: 'rgba(244, 63, 94, 0.14)',
-                      border: '1px solid rgba(244, 63, 94, 0.35)',
-                      color: '#fda4af',
-                      borderRadius: 10,
-                      padding: '8px 12px',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Pending On-Device ZK Proof Authorization Card */}
-            {renderPendingZkIntentsBanner()}
-
-            {/* Latest On-Chain Receipt Preview if available */}
-            {latestReceipt && (
-              <ReceiptCard
-                receipt={latestReceipt}
-                onDismiss={handleDismissReceipt}
-                onOpenMarket={handleOpenMarketDrawer}
-              />
-            )}
-          </div>
+          )}
         </div>
 
-        {/* Bottom Composer with isolated keystroke state */}
-        <ComposerBar
-          audioPermission={audioPermission}
-          requestingAudio={requestingAudio}
-          onRequestAudio={stableRequestAudio}
-          onStartVoice={stableStartVoice}
-          onSendPrompt={stableSendPrompt}
-          isAuthenticated={Boolean(authSession)}
-        />
+        {/* Bottom Composer centered cleanly at 640px max-width */}
+        <div style={{ width: '100%', maxWidth: 640, margin: '0 auto' }}>
+          <ComposerBar
+            audioPermission={audioPermission}
+            requestingAudio={requestingAudio}
+            onRequestAudio={stableRequestAudio}
+            onStartVoice={stableStartVoice}
+            onSendPrompt={stableSendPrompt}
+            isAuthenticated={Boolean(authSession)}
+            isLiveActive={isLiveActive}
+          />
+        </div>
       </main>
 
       {/* MINIMAL POPOVER DRAWER: RISK SEAL */}
@@ -7651,6 +8178,12 @@ export default function TransactStudio({
                   </div>
                 )}
               </div>
+
+              {/* Per-Agent -> Per-User Dual Memory Layer (SQL Facts + pgvector Embeddings) */}
+              <AgentMemoryPanel
+                isOpen={accountModalOpen}
+                agentHandle={authSession.iwalletSuinsName || authSession.iwalletAgentName}
+              />
 
               {/* Fund Agent iWallet Externally from Slush Wallet */}
               <div

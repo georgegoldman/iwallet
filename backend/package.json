@@ -12,7 +12,8 @@
     "seal": "tsx src/setupUserSeal.ts",
     "mcp": "tsx src/mcp_server.ts",
     "seal:policy": "tsx src/setupSealPolicy.ts",
-    "migrate:sqlite": "tsx scripts/migrate-sqlite-to-supabase.ts"
+    "migrate:sqlite": "tsx scripts/migrate-sqlite-to-supabase.ts",
+    "migrate:memory": "tsx scripts/apply-memory-migration.ts"
   },
   "keywords": [],
   "author": "",
@@ -22,6 +23,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@google/genai": "^3.6.0",
     "@modelcontextprotocol/client": "^2.3.1",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@mysten/seal": "^1.5.4",
@@ -42,6 +44,7 @@
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "snarkjs": "^0.7.6",
+    "ws": "^8.23.0",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
@@ -53,6 +56,7 @@
     "@types/node": "^26.6.5",
     "@types/pg": "^8.23.1",
     "@types/sqlite3": "^5.1.0",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   }

@@ -3033,10 +3033,18 @@ export async function inspectSuiNSRecordOnChainStrict(domain: string): Promise<{
 }
 
 /**
- * Resolves any `.iwallet.sui` or `.sui` SuiNS domain or subname on Sui Testnet to its target `0x...` address
+ * Resolves a `.iwallet.sui` SuiNS subdomain on Sui Testnet to its target `0x...` address
  * and checks whether that target address is an `IIdentityV2` iWallet shared vault.
+ *
+ * By default (`allowExternalSuiFallback = false`), bare names ("Michael"), `@handles` ("@michael"),
+ * and `.sui` names ("michael.sui") strictly check `<label>.iwallet.sui` ONLY and NEVER fall back
+ * to unrelated public `<label>.sui` domains. Pass `{ allowExternalSuiFallback: true }` only when
+ * sweeping assets out of a closing vault to an external `.sui` wallet.
  */
-export async function resolveSuiNSName(rawName: string): Promise<{
+export async function resolveSuiNSName(
+  rawName: string,
+  options?: { allowExternalSuiFallback?: boolean }
+): Promise<{
   found: boolean;
   name: string;
   targetAddress: string | null;
@@ -3048,9 +3056,7 @@ export async function resolveSuiNSName(rawName: string): Promise<{
   ownerAddress: string | null;
 }> {
   const suinsClient = getSuinsExtendedClient();
-  // Every name on the platform is a subdomain of `iwallet.sui`, so a bare label or a
-  // single-label `.sui` name (e.g. "chinonso" or "chinonso.sui") is checked as
-  // `<label>.iwallet.sui` first, and only then as the literal top-level `<label>.sui`.
+  const allowExternalSuiFallback = Boolean(options?.allowExternalSuiFallback);
   const cleaned = rawName.trim().toLowerCase().replace(/^@+/, '').replace(/_/g, '-');
   const suffix = `.${PLATFORM_SUINS_PARENT_DOMAIN}`;
   let normalized: string;
@@ -3061,14 +3067,18 @@ export async function resolveSuiNSName(rawName: string): Promise<{
   } else if (cleaned.endsWith('.sui') && !cleaned.slice(0, -4).includes('.')) {
     const label = deriveDefaultSuiNSLabelForAgent(cleaned);
     normalized = `${label}${suffix}`;
-    subCandidate = `${label}.sui`;
+    subCandidate = allowExternalSuiFallback ? `${label}.sui` : normalized;
   } else if (!cleaned.includes('.')) {
     const label = deriveDefaultSuiNSLabelForAgent(cleaned);
     normalized = `${label}${suffix}`;
-    subCandidate = `${label}.sui`;
-  } else {
+    subCandidate = allowExternalSuiFallback ? `${label}.sui` : normalized;
+  } else if (allowExternalSuiFallback) {
     normalized = normalizeSuiNSDomainInput(cleaned);
     subCandidate = `${deriveDefaultSuiNSLabelForAgent(cleaned)}${suffix}`;
+  } else {
+    const label = deriveDefaultSuiNSLabelForAgent(cleaned);
+    normalized = `${label}${suffix}`;
+    subCandidate = normalized;
   }
 
   let record: any = null;

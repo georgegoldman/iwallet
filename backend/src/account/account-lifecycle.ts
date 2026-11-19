@@ -395,7 +395,11 @@ async function resolveSweepDestination(rawDestination: string, identityId: strin
   }
   let resolved = input;
   if (!/^0x[0-9a-fA-F]{64}$/.test(input)) {
-    const suiRes = await resolveSuiNSName(input);
+    const lowerInput = input.toLowerCase();
+    const suiRes = await resolveSuiNSName(input, {
+      allowExternalSuiFallback:
+        lowerInput.endsWith('.sui') && !lowerInput.endsWith(`.${PLATFORM_SUINS_PARENT_DOMAIN}`),
+    });
     if (!suiRes.found || !suiRes.targetAddress) {
       throw new Error(`Could not resolve destination SuiNS name "${input}" on Sui Testnet.`);
     }

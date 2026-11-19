@@ -31,7 +31,7 @@ export default function DocMotionStage({ matrixColumns, children }: DocMotionSta
 
   const replayIntro = useCallback(() => {
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      heroRef.current?.triggerPulse(-0.05, 0.44);
+      heroRef.current?.triggerPulse(-0.035, 0.595);
       return;
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });

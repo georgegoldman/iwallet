@@ -1,7 +1,10 @@
 import { Body, Controller, Get, HttpCode, HttpException, Post } from '@nestjs/common';
 import { fetchActivePolicyFromChain } from '../index.js';
 import { requireUser } from '../auth/user-context.js';
-import { AgentService } from '../agent/agent.service.js';
+import {
+  AgentService,
+  type ActiveHistoryContextPayload,
+} from '../agent/agent.service.js';
 
 @Controller('api')
 export class AgentController {
@@ -53,7 +56,7 @@ export class AgentController {
   @HttpCode(200)
   async chat(@Body() body: Record<string, any>) {
     try {
-      const { message, history, pendingConfirmation } = body ?? {};
+      const { message, history, pendingConfirmation, activeHistoryContext } = body ?? {};
       if (!message || !String(message).trim()) {
         throw new HttpException({ error: 'Message is required' }, 400);
       }
@@ -81,10 +84,44 @@ export class AgentController {
               amount: pendingConfirmation.amount ? String(pendingConfirmation.amount) : undefined,
             }
           : null;
+      const cleanActiveHistoryContext: ActiveHistoryContextPayload | null =
+        activeHistoryContext &&
+        typeof activeHistoryContext === 'object' &&
+        Array.isArray(activeHistoryContext.rows) &&
+        activeHistoryContext.rows.length > 0
+          ? {
+              identityId: activeHistoryContext.identityId
+                ? String(activeHistoryContext.identityId)
+                : undefined,
+              handle: activeHistoryContext.handle ? String(activeHistoryContext.handle) : null,
+              suinsName: activeHistoryContext.suinsName
+                ? String(activeHistoryContext.suinsName)
+                : null,
+              isSelf: Boolean(activeHistoryContext.isSelf),
+              selectedRowNumber:
+                typeof activeHistoryContext.selectedRowNumber === 'number'
+                  ? activeHistoryContext.selectedRowNumber
+                  : null,
+              rows: activeHistoryContext.rows
+                .slice(0, 50)
+                .filter((r: any) => r && Number.isFinite(Number(r.rowNumber)) && r.title)
+                .map((r: any) => ({
+                  rowNumber: Number(r.rowNumber),
+                  digest: String(r.digest || ''),
+                  category: r.category ? String(r.category) : undefined,
+                  title: String(r.title).slice(0, 140),
+                  subtitle: r.subtitle ? String(r.subtitle).slice(0, 140) : undefined,
+                  amountFormatted: r.amountFormatted ? String(r.amountFormatted) : null,
+                  timestamp: r.timestamp ? String(r.timestamp) : null,
+                  counterpartyHandle: r.counterpartyHandle ? String(r.counterpartyHandle) : null,
+                })),
+            }
+          : null;
       console.log(`\n🎙️ [Voice/Web User]: ${message}`);
       const result = await this.agent.runAgentTurn(String(message), false, {
         history: cleanHistory,
         pendingConfirmation: cleanPendingConfirmation,
+        activeHistoryContext: cleanActiveHistoryContext,
       });
       console.log(`🤖 [Agent]: ${result.reply}\n`);
 

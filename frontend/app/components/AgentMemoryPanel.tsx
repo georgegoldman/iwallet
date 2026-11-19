@@ -1,0 +1,625 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  addAgentMemoryFact,
+  type AgentMemoryFactItem,
+  type AgentMemorySnapshot,
+  type AgentSemanticMemoryItem,
+  clearAllAgentMemory,
+  deleteAgentMemoryFact,
+  deleteAgentSemanticMemory,
+  fetchAgentMemorySnapshot,
+  searchAgentMemory,
+} from '../lib/googleAuth';
+
+interface AgentMemoryPanelProps {
+  isOpen: boolean;
+  agentHandle?: string | null;
+}
+
+const CATEGORIES = [
+  { value: 'contact', label: 'Contact' },
+  { value: 'preference', label: 'Preference' },
+  { value: 'trading_rule', label: 'Trading Rule' },
+  { value: 'goal', label: 'Goal' },
+  { value: 'bookmark', label: 'Bookmark' },
+  { value: 'general', label: 'General' },
+];
+
+export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPanelProps) {
+  const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<'facts' | 'vector'>('facts');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<{
+    facts: AgentMemoryFactItem[];
+    semanticMemories: AgentSemanticMemoryItem[];
+  } | null>(null);
+
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [category, setCategory] = useState('contact');
+  const [factKey, setFactKey] = useState('');
+  const [factValue, setFactValue] = useState('');
+  const [semanticContext, setSemanticContext] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const loadSnapshot = useCallback(async () => {
+    setLoading(true);
+    setStatusMsg(null);
+    try {
+      const data = await fetchAgentMemorySnapshot();
+      setSnapshot(data);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Could not load agent memory');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSearchResults(null);
+    setSearchQuery('');
+    setConfirmClear(false);
+    void loadSnapshot();
+  }, [isOpen, loadSnapshot]);
+
+  async function handleSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults(null);
+      return;
+    }
+    setSearching(true);
+    setStatusMsg(null);
+    try {
+      const res = await searchAgentMemory(q);
+      setSearchResults(res);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Memory search failed');
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function handleAddFact(e: React.FormEvent) {
+    e.preventDefault();
+    if (!factKey.trim() || !factValue.trim()) return;
+    setSaving(true);
+    setStatusMsg(null);
+    try {
+      await addAgentMemoryFact({
+        category,
+        factKey: factKey.trim(),
+        factValue: factValue.trim(),
+        ...(semanticContext.trim() ? { semanticContext: semanticContext.trim() } : {}),
+      });
+      setFactKey('');
+      setFactValue('');
+      setSemanticContext('');
+      setShowAddForm(false);
+      setSearchResults(null);
+      await loadSnapshot();
+      setStatusMsg('✓ Saved to your Agent -> User memory');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to save fact');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteFact(id: number) {
+    try {
+      await deleteAgentMemoryFact(id);
+      setSearchResults((prev) =>
+        prev ? { ...prev, facts: prev.facts.filter((f) => f.id !== id) } : null
+      );
+      await loadSnapshot();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Delete failed');
+    }
+  }
+
+  async function handleDeleteSemantic(id: number) {
+    try {
+      await deleteAgentSemanticMemory(id);
+      setSearchResults((prev) =>
+        prev
+          ? { ...prev, semanticMemories: prev.semanticMemories.filter((m) => m.id !== id) }
+          : null
+      );
+      await loadSnapshot();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Delete failed');
+    }
+  }
+
+  async function handleClearAll() {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setSaving(true);
+    try {
+      await clearAllAgentMemory();
+      setConfirmClear(false);
+      setSearchResults(null);
+      await loadSnapshot();
+      setStatusMsg('✓ Cleared all SQL facts and vector memories for this agent');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Clear failed');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const displayedFacts = searchResults ? searchResults.facts : snapshot?.facts || [];
+  const displayedVector = searchResults
+    ? searchResults.semanticMemories
+    : snapshot?.semanticMemories || [];
+
+  return (
+    <div
+      style={{
+        background: 'rgba(99, 102, 241, 0.08)',
+        border: '1px solid rgba(129, 140, 248, 0.3)',
+        borderRadius: 14,
+        padding: '12px 14px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 9,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: '#c7d2fe' }}>
+            Agent Personal Memory
+          </span>
+          <span
+            style={{
+              fontSize: 10,
+              fontWeight: 600,
+              padding: '2px 7px',
+              borderRadius: 999,
+              background: 'rgba(129, 140, 248, 0.16)',
+              border: '1px solid rgba(129, 140, 248, 0.35)',
+              color: '#e0e7ff',
+            }}
+          >
+            {agentHandle ? `Bound to ${agentHandle}` : 'Agent → User Isolated'}
+          </span>
+          {snapshot?.schemaReady && (
+            <span
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: 999,
+                background: 'rgba(16, 185, 129, 0.18)',
+                border: '1px solid rgba(52, 211, 153, 0.45)',
+                color: '#6ee7b7',
+              }}
+              title={
+                snapshot.scope
+                  ? `Agent ${snapshot.scope.agentIdentityId.slice(0, 10)}... => User ${snapshot.scope.userKey.slice(0, 12)}...`
+                  : undefined
+              }
+            >
+              {snapshot.pgvectorRpcReady ? 'Supabase SQL + pgvector Live ✓' : 'Supabase SQL Live ✓'}
+            </span>
+          )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            disabled={snapshot?.schemaReady === false}
+            style={{
+              background: 'rgba(129, 140, 248, 0.2)',
+              border: '1px solid rgba(129, 140, 248, 0.45)',
+              color: '#e0e7ff',
+              borderRadius: 7,
+              padding: '3px 8px',
+              fontSize: 10.5,
+              fontWeight: 600,
+              cursor: snapshot?.schemaReady === false ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {showAddForm ? 'Cancel' : '+ Add Fact'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadSnapshot()}
+            disabled={loading}
+            style={{
+              background: 'rgba(255, 255, 255, 0.06)',
+              border: '1px solid rgba(255, 255, 255, 0.15)',
+              color: '#cbd5e1',
+              borderRadius: 7,
+              padding: '3px 7px',
+              fontSize: 10.5,
+              cursor: 'pointer',
+            }}
+            title="Refresh memory"
+          >
+            {loading ? '...' : '↻'}
+          </button>
+        </div>
+      </div>
+
+      <div style={{ fontSize: 11, color: 'rgba(224, 231, 255, 0.72)', lineHeight: 1.4 }}>
+        Dual private memory glued strictly to this agent and your account: <strong>SQL Facts</strong>{' '}
+        for exact contacts/rules + <strong>pgvector Embeddings</strong> for contextual understanding.
+      </div>
+
+      {snapshot && !snapshot.schemaReady && (
+        <div
+          style={{
+            background: 'rgba(245, 158, 11, 0.14)',
+            border: '1px solid rgba(251, 191, 36, 0.4)',
+            borderRadius: 9,
+            padding: '8px 10px',
+            fontSize: 10.5,
+            color: '#fde68a',
+            lineHeight: 1.45,
+          }}
+        >
+          <strong>SQL Migration Pending:</strong>{' '}
+          {snapshot.missingReason ||
+            'Run backend/supabase/migrations/20261119_agent_user_memory.sql once in Supabase SQL Editor.'}
+        </div>
+      )}
+
+      {showAddForm && snapshot?.schemaReady !== false && (
+        <form
+          onSubmit={handleAddFact}
+          style={{
+            background: 'rgba(0, 0, 0, 0.28)',
+            border: '1px solid rgba(255, 255, 255, 0.12)',
+            borderRadius: 10,
+            padding: 9,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              style={{
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(255,255,255,0.18)',
+                borderRadius: 7,
+                padding: '5px 7px',
+                color: '#f8fafc',
+                fontSize: 11,
+              }}
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={factKey}
+              onChange={(e) => setFactKey(e.target.value)}
+              placeholder="Key (e.g. brother, default_asset)"
+              style={{
+                flex: 1,
+                minWidth: 120,
+                background: 'rgba(0, 0, 0, 0.35)',
+                border: '1px solid rgba(255,255,255,0.16)',
+                borderRadius: 7,
+                padding: '5px 8px',
+                color: '#fff7ed',
+                fontSize: 11,
+              }}
+            />
+          </div>
+          <input
+            type="text"
+            value={factValue}
+            onChange={(e) => setFactValue(e.target.value)}
+            placeholder="Exact fact value (e.g. @david, USDC)"
+            style={{
+              background: 'rgba(0, 0, 0, 0.35)',
+              border: '1px solid rgba(255,255,255,0.16)',
+              borderRadius: 7,
+              padding: '5px 8px',
+              color: '#fff7ed',
+              fontSize: 11,
+            }}
+          />
+          <input
+            type="text"
+            value={semanticContext}
+            onChange={(e) => setSemanticContext(e.target.value)}
+            placeholder="Optional context sentence for vector understanding..."
+            style={{
+              background: 'rgba(0, 0, 0, 0.35)',
+              border: '1px solid rgba(255,255,255,0.12)',
+              borderRadius: 7,
+              padding: '5px 8px',
+              color: '#cbd5e1',
+              fontSize: 11,
+            }}
+          />
+          <button
+            type="submit"
+            disabled={saving || !factKey.trim() || !factValue.trim()}
+            style={{
+              alignSelf: 'flex-end',
+              background: 'linear-gradient(135deg, #6366f1, #4f46e5)',
+              border: 'none',
+              color: '#ffffff',
+              borderRadius: 7,
+              padding: '5px 11px',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: saving ? 'wait' : 'pointer',
+            }}
+          >
+            {saving ? 'Saving...' : 'Save Fact & Embed'}
+          </button>
+        </form>
+      )}
+
+      {snapshot?.schemaReady !== false && (
+        <>
+          <form onSubmit={handleSearch} style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (!e.target.value.trim()) setSearchResults(null);
+              }}
+              placeholder="Semantic vector + SQL search (e.g. who is my brother?)"
+              style={{
+                flex: 1,
+                background: 'rgba(0, 0, 0, 0.32)',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                borderRadius: 8,
+                padding: '5px 9px',
+                color: '#f8fafc',
+                fontSize: 11,
+                outline: 'none',
+              }}
+            />
+            <button
+              type="submit"
+              disabled={searching}
+              style={{
+                background: 'rgba(129, 140, 248, 0.18)',
+                border: '1px solid rgba(129, 140, 248, 0.38)',
+                color: '#c7d2fe',
+                borderRadius: 8,
+                padding: '5px 9px',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {searching ? '...' : 'Recall'}
+            </button>
+          </form>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                onClick={() => setActiveTab('facts')}
+                style={{
+                  background:
+                    activeTab === 'facts' ? 'rgba(129, 140, 248, 0.26)' : 'rgba(255,255,255,0.04)',
+                  border:
+                    activeTab === 'facts'
+                      ? '1px solid rgba(129, 140, 248, 0.55)'
+                      : '1px solid rgba(255,255,255,0.1)',
+                  color: activeTab === 'facts' ? '#e0e7ff' : '#94a3b8',
+                  borderRadius: 999,
+                  padding: '3px 9px',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Facts (SQL) · {displayedFacts.length}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('vector')}
+                style={{
+                  background:
+                    activeTab === 'vector' ? 'rgba(129, 140, 248, 0.26)' : 'rgba(255,255,255,0.04)',
+                  border:
+                    activeTab === 'vector'
+                      ? '1px solid rgba(129, 140, 248, 0.55)'
+                      : '1px solid rgba(255,255,255,0.1)',
+                  color: activeTab === 'vector' ? '#e0e7ff' : '#94a3b8',
+                  borderRadius: 999,
+                  padding: '3px 9px',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Understanding (Vector) · {displayedVector.length}
+              </button>
+            </div>
+
+            {(displayedFacts.length > 0 || displayedVector.length > 0) && (
+              <button
+                type="button"
+                onClick={() => void handleClearAll()}
+                disabled={saving}
+                style={{
+                  background: confirmClear ? 'rgba(239, 68, 68, 0.25)' : 'transparent',
+                  border: confirmClear ? '1px solid rgba(248, 113, 113, 0.5)' : 'none',
+                  color: confirmClear ? '#fecaca' : 'rgba(248, 113, 113, 0.8)',
+                  borderRadius: 6,
+                  padding: confirmClear ? '2px 7px' : '2px 4px',
+                  fontSize: 10,
+                  cursor: 'pointer',
+                }}
+              >
+                {confirmClear ? 'Confirm Clear All?' : 'Clear Memory'}
+              </button>
+            )}
+          </div>
+
+          <div
+            style={{
+              maxHeight: 165,
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            {activeTab === 'facts' ? (
+              displayedFacts.length === 0 ? (
+                <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
+                  No SQL facts stored yet. Tell your agent e.g.{' '}
+                  <em>&ldquo;Remember @david is my brother&rdquo;</em> or click <strong>+ Add Fact</strong>.
+                </div>
+              ) : (
+                displayedFacts.map((f) => (
+                  <div
+                    key={f.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      background: 'rgba(0, 0, 0, 0.26)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                      borderRadius: 8,
+                      padding: '5px 8px',
+                      fontSize: 11,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <span
+                        style={{
+                          color: '#a5b4fc',
+                          fontFamily: 'monospace',
+                          fontSize: 10.5,
+                          marginRight: 6,
+                        }}
+                      >
+                        {f.factKey}
+                      </span>
+                      <span style={{ color: '#f8fafc', wordBreak: 'break-word' }}>{f.factValue}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteFact(f.id)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#94a3b8',
+                        cursor: 'pointer',
+                        fontSize: 13,
+                        lineHeight: 1,
+                        padding: '0 3px',
+                      }}
+                      title="Forget fact"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))
+              )
+            ) : displayedVector.length === 0 ? (
+              <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
+                No semantic vector memories yet. Contextual insights embed automatically as you chat.
+              </div>
+            ) : (
+              displayedVector.map((m) => (
+                <div
+                  key={m.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    background: 'rgba(0, 0, 0, 0.26)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    borderRadius: 8,
+                    padding: '6px 8px',
+                    fontSize: 11,
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1, lineHeight: 1.4 }}>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 2 }}>
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.06em',
+                          color: '#a5b4fc',
+                        }}
+                      >
+                        {m.memoryType}
+                      </span>
+                      {m.similarity !== undefined && (
+                        <span style={{ fontSize: 9.5, color: '#6ee7b7' }}>
+                          {Math.round(m.similarity * 100)}% match
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ color: '#e2e8f0', wordBreak: 'break-word' }}>{m.content}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSemantic(m.id)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#94a3b8',
+                      cursor: 'pointer',
+                      fontSize: 13,
+                      lineHeight: 1,
+                      padding: '0 3px',
+                    }}
+                    title="Delete semantic memory"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+
+      {statusMsg && (
+        <div
+          style={{
+            fontSize: 10.5,
+            color: statusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+          }}
+        >
+          {statusMsg}
+        </div>
+      )}
+    </div>
+  );
+}

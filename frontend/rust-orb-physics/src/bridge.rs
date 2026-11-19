@@ -1,6 +1,6 @@
 use core::f32::consts::PI;
 
-pub const BRIDGE_MAX_PARTICLES: usize = 16384;
+pub const BRIDGE_MAX_PARTICLES: usize = 20480;
 
 static mut BRIDGE_BASE: [f32; BRIDGE_MAX_PARTICLES * 3] = [0.0; BRIDGE_MAX_PARTICLES * 3];
 static mut BRIDGE_SCATTER: [f32; BRIDGE_MAX_PARTICLES * 3] = [0.0; BRIDGE_MAX_PARTICLES * 3];
@@ -166,61 +166,76 @@ pub extern "C" fn step_bridge_physics(
 
             // Compute living 3D target motion per layer
             let (mut tx, mut ty, mut tz) = match layer {
-                // Sky stardust gentle orbital shimmer
+                // Layer 0: Quiet deep-space sky dust gentle orbital shimmer
                 0 => (
-                    bx + (time * 0.14 + phase).sin() * 0.06,
-                    by + (time * 0.18 + phase * 1.3).cos() * 0.04,
-                    bz + (time * 0.11 + phase).sin() * 0.08,
+                    bx + (time * 0.14 + phase).sin() * 0.045,
+                    by + (time * 0.18 + phase * 1.3).cos() * 0.032,
+                    bz + (time * 0.11 + phase).sin() * 0.06,
                 ),
-                // Dunes: spatially coherent travelling 3D wave fronts + silk wind eddies (preserves crisp ridges!)
+                // Layer 1: 4-Ridge diagonal dunes — coherent travelling 3D wave fronts + laminar sand drift
                 1 => {
-                    let wave_a = (bx * 1.15 - time * 1.55 + bz * 0.95).sin() * 0.095;
-                    let wave_b = (bx * 2.1 - time * 1.05 + bz * 1.4).cos() * 0.038;
-                    let flow_x = (time * 1.1 - bx * 0.72 + bz * 1.15).sin() * (0.075 + aux * 0.045);
-                    let flow_z = (time * 0.92 + bx * 0.85 - bz * 0.65).cos() * 0.08;
-                    let crest_shimmer = aux * 0.016 * (time * 1.9 + bx * 1.8 + phase * 0.25).sin();
+                    let wave_a = (bx * 1.05 - time * 1.45 + bz * 0.92).sin() * (0.042 + aux * 0.048);
+                    let wave_b = (bx * 1.95 - time * 0.95 + bz * 1.35).cos() * (0.018 + aux * 0.022);
+                    let flow_x = (time * 1.02 - bx * 0.68 + bz * 1.05).sin() * (0.048 + aux * 0.038);
+                    let flow_z = (time * 0.85 + bx * 0.78 - bz * 0.60).cos() * 0.058;
+                    let crest_shimmer = aux * 0.012 * (time * 1.85 + bx * 1.65 + phase * 0.25).sin();
                     (bx + flow_x, by + wave_a + wave_b + crest_shimmer, bz + flow_z)
                 }
-                // Left Agent Silhouette: crisp reaching forearm/hand, misty breathing body
+                // Layer 2: Left Misty Agent Silhouette — tack-sharp reaching forearm/hand, softly breathing body
                 2 => {
-                    let is_reach = by > 0.38 && bx > -0.52;
+                    let is_reach = by > 0.44 && bx > -0.36;
                     let orbit_r = if is_reach {
-                        0.0042
+                        0.0032
                     } else {
-                        0.009 + (1.0 - aux) * 0.010
+                        0.0072 + (1.0 - aux) * 0.0085
                     };
-                    let ang = time * 1.85 + phase;
-                    let lift = (time * 1.55 + phase * 0.7).sin() * (if is_reach { 0.005 } else { 0.014 });
-                    (
-                        bx + ang.cos() * orbit_r,
-                        by + lift,
-                        bz + ang.sin() * orbit_r * 1.2,
-                    )
-                }
-                // Right Guardrail Owner Silhouette: tack-sharp reaching hand, crisp body highlight
-                3 => {
-                    let is_reach = by > 0.38 && bx < 0.46;
-                    let orbit_r = if is_reach {
-                        0.0040
-                    } else {
-                        0.0075 + (1.0 - aux) * 0.0075
-                    };
-                    let ang = -time * 1.7 + phase;
-                    let lift = (time * 1.45 + phase).sin() * (if is_reach { 0.0045 } else { 0.011 });
+                    let ang = time * 1.75 + phase;
+                    let lift = (time * 1.45 + phase * 0.7).sin()
+                        * (if is_reach { 0.0038 } else { 0.011 });
                     (
                         bx + ang.cos() * orbit_r,
                         by + lift,
                         bz + ang.sin() * orbit_r * 1.15,
                     )
                 }
-                // Tight Clasp Micro-Sparks strictly around the joined hands (-0.045, 0.55, -0.09)
-                _ => {
-                    let theta = phase + time * (1.8 + aux * 1.4);
-                    let r = 0.012 + aux * 0.032;
+                // Layer 3: Right Chiaroscuro Guardrail Owner Silhouette — tack-sharp clasped & trailing hands
+                3 => {
+                    let is_reach = by > 0.44 && bx < 0.28;
+                    let is_trail_hand = by < 0.26 && bx > 0.52;
+                    let orbit_r = if is_reach || is_trail_hand {
+                        0.0032
+                    } else {
+                        0.0058 + (1.0 - aux) * 0.0068
+                    };
+                    let ang = -time * 1.62 + phase;
+                    let lift = (time * 1.38 + phase).sin()
+                        * (if is_reach || is_trail_hand {
+                            0.0035
+                        } else {
+                            0.009
+                        });
                     (
-                        -0.045 + theta.cos() * r,
-                        0.55 + (time * 2.2 + phase * 1.7).sin() * r * 0.65,
-                        -0.09 + theta.sin() * r * 1.2,
+                        bx + ang.cos() * orbit_r,
+                        by + lift,
+                        bz + ang.sin() * orbit_r * 1.1,
+                    )
+                }
+                // Layer 4: Translucent Upper-Left Ridge Veil — laminar sand-mist streaming toward handshake
+                4 => {
+                    let gust = (bx * 1.45 - time * 1.25 + phase * 0.35).sin();
+                    let lift = (bx * 1.15 - time * 0.95 + phase * 0.5).cos() * (0.022 + aux * 0.024);
+                    let drift_x = gust * (0.032 + aux * 0.028);
+                    let drift_z = (time * 0.8 + bx * 0.9 + phase * 0.4).sin() * 0.04;
+                    (bx + drift_x, by + lift, bz + drift_z)
+                }
+                // Layer 5: Tight Clasp Micro-Sparks strictly around joined palms (-0.035, 0.595, -0.08)
+                _ => {
+                    let theta = phase + time * (1.85 + aux * 1.35);
+                    let r = 0.008 + aux * 0.020;
+                    (
+                        -0.035 + theta.cos() * r,
+                        0.595 + (time * 2.1 + phase * 1.7).sin() * r * 0.62,
+                        -0.08 + theta.sin() * r * 1.15,
                     )
                 }
             };
@@ -331,7 +346,7 @@ mod tests {
                 BRIDGE_BASE[idx] = (i as f32 - 32.0) * 0.04;
                 BRIDGE_BASE[idx + 1] = 0.25;
                 BRIDGE_BASE[idx + 2] = 0.0;
-                BRIDGE_META[idx] = (i % 5) as f32;
+                BRIDGE_META[idx] = (i % 6) as f32;
                 BRIDGE_META[idx + 1] = i as f32 * 0.1;
                 BRIDGE_META[idx + 2] = 0.5;
             }

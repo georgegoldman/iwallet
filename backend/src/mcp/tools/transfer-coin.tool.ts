@@ -108,7 +108,7 @@ export async function executeTransferCoin(
 
       if (resolution.status === 'not_found') {
         throw new Error(
-          `Platform user "@${resolution.label || resolvedRecipient}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Type @ in the chat composer to view available on-chain users.`
+          `SUBDOMAIN_NOT_FOUND: Platform user "@${resolution.label || resolvedRecipient}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Nothing was sent and no transaction or ZK proof was prepared. Type @ in the chat composer to view available on-chain users.`
         );
       }
 

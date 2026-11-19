@@ -126,6 +126,10 @@ export function hasActiveGoogleAuthSession(): boolean {
 let inflight: Promise<string | null> | null = null;
 
 /** Returns a valid session token for `origin` (exchanging the signed Google ID token if needed). */
+export async function ensureBackendSessionToken(origin: string): Promise<string | null> {
+  return ensureSession(origin);
+}
+
 async function ensureSession(origin: string): Promise<string | null> {
   const existing = loadSession(origin);
   const idToken = read(GOOGLE_JWT_KEY);

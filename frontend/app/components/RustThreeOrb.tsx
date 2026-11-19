@@ -9,6 +9,8 @@ export interface RustThreeOrbProps {
   size?: number;
   compact?: boolean;
   paused?: boolean;
+  /** When true, keeps the 3D sphere continuously visible & animated across all voice states (e.g. docked corner ball). */
+  keepSphereVisible?: boolean;
   onClick?: () => void;
 }
 
@@ -17,9 +19,10 @@ export default function RustThreeOrb({
   size = 240,
   compact = false,
   paused = false,
+  keepSphereVisible = false,
   onClick,
 }: RustThreeOrbProps) {
-  const isVoiceWave = aiState === 'listening' || aiState === 'speaking';
+  const isVoiceWave = !keepSphereVisible && (aiState === 'listening' || aiState === 'speaking');
   const displaySize = compact ? Math.round(size * 0.68) : size;
   const scale = compact ? 0.68 : 1;
 

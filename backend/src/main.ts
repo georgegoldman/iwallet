@@ -6,6 +6,7 @@ import { AppModule } from './app.module.js';
 import { AuthService } from './auth/auth.service.js';
 import { createAuthMiddleware } from './auth/auth.middleware.js';
 import { NotFoundFilter } from './common/not-found.filter.js';
+import { LiveVoiceService } from './live-voice/live-voice.service.js';
 import { PORT } from './config.js';
 
 async function bootstrap() {
@@ -64,6 +65,9 @@ async function bootstrap() {
 
   // Graceful shutdown on SIGINT/SIGTERM (closes the MCP client via OnModuleDestroy)
   app.enableShutdownHooks();
+
+  // Attach authenticated Gemini Live <-> OpenAI Tool WebSocket upgrade handler (/ws/live-voice)
+  app.get(LiveVoiceService).attachUpgradeHandler(app.getHttpServer());
 
   await app.listen(PORT, '0.0.0.0');
   console.log(`\n🌐 iWallet Voice Command Studio live at: \x1b[36mhttp://localhost:${PORT}\x1b[0m`);

@@ -3,6 +3,7 @@ import { SWAP_COIN_TOOLS } from './swap-coin.tool.js';
 import { MINT_NFT_TOOLS } from './mint-nft.tool.js';
 import { IWALLET_TOOLS } from './iwallet.tool.js';
 import { LAUNCHPAD_TOOLS } from './launchpad.tool.js';
+import { MEMORY_TOOLS } from './memory.tool.js';
 import { PROFILE_TOOLS } from './profile.tool.js';
 import type { McpToolDefinition } from './types.js';
 
@@ -13,13 +14,14 @@ export {
   MINT_NFT_TOOLS,
   IWALLET_TOOLS,
   LAUNCHPAD_TOOLS,
+  MEMORY_TOOLS,
   PROFILE_TOOLS,
 };
 
 /**
  * Complete registry of tools exposed by the iWallet MCP Server.
  * Matches the architecture diagram:
- *   voice -> mcp -> tools [ transfer coin, swap coin, mint nft, iwallet, launchpad, profile ]
+ *   voice -> mcp -> tools [ transfer coin, swap coin, mint nft, iwallet, launchpad, memory, profile ]
  */
 export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...TRANSFER_COIN_TOOLS,
@@ -27,6 +29,7 @@ export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...MINT_NFT_TOOLS,
   ...IWALLET_TOOLS,
   ...LAUNCHPAD_TOOLS,
+  ...MEMORY_TOOLS,
   ...PROFILE_TOOLS,
 ];
 
