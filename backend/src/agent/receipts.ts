@@ -27,15 +27,30 @@ export interface ExecutionReceipt {
 }
 
 /**
- * Strips long 0x... addresses, base58 digests, and URLs so TTS never reads out gibberish hashes
+ * Truncates standalone long 0x... hex addresses (e.g. 66-char Sui object/account IDs)
+ * in chat prose to `0x6592…c12e` while leaving URLs (`/object/0x...`) intact.
+ */
+export function truncateHexAddressesInText(text: string): string {
+  return text
+    .replace(
+      /(?<![/a-zA-Z0-9])0x([a-fA-F0-9]{4})[a-fA-F0-9]{8,}([a-fA-F0-9]{4})(?:::\w+::(\w+))?/g,
+      (_full, prefix: string, suffix: string, tokenSym?: string) =>
+        tokenSym ? `${tokenSym} (0x${prefix}…${suffix})` : `0x${prefix}…${suffix}`
+    );
+}
+
+/**
+ * Strips long 0x... addresses, truncated 0x1234…abcd tokens, base58 digests, and URLs
+ * so voice/TTS never reads out gibberish hashes.
  */
 export function sanitizeForSpeech(text: string): string {
   return text
     .replace(/https?:\/\/\S+/gi, 'on Suiscan')
     .replace(
-      /\b(?:your\s+)?(?:iwallet|vault|deposit)\s+address\s+is\s*:?\s*0x[a-fA-F0-9]{8,}\.?/gi,
+      /\b(?:your\s+)?(?:iwallet|vault|deposit)\s+address\s+is\s*:?\s*0x[a-fA-F0-9]{4}(?:[a-fA-F0-9]{4,}|…[a-fA-F0-9]{4})\.?/gi,
       ''
     )
+    .replace(/0x[a-fA-F0-9]{4}…[a-fA-F0-9]{4}/g, '')
     .replace(/0x[a-fA-F0-9]{8,}(?:::\w+::\w+)?/g, '')
     .replace(/\b[1-9A-HJ-NP-Za-km-z]{42,45}\b/g, '')
     .replace(/\b(?:[A-Z]-){2,}[A-Z]\b/g, (match) => match.split('-').join(', '))
@@ -502,90 +517,9 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
-  if (step.tool === 'get_agent_wallet_assets' && parsed.sui) {
-    const relayerSuiFmt = String(parsed.relayerFormattedSui || '0 SUI');
-
-    if (parsed.hasIWallet === false || (!parsed.identityId && !parsed.agentAddress)) {
-      return {
-        type: 'RECEIVE',
-        title: `iWallet Status — No Unique iWallet Yet`,
-        subtitle: `Say "Authorize my iWallet" to provision your personal IIdentityV2 ZK vault`,
-        status: 'CONFIRMED',
-        timestamp: now,
-        summarySteps: [
-          `Checked on-chain iWallet registry: No unique IIdentityV2 vault exists yet for your connected wallet`,
-          `Say "Authorize my iWallet" whenever you want the agent to create your IIdentityV2 shared vault`,
-        ],
-        metrics: [
-          { label: 'Unique iWallet', value: 'Not Created Yet' },
-          { label: 'Suggested Name', value: String(parsed.suggestedAgentName || 'iwallet_user') },
-          { label: 'Relayer Gas', value: relayerSuiFmt },
-        ],
-        transactions: [],
-        objects: [],
-      };
-    }
-
-    const heldTokens = Array.isArray(parsed.tokens) ? parsed.tokens : [];
-    const vaultId = String(parsed.identityId || parsed.iwalletAddress || parsed.agentAddress);
-    const botSuiFmt = String(parsed.sui.formattedBalance || '0 SUI');
-    const suinsLabel = parsed.suinsName ? ` • SuiNS: ${parsed.suinsName}` : '';
-    return {
-      type: 'RECEIVE',
-      title: `iWallet IIdentityV2 Vault Address, SuiNS & Balances`,
-      subtitle: `Shared IIdentityV2 Address: ${vaultId}${suinsLabel}`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: [
-        `Inspected your unique iWallet IIdentityV2 shared object (${parsed.agentName}) on Sui Testnet`,
-        `iWallet Address (IIdentityV2): ${vaultId}`,
-        ...(parsed.suinsName
-          ? [
-              `Connected SuiNS Domain: ${parsed.suinsName}${parsed.suinsSubname && parsed.suinsSubname !== parsed.suinsName ? ` (${parsed.suinsSubname})` : ''} → ${vaultId}`,
-            ]
-          : []),
-        `Verified iWallet staged_balances Bag: SUI (${botSuiFmt}), USDC (${parsed.usdc?.formattedBalance || '0 USDC'}) & ${heldTokens.length} custom token(s)`,
-      ],
-      metrics: [
-        { label: 'iWallet SUI', value: botSuiFmt },
-        { label: 'iWallet USDC', value: String(parsed.usdc?.formattedBalance || '0 USDC') },
-        ...(parsed.suinsName ? [{ label: 'SuiNS Name', value: String(parsed.suinsName) }] : []),
-        { label: 'Custom Tokens', value: `${heldTokens.length} Held` },
-        { label: 'Policy Cap', value: `${parsed.activePolicy?.budgetCapSui ?? 0.5} SUI` },
-      ],
-      transactions: [],
-      objects: [
-        ...(parsed.suinsName
-          ? [
-              {
-                label: `iWallet SuiNS Domain (Send Funds Here to Fund iWallet)`,
-                id: String(parsed.suinsName),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${vaultId}`,
-              },
-            ]
-          : []),
-        {
-          label: `iWallet IIdentityV2 Address (${parsed.agentName})`,
-          id: vaultId,
-          suiscanUrl: `https://suiscan.xyz/testnet/object/${vaultId}`,
-        },
-        ...(parsed.identityHashHex
-          ? [
-              {
-                label: 'Poseidon Identity Commitment',
-                id: String(parsed.identityHashHex),
-              },
-            ]
-          : []),
-        ...heldTokens.map((t: any) => ({
-          label: `$${t.symbol} Balance: ${t.balanceFormatted}`,
-          id: String(t.coinObjectIds?.[0] || t.coinType),
-          suiscanUrl: t.coinObjectIds?.[0]
-            ? `https://suiscan.xyz/testnet/object/${t.coinObjectIds[0]}`
-            : undefined,
-        })),
-      ],
-    };
+  // Balance / wallet asset lookups reply cleanly in conversational text without a bulky ReceiptCard
+  if (step.tool === 'get_agent_wallet_assets') {
+    return null;
   }
 
   if (step.tool === 'register_iwallet_suins' && parsed.identityId) {
@@ -847,37 +781,9 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
-  if (step.tool === 'get_iwallet_onchain_history' && Array.isArray(parsed.transactions)) {
-    const txs = parsed.transactions as Array<Record<string, any>>;
-    const vaultId = String(parsed.identityId || '');
-    const suinsLabel = parsed.suinsName ? `${parsed.suinsName} • ` : '';
-    return {
-      type: 'OTHER',
-      title: `On-Chain iWallet History (${txs.length} Tx)`,
-      subtitle: `${suinsLabel}Sui Testnet GraphQL audit for ${vaultId ? `${vaultId.slice(0, 8)}...${vaultId.slice(-4)}` : 'IIdentityV2'}`,
-      status: 'CONFIRMED',
-      timestamp: now,
-      summarySteps: txs.slice(0, 8).map((t) => String(t.summary || `${t.protocol}: ${t.action}`)),
-      metrics: [
-        { label: 'Transactions', value: `${txs.length} Found` },
-        { label: 'Fetched', value: String(parsed.totalFetched ?? txs.length) },
-        { label: 'Has More', value: parsed.hasMoreOnChain ? 'Yes' : 'Complete ✓' },
-      ],
-      transactions: txs.slice(0, 20).map((t) => ({
-        label: String(t.summary || `${t.protocol}:${t.action}`),
-        digest: String(t.digest || ''),
-        suiscanUrl: String(t.suiscanUrl || `https://suiscan.xyz/testnet/tx/${t.digest}`),
-      })),
-      objects: vaultId
-        ? [
-            {
-              label: `iWallet IIdentityV2 Vault`,
-              id: vaultId,
-              suiscanUrl: `https://suiscan.xyz/testnet/object/${vaultId}`,
-            },
-          ]
-        : [],
-    };
+  // On-chain history lookups answer conversationally in chat without dumping a bulky ReceiptCard
+  if (step.tool === 'get_iwallet_onchain_history') {
+    return null;
   }
 
   if (step.tool === 'remember_user_fact' && parsed.saved && parsed.fact) {

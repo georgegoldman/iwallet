@@ -7,8 +7,8 @@ import { Transaction } from '@mysten/sui/transactions';
 import RustThreeOrb from './RustThreeOrb';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
-import HistoryRowsPanel from './HistoryRowsPanel';
-import SpatialConversationStage from './SpatialConversationStage';
+import SpatialConversationStage, { formatTurnClockTime } from './SpatialConversationStage';
+import FrostedGrainBackdrop from './FrostedGrainBackdrop';
 import {
   ActivePolicySummary,
   CoinPolicySummary,
@@ -253,6 +253,7 @@ interface ChatMessage {
   id?: string;
   role: 'user' | 'agent';
   text: string;
+  timestamp?: string;
   steps?: ToolStep[];
   receipts?: ExecutionReceipt[];
   animateReveal?: boolean;
@@ -3507,7 +3508,11 @@ export default function TransactStudio({
     );
     setMessages((prev) => [
       ...prev,
-      { role: 'user', text: `Launch $${tokenSymbol} (${tokenName})` },
+      {
+        role: 'user',
+        text: `Launch $${tokenSymbol} (${tokenName})`,
+        timestamp: formatTurnClockTime(),
+      },
     ]);
 
     try {
@@ -3528,7 +3533,12 @@ export default function TransactStudio({
       if (data.error) {
         setMessages((prev) => [
           ...prev,
-          { role: 'agent', text: `Error: ${data.error}`, animateReveal: true },
+          {
+            role: 'agent',
+            text: `Error: ${data.error}`,
+            timestamp: formatTurnClockTime(),
+            animateReveal: true,
+          },
         ]);
         setAiState('idle');
       } else {
@@ -3544,6 +3554,7 @@ export default function TransactStudio({
           {
             role: 'agent',
             text: data.reply,
+            timestamp: formatTurnClockTime(),
             steps: data.steps || [],
             receipts: recs,
             animateReveal: true,
@@ -3555,11 +3566,16 @@ export default function TransactStudio({
           fetchWalletBalance(effectiveUserAddress);
         }
         setSelectedTokenSymbol(tokenSymbol.toUpperCase());
-        speakLadyVoice(data.reply);
+        if (!isLiveActiveRef.current) {
+          setAiState('idle');
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${msg}` }]);
+      setMessages((prev) => [
+        ...prev,
+        { role: 'agent', text: `Error: ${msg}`, timestamp: formatTurnClockTime() },
+      ]);
       setAiState('idle');
     } finally {
       setLaunching(false);
@@ -3698,46 +3714,7 @@ export default function TransactStudio({
     const wakeMatch = normalizeSpokenAgentWakeCall(text);
     const effectiveText = wakeMatch.normalizedText || text.trim();
 
-    // Fast-path (<5ms): handle direct voice/text row selection & navigation when History Panel is open
-    if (historyPanelOpen && historyPanelData && !pendingConfirmation) {
-      const visibleRows = filterHistoryRows(
-        historyPanelData.transactions,
-        historyCategoryFilter,
-        historySearchQuery
-      );
-      const localHistoryCmd = matchActiveHistoryVoiceCommand(effectiveText, {
-        rows: historyPanelData.transactions,
-        visibleRows,
-        selectedDigest: selectedHistoryDigest,
-      });
-      if (localHistoryCmd) {
-        setLiveTranscript('');
-        setMessages((prev) => [
-          ...prev,
-          { role: 'user', text: effectiveText },
-          { role: 'agent', text: localHistoryCmd.spokenReply, animateReveal: true },
-        ]);
-        if (localHistoryCmd.type === 'select_row') {
-          setSelectedHistoryDigest(localHistoryCmd.row.digest);
-        } else if (localHistoryCmd.type === 'back_to_list') {
-          setSelectedHistoryDigest(null);
-        } else if (localHistoryCmd.type === 'close_panel') {
-          setHistoryPanelOpen(false);
-          setSelectedHistoryDigest(null);
-        } else if (localHistoryCmd.type === 'filter_category') {
-          setHistoryCategoryFilter(localHistoryCmd.category);
-          setSelectedHistoryDigest(null);
-        }
-        speakLadyVoice(localHistoryCmd.spokenReply);
-        return;
-      }
-    }
-
     const activePendingConfirm = pendingConfirmation;
-    const activeHistoryContext =
-      historyPanelOpen && historyPanelData
-        ? buildActiveHistoryContext(historyPanelData, selectedHistoryDigest)
-        : undefined;
     const recentHistory = messages
       .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
       .slice(-10)
@@ -3747,7 +3724,10 @@ export default function TransactStudio({
       }));
 
     setLiveTranscript('');
-    setMessages((prev) => [...prev, { role: 'user', text: effectiveText }]);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: effectiveText, timestamp: formatTurnClockTime() },
+    ]);
     setAiState('thinking');
     setVoiceStatus(
       wakeMatch.called
@@ -3763,7 +3743,6 @@ export default function TransactStudio({
           message: effectiveText,
           history: recentHistory,
           pendingConfirmation: activePendingConfirm || undefined,
-          activeHistoryContext,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
         }),
@@ -3772,57 +3751,21 @@ export default function TransactStudio({
       if (data.error) {
         setMessages((prev) => [
           ...prev,
-          { role: 'agent', text: `Error: ${data.error}`, animateReveal: true },
+          {
+            role: 'agent',
+            text: `Error: ${data.error}`,
+            timestamp: formatTurnClockTime(),
+            animateReveal: true,
+          },
         ]);
-        setAiState('idle');
+        if (!isLiveActiveRef.current) {
+          setAiState('idle');
+        }
       } else {
         if (data.policyId) setSyncedPolicyId(data.policyId);
         const recs: ExecutionReceipt[] = Array.isArray(data.receipts) ? data.receipts : [];
         if (recs.length > 0) {
           setLatestReceipt(recs[recs.length - 1]);
-        }
-
-        const incomingHistPanel = data.historyPanel
-          ? normalizeHistoryPanelData(data.historyPanel)
-          : null;
-        if (incomingHistPanel) {
-          setHistoryPanelData(incomingHistPanel);
-          setHistoryTargetQuery(
-            incomingHistPanel.isSelf
-              ? ''
-              : incomingHistPanel.handle || incomingHistPanel.suinsName || incomingHistPanel.identityId
-          );
-          setHistoryCategoryFilter('all');
-          setHistorySearchQuery('');
-          setHistoryError(null);
-          setHistoryPanelOpen(true);
-          if (latestReceipt?.title?.startsWith('On-Chain iWallet History')) {
-            setLatestReceipt(null);
-          }
-          if (typeof data.selectedHistoryRow === 'number') {
-            const matched = incomingHistPanel.transactions.find(
-              (r) => r.rowNumber === data.selectedHistoryRow
-            );
-            setSelectedHistoryDigest(matched ? matched.digest : null);
-          } else {
-            setSelectedHistoryDigest(null);
-          }
-        } else if (typeof data.selectedHistoryRow === 'number' && historyPanelData) {
-          const matched = historyPanelData.transactions.find(
-            (r) => r.rowNumber === data.selectedHistoryRow
-          );
-          if (matched) {
-            setSelectedHistoryDigest(matched.digest);
-            setHistoryPanelOpen(true);
-          }
-        } else if (
-          (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) ||
-          (data.pendingConfirmation && data.pendingConfirmation.domain) ||
-          recs.length > 0
-        ) {
-          // A new confirmation or transaction receipt arrived — reveal stage & orb
-          setHistoryPanelOpen(false);
-          setSelectedHistoryDigest(null);
         }
 
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
@@ -3838,6 +3781,7 @@ export default function TransactStudio({
           {
             role: 'agent',
             text: data.reply,
+            timestamp: formatTurnClockTime(),
             steps: data.steps || [],
             receipts: recs,
             animateReveal: true,
@@ -3845,7 +3789,9 @@ export default function TransactStudio({
         ]);
         fetchMarketFeed();
         fetchAgentPortfolio();
-        speakLadyVoice(data.reply);
+        if (!isLiveActiveRef.current) {
+          setAiState('idle');
+        }
 
         if (data.pendingDeposit && effectiveUserAddress) {
           await executeAmbientDepositToIWallet(
@@ -3856,8 +3802,13 @@ export default function TransactStudio({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMessages((prev) => [...prev, { role: 'agent', text: `Error: ${msg}` }]);
-      setAiState('idle');
+      setMessages((prev) => [
+        ...prev,
+        { role: 'agent', text: `Error: ${msg}`, timestamp: formatTurnClockTime() },
+      ]);
+      if (!isLiveActiveRef.current) {
+        setAiState('idle');
+      }
     } finally {
       setVoiceStatus('Tap the sphere to speak');
     }
@@ -4051,6 +4002,8 @@ export default function TransactStudio({
 
   const {
     liveAvailable,
+    canConfigureLocally,
+    needsKeySetup,
     isLiveActive,
     isConnecting: isLiveConnecting,
     isMuted: isLiveMuted,
@@ -4059,17 +4012,22 @@ export default function TransactStudio({
     startLiveSession,
     stopLiveSession,
     toggleMute: toggleLiveMute,
+    configureLocalGeminiKey,
+    dismissKeySetup,
   } = useGeminiLiveVoice({
     volumePct: lumaVolume,
     ttsEnabled,
-    activeHistoryContext: activeHistoryContextForLive,
+    activeHistoryContext: null,
     pendingConfirmation,
     onAiStateChange: setAiState,
     onStatusText: setVoiceStatus,
     onInputTranscript: (txt, isFinal) => {
       if (isFinal && txt.trim()) {
         setLiveTranscript('');
-        setMessages((prev) => [...prev, { role: 'user', text: txt.trim() }]);
+        setMessages((prev) => [
+          ...prev,
+          { role: 'user', text: txt.trim(), timestamp: formatTurnClockTime() },
+        ]);
       } else {
         setLiveTranscript(txt);
       }
@@ -4078,6 +4036,7 @@ export default function TransactStudio({
       setLiveOutputText(txt);
       if (isFinal && txt.trim()) {
         const finalAgentText = txt.trim();
+        const ts = formatTurnClockTime();
         setMessages((prev) => {
           const lastIdx = prev.length - 1;
           const last = prev[lastIdx];
@@ -4086,12 +4045,16 @@ export default function TransactStudio({
             updated[lastIdx] = {
               ...last,
               text: finalAgentText,
+              timestamp: last.timestamp || ts,
               fromLiveTool: false,
               animateReveal: false,
             };
             return updated;
           }
-          return [...prev, { role: 'agent', text: finalAgentText, animateReveal: false }];
+          return [
+            ...prev,
+            { role: 'agent', text: finalAgentText, timestamp: ts, animateReveal: false },
+          ];
         });
         setLiveOutputText('');
       }
@@ -4101,50 +4064,6 @@ export default function TransactStudio({
       const recs: ExecutionReceipt[] = Array.isArray(payload.receipts) ? payload.receipts : [];
       if (recs.length > 0) {
         setLatestReceipt(recs[recs.length - 1]);
-      }
-
-      const incomingHistPanel = payload.historyPanel
-        ? normalizeHistoryPanelData(payload.historyPanel)
-        : null;
-      if (incomingHistPanel) {
-        setHistoryPanelData(incomingHistPanel);
-        setHistoryTargetQuery(
-          incomingHistPanel.isSelf
-            ? ''
-            : incomingHistPanel.handle ||
-                incomingHistPanel.suinsName ||
-                incomingHistPanel.identityId
-        );
-        setHistoryCategoryFilter('all');
-        setHistorySearchQuery('');
-        setHistoryError(null);
-        setHistoryPanelOpen(true);
-        if (latestReceipt?.title?.startsWith('On-Chain iWallet History')) {
-          setLatestReceipt(null);
-        }
-        if (typeof payload.selectedHistoryRow === 'number') {
-          const matched = incomingHistPanel.transactions.find(
-            (r) => r.rowNumber === payload.selectedHistoryRow
-          );
-          setSelectedHistoryDigest(matched ? matched.digest : null);
-        } else {
-          setSelectedHistoryDigest(null);
-        }
-      } else if (typeof payload.selectedHistoryRow === 'number' && historyPanelData) {
-        const matched = historyPanelData.transactions.find(
-          (r) => r.rowNumber === payload.selectedHistoryRow
-        );
-        if (matched) {
-          setSelectedHistoryDigest(matched.digest);
-          setHistoryPanelOpen(true);
-        }
-      } else if (
-        (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) ||
-        (payload.pendingConfirmation && payload.pendingConfirmation.domain) ||
-        recs.length > 0
-      ) {
-        setHistoryPanelOpen(false);
-        setSelectedHistoryDigest(null);
       }
 
       if (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) {
@@ -4162,6 +4081,7 @@ export default function TransactStudio({
           {
             role: 'agent',
             text: payload.reply,
+            timestamp: formatTurnClockTime(),
             steps: payload.steps || [],
             receipts: recs,
             animateReveal: true,
@@ -4180,29 +4100,14 @@ export default function TransactStudio({
         );
       }
     },
-    onHistoryNav: (nav) => {
-      if (nav.action === 'close_panel') {
-        setHistoryPanelOpen(false);
-        setSelectedHistoryDigest(null);
-      } else if (nav.action === 'back_to_list') {
-        setSelectedHistoryDigest(null);
-      } else if (nav.action === 'filter_category' && nav.category) {
-        setHistoryCategoryFilter(nav.category);
-        setSelectedHistoryDigest(null);
-      } else if (nav.action === 'select_row' && typeof nav.rowNumber === 'number' && historyPanelData) {
-        const matched = historyPanelData.transactions.find((r) => r.rowNumber === nav.rowNumber);
-        if (matched) {
-          setSelectedHistoryDigest(matched.digest);
-          setHistoryPanelOpen(true);
-        }
-      }
-    },
+    onHistoryNav: () => {},
   });
 
   isLiveActiveRef.current = isLiveActive;
   const stopLiveSessionRef = useRef<(() => void) | null>(null);
   stopLiveSessionRef.current = stopLiveSession;
 
+  // Voice strictly connects to conversational Gemini Live (never silent robotic browser speech fallback)
   async function handleVoiceTrigger() {
     if (isLiveActive) {
       stopLiveSession();
@@ -4211,16 +4116,22 @@ export default function TransactStudio({
     if (audioPermission !== 'granted') {
       const granted = await requestAudioPermission();
       if (!granted) {
-        setVoiceStatus('Please authorize microphone access in your browser to use audio.');
+        setVoiceStatus('Please authorize microphone access in your browser to use Gemini Live.');
         return;
       }
     }
-    const startedLive = await startLiveSession();
-    if (!startedLive) {
-      // Graceful fallback when GEMINI_API_KEY is not yet configured in backend/.env
-      await startVoiceRecognition();
-    }
+    await startLiveSession();
   }
+
+  const handleSaveGeminiKeyAndStart = useCallback(
+    async (apiKey: string) => {
+      const saved = await configureLocalGeminiKey(apiKey);
+      if (saved) {
+        await startLiveSession();
+      }
+    },
+    [configureLocalGeminiKey, startLiveSession]
+  );
 
   const sendPromptRef = useRef(sendVoiceOrChatPrompt);
   sendPromptRef.current = sendVoiceOrChatPrompt;
@@ -4238,23 +4149,6 @@ export default function TransactStudio({
   const stableRequestAudio = useCallback(() => requestAudioRef.current(), []);
   const handleDismissReceipt = useCallback(() => setLatestReceipt(null), []);
   const handleOpenMarketDrawer = useCallback(() => setActiveDrawer('market'), []);
-  const handleClearConversationStage = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    setMessages([]);
-    setLiveTranscript('');
-    setLiveOutputText('');
-    setPendingConfirmation(null);
-    setLatestReceipt(null);
-    setAiState('idle');
-    try {
-      sessionStorage.removeItem('iwallet_messages');
-      sessionStorage.removeItem('iwallet_latest_receipt');
-    } catch {
-      // ignore
-    }
-  }, []);
 
   const standaloneReceipt = React.useMemo(() => {
     if (!latestReceipt) return null;
@@ -4800,6 +4694,20 @@ export default function TransactStudio({
     );
   }
 
+  const isChatEnvironmentActive = Boolean(
+    studioView === 'chat' ||
+      messages.length > 0 ||
+      liveTranscript.trim() ||
+      liveOutputText.trim() ||
+      aiState !== 'idle' ||
+      isLiveActive ||
+      isLiveConnecting ||
+      needsKeySetup ||
+      pendingConfirmation ||
+      pendingZkIntents.length > 0 ||
+      standaloneReceipt
+  );
+
   return (
     <div
       style={{
@@ -4825,6 +4733,9 @@ export default function TransactStudio({
         transition: 'background-image 0.4s ease, box-shadow 0.4s ease',
       }}
     >
+      {/* Frosted Etched-Glass, Diffused Warm Silhouette & Analog Film-Grain Backdrop */}
+      <FrostedGrainBackdrop active={isChatEnvironmentActive} />
+
       {/* ULTRA-MINIMALISTIC TOP HEADER */}
       <header
         className="luma-header"
@@ -4875,42 +4786,11 @@ export default function TransactStudio({
           </svg>
         </div>
 
-        {/* Right: History, Docs & Google Account & On-Chain Verified IIdentityV2 */}
+        {/* Right: Docs & Google Account & On-Chain Verified IIdentityV2 */}
         <div
           className="luma-header-actions"
           style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}
         >
-          {authSession && verifiedIdentityId && (
-            <button
-              type="button"
-              onClick={handleToggleHistoryHeader}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                background: historyPanelOpen
-                  ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.32) 0%, rgba(224, 79, 0, 0.28) 100%)'
-                  : 'rgba(15, 23, 42, 0.5)',
-                border: historyPanelOpen
-                  ? '1px solid rgba(255, 165, 90, 0.65)'
-                  : '1px solid rgba(255, 255, 255, 0.16)',
-                color: historyPanelOpen ? '#fff7ed' : 'rgba(255, 247, 237, 0.88)',
-                padding: '8px 13px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: historyPanelOpen ? 700 : 500,
-                cursor: 'pointer',
-                backdropFilter: 'blur(8px)',
-              }}
-              title={
-                historyPanelOpen
-                  ? 'Close History & return to 3D orb'
-                  : 'Pull up scrollable history rows (silent)'
-              }
-            >
-              <span>{historyPanelOpen ? '✕ History' : 'History'}</span>
-            </button>
-          )}
           <Link
             href="/doc"
             className="luma-docs-pill"
@@ -5006,9 +4886,11 @@ export default function TransactStudio({
       <main
         className="luma-main"
         style={{
+          position: 'relative',
+          zIndex: 12,
           flex: 1,
           width: '100%',
-          maxWidth: historyPanelOpen ? 680 : 980,
+          maxWidth: 980,
           margin: '0 auto',
           display: 'flex',
           flexDirection: 'column',
@@ -5018,10 +4900,8 @@ export default function TransactStudio({
           padding: isMobile ? '6px 14px 20px' : '8px 28px 28px',
           boxSizing: 'border-box',
           minHeight: 0,
-          transition: 'max-width 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
-        {/* Center: When History shows, 3D orb disappears and HistoryRowsPanel fills the stage */}
         <div
           className="luma-center-scroll"
           style={{
@@ -5032,74 +4912,48 @@ export default function TransactStudio({
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            padding: historyPanelOpen ? '4px 10px 10px' : '0',
+            padding: 0,
             boxSizing: 'border-box',
           }}
         >
-          {historyPanelOpen ? (
-            <HistoryRowsPanel
-              panel={historyPanelData}
-              loading={historyLoading}
-              loadingMore={historyLoadingMore}
-              error={historyError}
-              selectedDigest={selectedHistoryDigest}
-              categoryFilter={historyCategoryFilter}
-              searchQuery={historySearchQuery}
-              aiState={aiState}
-              isLiveActive={isLiveActive}
-              isLiveMuted={isLiveMuted}
-              liveTranscript={liveTranscript}
-              voiceStatus={voiceStatus}
-              latestAgentMessage={latestAgentMessage}
-              onSelectRowSilent={(digest) => setSelectedHistoryDigest(digest)}
-              onCategoryChange={(cat) => setHistoryCategoryFilter(cat)}
-              onSearchChange={(q) => setHistorySearchQuery(q)}
-              onRefresh={() => void loadHistorySilent(historyTargetQuery)}
-              onLoadMore={() => void loadMoreHistorySilent()}
-              onLookupTargetUser={(target) => void loadHistorySilent(target)}
-              onResetToSelf={() => void loadHistorySilent('')}
-              onStartVoice={stableStartVoice}
-              onToggleLiveMute={toggleLiveMute}
-              onStopLive={stopLiveSession}
-              onReadRowAloud={(spoken) => speakLadyVoice(spoken, true)}
-              onClose={handleCloseHistoryPanel}
-            />
-          ) : (
-            <SpatialConversationStage
-              aiState={aiState}
-              isMobile={isMobile}
-              orbPaused={Boolean(
-                accountModalOpen ||
-                  !hasVerifiedPasskey ||
-                  !authSession.iwalletIdentityId ||
-                  !authSession.iwalletSuinsName ||
-                  !authSession.agentCallName ||
-                  editingAgentVoiceModal
-              )}
-              agentDisplayName={
-                authSession.agentCallName ||
-                (authSession.iwalletSuinsName
-                  ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
-                  : 'iWallet AI')
-              }
-              messages={messages}
-              liveTranscript={liveTranscript}
-              liveOutputText={liveOutputText}
-              voiceStatus={voiceStatus}
-              liveError={liveError}
-              liveAvailable={liveAvailable}
-              isLiveActive={isLiveActive}
-              isLiveConnecting={isLiveConnecting}
-              isLiveMuted={isLiveMuted}
-              micLevel={micLevel}
-              hasOverlayCards={Boolean(
-                pendingConfirmation || pendingZkIntents.length > 0 || standaloneReceipt
-              )}
-              onOrbClick={stableStartVoice}
-              onToggleLiveMute={toggleLiveMute}
-              onStopLive={stopLiveSession}
-              onClearConversation={handleClearConversationStage}
-              renderTurnReceipts={(recs: ExecutionReceipt[]) => (
+          <SpatialConversationStage
+            aiState={aiState}
+            isMobile={isMobile}
+            orbPaused={Boolean(
+              accountModalOpen ||
+                !hasVerifiedPasskey ||
+                !authSession.iwalletIdentityId ||
+                !authSession.iwalletSuinsName ||
+                !authSession.agentCallName ||
+                editingAgentVoiceModal
+            )}
+            agentDisplayName={
+              authSession.agentCallName ||
+              (authSession.iwalletSuinsName
+                ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+                : 'iWallet AI')
+            }
+            messages={messages}
+            liveTranscript={liveTranscript}
+            liveOutputText={liveOutputText}
+            voiceStatus={voiceStatus}
+            liveError={liveError}
+            liveAvailable={liveAvailable}
+            needsKeySetup={needsKeySetup}
+            canConfigureLocally={canConfigureLocally}
+            isLiveActive={isLiveActive}
+            isLiveConnecting={isLiveConnecting}
+            isLiveMuted={isLiveMuted}
+            micLevel={micLevel}
+            hasOverlayCards={Boolean(
+              pendingConfirmation || pendingZkIntents.length > 0 || standaloneReceipt
+            )}
+            onOrbClick={stableStartVoice}
+            onToggleLiveMute={toggleLiveMute}
+            onStopLive={stopLiveSession}
+            onSaveGeminiKey={handleSaveGeminiKeyAndStart}
+            onDismissKeySetup={dismissKeySetup}
+            renderTurnReceipts={(recs: ExecutionReceipt[]) => (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {recs.map((rec, rIdx) => (
                     <ReceiptCard
@@ -5224,7 +5078,6 @@ export default function TransactStudio({
                 </>
               )}
             />
-          )}
         </div>
 
         {/* Bottom Composer centered cleanly at 640px max-width */}

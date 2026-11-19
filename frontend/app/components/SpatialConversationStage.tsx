@@ -8,6 +8,7 @@ export interface SpatialTurnMessage {
   id?: string;
   role: 'user' | 'agent';
   text: string;
+  timestamp?: string;
   receipts?: any[];
   animateReveal?: boolean;
 }
@@ -23,6 +24,8 @@ export interface SpatialConversationStageProps {
   voiceStatus: string;
   liveError: string | null;
   liveAvailable: boolean | null;
+  needsKeySetup?: boolean;
+  canConfigureLocally?: boolean;
   isLiveActive: boolean;
   isLiveConnecting: boolean;
   isLiveMuted: boolean;
@@ -31,16 +34,23 @@ export interface SpatialConversationStageProps {
   onOrbClick: () => void;
   onToggleLiveMute: () => void;
   onStopLive: () => void;
-  onClearConversation: () => void;
-  onProgressTick?: () => void;
+  onSaveGeminiKey?: (apiKey: string) => Promise<void>;
+  onDismissKeySetup?: () => void;
   renderTurnReceipts?: (receipts: any[]) => React.ReactNode;
   renderActiveOverlayCards?: () => React.ReactNode;
+}
+
+export function formatTurnClockTime(date: Date = new Date()): string {
+  return date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 /**
  * Progressively spells out the AI's spoken words on screen at natural speech cadence,
  * supporting both streaming chunks (Gemini Live `outputTranscription`) and full-turn
- * replies (`/api/chat` + `speechSynthesis`).
+ * replies (`/api/chat`).
  */
 function ProgressiveSpelledText({
   text,
@@ -64,7 +74,6 @@ function ProgressiveSpelledText({
       setVisibleLen(text.length);
       return;
     }
-    // If target text shrank (e.g. reset), clamp immediately
     setVisibleLen((prev) => (prev > text.length ? text.length : prev));
   }, [animate, text]);
 
@@ -73,7 +82,6 @@ function ProgressiveSpelledText({
     if (visibleLen >= text.length) return;
 
     const remaining = text.length - visibleLen;
-    // Adapt speed slightly if text is long so it stays locked with natural ~165 wpm speech
     const stepChars = remaining > 220 ? 3 : remaining > 90 ? 2 : 1;
     const nextChar = text[visibleLen] || '';
     const punctuationPause =
@@ -84,10 +92,7 @@ function ProgressiveSpelledText({
           : 22;
 
     const timer = setTimeout(() => {
-      setVisibleLen((prev) => {
-        const next = Math.min(targetRef.current.length, prev + stepChars);
-        return next;
-      });
+      setVisibleLen((prev) => Math.min(targetRef.current.length, prev + stepChars));
       onTickRef.current?.();
     }, punctuationPause);
 
@@ -120,11 +125,6 @@ function ProgressiveSpelledText({
   );
 }
 
-function formatEditorialIndex(idx: number): string {
-  const n = idx + 1;
-  return n < 10 ? `0${n}` : String(n);
-}
-
 export default function SpatialConversationStage({
   aiState,
   isMobile,
@@ -136,6 +136,8 @@ export default function SpatialConversationStage({
   voiceStatus,
   liveError,
   liveAvailable,
+  needsKeySetup = false,
+  canConfigureLocally = false,
   isLiveActive,
   isLiveConnecting,
   isLiveMuted,
@@ -144,21 +146,25 @@ export default function SpatialConversationStage({
   onOrbClick,
   onToggleLiveMute,
   onStopLive,
-  onClearConversation,
+  onSaveGeminiKey,
+  onDismissKeySetup,
   renderTurnReceipts,
   renderActiveOverlayCards,
 }: SpatialConversationStageProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const userScrolledUpRef = useRef(false);
+  const [keyInput, setKeyInput] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
 
   const hasConversationContent =
     messages.length > 0 ||
     Boolean(liveTranscript.trim()) ||
     Boolean(liveOutputText.trim()) ||
-    hasOverlayCards;
+    hasOverlayCards ||
+    needsKeySetup;
 
   // Dock the 3D orb as a glowing small ball in the top-left corner whenever user speaks,
-  // Live voice is active, AI is thinking/speaking, or turns are on stage.
+  // Gemini Live voice is active, AI is thinking/speaking, or turns are on stage.
   const isDocked =
     hasConversationContent ||
     aiState !== 'idle' ||
@@ -180,7 +186,6 @@ export default function SpatialConversationStage({
     });
   };
 
-  // Reset manual scroll lock whenever a brand-new user turn or listening session starts
   useEffect(() => {
     userScrolledUpRef.current = false;
     const raf = requestAnimationFrame(() => {
@@ -189,7 +194,7 @@ export default function SpatialConversationStage({
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(raf);
-  }, [messages.length, aiState, hasOverlayCards]);
+  }, [messages.length, aiState, hasOverlayCards, needsKeySetup]);
 
   useEffect(() => {
     scrollToLatestSmooth();
@@ -203,20 +208,25 @@ export default function SpatialConversationStage({
   };
 
   const cleanAgentLabel = (agentDisplayName || 'iWallet AI').replace(/^@+/, '').toUpperCase();
+  const liveClockLabel = formatTurnClockTime();
 
-  // Determine whether to show the live right-side user voice block:
-  // Always show when `aiState === 'listening'` (with 11-stem glowing dot wave + live transcript),
-  // OR when interim `liveTranscript` is non-empty.
   const showLiveUserTurn =
     (aiState === 'listening' && !isLiveMuted) || Boolean(liveTranscript.trim());
 
-  // Show streaming left-side AI turn while Gemini Live is streaming `liveOutputText`
   const showStreamingAgentTurn = Boolean(liveOutputText.trim());
-
-  // Show left-side thinking indicator while waiting for tool / LLM response before output starts
   const showThinkingTurn = aiState === 'thinking' && !showStreamingAgentTurn;
 
-  let turnCounter = 0;
+  const handleKeySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveGeminiKey || !keyInput.trim() || savingKey) return;
+    setSavingKey(true);
+    try {
+      await onSaveGeminiKey(keyInput.trim());
+      setKeyInput('');
+    } finally {
+      setSavingKey(false);
+    }
+  };
 
   return (
     <div
@@ -295,7 +305,7 @@ export default function SpatialConversationStage({
         />
       </div>
 
-      {/* Top-Left Docked Status & Live Controls Bar (next to the small corner orb) */}
+      {/* Top-Left Docked Status & Gemini Live Controls Bar (beside the corner orb) */}
       <div
         style={{
           position: 'absolute',
@@ -304,7 +314,7 @@ export default function SpatialConversationStage({
           right: isMobile ? 8 : 16,
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
+          justifyContent: 'flex-start',
           gap: 8,
           opacity: isDocked ? 1 : 0,
           transform: isDocked ? 'translate3d(0, 0, 0)' : 'translate3d(-10px, 6px, 0)',
@@ -320,14 +330,15 @@ export default function SpatialConversationStage({
             display: 'inline-flex',
             alignItems: 'center',
             gap: 8,
-            padding: '5px 11px',
+            padding: '5px 12px',
             borderRadius: 999,
-            background: 'rgba(14, 7, 3, 0.72)',
+            background: 'rgba(18, 9, 4, 0.56)',
             border: isLiveActive
-              ? '1px solid rgba(52, 211, 153, 0.42)'
-              : '1px solid rgba(255, 255, 255, 0.14)',
-            backdropFilter: 'blur(10px)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.36)',
+              ? '1px solid rgba(52, 211, 153, 0.45)'
+              : '1px solid rgba(255, 247, 237, 0.16)',
+            backdropFilter: 'blur(14px)',
+            WebkitBackdropFilter: 'blur(14px)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.32)',
           }}
         >
           <span
@@ -346,7 +357,7 @@ export default function SpatialConversationStage({
                         ? isLiveMuted
                           ? '#f59e0b'
                           : '#34d399'
-                        : 'rgba(255, 247, 237, 0.55)',
+                        : 'rgba(255, 247, 237, 0.58)',
               boxShadow:
                 aiState === 'listening'
                   ? '0 0 8px #ffffff'
@@ -361,20 +372,20 @@ export default function SpatialConversationStage({
               fontFamily: 'monospace',
               fontWeight: 600,
               letterSpacing: '0.08em',
-              color: 'rgba(255, 247, 237, 0.86)',
+              color: 'rgba(255, 247, 237, 0.88)',
               textTransform: 'uppercase',
             }}
           >
             {isLiveConnecting
-              ? 'CONNECTING LIVE…'
+              ? 'CONNECTING GEMINI LIVE…'
               : isLiveActive
                 ? isLiveMuted
-                  ? 'LIVE MUTED'
+                  ? 'GEMINI LIVE • MUTED'
                   : aiState === 'speaking'
                     ? `${cleanAgentLabel} • SPEAKING`
                     : aiState === 'thinking'
                       ? `${cleanAgentLabel} • EXECUTING`
-                      : 'GEMINI LIVE • LISTENING'
+                      : 'GEMINI LIVE • CONVERSATION ACTIVE'
                 : aiState === 'listening'
                   ? 'LISTENING'
                   : aiState === 'thinking'
@@ -391,9 +402,9 @@ export default function SpatialConversationStage({
                 onClick={onToggleLiveMute}
                 style={{
                   background: isLiveMuted
-                    ? 'rgba(245, 158, 11, 0.2)'
-                    : 'rgba(255, 255, 255, 0.08)',
-                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                    ? 'rgba(245, 158, 11, 0.22)'
+                    : 'rgba(255, 255, 255, 0.10)',
+                  border: '1px solid rgba(255, 255, 255, 0.18)',
                   color: isLiveMuted ? '#fde68a' : '#fff7ed',
                   borderRadius: 999,
                   padding: '2px 8px',
@@ -408,8 +419,8 @@ export default function SpatialConversationStage({
                 type="button"
                 onClick={onStopLive}
                 style={{
-                  background: 'rgba(239, 68, 68, 0.2)',
-                  border: '1px solid rgba(248, 113, 113, 0.45)',
+                  background: 'rgba(239, 68, 68, 0.22)',
+                  border: '1px solid rgba(248, 113, 113, 0.48)',
                   color: '#fecaca',
                   borderRadius: 999,
                   padding: '2px 8px',
@@ -423,28 +434,6 @@ export default function SpatialConversationStage({
             </>
           )}
         </div>
-
-        {messages.length > 0 && aiState === 'idle' && !isLiveActive && (
-          <button
-            type="button"
-            onClick={onClearConversation}
-            style={{
-              background: 'rgba(14, 7, 3, 0.55)',
-              border: '1px solid rgba(255, 255, 255, 0.13)',
-              color: 'rgba(255, 247, 237, 0.68)',
-              borderRadius: 999,
-              padding: '4px 10px',
-              fontSize: 10.5,
-              fontFamily: 'monospace',
-              letterSpacing: '0.05em',
-              cursor: 'pointer',
-              backdropFilter: 'blur(8px)',
-            }}
-            title="Clear conversation & return 3D orb to center"
-          >
-            Reset Stage
-          </button>
-        )}
       </div>
 
       {/* =========================================================================
@@ -470,22 +459,22 @@ export default function SpatialConversationStage({
             style={{
               fontSize: 12.5,
               letterSpacing: '0.02em',
-              color: liveError ? '#fda4af' : 'rgba(255, 247, 237, 0.5)',
+              color: liveError ? '#fda4af' : 'rgba(255, 247, 237, 0.52)',
               lineHeight: 1.45,
             }}
           >
             {liveError
               ? liveError
               : liveAvailable
-                ? 'Tap the 3D energy morph to start Gemini Live voice'
-                : 'Tap the 3D energy morph to speak'}
+                ? 'Tap the 3D energy morph to start Gemini Live conversation'
+                : 'Tap the 3D energy morph to connect Gemini Live voice'}
           </div>
         </div>
       )}
 
       {/* =========================================================================
           STAGGERED SPATIAL CONVERSATION STREAM (Right = User, Left = AI)
-          Animates sleekly upward with a top feather fade mask
+          Uses timestamps instead of numbers, animates sleekly upward
          ========================================================================= */}
       <div
         ref={scrollRef}
@@ -521,7 +510,7 @@ export default function SpatialConversationStage({
         >
           {messages.map((msg, idx) => {
             const isUser = msg.role === 'user';
-            const turnNum = formatEditorialIndex(turnCounter++);
+            const timePrefix = msg.timestamp ? `${msg.timestamp} — ` : '';
             const isLatestAgentMsg =
               !isUser &&
               idx === messages.length - 1 &&
@@ -546,14 +535,14 @@ export default function SpatialConversationStage({
                   style={{
                     fontSize: 10.5,
                     fontFamily: 'monospace',
-                    letterSpacing: '0.14em',
+                    letterSpacing: '0.12em',
                     color: isUser
-                      ? 'rgba(255, 247, 237, 0.46)'
-                      : 'rgba(253, 186, 116, 0.72)',
+                      ? 'rgba(255, 247, 237, 0.52)'
+                      : 'rgba(253, 186, 116, 0.78)',
                     textTransform: 'uppercase',
                   }}
                 >
-                  {isUser ? `${turnNum} — YOU` : `${turnNum} — ${cleanAgentLabel}`}
+                  {isUser ? `${timePrefix}YOU` : `${timePrefix}${cleanAgentLabel}`}
                 </div>
 
                 <div
@@ -562,10 +551,10 @@ export default function SpatialConversationStage({
                     fontWeight: isUser ? 440 : 420,
                     lineHeight: 1.48,
                     letterSpacing: '-0.012em',
-                    color: isUser ? 'rgba(255, 247, 237, 0.94)' : '#fff7ed',
+                    color: isUser ? 'rgba(255, 247, 237, 0.96)' : '#fff7ed',
                     wordBreak: 'break-word',
                     overflowWrap: 'anywhere',
-                    textShadow: '0 2px 18px rgba(0, 0, 0, 0.38)',
+                    textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
                     userSelect: 'text',
                   }}
                 >
@@ -616,12 +605,12 @@ export default function SpatialConversationStage({
                 style={{
                   fontSize: 10.5,
                   fontFamily: 'monospace',
-                  letterSpacing: '0.14em',
-                  color: 'rgba(255, 255, 255, 0.62)',
+                  letterSpacing: '0.12em',
+                  color: 'rgba(255, 255, 255, 0.66)',
                   textTransform: 'uppercase',
                 }}
               >
-                {formatEditorialIndex(turnCounter++)} — YOU
+                {liveClockLabel} — YOU
               </div>
 
               <DotStemVoiceWave
@@ -640,13 +629,12 @@ export default function SpatialConversationStage({
                   letterSpacing: '-0.01em',
                   color: liveTranscript.trim()
                     ? '#ffffff'
-                    : 'rgba(255, 247, 237, 0.48)',
+                    : 'rgba(255, 247, 237, 0.54)',
                   wordBreak: 'break-word',
                   minHeight: 22,
                 }}
               >
-                {liveTranscript.trim() ||
-                  (isLiveActive ? 'Speak naturally…' : 'Listening…')}
+                {liveTranscript.trim() || 'Speak naturally…'}
               </div>
             </div>
           )}
@@ -669,12 +657,12 @@ export default function SpatialConversationStage({
                 style={{
                   fontSize: 10.5,
                   fontFamily: 'monospace',
-                  letterSpacing: '0.14em',
-                  color: 'rgba(253, 186, 116, 0.72)',
+                  letterSpacing: '0.12em',
+                  color: 'rgba(253, 186, 116, 0.78)',
                   textTransform: 'uppercase',
                 }}
               >
-                {formatEditorialIndex(turnCounter++)} — {cleanAgentLabel}
+                {liveClockLabel} — {cleanAgentLabel}
               </div>
               <div
                 style={{
@@ -682,7 +670,7 @@ export default function SpatialConversationStage({
                   alignItems: 'center',
                   gap: 9,
                   fontSize: 14,
-                  color: 'rgba(255, 247, 237, 0.76)',
+                  color: 'rgba(255, 247, 237, 0.80)',
                   lineHeight: 1.45,
                 }}
               >
@@ -720,12 +708,12 @@ export default function SpatialConversationStage({
                 style={{
                   fontSize: 10.5,
                   fontFamily: 'monospace',
-                  letterSpacing: '0.14em',
-                  color: 'rgba(253, 186, 116, 0.78)',
+                  letterSpacing: '0.12em',
+                  color: 'rgba(253, 186, 116, 0.82)',
                   textTransform: 'uppercase',
                 }}
               >
-                {formatEditorialIndex(turnCounter++)} — {cleanAgentLabel}
+                {liveClockLabel} — {cleanAgentLabel}
               </div>
               <div
                 style={{
@@ -736,7 +724,7 @@ export default function SpatialConversationStage({
                   color: '#fff7ed',
                   wordBreak: 'break-word',
                   overflowWrap: 'anywhere',
-                  textShadow: '0 2px 18px rgba(0, 0, 0, 0.38)',
+                  textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
                 }}
               >
                 <ProgressiveSpelledText
@@ -746,6 +734,104 @@ export default function SpatialConversationStage({
                   onTick={scrollToLatestSmooth}
                 />
               </div>
+            </div>
+          )}
+
+          {/* INLINE GEMINI LIVE KEY SETUP CARD (Only shown if GEMINI_API_KEY is missing on backend) */}
+          {needsKeySetup && (
+            <div
+              style={{
+                alignSelf: 'flex-start',
+                width: '100%',
+                maxWidth: 520,
+                background: 'rgba(18, 9, 4, 0.78)',
+                border: '1px solid rgba(255, 179, 102, 0.42)',
+                borderRadius: 18,
+                padding: '15px 17px',
+                backdropFilter: 'blur(18px)',
+                WebkitBackdropFilter: 'blur(18px)',
+                boxShadow: '0 18px 42px rgba(0, 0, 0, 0.55)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                animation: 'spatialTurnSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    fontWeight: 700,
+                    letterSpacing: '0.08em',
+                    color: '#fdba74',
+                  }}
+                >
+                  CONNECT GEMINI LIVE CONVERSATIONAL VOICE
+                </span>
+                {onDismissKeySetup && (
+                  <button
+                    type="button"
+                    onClick={onDismissKeySetup}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'rgba(255, 247, 237, 0.55)',
+                      cursor: 'pointer',
+                      fontSize: 12,
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              <div style={{ fontSize: 12.5, color: 'rgba(255, 247, 237, 0.82)', lineHeight: 1.45 }}>
+                Paste your Google AI Studio <code>GEMINI_API_KEY</code> below (or add{' '}
+                <code>GEMINI_API_KEY=...</code> to <code>backend/.env</code>) to activate continuous
+                two-way conversational Gemini Live audio.
+              </div>
+              {canConfigureLocally && onSaveGeminiKey && (
+                <form onSubmit={handleKeySubmit} style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="password"
+                    value={keyInput}
+                    onChange={(e) => setKeyInput(e.target.value)}
+                    placeholder="AIzaSy..."
+                    autoComplete="off"
+                    style={{
+                      flex: 1,
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 255, 255, 0.18)',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      color: '#fff7ed',
+                      fontSize: 12.5,
+                      fontFamily: 'monospace',
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingKey || !keyInput.trim()}
+                    style={{
+                      background: 'linear-gradient(135deg, #fb923c 0%, #ea580c 100%)',
+                      border: 'none',
+                      borderRadius: 10,
+                      padding: '8px 14px',
+                      color: '#fff7ed',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: savingKey ? 'wait' : 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {savingKey ? 'Connecting…' : 'Save & Start Live'}
+                  </button>
+                </form>
+              )}
+              {liveError && (
+                <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>{liveError}</div>
+              )}
             </div>
           )}
 
@@ -766,7 +852,7 @@ export default function SpatialConversationStage({
             </div>
           )}
 
-          {liveError && isDocked && (
+          {liveError && isDocked && !needsKeySetup && (
             <div
               style={{
                 alignSelf: 'flex-start',

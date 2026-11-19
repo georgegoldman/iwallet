@@ -7,7 +7,12 @@ import { getLatestLaunchedToken, getLatestPolicyFromDb } from '../db.js';
 import { getUserAgentVoiceIdentity } from '../user_data.js';
 import { McpService } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
-import { buildReceiptFromStep, type ExecutionReceipt, type ToolExecutionStep } from './receipts.js';
+import {
+  buildReceiptFromStep,
+  truncateHexAddressesInText,
+  type ExecutionReceipt,
+  type ToolExecutionStep,
+} from './receipts.js';
 import { speakSystemTts } from './speech.js';
 
 const MODEL_ID = (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
@@ -143,12 +148,11 @@ export class AgentService {
 
     const systemInstruction =
       `You are ${callName}${pronunciation && pronunciation.toLowerCase() !== callName.toLowerCase() ? ` (pronounced "${pronunciation}")` : ''}, ` +
-      `the user's live real-time voice agent for iWallet on Sui${suinsName ? ` (handle: ${suinsName})` : ''}. ` +
-      `Speak warmly, naturally, and concisely like a real human assistant—keep spoken answers brief (1 to 2 short sentences) and conversational. ` +
-      `CRITICAL ARCHITECTURE RULE (GEMINI LIVE VOICE + OPENAI TOOL BRAIN): ` +
-      `1) Whenever the user asks to perform ANY wallet action, check balances or deposit addresses, send/transfer SUI/USDC/tokens, confirm ("yes"/"okay") or cancel ("no") a pending transfer, pull up transaction history (their own or another @username's), launch/buy/sell/close meme coin curves, stage coins, or save/recall/forget personal facts or contacts (even casual mentions like "@david is my brother"), IMMEDIATELY call \`execute_iwallet_action\` with their exact intent! Never invent or guess balances, transactions, or addresses without calling \`execute_iwallet_action\`. ` +
-      `2) When the user already has the scrollable History Panel open and asks to open/view/read a specific row number (e.g. "open row 3", "next row", "previous row", "back to rows", "show only received", "close history"), call \`navigate_history_panel\` immediately! ` +
-      `3) NEVER read out long 0x hex addresses, transaction digests, URLs, or sequential lists of history rows aloud! When history is pulled up, simply confirm in one short sentence that the rows are open on screen. When \`execute_iwallet_action\` or \`navigate_history_panel\` returns \`spokenReply\`, voice that summary naturally.` +
+      `the user's live real-time conversational voice companion for iWallet on Sui${suinsName ? ` (handle: ${suinsName})` : ''}. ` +
+      `Speak warmly, fluidly, and naturally like a real human friend and financial co-pilot—engage in natural multi-turn back-and-forth conversation, keep spoken answers concise (1 to 2 short sentences), and stay attentive for follow-up questions without ever sounding scripted or robotic. ` +
+      `CRITICAL ARCHITECTURE RULE (CONVERSATIONAL GEMINI LIVE VOICE + OPENAI TOOL BRAIN): ` +
+      `1) Engage directly and naturally in everyday conversation, greetings, ideas, and follow-up questions. Whenever the user asks to perform ANY wallet action, check balances or deposit handles, send/transfer SUI/USDC/tokens, confirm ("yes"/"okay") or cancel ("no") a pending transfer, ask about past transactions, launch/buy/sell/close meme coin curves, stage coins, or save/recall/forget personal facts or contacts (even casual mentions like "@david is my brother"), IMMEDIATELY call \`execute_iwallet_action\` with their exact intent! Never guess balances or on-chain results without calling \`execute_iwallet_action\`. ` +
+      `2) NEVER read out 0x hex addresses, transaction digests, or URLs aloud! On balance checks, simply state their balances and .iwallet.sui handle warmly in 1-2 short sentences. When \`execute_iwallet_action\` returns \`spokenReply\`, convey that outcome naturally in your own warm conversational voice.` +
       (recalledMemory.promptBlock ? `\n${recalledMemory.promptBlock}` : '');
 
     return {
@@ -262,17 +266,17 @@ export class AgentService {
       parentDom +
       '`) is not registered on iWallet yet (never attempt to fall back to an external `.sui` domain). Exact on-chain matches and `0x...` addresses execute autonomously right away within the Passkey guardrails with NO extra confirmation needed. Only when `send_asset` returns `NEEDS_CONFIRMATION` (meaning the name had a typo/fuzzy match), **spell out the suggested username letter-by-letter** (`spelledLetters`, e.g., `D-A-V-I-D`) together with `@handle` and domain and wait for confirmation ("yes"). NEVER call `find_platform_names` before calling `send_asset` unless the user explicitly asks to list platform users (`@` directory). ' +
       '- SENDING & EXECUTING TRANSACTIONS: In autonomous Seal mode, `send_asset`, `launch_and_tunnel`, `buy_from_curve`, and `sell_to_curve` complete end-to-end and return transaction digests immediately. If a legacy `user-machine` vault returns `status: "REQUIRES_CLIENT_ZK_PROOF"`, inform the user concisely that auto-proving / Seal delegation is triggered. ' +
-      '- CHECKING BALANCES / iWALLET ADDRESS / SUINS / DEPOSIT ADDRESS: Whenever the user asks for their balance, wallet address, iWallet address, SuiNS name, or deposit address, call `get_agent_wallet_assets` and report their Agent SuiNS subdomain (`' +
+      '- CHECKING BALANCES / SUINS / DEPOSIT HANDLE (`get_agent_wallet_assets`): Whenever the user asks for their balance, call `get_agent_wallet_assets` and reply concisely in plain conversational text (1-2 short sentences) stating their balances (`sui.formattedBalance`, `usdc.formattedBalance`, and any held `tokens`) and their `' +
       (userIWallet?.suins_name || `<name>.${parentDom}`) +
-      '`), the Agent `IIdentityV2` object address (`' +
-      (userIWallet?.identity_id || '0x...') +
-      '`), and the balances inside the Agent iWallet (`sui.formattedBalance`, `usdc.formattedBalance`, and `tokens`). ' +
-      '- ON-CHAIN TRANSACTION HISTORY ROWS (`get_iwallet_onchain_history`): Whenever the user asks to see, pull up, or check their transaction history, recent activity, past transfers, deposits, SuiNS renames, sweeps, launched/traded tokens, or another `@username` user\'s history (e.g. "pull up @david\'s history"), call `get_iwallet_onchain_history` (`fetchAll: true`, passing `targetUser` if asking about another `@username`). CRITICAL VOICE RULE: NEVER read out, list, or enumerate individual transactions one-by-one when pulling up a history list! The UI automatically displays all rows in an interactive scrollable History Panel. Reply ONLY with a single short sentence such as "I\'ve pulled up your 18 history rows on screen—scroll through and click any row or tell me which row number to open." Only describe a single specific transaction\'s details when the user explicitly asks to inspect or explain one specific row/transaction! ' +
+      '` handle—SKIP raw `0x...` address strings on balance checks (no receipt card is needed)! Only if the user explicitly asks for their `0x` vault address, show it in truncated `0x1234…abcd` form alongside their `.' +
+      parentDom +
+      '` handle (users can copy full addresses anytime in Profile). ' +
+      '- ON-CHAIN ACTIVITY QUESTIONS (`get_iwallet_onchain_history`): If the user asks about recent transactions or transfers in chat/voice, call `get_iwallet_onchain_history` and give a concise, conversational summary directly in chat (mentioning human amounts and `@username` handles, skipping raw hex hashes or digests). ' +
       '- PERSONAL AGENT -> USER DUAL MEMORY (`remember_user_fact`, `recall_agent_memory`, `list_user_facts`, `forget_user_memory`): You have a dedicated private memory layer (SQL exact facts + pgvector semantic understanding) glued strictly to THIS user and THIS agent. Honor any KNOWN EXACT USER FACTS and RELEVANT CONTEXTUAL UNDERSTANDING injected below (for example, if `contact:brother = @david` and the user says "send 1 SUI to my brother", resolve `@david` immediately via `send_asset`). Whenever the user tells you ANY personal fact, contact alias (e.g. "@david is my brother"), preference, trading rule, or goal — even casually without saying the word "remember" — call `remember_user_fact` immediately (always passing a full `semanticContext` sentence too so BOTH SQL `agent_user_facts` and `pgvector` `agent_semantic_memories` are logged right away with a receipt!). When they ask what you remember or refer to older context not shown below, call `recall_agent_memory` or `list_user_facts`; when they ask you to forget something, call `forget_user_memory`. ' +
       'CRITICAL RESPONSE STYLE FOR VOICE & UI: ' +
-      '1) The TTS voice engine automatically strips `0x...` hex strings before speaking aloud, so any `0x...` address you include in your text response will be shown as a string on screen without being read out loud by voice! ' +
-      `2) When the user asks for their iWallet address, SuiNS name, deposit address, or balance, start your response with a clean spoken sentence like "Here is your iWallet balance." followed by the \`.${parentDom}\` SuiNS name and the full \`0x...\` iWallet \`IIdentityV2\` address string (\`identityId\`) on screen. ` +
-      '3) For other transactions, do not paste raw Move coinType strings, base58 digests, or URLs—give a crisp spoken summary and let the user know the On-Chain Transaction Receipt is displayed on screen.' +
+      '1) NEVER output full 66-character `0x...` hex addresses, raw Move coinType strings, base58 digests, or URLs in your text reply! Always skip `0x...` strings on balance checks, and if an address is explicitly requested, truncate it (`0x6592…c12e`). ' +
+      `2) When the user asks for their balance, reply directly in natural text (e.g. "You have 15.00 SUI and 0.00 USDC in ${userIWallet?.suins_name || `your .${parentDom} iWallet`}."). ` +
+      '3) For on-chain transactions (transfers, launches, curve trades), give a crisp spoken summary and let the user know the On-Chain Transaction Receipt is displayed on screen.' +
       memoryPromptBlock
     );
   }
@@ -330,53 +334,9 @@ export class AgentService {
       }
     }
 
-    let historyPanel: Record<string, any> | null = null;
-    for (const s of steps) {
-      if (s.tool === 'get_iwallet_onchain_history') {
-        try {
-          const parsed = JSON.parse(s.result);
-          if (parsed && Array.isArray(parsed.transactions)) {
-            historyPanel = parsed;
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    // Suppress duplicate static ReceiptCard when the interactive HistoryRowsPanel is returned
     const receipts = steps
-      .filter((s) => !(historyPanel && s.tool === 'get_iwallet_onchain_history'))
       .map((s) => buildReceiptFromStep(s))
       .filter((r): r is ExecutionReceipt => r !== null);
-
-    // Deterministic anti-readout guardrail: never let full history pull-ups read rows aloud sequentially
-    const askedAboutSpecificRow =
-      selectedHistoryRow !== null ||
-      /\b(?:row|item|number|entry)\s*#?\s*\d+\b/i.test(params.userInput || '') ||
-      /\b(?:first|second|third|fourth|fifth|latest|last)\s+(?:row|transaction|transfer|item|one)\b/i.test(
-        params.userInput || ''
-      );
-    if (historyPanel && !askedAboutSpecificRow) {
-      const txCount = Array.isArray(historyPanel.transactions)
-        ? historyPanel.transactions.length
-        : 0;
-      const whoLabel = historyPanel.isSelf
-        ? 'your'
-        : String(historyPanel.handle || historyPanel.suinsName || 'that account\'s');
-      const looksLikeListNarration =
-        reply.includes('\n') ||
-        /(?:^|\s)(?:1\.|1\)|-\s|•\s)/.test(reply) ||
-        reply.length > 190;
-      if (looksLikeListNarration || !reply.trim()) {
-        reply =
-          txCount === 0
-            ? `No on-chain history rows were found yet for ${historyPanel.isSelf ? 'your iWallet' : whoLabel}.`
-            : historyPanel.isSelf
-              ? `I've pulled up your ${txCount} history ${txCount === 1 ? 'row' : 'rows'} on screen. Scroll through and click any row, or tell me which row number to open.`
-              : `I've pulled up ${txCount} history ${txCount === 1 ? 'row' : 'rows'} for ${whoLabel} on screen. Scroll through and click any row, or tell me which row number to open.`;
-      }
-    }
 
     let pendingDeposit: {
       asset: string;
@@ -431,6 +391,8 @@ export class AgentService {
     }
     this.setServerPendingConfirmation(user, pendingConfirmation);
 
+    reply = truncateHexAddressesInText(reply);
+
     if (useSystemTts) {
       speakSystemTts(reply);
     }
@@ -442,7 +404,6 @@ export class AgentService {
       pendingDeposit,
       pendingConfirmation,
       pendingZkIntents,
-      historyPanel,
       selectedHistoryRow,
     };
   }

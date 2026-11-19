@@ -10,7 +10,11 @@ import {
   type PlatformName,
 } from './suins_match.js';
 import { executeTransferCoin } from './mcp/tools/transfer-coin.tool.js';
-import { sanitizeForSpeech } from './agent/receipts.js';
+import {
+  buildReceiptFromStep,
+  sanitizeForSpeech,
+  truncateHexAddressesInText,
+} from './agent/receipts.js';
 import { verifyUserSuinsOnChain } from './user_data.js';
 import { AgentService, extractConfirmationIntent } from './agent/agent.service.js';
 import {
@@ -68,6 +72,31 @@ describe('Platform Username Spelling & Speech Formatting', () => {
     );
     assert.ok(out.includes('D, A, V, I, D'), `Expected spoken letters in: ${out}`);
     assert.ok(!out.includes('0x11111111'), `Expected hex address stripped in: ${out}`);
+  });
+
+  it('truncates long 0x addresses in chat prose and skips ReceiptCard for balance lookups', () => {
+    const raw =
+      'Your handle is georgegoldman.iwallet.sui (0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e) with 15.00 SUI.';
+    const truncated = truncateHexAddressesInText(raw);
+    assert.equal(
+      truncated,
+      'Your handle is georgegoldman.iwallet.sui (0x6592…c12e) with 15.00 SUI.'
+    );
+    const spoken = sanitizeForSpeech(truncated);
+    assert.ok(!spoken.includes('0x6592'), `Expected truncated hex stripped from speech: ${spoken}`);
+
+    const balanceReceipt = buildReceiptFromStep({
+      tool: 'get_agent_wallet_assets',
+      args: {},
+      result: JSON.stringify({
+        hasIWallet: true,
+        identityId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+        suinsName: 'georgegoldman.iwallet.sui',
+        sui: { formattedBalance: '15.00 SUI' },
+        usdc: { formattedBalance: '0.00 USDC' },
+      }),
+    });
+    assert.equal(balanceReceipt, null);
   });
 });
 

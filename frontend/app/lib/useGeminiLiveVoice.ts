@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ensureBackendSessionToken } from './backendFetch';
+import { backendFetch, ensureBackendSessionToken } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
 import type { ActiveHistoryContextPayload, HistoryFilterTab } from './historyVoiceCommands';
 
@@ -128,6 +128,8 @@ export interface UseGeminiLiveVoiceOptions {
 
 export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const [liveAvailable, setLiveAvailable] = useState<boolean | null>(null);
+  const [canConfigureLocally, setCanConfigureLocally] = useState<boolean>(false);
+  const [needsKeySetup, setNeedsKeySetup] = useState<boolean>(false);
   const [isLiveActive, setIsLiveActive] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -164,6 +166,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
       const data = await res.json();
       const avail = Boolean(data?.available);
       setLiveAvailable(avail);
+      setCanConfigureLocally(Boolean(data?.canConfigureLocally));
+      if (avail) {
+        setNeedsKeySetup(false);
+      }
       return avail;
     } catch {
       setLiveAvailable(false);
@@ -253,6 +259,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         activeSourcesRef.current.delete(src);
         if (activeSourcesRef.current.size === 0) {
           isSpeakingRef.current = false;
+          if (captureCtxRef.current?.state === 'suspended') {
+            void captureCtxRef.current.resume();
+          }
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             optsRef.current.onAiStateChange(isMutedRef.current ? 'idle' : 'listening');
           }
@@ -332,10 +341,16 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     if (isLiveActive || isConnecting) return true;
     setLiveError(null);
 
-    const avail = liveAvailable ?? (await refreshLiveStatus());
+    // Always re-check backend status if previously unavailable so newly added GEMINI_API_KEY hot-loads immediately
+    const avail = liveAvailable ? true : await refreshLiveStatus();
     if (!avail) {
+      setNeedsKeySetup(true);
+      setLiveError(
+        'Gemini Live requires a Google AI Studio GEMINI_API_KEY in backend/.env (or paste it below to connect immediately).'
+      );
       return false;
     }
+    setNeedsKeySetup(false);
 
     const backendOrigin = new URL(getBackendBaseUrl()).origin;
     const token = await ensureBackendSessionToken(backendOrigin);
@@ -377,8 +392,13 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
       playbackCtxRef.current = playbackCtx;
       gainNodeRef.current = gain;
 
-      const captureCtx = new AudioCtx({ sampleRate: 16000 });
+      // Use native OS hardware sample rate (e.g. 48kHz on Linux PipeWire) so createMediaStreamSource
+      // never mismatches stream sampleRate; Pcm16kCaptureProcessor downsamples cleanly to 16kHz PCM.
+      const captureCtx = new AudioCtx();
       captureCtxRef.current = captureCtx;
+      if (captureCtx.state === 'suspended') {
+        await captureCtx.resume();
+      }
       const blob = new Blob([WORKLET_PROCESSOR_CODE], { type: 'application/javascript' });
       const workletUrl = URL.createObjectURL(blob);
       try {
@@ -389,7 +409,13 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
       const sourceNode = captureCtx.createMediaStreamSource(stream);
       const workletNode = new AudioWorkletNode(captureCtx, 'pcm-16k-capture');
+      // Connect workletNode through a 0-gain sink to destination so Chromium's pull-based
+      // Web Audio graph continuously pulls process() frames across unlimited turns!
+      const silentSink = captureCtx.createGain();
+      silentSink.gain.value = 0;
       sourceNode.connect(workletNode);
+      workletNode.connect(silentSink);
+      silentSink.connect(captureCtx.destination);
       workletNodeRef.current = workletNode;
 
       const wsUrl = `${resolveLiveWebSocketBaseUrl()}/ws/live-voice?token=${encodeURIComponent(token)}`;
@@ -475,6 +501,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           }
 
           if (msg.type === 'turn_complete') {
+            if (captureCtxRef.current?.state === 'suspended') {
+              void captureCtxRef.current.resume();
+            }
             if (activeSourcesRef.current.size === 0 && !isSpeakingRef.current) {
               optsRef.current.onAiStateChange(isMutedRef.current ? 'idle' : 'listening');
             }
@@ -550,8 +579,40 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     });
   }, []);
 
+  const configureLocalGeminiKey = useCallback(
+    async (rawKey: string): Promise<boolean> => {
+      setLiveError(null);
+      try {
+        const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/configure-key`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: rawKey.trim() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) {
+          setLiveError(String(data?.message || data?.error || 'Invalid GEMINI_API_KEY'));
+          return false;
+        }
+        setLiveAvailable(true);
+        setNeedsKeySetup(false);
+        return true;
+      } catch (err) {
+        setLiveError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    []
+  );
+
+  const dismissKeySetup = useCallback(() => {
+    setNeedsKeySetup(false);
+    setLiveError(null);
+  }, []);
+
   return {
     liveAvailable,
+    canConfigureLocally,
+    needsKeySetup,
     isLiveActive,
     isConnecting,
     isMuted,
@@ -560,5 +621,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     startLiveSession,
     stopLiveSession,
     toggleMute,
+    configureLocalGeminiKey,
+    dismissKeySetup,
   };
 }

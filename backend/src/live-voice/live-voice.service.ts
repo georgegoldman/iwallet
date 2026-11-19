@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, OnModuleDestroy } from '@nestjs/common';
+import dotenv from 'dotenv';
 import {
   GoogleGenAI,
   Modality,
@@ -51,8 +54,37 @@ export interface ClientSocketLike {
 
 const WS_OPEN = 1;
 
+let lastEnvScanMs = 0;
+
+function resolveBackendEnvFilePath(): string {
+  const cwdEnv = path.resolve(process.cwd(), '.env');
+  if (fs.existsSync(cwdEnv)) return cwdEnv;
+  const nestedEnv = path.resolve(process.cwd(), 'backend', '.env');
+  return nestedEnv;
+}
+
 export function getConfiguredGeminiApiKey(): string {
-  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const fromMem = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (fromMem) return fromMem;
+
+  const now = Date.now();
+  if (now - lastEnvScanMs > 1500) {
+    lastEnvScanMs = now;
+    try {
+      const envPath = resolveBackendEnvFilePath();
+      if (fs.existsSync(envPath)) {
+        const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+        const hotKey = (parsed.GEMINI_API_KEY || parsed.GOOGLE_API_KEY || '').trim();
+        if (hotKey) {
+          process.env.GEMINI_API_KEY = hotKey;
+          return hotKey;
+        }
+      }
+    } catch {
+      // Ignore transient file read errors
+    }
+  }
+  return '';
 }
 
 export function getConfiguredGeminiVoiceName(): string {
@@ -505,8 +537,68 @@ export class LiveVoiceService implements OnModuleDestroy {
     return {
       ok: true,
       available: Boolean(apiKey),
+      canConfigureLocally: process.env.NODE_ENV !== 'production',
       voiceName: getConfiguredGeminiVoiceName(),
       modelHint: explicitModel || DEFAULT_FALLBACK_LIVE_MODELS[0],
+    };
+  }
+
+  async configureLocalApiKey(rawKey: string) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new ForbiddenException('Configure GEMINI_API_KEY via server environment variables in production.');
+    }
+    const cleanKey = (rawKey || '').trim();
+    if (!cleanKey || cleanKey.length < 16) {
+      throw new BadRequestException('Please enter a valid Google AI Studio GEMINI_API_KEY.');
+    }
+
+    const verifyRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
+      { signal: AbortSignal.timeout(6000) }
+    ).catch((err) => {
+      throw new BadRequestException(
+        `Unable to reach Gemini API to verify key: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
+
+    if (!verifyRes.ok) {
+      throw new BadRequestException(
+        `Google AI Studio rejected GEMINI_API_KEY (HTTP ${verifyRes.status}). Check your key at aistudio.google.com/apikey.`
+      );
+    }
+
+    process.env.GEMINI_API_KEY = cleanKey;
+    this.cachedModels = null;
+
+    try {
+      const envPath = resolveBackendEnvFilePath();
+      const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+      const lines = existing.split(/\r?\n/);
+      let replaced = false;
+      const updated = lines.map((line) => {
+        if (/^\s*GEMINI_API_KEY\s*=/.test(line)) {
+          replaced = true;
+          return `GEMINI_API_KEY=${cleanKey}`;
+        }
+        return line;
+      });
+      if (!replaced) {
+        if (updated.length > 0 && updated[updated.length - 1] !== '') {
+          updated.push('');
+        }
+        updated.push(`GEMINI_API_KEY=${cleanKey}`);
+      }
+      fs.writeFileSync(envPath, `${updated.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+    } catch {
+      // Key is still active in memory even if .env is read-only
+    }
+
+    const models = await this.resolveCandidateLiveModels(cleanKey);
+    return {
+      ok: true,
+      available: true,
+      voiceName: getConfiguredGeminiVoiceName(),
+      modelHint: models[0] || DEFAULT_FALLBACK_LIVE_MODELS[0],
     };
   }
 
@@ -664,101 +756,105 @@ export class LiveVoiceService implements OnModuleDestroy {
       ]);
 
       const voiceName = getConfiguredGeminiVoiceName();
-      const ai = new GoogleGenAI({ apiKey });
+      const aiAlpha = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1alpha' } });
+      const aiBeta = new GoogleGenAI({ apiKey });
 
       let connectedSession: GeminiLiveSession | null = null;
       let connectedModel = candidateModels[0] || DEFAULT_FALLBACK_LIVE_MODELS[0]!;
       let lastConnectError: unknown = null;
 
+      const buildLiveConfig = (affective: boolean) => ({
+        responseModalities: [Modality.AUDIO],
+        ...(affective ? { enableAffectiveDialog: true } : {}),
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName,
+            },
+          },
+        },
+        systemInstruction: persona.systemInstruction,
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            disabled: false,
+            silenceDurationMs: 550,
+          },
+        },
+        contextWindowCompression: {
+          slidingWindow: {},
+        },
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: 'execute_iwallet_action',
+                description:
+                  'Delegates ANY iWallet operation, balance/address check, token transfer, @username confirmation ("yes"/"no"), past transaction lookup, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
+                parameters: {
+                  type: Type.OBJECT,
+                  properties: {
+                    request: {
+                      type: Type.STRING,
+                      description:
+                        'Exact natural-language command or question from the user (e.g. "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
+                    },
+                  },
+                  required: ['request'],
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      const liveCallbacks = {
+        onmessage: (serverMsg: LiveServerMessage) => {
+          void bridge.handleGeminiServerMessage(serverMsg);
+        },
+        onerror: (errEvt: any) => {
+          const msg =
+            errEvt?.message ||
+            errEvt?.error?.message ||
+            'Gemini Live connection error';
+          if (ws.readyState === WS_OPEN) {
+            ws.send(JSON.stringify({ type: 'error', message: String(msg) }));
+          }
+        },
+        onclose: (closeEvt: any) => {
+          if (ws.readyState === WS_OPEN) {
+            ws.close(
+              1000,
+              closeEvt?.reason ? String(closeEvt.reason).slice(0, 100) : 'Live session ended'
+            );
+          }
+          cleanup();
+        },
+      };
+
       for (const candidateModel of candidateModels.slice(0, 3)) {
         try {
-          connectedSession = await ai.live.connect({
+          connectedSession = await aiAlpha.live.connect({
             model: candidateModel,
-            config: {
-              responseModalities: [Modality.AUDIO],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName,
-                  },
-                },
-              },
-              systemInstruction: persona.systemInstruction,
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              tools: [
-                {
-                  functionDeclarations: [
-                    {
-                      name: 'execute_iwallet_action',
-                      description:
-                        'Delegates ANY iWallet operation, balance/address check, token transfer, @username confirmation ("yes"/"no"), on-chain history pull-up, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
-                      parameters: {
-                        type: Type.OBJECT,
-                        properties: {
-                          request: {
-                            type: Type.STRING,
-                            description:
-                              'Exact natural-language command or question from the user (e.g. "send 5 USDC to @david", "pull up my history", "pull up @david\'s history", "what is my balance?", "yes", "remember @david is my brother").',
-                          },
-                        },
-                        required: ['request'],
-                      },
-                    },
-                    {
-                      name: 'navigate_history_panel',
-                      description:
-                        'Navigates or inspects rows inside the currently open scrollable History Panel on the user screen (e.g. "open row 3", "next row", "previous row", "back to rows", "show only received", "close history").',
-                      parameters: {
-                        type: Type.OBJECT,
-                        properties: {
-                          action: {
-                            type: Type.STRING,
-                            description:
-                              'One of: "select_row", "next_row", "prev_row", "back_to_list", "filter_category", "close_panel".',
-                          },
-                          rowNumber: {
-                            type: Type.NUMBER,
-                            description: '1-based row number when action is "select_row" (e.g. 1, 2, 3).',
-                          },
-                          category: {
-                            type: Type.STRING,
-                            description:
-                              'Optional category when action is "filter_category": "all", "send", "receive", "guardrails", or "launchpad".',
-                          },
-                        },
-                        required: ['action'],
-                      },
-                    },
-                  ],
-                },
-              ],
-            },
-            callbacks: {
-              onmessage: (serverMsg) => {
-                void bridge.handleGeminiServerMessage(serverMsg);
-              },
-              onerror: (errEvt) => {
-                const msg =
-                  (errEvt as any)?.message ||
-                  (errEvt as any)?.error?.message ||
-                  'Gemini Live connection error';
-                if (ws.readyState === WS_OPEN) {
-                  ws.send(JSON.stringify({ type: 'error', message: String(msg) }));
-                }
-              },
-              onclose: (closeEvt) => {
-                if (ws.readyState === WS_OPEN) {
-                  ws.close(1000, closeEvt?.reason ? String(closeEvt.reason).slice(0, 100) : 'Live session ended');
-                }
-                cleanup();
-              },
-            },
+            config: buildLiveConfig(true),
+            callbacks: liveCallbacks,
           });
           connectedModel = candidateModel;
           break;
-        } catch (err) {
-          lastConnectError = err;
+        } catch (alphaErr) {
+          lastConnectError = alphaErr;
+          try {
+            connectedSession = await aiBeta.live.connect({
+              model: candidateModel,
+              config: buildLiveConfig(false),
+              callbacks: liveCallbacks,
+            });
+            connectedModel = candidateModel;
+            break;
+          } catch (betaErr) {
+            lastConnectError = betaErr;
+          }
         }
       }
 
