@@ -93,8 +93,10 @@ export class UserDataController implements OnModuleInit {
       // Records are only ever written for the authenticated caller (body identity fields are ignored)
       const user = requireUser();
       const gmail = user.gmail;
-      const existingRec = gmail ? await getUserRecordByAddressOrEmail(gmail) : null;
-      const userAddress = user.address || existingRec?.user_address || '';
+      const existingRec =
+        (user.address ? await getUserRecordByAddressOrEmail(user.address) : null) ||
+        (gmail ? await getUserRecordByAddressOrEmail(gmail) : null);
+      const userAddress = existingRec?.user_address || user.address || '';
       if (!userAddress.startsWith('0x')) {
         throw new HttpException(
           {
@@ -152,7 +154,8 @@ export class UserDataController implements OnModuleInit {
         chatMessagesJson: nz(jsonString(body.messages)),
         latestReceiptJson: body.latestReceipt ? nz(jsonString(body.latestReceipt)) : null,
         clearLatestReceipt: 'latestReceipt' in body && body.latestReceipt === null,
-        preferencesJson: nz(jsonString(body.preferences)),
+        preferencesJson:
+          Object.keys(bodyPrefs).length > 0 ? JSON.stringify(mergedPrefs) : null,
       });
 
       if (verifiedCallName) {

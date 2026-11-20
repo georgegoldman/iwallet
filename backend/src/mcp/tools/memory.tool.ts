@@ -14,6 +14,7 @@ import {
   deleteSemanticMemoryFromDb,
   listAgentFactsFromDb,
 } from '../../memory/memory.store.js';
+import { saveUserVoicePersonaToDb } from '../../user_data.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
 export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
@@ -233,6 +234,61 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
         });
       } catch (error) {
         return asError('Error forgetting user memory', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'update_voice_persona',
+    description:
+      'Updates this user\'s personal Gemini Live voice timbre (masculine or feminine voice), diction/delivery style, English accent, or custom speaking persona instructions.',
+    schema: {
+      voiceName: z
+        .enum(['Aoede', 'Kore', 'Leda', 'Zephyr', 'Charon', 'Orus', 'Fenrir', 'Puck'])
+        .optional()
+        .describe(
+          'Specific Gemini voice: Masculine = Charon (deep/authoritative), Orus (crisp executive), Fenrir (confident/dynamic), Puck (friendly/upbeat). Feminine = Aoede (warm), Kore (poised), Leda (calm), Zephyr (energetic).'
+        ),
+      gender: z
+        .enum(['masculine', 'feminine'])
+        .optional()
+        .describe('Desired voice timbre ("masculine" or "feminine") if the user asked by gender'),
+      dictionStyle: z
+        .enum([
+          'conversational',
+          'articulate_executive',
+          'eloquent_refined',
+          'concise_direct',
+          'warm_casual',
+        ])
+        .optional()
+        .describe('Desired diction and delivery style'),
+      accentLocale: z
+        .enum(['en-US', 'en-GB', 'en-AU', 'en-NG'])
+        .optional()
+        .describe('Desired English accent locale (en-US, en-GB, en-AU, or en-NG)'),
+      customPersona: z
+        .string()
+        .optional()
+        .describe('Optional personalized instruction for how Gemini should address or speak to this user'),
+    },
+    handler: async ({ voiceName, gender, dictionStyle, accentLocale, customPersona }, user) => {
+      try {
+        const updated = await saveUserVoicePersonaToDb(user.address, user.gmail, {
+          ...(voiceName !== undefined ? { voiceName } : {}),
+          ...(gender !== undefined ? { gender } : {}),
+          ...(dictionStyle !== undefined ? { dictionStyle } : {}),
+          ...(accentLocale !== undefined ? { accentLocale } : {}),
+          ...(customPersona !== undefined ? { customPersona } : {}),
+        });
+
+        return asText({
+          ok: true,
+          status: 'VOICE_PERSONA_UPDATED',
+          voicePersona: updated,
+        });
+      } catch (error) {
+        return asError('Error updating voice & diction persona', error);
       }
     },
   }),

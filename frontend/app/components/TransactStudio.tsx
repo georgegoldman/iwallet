@@ -665,6 +665,9 @@ const ComposerBar = React.memo(function ComposerBar({
   isLiveActive,
   isStandbyWake,
   isLiveConnecting,
+  aiState = 'idle',
+  interactionLevel = 0,
+  orbPaused = false,
 }: {
   audioPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   requestingAudio: boolean;
@@ -675,6 +678,9 @@ const ComposerBar = React.memo(function ComposerBar({
   isLiveActive?: boolean;
   isStandbyWake?: boolean;
   isLiveConnecting?: boolean;
+  aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
+  interactionLevel?: number;
+  orbPaused?: boolean;
 }) {
   const [chatInput, setChatInput] = useState('');
   const [fileComingSoon, setFileComingSoon] = useState(false);
@@ -1166,67 +1172,101 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button
-            type="button"
-            disabled={isLiveConnecting}
-            onClick={() => onStartVoice()}
-            style={{
-              width: chatInput.trim() ? 38 : 40,
-              height: chatInput.trim() ? 38 : 40,
-              borderRadius: '50%',
-              background: isLiveActive
-                ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                : isLiveConnecting
-                  ? 'rgba(251, 191, 36, 0.22)'
-                  : chatInput.trim()
-                    ? 'rgba(255, 255, 255, 0.08)'
-                    : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-              border: isLiveActive
-                ? '1px solid rgba(110, 231, 183, 0.75)'
-                : isLiveConnecting
-                  ? '1px solid rgba(251, 191, 36, 0.55)'
-                  : chatInput.trim()
-                    ? '1px solid rgba(255, 214, 165, 0.24)'
-                    : '1px solid rgba(255, 214, 165, 0.5)',
-              boxShadow: isLiveActive
-                ? '0 0 22px rgba(16, 185, 129, 0.65)'
-                : !chatInput.trim() && !isLiveConnecting
-                  ? '0 0 22px rgba(255, 122, 0, 0.6)'
-                  : 'none',
-              color: '#ffffff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: isLiveConnecting ? 'wait' : 'pointer',
-              flexShrink: 0,
-              overflow: 'hidden',
-              transition: 'all 0.18s ease',
-            }}
-            title={
-              isLiveConnecting
-                ? 'Connecting Gemini Live…'
-                : isLiveActive
-                  ? 'Gemini Live Active — Click to Pause into Standby'
-                  : isStandbyWake
-                    ? 'Standby (Hands-Free Wake Active) — Say your subdomain name or click to wake'
-                    : 'Start Gemini Live Voice'
-            }
-          >
-            <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
-              {isLiveActive ? 'graphic_eq' : isLiveConnecting ? 'hourglass_top' : 'mic'}
-            </span>
-          </button>
+          {(() => {
+            const showDuplexOrb = Boolean(
+              isLiveActive ||
+                aiState === 'listening' ||
+                aiState === 'speaking' ||
+                aiState === 'thinking'
+            );
+            return (
+              <button
+                type="button"
+                disabled={isLiveConnecting}
+                onClick={() => onStartVoice()}
+                style={{
+                  width: 38,
+                  height: 38,
+                  padding: 0,
+                  borderRadius: '50%',
+                  background: showDuplexOrb
+                    ? 'rgba(255, 247, 237, 0.04)'
+                    : isLiveConnecting
+                      ? 'rgba(251, 191, 36, 0.22)'
+                      : chatInput.trim()
+                        ? 'rgba(255, 255, 255, 0.08)'
+                        : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                  border: showDuplexOrb
+                    ? '1px solid rgba(255, 214, 165, 0.22)'
+                    : isLiveConnecting
+                      ? '1px solid rgba(251, 191, 36, 0.55)'
+                      : chatInput.trim()
+                        ? '1px solid rgba(255, 214, 165, 0.24)'
+                        : '1px solid rgba(255, 214, 165, 0.5)',
+                  boxShadow: showDuplexOrb
+                    ? 'none'
+                    : !chatInput.trim() && !isLiveConnecting
+                      ? '0 0 20px rgba(255, 122, 0, 0.55)'
+                      : 'none',
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: isLiveConnecting ? 'wait' : 'pointer',
+                  flexShrink: 0,
+                  position: 'relative',
+                  overflow: showDuplexOrb ? 'visible' : 'hidden',
+                  transition: 'background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease',
+                }}
+                title={
+                  isLiveConnecting
+                    ? 'Connecting Gemini Live…'
+                    : showDuplexOrb
+                      ? 'Live Voice Duplex Active — Click to Pause into Standby'
+                      : isStandbyWake
+                        ? 'Standby (Hands-Free Wake Active) — Say your subdomain name or click to wake'
+                        : 'Start Gemini Live Voice'
+                }
+              >
+                {showDuplexOrb ? (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 34,
+                      height: 34,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <RustThreeOrb
+                      aiState={aiState}
+                      audioLevel={interactionLevel}
+                      size={34}
+                      keepSphereVisible={true}
+                      paused={orbPaused}
+                    />
+                  </span>
+                ) : (
+                  <span className="material-symbols-rounded" style={{ fontSize: 19 }}>
+                    {isLiveConnecting ? 'hourglass_top' : 'mic'}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
 
           {chatInput.trim() && (
             <button
               type="submit"
               style={{
-                width: 40,
-                height: 40,
+                width: 38,
+                height: 38,
                 borderRadius: '50%',
                 background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
                 border: '1px solid rgba(255, 214, 165, 0.5)',
-                boxShadow: '0 0 22px rgba(255, 122, 0, 0.6)',
+                boxShadow: '0 0 20px rgba(255, 122, 0, 0.55)',
                 color: '#ffffff',
                 display: 'flex',
                 alignItems: 'center',
@@ -1237,7 +1277,7 @@ const ComposerBar = React.memo(function ComposerBar({
               }}
               title="Send message"
             >
-              <span className="material-symbols-rounded" style={{ fontSize: 20 }}>
+              <span className="material-symbols-rounded" style={{ fontSize: 19 }}>
                 arrow_upward
               </span>
             </button>
@@ -1247,6 +1287,78 @@ const ComposerBar = React.memo(function ComposerBar({
     </form>
   );
 });
+
+type VoiceGenderChoice = 'feminine' | 'masculine';
+type GeminiVoiceNameChoice =
+  | 'Aoede'
+  | 'Kore'
+  | 'Leda'
+  | 'Zephyr'
+  | 'Charon'
+  | 'Orus'
+  | 'Fenrir'
+  | 'Puck';
+type DictionStyleChoice =
+  | 'conversational'
+  | 'articulate_executive'
+  | 'eloquent_refined'
+  | 'concise_direct'
+  | 'warm_casual';
+type AccentLocaleChoice = 'en-US' | 'en-GB' | 'en-AU' | 'en-NG';
+
+interface UserVoicePersonaClient {
+  gender: VoiceGenderChoice;
+  voiceName: GeminiVoiceNameChoice;
+  diction: DictionStyleChoice;
+  accentLocale: AccentLocaleChoice;
+  customPersona: string;
+}
+
+const VOICE_OPTIONS_CATALOG: Array<{
+  voiceName: GeminiVoiceNameChoice;
+  gender: VoiceGenderChoice;
+  label: string;
+  tagline: string;
+}> = [
+  { voiceName: 'Aoede', gender: 'feminine', label: 'Aoede', tagline: 'Warm, melodic & poised' },
+  { voiceName: 'Kore', gender: 'feminine', label: 'Kore', tagline: 'Crisp, composed & executive' },
+  { voiceName: 'Leda', gender: 'feminine', label: 'Leda', tagline: 'Gentle, calm & articulate' },
+  { voiceName: 'Zephyr', gender: 'feminine', label: 'Zephyr', tagline: 'Bright, upbeat & agile' },
+  { voiceName: 'Charon', gender: 'masculine', label: 'Charon', tagline: 'Deep, grounded baritone' },
+  { voiceName: 'Orus', gender: 'masculine', label: 'Orus', tagline: 'Calm, executive masculine' },
+  { voiceName: 'Fenrir', gender: 'masculine', label: 'Fenrir', tagline: 'Resonant, bold & commanding' },
+  { voiceName: 'Puck', gender: 'masculine', label: 'Puck', tagline: 'Crisp, lively & conversational' },
+];
+
+const DICTION_OPTIONS_CATALOG: Array<{
+  id: DictionStyleChoice;
+  label: string;
+  tagline: string;
+}> = [
+  { id: 'conversational', label: 'Natural & Conversational', tagline: 'Smooth, effortless everyday English' },
+  { id: 'articulate_executive', label: 'Articulate & Executive', tagline: 'Polished private-banker precision' },
+  { id: 'eloquent_refined', label: 'Eloquent & Refined', tagline: 'Measured cadence & elevated diction' },
+  { id: 'concise_direct', label: 'Concise & Direct', tagline: 'Ultra-brief, zero-filler clarity' },
+  { id: 'warm_casual', label: 'Warm & Friendly', tagline: 'Approachable, relaxed & personable' },
+];
+
+const ACCENT_OPTIONS_CATALOG: Array<{
+  id: AccentLocaleChoice;
+  label: string;
+}> = [
+  { id: 'en-US', label: 'US English' },
+  { id: 'en-GB', label: 'British English' },
+  { id: 'en-AU', label: 'Australian English' },
+  { id: 'en-NG', label: 'Nigerian English' },
+];
+
+const DEFAULT_VOICE_PERSONA_CLIENT: UserVoicePersonaClient = {
+  gender: 'feminine',
+  voiceName: 'Aoede',
+  diction: 'conversational',
+  accentLocale: 'en-US',
+  customPersona: '',
+};
 
 export default function TransactStudio({
   initialView = 'hub',
@@ -1258,6 +1370,10 @@ export default function TransactStudio({
   const [onChainIWallet, setOnChainIWallet] = useState<OnChainIWalletVerification | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [voicePersona, setVoicePersona] = useState<UserVoicePersonaClient>(DEFAULT_VOICE_PERSONA_CLIENT);
+  const [savingVoicePersona, setSavingVoicePersona] = useState(false);
+  const [voicePersonaStatus, setVoicePersonaStatus] = useState<string | null>(null);
+  const reconnectPersonaRef = useRef<((previewPrompt?: string) => Promise<boolean>) | null>(null);
   const [agentCallNameInput, setAgentCallNameInput] = useState('');
   const [agentPronunciationInput, setAgentPronunciationInput] = useState('');
   const [recordingPronunciation, setRecordingPronunciation] = useState(false);
@@ -1999,13 +2115,44 @@ export default function TransactStudio({
           });
         }
         const hydratedMsgs =
-          effectiveUserAddress && Array.isArray(data.messages) && data.messages.length > 0
+          Array.isArray(data.messages) && data.messages.length > 0
             ? sanitizeHydratedMessages(data.messages)
             : null;
         if (hydratedMsgs && hydratedMsgs.length > 0) {
-          setMessages((prev) => (prev.length === 0 ? hydratedMsgs : sanitizeHydratedMessages(prev)));
+          setMessages((prev) => {
+            const cleanPrev = sanitizeHydratedMessages(prev);
+            if (cleanPrev.length === 0) return hydratedMsgs;
+            const sig = (m: ChatMessage) =>
+              `${String(m.role || '').toLowerCase()}::${String(m.text || '').trim()}`;
+            const merged: ChatMessage[] = hydratedMsgs.map((m) => ({ ...m }));
+            let searchFrom = 0;
+            for (const item of cleanPrev) {
+              const target = sig(item);
+              let idx = -1;
+              for (let i = searchFrom; i < merged.length; i++) {
+                if (sig(merged[i]!) === target) {
+                  idx = i;
+                  break;
+                }
+              }
+              if (idx >= 0) {
+                merged[idx] = {
+                  ...merged[idx]!,
+                  timestamp: merged[idx]!.timestamp || item.timestamp,
+                  steps: item.steps?.length ? item.steps : merged[idx]!.steps,
+                  receipts: item.receipts?.length ? item.receipts : merged[idx]!.receipts,
+                };
+                searchFrom = idx + 1;
+              } else {
+                merged.push(item);
+                searchFrom = merged.length;
+              }
+            }
+            return merged;
+          });
         }
         setLatestReceipt(null);
+        userRecordsHydratedRef.current = true;
 
         if (effectiveUserAddress && effectiveUserAddress.startsWith('0x')) {
           // Only mark synced if Supabase already had latestReceipt cleared; otherwise allow the sync
@@ -2029,12 +2176,7 @@ export default function TransactStudio({
           }
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) {
-          userRecordsHydratedRef.current = true;
-        }
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -2169,12 +2311,10 @@ export default function TransactStudio({
             saveGoogleSession(next);
             return next;
           });
-        } else {
+        } else if (!stored.onChainVerified) {
           setOnChainIWallet(null);
           setLatestReceipt(null);
-          setMessages([]);
           sessionStorage.removeItem('iwallet_latest_receipt');
-          sessionStorage.removeItem('iwallet_messages');
           setAgentCallNameInput('');
           setAgentPronunciationInput('');
           setAuthSession((prev) => {
@@ -2688,6 +2828,32 @@ export default function TransactStudio({
     }
   }
 
+  const fetchUserVoicePersona = useCallback(async () => {
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && data?.persona) {
+        setVoicePersona({
+          gender: data.persona.gender === 'masculine' ? 'masculine' : 'feminine',
+          voiceName:
+            data.persona.voiceName ||
+            (data.persona.gender === 'masculine' ? 'Charon' : 'Aoede'),
+          diction: data.persona.diction || 'conversational',
+          accentLocale: data.persona.accentLocale || 'en-US',
+          customPersona: String(data.persona.customPersona || ''),
+        });
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked || !authSession) return;
+    void fetchUserVoicePersona();
+  }, [authChecked, authSession, fetchUserVoicePersona]);
+
   useEffect(() => {
     if (!accountModalOpen) {
       setPreparedPolicyBudget(null);
@@ -2695,6 +2861,7 @@ export default function TransactStudio({
     }
     setPolicyBudgetError(null);
     setPolicyBudgetSuccess(null);
+    setVoicePersonaStatus(null);
     const scale = buildCoinCalibrationScale({
       symbol: selectedPolicyCoin?.symbol || 'SUI',
       currentCap: currentPolicyCapSui,
@@ -2703,6 +2870,7 @@ export default function TransactStudio({
     });
     setBudgetDraftSui(scale.initialDraft);
     void refreshProfileVaultData();
+    void fetchUserVoicePersona();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountModalOpen]);
 
@@ -3354,9 +3522,6 @@ export default function TransactStudio({
       .then((data: ServerStatus) => {
         setServerStatus(data);
         setSyncedPolicyId(data.policyObjectId || '');
-        if (effectiveUserAddress) {
-          fetchAgentPortfolio(undefined, false);
-        }
       })
       .catch(() => {});
   }, [effectiveUserAddress, effectiveGmail]);
@@ -3387,29 +3552,6 @@ export default function TransactStudio({
       setLoadingBalance(false);
     }
   };
-
-  useEffect(() => {
-    const targetAddr =
-      verifiedIdentityId ||
-      serverStatus?.iwalletIdentityId ||
-      authSession?.iwalletIdentityId;
-    if (!targetAddr) {
-      setWalletSuiBalance(null);
-      return;
-    }
-    fetchWalletBalance(targetAddr);
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchWalletBalance(targetAddr);
-      fetchAgentPortfolio(undefined, false);
-    }, 10000);
-    return () => clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    verifiedIdentityId,
-    serverStatus?.iwalletIdentityId,
-    authSession?.iwalletIdentityId,
-  ]);
 
   const fetchMarketFeed = async (overrideAddress?: string, showAllOverride?: boolean) => {
     try {
@@ -3496,27 +3638,40 @@ export default function TransactStudio({
     }
     const utter = new SpeechSynthesisUtterance(spokenText);
     const voices = window.speechSynthesis.getVoices();
-    const femaleKeywords = [
-      'Google UK English Female',
-      'Google US English',
-      'Samantha',
-      'Victoria',
-      'Zira',
-      'Aria',
-      'Jenny',
-      'Sonia',
-      'Female',
-      'female',
-    ];
-    for (const kw of femaleKeywords) {
+    const isMasculineVoice = voicePersona.gender === 'masculine';
+    const preferredKeywords = isMasculineVoice
+      ? [
+          'Google UK English Male',
+          'Daniel',
+          'Alex',
+          'Guy',
+          'David',
+          'Matthew',
+          'Arthur',
+          'Male',
+          'male',
+        ]
+      : [
+          'Google UK English Female',
+          'Google US English',
+          'Samantha',
+          'Victoria',
+          'Zira',
+          'Aria',
+          'Jenny',
+          'Sonia',
+          'Female',
+          'female',
+        ];
+    for (const kw of preferredKeywords) {
       const match = voices.find((v) => v.name.includes(kw) && v.lang.startsWith('en'));
       if (match) {
         utter.voice = match;
         break;
       }
     }
-    utter.rate = 1.02;
-    utter.pitch = 1.05;
+    utter.rate = isMasculineVoice ? 1.0 : 1.02;
+    utter.pitch = isMasculineVoice ? 0.94 : 1.05;
     utter.volume = Math.max(0, Math.min(1, lumaVolume / 100));
     utter.onstart = () => setAiState('speaking');
     utter.onend = () => setAiState('idle');
@@ -3780,8 +3935,13 @@ export default function TransactStudio({
 
     const activePendingConfirm = pendingConfirmation;
     const recentHistory = messages
-      .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
-      .slice(-10)
+      .filter(
+        (m) =>
+          typeof m.text === 'string' &&
+          m.text.trim().length > 0 &&
+          !(m.role === 'agent' && /^Error:\s*(?:Network|Failed\s+to\s+fetch|MCP\s+error)/i.test(m.text.trim()))
+      )
+      .slice(-36)
       .map((m) => ({
         role: m.role === 'agent' ? ('assistant' as const) : ('user' as const),
         content: m.text.trim(),
@@ -3856,7 +4016,20 @@ export default function TransactStudio({
         ]);
         fetchMarketFeed();
         fetchAgentPortfolio();
-        if (!isLiveActiveRef.current) {
+        if (data.updatedVoicePersona) {
+          setVoicePersona({
+            gender: data.updatedVoicePersona.gender === 'masculine' ? 'masculine' : 'feminine',
+            voiceName:
+              data.updatedVoicePersona.voiceName ||
+              (data.updatedVoicePersona.gender === 'masculine' ? 'Charon' : 'Aoede'),
+            diction: data.updatedVoicePersona.diction || 'conversational',
+            accentLocale: data.updatedVoicePersona.accentLocale || 'en-US',
+            customPersona: String(data.updatedVoicePersona.customPersona || ''),
+          });
+          void reconnectPersonaRef.current?.(
+            "[Confirm warmly in one short sentence that you have switched to the user's requested voice timbre and diction!]"
+          );
+        } else if (!isLiveActiveRef.current) {
           setAiState('idle');
         }
 
@@ -4111,6 +4284,7 @@ export default function TransactStudio({
     liveError,
     startLiveSession,
     stopLiveSession,
+    reconnectWithUpdatedPersona,
     toggleMute: toggleLiveMute,
   } = useGeminiLiveVoice({
     volumePct: lumaVolume,
@@ -4199,6 +4373,23 @@ export default function TransactStudio({
       fetchMarketFeed();
       fetchAgentPortfolio();
 
+      if (payload.updatedVoicePersona) {
+        setVoicePersona({
+          gender: payload.updatedVoicePersona.gender === 'masculine' ? 'masculine' : 'feminine',
+          voiceName:
+            payload.updatedVoicePersona.voiceName ||
+            (payload.updatedVoicePersona.gender === 'masculine' ? 'Charon' : 'Aoede'),
+          diction: payload.updatedVoicePersona.diction || 'conversational',
+          accentLocale: payload.updatedVoicePersona.accentLocale || 'en-US',
+          customPersona: String(payload.updatedVoicePersona.customPersona || ''),
+        });
+        setTimeout(() => {
+          void reconnectPersonaRef.current?.(
+            "[Confirm warmly in one short sentence that you are now speaking in the user's newly selected voice and diction!]"
+          );
+        }, 450);
+      }
+
       if (payload.pendingDeposit && effectiveUserAddress) {
         void executeAmbientDepositToIWallet(
           String(payload.pendingDeposit.asset || 'SUI'),
@@ -4210,8 +4401,49 @@ export default function TransactStudio({
   });
 
   isLiveActiveRef.current = isLiveActive;
+  reconnectPersonaRef.current = reconnectWithUpdatedPersona;
   const stopLiveSessionRef = useRef<(() => void) | null>(null);
   stopLiveSessionRef.current = () => stopLiveSession({ enterStandby: true });
+
+  async function handleSaveVoicePersona(previewLiveAfterSave = true) {
+    setSavingVoicePersona(true);
+    setVoicePersonaStatus(null);
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(voicePersona),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setVoicePersonaStatus(
+          data?.error || 'Could not save voice & diction profile. Make sure you are signed in.'
+        );
+        return;
+      }
+      if (data.persona) {
+        setVoicePersona({
+          gender: data.persona.gender === 'masculine' ? 'masculine' : 'feminine',
+          voiceName: data.persona.voiceName || voicePersona.voiceName,
+          diction: data.persona.diction || voicePersona.diction,
+          accentLocale: data.persona.accentLocale || voicePersona.accentLocale,
+          customPersona: String(data.persona.customPersona || ''),
+        });
+      }
+      const savedName = data?.persona?.voiceName || voicePersona.voiceName;
+      setVoicePersonaStatus(`✓ Saved ${savedName} (${voicePersona.gender}) & diction`);
+      if (previewLiveAfterSave) {
+        setAccountModalOpen(false);
+        void reconnectWithUpdatedPersona(
+          "[You have just switched to the user's newly saved voice timbre and diction profile. Greet them warmly in one short sentence so they hear your new voice and diction right away.]"
+        );
+      }
+    } catch {
+      setVoicePersonaStatus('Network error while saving voice & diction profile.');
+    } finally {
+      setSavingVoicePersona(false);
+    }
+  }
 
   // Voice strictly connects to conversational Gemini Live (or pauses into hands-free Standby)
   async function handleVoiceTrigger() {
@@ -4694,28 +4926,35 @@ export default function TransactStudio({
                 Commitment: {shortAddr(intent.identityHashHex)} • Intent Hash:{' '}
                 {shortAddr(intent.intentHashHex)}
               </div>
-              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 }}>
                 <button
                   type="button"
                   disabled={Boolean(provingIntentId)}
                   onClick={() => handleApproveAndProveIntent(intent)}
                   style={{
-                    flex: 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '6px 14px',
+                    borderRadius: 999,
                     background: isProving
-                      ? 'rgba(16, 185, 129, 0.28)'
-                      : 'linear-gradient(135deg, #10b981, #059669)',
-                    border: 'none',
-                    color: isProving ? '#a7f3d0' : '#05060a',
-                    borderRadius: 9,
-                    padding: '8px 12px',
-                    fontSize: 11.5,
-                    fontWeight: 700,
+                      ? 'rgba(255, 247, 237, 0.14)'
+                      : 'rgba(255, 247, 237, 0.09)',
+                    border: '1px solid rgba(255, 247, 237, 0.22)',
+                    backdropFilter: 'blur(14px)',
+                    WebkitBackdropFilter: 'blur(14px)',
+                    color: '#fed7aa',
+                    fontSize: 12,
+                    fontWeight: 500,
                     cursor: provingIntentId ? 'wait' : 'pointer',
                   }}
                 >
-                  {isProving
-                    ? 'Generating Groth16 Proof on This Device...'
-                    : '✓ Approve & Generate ZK Proof on This Device'}
+                  <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                  <span>
+                    {isProving
+                      ? 'Generating Groth16 Proof…'
+                      : 'Confirm & Generate ZK Proof'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -4726,17 +4965,22 @@ export default function TransactStudio({
                     )
                   }
                   style={{
-                    background: 'rgba(244, 63, 94, 0.14)',
-                    border: '1px solid rgba(244, 63, 94, 0.35)',
-                    color: '#fda4af',
-                    borderRadius: 9,
-                    padding: '8px 11px',
-                    fontSize: 11.5,
-                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 13px',
+                    borderRadius: 999,
+                    background: 'rgba(255, 247, 237, 0.04)',
+                    border: '1px solid rgba(255, 247, 237, 0.14)',
+                    backdropFilter: 'blur(14px)',
+                    WebkitBackdropFilter: 'blur(14px)',
+                    color: 'rgba(255, 247, 237, 0.72)',
+                    fontSize: 12,
+                    fontWeight: 500,
                     cursor: 'pointer',
                   }}
                 >
-                  Reject
+                  <span>✕ Reject</span>
                 </button>
               </div>
             </div>
@@ -4868,7 +5112,7 @@ export default function TransactStudio({
           </svg>
         </div>
 
-        {/* Right: Google Account + Live Interactive 3D Orb + Subdomain (No Docs when authenticated) */}
+        {/* Right: Clean Identity Pill (No Docs & No Unrequested Balance when authenticated) */}
         <div
           className="luma-header-actions"
           style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}
@@ -4911,25 +5155,25 @@ export default function TransactStudio({
               alignItems: 'center',
               gap: 8,
               background: authSession
-                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(15, 23, 42, 0.85) 100%)'
+                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.18) 0%, rgba(15, 23, 42, 0.82) 100%)'
                 : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
               border: authSession
-                ? '1px solid rgba(52, 211, 153, 0.5)'
+                ? '1px solid rgba(52, 211, 153, 0.42)'
                 : '1px solid rgba(255, 214, 165, 0.55)',
               color: '#fff7ed',
-              padding: authSession ? '5px 14px 5px 7px' : '8px 14px',
+              padding: authSession ? '6px 14px 6px 8px' : '8px 14px',
               borderRadius: 999,
               fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
               backdropFilter: 'blur(8px)',
               boxShadow: authSession
-                ? '0 8px 24px rgba(16, 185, 129, 0.22)'
+                ? '0 8px 24px rgba(16, 185, 129, 0.18)'
                 : '0 8px 24px rgba(255, 122, 0, 0.35)',
             }}
             title={
               authSession
-                ? `Signed in via Google as ${authSession.gmail}${verifiedIdentityId ? ` • IIdentityV2 ${verifiedIdentityId}` : ''}`
+                ? `Signed in via Google as ${authSession.gmail}`
                 : 'Sign in with Google'
             }
           >
@@ -4939,11 +5183,11 @@ export default function TransactStudio({
                 alt=""
                 referrerPolicy="no-referrer"
                 style={{
-                  width: 22,
-                  height: 22,
+                  width: 20,
+                  height: 20,
                   borderRadius: '50%',
                   objectFit: 'cover',
-                  border: '1px solid rgba(255, 255, 255, 0.28)',
+                  border: '1px solid rgba(255, 255, 255, 0.26)',
                   flexShrink: 0,
                 }}
               />
@@ -4959,35 +5203,9 @@ export default function TransactStudio({
                 }}
               />
             )}
-            {authSession && (
-              <span
-                aria-hidden="true"
-                style={{
-                  width: 28,
-                  height: 28,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                  margin: '-3px -1px',
-                  pointerEvents: 'none',
-                }}
-              >
-                <RustThreeOrb
-                  aiState={aiState}
-                  audioLevel={interactionLevel}
-                  size={28}
-                  keepSphereVisible={true}
-                  paused={Boolean(
-                    accountModalOpen || editingAgentVoiceModal || deleteAgentModalOpen
-                  )}
-                />
-              </span>
-            )}
             {authSession ? (
               <span style={{ whiteSpace: 'nowrap' }}>
-                {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail} •{' '}
-                <strong style={{ color: '#6ee7b7' }}>{activeAgentSui}</strong>
+                {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail}
               </span>
             ) : (
               <span>Sign in with Google</span>
@@ -5127,101 +5345,69 @@ export default function TransactStudio({
             }}
               renderActiveOverlayCards={() => (
                 <>
-                  {/* Transfer Recipient Preview Confirmation Card (Did you mean ...?) */}
+                  {/* Sleek Frosted Pill Recipient Confirmation Actions (matches View on Suiscan ↗) */}
                   {pendingConfirmation && (
                     <div
                       style={{
-                        width: '100%',
-                        maxWidth: 560,
-                        background:
-                          'linear-gradient(180deg, rgba(28, 16, 6, 0.95) 0%, rgba(12, 6, 2, 0.98) 100%)',
-                        border: '1px solid rgba(251, 191, 36, 0.48)',
-                        borderRadius: 18,
-                        padding: '13px 15px',
-                        textAlign: 'left',
                         display: 'flex',
-                        flexDirection: 'column',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
                         gap: 8,
-                        boxShadow: '0 18px 45px rgba(0, 0, 0, 0.65)',
+                        marginTop: 2,
                       }}
                     >
-                      <div
+                      <button
+                        type="button"
+                        disabled={aiState === 'thinking'}
+                        onClick={() =>
+                          void sendVoiceOrChatPrompt(
+                            `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
+                          )
+                        }
                         style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
+                          display: 'inline-flex',
                           alignItems: 'center',
-                          gap: 8,
+                          gap: 7,
+                          padding: '6px 14px',
+                          borderRadius: 999,
+                          background: 'rgba(255, 247, 237, 0.09)',
+                          border: '1px solid rgba(255, 247, 237, 0.22)',
+                          backdropFilter: 'blur(14px)',
+                          WebkitBackdropFilter: 'blur(14px)',
+                          color: '#fed7aa',
+                          fontSize: 12,
+                          fontWeight: 500,
+                          letterSpacing: '0.01em',
+                          cursor: aiState === 'thinking' ? 'wait' : 'pointer',
                         }}
                       >
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 700,
-                            color: '#fbbf24',
-                            letterSpacing: '0.06em',
-                          }}
-                        >
-                          🔍 RECIPIENT CONFIRMATION PREVIEW
+                        <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                        <span>
+                          Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
                         </span>
-                        <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#34d399' }}>
-                          On-Chain Verified ✓
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fff7ed' }}>
-                        {pendingConfirmation.spelledLetters} —{' '}
-                        <span style={{ color: '#fdba74' }}>{pendingConfirmation.handle}</span> (
-                        <span style={{ fontFamily: 'monospace', color: '#6ee7b7' }}>
-                          {pendingConfirmation.domain}
-                        </span>
-                        )
-                      </div>
-                      <div style={{ fontSize: 11.5, color: '#cbd5e1', fontFamily: 'monospace' }}>
-                        {pendingConfirmation.amount
-                          ? `Send ${pendingConfirmation.amount} ${pendingConfirmation.asset}`
-                          : `Send ${pendingConfirmation.asset}`}{' '}
-                        → {shortAddr(pendingConfirmation.targetAddress)}
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-                        <button
-                          type="button"
-                          disabled={aiState === 'thinking'}
-                          onClick={() =>
-                            void sendVoiceOrChatPrompt(
-                              `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
-                            )
-                          }
-                          style={{
-                            flex: 1,
-                            background: 'linear-gradient(135deg, #fbbf24, #d97706)',
-                            border: 'none',
-                            color: '#05060a',
-                            borderRadius: 10,
-                            padding: '8px 12px',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            cursor: aiState === 'thinking' ? 'wait' : 'pointer',
-                          }}
-                        >
-                          ✓ Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
-                        </button>
-                        <button
-                          type="button"
-                          disabled={aiState === 'thinking'}
-                          onClick={() => setPendingConfirmation(null)}
-                          style={{
-                            background: 'rgba(244, 63, 94, 0.14)',
-                            border: '1px solid rgba(244, 63, 94, 0.35)',
-                            color: '#fda4af',
-                            borderRadius: 10,
-                            padding: '8px 12px',
-                            fontSize: 12,
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiState === 'thinking'}
+                        onClick={() => setPendingConfirmation(null)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '6px 13px',
+                          borderRadius: 999,
+                          background: 'rgba(255, 247, 237, 0.04)',
+                          border: '1px solid rgba(255, 247, 237, 0.14)',
+                          backdropFilter: 'blur(14px)',
+                          WebkitBackdropFilter: 'blur(14px)',
+                          color: 'rgba(255, 247, 237, 0.72)',
+                          fontSize: 12,
+                          fontWeight: 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span>✕ Cancel</span>
+                      </button>
                     </div>
                   )}
 
@@ -5244,6 +5430,11 @@ export default function TransactStudio({
             isLiveActive={isLiveActive}
             isStandbyWake={isStandbyWake}
             isLiveConnecting={isLiveConnecting}
+            aiState={aiState}
+            interactionLevel={interactionLevel}
+            orbPaused={Boolean(
+              accountModalOpen || editingAgentVoiceModal || deleteAgentModalOpen
+            )}
           />
         </div>
       </main>
@@ -7560,6 +7751,294 @@ export default function TransactStudio({
                   <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700 }}>
                     {activeAgentSui}
                   </span>
+                </div>
+              </div>
+
+              {/* Per-User Gemini Live Voice, Masculine/Feminine Timbre, Diction & Persona */}
+              <div
+                style={{
+                  background: 'rgba(28, 18, 13, 0.72)',
+                  border: '1px solid rgba(255, 186, 120, 0.26)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#fed7aa' }}>
+                    Gemini Voice, Diction &amp; Persona
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(52, 211, 153, 0.14)',
+                      border: '1px solid rgba(52, 211, 153, 0.32)',
+                      color: '#6ee7b7',
+                      textTransform: 'capitalize',
+                    }}
+                  >
+                    {voicePersona.voiceName} • {voicePersona.gender}
+                  </span>
+                </div>
+
+                {/* Masculine / Feminine Timbre Switch */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 6,
+                    background: 'rgba(12, 8, 6, 0.55)',
+                    padding: 4,
+                    borderRadius: 10,
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                  }}
+                >
+                  {(['feminine', 'masculine'] as const).map((g) => {
+                    const selected = voicePersona.gender === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => {
+                          setVoicePersona((prev) => {
+                            const currentEntry = VOICE_OPTIONS_CATALOG.find(
+                              (v) => v.voiceName === prev.voiceName
+                            );
+                            const nextVoice =
+                              currentEntry && currentEntry.gender === g
+                                ? prev.voiceName
+                                : g === 'masculine'
+                                  ? 'Charon'
+                                  : 'Aoede';
+                            return { ...prev, gender: g, voiceName: nextVoice };
+                          });
+                          setVoicePersonaStatus(null);
+                        }}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: 7,
+                          border: selected
+                            ? '1px solid rgba(255, 196, 138, 0.45)'
+                            : '1px solid transparent',
+                          background: selected
+                            ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28), rgba(180, 72, 12, 0.28))'
+                            : 'transparent',
+                          color: selected ? '#fff7ed' : 'rgba(254, 215, 170, 0.68)',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          textTransform: 'capitalize',
+                        }}
+                      >
+                        {g === 'masculine' ? '♂ Masculine Voices' : '♀ Feminine Voices'}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* 4 Prebuilt Voices for Selected Timbre */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {VOICE_OPTIONS_CATALOG.filter((v) => v.gender === voicePersona.gender).map((opt) => {
+                    const active = voicePersona.voiceName === opt.voiceName;
+                    return (
+                      <button
+                        key={opt.voiceName}
+                        type="button"
+                        onClick={() => {
+                          setVoicePersona((prev) => ({
+                            ...prev,
+                            gender: opt.gender,
+                            voiceName: opt.voiceName,
+                          }));
+                          setVoicePersonaStatus(null);
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '7px 9px',
+                          borderRadius: 9,
+                          background: active
+                            ? 'rgba(56, 36, 24, 0.92)'
+                            : 'rgba(15, 11, 9, 0.55)',
+                          border: active
+                            ? '1px solid rgba(52, 211, 153, 0.52)'
+                            : '1px solid rgba(255, 255, 255, 0.1)',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: active ? '#fff7ed' : '#fed7aa',
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {active && <span style={{ color: '#34d399', fontSize: 10 }}>✓</span>}
+                        </div>
+                        <span style={{ fontSize: 10, color: 'rgba(254, 215, 170, 0.68)' }}>
+                          {opt.tagline}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Diction Style & English Accent */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 8 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <label style={{ fontSize: 10, fontWeight: 600, color: '#fed7aa' }}>
+                      Diction &amp; Delivery
+                    </label>
+                    <select
+                      value={voicePersona.diction}
+                      onChange={(e) => {
+                        setVoicePersona((prev) => ({
+                          ...prev,
+                          diction: e.target.value as DictionStyleChoice,
+                        }));
+                        setVoicePersonaStatus(null);
+                      }}
+                      style={{
+                        background: 'rgba(12, 8, 6, 0.85)',
+                        border: '1px solid rgba(255, 214, 165, 0.24)',
+                        borderRadius: 8,
+                        padding: '6px 8px',
+                        color: '#fff7ed',
+                        fontSize: 11,
+                        outline: 'none',
+                      }}
+                    >
+                      {DICTION_OPTIONS_CATALOG.map((d) => (
+                        <option key={d.id} value={d.id} style={{ background: '#18110d', color: '#fff7ed' }}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <label style={{ fontSize: 10, fontWeight: 600, color: '#fed7aa' }}>
+                      English Accent
+                    </label>
+                    <select
+                      value={voicePersona.accentLocale}
+                      onChange={(e) => {
+                        setVoicePersona((prev) => ({
+                          ...prev,
+                          accentLocale: e.target.value as AccentLocaleChoice,
+                        }));
+                        setVoicePersonaStatus(null);
+                      }}
+                      style={{
+                        background: 'rgba(12, 8, 6, 0.85)',
+                        border: '1px solid rgba(255, 214, 165, 0.24)',
+                        borderRadius: 8,
+                        padding: '6px 8px',
+                        color: '#fff7ed',
+                        fontSize: 11,
+                        outline: 'none',
+                      }}
+                    >
+                      {ACCENT_OPTIONS_CATALOG.map((a) => (
+                        <option key={a.id} value={a.id} style={{ background: '#18110d', color: '#fff7ed' }}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Custom Per-User Persona Instruction */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label style={{ fontSize: 10, fontWeight: 600, color: '#fed7aa' }}>
+                    Custom Persona &amp; Tone (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={320}
+                    value={voicePersona.customPersona}
+                    onChange={(e) => {
+                      setVoicePersona((prev) => ({ ...prev, customPersona: e.target.value }));
+                      setVoicePersonaStatus(null);
+                    }}
+                    placeholder="e.g. Address me as Chief, speak with crisp private-banker diction"
+                    style={{
+                      background: 'rgba(12, 8, 6, 0.78)',
+                      border: '1px solid rgba(255, 214, 165, 0.22)',
+                      borderRadius: 8,
+                      padding: '6px 9px',
+                      color: '#fff7ed',
+                      fontSize: 11,
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    marginTop: 2,
+                  }}
+                >
+                  <span style={{ fontSize: 10, color: 'rgba(254, 215, 170, 0.68)', flex: 1, minWidth: 150 }}>
+                    {voicePersonaStatus ||
+                      'Or say hands-free: "Switch to a masculine executive voice"'}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      disabled={savingVoicePersona}
+                      onClick={() => void handleSaveVoicePersona(false)}
+                      style={{
+                        borderRadius: 999,
+                        padding: '5px 11px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        background: 'rgba(255, 255, 255, 0.06)',
+                        border: '1px solid rgba(255, 255, 255, 0.16)',
+                        color: '#fed7aa',
+                        cursor: savingVoicePersona ? 'wait' : 'pointer',
+                      }}
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingVoicePersona}
+                      onClick={() => void handleSaveVoicePersona(true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        borderRadius: 999,
+                        padding: '5px 13px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        background: 'rgba(56, 36, 24, 0.92)',
+                        border: '1px solid rgba(255, 214, 165, 0.32)',
+                        color: '#fed7aa',
+                        cursor: savingVoicePersona ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                      <span>{savingVoicePersona ? 'Saving…' : 'Save & Hear Live'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 

@@ -110,6 +110,7 @@ export interface LiveTurnArtifactsPayload {
   pendingZkIntents?: any[];
   historyPanel?: any | null;
   selectedHistoryRow?: number | null;
+  updatedVoicePersona?: any | null;
 }
 
 export interface LiveHistoryNavPayload {
@@ -414,8 +415,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   }, []);
 
   const startLiveSession = useCallback(
-    async (startOpts?: { wakePrompt?: string }): Promise<boolean> => {
-      if (isLiveActive || isConnecting) return true;
+    async (startOpts?: { wakePrompt?: string; forceReconnect?: boolean }): Promise<boolean> => {
+      if (!startOpts?.forceReconnect && (isLiveActive || isConnecting)) return true;
       stopWakeRecognizer();
       setIsStandbyWake(false);
       setLiveError(null);
@@ -819,6 +820,20 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     });
   }, []);
 
+  const reconnectWithUpdatedPersona = useCallback(
+    async (previewPrompt?: string): Promise<boolean> => {
+      stopLiveSession({ enterStandby: false });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      return startLiveSession({
+        forceReconnect: true,
+        wakePrompt:
+          previewPrompt ||
+          "[You have just switched to the user's newly configured voice and diction profile. Greet them warmly in one short sentence so they hear your new voice and diction.]",
+      });
+    },
+    [startLiveSession, stopLiveSession]
+  );
+
   const interactionLevel = Math.max(micLevel ?? 0, outputLevel);
 
   return {
@@ -833,6 +848,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     liveError,
     startLiveSession,
     stopLiveSession,
+    reconnectWithUpdatedPersona,
     toggleMute,
   };
 }

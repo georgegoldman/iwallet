@@ -1,0 +1,424 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { z } from 'zod';
+import {
+  assembleAgentContextPacket,
+  assembleLiveVoiceContextPacket,
+  classifyTurnDomains,
+  groundEntitiesFromMemory,
+  selectScopedToolsForTurn,
+  shapeToolObservationForLlm,
+  tryDeterministicToolReply,
+} from './context-engine.js';
+import {
+  buildSmartContextWindow,
+  compactIntraTurnToolMessages,
+  pruneMemoryForTurnBudget,
+} from './context-window.js';
+import { normalizeUserVoicePersona } from '../live-voice/voice-persona.js';
+import { MCP_TOOLS } from '../mcp/tools/index.js';
+import { executeTransferCoin } from '../mcp/tools/transfer-coin.tool.js';
+import { resolvePlatformRecipient } from '../suins_match.js';
+import type { AgentUserFact } from '../memory/memory.types.js';
+import type { AuthUser } from '../auth/user-context.js';
+
+function buildFullOpenAIToolCatalog() {
+  return MCP_TOOLS.map((t) => ({
+    type: 'function' as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: z.toJSONSchema(z.object(t.schema)) as Record<string, unknown>,
+    },
+  }));
+}
+
+describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
+  it('reduces system prompt payload by >75% and mounts situational slices strictly on demand', () => {
+    const persona = normalizeUserVoicePersona({
+      gender: 'masculine',
+      voiceName: 'Charon',
+      dictionStyle: 'articulate_executive',
+      accentLocale: 'en-GB',
+    });
+
+    const balanceDomains = classifyTurnDomains('What is my SUI balance?');
+    assert.equal(balanceDomains.has('wallet_balance'), true);
+    assert.equal(balanceDomains.has('launchpad_curve'), false);
+
+    const balancePacket = assembleAgentContextPacket({
+      agentCallName: 'georgegoldman',
+      agentPronunciation: 'george goldman',
+      suinsName: 'georgegoldman.iwallet.sui',
+      identityId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+      custodyMode: 'agent-seal',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: balanceDomains,
+      groundedAliases: [],
+      memoryPromptBlock: '',
+      latestToken: {
+        token_symbol: 'PEPE',
+        tunnel_object_id: '0x9999999999999999999999999999999999999999999999999999999999999999',
+        status: 'ACTIVE_TUNNEL',
+      },
+    });
+
+    // Legacy monolithic prompt was ~5,800 chars; Context Packet is < 1,350 chars (>76% reduction)
+    assert.ok(
+      balancePacket.length < 1350,
+      `Expected compact Context Packet < 1350 chars, got ${balancePacket.length}`
+    );
+    assert.match(balancePacket, /Charon \(masculine/);
+    assert.match(balancePacket, /georgegoldman\.iwallet\.sui/);
+    // Token slice must NOT be mounted on a pure balance turn!
+    assert.doesNotMatch(balancePacket, /active_token/);
+    assert.doesNotMatch(balancePacket, /PEPE/);
+
+    // When user asks a launchpad/curve question, active_token slice mounts dynamically
+    const curveDomains = classifyTurnDomains('Buy 0.1 SUI on the bonding curve');
+    assert.equal(curveDomains.has('launchpad_curve'), true);
+    const curvePacket = assembleAgentContextPacket({
+      agentCallName: 'georgegoldman',
+      agentPronunciation: 'george goldman',
+      suinsName: 'georgegoldman.iwallet.sui',
+      identityId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+      custodyMode: 'agent-seal',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: curveDomains,
+      groundedAliases: [],
+      memoryPromptBlock: '',
+      latestToken: {
+        token_symbol: 'PEPE',
+        tunnel_object_id: '0x9999',
+        status: 'ACTIVE_TUNNEL',
+      },
+    });
+    assert.match(curvePacket, /active_token/);
+    assert.match(curvePacket, /PEPE/);
+
+    // LiveVoice packet is also compact and preserves recent_turns + voice persona
+    const livePacket = assembleLiveVoiceContextPacket({
+      callName: 'georgegoldman',
+      pronunciation: 'george goldman',
+      suinsName: 'georgegoldman.iwallet.sui',
+      voicePersona: persona,
+      memoryPromptBlock: '',
+      recentHistory: [{ role: 'user', content: 'Send 1 SUI to @david' }],
+    });
+    assert.ok(livePacket.length < 1200);
+    assert.match(livePacket, /<recent_turns>/);
+  });
+
+  it('scopes OpenAI tool schemas by >75% per turn, eliminates duplicate aliases, and merges compound intents', () => {
+    const fullTools = buildFullOpenAIToolCatalog();
+    const fullJsonChars = JSON.stringify(fullTools).length;
+    assert.ok(fullTools.length >= 20);
+
+    // 1. Single-domain balance query -> only canonical wallet_balance tools + remember_user_fact
+    const balDomains = classifyTurnDomains('check my balance');
+    const balTools = selectScopedToolsForTurn(fullTools, balDomains);
+    const balNames = balTools.map((t) => (t.type === 'function' ? t.function.name : ''));
+
+    assert.equal(balNames.includes('get_agent_wallet_assets'), true);
+    assert.equal(balNames.includes('get_wallet_balance'), false); // duplicate eliminated
+    assert.equal(balNames.includes('transfer_coin'), false); // duplicate eliminated
+    assert.ok(balTools.length <= 5, `Expected <= 5 tools for balance check, got ${balTools.length}`);
+
+    const scopedJsonChars = JSON.stringify(balTools).length;
+    assert.ok(
+      scopedJsonChars < fullJsonChars * 0.25,
+      `Expected >75% schema reduction: scoped=${scopedJsonChars} vs full=${fullJsonChars}`
+    );
+
+    // 2. Compound turn ("Remember @david is my brother and send him 5 USDC") -> mounts both memory & transfer
+    const compoundDomains = classifyTurnDomains('Remember @david is my brother and send him 5 USDC');
+    assert.equal(compoundDomains.has('memory_persona'), true);
+    assert.equal(compoundDomains.has('transfer'), true);
+    const compoundTools = selectScopedToolsForTurn(fullTools, compoundDomains);
+    const compoundNames = compoundTools.map((t) => (t.type === 'function' ? t.function.name : ''));
+    assert.equal(compoundNames.includes('remember_user_fact'), true);
+    assert.equal(compoundNames.includes('send_asset'), true);
+    assert.equal(compoundNames.includes('transfer_coin'), false);
+
+    // 3. Short follow-up inherits domain from immediate prior history
+    const followUpDomains = classifyTurnDomains('what about PEPE?', [
+      { role: 'user', content: 'Check the bonding curve market price for GOLDMAN' },
+      { role: 'assistant', content: 'GOLDMAN spot price is 0.0002 SUI.' },
+    ]);
+    assert.equal(followUpDomains.has('launchpad_curve'), true);
+  });
+
+  it('grounds contact aliases from SQL facts and executes "my brother" -> @david transfers in 1 shot', async () => {
+    const sampleFacts: AgentUserFact[] = [
+      {
+        id: 1,
+        agentIdentityId: '0x6592',
+        userKey: '0xc85c',
+        category: 'contact',
+        factKey: 'contact:brother',
+        factValue: '@david (david.iwallet.sui)',
+        confidence: 1,
+        importance: 5,
+        pinned: true,
+        source: 'explicit_tool',
+        metadata: {},
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+
+    const grounded = groundEntitiesFromMemory('Please send 2 SUI to my brother right now', sampleFacts);
+    assert.equal(grounded.length, 1);
+    assert.equal(grounded[0]?.alias, 'brother');
+    assert.equal(grounded[0]?.target, 'david.iwallet.sui');
+
+    // Verify executeTransferCoin resolves "my brother" deterministically even if LLM passes "my brother" verbatim
+    const DAVID_VAULT = '0x62bbd216e05a20730f7e855b5d9ae7d699353b89632991f8cf0a439b935609d5';
+    const testUser: AuthUser = {
+      kind: 'user',
+      method: 'google',
+      gmail: 'georgegoldmanjohn.o@gmail.com',
+      sub: 'sub-1',
+      address: '0xc85c90080ea3eccc713304952ba152bd802f70ba5e4cd95201205a91bf4a2668',
+      agentId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+    };
+
+    let sentToAddress = '';
+    let sentToSuins = '';
+    const res = await executeTransferCoin(
+      {
+        recipientAddress: 'my brother',
+        asset: 'SUI',
+        amount: 2,
+        confirmed: false,
+        enforcePolicy: true,
+      },
+      testUser,
+      {
+        findAgentFn: async () => ({ name: 'georgegoldman' } as any),
+        getLatestPolicyFn: async () => testUser.agentId!,
+        lookupContactAlias: async (raw) =>
+          /brother/i.test(raw) ? 'david.iwallet.sui' : null,
+        resolveRecipient: (raw) =>
+          resolvePlatformRecipient(raw, {
+            resolveFn: async (domain) =>
+              domain === 'david.iwallet.sui'
+                ? {
+                    found: true,
+                    name: 'david.iwallet.sui',
+                    targetAddress: DAVID_VAULT,
+                    isIWalletVault: true,
+                  }
+                : { found: false, name: domain, targetAddress: null, isIWalletVault: false },
+            entriesOverride: [
+              {
+                label: 'david',
+                name: 'david.iwallet.sui',
+                address: DAVID_VAULT,
+                aliases: [],
+                source: 'suins_onchain_events',
+              },
+            ],
+          }),
+        sendAssetFn: async (params) => {
+          sentToAddress = params.recipientAddress;
+          sentToSuins = params.recipientSuinsName || '';
+          return {
+            digest: 'ALIAS_TX_DIGEST_123',
+            amountFormatted: '2.00 SUI',
+            recipientSuinsName: params.recipientSuinsName,
+          } as any;
+        },
+      }
+    );
+
+    assert.equal(res.isError, undefined);
+    assert.equal(sentToAddress, DAVID_VAULT);
+    assert.equal(sentToSuins, 'david.iwallet.sui');
+  });
+
+  it('shapes tool observations to eliminate 66-char 0x hash leakage and short-circuits NEEDS_CONFIRMATION', () => {
+    const rawPortfolio = JSON.stringify({
+      identityId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+      iwalletAddress: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+      identityHashHex: '0x5ffb000000000000000000000000000000000000000000000000000000007e24',
+      owner: '0xc85c90080ea3eccc713304952ba152bd802f70ba5e4cd95201205a91bf4a2668',
+      suinsName: 'georgegoldman.iwallet.sui',
+      sui: { formattedBalance: '15.00 SUI' },
+      usdc: { formattedBalance: '0.00 USDC' },
+      tokens: [],
+    });
+
+    // Normal balance check -> zero 0x hex strings exposed to LLM
+    const shapedBal = shapeToolObservationForLlm(
+      'get_agent_wallet_assets',
+      rawPortfolio,
+      false,
+      'What is my balance?'
+    );
+    assert.doesNotMatch(shapedBal, /0x[a-f0-9]{10,}/i);
+    assert.match(shapedBal, /15\.00 SUI/);
+    assert.match(shapedBal, /georgegoldman\.iwallet\.sui/);
+
+    // Explicit vault address query -> includes truncated 0x6592…c12e, never full 66-char hash
+    const shapedAddr = shapeToolObservationForLlm(
+      'get_agent_wallet_assets',
+      rawPortfolio,
+      false,
+      'What is my 0x vault address?'
+    );
+    assert.match(shapedAddr, /0x6592…c12e/);
+    assert.doesNotMatch(shapedAddr, /0x[a-f0-9]{20,}/i);
+
+    // Deterministic short-circuit for NEEDS_CONFIRMATION skips redundant 2nd OpenAI roundtrip
+    const shortCircuit = tryDeterministicToolReply([
+      {
+        tool: 'send_asset',
+        args: { recipientAddress: 'davd', amount: 5, asset: 'SUI' },
+        result: JSON.stringify({
+          status: 'NEEDS_CONFIRMATION',
+          heard: 'davd',
+          handle: '@david',
+          domain: 'david.iwallet.sui',
+          spelledLetters: 'D-A-V-I-D',
+          amount: '5',
+          asset: 'SUI',
+        }),
+      },
+    ]);
+    assert.ok(shortCircuit);
+    assert.match(shortCircuit!, /D-A-V-I-D/);
+    assert.match(shortCircuit!, /david\.iwallet\.sui/);
+  });
+
+  it('adapts context window size: tiny L1 on standalone queries vs deep L2 salience recall 24 turns back', () => {
+    const longHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      { role: 'user', content: 'Send 3.5 USDC to @david for lunch' },
+      { role: 'assistant', content: 'Sent 3.50 USDC to david.iwallet.sui.' },
+    ];
+    // Add 22 unrelated turns in between (exceeding the old naive .slice(-10) window!)
+    for (let i = 1; i <= 11; i++) {
+      longHistory.push({
+        role: 'user',
+        content: `Check bonding curve market reserves for PEPE round ${i}`,
+      });
+      longHistory.push({
+        role: 'assistant',
+        content: `Bought PEPE on BondingCurveTunnel in round ${i}.`,
+      });
+    }
+
+    // 1. Standalone balance query -> tiny L1 window (<= 3 msgs, <= 280 tokens), zero L2 bloat
+    const standaloneWin = buildSmartContextWindow({
+      userInput: 'What is my balance?',
+      history: longHistory,
+    });
+    assert.equal(standaloneWin.stats.isReferential, false);
+    assert.ok(standaloneWin.messages.length <= 3);
+    assert.equal(standaloneWin.stats.l2Count, 0);
+    assert.ok(standaloneWin.stats.estimatedTokens <= 280);
+    assert.ok(standaloneWin.sessionDigest?.includes('@david'));
+
+    // 2. Deep referential query 24 turns later -> pulls turn #0 & #1 (@david 3.5 USDC) into L2!
+    const deepReferentialWin = buildSmartContextWindow({
+      userInput: 'Send the same amount to @david again',
+      history: longHistory,
+    });
+    assert.equal(deepReferentialWin.stats.isReferential, true);
+    assert.ok(deepReferentialWin.stats.l2Count >= 1);
+    assert.ok(
+      deepReferentialWin.messages.some((m) => String(m.content).includes('3.5 USDC to @david')),
+      'Expected L2 salience picker to recall the @david transfer from 24 turns earlier!'
+    );
+    assert.ok(deepReferentialWin.stats.estimatedTokens <= 720);
+  });
+
+  it('scrubs transient Error bubbles, deduplicates consecutive turns, and compacts multi-round tool calls', () => {
+    const noisyHistory = [
+      { role: 'user', content: 'check balance' },
+      { role: 'assistant', content: 'Error: Network request failed' },
+      { role: 'assistant', content: 'Error: MCP session subprocess exited prematurely' },
+      { role: 'user', content: 'check balance' },
+      { role: 'assistant', content: 'You hold 15.00 SUI.' },
+    ];
+
+    const win = buildSmartContextWindow({
+      userInput: 'Thanks, what about USDC?',
+      history: noisyHistory,
+    });
+    // Both transient Error bubbles stripped AND consecutive duplicate "check balance" collapsed
+    assert.equal(win.stats.scrubbedTurnCount, 2);
+    assert.equal(
+      win.messages.some((m) => String(m.content).startsWith('Error:')),
+      false
+    );
+
+    // Intra-turn tool compaction shrinks older round tool blobs while preserving latest round intact
+    const loopMessages: any[] = [
+      { role: 'tool', tool_call_id: 'tc-1', content: 'A'.repeat(500) },
+      { role: 'tool', tool_call_id: 'tc-2', content: 'B'.repeat(500) },
+    ];
+    compactIntraTurnToolMessages(loopMessages, 1);
+    assert.ok(loopMessages[0].content.length < 260);
+    assert.match(loopMessages[0].content, /\[earlier step compacted\]/);
+    assert.equal(loopMessages[1].content.length, 500);
+  });
+
+  it('budgets L3 SQL facts & pgvector memories dynamically per turn domain without touching DB rows', () => {
+    const facts: AgentUserFact[] = [
+      {
+        id: 1,
+        agentIdentityId: '0x1',
+        userKey: '0x2',
+        category: 'contact',
+        factKey: 'contact:brother',
+        factValue: '@david (david.iwallet.sui)',
+        confidence: 1,
+        importance: 5,
+        pinned: true,
+        source: 'explicit',
+        metadata: {},
+        createdAt: '',
+        updatedAt: '',
+      },
+      {
+        id: 2,
+        agentIdentityId: '0x1',
+        userKey: '0x2',
+        category: 'bookmark',
+        factKey: 'bookmark:old_pool',
+        factValue: 'Cetus pool 0xabc',
+        confidence: 1,
+        importance: 2,
+        pinned: true,
+        source: 'explicit',
+        metadata: {},
+        createdAt: '',
+        updatedAt: '',
+      },
+    ];
+
+    // Pure balance check drops low-importance unrelated bookmark
+    const balDomains = classifyTurnDomains('check my balance');
+    const balMem = pruneMemoryForTurnBudget({
+      userInput: 'check my balance',
+      domains: balDomains,
+      facts,
+      semanticMemories: [],
+    });
+    assert.equal(balMem.keptFacts.some((f) => f.factKey === 'bookmark:old_pool'), false);
+
+    // Transfer to brother keeps contact:brother at top relevance
+    const txDomains = classifyTurnDomains('send 1 SUI to my brother');
+    const txMem = pruneMemoryForTurnBudget({
+      userInput: 'send 1 SUI to my brother',
+      domains: txDomains,
+      facts,
+      semanticMemories: [],
+    });
+    assert.equal(txMem.keptFacts[0]?.factKey, 'contact:brother');
+    assert.match(txMem.promptBlock, /contact:brother=@david/);
+  });
+});

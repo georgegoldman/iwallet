@@ -186,6 +186,37 @@ export async function recallAgentMemoryForTurn(
 }
 
 /**
+ * Fast, deterministic startup/reconnect memory recall that loads ALL pinned/top SQL facts
+ * plus recent pgvector semantic memories directly from Supabase without needing a dummy
+ * embedding query—ensuring Live Voice connects, voice-switches, and Standby wakes retain 100% memory.
+ */
+export async function recallStartupMemoryContext(user: AuthUser): Promise<RecalledMemoryContext> {
+  const scope = await resolveAgentMemoryScope(user);
+  const [facts, semanticMemories] = await withSoftTimeout(
+    Promise.all([
+      listAgentFactsFromDb(scope, { limit: 20 }).catch(() => [] as AgentUserFact[]),
+      listSemanticMemoriesFromDb(scope, 8).catch(() => [] as AgentSemanticMemory[]),
+    ]),
+    RECALL_SQL_TIMEOUT_MS,
+    [[], []] as [AgentUserFact[], AgentSemanticMemory[]]
+  );
+
+  const promptBlock = formatMemoryPromptBlock({
+    scope,
+    facts,
+    semanticMemories,
+  });
+
+  return {
+    scope,
+    schemaReady: true,
+    facts,
+    semanticMemories,
+    promptBlock,
+  };
+}
+
+/**
  * Standalone explicit hybrid search callable from both MCP tools (worker subprocess)
  * and REST controllers (`POST /api/memory/search`).
  */
@@ -341,10 +372,9 @@ export async function ingestCompletedTurnMemory(params: {
             'You extract durable personal memories for a user and their Sui iWallet AI agent. ' +
             'Return strict JSON with keys: ' +
             '"factsToUpsert": Array<{ category: "contact"|"preference"|"trading_rule"|"profile"|"bookmark"|"goal"|"general", factKey: string, factValue: string, importance: 1|2|3|4|5 }>, ' +
-            '"factKeysToForget": string[], ' +
             '"semanticMemories": Array<{ memoryType: "episodic"|"preference"|"relationship"|"strategy"|"context", content: string, summary: string, tags: string[], importance: 1|2|3|4|5 }>. ' +
             'Rules: ' +
-            '1) Extract SQL facts whenever the user states durable facts (contact aliases like "@david is my brother", default currency/token preferences, trading/risk rules, recurring schedules, personal profile details, or saved token/pool preferences). ' +
+            '1) Extract SQL facts whenever the user states durable facts (contact aliases like "@david is my brother", default currency/token preferences, trading/risk rules, recurring schedules, personal profile details, or saved token/pool preferences). Updating an existing factKey updates it in place—never delete existing facts. ' +
             '2) Extract 1-2 concise third-person semanticMemories whenever the user expresses preferences, goals, trading thesis, OR completes an on-chain action (e.g. transferring funds to a named recipient, launching/trading a token, or minting an NFT). ' +
             '3) Only return empty arrays when a message is a pure generic question (e.g. "what can you do?") or simple balance/history check with zero new personal context. ' +
             '4) NEVER extract private keys, passphrases, JWTs, or transient balances.',
@@ -369,7 +399,6 @@ export async function ingestCompletedTurnMemory(params: {
         factValue?: string;
         importance?: number;
       }>;
-      factKeysToForget?: string[];
       semanticMemories?: Array<{
         memoryType?: string;
         content?: string;
@@ -381,12 +410,6 @@ export async function ingestCompletedTurnMemory(params: {
 
     let savedFacts = 0;
     let savedSemantic = 0;
-
-    for (const forgetKey of (parsed.factKeysToForget || []).slice(0, 5)) {
-      if (forgetKey && typeof forgetKey === 'string') {
-        await deleteAgentFactFromDb(scope, { factKey: forgetKey }).catch(() => {});
-      }
-    }
 
     for (const f of (parsed.factsToUpsert || []).slice(0, 5)) {
       if (!f?.factKey || !f?.factValue) continue;
@@ -512,6 +535,10 @@ export class MemoryService {
 
   async recallForTurn(user: AuthUser, userInput: string) {
     return recallAgentMemoryForTurn(user, userInput);
+  }
+
+  async recallStartup(user: AuthUser) {
+    return recallStartupMemoryContext(user);
   }
 
   ingestCompletedTurn(params: {

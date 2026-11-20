@@ -21,6 +21,8 @@ import {
   type PendingConfirmationState,
 } from '../agent/agent.service.js';
 import { sanitizeForSpeech } from '../agent/receipts.js';
+import { getUserVoicePersonaFromDb, saveUserVoicePersonaToDb } from '../user_data.js';
+import { getVoicePersonaCatalog } from './voice-persona.js';
 
 const DEFAULT_FALLBACK_LIVE_MODELS = [
   'gemini-2.5-flash-native-audio-preview-12-2025',
@@ -136,6 +138,18 @@ export class LiveVoiceSessionBridge {
     private readonly agentService: Pick<AgentService, 'runAgentTurn'> &
       Partial<Pick<AgentService, 'ingestLiveVoiceTurn'>>
   ) {}
+
+  seedConversationHistory(
+    turns: Array<{ role: 'user' | 'assistant'; content: string }>
+  ): void {
+    if (!Array.isArray(turns) || turns.length === 0) return;
+    for (const t of turns.slice(-30)) {
+      const content = String(t?.content || '').trim();
+      if (!content) continue;
+      const role: 'user' | 'assistant' = t.role === 'user' ? 'user' : 'assistant';
+      this.pushHistory(role, content);
+    }
+  }
 
   attachGeminiSession(session: GeminiLiveSessionLike, modelUsed: string, voiceName: string): void {
     this.geminiSession = session;
@@ -339,9 +353,9 @@ export class LiveVoiceSessionBridge {
 
   private pushHistory(role: 'user' | 'assistant', content: string): void {
     if (!content) return;
-    this.conversationHistory.push({ role, content: content.slice(0, 1500) });
-    if (this.conversationHistory.length > 12) {
-      this.conversationHistory = this.conversationHistory.slice(-12);
+    this.conversationHistory.push({ role, content: content.slice(0, 1200) });
+    if (this.conversationHistory.length > 36) {
+      this.conversationHistory = this.conversationHistory.slice(-36);
     }
   }
 
@@ -395,6 +409,15 @@ export class LiveVoiceSessionBridge {
 
         try {
           this.turnHandledToolCall = true;
+          const pendingSpokenUser = this.pendingInputTranscript.trim();
+          if (pendingSpokenUser) {
+            this.sendToClient({
+              type: 'input_transcript',
+              text: pendingSpokenUser,
+              final: true,
+            });
+            this.pendingInputTranscript = '';
+          }
           const turnRes = await runAsUser(this.user, () =>
             this.agentService.runAgentTurn(requestText, false, {
               history: this.conversationHistory,
@@ -449,6 +472,7 @@ export class LiveVoiceSessionBridge {
             pendingDeposit: turnRes.pendingDeposit,
             pendingConfirmation: turnRes.pendingConfirmation,
             pendingZkIntents: turnRes.pendingZkIntents,
+            updatedVoicePersona: turnRes.updatedVoicePersona || null,
             historyPanel: turnRes.historyPanel,
             selectedHistoryRow: turnRes.selectedHistoryRow,
           });
@@ -566,6 +590,13 @@ export class LiveVoiceSessionBridge {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    const cleanUser = this.pendingInputTranscript.trim();
+    const cleanAgent = this.pendingOutputTranscript.trim();
+    if (!this.turnHandledToolCall && cleanUser && cleanAgent) {
+      this.agentService.ingestLiveVoiceTurn?.(this.user, cleanUser, cleanAgent);
+    }
+    this.pendingInputTranscript = '';
+    this.pendingOutputTranscript = '';
     if (this.geminiSession) {
       try {
         this.geminiSession.close();
@@ -596,6 +627,25 @@ export class LiveVoiceService implements OnModuleDestroy {
       available: Boolean(apiKey),
       voiceName: getConfiguredGeminiVoiceName(),
       modelHint: explicitModel || DEFAULT_FALLBACK_LIVE_MODELS[0],
+      catalog: getVoicePersonaCatalog(),
+    };
+  }
+
+  async getUserPersona(user: AuthUser) {
+    const persona = await getUserVoicePersonaFromDb(user.address, user.gmail);
+    return {
+      ok: true,
+      persona,
+      catalog: getVoicePersonaCatalog(),
+    };
+  }
+
+  async saveUserPersona(user: AuthUser, update: Record<string, any>) {
+    const persona = await saveUserVoicePersonaToDb(user.address, user.gmail, update);
+    return {
+      ok: true,
+      persona,
+      catalog: getVoicePersonaCatalog(),
     };
   }
 
@@ -751,8 +801,10 @@ export class LiveVoiceService implements OnModuleDestroy {
         runAsUser(user, () => this.agent.buildLiveVoicePersonaContext(user)),
         this.resolveCandidateLiveModels(apiKey),
       ]);
+      bridge.seedConversationHistory(persona.recentHistory || []);
 
-      const voiceName = getConfiguredGeminiVoiceName();
+      const voiceName = persona.voiceName || getConfiguredGeminiVoiceName();
+      const speechLang = persona.speechLanguageCode || 'en-US';
       const aiAlpha = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1alpha' } });
       const aiBeta = new GoogleGenAI({ apiKey });
 
@@ -781,7 +833,7 @@ export class LiveVoiceService implements OnModuleDestroy {
         responseModalities: [Modality.AUDIO],
         ...(affective ? { enableAffectiveDialog: true } : {}),
         speechConfig: {
-          languageCode: 'en-US',
+          languageCode: speechLang,
           voiceConfig: {
             prebuiltVoiceConfig: {
               voiceName,
@@ -791,7 +843,7 @@ export class LiveVoiceService implements OnModuleDestroy {
         systemInstruction: persona.systemInstruction,
         inputAudioTranscription: withTranscriptionHints
           ? {
-              languageCodes: ['en-US'],
+              languageCodes: [speechLang],
               ...(customVocabulary.length > 0 ? { customVocabulary } : {}),
             }
           : {},
@@ -803,7 +855,10 @@ export class LiveVoiceService implements OnModuleDestroy {
           },
         },
         contextWindowCompression: {
-          slidingWindow: {},
+          triggerTokens: '12000',
+          slidingWindow: {
+            targetTokens: '6000',
+          },
         },
         tools: [
           {

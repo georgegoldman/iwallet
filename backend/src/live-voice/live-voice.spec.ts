@@ -8,6 +8,11 @@ import {
   type ClientSocketLike,
   type GeminiLiveSessionLike,
 } from './live-voice.service.js';
+import {
+  buildVoiceDictionPromptDirective,
+  normalizeUserVoicePersona,
+} from './voice-persona.js';
+import { mergeChatMessagesJson, mergePreferencesJson } from '../user_data.js';
 
 function createMockClientSocket() {
   const sent: Array<Record<string, any>> = [];
@@ -268,6 +273,144 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.deepEqual(ingested[0], {
       u: 'My brother is @david',
       a: "Got it, I'll remember David is your brother!",
+    });
+  });
+
+  it('normalizes masculine & feminine voices, diction styles, English accents, and custom persona notes', () => {
+    const masc = normalizeUserVoicePersona({
+      gender: 'masculine',
+      dictionStyle: 'articulate_executive',
+      accentLocale: 'en-GB',
+      customPersona: 'Address me as Chief and keep market updates crisp.',
+    });
+    assert.equal(masc.voiceName, 'Charon');
+    assert.equal(masc.gender, 'masculine');
+    assert.equal(masc.dictionStyle, 'articulate_executive');
+    assert.equal(masc.accentLocale, 'en-GB');
+    assert.equal(masc.speechLanguageCode, 'en-GB');
+
+    const prompt = buildVoiceDictionPromptDirective(masc);
+    assert.ok(prompt.includes('Charon (masculine'));
+    assert.ok(prompt.includes('crisp executive diction'));
+    assert.ok(prompt.includes('British English'));
+    assert.ok(prompt.includes('Address me as Chief'));
+
+    const explicitOrus = normalizeUserVoicePersona({ voiceName: 'orus', accentLocale: 'en-NG' });
+    assert.equal(explicitOrus.voiceName, 'Orus');
+    assert.equal(explicitOrus.gender, 'masculine');
+    assert.equal(explicitOrus.accentLocale, 'en-NG');
+    assert.equal(explicitOrus.speechLanguageCode, 'en-US');
+  });
+
+  it('never loses SQL chat_messages_json or Passkey preferences_json on empty/partial updates', () => {
+    const existingMessages = JSON.stringify([
+      { role: 'user', text: 'check balance' },
+      { role: 'agent', text: 'You hold 15.00 SUI.' },
+      { role: 'user', text: 'yes' },
+      { role: 'agent', text: 'Confirmed transfer.' },
+    ]);
+
+    // 1. Empty [] from a client reload race must NEVER wipe existing SQL messages
+    const afterEmpty = JSON.parse(mergeChatMessagesJson(existingMessages, '[]') || '[]');
+    assert.equal(afterEmpty.length, 4);
+    assert.equal(afterEmpty[1].text, 'You hold 15.00 SUI.');
+
+    // 2. Backfilled timestamps + brand-new turns merge cleanly without duplicating or dropping repeated "yes"
+    const incomingUpdate = JSON.stringify([
+      { role: 'user', text: 'check balance', timestamp: '11:40 PM' },
+      { role: 'agent', text: 'You hold 15.00 SUI.', timestamp: '11:40 PM' },
+      { role: 'user', text: 'yes', timestamp: '11:42 PM' },
+      { role: 'agent', text: 'Confirmed transfer.', timestamp: '11:42 PM' },
+      { role: 'user', text: 'yes', timestamp: '11:50 PM' },
+      { role: 'agent', text: 'Switched to Charon masculine voice.', timestamp: '11:50 PM' },
+    ]);
+    const merged = JSON.parse(mergeChatMessagesJson(existingMessages, incomingUpdate) || '[]');
+    assert.equal(merged.length, 6);
+    assert.equal(merged[0].timestamp, '11:40 PM');
+    assert.equal(merged[4].text, 'yes');
+    assert.equal(merged[4].timestamp, '11:50 PM');
+    assert.equal(merged[5].text, 'Switched to Charon masculine voice.');
+
+    // 3. Deep-merging preferences_json preserves Passkey fields & voicePersona reciprocally
+    const existingPrefs = JSON.stringify({
+      passkeyAddress: '0xc85c',
+      passkeyPublicKey: 'pk_base64',
+      passkeyCredentialId: 'cred_1',
+      custodyMode: 'agent-seal',
+    });
+    const withVoice = JSON.parse(
+      mergePreferencesJson(
+        existingPrefs,
+        JSON.stringify({ voicePersona: { gender: 'masculine', voiceName: 'Charon' } })
+      ) || '{}'
+    );
+    assert.equal(withVoice.passkeyPublicKey, 'pk_base64');
+    assert.equal(withVoice.custodyMode, 'agent-seal');
+    assert.equal(withVoice.voicePersona.voiceName, 'Charon');
+
+    const withOtherPref = JSON.parse(
+      mergePreferencesJson(JSON.stringify(withVoice), JSON.stringify({ suinsNftId: '0xnft' })) || '{}'
+    );
+    assert.equal(withOtherPref.passkeyPublicKey, 'pk_base64');
+    assert.equal(withOtherPref.voicePersona.voiceName, 'Charon');
+    assert.equal(withOtherPref.suinsNftId, '0xnft');
+  });
+
+  it('seeds recent SQL conversation history across voice reconnects and flushes pending turns on close', async () => {
+    const { socket } = createMockClientSocket();
+    const { session } = createMockGeminiSession();
+    let capturedHistory: Array<{ role: string; content: string }> = [];
+    const flushedTurns: Array<{ u: string; a: string }> = [];
+
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+      async runAgentTurn(_input, _tts, opts) {
+        capturedHistory = [...(opts?.history || [])];
+        return {
+          reply: 'Your brother is @david.',
+          steps: [],
+          receipts: [],
+          policyId: '',
+        };
+      },
+      ingestLiveVoiceTurn(_user, u, a) {
+        flushedTurns.push({ u, a });
+      },
+    });
+
+    bridge.seedConversationHistory([
+      { role: 'user', content: 'Remember @david is my brother' },
+      { role: 'assistant', content: 'Saved @david as your brother.' },
+    ]);
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    await bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-hist', name: 'execute_iwallet_action', args: { request: 'Who is my brother?' } },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(capturedHistory.length, 2);
+    assert.equal(capturedHistory[0]?.content, 'Remember @david is my brother');
+
+    // Reset tool flag via turnComplete, then start a new spoken turn and close mid-turn (simulating reconnect)
+    await bridge.handleGeminiServerMessage({
+      serverContent: { turnComplete: true },
+    } as unknown as LiveServerMessage);
+
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'My favorite token is SUI' },
+        outputTranscription: { text: 'Noted, SUI is your favorite token!' },
+      },
+    } as unknown as LiveServerMessage);
+
+    bridge.close();
+    assert.equal(flushedTurns.length, 1);
+    assert.deepEqual(flushedTurns[0], {
+      u: 'My favorite token is SUI',
+      a: 'Noted, SUI is your favorite token!',
     });
   });
 });

@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import DotStemVoiceWave from './DotStemVoiceWave';
 
 export interface SpatialTurnMessage {
   id?: string;
@@ -197,11 +196,9 @@ export default function SpatialConversationStage({
   };
 
   const cleanAgentLabel = (agentDisplayName || 'iWallet AI').replace(/^@+/, '').toUpperCase();
-  const wakeNameDisplay = (wakeSubdomainLabel || agentDisplayName || 'your name').replace(/^@+/, '');
   const liveClockLabel = formatTurnClockTime();
 
-  const showLiveUserTurn =
-    (aiState === 'listening' && !isLiveMuted) || Boolean(liveTranscript.trim());
+  const showLiveUserTurn = Boolean(liveTranscript.trim());
 
   const showStreamingAgentTurn = Boolean(liveOutputText.trim());
   const showThinkingTurn = aiState === 'thinking' && !showStreamingAgentTurn;
@@ -403,7 +400,7 @@ export default function SpatialConversationStage({
             );
           })}
 
-          {/* LIVE USER TURN ON THE RIGHT END: 11-Stem Glowing Dot Waveform + Live English Words */}
+          {/* LIVE USER SPOKEN WORDS ON THE RIGHT END (Shown only once actual words are spoken) */}
           {showLiveUserTurn && (
             <div
               style={{
@@ -413,7 +410,7 @@ export default function SpatialConversationStage({
                 flexDirection: 'column',
                 alignItems: 'flex-end',
                 textAlign: 'right',
-                gap: 8,
+                gap: 7,
                 animation: 'spatialTurnSlideUp 0.48s cubic-bezier(0.22, 1, 0.36, 1) both',
               }}
             >
@@ -429,44 +426,20 @@ export default function SpatialConversationStage({
                 {liveClockLabel} — YOU
               </div>
 
-              <DotStemVoiceWave
-                active={aiState === 'listening' && !isLiveMuted}
-                audioLevel={micLevel}
-                width={isMobile ? 148 : 176}
-                height={isMobile ? 46 : 54}
-              />
-
               <div
                 style={{
-                  fontSize: isMobile ? 15.5 : 18.5,
+                  fontSize: isMobile ? 16 : 19,
                   fontWeight: 440,
-                  lineHeight: 1.45,
-                  letterSpacing: '-0.01em',
-                  color: liveTranscript.trim()
-                    ? '#ffffff'
-                    : 'rgba(255, 247, 237, 0.48)',
+                  lineHeight: 1.48,
+                  letterSpacing: '-0.012em',
+                  color: '#ffffff',
                   wordBreak: 'break-word',
-                  minHeight: 22,
+                  overflowWrap: 'anywhere',
+                  textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
                 }}
               >
-                {liveTranscript.trim() || 'Listening in English…'}
+                {cleanSpatialProse(liveTranscript)}
               </div>
-            </div>
-          )}
-
-          {/* STANDBY HANDS-FREE WAKE INDICATOR (Shown after 2 minutes of silence) */}
-          {isStandbyWake && !showLiveUserTurn && !showThinkingTurn && !showStreamingAgentTurn && (
-            <div
-              style={{
-                alignSelf: 'flex-end',
-                fontSize: 11,
-                fontFamily: 'monospace',
-                letterSpacing: '0.08em',
-                color: 'rgba(253, 186, 116, 0.72)',
-                textTransform: 'uppercase',
-              }}
-            >
-              Standby • Say &ldquo;{wakeNameDisplay}&rdquo; to wake
             </div>
           )}
 

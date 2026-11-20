@@ -47,14 +47,169 @@ export interface SaveUserRecordParams {
   maxBudgetSui?: string | null;
   gasStationTxDigest?: string | null;
   chatMessagesJson?: string | null;
+  clearChatMessages?: boolean;
   latestReceiptJson?: string | null;
   clearLatestReceipt?: boolean;
   preferencesJson?: string | null;
 }
 
+function safeParseJsonObject(raw?: string | null): Record<string, any> {
+  if (!raw || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function safeParseJsonArray(raw?: string | null): Array<Record<string, any>> {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object'))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Deep-merges existing `preferences_json` with incoming `preferencesJson` so Passkey bindings
+ * (`passkeyAddress`, `passkeyPublicKey`, `passkeyCredentialId`, `custodyMode`, `suinsNftId`)
+ * and `voicePersona` can NEVER clobber one another during partial updates.
+ */
+export function mergePreferencesJson(
+  existingRaw?: string | null,
+  incomingRaw?: string | null
+): string | null {
+  const existingObj = safeParseJsonObject(existingRaw);
+  const incomingObj = safeParseJsonObject(incomingRaw);
+  const hasExisting = Object.keys(existingObj).length > 0;
+  const hasIncoming = Object.keys(incomingObj).length > 0;
+  if (!hasExisting && !hasIncoming) return null;
+  if (!hasIncoming) return JSON.stringify(existingObj);
+  if (!hasExisting) return JSON.stringify(incomingObj);
+
+  const merged: Record<string, any> = {
+    ...existingObj,
+    ...incomingObj,
+  };
+  if (
+    existingObj.voicePersona &&
+    typeof existingObj.voicePersona === 'object' &&
+    incomingObj.voicePersona &&
+    typeof incomingObj.voicePersona === 'object'
+  ) {
+    merged.voicePersona = {
+      ...existingObj.voicePersona,
+      ...incomingObj.voicePersona,
+    };
+  }
+  return JSON.stringify(merged);
+}
+
+/**
+ * Non-destructively merges `chat_messages_json` arrays so an empty `[]` or partial client
+ * state during reload/reconnect races NEVER wipes existing SQL conversation history.
+ */
+export function mergeChatMessagesJson(
+  existingRaw?: string | null,
+  incomingRaw?: string | null,
+  maxMessages = 500
+): string | null {
+  const existingList = safeParseJsonArray(existingRaw);
+  const incomingList = safeParseJsonArray(incomingRaw);
+
+  if (existingList.length === 0 && incomingList.length === 0) {
+    return existingRaw && existingRaw.trim() === '[]' ? '[]' : null;
+  }
+  if (incomingList.length === 0) {
+    return JSON.stringify(existingList.slice(-maxMessages));
+  }
+  if (existingList.length === 0) {
+    return JSON.stringify(incomingList.slice(-maxMessages));
+  }
+
+  const msgSig = (m: Record<string, any>) =>
+    `${String(m.role || '').trim().toLowerCase()}::${String(m.text || '').trim()}`;
+
+  const merged: Array<Record<string, any>> = existingList.map((m) => ({ ...m }));
+  let searchFrom = 0;
+
+  for (const inc of incomingList) {
+    const incText = String(inc.text || '').trim();
+    const incRole = String(inc.role || '').trim();
+    if (!incText || !incRole) continue;
+
+    const targetSig = msgSig(inc);
+    let matchedIdx = -1;
+    for (let i = searchFrom; i < merged.length; i++) {
+      if (msgSig(merged[i]!) === targetSig) {
+        matchedIdx = i;
+        break;
+      }
+    }
+
+    if (matchedIdx >= 0) {
+      const prev = merged[matchedIdx]!;
+      merged[matchedIdx] = {
+        ...prev,
+        timestamp: prev.timestamp || inc.timestamp,
+        ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
+        ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
+      };
+      searchFrom = matchedIdx + 1;
+    } else {
+      const cleanEntry: Record<string, any> = {
+        role: incRole,
+        text: incText,
+        ...(inc.timestamp ? { timestamp: inc.timestamp } : {}),
+        ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
+        ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
+      };
+      merged.push(cleanEntry);
+      searchFrom = merged.length;
+    }
+  }
+
+  return JSON.stringify(merged.slice(-maxMessages));
+}
+
 export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void> {
-  const addr = p.userAddress?.trim().toLowerCase();
-  if (!addr) return;
+  const requestedAddr = p.userAddress?.trim().toLowerCase();
+  if (!requestedAddr) return;
+
+  // Resolve canonical existing row across user_address, gmail_email, or iwallet_identity_id
+  // so a single user's SQL state is never fragmented across duplicate rows.
+  let existing = (must(
+    await sb.from('user_records').select('*').eq('user_address', requestedAddr).maybeSingle(),
+    'saveUserRecordToDb lookup'
+  ) as Row | null);
+
+  if (!existing) {
+    existing =
+      ((await getUserRecordByAddressOrEmail(requestedAddr).catch(() => null)) as Row | null) ||
+      (p.gmailEmail
+        ? ((await getUserRecordByAddressOrEmail(p.gmailEmail).catch(() => null)) as Row | null)
+        : null) ||
+      (p.iwalletIdentityId
+        ? ((await getUserRecordByAddressOrEmail(p.iwalletIdentityId).catch(() => null)) as Row | null)
+        : null);
+  }
+
+  const existingAddr = existing?.user_address ? String(existing.user_address).trim().toLowerCase() : '';
+  const canonicalAddr =
+    existingAddr && (existingAddr.startsWith('0x') || !requestedAddr.startsWith('0x'))
+      ? existingAddr
+      : requestedAddr;
+
+  const mergedMessages = p.clearChatMessages
+    ? null
+    : mergeChatMessagesJson(existing?.chat_messages_json, trim(p.chatMessagesJson));
+  const mergedPrefs = mergePreferencesJson(existing?.preferences_json, trim(p.preferencesJson));
+
   const cols: Array<[string, string | null]> = [
     ['gmail_email', lower(p.gmailEmail)],
     ['auth_mode', trim(p.authMode)],
@@ -66,21 +221,108 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
     ['active_policy_id', lower(p.activePolicyId)],
     ['max_budget_sui', trim(p.maxBudgetSui)],
     ['gas_station_tx_digest', trim(p.gasStationTxDigest)],
-    ['chat_messages_json', trim(p.chatMessagesJson)],
     ['latest_receipt_json', trim(p.latestReceiptJson)],
-    ['preferences_json', trim(p.preferencesJson)],
   ];
   // COALESCE semantics: null values never overwrite what is already stored unless explicitly cleared
-  const existing = must(
-    await sb.from('user_records').select('*').eq('user_address', addr).maybeSingle(),
-    'saveUserRecordToDb lookup'
-  ) as Row | null;
-  const row: Row = { user_address: addr, updated_at: nowIso() };
+  const row: Row = {
+    user_address: canonicalAddr,
+    updated_at: nowIso(),
+    chat_messages_json: mergedMessages,
+    preferences_json: mergedPrefs,
+  };
   for (const [name, value] of cols) row[name] = value ?? existing?.[name] ?? null;
   if (p.clearLatestReceipt) {
     row.latest_receipt_json = null;
   }
   must(await sb.from('user_records').upsert(row, { onConflict: 'user_address' }), 'saveUserRecordToDb');
+
+  // Clean up any legacy pre-onboarding `gmail:...` placeholder row if migrated to a real `0x...` address
+  if (existingAddr && existingAddr !== canonicalAddr && existingAddr.startsWith('gmail:')) {
+    await sb.from('user_records').delete().eq('user_address', existingAddr);
+  }
+}
+
+export async function appendChatTurnToUserRecordInDb(params: {
+  userAddress?: string | null;
+  gmail?: string | null;
+  userText: string;
+  agentText: string;
+  timestamp?: string;
+  steps?: Array<Record<string, any>>;
+  receipts?: Array<Record<string, any>>;
+}): Promise<void> {
+  const uText = (params.userText || '').trim();
+  const aText = (params.agentText || '').trim();
+  if (!uText && !aText) return;
+
+  const addr = params.userAddress?.trim().toLowerCase() || '';
+  const mail = params.gmail?.trim().toLowerCase() || '';
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+
+  const targetAddr = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
+  if (!targetAddr) return;
+
+  const ts =
+    params.timestamp ||
+    new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+  const txOnlyReceipts = Array.isArray(params.receipts)
+    ? params.receipts.filter(
+        (r) =>
+          Array.isArray(r?.transactions) &&
+          r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))
+      )
+    : [];
+
+  const newEntries: Array<Record<string, any>> = [];
+  if (uText) {
+    newEntries.push({ role: 'user', text: uText, timestamp: ts });
+  }
+  if (aText) {
+    newEntries.push({
+      role: 'agent',
+      text: aText,
+      timestamp: ts,
+      ...(Array.isArray(params.steps) && params.steps.length > 0 ? { steps: params.steps } : {}),
+      ...(txOnlyReceipts.length > 0 ? { receipts: txOnlyReceipts } : {}),
+    });
+  }
+
+  await saveUserRecordToDb({
+    userAddress: targetAddr,
+    gmailEmail: mail || rec?.gmail_email || null,
+    chatMessagesJson: JSON.stringify(newEntries),
+  });
+}
+
+export async function getRecentChatHistoryFromDb(
+  userAddress?: string | null,
+  gmail?: string | null,
+  limit = 8
+): Promise<Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }>> {
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+  if (!rec?.chat_messages_json) return [];
+
+  const rawMsgs = safeParseJsonArray(rec.chat_messages_json);
+  return rawMsgs
+    .slice(-Math.max(1, limit))
+    .map((m) => {
+      const role: 'user' | 'assistant' =
+        String(m.role || '').toLowerCase() === 'user' ? 'user' : 'assistant';
+      const content = String(m.text || m.content || '').trim();
+      const timestamp = typeof m.timestamp === 'string' ? m.timestamp : undefined;
+      return { role, content, ...(timestamp ? { timestamp } : {}) };
+    })
+    .filter((m) => m.content.length > 0);
 }
 
 export async function updateUserRecordUsernameInDb(params: {
@@ -623,4 +865,93 @@ export function matchAgentWakeCall(
     return { called: true, message: words.join(' ') };
   }
   return { called: false, message: msg };
+}
+
+// ---------------- per-user Gemini Live voice, diction & persona ----------------
+
+import {
+  normalizeUserVoicePersona,
+  type UserVoicePersona,
+} from './live-voice/voice-persona.js';
+
+export async function getUserVoicePersonaFromDb(
+  userAddress?: string | null,
+  gmail?: string | null
+): Promise<UserVoicePersona> {
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+
+  let parsedPrefs: Record<string, any> = {};
+  if (rec?.preferences_json) {
+    try {
+      const obj = JSON.parse(rec.preferences_json);
+      if (obj && typeof obj === 'object') parsedPrefs = obj;
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
+  return normalizeUserVoicePersona(parsedPrefs.voicePersona || null);
+}
+
+export async function saveUserVoicePersonaToDb(
+  userAddress?: string | null,
+  gmail?: string | null,
+  update?: Partial<Record<string, any>> | null
+): Promise<UserVoicePersona> {
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+
+  let existingPrefs: Record<string, any> = {};
+  if (rec?.preferences_json) {
+    try {
+      const obj = JSON.parse(rec.preferences_json);
+      if (obj && typeof obj === 'object') existingPrefs = obj;
+    } catch {
+      // ignore
+    }
+  }
+
+  const prevVoice =
+    existingPrefs.voicePersona && typeof existingPrefs.voicePersona === 'object'
+      ? existingPrefs.voicePersona
+      : {};
+
+  // If user specifies gender ('masculine' / 'feminine') without explicit voiceName, clear old voiceName
+  // when gender switches so normalizeUserVoicePersona selects the matching timbre cleanly
+  const mergedCandidate: Record<string, any> = {
+    ...prevVoice,
+    ...(update || {}),
+  };
+  if (
+    update &&
+    update.gender &&
+    !update.voiceName &&
+    String(update.gender).toLowerCase() !== String(prevVoice.gender || '').toLowerCase()
+  ) {
+    delete mergedCandidate.voiceName;
+  }
+
+  const nextPersona = normalizeUserVoicePersona(mergedCandidate);
+  const nextPrefs = {
+    ...existingPrefs,
+    voicePersona: nextPersona,
+  };
+
+  const targetUserAddress = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
+  if (targetUserAddress) {
+    await saveUserRecordToDb({
+      userAddress: targetUserAddress,
+      gmailEmail: mail || rec?.gmail_email || null,
+      preferencesJson: JSON.stringify(nextPrefs),
+    });
+  }
+
+  return nextPersona;
 }

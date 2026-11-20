@@ -21,11 +21,9 @@ export default function AuthCallbackPage() {
       }
 
       try {
-        const res = await processGoogleOAuthCallbackHash(hash);
+        await processGoogleOAuthCallbackHash(hash);
         if (!mounted) return;
-        if (res.receipt) {
-          sessionStorage.setItem('iwallet_latest_receipt', JSON.stringify(res.receipt));
-        }
+        sessionStorage.removeItem('iwallet_latest_receipt');
         window.history.replaceState({}, document.title, window.location.pathname);
         router.replace('/');
       } catch {

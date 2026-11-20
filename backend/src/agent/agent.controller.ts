@@ -69,7 +69,7 @@ export class AgentController {
                 typeof m.content === 'string' &&
                 m.content.trim().length > 0
             )
-            .slice(-10)
+            .slice(-40)
             .map((m: any) => ({ role: m.role as 'user' | 'assistant', content: String(m.content) }))
         : undefined;
       const cleanPendingConfirmation =

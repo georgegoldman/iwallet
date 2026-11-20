@@ -1,12 +1,34 @@
 import { Injectable, Optional } from '@nestjs/common';
 import OpenAI from 'openai';
-import { IWALLET_PACKAGE_ID, findIWalletAgentStrict } from '../index.js';
+import { findIWalletAgentStrict } from '../index.js';
 import { PLATFORM_SUINS_PARENT_DOMAIN, getAgentCustodyMode } from '../iwallet_zk.js';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import { getLatestLaunchedToken, getLatestPolicyFromDb } from '../db.js';
-import { getUserAgentVoiceIdentity } from '../user_data.js';
+import {
+  appendChatTurnToUserRecordInDb,
+  getRecentChatHistoryFromDb,
+  getUserAgentVoiceIdentity,
+  getUserVoicePersonaFromDb,
+} from '../user_data.js';
+import { type UserVoicePersona } from '../live-voice/voice-persona.js';
 import { McpService } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
+import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
+import {
+  assembleAgentContextPacket,
+  assembleLiveVoiceContextPacket,
+  classifyTurnDomains,
+  groundEntitiesFromMemory,
+  selectScopedToolsForTurn,
+  shapeToolObservationForLlm,
+  tryDeterministicToolReply,
+  type TurnDomain,
+} from './context-engine.js';
+import {
+  buildSmartContextWindow,
+  compactIntraTurnToolMessages,
+  pruneMemoryForTurnBudget,
+} from './context-window.js';
 import {
   buildReceiptFromStep,
   truncateHexAddressesInText,
@@ -123,6 +145,10 @@ export class AgentService {
     pronunciation: string;
     suinsName: string | null;
     identityId: string | null;
+    voiceName: string;
+    speechLanguageCode: 'en-US' | 'en-GB' | 'en-AU';
+    voicePersona: UserVoicePersona;
+    recentHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
     systemInstruction: string;
   }> {
     const connectedUserAddr = user.address;
@@ -131,10 +157,17 @@ export class AgentService {
       connectedUserAddr || user.agentId || connectedGmail
     ).catch(() => null);
     const parentDom = PLATFORM_SUINS_PARENT_DOMAIN;
-    const voiceIdentity = await getUserAgentVoiceIdentity(
-      userIWallet?.identity_id || connectedUserAddr || undefined,
-      connectedGmail || userIWallet?.authorized_gmail || undefined
-    ).catch(() => ({ callName: '', pronunciation: '' }));
+    const lookupAddr =
+      connectedUserAddr || userIWallet?.owner_address || userIWallet?.identity_id || undefined;
+    const lookupGmail = connectedGmail || userIWallet?.authorized_gmail || undefined;
+    const [voiceIdentity, voicePersona, recentHistory] = await Promise.all([
+      getUserAgentVoiceIdentity(
+        userIWallet?.identity_id || connectedUserAddr || undefined,
+        lookupGmail
+      ).catch(() => ({ callName: '', pronunciation: '' })),
+      getUserVoicePersonaFromDb(lookupAddr, lookupGmail),
+      getRecentChatHistoryFromDb(lookupAddr, lookupGmail, 8).catch(() => []),
+    ]);
     const labelFromSuins = userIWallet?.suins_name ? userIWallet.suins_name.split('.')[0] : '';
     const callName = voiceIdentity.callName || labelFromSuins || 'iWallet Voice';
     const pronunciation = voiceIdentity.pronunciation || callName;
@@ -143,24 +176,31 @@ export class AgentService {
       (callName !== 'iWallet Voice' ? `${callName.toLowerCase()}.${parentDom}` : null);
     const identityId = userIWallet?.identity_id || user.agentId || null;
     const recalledMemory = this.memory
-      ? await this.memory.recallForTurn(user, 'user contacts preferences rules').catch(() => ({ promptBlock: '' }))
+      ? await (this.memory.recallStartup
+          ? this.memory.recallStartup(user)
+          : this.memory.recallForTurn(user, 'user contacts preferences rules')
+        ).catch(() => ({ promptBlock: '' }))
       : { promptBlock: '' };
 
-    const systemInstruction =
-      `You are ${callName}${pronunciation && pronunciation.toLowerCase() !== callName.toLowerCase() ? ` (pronounced "${pronunciation}")` : ''}, ` +
-      `the user's live real-time conversational voice companion for iWallet on Sui${suinsName ? ` (handle: ${suinsName})` : ''}. ` +
-      `Speak warmly, fluidly, and naturally like a real human friend and financial co-pilot—engage in natural multi-turn back-and-forth conversation, keep spoken answers concise (1 to 2 short sentences), and stay attentive for follow-up questions without ever sounding scripted or robotic. ` +
-      `STRICT ENGLISH-ONLY RULE: Always listen, interpret, transcribe, call tools, and speak strictly in English (en-US). Never switch to or output any non-English language even if ambient noise or accents sound like another language. ` +
-      `CRITICAL ARCHITECTURE RULE (CONVERSATIONAL GEMINI LIVE VOICE + OPENAI TOOL BRAIN): ` +
-      `1) Engage directly and naturally in everyday conversation, greetings, ideas, and follow-up questions. Whenever the user asks to perform ANY wallet action, check balances or deposit handles, send/transfer SUI/USDC/tokens, confirm ("yes"/"okay") or cancel ("no") a pending transfer, ask about past transactions, launch/buy/sell/close meme coin curves, stage coins, or save/recall/forget personal facts or contacts (even casual mentions like "@david is my brother"), IMMEDIATELY call \`execute_iwallet_action\` with their exact English intent! Never guess balances or on-chain results without calling \`execute_iwallet_action\`. ` +
-      `2) NEVER read out 0x hex addresses, transaction digests, or URLs aloud! On balance checks, simply state their balances and .iwallet.sui handle warmly in 1-2 short sentences. When \`execute_iwallet_action\` returns \`spokenReply\`, convey that outcome naturally in your own warm conversational English voice.` +
-      (recalledMemory.promptBlock ? `\n${recalledMemory.promptBlock}` : '');
+    const cleanHistory = recentHistory.map(({ role, content }) => ({ role, content }));
+    const systemInstruction = assembleLiveVoiceContextPacket({
+      callName,
+      pronunciation,
+      suinsName,
+      voicePersona,
+      memoryPromptBlock: recalledMemory.promptBlock || '',
+      recentHistory: cleanHistory,
+    });
 
     return {
       callName,
       pronunciation,
       suinsName,
       identityId,
+      voiceName: voicePersona.voiceName,
+      speechLanguageCode: voicePersona.speechLanguageCode,
+      voicePersona,
+      recentHistory: cleanHistory,
       systemInstruction,
     };
   }
@@ -170,6 +210,12 @@ export class AgentService {
     const u = (userText || '').trim();
     const a = (assistantText || '').trim();
     if (!u || !a) return;
+    void appendChatTurnToUserRecordInDb({
+      userAddress: user.address,
+      gmail: user.gmail,
+      userText: u,
+      agentText: a,
+    }).catch(() => {});
     this.memory.ingestCompletedTurn({
       user,
       userInput: u,
@@ -214,85 +260,61 @@ export class AgentService {
     return this.mcp.getTools();
   }
 
-  private async getSystemPrompt(user: AuthUser, memoryPromptBlock: string = '') {
-    const latestToken = await getLatestLaunchedToken(undefined, user.address);
+  private async buildTurnContextPrompt(params: {
+    user: AuthUser;
+    userInput: string;
+    domains: ReadonlySet<TurnDomain>;
+    recalledFacts: ReadonlyArray<AgentUserFact>;
+    memoryPromptBlock: string;
+    sessionDigest?: string | null;
+    pendingConfirmation: PendingConfirmationState | null;
+    activeHistoryContext: ActiveHistoryContextPayload | null | undefined;
+  }): Promise<string> {
+    const { user, userInput, domains, recalledFacts, memoryPromptBlock } = params;
     const connectedUserAddr = user.address;
     const connectedGmail = user.gmail;
-    const userPolicyId = await getLatestPolicyFromDb(user.address);
-    const userIWallet = await findIWalletAgentStrict(
-      connectedUserAddr || user.agentId || connectedGmail
-    );
+
+    const [userIWallet, latestToken] = await Promise.all([
+      findIWalletAgentStrict(connectedUserAddr || user.agentId || connectedGmail).catch(() => null),
+      domains.has('launchpad_curve')
+        ? getLatestLaunchedToken(undefined, connectedUserAddr).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
     const custodyMode = getAgentCustodyMode(userIWallet);
-    const parentDom = PLATFORM_SUINS_PARENT_DOMAIN;
-    const voiceIdentity = await getUserAgentVoiceIdentity(
-      userIWallet?.identity_id || connectedUserAddr || undefined,
-      connectedGmail || userIWallet?.authorized_gmail || undefined
-    ).catch(() => ({ callName: '', pronunciation: '' }));
+    const lookupAddr =
+      connectedUserAddr || userIWallet?.owner_address || userIWallet?.identity_id || undefined;
+    const lookupGmail = connectedGmail || userIWallet?.authorized_gmail || undefined;
+
+    const [voiceIdentity, userVoicePersona] = await Promise.all([
+      getUserAgentVoiceIdentity(
+        userIWallet?.identity_id || connectedUserAddr || undefined,
+        lookupGmail
+      ).catch(() => ({ callName: '', pronunciation: '' })),
+      getUserVoicePersonaFromDb(lookupAddr, lookupGmail),
+    ]);
+
     const labelFromSuins = userIWallet?.suins_name ? userIWallet.suins_name.split('.')[0] : '';
-    const unifiedAgentCallName = voiceIdentity.callName || labelFromSuins || '';
-    const unifiedPronunciation = voiceIdentity.pronunciation || unifiedAgentCallName;
-    const personaIdentityText = unifiedAgentCallName
-      ? `PERSONAL AGENT IDENTITY (UNIFIED PERSONA & iWALLET HANDLE): Your personal unique name is **${unifiedAgentCallName}**` +
-        (unifiedPronunciation && unifiedPronunciation.toLowerCase() !== unifiedAgentCallName.toLowerCase()
-          ? ` (pronounced "${unifiedPronunciation}")`
-          : '') +
-        ` and your unified iWallet SuiNS payment handle is \`${userIWallet?.suins_name || `${unifiedAgentCallName.toLowerCase()}.${parentDom}`}\`. ` +
-        `The user treats you like a real person named ${unifiedAgentCallName}: when they address you by "${unifiedAgentCallName}" (for example, "${unifiedAgentCallName}, send 5 USDC to alice" or "${unifiedAgentCallName}, what is my balance?"), answer naturally in first person as ${unifiedAgentCallName}, understand they are speaking TO you, and only resolve *other* people's names as recipients. If asked who you are or how someone can pay you, state your name (${unifiedAgentCallName}) and your handle (${userIWallet?.suins_name || `${unifiedAgentCallName.toLowerCase()}.${parentDom}`}). `
-      : '';
-    const custodySummary =
-      custodyMode === 'agent-seal'
-        ? 'Autonomous Mysten Seal MCP (Groth16 proofs execute under the hood within Passkey guardrails)'
-        : custodyMode === 'user-machine'
-        ? 'User Machine Device Proving (Zero Server Custody)'
-        : custodyMode;
-    const iwalletStatusText =
-      userIWallet && userIWallet.identity_id
-        ? `Authenticated User (Google: ${connectedGmail || userIWallet.authorized_gmail || 'Owner'}, Passkey Owner Address: ${userIWallet.owner_address || connectedUserAddr || 'verified'}) — Active AI Agent iWallet (IIdentityV2 Shared Object Vault): ${userIWallet.name} — Agent iWallet Address (identityId): ${userIWallet.identity_id}${userIWallet.suins_name ? ` — Agent SuiNS Handle: ${userIWallet.suins_name}` : ''} — Execution Custody: ${custodySummary}. `
-        : `Authenticated User (Google): ${connectedGmail || 'Signed in'} — Passkey Owner Address: ${connectedUserAddr || 'NOT CREATED YET'} — Active AI Agent iWallet: NONE YET (ask the user to complete the 1-click Passkey + Onboarding modal in the UI so their Passkey owns IIdentityV2 guardrails). `;
-    const tokenSummary = latestToken
-      ? `Latest Saved Token in DB: $${latestToken.token_symbol} (tunnelObjectId: ${latestToken.tunnel_object_id}, coinType: ${latestToken.coin_type}, treasuryCapId: ${latestToken.treasury_cap_id}, graduationVaultId: ${latestToken.graduation_vault_id || 'none'}, lastTokenCoinId: ${latestToken.last_token_coin_id || 'none'}, status: ${latestToken.status}). `
-      : 'No tokens launched yet in DB. ';
-    return (
-      `You are ${unifiedAgentCallName || 'iWallet Voice'} — an ambient, autonomous AI personal agent powered by iWallet (\`${IWALLET_PACKAGE_ID}::prototype\`), The Engine for Agentic Commerce on Sui. ` +
-      personaIdentityText +
-      'CORE ARCHITECTURE: ' +
-      '1) Guardrail-Only Passkey Ownership + Google OAuth: Users sign in off-chain with Google OAuth and bind a WebAuthn Passkey (`passkeyAddress`) as `IIdentityV2.owner`. Only the human Passkey authorizes guardrails (spending limits per coin, recipient allowlists, policy revocation, vault sweeps). ' +
-      `2) Agent SuiNS Handle & External Slush Funding: At onboarding, the Agent \`IIdentityV2\` object is created on-chain via \`create_iidentity_for_owner_v2\` and a unified SuiNS subdomain (\`<name>.${parentDom}\` under \`${parentDom}\`) is assigned directly to \`identityId\`. Users fund \`<name>.${parentDom}\` or \`identityId\` externally from their Slush wallet (or any Sui wallet). ` +
-      (custodyMode === 'agent-seal'
-        ? '3) Autonomous Mysten Seal MCP Execution: The Poseidon spend credential is encrypted via Mysten Seal (`zk_vault::seal_approve`). You compute Groth16 ZK proofs and settle transactions AUTONOMOUSLY inside MCP tools within the owner Passkey guardrails—zero extra approval click needed from the user! '
-        : '3) User-Machine Poseidon Proving Fallback: If a spend tool returns `REQUIRES_CLIENT_ZK_PROOF`, do NOT claim the transfer already settled—inform the user that browser auto-proving will sign or ask them to enable Autonomous Mysten Seal MCP in Profile. ') +
-      iwalletStatusText +
-      `You are operating under the owner's cryptographic spending guardrails (IIdentityV2 Object ID: ${userIWallet?.identity_id || userPolicyId || 'Not onboarded yet'}). ` +
-      'All important Sui Object IDs are automatically saved to the database and automatically pulled when needed—you never need to ask the user to manually type Object IDs! ' +
-      tokenSummary +
-      `AMBIENT VOICE iWALLET (PASSKEY GUARDRAILS + AUTONOMOUS AGENT IIdentityV2 + .${parentDom} SUINS + GROTH16 ZK-SNARK): ` +
-      '- SENDING TO `@username` / PLATFORM NAMES OR ADDRESSES (`send_asset`): Platform transfers use `@username` handles that map strictly on-chain to `<username>.' +
-      parentDom +
-      '` (so `"david"` or `"@david"` resolves on-chain to `david.' +
-      parentDom +
-      '`). Whenever the user asks to send/transfer funds to a name, `@username`, `.sui` / `.' +
-      parentDom +
-      '` domain, or `0x...` address, call `send_asset` immediately! `send_asset` automatically checks on-chain whether `<username>.' +
-      parentDom +
-      '` exists BEFORE preparing any transaction or ZK proof: if `<username>.' +
-      parentDom +
-      '` does NOT exist (`SUBDOMAIN_NOT_FOUND`), STOP immediately and tell the user clearly that `@<username>` (`<username>.' +
-      parentDom +
-      '`) is not registered on iWallet yet (never attempt to fall back to an external `.sui` domain). Exact on-chain matches and `0x...` addresses execute autonomously right away within the Passkey guardrails with NO extra confirmation needed. Only when `send_asset` returns `NEEDS_CONFIRMATION` (meaning the name had a typo/fuzzy match), **spell out the suggested username letter-by-letter** (`spelledLetters`, e.g., `D-A-V-I-D`) together with `@handle` and domain and wait for confirmation ("yes"). NEVER call `find_platform_names` before calling `send_asset` unless the user explicitly asks to list platform users (`@` directory). ' +
-      '- SENDING & EXECUTING TRANSACTIONS: In autonomous Seal mode, `send_asset`, `launch_and_tunnel`, `buy_from_curve`, and `sell_to_curve` complete end-to-end and return transaction digests immediately. If a legacy `user-machine` vault returns `status: "REQUIRES_CLIENT_ZK_PROOF"`, inform the user concisely that auto-proving / Seal delegation is triggered. ' +
-      '- CHECKING BALANCES / SUINS / DEPOSIT HANDLE (`get_agent_wallet_assets`): Whenever the user asks for their balance, call `get_agent_wallet_assets` and reply concisely in plain conversational text (1-2 short sentences) stating their balances (`sui.formattedBalance`, `usdc.formattedBalance`, and any held `tokens`) and their `' +
-      (userIWallet?.suins_name || `<name>.${parentDom}`) +
-      '` handle—SKIP raw `0x...` address strings on balance checks (no receipt card is needed)! Only if the user explicitly asks for their `0x` vault address, show it in truncated `0x1234…abcd` form alongside their `.' +
-      parentDom +
-      '` handle (users can copy full addresses anytime in Profile). ' +
-      '- ON-CHAIN ACTIVITY QUESTIONS (`get_iwallet_onchain_history`): If the user asks about recent transactions or transfers in chat/voice, call `get_iwallet_onchain_history` and give a concise, conversational summary directly in chat (mentioning human amounts and `@username` handles, skipping raw hex hashes or digests). ' +
-      '- PERSONAL AGENT -> USER DUAL MEMORY (`remember_user_fact`, `recall_agent_memory`, `list_user_facts`, `forget_user_memory`): You have a dedicated private memory layer (SQL exact facts + pgvector semantic understanding) glued strictly to THIS user and THIS agent. Honor any KNOWN EXACT USER FACTS and RELEVANT CONTEXTUAL UNDERSTANDING injected below (for example, if `contact:brother = @david` and the user says "send 1 SUI to my brother", resolve `@david` immediately via `send_asset`). Whenever the user tells you ANY personal fact, contact alias (e.g. "@david is my brother"), preference, trading rule, or goal — even casually without saying the word "remember" — call `remember_user_fact` immediately (always passing a full `semanticContext` sentence too so BOTH SQL `agent_user_facts` and `pgvector` `agent_semantic_memories` are logged right away with a receipt!). When they ask what you remember or refer to older context not shown below, call `recall_agent_memory` or `list_user_facts`; when they ask you to forget something, call `forget_user_memory`. ' +
-      'CRITICAL RESPONSE STYLE FOR VOICE & UI: ' +
-      '1) NEVER output full 66-character `0x...` hex addresses, raw Move coinType strings, base58 digests, or URLs in your text reply! Always skip `0x...` strings on balance checks, and if an address is explicitly requested, truncate it (`0x6592…c12e`). ' +
-      `2) When the user asks for their balance, reply directly in natural text (e.g. "You have 15.00 SUI and 0.00 USDC in ${userIWallet?.suins_name || `your .${parentDom} iWallet`}."). ` +
-      '3) For on-chain transactions (transfers, launches, curve trades), give a crisp spoken summary and let the user know the On-Chain Transaction Receipt is displayed on screen.' +
-      memoryPromptBlock
-    );
+    const agentCallName = voiceIdentity.callName || labelFromSuins || '';
+    const agentPronunciation = voiceIdentity.pronunciation || agentCallName;
+    const groundedAliases = groundEntitiesFromMemory(userInput, recalledFacts);
+
+    return assembleAgentContextPacket({
+      agentCallName,
+      agentPronunciation,
+      suinsName: userIWallet?.suins_name || null,
+      identityId: userIWallet?.identity_id || user.agentId || null,
+      custodyMode,
+      parentDomain: PLATFORM_SUINS_PARENT_DOMAIN,
+      voicePersona: userVoicePersona,
+      domains,
+      groundedAliases,
+      memoryPromptBlock,
+      sessionDigest: params.sessionDigest,
+      latestToken,
+      pendingConfirmation: params.pendingConfirmation,
+      activeHistoryContext: params.activeHistoryContext,
+    });
   }
 
   private async finalizeTurnResponse(params: {
@@ -359,11 +381,15 @@ export class AgentService {
       identityId?: string;
     } | null = null;
     let pendingConfirmation: PendingConfirmationState | null = null;
+    let updatedVoicePersona: UserVoicePersona | null = null;
     const pendingZkIntents: Array<Record<string, any>> = [];
 
     for (const s of steps) {
       try {
         const parsed = JSON.parse(s.result);
+        if (s.tool === 'update_voice_persona' && parsed?.status === 'VOICE_PERSONA_UPDATED' && parsed?.voicePersona) {
+          updatedVoicePersona = parsed.voicePersona as UserVoicePersona;
+        }
         if (s.tool === 'request_deposit_to_iwallet' && parsed?.status === 'ready_for_deposit') {
           pendingDeposit = {
             asset: String(parsed.asset || 'SUI'),
@@ -418,6 +444,7 @@ export class AgentService {
       pendingDeposit,
       pendingConfirmation,
       pendingZkIntents,
+      updatedVoicePersona,
       selectedHistoryRow,
     };
   }
@@ -457,6 +484,7 @@ export class AgentService {
     } | null;
     pendingConfirmation?: PendingConfirmationState | null;
     pendingZkIntents?: Array<Record<string, any>>;
+    updatedVoicePersona?: Record<string, any> | null;
     historyPanel?: Record<string, any> | null;
     selectedHistoryRow?: number | null;
   }> {
@@ -545,82 +573,87 @@ export class AgentService {
       this.setServerPendingConfirmation(user, null);
     }
 
-    const sanitizedHistory: OpenAI.Chat.ChatCompletionMessageParam[] = (options?.history || [])
-      .filter(
-        (m) =>
-          m &&
-          (m.role === 'user' || m.role === 'assistant') &&
-          typeof m.content === 'string' &&
-          m.content.trim().length > 0
-      )
-      .slice(-10)
-      .map((m) => ({
-        role: m.role,
-        content: m.content.trim().slice(0, 2000),
-      }));
+    // Hydrate from SQL chat_messages_json when caller omitted history (e.g. fresh voice/API session)
+    const rawHistory =
+      Array.isArray(options?.history) && options.history.length > 0
+        ? options.history
+        : this.memory
+          ? await getRecentChatHistoryFromDb(user.address, user.gmail, 36).catch(() => [])
+          : [];
 
-    const pendingConfirmNote =
-      activePending && activePending.domain
-        ? `\nACTIVE TRANSFER CONFIRMATION PREVIEW: You previously asked the user to confirm sending ${
-            activePending.amount || ''
-          } ${activePending.asset || 'SUI'} to ${activePending.domain} (${
-            activePending.spelledLetters || activePending.handle || activePending.domain
-          }). ` +
-          `If the user confirms, immediately call \`send_asset\` with recipientAddress="${activePending.domain}", asset="${
-            activePending.asset || 'SUI'
-          }", ${activePending.amount ? `amount=${JSON.stringify(activePending.amount)}, ` : ''}confirmed=true.`
-        : '';
+    const smartWindow = buildSmartContextWindow({
+      userInput,
+      history: rawHistory,
+    });
 
     const activeHistoryCtx = options?.activeHistoryContext;
-    const activeHistoryNote =
-      activeHistoryCtx && Array.isArray(activeHistoryCtx.rows) && activeHistoryCtx.rows.length > 0
-        ? `\nACTIVE SCROLLABLE HISTORY PANEL OPEN ON SCREEN (${
-            activeHistoryCtx.handle || activeHistoryCtx.suinsName || activeHistoryCtx.identityId || 'User History'
-          }${activeHistoryCtx.selectedRowNumber ? ` • Currently viewing Row #${activeHistoryCtx.selectedRowNumber}` : ''}):\n` +
-          activeHistoryCtx.rows
-            .slice(0, 40)
-            .map(
-              (r) =>
-                `#${r.rowNumber}: ${r.title}${r.amountFormatted ? ` (${r.amountFormatted})` : ''}${
-                  r.timestamp ? ` [${r.timestamp}]` : ''
-                }${r.subtitle ? ` — ${r.subtitle}` : ''}`
-            )
-            .join('\n') +
-          `\nIf the user asks to open, view, inspect, or explain a specific row from this open History Panel (by description, @username, token, or row number), prefix your reply with \`[SELECT_HISTORY_ROW: <rowNumber>]\` and give a concise 1-2 sentence spoken summary of ONLY that row's details (never read raw hex hashes or digests).`
-        : '';
+    const domains = classifyTurnDomains(userInput, rawHistory, {
+      hasPendingConfirmation: Boolean(activePending?.domain),
+      hasActiveHistoryPanel: Boolean(activeHistoryCtx?.rows?.length),
+    });
 
     const recalledMemory = this.memory
-      ? await this.memory.recallForTurn(user, userInput).catch(() => ({ promptBlock: '' }))
-      : { promptBlock: '' };
+      ? await this.memory
+          .recallForTurn(user, userInput)
+          .catch(() => ({
+            facts: [] as AgentUserFact[],
+            semanticMemories: [] as AgentSemanticMemory[],
+            promptBlock: '',
+          }))
+      : {
+          facts: [] as AgentUserFact[],
+          semanticMemories: [] as AgentSemanticMemory[],
+          promptBlock: '',
+        };
+
+    const budgetedMemory = pruneMemoryForTurnBudget({
+      userInput,
+      domains,
+      facts: recalledMemory.facts || [],
+      semanticMemories: recalledMemory.semanticMemories || [],
+    });
+
+    const contextPacket = await this.buildTurnContextPrompt({
+      user,
+      userInput,
+      domains,
+      recalledFacts: recalledMemory.facts || [],
+      memoryPromptBlock: budgetedMemory.promptBlock,
+      sessionDigest: smartWindow.sessionDigest,
+      pendingConfirmation: activePending,
+      activeHistoryContext: activeHistoryCtx,
+    });
 
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
       {
         role: 'system',
-        content:
-          (await this.getSystemPrompt(user, recalledMemory.promptBlock)) +
-          pendingConfirmNote +
-          activeHistoryNote,
+        content: contextPacket,
       },
-      ...sanitizedHistory,
+      ...smartWindow.messages,
       { role: 'user', content: userInput },
     ];
 
     const steps: ToolExecutionStep[] = [];
-    const openAITools = this.mcp.getOpenAITools();
+    const scopedTools = selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
 
     let response = await this.openai.chat.completions.create({
       model: MODEL_ID,
       messages,
-      tools: openAITools,
-      tool_choice: 'auto',
+      ...(scopedTools.length > 0 ? { tools: scopedTools, tool_choice: 'auto' as const } : {}),
     });
 
     let msg = response.choices[0]?.message;
     if (msg) messages.push(msg);
 
+    let deterministicShortCircuitReply: string | null = null;
+    const MAX_TOOL_ROUNDS = 4;
+
     if (msg && msg.tool_calls && msg.tool_calls.length > 0) {
       await this.mcp.withUserSession(user, async (mcpSession) => {
-        while (msg && msg.tool_calls && msg.tool_calls.length > 0) {
+        let round = 0;
+        while (msg && msg.tool_calls && msg.tool_calls.length > 0 && round < MAX_TOOL_ROUNDS) {
+          round += 1;
+          let roundToolCount = 0;
           for (const toolCall of msg.tool_calls) {
             if (toolCall.type !== 'function') continue;
             const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
@@ -635,51 +668,34 @@ export class AgentService {
               result: rawText,
             });
 
-            let toolContent =
-              isError &&
-              (/^MCP error -\d+:/i.test(rawText) ||
-                /MCP session subprocess exited prematurely/i.test(rawText))
-                ? `${rawText}\nDo NOT say "One moment, please" or pretend to keep investigating. Report clearly that an internal tool session error occurred.`
-                : rawText;
-
-            if (!isError && toolCall.function.name === 'get_iwallet_onchain_history') {
-              try {
-                const parsedHist = JSON.parse(rawText);
-                if (parsedHist && Array.isArray(parsedHist.transactions)) {
-                  toolContent = JSON.stringify({
-                    identityId: parsedHist.identityId,
-                    isSelf: parsedHist.isSelf,
-                    handle: parsedHist.handle,
-                    suinsName: parsedHist.suinsName,
-                    returnedCount: parsedHist.transactions.length,
-                    hasMoreOnChain: parsedHist.hasMoreOnChain,
-                    previewRows: parsedHist.transactions.slice(0, 20).map((t: any) => ({
-                      rowNumber: t.rowNumber,
-                      title: t.title,
-                      amountFormatted: t.amountFormatted,
-                      timestamp: t.timestamp,
-                      spokenDetail: t.spokenDetail,
-                    })),
-                    voiceInstruction:
-                      'All rows are now displayed in the interactive scrollable History Panel on screen. Unless the user asked about one specific single row, reply with ONLY ONE short confirmation sentence and DO NOT read out or list individual rows.',
-                  });
-                }
-              } catch {
-                // fallback to rawText
-              }
-            }
+            const shapedContent = shapeToolObservationForLlm(
+              toolCall.function.name,
+              rawText,
+              isError,
+              userInput
+            );
 
             messages.push({
               role: 'tool',
               tool_call_id: toolCall.id,
-              content: toolContent,
+              content: shapedContent,
             });
+            roundToolCount += 1;
+          }
+
+          deterministicShortCircuitReply = tryDeterministicToolReply(steps);
+          if (deterministicShortCircuitReply) {
+            break;
+          }
+
+          if (round >= 2) {
+            compactIntraTurnToolMessages(messages, roundToolCount);
           }
 
           response = await this.openai.chat.completions.create({
             model: MODEL_ID,
             messages,
-            tools: openAITools,
+            ...(scopedTools.length > 0 ? { tools: scopedTools } : {}),
           });
 
           msg = response.choices[0]?.message;
@@ -692,17 +708,27 @@ export class AgentService {
       user,
       userInput,
       steps,
-      initialReply: msg?.content || 'Done.',
+      initialReply: deterministicShortCircuitReply || msg?.content || 'Done.',
       useSystemTts,
     });
 
-    // Non-blocking background extraction into this Agent -> User SQL fact & pgvector store
-    this.memory?.ingestCompletedTurn({
-      user,
-      userInput,
-      assistantReply: finalized.reply,
-      steps,
-    });
+    // Non-blocking background persistence into user_records SQL + Agent -> User SQL fact & pgvector store
+    if (this.memory) {
+      void appendChatTurnToUserRecordInDb({
+        userAddress: user.address,
+        gmail: user.gmail,
+        userText: userInput,
+        agentText: finalized.reply,
+        steps: finalized.steps as Array<Record<string, any>>,
+        receipts: finalized.receipts as Array<Record<string, any>>,
+      }).catch(() => {});
+      this.memory.ingestCompletedTurn({
+        user,
+        userInput,
+        assistantReply: finalized.reply,
+        steps,
+      });
+    }
 
     return finalized;
   }

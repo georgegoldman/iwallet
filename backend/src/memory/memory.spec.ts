@@ -321,13 +321,14 @@ describe('Vector Math, pgvector Serialization, Secret Redaction & Prompt Formatt
     assert.match(block, /91% match/);
   });
 
-  it('registers all 4 memory MCP tools and executes list_user_facts in an isolated user subprocess', async () => {
+  it('registers all 5 memory & voice persona MCP tools and executes list_user_facts in an isolated user subprocess', async () => {
     const names = MEMORY_TOOLS.map((t) => t.name);
     assert.deepEqual(names, [
       'remember_user_fact',
       'recall_agent_memory',
       'list_user_facts',
       'forget_user_memory',
+      'update_voice_persona',
     ]);
     assert.ok(MCP_TOOLS.length >= 35);
 

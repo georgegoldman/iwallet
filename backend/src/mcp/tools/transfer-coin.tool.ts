@@ -11,6 +11,9 @@ import {
   findIWalletAgentStrict,
 } from '../../index.js';
 import { getLatestPolicyFromDb } from '../../db.js';
+import { resolveAgentMemoryScope } from '../../memory/memory.scope.js';
+import { listAgentFactsFromDb } from '../../memory/memory.store.js';
+import { extractTargetFromFactValue } from '../../agent/context-engine.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
 export const transferCoinSchema = {
@@ -57,9 +60,42 @@ export const transferCoinSchema = {
 
 export interface TransferToolDeps {
   resolveRecipient?: (raw: string) => Promise<PlatformRecipientResolution>;
+  lookupContactAlias?: (raw: string, user: AuthUser) => Promise<string | null>;
   sendAssetFn?: typeof sendAgentAsset;
   findAgentFn?: typeof findIWalletAgentStrict;
   getLatestPolicyFn?: typeof getLatestPolicyFromDb;
+}
+
+async function resolveContactAliasFromMemoryDb(
+  rawRecipient: string,
+  user: AuthUser
+): Promise<string | null> {
+  const normalized = rawRecipient
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/^(?:my|the|our)\s+/, '')
+    .replace(/['’]s\s*(?:wallet|account|address)?$/, '')
+    .replace(/[\s-]+/g, '_')
+    .trim();
+  if (!normalized || normalized.length < 2) return null;
+
+  try {
+    const scope = await resolveAgentMemoryScope(user);
+    const contacts = await listAgentFactsFromDb(scope, { category: 'contact', limit: 40 });
+    for (const f of contacts) {
+      const keySlug = (f.factKey.includes(':') ? f.factKey.split(':').slice(1).join(':') : f.factKey)
+        .toLowerCase()
+        .replace(/^my_/, '')
+        .trim();
+      if (keySlug === normalized) {
+        return extractTargetFromFactValue(f.factValue);
+      }
+    }
+  } catch {
+    // Ignore DB/schema lookup errors and fall back to standard on-chain resolution
+  }
+  return null;
 }
 
 export async function executeTransferCoin(
@@ -96,50 +132,67 @@ export async function executeTransferCoin(
 
     if (!resolvedRecipient.startsWith('0x')) {
       const resolveRecip = deps?.resolveRecipient ?? ((raw: string) => resolvePlatformRecipient(raw));
-      const resolution = await resolveRecip(resolvedRecipient);
-      const amountDisplay =
-        amount !== undefined && String(amount).trim() !== ''
-          ? String(amount).trim()
-          : amountRaw
-          ? `${amountRaw} base units`
-          : '';
-      const assetDisplay = String(asset || 'SUI').toUpperCase();
-      const amountPhrase = amountDisplay ? `${amountDisplay} ${assetDisplay}` : assetDisplay;
+      const aliasLookup =
+        deps?.lookupContactAlias ??
+        (deps?.resolveRecipient ? undefined : resolveContactAliasFromMemoryDb);
 
-      if (resolution.status === 'not_found') {
-        throw new Error(
-          `SUBDOMAIN_NOT_FOUND: Platform user "@${resolution.label || resolvedRecipient}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Nothing was sent and no transaction or ZK proof was prepared. Type @ in the chat composer to view available on-chain users.`
-        );
+      let resolution = await resolveRecip(resolvedRecipient);
+      if (resolution.status !== 'exact_onchain' && aliasLookup) {
+        const aliasTarget = await aliasLookup(resolvedRecipient, user);
+        if (aliasTarget) {
+          if (aliasTarget.startsWith('0x')) {
+            resolvedRecipient = aliasTarget;
+          } else {
+            resolution = await resolveRecip(aliasTarget);
+          }
+        }
       }
 
-      if (resolution.status === 'fuzzy_onchain') {
-        const best = resolution.suggestions[0];
-        const spelled = best.spelled;
-        return asText({
-          status: 'NEEDS_CONFIRMATION',
-          sent: false,
-          exactMatch: false,
-          heard: resolvedRecipient,
-          handle: `@${best.label}`,
-          domain: best.name,
-          targetAddress: best.address,
-          spelledLetters: spelled.spelledDash,
-          spelledSpeech: spelled.spelledSpeech,
-          asset: assetDisplay,
-          amount: amountDisplay || undefined,
-          suggestions: resolution.suggestions.map((m) => ({
-            handle: `@${m.label}`,
-            name: m.name,
-            spelled: m.spelled.spelledDash,
-            address: m.address,
-            score: m.score,
-          })),
-          instruction: `Nothing was sent. "${resolution.candidateDomain}" is not registered on-chain, but the closest on-chain user is "@${best.label}" (${best.name}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask: "I couldn't find ${resolution.candidateDomain} on-chain. Did you mean ${spelled.spelledDash} (@${best.label} — ${best.name}) to send ${amountPhrase}?" Wait for explicit confirmation, then call send_asset with recipientAddress="${best.name}" and confirmed=true.`,
-        });
-      }
+      if (!resolvedRecipient.startsWith('0x')) {
+        const amountDisplay =
+          amount !== undefined && String(amount).trim() !== ''
+            ? String(amount).trim()
+            : amountRaw
+            ? `${amountRaw} base units`
+            : '';
+        const assetDisplay = String(asset || 'SUI').toUpperCase();
+        const amountPhrase = amountDisplay ? `${amountDisplay} ${assetDisplay}` : assetDisplay;
 
-      resolvedRecipient = resolution.targetAddress;
-      resolvedSuinsName = resolution.domain;
+        if (resolution.status === 'not_found') {
+          throw new Error(
+            `SUBDOMAIN_NOT_FOUND: Platform user "@${resolution.label || resolvedRecipient}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Nothing was sent and no transaction or ZK proof was prepared. Type @ in the chat composer to view available on-chain users.`
+          );
+        }
+
+        if (resolution.status === 'fuzzy_onchain') {
+          const best = resolution.suggestions[0];
+          const spelled = best.spelled;
+          return asText({
+            status: 'NEEDS_CONFIRMATION',
+            sent: false,
+            exactMatch: false,
+            heard: resolvedRecipient,
+            handle: `@${best.label}`,
+            domain: best.name,
+            targetAddress: best.address,
+            spelledLetters: spelled.spelledDash,
+            spelledSpeech: spelled.spelledSpeech,
+            asset: assetDisplay,
+            amount: amountDisplay || undefined,
+            suggestions: resolution.suggestions.map((m) => ({
+              handle: `@${m.label}`,
+              name: m.name,
+              spelled: m.spelled.spelledDash,
+              address: m.address,
+              score: m.score,
+            })),
+            instruction: `Nothing was sent. "${resolution.candidateDomain}" is not registered on-chain, but the closest on-chain user is "@${best.label}" (${best.name}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask: "I couldn't find ${resolution.candidateDomain} on-chain. Did you mean ${spelled.spelledDash} (@${best.label} — ${best.name}) to send ${amountPhrase}?" Wait for explicit confirmation, then call send_asset with recipientAddress="${best.name}" and confirmed=true.`,
+          });
+        }
+
+        resolvedRecipient = resolution.targetAddress;
+        resolvedSuinsName = resolution.domain;
+      }
     }
 
     const getPolicy = deps?.getLatestPolicyFn ?? getLatestPolicyFromDb;
