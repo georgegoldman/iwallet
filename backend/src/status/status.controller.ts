@@ -1,4 +1,4 @@
-import { Controller, Get, HttpException, Query } from '@nestjs/common';
+import { Controller, Get, HttpException, Optional, Query } from '@nestjs/common';
 import { AllowAgent, Public } from '../auth/auth.guard.js';
 import { currentUser, requireUser } from '../auth/user-context.js';
 import {
@@ -14,10 +14,12 @@ import {
 import {
   PLATFORM_SUINS_PARENT_DOMAIN,
   SUI_COIN_TYPE,
+  collectIncomingAssetSources,
   getAgentCustodyMode,
   isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
-  readStagedBalanceMist,
+  listStagedBalanceBagEntries,
+  readCanonicalStagedBalanceMist,
   resolveSuiNSName,
 } from '../iwallet_zk.js';
 import {
@@ -30,10 +32,80 @@ import {
 import { getUserRecordByAddressOrEmail } from '../user_data.js';
 import { PORT } from '../config.js';
 import { AgentService } from '../agent/agent.service.js';
+import { fetchRealtimeSuiPrice } from '../price/sui-price.js';
+import {
+  analyzeSuiMarket,
+  inspectSuiTrades,
+  monitorSuiMarket,
+  type AnalysisTimeframe,
+  type SuiMarketMonitorCategory,
+} from '../market/sui-market-intel.js';
+import {
+  analyzeSuiNft,
+  inspectSuiNftTrades,
+  monitorSuiNfts,
+} from '../market/sui-nft-intel.js';
+import { VaultEventListenerService } from '../vault-worker/vault-event-listener.service.js';
+import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
+
+const BACKEND_BOOT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const DEFAULT_BACKEND_VERSION = '1.4.0';
+const DEFAULT_BACKEND_RELEASE_TITLE =
+  'Sui DEX & NFT Market Terminal, Smarter Gemini Memory & Persistent Workspace';
+const DEFAULT_BACKEND_HIGHLIGHTS = [
+  'Live Sui Token, DEX & Kiosk NFT intelligence with whale swap & floor-sweep tracking',
+  'Progressive chat-history learning for Gemini Live + explicit Mic-gated 3D Duplex Orb',
+  'Persistent Studio & Settings workspace state across browser reloads',
+  'Real-time Sui Vault Bag event listener & automatic incoming coin staging',
+];
+
+function hashToolNames(names: string[]): string {
+  let h = 0x811c9dc5;
+  const joined = names.join('|');
+  for (let i = 0; i < joined.length; i++) {
+    h ^= joined.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
 
 @Controller('api')
 export class StatusController {
-  constructor(private readonly agent: AgentService) {}
+  constructor(
+    private readonly agent: AgentService,
+    @Optional() private readonly vaultListener?: VaultEventListenerService,
+    @Optional() private readonly vaultGateway?: VaultEventsGateway
+  ) {}
+
+  @Public()
+  @Get('app-version')
+  appVersion() {
+    const version = (process.env.APP_VERSION || DEFAULT_BACKEND_VERSION).trim().replace(/^v/i, '');
+    const releaseTitle =
+      (process.env.APP_RELEASE_TITLE || DEFAULT_BACKEND_RELEASE_TITLE).trim() ||
+      DEFAULT_BACKEND_RELEASE_TITLE;
+    const rawNotes = (process.env.APP_RELEASE_NOTES || '').trim();
+    const highlights = rawNotes
+      ? rawNotes
+          .split(/\r?\n|\s*\|\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 5)
+      : DEFAULT_BACKEND_HIGHLIGHTS;
+    const toolNames = this.agent.tools.map((t) => t.name).sort();
+    const toolSignature = `${toolNames.length}-${hashToolNames(toolNames)}`;
+    return {
+      ok: true,
+      version: version || DEFAULT_BACKEND_VERSION,
+      backendBootId: BACKEND_BOOT_ID,
+      toolCount: toolNames.length,
+      toolSignature,
+      toolNames,
+      releaseTitle,
+      highlights,
+      checkedAt: new Date().toISOString(),
+    };
+  }
 
   @Get('status')
   async status() {
@@ -154,7 +226,162 @@ export class StatusController {
       protocolObjects: await getAllProtocolObjects(),
       launchedTokens: passkeyVerified && effectiveAddr ? (await getAllLaunchedTokens(effectiveAddr)) : [],
       tools: this.agent.tools.map((t) => ({ name: t.name, description: t.description })),
+      vaultEventWorker: this.vaultListener
+        ? {
+            ...this.vaultListener.getWorkerStatus(),
+            connectedWsClients: this.vaultGateway?.getConnectedClientCount() ?? 0,
+          }
+        : null,
     };
+  }
+
+  // Real-time SUI market price & fiat conversion endpoint (`/api/sui-price`)
+  @Public()
+  @Get('sui-price')
+  async suiPrice(@Query() query: Record<string, string | undefined>) {
+    try {
+      const currency = (query.currency ?? 'USD').trim();
+      const suiAmountRaw = query.suiAmount !== undefined ? Number(query.suiAmount) : undefined;
+      const fiatAmountRaw = query.fiatAmount !== undefined ? Number(query.fiatAmount) : undefined;
+      const fresh = query.fresh === 'true' || query.fresh === '1';
+
+      const quote = await fetchRealtimeSuiPrice({
+        currency,
+        suiAmount:
+          suiAmountRaw !== undefined && Number.isFinite(suiAmountRaw) && suiAmountRaw > 0
+            ? suiAmountRaw
+            : undefined,
+        fiatAmount:
+          fiatAmountRaw !== undefined && Number.isFinite(fiatAmountRaw) && fiatAmountRaw > 0
+            ? fiatAmountRaw
+            : undefined,
+        fresh,
+      });
+      return { ok: true, ...quote };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 502);
+    }
+  }
+
+  // Sui Ecosystem Market Monitor (`/api/sui-market/overview`)
+  @Public()
+  @Get('sui-market/overview')
+  async suiMarketOverview(@Query() query: Record<string, string | undefined>) {
+    try {
+      const category = (query.category || 'overview').trim() as SuiMarketMonitorCategory;
+      const limit = query.limit ? Number(query.limit) : 12;
+      const currency = (query.currency || 'USD').trim();
+      const fresh = query.fresh === 'true' || query.fresh === '1';
+      const data = await monitorSuiMarket({ category, limit, currency, fresh });
+      return { ok: true, ...data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 502);
+    }
+  }
+
+  // Sui Token / DEX Quantitative Technical Analysis (`/api/sui-market/analyze`)
+  @Public()
+  @Get('sui-market/analyze')
+  async suiMarketAnalyze(@Query() query: Record<string, string | undefined>) {
+    try {
+      const asset = (query.asset || 'SUI').trim();
+      const timeframe = ((query.timeframe || '1h').trim() as AnalysisTimeframe) || '1h';
+      const tradeSizeUsd = query.tradeSizeUsd ? Number(query.tradeSizeUsd) : undefined;
+      const fresh = query.fresh === 'true' || query.fresh === '1';
+      const data = await analyzeSuiMarket({ asset, timeframe, tradeSizeUsd, fresh });
+      return { ok: true, ...data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 400);
+    }
+  }
+
+  // Sui Executed Swap & Whale Order-Flow Tape (`/api/sui-market/trades`)
+  @Public()
+  @Get('sui-market/trades')
+  async suiMarketTrades(@Query() query: Record<string, string | undefined>) {
+    try {
+      const asset = (query.asset || 'SUI').trim();
+      const side = ((query.side || 'ALL').trim().toUpperCase() as 'ALL' | 'BUY' | 'SELL') || 'ALL';
+      const minUsdValue = query.minUsdValue ? Number(query.minUsdValue) : undefined;
+      const traderAddress = query.traderAddress?.trim();
+      const limit = query.limit ? Number(query.limit) : 20;
+      const source = (query.source || 'auto').trim() as 'auto' | 'dex' | 'bonding_curve';
+      const data = await inspectSuiTrades({
+        asset,
+        side,
+        minUsdValue,
+        traderAddress,
+        limit,
+        source,
+      });
+      return { ok: true, ...data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 502);
+    }
+  }
+
+  // Sui NFT Market Monitor (`/api/sui-nft/overview`)
+  @Public()
+  @Get('sui-nft/overview')
+  async suiNftOverview(@Query() query: Record<string, string | undefined>) {
+    try {
+      const sortBy =
+        ((query.sortBy || 'volume').trim() as 'volume' | 'floor_asc' | 'floor_desc' | 'activity') ||
+        'volume';
+      const paidOnly = query.paidOnly === 'true' || query.paidOnly === '1';
+      const limit = query.limit ? Number(query.limit) : 12;
+      const data = await monitorSuiNfts({ sortBy, paidOnly, limit });
+      return { ok: true, ...data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 502);
+    }
+  }
+
+  // Sui NFT Collection / Item / Wallet Portfolio Analyzer (`/api/sui-nft/analyze`)
+  @Public()
+  @Get('sui-nft/analyze')
+  async suiNftAnalyze(@Query() query: Record<string, string | undefined>) {
+    try {
+      const target = query.target?.trim();
+      const walletAddress = query.walletAddress?.trim();
+      const data = await analyzeSuiNft({ target, walletAddress });
+      return { ok: true, ...data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 400);
+    }
+  }
+
+  // Sui NFT Kiosk Sales, Listings & Sweep Tape (`/api/sui-nft/trades`)
+  @Public()
+  @Get('sui-nft/trades')
+  async suiNftTrades(@Query() query: Record<string, string | undefined>) {
+    try {
+      const collection = query.collection?.trim();
+      const eventKind =
+        ((query.eventKind || 'ALL').trim().toUpperCase() as 'ALL' | 'SALE' | 'LIST' | 'DELIST') ||
+        'ALL';
+      const paidOnly = query.paidOnly === undefined ? true : query.paidOnly !== 'false';
+      const minSuiPrice = query.minSuiPrice ? Number(query.minSuiPrice) : undefined;
+      const limit = query.limit ? Number(query.limit) : 15;
+      const data = await inspectSuiNftTrades({
+        collection,
+        eventKind,
+        paidOnly,
+        minSuiPrice,
+        limit,
+      });
+      return { ok: true, ...data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 502);
+    }
   }
 
   // Wallet Balance endpoint over Sui gRPC (strictly verifies & queries on-chain IIdentityV2 when mapped)
@@ -169,21 +396,32 @@ export class StatusController {
       const iwallet = await fetchOnChainIWalletForAddress(address).catch(() => null);
       if (iwallet?.identityId) {
         const identityId = iwallet.identityId;
-        const [stagedMist, coinsRes, directBalRes] = await Promise.all([
-          iwallet.stagedBagSize === 0
-            ? Promise.resolve(0n)
-            : readStagedBalanceMist(identityId, SUI_COIN_TYPE),
-          suiClient
-            .listCoins({ owner: identityId, coinType: SUI_COIN_TYPE })
-            .catch(() => ({ objects: [] as any[] })),
-          suiClient.getBalance({ owner: identityId }).catch(() => null),
+        const bagEntriesPromise =
+          iwallet.stagedBagId && iwallet.stagedBagSize > 0
+            ? listStagedBalanceBagEntries(iwallet.stagedBagId)
+            : Promise.resolve([]);
+        const [bagEntries, incomingSrc] = await Promise.all([
+          bagEntriesPromise,
+          collectIncomingAssetSources(identityId, SUI_COIN_TYPE),
         ]);
-        let listReceivingMist = 0n;
-        for (const c of coinsRes.objects || []) {
-          listReceivingMist += BigInt(c.balance || 0);
+        const resolvedBagSnapshot =
+          iwallet.stagedBagSize > 0 && bagEntries.length === 0 ? undefined : bagEntries;
+        const stagedRes =
+          iwallet.stagedBagSize === 0
+            ? { totalStagedMist: 0n }
+            : await readCanonicalStagedBalanceMist(
+                identityId,
+                SUI_COIN_TYPE,
+                undefined,
+                resolvedBagSnapshot
+              );
+        const stagedMist = stagedRes.totalStagedMist;
+        const receivingMist = incomingSrc.totalIncomingMist;
+
+        if (receivingMist > 0n) {
+          this.vaultListener?.nudgeVaultStaging(identityId, 'wallet_balance_api');
         }
-        const directMist = BigInt(directBalRes?.balance?.balance || '0');
-        const receivingMist = directMist > listReceivingMist ? directMist : listReceivingMist;
+
         const totalMist = stagedMist + receivingMist;
         const sui = Number(totalMist) / 1_000_000_000;
         return {
@@ -241,6 +479,15 @@ export class StatusController {
       const agentName =
         caller.kind === 'agent' ? caller.agentId : (query.agentName ?? null)?.trim();
       const portfolio = await getAgentPortfolio(agentName || caller.address);
+      if (
+        portfolio?.hasIWallet &&
+        portfolio.identityId &&
+        (BigInt(portfolio.sui?.receivingMist || '0') > 0n ||
+          BigInt(portfolio.usdc?.receivingRaw || '0') > 0n ||
+          (portfolio.tokens || []).some((t) => BigInt(t.receivingRaw || '0') > 0n))
+      ) {
+        this.vaultListener?.nudgeVaultStaging(portfolio.identityId, 'agent_portfolio_api');
+      }
       return { ok: true, ...portfolio };
     } catch (err) {
       if (err instanceof HttpException) throw err;

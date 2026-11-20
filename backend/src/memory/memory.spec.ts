@@ -16,7 +16,17 @@ import {
   normalizeFactCategory,
   normalizeFactKey,
 } from './memory.scope.js';
-import { formatMemoryPromptBlock } from './memory.service.js';
+import {
+  chunkDocumentForEmbedding,
+  distillConversationHistoryBatch,
+  extractDeterministicHistoryInsights,
+  extractRelatedEntityTags,
+  formatMemoryPromptBlock,
+  HISTORY_WATERMARK_FACT_KEY,
+  isInternalMetaFactKey,
+  LEARNED_USER_BRIEF_FACT_KEY,
+  synthesizeFactSemanticDescriptor,
+} from './memory.service.js';
 import { InMemoryScopedMemoryBank } from './memory.store.js';
 import { MCP_TOOLS, MEMORY_TOOLS } from '../mcp/tools/index.js';
 import { runToolInIsolatedSessionSubprocess } from '../mcp/worker/session-runner.js';
@@ -361,5 +371,177 @@ describe('Vector Math, pgvector Serialization, Secret Redaction & Prompt Formatt
         '0xaaaa000000000000000000000000000000000000000000000000000000000099'
       );
     }
+  });
+
+  it('synthesizes companion semantic vectors for SQL facts and chunks safe files while blocking key backups', () => {
+    const desc = synthesizeFactSemanticDescriptor({
+      category: 'contact',
+      factKey: 'contact:brother',
+      factValue: '@david (david.iwallet.sui)',
+      semanticContext: 'Send family transfers in USDC',
+    });
+    assert.equal(desc.memoryType, 'relationship');
+    assert.match(desc.content, /User contact relationship \(brother\): @david/);
+    assert.ok(desc.tags.includes('@david'));
+    assert.ok(desc.tags.includes('rel:brother'));
+    assert.ok(desc.tags.includes('ticker:usdc'));
+
+    const extractedTags = extractRelatedEntityTags(
+      'Pay my sister @zuri or georgegoldman.iwallet.sui 10 USDC or $GOLDMAN'
+    );
+    assert.ok(extractedTags.includes('@zuri'));
+    assert.ok(extractedTags.includes('@georgegoldman'));
+    assert.ok(extractedTags.includes('ticker:usdc'));
+    assert.ok(extractedTags.includes('ticker:goldman'));
+    assert.ok(extractedTags.includes('rel:sister'));
+
+    const longDoc = [
+      'Team Directory & Treasury Rules:',
+      '1. @david (david.iwallet.sui) is our brother and engineering lead — settle weekly stipends in USDC.',
+      '2. Keep default slippage below 1% on DeepBook swaps and accumulate SUI dips.',
+      '3. Monthly cloud & RPC reserve target is 50 SUI.',
+    ].join('\n\n');
+
+    const chunks = chunkDocumentForEmbedding({
+      fileName: 'team-contacts.md',
+      content: longDoc,
+      maxChunkChars: 240,
+      overlapChars: 40,
+    });
+    assert.ok(chunks.length >= 1);
+    assert.match(chunks[0]!.content, /\[File: team-contacts\.md/);
+    assert.ok(chunks[0]!.tags.includes('file'));
+    assert.ok(chunks.some((c) => c.tags.includes('@david')));
+
+    assert.throws(
+      () =>
+        chunkDocumentForEmbedding({
+          fileName: 'george.iwallet-key.json',
+          content: '{"encrypted":"abc"}',
+        }),
+      /MEMORY_SECRET_BLOCKED/
+    );
+    assert.throws(
+      () =>
+        chunkDocumentForEmbedding({
+          fileName: 'notes.txt',
+          content: 'Backup zk_secret: 998877665544332211',
+        }),
+      /MEMORY_SECRET_BLOCKED/
+    );
+  });
+
+  it('progressively distills multi-turn chat history into profile:learned_user_brief, enforces 4-turn watermarks, and hides internal meta keys', async () => {
+    const bank = new InMemoryScopedMemoryBank();
+    const scope = buildAgentMemoryScopeFromResolved({
+      user: {
+        address: '0x7777000000000000000000000000000000000000000000000000000000000007',
+        gmail: 'trader@example.com',
+        agentId: '0x8888000000000000000000000000000000000000000000000000000000000008',
+      },
+    });
+
+    const history = [
+      { role: 'user' as const, content: 'What is SUI price in NGN right now?' },
+      { role: 'assistant' as const, content: 'SUI is currently 5,850 NGN.' },
+      { role: 'user' as const, content: 'Analyze $DEEP and $CETUS technicals and send 5 USDC to @david' },
+      { role: 'assistant' as const, content: 'DEEP RSI is 58, CETUS is bullish, and 5 USDC was sent to @david.' },
+    ];
+
+    const insights = extractDeterministicHistoryInsights(history);
+    assert.match(insights.learnedUserBrief, /SUI/);
+    assert.match(insights.learnedUserBrief, /@david/);
+    assert.match(insights.learnedUserBrief, /NGN/);
+
+    let distillerCalls = 0;
+    const semanticInserted: string[] = [];
+    const storeAdapter = {
+      listFacts: async (s: typeof scope) => bank.listFacts(s),
+      upsertFact: async (s: typeof scope, input: any) => bank.upsertFact(s, input),
+      embedAndInsertSemantic: async (_s: typeof scope, input: any) => {
+        semanticInserted.push(input.content);
+      },
+    };
+
+    const firstRun = await distillConversationHistoryBatch({
+      scope,
+      history,
+      customDistiller: async (turns) => {
+        distillerCalls += 1;
+        assert.equal(turns.length, 4);
+        return {
+          learnedUserBrief:
+            'Active Sui DEX trader tracking SUI, DEEP, and CETUS in NGN; regularly sends USDC to @david.',
+          factsToUpsert: [
+            {
+              category: 'trading_rule',
+              factKey: 'preferred_dex_pairs',
+              factValue: 'DEEP/SUI, CETUS/SUI',
+              importance: 4,
+            },
+          ],
+          semanticMemories: [
+            {
+              memoryType: 'strategy',
+              content: 'Monitors DEEP and CETUS technicals while quoting fiat in NGN.',
+              importance: 4,
+            },
+          ],
+        };
+      },
+      storeAdapter,
+    });
+
+    assert.equal(firstRun.skipped, false);
+    assert.equal(distillerCalls, 1);
+    assert.ok(firstRun.savedFacts >= 2);
+    assert.ok(semanticInserted.length >= 2);
+
+    // Re-running with the exact same history or < 4 new messages MUST skip without calling LLM again
+    const duplicateRun = await distillConversationHistoryBatch({
+      scope,
+      history,
+      customDistiller: async () => {
+        distillerCalls += 1;
+        return null;
+      },
+      storeAdapter,
+    });
+    assert.equal(duplicateRun.skipped, true);
+    assert.equal(distillerCalls, 1);
+
+    const minorDeltaRun = await distillConversationHistoryBatch({
+      scope,
+      history: [
+        ...history,
+        { role: 'user', content: 'Thanks!' },
+        { role: 'assistant', content: 'Anytime!' },
+      ],
+      customDistiller: async () => {
+        distillerCalls += 1;
+        return null;
+      },
+      storeAdapter,
+    });
+    assert.equal(minorDeltaRun.skipped, true);
+    assert.equal(minorDeltaRun.reason, 'below_step_delta');
+    assert.equal(distillerCalls, 1);
+
+    // Verify formatMemoryPromptBlock hides general:meta_history_digest and puts profile:learned_user_brief FIRST
+    const allFacts = bank.listFacts(scope);
+    assert.ok(allFacts.some((f) => f.factKey === HISTORY_WATERMARK_FACT_KEY));
+    assert.ok(allFacts.some((f) => f.factKey === LEARNED_USER_BRIEF_FACT_KEY));
+    assert.equal(isInternalMetaFactKey(HISTORY_WATERMARK_FACT_KEY), true);
+    assert.equal(isInternalMetaFactKey(LEARNED_USER_BRIEF_FACT_KEY), false);
+
+    const promptBlock = formatMemoryPromptBlock({
+      scope,
+      facts: allFacts,
+      semanticMemories: [],
+    });
+    assert.equal(promptBlock.includes(HISTORY_WATERMARK_FACT_KEY), false);
+    const briefIdx = promptBlock.indexOf(LEARNED_USER_BRIEF_FACT_KEY);
+    const otherFactIdx = promptBlock.indexOf('trading_rule:preferred_dex_pairs');
+    assert.ok(briefIdx >= 0 && otherFactIdx > briefIdx);
   });
 });

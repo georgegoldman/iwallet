@@ -10,8 +10,10 @@ import {
 import {
   backendFetch,
   clearBackendSession,
+  exchangeGoogleIdTokenForSession,
   getStoredBackendSessionUser,
   hasActiveGoogleAuthSession,
+  revokeBackendSessionOnServer,
   storeSession,
 } from './backendFetch';
 import {
@@ -155,6 +157,8 @@ interface GoogleJwtClaims {
   sub?: string;
   name?: string;
   picture?: string;
+  nonce?: string;
+  exp?: number;
 }
 
 function decodeGoogleIdToken(jwt: string): GoogleJwtClaims {
@@ -515,7 +519,14 @@ export function saveGoogleSession(session: GoogleAuthSession): void {
 
 export function clearGoogleSession(): void {
   if (typeof window === 'undefined') return;
-  clearBackendSession();
+  try {
+    const backendOrigin = new URL(getBackendBaseUrl()).origin;
+    void revokeBackendSessionOnServer(backendOrigin);
+  } catch {
+    clearBackendSession();
+  }
+  localStorage.removeItem('iwallet_oauth_tx');
+  sessionStorage.removeItem('iwallet_oauth_tx');
   Object.values(STORAGE_KEYS).forEach((k) => {
     localStorage.removeItem(k);
     sessionStorage.removeItem(k);
@@ -784,19 +795,74 @@ export async function recoverPasskeyUserProfile(
   };
 }
 
+export type AuthFlowIntent = 'login' | 'signup';
+
+const OAUTH_TX_STORAGE_KEY = 'iwallet_oauth_tx';
+const OAUTH_TX_TTL_MS = 10 * 60 * 1000; // 10 minutes single-use TTL
+
+interface PendingOAuthTransaction {
+  state: string;
+  nonce: string;
+  intent: AuthFlowIntent;
+  createdAt: number;
+  expiresAt: number;
+}
+
+function randomHex256(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function consumePendingOAuthTransaction(): PendingOAuthTransaction | null {
+  if (typeof window === 'undefined') return null;
+  const raw =
+    sessionStorage.getItem(OAUTH_TX_STORAGE_KEY) ||
+    localStorage.getItem(OAUTH_TX_STORAGE_KEY);
+  sessionStorage.removeItem(OAUTH_TX_STORAGE_KEY);
+  localStorage.removeItem(OAUTH_TX_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as PendingOAuthTransaction;
+    if (
+      !parsed?.state ||
+      !parsed?.nonce ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.expiresAt < Date.now()
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Starts the standard Google OAuth 2.0 `id_token` redirect flow (`openid email profile`).
+ * Starts the hardened Google OIDC redirect flow (`openid email profile`) bound to
+ * 256-bit single-use `state` (Login-CSRF guard) + 256-bit `nonce` (replay guard).
  */
-export async function startGoogleOAuthRedirect(): Promise<void> {
+export async function startGoogleOAuthRedirect(
+  intent: AuthFlowIntent = 'login'
+): Promise<void> {
   if (!GOOGLE_CLIENT_ID) {
     throw new Error('NEXT_PUBLIC_GOOGLE_CLIENT_ID is not set');
   }
 
-  const randomBytes = new Uint8Array(16);
-  crypto.getRandomValues(randomBytes);
-  const nonce = Array.from(randomBytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  const state = randomHex256();
+  const nonce = randomHex256();
+  const tx: PendingOAuthTransaction = {
+    state,
+    nonce,
+    intent,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + OAUTH_TX_TTL_MS,
+  };
+  const serializedTx = JSON.stringify(tx);
+  sessionStorage.setItem(OAUTH_TX_STORAGE_KEY, serializedTx);
+  localStorage.setItem(OAUTH_TX_STORAGE_KEY, serializedTx);
 
   const redirectUri = `${window.location.origin}/auth/callback`;
   const params = new URLSearchParams({
@@ -804,6 +870,7 @@ export async function startGoogleOAuthRedirect(): Promise<void> {
     redirect_uri: redirectUri,
     response_type: 'id_token',
     scope: 'openid email profile',
+    state,
     nonce,
     prompt: 'select_account',
   });
@@ -813,20 +880,37 @@ export async function startGoogleOAuthRedirect(): Promise<void> {
 }
 
 /**
- * Processes the Google OAuth `#id_token=...` callback, exchanges the signed JWT for a 30-day
- * backend session stored in `localStorage`, and checks for an existing on-chain `IIdentityV2`.
+ * Processes the Google OIDC `#id_token=...&state=...` callback:
+ * 1. Consumes & verifies single-use 256-bit `state` + `nonce` (blocking Login-CSRF & replay).
+ * 2. Exchanges `{ idToken, nonce, intent }` at `POST /auth/google` (setting `HttpOnly` session cookie).
+ * 3. Immediately wipes the raw Google `id_token` from browser storage and hydrates `IIdentityV2`.
  */
 export async function processGoogleOAuthCallbackHash(hashString?: string) {
   const rawHash = (hashString ?? window.location.hash).replace(/^#/, '');
   const urlParams = new URLSearchParams(rawHash);
+  const oauthError = urlParams.get('error');
+  if (oauthError) {
+    consumePendingOAuthTransaction();
+    throw new Error(`Google sign-in was cancelled or denied (${oauthError}).`);
+  }
+
   const jwt = urlParams.get('id_token');
+  const returnedState = (urlParams.get('state') || '').trim();
   if (!jwt) {
     throw new Error('No id_token found in Google OAuth callback URL');
   }
 
+  const pendingTx = consumePendingOAuthTransaction();
+  if (!pendingTx || !returnedState || returnedState !== pendingTx.state) {
+    throw new Error('Your sign-in link expired. Please try again.');
+  }
+
   const decoded = decodeGoogleIdToken(jwt);
   if (!decoded.email || decoded.email_verified === false) {
-    throw new Error('Google OAuth token does not contain a verified email address');
+    throw new Error('Could not verify your Google email address. Please try again.');
+  }
+  if (!decoded.nonce || decoded.nonce !== pendingTx.nonce) {
+    throw new Error('Your sign-in link expired. Please try again.');
   }
 
   const gmail = decoded.email.trim().toLowerCase();
@@ -835,8 +919,13 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
   const googlePicture = decoded.picture ? String(decoded.picture).trim() : null;
 
   clearBackendSession();
-  localStorage.setItem(STORAGE_KEYS.JWT, jwt);
-  sessionStorage.setItem(STORAGE_KEYS.JWT, jwt);
+  const backendOrigin = new URL(getBackendBaseUrl()).origin;
+  await exchangeGoogleIdTokenForSession(backendOrigin, {
+    idToken: jwt,
+    nonce: pendingTx.nonce,
+    intent: pendingTx.intent,
+  });
+
   localStorage.setItem(STORAGE_KEYS.GMAIL, gmail);
   if (googleSub) localStorage.setItem(STORAGE_KEYS.GOOGLE_SUB, googleSub);
   if (googleName) localStorage.setItem(STORAGE_KEYS.GOOGLE_NAME, googleName);
@@ -1682,6 +1771,30 @@ export async function clearAllAgentMemory(): Promise<void> {
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to clear agent memory');
   }
+}
+
+export async function ingestAgentMemoryFile(params: {
+  fileName: string;
+  content: string;
+}): Promise<{
+  fileName: string;
+  chunksStored: number;
+  previewExcerpt: string;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/memory/ingest-file`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'ingest document into agent memory');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to embed file into agent memory');
+  }
+  return {
+    fileName: String(data.fileName || params.fileName),
+    chunksStored: Number(data.chunksStored || 0),
+    previewExcerpt: String(data.previewExcerpt || ''),
+  };
 }
 
 export async function fetchAccountHistory(params?: {

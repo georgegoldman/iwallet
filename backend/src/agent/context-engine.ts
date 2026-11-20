@@ -6,6 +6,8 @@ import { buildVoiceDictionPromptDirective, type UserVoicePersona } from '../live
 
 export type TurnDomain =
   | 'wallet_balance'
+  | 'market_price'
+  | 'market_intel'
   | 'transfer'
   | 'history'
   | 'launchpad_curve'
@@ -22,13 +24,17 @@ export interface GroundedAlias {
 const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   wallet_balance:
     /\b(?:balance|balances|portfolio|holdings?|vault|how much|funds?|deposit|receive|top\s*up|stage|staging|incoming|wallet|address|suins|handle)\b/i,
+  market_price:
+    /(?:\bsui\b.*?\b(?:price|worth|value|rate|quote|usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|jpy|trading\s+at|market\s*cap)\b|\b(?:price|worth|rate|quote|realtime\s+price|real-time\s+price|live\s+price|current\s+price|crypto\s+price)\b.*?\bsui\b|\bhow\s+much\s+is\s+(?:\d+(?:\.\d+)?\s+)?sui\b|\bsui\s+to\s+[a-z]{3}\b|\bworth\s+in\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|fiat)\b|\$\s*\d+(?:\.\d+)?\s*(?:of|in|worth\s+of)?\s*sui\b)/i,
+  market_intel:
+    /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal)\b/i,
   transfer:
     /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist)\b)/i,
   history:
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
-  nft: /\b(?:nft|collectible|badge|mint\s+(?:an?\s+)?nft)\b/i,
+  nft: /\b(?:nfts?|collectibles?|badges?|mint\s+(?:an?\s+)?nft|kiosk|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
 };
@@ -38,6 +44,13 @@ const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
     'get_agent_wallet_assets',
     'request_deposit_to_iwallet',
     'stage_received_assets',
+  ],
+  market_price: ['get_sui_price'],
+  market_intel: [
+    'monitor_sui_market',
+    'analyze_sui_market',
+    'inspect_sui_trades',
+    'get_sui_price',
   ],
   transfer: ['send_asset', 'find_platform_names', 'add_allowlisted_address'],
   history: ['get_iwallet_onchain_history'],
@@ -50,7 +63,12 @@ const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
     'graduate_tunnel_to_vault',
     'execute_graduation',
   ],
-  nft: ['mint_nft'],
+  nft: [
+    'mint_nft',
+    'monitor_sui_nfts',
+    'analyze_sui_nft',
+    'inspect_sui_nft_trades',
+  ],
   memory_persona: [
     'remember_user_fact',
     'recall_agent_memory',
@@ -68,6 +86,7 @@ const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
  */
 const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'get_agent_wallet_assets',
+  'get_sui_price',
   'send_asset',
   'get_iwallet_onchain_history',
   'request_deposit_to_iwallet',
@@ -87,6 +106,20 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
 const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   get_agent_wallet_assets:
     'Read live SUI, USDC, and custom token balances + .iwallet.sui handle for the user vault.',
+  get_sui_price:
+    'Fetch live real-time SUI market price (USD or fiat), 24h stats, SUI <-> fiat conversions, and optional wallet SUI valuation.',
+  monitor_sui_market:
+    'Monitor live Sui ecosystem pulse: SUI oracle, Sui TVL & DeFi protocols, trending DEX pools, gainers/losers/volume, and bonding curves.',
+  analyze_sui_market:
+    'Run quantitative TA (RSI-14, MACD, EMA/SMA, Bollinger Bands, ATR, VWAP, Support/Resistance, order flow, slippage) on any Sui token or pool.',
+  inspect_sui_trades:
+    'Inspect live Sui DEX or bonding-curve executed swaps, buy/sell CVD net flow, whale prints, and top active trader wallets.',
+  monitor_sui_nfts:
+    'Monitor active Sui NFT collections, Kiosk/TradePort floor asks in SUI & USD, recent sales volume, and floor sweeps.',
+  analyze_sui_nft:
+    'Analyze a Sui NFT collection floor/spread/pressure, single NFT 0x object Display & traits, or wallet-owned NFTs.',
+  inspect_sui_nft_trades:
+    'Inspect live on-chain Sui NFT sales, listings, delistings, and multi-item Kiosk sweeps.',
   request_deposit_to_iwallet:
     'Stage incoming coins and return the user .iwallet.sui deposit handle / vault info.',
   stage_received_assets:
@@ -490,7 +523,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     dictionDirective,
     'VOICE & ROUTING RULES:',
     '- Speak & transcribe strictly in English (1-2 natural, conversational sentences; zero robotic phrasing).',
-    '- For ANY wallet balance/address check, transfer, confirmation ("yes"/"no"), history lookup, token launch/buy/sell/close, voice/persona change, or personal fact/memory mention, IMMEDIATELY call execute_iwallet_action with the exact English intent—never guess balances or tx outcomes.',
+    '- For ANY wallet balance/address check, live SUI/market/NFT analysis or trade check, transfer, confirmation ("yes"/"no"), history lookup, token launch/buy/sell/close, voice/persona change, or personal fact/memory mention, IMMEDIATELY call execute_iwallet_action with the exact English intent—never guess balances, prices, or tx outcomes.',
     '- Never read 0x hex addresses, digests, or URLs aloud; convey spokenReply naturally in your configured voice and diction.',
     ...(input.memoryPromptBlock ? [input.memoryPromptBlock.trim()] : []),
     ...continuityLines,
@@ -639,6 +672,181 @@ export function shapeToolObservationForLlm(
       factKey: parsed.fact?.factKey,
       factValue: parsed.fact?.factValue,
       vectorEmbedded: Boolean(parsed.semanticMemory),
+    });
+  }
+
+  if (toolName === 'get_sui_price') {
+    return JSON.stringify({
+      symbol: 'SUI',
+      currency: parsed.currency || 'USD',
+      price: parsed.price,
+      formattedPrice: parsed.formattedPrice,
+      ...(parsed.currency && parsed.currency !== 'USD'
+        ? { priceUsd: parsed.priceUsd, formattedPriceUsd: parsed.formattedPriceUsd }
+        : {}),
+      change24hPct: parsed.change24hPct ?? null,
+      high24hUsd: parsed.high24hUsd ?? null,
+      low24hUsd: parsed.low24hUsd ?? null,
+      marketCapUsd: parsed.marketCapUsd ?? null,
+      source: parsed.source,
+      asOf: parsed.asOf,
+      ...(parsed.suiToFiatConversion ? { suiToFiatConversion: parsed.suiToFiatConversion } : {}),
+      ...(parsed.fiatToSuiConversion ? { fiatToSuiConversion: parsed.fiatToSuiConversion } : {}),
+      ...(parsed.walletValuation ? { walletValuation: parsed.walletValuation } : {}),
+    });
+  }
+
+  if (toolName === 'monitor_sui_market') {
+    return JSON.stringify({
+      category: parsed.category,
+      suiSpot: parsed.suiSpot,
+      marketPulse: parsed.marketPulse,
+      pools: (parsed.pools || []).slice(0, 8).map((p: any) => ({
+        pair: p.pairName,
+        dex: p.dex,
+        priceUsd: p.priceUsd,
+        change1hPct: p.change1hPct,
+        change24hPct: p.change24hPct,
+        volume24hUsd: p.volume24hUsd,
+        liquidityUsd: p.liquidityUsd,
+        buyPressure24hPct: p.buyPressure24hPct,
+      })),
+      topDefiProtocols: (parsed.topDefiProtocols || []).slice(0, 5).map((d: any) => ({
+        name: d.name,
+        category: d.category,
+        tvlUsd: d.tvlUsd,
+        change1dPct: d.change1dPct,
+      })),
+      bondingCurvesCount: (parsed.bondingCurves || []).length,
+    });
+  }
+
+  if (toolName === 'analyze_sui_market') {
+    return JSON.stringify({
+      venueType: parsed.venueType,
+      asset: parsed.asset,
+      pairName: parsed.pairName || null,
+      dex: parsed.dex || null,
+      timeframe: parsed.timeframe,
+      spotPriceUsd: parsed.spotPriceUsd,
+      spotPriceSui: parsed.spotPriceSui,
+      priceChanges: parsed.priceChanges,
+      liquidityAndOrderFlow: parsed.liquidityAndOrderFlow,
+      technicalAnalysis: parsed.technicalAnalysis,
+      slippageEstimates: parsed.slippageEstimates,
+    });
+  }
+
+  if (toolName === 'inspect_sui_trades') {
+    return JSON.stringify({
+      asset: parsed.asset,
+      venue: parsed.venue,
+      tapeSummary: parsed.tapeSummary
+        ? {
+            ...parsed.tapeSummary,
+            largestTrade: parsed.tapeSummary.largestTrade
+              ? {
+                  side: parsed.tapeSummary.largestTrade.side,
+                  volumeUsd: parsed.tapeSummary.largestTrade.volumeUsd,
+                  tokenAmount: parsed.tapeSummary.largestTrade.tokenAmount,
+                  priceUsd: parsed.tapeSummary.largestTrade.priceUsd,
+                  trader: shortHex(parsed.tapeSummary.largestTrade.traderAddress),
+                }
+              : null,
+          }
+        : null,
+      topTraders: (parsed.topTraders || []).slice(0, 4).map((w: any) => ({
+        trader: shortHex(w.traderAddress),
+        tradeCount: w.tradeCount,
+        buyVolumeUsd: w.buyVolumeUsd,
+        sellVolumeUsd: w.sellVolumeUsd,
+        netUsd: w.netUsd,
+      })),
+      recentTrades: (parsed.trades || []).slice(0, 8).map((t: any) => ({
+        side: t.side,
+        tokenAmount: t.tokenAmount,
+        baseSymbol: t.baseSymbol,
+        priceUsd: t.priceUsd,
+        volumeUsd: t.volumeUsd,
+        isWhale: t.isWhale,
+        trader: shortHex(t.traderAddress),
+        timestamp: t.timestamp,
+      })),
+    });
+  }
+
+  if (
+    toolName === 'monitor_sui_nfts' ||
+    toolName === 'analyze_sui_nft' ||
+    toolName === 'inspect_sui_nft_trades'
+  ) {
+    if (toolName === 'monitor_sui_nfts') {
+      return JSON.stringify({
+        suiPriceUsd: parsed.suiPriceUsd,
+        summary: parsed.summary,
+        collections: (parsed.collections || []).slice(0, 8).map((c: any) => ({
+          slug: c.slug,
+          title: c.title,
+          lowestAskSui: c.lowestAskSui,
+          lowestAskUsd: c.lowestAskUsd,
+          lastSaleSui: c.lastSaleSui,
+          observedVolumeSui: c.observedVolumeSui,
+          salesCount: c.salesCount,
+          listingsCount: c.listingsCount,
+        })),
+        recentSweeps: (parsed.recentSweeps || []).slice(0, 3).map((s: any) => ({
+          collectionTitle: s.collectionTitle,
+          itemsSwept: s.itemsSwept,
+          totalSweepSui: s.totalSweepSui,
+          buyer: shortHex(s.buyerAddress),
+        })),
+      });
+    }
+    if (toolName === 'inspect_sui_nft_trades') {
+      return JSON.stringify({
+        tapeSummary: parsed.tapeSummary,
+        sweeps: (parsed.sweeps || []).slice(0, 3).map((s: any) => ({
+          collectionTitle: s.collectionTitle,
+          itemsSwept: s.itemsSwept,
+          totalSweepSui: s.totalSweepSui,
+          buyer: shortHex(s.buyerAddress),
+        })),
+        events: (parsed.events || []).slice(0, 8).map((e: any) => ({
+          eventKind: e.eventKind,
+          collectionTitle: e.collectionTitle,
+          nftName: e.nftName,
+          priceSui: e.priceSui,
+          priceUsd: e.priceUsd,
+          actor: shortHex(e.actorAddress),
+        })),
+      });
+    }
+    return JSON.stringify({
+      analysisMode: parsed.analysisMode,
+      collection: parsed.collection
+        ? {
+            title: parsed.collection.title,
+            slug: parsed.collection.slug,
+            category: parsed.collection.category,
+          }
+        : undefined,
+      metrics: parsed.metrics,
+      nft: parsed.nft
+        ? {
+            name: parsed.nft.name,
+            creator: parsed.nft.creator,
+            description: parsed.nft.description,
+            traits: parsed.nft.traits,
+          }
+        : undefined,
+      nftCount: parsed.nftCount,
+      nfts: Array.isArray(parsed.nfts)
+        ? parsed.nfts.slice(0, 10).map((n: any) => ({
+            name: n.name,
+            creator: n.creator,
+            traits: n.traits,
+          }))
+        : undefined,
     });
   }
 

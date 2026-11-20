@@ -44,6 +44,7 @@ import {
   getAllLaunchedTokens,
   getLatestLaunchedToken,
   recordAssetTransfer,
+  recordAssetTransferIfMissing,
   getProtocolObjectId,
   saveProtocolObjectId,
   saveIWalletUserAgentToDb,
@@ -1169,6 +1170,106 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
 // ON-CHAIN IIDENTITY_V2 VAULT READS, STAGING (RECEIVE), & ZK WITHDRAWAL (SEND)
 // ============================================================================
 
+const vaultMutationQueues = new Map<string, Promise<void>>();
+
+/**
+ * Per-vault async FIFO mutex keyed by canonical lowercase `identityId`.
+ * Guarantees background staging PTBs and user ZK spend PTBs on the same `IIdentityV2`
+ * shared object execute strictly sequentially and never race on object/Receiving versions.
+ */
+export async function withVaultMutationLock<T>(
+  identityId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const key = (identityId || '').trim().toLowerCase();
+  if (!key) return fn();
+
+  const previous = vaultMutationQueues.get(key) ?? Promise.resolve();
+  let releaseCurrent!: () => void;
+  const currentGate = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const tail = previous.catch(() => {}).then(() => currentGate);
+  vaultMutationQueues.set(key, tail);
+
+  await previous.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    releaseCurrent();
+    if (vaultMutationQueues.get(key) === tail) {
+      vaultMutationQueues.delete(key);
+    }
+  }
+}
+
+export interface VaultLocalStagedNotification {
+  identityId: string;
+  agentName: string | null;
+  digests: string[];
+  stagedCoins: Array<{
+    symbol: string;
+    coinType: string;
+    bagKey: string;
+    objectId: string;
+    balanceRaw: string;
+    amountFormatted: string;
+    source: 'coin_object' | 'address_balance';
+  }>;
+}
+
+type VaultStagingNotificationHook = (payload: VaultLocalStagedNotification) => void | Promise<void>;
+const vaultStagingHooks = new Set<VaultStagingNotificationHook>();
+
+export function registerVaultStagingNotificationHook(
+  hook: VaultStagingNotificationHook
+): () => void {
+  vaultStagingHooks.add(hook);
+  return () => {
+    vaultStagingHooks.delete(hook);
+  };
+}
+
+/**
+ * Returns all distinct `bagKey` strings stored in `staged_balances: bag::Bag`
+ * whose canonical coin type matches `targetCoinType` (handling 0-padded vs stripped
+ * package addresses and `type_name::with_defining_ids` keys without `0x`).
+ */
+export function resolveVaultBagKeysForCoin(
+  bagEntries: ReadonlyArray<{ bagKey: string; coinType: string }>,
+  targetCoinType: string
+): string[] {
+  const targetCanon = canonicalCoinTypeKey(
+    !targetCoinType.startsWith('0x') && targetCoinType.includes('::')
+      ? `0x${targetCoinType}`
+      : targetCoinType
+  );
+  if (!targetCanon) return [];
+
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of bagEntries) {
+    const entryCoinRaw =
+      !entry.coinType.startsWith('0x') && entry.coinType.includes('::')
+        ? `0x${entry.coinType}`
+        : entry.coinType;
+    const entryBagRaw =
+      !entry.bagKey.startsWith('0x') && entry.bagKey.includes('::')
+        ? `0x${entry.bagKey}`
+        : entry.bagKey;
+    if (
+      canonicalCoinTypeKey(entryCoinRaw) === targetCanon ||
+      canonicalCoinTypeKey(entryBagRaw) === targetCanon
+    ) {
+      if (entry.bagKey && !seen.has(entry.bagKey)) {
+        seen.add(entry.bagKey);
+        matched.push(entry.bagKey);
+      }
+    }
+  }
+  return matched;
+}
+
 /**
  * Reads staged_balances<T> inside an IIdentityV2 shared object using Sui simulateTransaction
  */
@@ -1198,6 +1299,61 @@ export async function readStagedBalanceMist(
     // Key not in staged_balances bag yet -> 0n
   }
   return 0n;
+}
+
+/**
+ * Reads and sums staged balance across all canonically matching `bagKey`s in `staged_balances`,
+ * returning both the total base-unit balance and the authoritative `primaryBagKey` to pass into
+ * `receive_coin_v2`, `receive_funds_v2`, or `withdraw_with_proof_v2`.
+ */
+export async function readCanonicalStagedBalanceMist(
+  identityId: string,
+  coinType: string,
+  packageId: string = IWALLET_PACKAGE_ID,
+  bagEntries?: ReadonlyArray<{ bagKey: string; coinType: string }>,
+  readFn: (id: string, ct: string, pkg: string, key?: string) => Promise<bigint> = readStagedBalanceMist
+): Promise<{
+  totalStagedMist: bigint;
+  primaryBagKey: string;
+  perKeyBalances: Array<{ bagKey: string; balanceMist: bigint }>;
+}> {
+  const defaultKey = formatCoinTypePreservingCase(
+    !coinType.startsWith('0x') && coinType.includes('::') ? `0x${coinType}` : coinType
+  );
+  if (!identityId) {
+    return { totalStagedMist: 0n, primaryBagKey: defaultKey, perKeyBalances: [] };
+  }
+
+  if (bagEntries) {
+    const matchedKeys = resolveVaultBagKeysForCoin(bagEntries, defaultKey);
+    if (matchedKeys.length === 0) {
+      return { totalStagedMist: 0n, primaryBagKey: defaultKey, perKeyBalances: [] };
+    }
+    const perKeyBalances = await Promise.all(
+      matchedKeys.map(async (bagKey) => ({
+        bagKey,
+        balanceMist: await readFn(identityId, defaultKey, packageId, bagKey),
+      }))
+    );
+    let totalStagedMist = 0n;
+    let bestKey = matchedKeys[0]!;
+    let bestBal = -1n;
+    for (const item of perKeyBalances) {
+      totalStagedMist += item.balanceMist;
+      if (item.balanceMist > bestBal) {
+        bestBal = item.balanceMist;
+        bestKey = item.bagKey;
+      }
+    }
+    return { totalStagedMist, primaryBagKey: bestKey, perKeyBalances };
+  }
+
+  const singleBal = await readFn(identityId, defaultKey, packageId, defaultKey);
+  return {
+    totalStagedMist: singleBal,
+    primaryBagKey: defaultKey,
+    perKeyBalances: [{ bagKey: defaultKey, balanceMist: singleBal }],
+  };
 }
 
 /**
@@ -1784,6 +1940,9 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
   ]);
   const incomingBalMap = new Map(incomingBalances.map((b) => [b.canonicalKey, b]));
 
+  const resolvedBagSnapshot =
+    stagedBagSize > 0 && bagEntries.length === 0 ? undefined : bagEntries;
+
   // Helper to check total balance (staged in IIdentityV2 bag + incoming Coin<T> objects + Address Balances) in parallel
   async function getAssetHolding(coinType: string, symbol: string, name: string, decimals: number) {
     let stagedRaw = 0n;
@@ -1791,13 +1950,18 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     const receivingObjectIds: string[] = [];
 
     if (agent.identity_id) {
-      const [staged, incomingSrc] = await Promise.all([
+      const [stagedRes, incomingSrc] = await Promise.all([
         stagedBagSize === 0
-          ? Promise.resolve(0n)
-          : readStagedBalanceMist(agent.identity_id, coinType, packageId),
+          ? Promise.resolve({ totalStagedMist: 0n, primaryBagKey: coinType, perKeyBalances: [] })
+          : readCanonicalStagedBalanceMist(
+              agent.identity_id,
+              coinType,
+              packageId,
+              resolvedBagSnapshot
+            ),
         collectIncomingAssetSources(agent.identity_id, coinType, incomingBalMap),
       ]);
-      stagedRaw = staged;
+      stagedRaw = stagedRes.totalStagedMist;
       receivingRaw = incomingSrc.totalIncomingMist;
       for (const c of incomingSrc.coinObjects) {
         receivingObjectIds.push(c.objectId);
@@ -1841,17 +2005,17 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
 
   // Dynamically discover ALL token types held inside IIdentityV2 (staged_balances Bag + incoming Receiving<Coin<T>>)
   const seenTypes = new Set<string>([
-    SUI_COIN_TYPE.toLowerCase(),
-    '0x0000000000000000000000000000000000000000000000000000000000000002::sui::sui',
-    USDC_TESTNET_TYPE.toLowerCase(),
+    canonicalCoinTypeKey(SUI_COIN_TYPE),
+    canonicalCoinTypeKey(USDC_TESTNET_TYPE),
+    canonicalCoinTypeKey(USDC_MAINNET_TYPE),
   ]);
   const candidateTokens: Array<{ coinType: string; symbol: string; name: string; decimals: number }> = [];
   const addCandidateCoinType = async (rawType?: string) => {
     if (!rawType || !rawType.includes('::')) return;
-    const clean = rawType.trim();
-    const lower = clean.toLowerCase();
-    if (seenTypes.has(lower)) return;
-    seenTypes.add(lower);
+    const clean = rawType.startsWith('0x') ? rawType.trim() : `0x${rawType.trim()}`;
+    const canon = canonicalCoinTypeKey(clean);
+    if (!canon || seenTypes.has(canon)) return;
+    seenTypes.add(canon);
     const meta = await resolveIWalletCoinType(clean);
     candidateTokens.push({
       coinType: meta.coinType,
@@ -2031,6 +2195,563 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
   };
 }
 
+export const MAX_STAGE_CALLS_PER_PTB = 25;
+
+export interface StageVaultIncomingDeps {
+  listIncomingBalancesFn?: (ownerId: string) => Promise<IncomingOwnerBalanceSummary[]>;
+  collectSourcesFn?: (
+    identityId: string,
+    coinType: string,
+    preFetchedBalances?: Map<string, IncomingOwnerBalanceSummary>
+  ) => Promise<IncomingAssetSources>;
+  resolveCoinMetaFn?: (assetOrCoinType?: string) => Promise<{
+    symbol: string;
+    name: string;
+    coinType: string;
+    decimals: number;
+  }>;
+  fetchBagEntriesFn?: (identityId: string) => Promise<Array<{ bagKey: string; coinType: string }>>;
+  executeTxFn?: (tx: Transaction) => Promise<{ digest: string }>;
+  recordTransferFn?: (params: Parameters<typeof recordAssetTransfer>[0]) => Promise<unknown>;
+}
+
+/**
+ * Standalone, context-free staging engine that sweeps any un-staged `Receiving<Coin<T>>`
+ * objects (`receive_coin_v2`) and Sui `send_funds` Address Balances (`receive_funds_v2`)
+ * owned by `identityId` into `IIdentityV2.staged_balances: bag::Bag`.
+ *
+ * - Spends **zero gas** whenever `listAllOwnerIncomingBalances(identityId)` has no positive balance.
+ * - Serializes with any concurrent vault operation on `identityId` via `withVaultMutationLock`.
+ * - Reuses existing canonical `bagKey`s in `staged_balances` so coins never split across 0-padded keys.
+ * - Batches Move calls into chunks of `<= 25` calls per PTB to stay well inside Sui PTB limits.
+ */
+export async function stageVaultIncomingAssetsByIdentityId(
+  identityId: string,
+  options?: {
+    agentName?: string | null;
+    asset?: string;
+    funderAddress?: string | null;
+    maxCallsPerTx?: number;
+    deps?: StageVaultIncomingDeps;
+  }
+) {
+  const cleanId = (identityId || '').trim();
+  if (!cleanId.startsWith('0x')) {
+    throw new Error(`Invalid IIdentityV2 object ID: "${identityId}"`);
+  }
+
+  return withVaultMutationLock(cleanId, async () => {
+    const deps = options?.deps;
+    const listIncomingFn = deps?.listIncomingBalancesFn || listAllOwnerIncomingBalances;
+    const collectFn = deps?.collectSourcesFn || collectIncomingAssetSources;
+    const resolveMetaFn = deps?.resolveCoinMetaFn || resolveIWalletCoinType;
+    const recordFn = deps?.recordTransferFn || recordAssetTransferIfMissing;
+    const maxCallsPerTx = Math.max(1, options?.maxCallsPerTx ?? MAX_STAGE_CALLS_PER_PTB);
+    const packageId = IWALLET_PACKAGE_ID;
+
+    const incomingBalances = await listIncomingFn(cleanId);
+    const positiveIncoming = incomingBalances.filter(
+      (b) => b.totalBalance > 0n || b.coinBalance > 0n || b.addressBalance > 0n
+    );
+
+    // Zero-gas idle fast-exit when no un-staged coins or address balances exist on-chain
+    if (positiveIncoming.length === 0 && !options?.asset) {
+      return {
+        status: 'no_pending_coins' as const,
+        action: 'noop' as const,
+        agentName: options?.agentName || null,
+        identityId: cleanId,
+        digest: null as string | null,
+        digests: [] as string[],
+        explorerUrl: '',
+        message:
+          'All coins and Address Balances in the IIdentityV2 vault are already staged in staged_balances.',
+        stagedCoins: [] as Array<{
+          symbol: string;
+          coinType: string;
+          bagKey: string;
+          objectId: string;
+          balanceRaw: string;
+          amountFormatted: string;
+          source: 'coin_object' | 'address_balance';
+        }>,
+      };
+    }
+
+    const incomingBalMap = new Map(incomingBalances.map((b) => [b.canonicalKey, b]));
+
+    let targets: Array<{ symbol: string; name: string; coinType: string; decimals: number }> = [];
+    if (options?.asset) {
+      targets = [await resolveMetaFn(options.asset)];
+    } else {
+      const targetMap = new Map<
+        string,
+        { symbol: string; name: string; coinType: string; decimals: number }
+      >();
+      for (const b of positiveIncoming) {
+        if (!b.coinType) continue;
+        const meta = await resolveMetaFn(b.coinType);
+        targetMap.set(canonicalCoinTypeKey(meta.coinType), meta);
+      }
+      targets = Array.from(targetMap.values());
+    }
+
+    const bagEntries = deps?.fetchBagEntriesFn
+      ? await deps.fetchBagEntriesFn(cleanId)
+      : await (async () => {
+          const objRes = await client
+            .getObject({ objectId: cleanId, include: { json: true } })
+            .catch(() => null);
+          const jsonObj = (objRes?.object?.json as Record<string, any>) || {};
+          const rawBagId =
+            jsonObj.staged_balances?.id?.id ||
+            jsonObj.staged_balances?.fields?.id?.id ||
+            jsonObj.staged_balances?.id ||
+            '';
+          const bagSize = Number(
+            jsonObj.staged_balances?.size ?? jsonObj.staged_balances?.fields?.size ?? 0
+          );
+          if (typeof rawBagId === 'string' && rawBagId.startsWith('0x') && bagSize > 0) {
+            return listStagedBalanceBagEntries(rawBagId);
+          }
+          return [];
+        })();
+
+    type StageOperation = {
+      symbol: string;
+      coinType: string;
+      bagKey: string;
+      objectId: string;
+      balanceRaw: string;
+      amountFormatted: string;
+      source: 'coin_object' | 'address_balance';
+      appendToTx: (tx: Transaction) => void;
+    };
+
+    const operations: StageOperation[] = [];
+
+    for (const t of targets) {
+      try {
+        const src = await collectFn(cleanId, t.coinType, incomingBalMap);
+        if (src.coinObjects.length === 0 && src.addressBalanceMist <= 0n) continue;
+
+        const existingKeys = resolveVaultBagKeysForCoin(bagEntries, t.coinType);
+        const chosenBagKey = existingKeys[0] || t.coinType;
+        const div = Math.pow(10, t.decimals || (t.symbol === 'USDC' ? 6 : 9));
+        const fmt = (raw: bigint) =>
+          `${(Number(raw) / div).toLocaleString('en-US', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 4,
+          })} ${t.symbol}`;
+
+        for (const c of src.coinObjects) {
+          operations.push({
+            symbol: t.symbol,
+            coinType: t.coinType,
+            bagKey: chosenBagKey,
+            objectId: c.objectId,
+            balanceRaw: c.balance,
+            amountFormatted: fmt(BigInt(c.balance)),
+            source: 'coin_object',
+            appendToTx: (tx) => {
+              appendStageAssetCalls(tx, {
+                identityId: cleanId,
+                coinType: t.coinType,
+                bagKey: chosenBagKey,
+                coinObjects: [c],
+                addressBalanceMist: 0n,
+                packageId,
+              });
+            },
+          });
+        }
+
+        if (src.addressBalanceMist > 0n) {
+          operations.push({
+            symbol: t.symbol,
+            coinType: t.coinType,
+            bagKey: chosenBagKey,
+            objectId: `address-balance:${cleanId}`,
+            balanceRaw: src.addressBalanceMist.toString(),
+            amountFormatted: fmt(src.addressBalanceMist),
+            source: 'address_balance',
+            appendToTx: (tx) => {
+              appendStageAssetCalls(tx, {
+                identityId: cleanId,
+                coinType: t.coinType,
+                bagKey: chosenBagKey,
+                coinObjects: [],
+                addressBalanceMist: src.addressBalanceMist,
+                packageId,
+              });
+            },
+          });
+        }
+      } catch {
+        // ignore transient coin inspection failure on single coinType
+      }
+    }
+
+    if (operations.length === 0) {
+      return {
+        status: 'no_pending_coins' as const,
+        action: 'noop' as const,
+        agentName: options?.agentName || null,
+        identityId: cleanId,
+        digest: null as string | null,
+        digests: [] as string[],
+        explorerUrl: '',
+        message:
+          'All coins and Address Balances in the IIdentityV2 vault are already staged in staged_balances.',
+        stagedCoins: [] as Array<{
+          symbol: string;
+          coinType: string;
+          bagKey: string;
+          objectId: string;
+          balanceRaw: string;
+          amountFormatted: string;
+          source: 'coin_object' | 'address_balance';
+        }>,
+      };
+    }
+
+    const executeBatch =
+      deps?.executeTxFn ||
+      (async (tx: Transaction) => {
+        const res = await sponsorAndSignTransaction(tx, {
+          include: { effects: true },
+        });
+        if (res.$kind === 'FailedTransaction') {
+          throw new Error(
+            `Staging received coins failed: ${res.FailedTransaction.status.error?.message}`
+          );
+        }
+        await client.waitForTransaction({ result: res });
+        return { digest: res.Transaction.digest };
+      });
+
+    const digests: string[] = [];
+    const stagedCoins: Array<{
+      symbol: string;
+      coinType: string;
+      bagKey: string;
+      objectId: string;
+      balanceRaw: string;
+      amountFormatted: string;
+      source: 'coin_object' | 'address_balance';
+    }> = [];
+
+    for (let idx = 0; idx < operations.length; idx += maxCallsPerTx) {
+      const chunk = operations.slice(idx, idx + maxCallsPerTx);
+      const tx = new Transaction();
+      for (const op of chunk) {
+        op.appendToTx(tx);
+      }
+      const { digest } = await executeBatch(tx);
+      digests.push(digest);
+
+      // Aggregate per coinType inside the batch so `recordAssetTransferIfMissing` records a clean sum per coin
+      const perCoinTotals = new Map<
+        string,
+        { symbol: string; coinType: string; rawSum: bigint; decimals: number }
+      >();
+      for (const op of chunk) {
+        stagedCoins.push({
+          symbol: op.symbol,
+          coinType: op.coinType,
+          bagKey: op.bagKey,
+          objectId: op.objectId,
+          balanceRaw: op.balanceRaw,
+          amountFormatted: op.amountFormatted,
+          source: op.source,
+        });
+        const meta = await resolveMetaFn(op.coinType);
+        const key = canonicalCoinTypeKey(op.coinType);
+        const prev = perCoinTotals.get(key);
+        perCoinTotals.set(key, {
+          symbol: op.symbol,
+          coinType: op.coinType,
+          rawSum: (prev?.rawSum ?? 0n) + BigInt(op.balanceRaw),
+          decimals: meta.decimals,
+        });
+      }
+
+      for (const summary of perCoinTotals.values()) {
+        const div = Math.pow(10, summary.decimals || (summary.symbol === 'USDC' ? 6 : 9));
+        const formatted = `${(Number(summary.rawSum) / div).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 4,
+        })} ${summary.symbol}`;
+        await recordFn({
+          direction: 'RECEIVE',
+          assetSymbol: summary.symbol,
+          coinType: summary.coinType,
+          amountFormatted: formatted,
+          amountRaw: summary.rawSum,
+          senderAddress: options?.funderAddress || 'external-sui-wallet',
+          recipientAddress: cleanId,
+          txDigest: digest,
+          policyObjectId: cleanId,
+        });
+      }
+    }
+
+    const primaryDigest = digests[digests.length - 1]!;
+    const notifyPayload: VaultLocalStagedNotification = {
+      identityId: cleanId,
+      agentName: options?.agentName || null,
+      digests,
+      stagedCoins,
+    };
+    for (const hook of vaultStagingHooks) {
+      Promise.resolve(hook(notifyPayload)).catch(() => {});
+    }
+
+    return {
+      status: 'success' as const,
+      action: stagedCoins.some((s) => s.source === 'address_balance')
+        ? ('receive_funds_v2' as const)
+        : ('receive_coin_v2' as const),
+      agentName: options?.agentName || null,
+      identityId: cleanId,
+      digest: primaryDigest,
+      digests,
+      explorerUrl: `https://suiscan.xyz/testnet/tx/${primaryDigest}`,
+      stagedCoins,
+    };
+  });
+}
+
+export interface PublicVaultBalanceSnapshot {
+  hasIWallet: boolean;
+  identityId: string;
+  agentName: string | null;
+  suinsName: string | null;
+  owner: string | null;
+  userOwnerAddress: string | null;
+  identityHashHex: string | null;
+  objectType: string | null;
+  activePolicy: {
+    budgetCapMist: string;
+    budgetCapSui: number;
+    amountSpentMist: string;
+    amountSpentSui: number;
+    remainingMist: string;
+    allowRecipients: string[];
+    expirationMs: number;
+    isExpired: boolean;
+  } | null;
+  sui: {
+    symbol: 'SUI';
+    coinType: string;
+    balanceMist: string;
+    stagedMist: string;
+    receivingMist: string;
+    totalAvailableSui: number;
+    balanceSui: number;
+    formattedBalance: string;
+    coinObjectIds: string[];
+  };
+  usdc: {
+    symbol: 'USDC';
+    name: string;
+    coinType: string;
+    decimals: number;
+    balanceRaw: string;
+    stagedRaw: string;
+    receivingRaw: string;
+    balanceHuman: number;
+    stagedHuman: number;
+    receivingHuman: number;
+    balanceFormatted: string;
+    formattedBalance: string;
+    coinObjectIds: string[];
+  };
+  tokens: Array<{
+    symbol: string;
+    name: string;
+    coinType: string;
+    balanceRaw: string;
+    stagedRaw: string;
+    receivingRaw: string;
+    balanceFormatted: string;
+    coinObjectIds: string[];
+  }>;
+  updatedAt: string;
+}
+
+/**
+ * Context-free vault balance snapshot reader (`readPublicVaultBalanceSnapshot(identityId)`)
+ * that inspects an on-chain `IIdentityV2` object without requiring `requireUser()`.
+ * Used by the background Sui Move event listener and `/ws/vault-events` socket pushes.
+ */
+export async function readPublicVaultBalanceSnapshot(
+  identityId: string
+): Promise<PublicVaultBalanceSnapshot | null> {
+  const cleanId = (identityId || '').trim();
+  if (!cleanId.startsWith('0x')) return null;
+
+  const onChain = await fetchOnChainIWalletForAddress(cleanId).catch(() => null);
+  if (!onChain?.identityId) return null;
+
+  const targetId = onChain.identityId;
+  const packageId = IWALLET_PACKAGE_ID;
+  const stagedBagId = onChain.stagedBagId || '';
+  const stagedBagSize = onChain.stagedBagSize;
+
+  const [bagEntries, incomingBalances, dbAgentRow] = await Promise.all([
+    stagedBagId && stagedBagSize > 0
+      ? listStagedBalanceBagEntries(stagedBagId)
+      : Promise.resolve([]),
+    listAllOwnerIncomingBalances(targetId),
+    getIWalletAgentByNameOrId(targetId).catch(() => undefined),
+  ]);
+  const incomingBalMap = new Map(incomingBalances.map((b) => [b.canonicalKey, b]));
+  const resolvedBagSnapshot =
+    stagedBagSize > 0 && bagEntries.length === 0 ? undefined : bagEntries;
+
+  const readHolding = async (coinType: string, symbol: string, name: string, decimals: number) => {
+    const [stagedRes, incomingSrc] = await Promise.all([
+      stagedBagSize === 0
+        ? Promise.resolve({ totalStagedMist: 0n, primaryBagKey: coinType, perKeyBalances: [] })
+        : readCanonicalStagedBalanceMist(targetId, coinType, packageId, resolvedBagSnapshot),
+      collectIncomingAssetSources(targetId, coinType, incomingBalMap),
+    ]);
+    const stagedRaw = stagedRes.totalStagedMist;
+    const receivingRaw = incomingSrc.totalIncomingMist;
+    const totalRaw = stagedRaw + receivingRaw;
+    const divisor = Math.pow(10, decimals);
+    const totalHuman = Number(totalRaw) / divisor;
+    const stagedHuman = Number(stagedRaw) / divisor;
+    const receivingHuman = Number(receivingRaw) / divisor;
+    const fmt = `${totalHuman.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    })} ${symbol}`;
+    return {
+      symbol,
+      name,
+      coinType,
+      decimals,
+      balanceRaw: totalRaw.toString(),
+      stagedRaw: stagedRaw.toString(),
+      receivingRaw: receivingRaw.toString(),
+      balanceHuman: totalHuman,
+      stagedHuman,
+      receivingHuman,
+      balanceFormatted: fmt,
+      formattedBalance: fmt,
+      coinObjectIds: incomingSrc.coinObjects.map((c) => c.objectId),
+    };
+  };
+
+  const [suiHolding, usdcHolding] = await Promise.all([
+    readHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9),
+    readHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6),
+  ]);
+
+  const seenTypes = new Set<string>([
+    canonicalCoinTypeKey(SUI_COIN_TYPE),
+    canonicalCoinTypeKey(USDC_TESTNET_TYPE),
+    canonicalCoinTypeKey(USDC_MAINNET_TYPE),
+  ]);
+  const candidateTokens: Array<{ coinType: string; symbol: string; name: string; decimals: number }> =
+    [];
+  const addCandidate = async (rawType?: string) => {
+    if (!rawType || !rawType.includes('::')) return;
+    const clean = rawType.startsWith('0x') ? rawType.trim() : `0x${rawType.trim()}`;
+    const canon = canonicalCoinTypeKey(clean);
+    if (!canon || seenTypes.has(canon)) return;
+    seenTypes.add(canon);
+    const meta = await resolveIWalletCoinType(clean);
+    candidateTokens.push(meta);
+  };
+
+  for (const e of bagEntries) await addCandidate(e.coinType);
+  for (const b of incomingBalances) await addCandidate(b.coinType);
+
+  const tokens: PublicVaultBalanceSnapshot['tokens'] = [];
+  if (BigInt(usdcHolding.balanceRaw) > 0n) {
+    tokens.push({
+      symbol: 'USDC',
+      name: 'USD Coin (iWallet Vault)',
+      coinType: USDC_TESTNET_TYPE,
+      balanceRaw: usdcHolding.balanceRaw,
+      stagedRaw: usdcHolding.stagedRaw,
+      receivingRaw: usdcHolding.receivingRaw,
+      balanceFormatted: usdcHolding.balanceFormatted,
+      coinObjectIds: usdcHolding.coinObjectIds,
+    });
+  }
+
+  const customResults = await Promise.all(
+    candidateTokens.map(async (tok) => {
+      const h = await readHolding(tok.coinType, tok.symbol, tok.name, tok.decimals);
+      if (BigInt(h.balanceRaw) <= 0n) return null;
+      return {
+        symbol: tok.symbol,
+        name: tok.name,
+        coinType: tok.coinType,
+        balanceRaw: h.balanceRaw,
+        stagedRaw: h.stagedRaw,
+        receivingRaw: h.receivingRaw,
+        balanceFormatted: h.balanceFormatted,
+        coinObjectIds: h.coinObjectIds,
+      };
+    })
+  );
+  for (const r of customResults) {
+    if (r) tokens.push(r);
+  }
+
+  const rawSuins =
+    onChain.storedAgent?.suins_name || dbAgentRow?.suins_name || null;
+  const suinsName =
+    rawSuins && rawSuins.toLowerCase().endsWith(`.${PLATFORM_SUINS_PARENT_DOMAIN}`)
+      ? rawSuins.toLowerCase()
+      : null;
+
+  return {
+    hasIWallet: true,
+    identityId: targetId,
+    agentName: onChain.name || dbAgentRow?.agent_name || null,
+    suinsName,
+    owner: onChain.owner || null,
+    userOwnerAddress: onChain.userOwnerAddress || dbAgentRow?.user_address || onChain.owner || null,
+    identityHashHex: onChain.identityHashHex || dbAgentRow?.identity_hash_hex || null,
+    objectType: onChain.objectType || null,
+    activePolicy: onChain.activePolicy || null,
+    sui: {
+      symbol: 'SUI',
+      coinType: SUI_COIN_TYPE,
+      balanceMist: suiHolding.balanceRaw,
+      stagedMist: suiHolding.stagedRaw,
+      receivingMist: suiHolding.receivingRaw,
+      totalAvailableSui: suiHolding.balanceHuman,
+      balanceSui: suiHolding.balanceHuman,
+      formattedBalance: suiHolding.balanceFormatted,
+      coinObjectIds: suiHolding.coinObjectIds,
+    },
+    usdc: {
+      symbol: 'USDC',
+      name: usdcHolding.name,
+      coinType: USDC_TESTNET_TYPE,
+      decimals: 6,
+      balanceRaw: usdcHolding.balanceRaw,
+      stagedRaw: usdcHolding.stagedRaw,
+      receivingRaw: usdcHolding.receivingRaw,
+      balanceHuman: usdcHolding.balanceHuman,
+      stagedHuman: usdcHolding.stagedHuman,
+      receivingHuman: usdcHolding.receivingHuman,
+      balanceFormatted: usdcHolding.balanceFormatted,
+      formattedBalance: usdcHolding.formattedBalance,
+      coinObjectIds: usdcHolding.coinObjectIds,
+    },
+    tokens,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Explicitly claims and stages any incoming Transfer-to-Object `Receiving<Coin<T>>` coins
  * (`prototype::receive_coin_v2<T>`) AND Sui `send_funds` Address Balances (`prototype::receive_funds_v2<T>`)
@@ -2045,126 +2766,31 @@ export async function stageIWalletReceivedCoins(params?: {
   if (!agent.identity_id) {
     throw new Error(`Agent '${agent.name}' has no on-chain IIdentityV2 object ID.`);
   }
-  const packageId = IWALLET_PACKAGE_ID;
-  const incomingBalances = await listAllOwnerIncomingBalances(agent.identity_id);
-  const incomingBalMap = new Map(incomingBalances.map((b) => [b.canonicalKey, b]));
+  const staged = await stageVaultIncomingAssetsByIdentityId(agent.identity_id, {
+    agentName: agent.name,
+    asset: params?.asset,
+    funderAddress: params?.funderAddress || agent.owner_address || 'external-sui-wallet',
+  });
 
-  let targets: Array<{ symbol: string; name: string; coinType: string; decimals: number }>;
-  if (params?.asset) {
-    targets = [await resolveIWalletCoinType(params.asset)];
-  } else {
-    const targetMap = new Map<string, { symbol: string; name: string; coinType: string; decimals: number }>();
-    const addTarget = async (ct: string) => {
-      if (!ct) return;
-      const meta = await resolveIWalletCoinType(ct);
-      targetMap.set(canonicalCoinTypeKey(meta.coinType), meta);
-    };
-    await addTarget('SUI');
-    await addTarget('USDC');
-    for (const t of await getAllLaunchedTokens()) {
-      if (t.coin_type) await addTarget(t.coin_type);
-    }
-    for (const b of incomingBalances) {
-      if (b.coinType) await addTarget(b.coinType);
-    }
-    targets = Array.from(targetMap.values());
-  }
-
-  const tx = new Transaction();
-  const stagedSummary: Array<{
-    symbol: string;
-    coinType: string;
-    objectId: string;
-    balanceRaw: string;
-    amountFormatted: string;
-    source: 'coin_object' | 'address_balance';
-  }> = [];
-
-  for (const t of targets) {
-    try {
-      const src = await collectIncomingAssetSources(agent.identity_id, t.coinType, incomingBalMap);
-      const callsAdded = appendStageAssetCalls(tx, {
-        identityId: agent.identity_id,
-        coinType: t.coinType,
-        bagKey: t.coinType,
-        coinObjects: src.coinObjects,
-        addressBalanceMist: src.addressBalanceMist,
-        packageId,
-      });
-      if (callsAdded === 0) continue;
-
-      const div = Math.pow(10, t.decimals || (t.symbol === 'USDC' ? 6 : 9));
-      const fmt = (raw: bigint) =>
-        `${(Number(raw) / div).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${t.symbol}`;
-
-      for (const c of src.coinObjects) {
-        stagedSummary.push({
-          symbol: t.symbol,
-          coinType: t.coinType,
-          objectId: c.objectId,
-          balanceRaw: c.balance,
-          amountFormatted: fmt(BigInt(c.balance)),
-          source: 'coin_object',
-        });
-      }
-      if (src.addressBalanceMist > 0n) {
-        stagedSummary.push({
-          symbol: t.symbol,
-          coinType: t.coinType,
-          objectId: `address-balance:${agent.identity_id}`,
-          balanceRaw: src.addressBalanceMist.toString(),
-          amountFormatted: fmt(src.addressBalanceMist),
-          source: 'address_balance',
-        });
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  if (stagedSummary.length === 0) {
+  if (staged.status === 'no_pending_coins') {
     return {
       status: 'no_pending_coins',
       agentName: agent.name,
       identityId: agent.identity_id,
-      message: 'All coins and Address Balances in the IIdentityV2 vault are already staged in staged_balances.',
+      message: staged.message,
       stagedCoins: [],
     };
   }
 
-  const res = await sponsorAndSignTransaction(tx, {
-    include: { effects: true },
-  });
-
-  if (res.$kind === 'FailedTransaction') {
-    throw new Error(`Staging received coins failed: ${res.FailedTransaction.status.error?.message}`);
-  }
-
-  await client.waitForTransaction({ result: res });
-  const digest = res.Transaction.digest;
-
-  for (const item of stagedSummary) {
-    await recordAssetTransfer({
-      direction: 'RECEIVE',
-      assetSymbol: item.symbol,
-      coinType: item.coinType,
-      amountFormatted: item.amountFormatted,
-      amountRaw: item.balanceRaw,
-      senderAddress: params?.funderAddress || agent.owner_address || 'external-sui-wallet',
-      recipientAddress: agent.identity_id,
-      txDigest: digest,
-      policyObjectId: agent.identity_id,
-    });
-  }
-
   return {
     status: 'success',
-    action: stagedSummary.some((s) => s.source === 'address_balance') ? 'receive_funds_v2' : 'receive_coin_v2',
+    action: staged.action,
     agentName: agent.name,
     identityId: agent.identity_id,
-    digest,
-    explorerUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
-    stagedCoins: stagedSummary,
+    digest: staged.digest!,
+    digests: staged.digests,
+    explorerUrl: staged.explorerUrl,
+    stagedCoins: staged.stagedCoins,
   };
 }
 
@@ -2426,12 +3052,44 @@ async function resolveZkWithdrawalContext(params: {
     }
   }
 
+  // Resolve exact `bagKey` stored in `staged_balances: bag::Bag` for `resolvedAsset.coinType`
+  let resolvedBagKey = resolvedAsset.coinType;
+  try {
+    const objRes = await client
+      .getObject({ objectId: agent.identity_id, include: { json: true } })
+      .catch(() => null);
+    const jsonObj = (objRes?.object?.json as Record<string, any>) || {};
+    const rawBagId =
+      jsonObj.staged_balances?.id?.id ||
+      jsonObj.staged_balances?.fields?.id?.id ||
+      jsonObj.staged_balances?.id ||
+      '';
+    const bagSize = Number(
+      jsonObj.staged_balances?.size ?? jsonObj.staged_balances?.fields?.size ?? 0
+    );
+    if (typeof rawBagId === 'string' && rawBagId.startsWith('0x') && bagSize > 0) {
+      const entries = await listStagedBalanceBagEntries(rawBagId);
+      const canonRes = await readCanonicalStagedBalanceMist(
+        agent.identity_id,
+        resolvedAsset.coinType,
+        packageId,
+        entries
+      );
+      if (canonRes.primaryBagKey) {
+        resolvedBagKey = canonRes.primaryBagKey;
+      }
+    }
+  } catch {
+    // fallback to resolvedAsset.coinType
+  }
+
   return {
     agent,
     identityId: agent.identity_id,
     recipient,
     resolvedSuinsRecipient,
     resolvedAsset,
+    resolvedBagKey,
     divisor,
     packageId,
     idHashLE,
@@ -2463,6 +3121,7 @@ async function appendStageAndWithdrawCalls(
     identityId,
     recipient,
     resolvedAsset,
+    resolvedBagKey,
     packageId,
     amountBase,
     policy,
@@ -2520,7 +3179,7 @@ async function appendStageAndWithdrawCalls(
     appendStageAssetCalls(tx, {
       identityId,
       coinType: resolvedAsset.coinType,
-      bagKey: resolvedAsset.coinType,
+      bagKey: resolvedBagKey,
       coinObjects: incomingSrc.coinObjects,
       addressBalanceMist: incomingSrc.addressBalanceMist,
       packageId,
@@ -2545,7 +3204,7 @@ async function appendStageAndWithdrawCalls(
       tx.pure.u64(amountBase),
       optSentCoin,
       tx.pure.address(recipient),
-      tx.pure.string(resolvedAsset.coinType),
+      tx.pure.string(resolvedBagKey),
       tx.object('0x6'),
     ],
   });
@@ -2822,88 +3481,90 @@ export async function withdrawWithIWalletZkProof(params: {
     });
   }
 
-  const tx = new Transaction();
-  const withdrawArgs = {
-    agentName: agent.name,
-    asset: params.asset,
-    amount: resolvedAmount,
-    amountInBaseUnits: params.amountInBaseUnits,
-    recipientAddress: recipient,
-    recipientSuinsName: resolvedSuinsRecipient || undefined,
-    autoAllowlist: params.autoAllowlist,
-  };
-  const {
-    withdrawnCoin,
-    identityId,
-    resolvedAsset,
-    amountBase,
-    divisor,
-    nonce,
-    intentHashBytes,
-    targetHolding,
-  } = params.clientProof
-    ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
-        ...withdrawArgs,
-        ...params.clientProof,
-      })
-    : await buildIWalletZkWithdrawalInTx(tx, withdrawArgs);
+  return withVaultMutationLock(agent.identity_id || agent.name, async () => {
+    const tx = new Transaction();
+    const withdrawArgs = {
+      agentName: agent.name,
+      asset: params.asset,
+      amount: resolvedAmount,
+      amountInBaseUnits: params.amountInBaseUnits,
+      recipientAddress: recipient,
+      recipientSuinsName: resolvedSuinsRecipient || undefined,
+      autoAllowlist: params.autoAllowlist,
+    };
+    const {
+      withdrawnCoin,
+      identityId,
+      resolvedAsset,
+      amountBase,
+      divisor,
+      nonce,
+      intentHashBytes,
+      targetHolding,
+    } = params.clientProof
+      ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
+          ...withdrawArgs,
+          ...params.clientProof,
+        })
+      : await buildIWalletZkWithdrawalInTx(tx, withdrawArgs);
 
-  tx.transferObjects([withdrawnCoin], tx.pure.address(recipient));
+    tx.transferObjects([withdrawnCoin], tx.pure.address(recipient));
 
-  const res = await sponsorAndSignTransaction(tx, {
-    include: {
-      effects: true,
-      events: true,
-    },
+    const res = await sponsorAndSignTransaction(tx, {
+      include: {
+        effects: true,
+        events: true,
+      },
+    });
+
+    if (res.$kind === 'FailedTransaction') {
+      throw new Error(
+        `iWallet ZK withdrawal failed on-chain: ${res.FailedTransaction.status.error?.message} (Vault available: ${targetHolding.totalRaw} base units)`
+      );
+    }
+
+    await client.waitForTransaction({ result: res });
+    const digest = res.Transaction.digest;
+    const explorerUrl = `https://suiscan.xyz/testnet/tx/${digest}`;
+    const humanFormatted = `${(Number(amountBase) / divisor).toFixed(4).replace(/\.?0+$/, '')} ${resolvedAsset.symbol}`;
+
+    await recordAssetTransferIfMissing({
+      direction: 'SEND',
+      assetSymbol: resolvedAsset.symbol,
+      coinType: resolvedAsset.coinType,
+      amountFormatted: humanFormatted,
+      amountRaw: amountBase,
+      senderAddress: identityId,
+      recipientAddress: recipient,
+      txDigest: digest,
+      policyObjectId: identityId,
+    });
+
+    return {
+      status: 'success' as const,
+      action: 'withdraw_with_proof_v2',
+      agent: agent.name,
+      suinsName: agent.suins_name || null,
+      identityId,
+      identityHashHex: agent.identity_hash_hex,
+      intentHashHex: '0x' + Buffer.from(intentHashBytes).toString('hex'),
+      nonceHex: '0x' + Buffer.from(nonce).toString('hex'),
+      digest,
+      explorerUrl,
+      suiscanUrl: explorerUrl,
+      direction: 'SEND' as const,
+      assetSymbol: resolvedAsset.symbol,
+      coinType: resolvedAsset.coinType,
+      amount: Number(amountBase),
+      amountRaw: amountBase.toString(),
+      amountFormatted: humanFormatted,
+      senderAddress: identityId,
+      recipientAddress: recipient,
+      recipientSuinsName: resolvedSuinsRecipient,
+      recipient,
+      policyObjectId: identityId,
+    };
   });
-
-  if (res.$kind === 'FailedTransaction') {
-    throw new Error(
-      `iWallet ZK withdrawal failed on-chain: ${res.FailedTransaction.status.error?.message} (Vault available: ${targetHolding.totalRaw} base units)`
-    );
-  }
-
-  await client.waitForTransaction({ result: res });
-  const digest = res.Transaction.digest;
-  const explorerUrl = `https://suiscan.xyz/testnet/tx/${digest}`;
-  const humanFormatted = `${(Number(amountBase) / divisor).toFixed(4).replace(/\.?0+$/, '')} ${resolvedAsset.symbol}`;
-
-  await recordAssetTransfer({
-    direction: 'SEND',
-    assetSymbol: resolvedAsset.symbol,
-    coinType: resolvedAsset.coinType,
-    amountFormatted: humanFormatted,
-    amountRaw: amountBase,
-    senderAddress: identityId,
-    recipientAddress: recipient,
-    txDigest: digest,
-    policyObjectId: identityId,
-  });
-
-  return {
-    status: 'success' as const,
-    action: 'withdraw_with_proof_v2',
-    agent: agent.name,
-    suinsName: agent.suins_name || null,
-    identityId,
-    identityHashHex: agent.identity_hash_hex,
-    intentHashHex: '0x' + Buffer.from(intentHashBytes).toString('hex'),
-    nonceHex: '0x' + Buffer.from(nonce).toString('hex'),
-    digest,
-    explorerUrl,
-    suiscanUrl: explorerUrl,
-    direction: 'SEND' as const,
-    assetSymbol: resolvedAsset.symbol,
-    coinType: resolvedAsset.coinType,
-    amount: Number(amountBase),
-    amountRaw: amountBase.toString(),
-    amountFormatted: humanFormatted,
-    senderAddress: identityId,
-    recipientAddress: recipient,
-    recipientSuinsName: resolvedSuinsRecipient,
-    recipient,
-    policyObjectId: identityId,
-  };
 }
 
 async function resolvedAssetDefaultAmount(asset?: string): Promise<number> {

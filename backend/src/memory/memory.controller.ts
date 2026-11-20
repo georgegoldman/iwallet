@@ -65,6 +65,30 @@ export class MemoryController {
     }
   }
 
+  @Post('ingest-file')
+  @HttpCode(200)
+  async ingestFile(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const fileName = String(body?.fileName || '').trim();
+      const content = typeof body?.content === 'string' ? body.content : '';
+      if (!fileName || !content.trim()) {
+        throw new HttpException(
+          { ok: false, error: 'fileName and non-empty text content are required.' },
+          400
+        );
+      }
+      const res = await this.memory.ingestUploadedDocument(user, { fileName, content });
+      return { ok: true, ...res };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
+  }
+
   @Post('search')
   @HttpCode(200)
   async searchMemory(@Body() body: Record<string, any>) {

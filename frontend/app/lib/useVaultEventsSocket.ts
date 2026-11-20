@@ -1,0 +1,286 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ensureBackendSessionToken } from './backendFetch';
+import { getBackendBaseUrl } from './googleAuth';
+
+export interface VaultBalanceSnapshotPayload {
+  hasIWallet: boolean;
+  identityId: string;
+  agentName: string | null;
+  suinsName: string | null;
+  owner: string | null;
+  userOwnerAddress: string | null;
+  identityHashHex: string | null;
+  objectType: string | null;
+  activePolicy: {
+    budgetCapMist: string;
+    budgetCapSui: number;
+    amountSpentMist: string;
+    amountSpentSui: number;
+    remainingMist: string;
+    allowRecipients: string[];
+    expirationMs: number;
+    isExpired: boolean;
+  } | null;
+  sui: {
+    symbol: 'SUI';
+    coinType: string;
+    balanceMist: string;
+    stagedMist: string;
+    receivingMist: string;
+    totalAvailableSui: number;
+    balanceSui: number;
+    formattedBalance: string;
+    coinObjectIds: string[];
+  };
+  usdc: {
+    symbol: 'USDC';
+    name: string;
+    coinType: string;
+    decimals: number;
+    balanceRaw: string;
+    stagedRaw: string;
+    receivingRaw: string;
+    balanceHuman: number;
+    stagedHuman: number;
+    receivingHuman: number;
+    balanceFormatted: string;
+    formattedBalance: string;
+    coinObjectIds: string[];
+  };
+  tokens: Array<{
+    symbol: string;
+    name: string;
+    coinType: string;
+    balanceRaw: string;
+    stagedRaw: string;
+    receivingRaw: string;
+    balanceFormatted: string;
+    coinObjectIds: string[];
+  }>;
+  updatedAt: string;
+}
+
+export interface VaultLiveSocketEvent {
+  kind: 'BAG_DEPOSIT' | 'BAG_WITHDRAW' | 'POLICY_UPDATED' | 'IDENTITY_CREATED';
+  moveEventName:
+    | 'VaultDepositEvent'
+    | 'AgentExecutionEvent'
+    | 'OwnerWithdrawEvent'
+    | 'PolicyUpdatedEvent'
+    | 'CoinPolicyUpdatedEvent'
+    | 'IdentityCreated';
+  identityId: string;
+  txDigest: string;
+  eventIndex: number;
+  checkpoint: string | null;
+  sender: string | null;
+  coinType: string | null;
+  symbol: string | null;
+  amountRaw: string | null;
+  amountFormatted: string | null;
+  counterparty: string | null;
+  budgetCapRaw: string | null;
+  expirationMs: number | null;
+  snapshot: VaultBalanceSnapshotPayload | null;
+  suiPriceUsd: number | null;
+  timestamp: string;
+}
+
+export interface UseVaultEventsSocketOptions {
+  enabled: boolean;
+  identityId: string | null;
+  onSnapshot?: (snapshot: VaultBalanceSnapshotPayload) => void;
+  onVaultEvent?: (event: VaultLiveSocketEvent) => void;
+}
+
+function resolveBackendWebSocketBaseUrl(): string {
+  const httpBase = getBackendBaseUrl().replace(/\/$/, '');
+  if (httpBase.startsWith('https://')) {
+    return `wss://${httpBase.slice('https://'.length)}`;
+  }
+  if (httpBase.startsWith('http://')) {
+    return `ws://${httpBase.slice('http://'.length)}`;
+  }
+  return 'ws://localhost:3001';
+}
+
+export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
+  const { enabled, identityId } = options;
+  const [isConnected, setIsConnected] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const onSnapshotRef = useRef(options.onSnapshot);
+  const onVaultEventRef = useRef(options.onVaultEvent);
+  const latestIdentityRef = useRef<string | null>(identityId);
+
+  onSnapshotRef.current = options.onSnapshot;
+  onVaultEventRef.current = options.onVaultEvent;
+  latestIdentityRef.current = identityId;
+
+  const nudgeVaultStaging = useCallback((overrideIdentityId?: string) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'nudge_stage',
+        identityId: overrideIdentityId || latestIdentityRef.current || undefined,
+      })
+    );
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !enabled || !identityId) {
+      setIsConnected(false);
+      return;
+    }
+
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
+
+    const clearTimers = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+
+    const connect = async () => {
+      if (disposed) return;
+      clearTimers();
+
+      const token = await ensureBackendSessionToken(getBackendBaseUrl()).catch(() => null);
+      if (disposed) return;
+      if (!token) {
+        const waitMs = Math.min(15_000, 2_000 * Math.pow(1.6, attempt++));
+        reconnectTimer = setTimeout(() => void connect(), waitMs);
+        return;
+      }
+
+      const wsBase = resolveBackendWebSocketBaseUrl();
+      const qs = new URLSearchParams({ token });
+      if (latestIdentityRef.current) {
+        qs.set('identityId', latestIdentityRef.current);
+      }
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(`${wsBase}/ws/vault-events?${qs.toString()}`);
+      } catch {
+        const waitMs = Math.min(20_000, 2_000 * Math.pow(1.6, attempt++));
+        reconnectTimer = setTimeout(() => void connect(), waitMs);
+        return;
+      }
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed) {
+          ws.close();
+          return;
+        }
+        attempt = 0;
+        setIsConnected(true);
+        if (latestIdentityRef.current) {
+          ws.send(
+            JSON.stringify({
+              type: 'watch_vault',
+              identityId: latestIdentityRef.current,
+            })
+          );
+        }
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (evt) => {
+        if (disposed || typeof evt.data !== 'string') return;
+        try {
+          const msg = JSON.parse(evt.data);
+          if (
+            (msg.type === 'vault_connected' || msg.type === 'vault_snapshot') &&
+            msg.snapshot &&
+            typeof msg.snapshot === 'object'
+          ) {
+            onSnapshotRef.current?.(msg.snapshot as VaultBalanceSnapshotPayload);
+          } else if (msg.type === 'vault_event' && msg.event && typeof msg.event === 'object') {
+            const eventPayload = msg.event as VaultLiveSocketEvent;
+            if (eventPayload.snapshot) {
+              onSnapshotRef.current?.(eventPayload.snapshot);
+            }
+            onVaultEventRef.current?.(eventPayload);
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      };
+
+      ws.onclose = () => {
+        setIsConnected(false);
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (disposed) return;
+        const waitMs = Math.min(20_000, 1_500 * Math.pow(1.7, attempt++));
+        reconnectTimer = setTimeout(() => void connect(), waitMs);
+      };
+
+      ws.onerror = () => {
+        // handled in onclose
+      };
+    };
+
+    void connect();
+
+    const handleResume = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const cur = wsRef.current;
+      if (!cur || cur.readyState === WebSocket.CLOSED) {
+        attempt = 0;
+        void connect();
+      } else if (cur.readyState === WebSocket.OPEN && latestIdentityRef.current) {
+        cur.send(
+          JSON.stringify({
+            type: 'nudge_stage',
+            identityId: latestIdentityRef.current,
+          })
+        );
+      }
+    };
+
+    window.addEventListener('online', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('online', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+      clearTimers();
+      if (wsRef.current) {
+        try {
+          wsRef.current.close(1000, 'Component unmounted');
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+      setIsConnected(false);
+    };
+  }, [enabled, identityId]);
+
+  return {
+    isConnected,
+    nudgeVaultStaging,
+  };
+}

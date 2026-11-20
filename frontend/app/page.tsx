@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import LandingEnergyMorph, { VolumetricSmokeBackdrop } from './components/LandingEnergyMorph';
 import TransactStudio from './components/TransactStudio';
-import { getStoredGoogleSession, startGoogleOAuthRedirect } from './lib/googleAuth';
+import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
   const [isMobile, setIsMobile] = useState(false);
@@ -75,19 +75,6 @@ export default function RootPage() {
   if (authState === 'authenticated') {
     return <TransactStudio initialView="hub" />;
   }
-
-  const startGoogleSignIn = async () => {
-    const session = getStoredGoogleSession();
-    if (session) {
-      setAuthState('authenticated');
-      return;
-    }
-    try {
-      await startGoogleOAuthRedirect();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   return (
     <div
@@ -187,12 +174,11 @@ export default function RootPage() {
         }}
       >
         <div
-          onClick={startGoogleSignIn}
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            cursor: 'pointer',
+            cursor: 'default',
             background: 'rgba(255, 255, 255, 0.13)',
             border: '1px solid rgba(255, 255, 255, 0.28)',
             padding: '8px 16px',
@@ -201,7 +187,6 @@ export default function RootPage() {
             WebkitBackdropFilter: 'blur(18px)',
             boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
           }}
-          title="Start transacting"
         >
           <svg
             width="18"
@@ -223,7 +208,10 @@ export default function RootPage() {
           </span>
         </div>
 
-        <div className="luma-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div
+          className="luma-header-actions"
+          style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 8 : 10 }}
+        >
           <Link
             href="/doc"
             className="luma-docs-pill"
@@ -231,7 +219,7 @@ export default function RootPage() {
               background: 'rgba(15, 23, 42, 0.24)',
               border: '1px solid rgba(255, 255, 255, 0.22)',
               color: '#fff7ed',
-              padding: '10px 16px',
+              padding: isMobile ? '9px 13px' : '10px 16px',
               borderRadius: 999,
               fontSize: 13,
               fontWeight: 500,
@@ -243,26 +231,45 @@ export default function RootPage() {
           >
             Docs
           </Link>
-          <button
-            type="button"
-            className="luma-start-btn"
-            onClick={startGoogleSignIn}
+          <Link
+            href="/login"
             style={{
-              background: 'rgba(255, 255, 255, 0.16)',
-              border: '1px solid rgba(255, 255, 255, 0.38)',
-              color: '#ffffff',
-              padding: '10px 22px',
+              background: 'rgba(255, 255, 255, 0.12)',
+              border: '1px solid rgba(255, 255, 255, 0.28)',
+              color: '#fff7ed',
+              padding: isMobile ? '8px 13px' : '10px 18px',
               borderRadius: 999,
-              fontSize: 13,
+              fontSize: isMobile ? 12 : 13,
               fontWeight: 500,
-              cursor: 'pointer',
+              textDecoration: 'none',
+              whiteSpace: 'nowrap',
               backdropFilter: 'blur(18px)',
               WebkitBackdropFilter: 'blur(18px)',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.25)',
+              boxShadow: '0 8px 20px rgba(0, 0, 0, 0.18)',
+              transition: 'background 0.16s ease, border-color 0.16s ease',
             }}
           >
-            Start transacting
-          </button>
+            Log in
+          </Link>
+          <Link
+            href="/signup"
+            className="luma-start-btn"
+            style={{
+              background: 'rgba(255, 247, 237, 0.94)',
+              border: '1px solid rgba(255, 255, 255, 0.85)',
+              color: '#1c0902',
+              padding: isMobile ? '8px 14px' : '10px 20px',
+              borderRadius: 999,
+              fontSize: isMobile ? 12 : 13,
+              fontWeight: 600,
+              textDecoration: 'none',
+              whiteSpace: 'nowrap',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+              transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+            }}
+          >
+            Sign up
+          </Link>
         </div>
       </header>
 
@@ -308,7 +315,7 @@ export default function RootPage() {
               marginTop: 12,
             }}
           >
-            <LandingEnergyMorph size={isMobile ? 185 : 230} onClick={startGoogleSignIn} />
+            <LandingEnergyMorph size={isMobile ? 185 : 230} interactivePlayful />
           </div>
         </div>
       </main>

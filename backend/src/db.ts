@@ -435,6 +435,32 @@ export async function recordAssetTransfer(params: {
   );
 }
 
+/**
+ * Idempotent variant of `recordAssetTransfer` deduplicated by
+ * `(tx_digest, direction, asset_symbol, recipient_address)` so on-chain Move event
+ * listeners and direct API callers never insert duplicate transfer ledger rows.
+ */
+export async function recordAssetTransferIfMissing(
+  params: Parameters<typeof recordAssetTransfer>[0]
+): Promise<boolean> {
+  const digest = (params.txDigest || '').trim();
+  if (digest) {
+    const existing = await sb
+      .from('asset_transfers')
+      .select('id')
+      .eq('tx_digest', digest)
+      .eq('direction', params.direction)
+      .eq('asset_symbol', params.assetSymbol.toUpperCase())
+      .ilike('recipient_address', likeEscape(params.recipientAddress.trim()))
+      .limit(1);
+    if (!existing.error && Array.isArray(existing.data) && existing.data.length > 0) {
+      return false;
+    }
+  }
+  await recordAssetTransfer(params);
+  return true;
+}
+
 export async function getRecentAssetTransfers(
   limit: number = 25,
   identityOrAddress?: string
@@ -591,6 +617,79 @@ export async function getAllIWalletUserAgents(): Promise<IWalletUserAgentRecord[
     await sb.from('iwallet_user_agents').select('*').order('id', { ascending: false }).limit(100),
     'getAllIWalletUserAgents'
   ) || []) as IWalletUserAgentRecord[];
+}
+
+export interface ActiveVaultIdentityDescriptor {
+  identityId: string;
+  userAddress: string | null;
+  agentName: string | null;
+  suinsName: string | null;
+  authorizedGmail: string | null;
+}
+
+/**
+ * Paginates `iwallet_user_agents` and `user_records` without a 100-row cap to return all
+ * known on-chain `IIdentityV2` vault IDs and their owner metadata for background monitoring.
+ */
+export async function listAllActiveVaultIdentities(): Promise<ActiveVaultIdentityDescriptor[]> {
+  const byId = new Map<string, ActiveVaultIdentityDescriptor>();
+  const pageSize = 500;
+
+  for (let page = 0; page < 20; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const res = await sb
+      .from('iwallet_user_agents')
+      .select('identity_id, user_address, agent_name, suins_name, authorized_gmail')
+      .order('id', { ascending: false })
+      .range(from, to);
+    if (res.error || !Array.isArray(res.data) || res.data.length === 0) break;
+    for (const row of res.data as Array<Record<string, any>>) {
+      const id = String(row.identity_id || '').trim();
+      if (!/^0x[0-9a-fA-F]{16,}$/.test(id)) continue;
+      const key = id.toLowerCase();
+      const prev = byId.get(key);
+      byId.set(key, {
+        identityId: prev?.identityId || id,
+        userAddress: prev?.userAddress || (row.user_address ? String(row.user_address).trim().toLowerCase() : null),
+        agentName: prev?.agentName || (row.agent_name ? String(row.agent_name).trim() : null),
+        suinsName: prev?.suinsName || (row.suins_name ? String(row.suins_name).trim().toLowerCase() : null),
+        authorizedGmail:
+          prev?.authorizedGmail ||
+          (row.authorized_gmail ? String(row.authorized_gmail).trim().toLowerCase() : null),
+      });
+    }
+    if (res.data.length < pageSize) break;
+  }
+
+  for (let page = 0; page < 20; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const res = await sb
+      .from('user_records')
+      .select('user_address, gmail_email, iwallet_agent_name, iwallet_identity_id, iwallet_suins_name')
+      .not('iwallet_identity_id', 'is', null)
+      .range(from, to);
+    if (res.error || !Array.isArray(res.data) || res.data.length === 0) break;
+    for (const row of res.data as Array<Record<string, any>>) {
+      const id = String(row.iwallet_identity_id || '').trim();
+      if (!/^0x[0-9a-fA-F]{16,}$/.test(id)) continue;
+      const key = id.toLowerCase();
+      const prev = byId.get(key);
+      byId.set(key, {
+        identityId: prev?.identityId || id,
+        userAddress: prev?.userAddress || (row.user_address ? String(row.user_address).trim().toLowerCase() : null),
+        agentName: prev?.agentName || (row.iwallet_agent_name ? String(row.iwallet_agent_name).trim() : null),
+        suinsName:
+          prev?.suinsName || (row.iwallet_suins_name ? String(row.iwallet_suins_name).trim().toLowerCase() : null),
+        authorizedGmail:
+          prev?.authorizedGmail || (row.gmail_email ? String(row.gmail_email).trim().toLowerCase() : null),
+      });
+    }
+    if (res.data.length < pageSize) break;
+  }
+
+  return Array.from(byId.values());
 }
 
 export async function deleteProtocolObjectKeys(keys: string[]): Promise<void> {

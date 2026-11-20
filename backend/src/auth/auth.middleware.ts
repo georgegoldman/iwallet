@@ -1,17 +1,19 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { AuthService } from './auth.service.js';
+import { extractRequestSessionToken, type AuthService } from './auth.service.js';
 import { runAsUser } from './user-context.js';
 
 /**
- * Verifies `Authorization: Bearer <backend session token>` (if present; issued by /auth/*) and runs the rest of the request
- * inside the user's AsyncLocalStorage context. Invalid tokens do not fail here: the request simply
- * continues unauthenticated and AuthGuard rejects it on protected routes.
+ * Verifies `Authorization: Bearer <backend session token>` or the `HttpOnly` `iwallet_session`
+ * cookie (issued by /auth/*) and runs the rest of the request inside the user's AsyncLocalStorage
+ * context. Invalid/revoked tokens do not throw here: AuthGuard rejects protected routes cleanly.
  */
 export function createAuthMiddleware(auth: AuthService) {
   return async (req: Request & { authError?: string; user?: unknown }, _res: Response, next: NextFunction) => {
-    const header = req.headers.authorization || '';
-    if (!header.toLowerCase().startsWith('bearer ')) return next();
-    const token = header.slice(7).trim();
+    const token = extractRequestSessionToken({
+      authorization: req.headers.authorization,
+      cookie: req.headers.cookie,
+    });
+    if (!token) return next();
     try {
       const verified = await auth.verifySession(token);
       const user =

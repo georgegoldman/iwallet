@@ -54,16 +54,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             background: rgba(255, 138, 43, 0.35);
             border-radius: 999px;
           }
-          @media (max-width: 640px) {
-            .luma-header {
-              padding: 14px 16px !important;
-            }
-            .luma-landing-main {
-              padding: 0 18px calc(20px + env(safe-area-inset-bottom, 0px)) !important;
-            }
-            .luma-main {
-              padding: 8px 14px calc(18px + env(safe-area-inset-bottom, 0px)) !important;
-            }
+          .luma-modal-card {
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 247, 237, 0.16) transparent;
+          }
+          .luma-modal-card::-webkit-scrollbar {
+            width: 5px;
+          }
+          .luma-modal-card::-webkit-scrollbar-thumb {
+            background: rgba(255, 247, 237, 0.16);
+            border-radius: 999px;
+          }
+          @media (max-width: 768px) {
             .luma-drawer {
               top: 66px !important;
               left: 12px !important;
@@ -73,6 +75,41 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               max-height: calc(100dvh - 82px) !important;
               padding: 16px !important;
               overflow-y: auto !important;
+            }
+          }
+          @media (max-width: 640px) {
+            .luma-header {
+              padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 12px !important;
+              gap: 8px !important;
+            }
+            .luma-landing-main {
+              padding: 0 18px calc(20px + env(safe-area-inset-bottom, 0px)) !important;
+            }
+            .luma-main {
+              padding: 6px 12px calc(14px + env(safe-area-inset-bottom, 0px)) !important;
+            }
+            .iwallet-settings-scroll {
+              padding-bottom: calc(34px + env(safe-area-inset-bottom, 0px)) !important;
+            }
+            .luma-modal-overlay {
+              padding: 12px !important;
+              align-items: flex-end !important;
+            }
+            .luma-modal-card {
+              width: 100% !important;
+              max-width: calc(100vw - 24px) !important;
+              max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px)) !important;
+              padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px)) !important;
+              border-radius: 22px !important;
+              overflow-y: auto !important;
+            }
+            /* Prevent iOS Safari auto-zoom on form field focus */
+            .luma-composer input,
+            .iwallet-settings-scroll input:not([type="checkbox"]):not([type="file"]),
+            .iwallet-settings-scroll select,
+            .luma-modal-card input:not([type="checkbox"]):not([type="file"]),
+            .luma-modal-card select {
+              font-size: 16px !important;
             }
             .luma-receipt-card {
               padding: 12px 13px !important;
@@ -85,13 +122,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               grid-template-columns: 1fr !important;
             }
             .luma-composer {
-              padding: 13px 14px 10px !important;
-              border-radius: 22px !important;
-              gap: 14px !important;
+              padding: 14px 14px 12px !important;
+              border-radius: 24px !important;
+              gap: 12px !important;
             }
             .luma-header-actions {
               gap: 6px !important;
-              flex-shrink: 0 !important;
+              flex-shrink: 1 !important;
+              min-width: 0 !important;
             }
             .luma-docs-pill {
               padding: 7px 11px !important;
@@ -101,6 +139,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               padding: 8px 13px !important;
               font-size: 12px !important;
               white-space: nowrap !important;
+            }
+          }
+          @media (max-width: 390px) {
+            .luma-composer-icon-btn {
+              width: 44px !important;
+              height: 44px !important;
+            }
+            .luma-composer-mic-btn {
+              width: 46px !important;
+              height: 46px !important;
             }
           }
         `}</style>

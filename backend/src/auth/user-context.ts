@@ -24,7 +24,7 @@ export interface AuthUser {
   agentId?: string;
   agentName?: string;
   /** How the principal proved its identity */
-  method?: 'google' | 'agent-zk';
+  method?: 'google' | 'apple' | 'agent-zk';
 }
 
 const storage = new AsyncLocalStorage<AuthUser>();

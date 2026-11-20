@@ -13,7 +13,7 @@ import {
   type Session as GeminiLiveSession,
 } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
-import { AuthService } from '../auth/auth.service.js';
+import { AuthService, extractRequestSessionToken } from '../auth/auth.service.js';
 import { runAsUser, type AuthUser } from '../auth/user-context.js';
 import {
   AgentService,
@@ -32,11 +32,20 @@ const DEFAULT_FALLBACK_LIVE_MODELS = [
 
 const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 
+export interface GeminiLiveTurnContent {
+  role: 'user' | 'model';
+  parts: Array<{ text: string }>;
+}
+
 export interface GeminiLiveSessionLike {
   sendRealtimeInput(params: {
     audio?: { data: string; mimeType: string };
     audioStreamEnd?: boolean;
     text?: string;
+  }): void;
+  sendClientContent?(params: {
+    turns?: GeminiLiveTurnContent[];
+    turnComplete?: boolean;
   }): void;
   sendToolResponse(params: {
     functionResponses: Array<{
@@ -46,6 +55,45 @@ export interface GeminiLiveSessionLike {
     }>;
   }): void;
   close(): void;
+}
+
+/**
+ * Formats recent SQL/Studio conversation history into clean alternating Gemini `user` / `model`
+ * turns suitable for `session.sendClientContent({ turns, turnComplete: false })` upon connect,
+ * giving Gemini Live native multi-turn recall of prior text and voice sessions.
+ */
+export function buildGeminiLiveSeedTurns(
+  history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  maxTurns = 10
+): GeminiLiveTurnContent[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const merged: GeminiLiveTurnContent[] = [];
+
+  for (const item of history.slice(-Math.max(2, maxTurns * 2))) {
+    const raw = String(item?.content || '').trim();
+    if (!raw) continue;
+    const sanitized = sanitizeForSpeech(raw).slice(0, 320).trim();
+    if (!sanitized) continue;
+    const role: 'user' | 'model' = item.role === 'user' ? 'user' : 'model';
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts[0] = {
+        text: `${prev.parts[0]?.text || ''} ${sanitized}`.trim().slice(0, 360),
+      };
+    } else {
+      merged.push({
+        role,
+        parts: [{ text: sanitized }],
+      });
+    }
+  }
+
+  // Ensure seeded multi-turn history starts on a `user` turn for strict Gemini turn ordering
+  while (merged.length > 0 && merged[0]?.role !== 'user') {
+    merged.shift();
+  }
+
+  return merged.slice(-maxTurns);
 }
 
 export interface ClientSocketLike {
@@ -153,6 +201,19 @@ export class LiveVoiceSessionBridge {
 
   attachGeminiSession(session: GeminiLiveSessionLike, modelUsed: string, voiceName: string): void {
     this.geminiSession = session;
+    if (this.conversationHistory.length > 0 && typeof session.sendClientContent === 'function') {
+      const geminiTurns = buildGeminiLiveSeedTurns(this.conversationHistory, 10);
+      if (geminiTurns.length > 0) {
+        try {
+          session.sendClientContent({
+            turns: geminiTurns,
+            turnComplete: false,
+          });
+        } catch {
+          // Non-fatal if preview model ignores initial clientContent seeding
+        }
+      }
+    }
     this.sendToClient({
       type: 'session_ready',
       model: modelUsed,
@@ -732,11 +793,12 @@ export class LiveVoiceService implements OnModuleDestroy {
       return;
     }
 
-    const headerAuth = req.headers.authorization || '';
-    const bearerToken = headerAuth.toLowerCase().startsWith('bearer ')
-      ? headerAuth.slice(7).trim()
-      : '';
-    const token = (parsedUrl.searchParams.get('token') || bearerToken || '').trim();
+    const headerOrCookieToken =
+      extractRequestSessionToken({
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+      }) || '';
+    const token = (parsedUrl.searchParams.get('token') || headerOrCookieToken || '').trim();
 
     if (!token) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -866,14 +928,14 @@ export class LiveVoiceService implements OnModuleDestroy {
               {
                 name: 'execute_iwallet_action',
                 description:
-                  'Delegates ANY iWallet operation, balance/address check, token transfer, @username confirmation ("yes"/"no"), past transaction lookup, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
+                  'Delegates ANY iWallet operation, balance/address check, real-time SUI market price, Sui DEX/DeFi market monitoring & technical analysis (RSI/MACD/support/resistance), live DEX swap or NFT trade tape inspection, Sui NFT floor/collection analysis, token transfer, @username confirmation ("yes"/"no"), past transaction lookup, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
                 parameters: {
                   type: Type.OBJECT,
                   properties: {
                     request: {
                       type: Type.STRING,
                       description:
-                        'Exact natural-language English command or question from the user (e.g. "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
+                        'Exact natural-language English command or question from the user (e.g. "what is the realtime SUI price?", "how much is my SUI worth in USD?", "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
                     },
                   },
                   required: ['request'],

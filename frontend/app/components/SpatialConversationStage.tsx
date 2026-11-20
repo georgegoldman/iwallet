@@ -149,6 +149,18 @@ export default function SpatialConversationStage({
 }: SpatialConversationStageProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const userScrolledUpRef = useRef(false);
+  const [hoveredTurnKey, setHoveredTurnKey] = useState<string | null>(null);
+  const [tappedTurnKey, setTappedTurnKey] = useState<string | null>(null);
+
+  const handleTurnTapToggle = (turnKey: string, e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('a, button, input, textarea, [role="button"]')) return;
+    if (typeof window !== 'undefined') {
+      const selectedText = window.getSelection?.()?.toString().trim();
+      if (selectedText) return;
+    }
+    setTappedTurnKey((prev) => (prev === turnKey ? null : turnKey));
+  };
 
   const hasConversationContent =
     messages.length > 0 ||
@@ -160,8 +172,7 @@ export default function SpatialConversationStage({
     hasConversationContent ||
     aiState !== 'idle' ||
     isLiveActive ||
-    isStandbyWake ||
-    isLiveConnecting;
+    isStandbyWake;
 
   const scrollToLatestSmooth = () => {
     const el = scrollRef.current;
@@ -275,8 +286,8 @@ export default function SpatialConversationStage({
             {liveError
               ? liveError
               : liveAvailable === false
-                ? 'Set GEMINI_API_KEY in backend/.env to enable hands-free Gemini Live voice'
-                : 'Hands-free Gemini Live ready — speak anytime'}
+                ? 'Voice mode is temporarily unavailable — type below anytime'
+                : "Tap the mic or type below whenever you're ready"}
           </div>
         </div>
       )}
@@ -319,8 +330,10 @@ export default function SpatialConversationStage({
         >
           {messages.map((msg, idx) => {
             const isUser = msg.role === 'user';
+            const turnKey = msg.id || `${msg.role}-${idx}`;
             const timeLabel = msg.timestamp || 'EARLIER';
-            const timePrefix = `${timeLabel} — `;
+            const isTimestampVisible =
+              hoveredTurnKey === turnKey || tappedTurnKey === turnKey;
             const isLatestAgentMsg =
               !isUser &&
               idx === messages.length - 1 &&
@@ -334,7 +347,16 @@ export default function SpatialConversationStage({
 
             return (
               <div
-                key={msg.id || `${msg.role}-${idx}`}
+                key={turnKey}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHoveredTurnKey(turnKey);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') {
+                    setHoveredTurnKey((prev) => (prev === turnKey ? null : prev));
+                  }
+                }}
+                onClick={(e) => handleTurnTapToggle(turnKey, e)}
                 style={{
                   alignSelf: isUser ? 'flex-end' : 'flex-start',
                   maxWidth: isMobile ? '88%' : isUser ? '50%' : '56%',
@@ -342,7 +364,8 @@ export default function SpatialConversationStage({
                   flexDirection: 'column',
                   alignItems: isUser ? 'flex-end' : 'flex-start',
                   textAlign: isUser ? 'right' : 'left',
-                  gap: 7,
+                  gap: 6,
+                  cursor: 'pointer',
                   animation: 'spatialTurnSlideUp 0.52s cubic-bezier(0.22, 1, 0.36, 1) both',
                 }}
               >
@@ -357,7 +380,7 @@ export default function SpatialConversationStage({
                     textTransform: 'uppercase',
                   }}
                 >
-                  {isUser ? `${timePrefix}YOU` : `${timePrefix}${cleanAgentLabel}`}
+                  {isUser ? 'YOU' : cleanAgentLabel}
                 </div>
 
                 <div
@@ -396,151 +419,280 @@ export default function SpatialConversationStage({
                     {renderedReceipts}
                   </div>
                 )}
+
+                <div
+                  aria-hidden={!isTimestampVisible}
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.1em',
+                    color: isUser
+                      ? 'rgba(255, 247, 237, 0.48)'
+                      : 'rgba(253, 186, 116, 0.68)',
+                    textTransform: 'uppercase',
+                    opacity: isTimestampVisible ? 1 : 0,
+                    maxHeight: isTimestampVisible ? 18 : 0,
+                    marginTop: isTimestampVisible ? 1 : -4,
+                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                    overflow: 'hidden',
+                    transition:
+                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {timeLabel}
+                </div>
               </div>
             );
           })}
 
           {/* LIVE USER SPOKEN WORDS ON THE RIGHT END (Shown only once actual words are spoken) */}
-          {showLiveUserTurn && (
-            <div
-              style={{
-                alignSelf: 'flex-end',
-                maxWidth: isMobile ? '88%' : '52%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-end',
-                textAlign: 'right',
-                gap: 7,
-                animation: 'spatialTurnSlideUp 0.48s cubic-bezier(0.22, 1, 0.36, 1) both',
-              }}
-            >
+          {showLiveUserTurn && (() => {
+            const liveUserKey = '__live_user__';
+            const isTimestampVisible =
+              hoveredTurnKey === liveUserKey || tappedTurnKey === liveUserKey;
+            return (
               <div
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHoveredTurnKey(liveUserKey);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') {
+                    setHoveredTurnKey((prev) => (prev === liveUserKey ? null : prev));
+                  }
+                }}
+                onClick={(e) => handleTurnTapToggle(liveUserKey, e)}
                 style={{
-                  fontSize: 10.5,
-                  fontFamily: 'monospace',
-                  letterSpacing: '0.12em',
-                  color: 'rgba(255, 255, 255, 0.66)',
-                  textTransform: 'uppercase',
+                  alignSelf: 'flex-end',
+                  maxWidth: isMobile ? '88%' : '52%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-end',
+                  textAlign: 'right',
+                  gap: 6,
+                  cursor: 'pointer',
+                  animation: 'spatialTurnSlideUp 0.48s cubic-bezier(0.22, 1, 0.36, 1) both',
                 }}
               >
-                {liveClockLabel} — YOU
-              </div>
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.12em',
+                    color: 'rgba(255, 255, 255, 0.66)',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  YOU
+                </div>
 
-              <div
-                style={{
-                  fontSize: isMobile ? 16 : 19,
-                  fontWeight: 440,
-                  lineHeight: 1.48,
-                  letterSpacing: '-0.012em',
-                  color: '#ffffff',
-                  wordBreak: 'break-word',
-                  overflowWrap: 'anywhere',
-                  textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
-                }}
-              >
-                {cleanSpatialProse(liveTranscript)}
+                <div
+                  style={{
+                    fontSize: isMobile ? 16 : 19,
+                    fontWeight: 440,
+                    lineHeight: 1.48,
+                    letterSpacing: '-0.012em',
+                    color: '#ffffff',
+                    wordBreak: 'break-word',
+                    overflowWrap: 'anywhere',
+                    textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
+                  }}
+                >
+                  {cleanSpatialProse(liveTranscript)}
+                </div>
+
+                <div
+                  aria-hidden={!isTimestampVisible}
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.1em',
+                    color: 'rgba(255, 247, 237, 0.5)',
+                    textTransform: 'uppercase',
+                    opacity: isTimestampVisible ? 1 : 0,
+                    maxHeight: isTimestampVisible ? 18 : 0,
+                    marginTop: isTimestampVisible ? 1 : -4,
+                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                    overflow: 'hidden',
+                    transition:
+                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {liveClockLabel}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* THINKING / TOOL EVALUATION INDICATOR ON THE LEFT END */}
-          {showThinkingTurn && (
-            <div
-              style={{
-                alignSelf: 'flex-start',
-                maxWidth: isMobile ? '88%' : '54%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-start',
-                textAlign: 'left',
-                gap: 8,
-                animation: 'spatialTurnSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both',
-              }}
-            >
+          {showThinkingTurn && (() => {
+            const thinkingKey = '__live_thinking__';
+            const isTimestampVisible =
+              hoveredTurnKey === thinkingKey || tappedTurnKey === thinkingKey;
+            return (
               <div
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHoveredTurnKey(thinkingKey);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') {
+                    setHoveredTurnKey((prev) => (prev === thinkingKey ? null : prev));
+                  }
+                }}
+                onClick={(e) => handleTurnTapToggle(thinkingKey, e)}
                 style={{
-                  fontSize: 10.5,
-                  fontFamily: 'monospace',
-                  letterSpacing: '0.12em',
-                  color: 'rgba(253, 186, 116, 0.78)',
-                  textTransform: 'uppercase',
+                  alignSelf: 'flex-start',
+                  maxWidth: isMobile ? '88%' : '54%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  textAlign: 'left',
+                  gap: 6,
+                  cursor: 'pointer',
+                  animation: 'spatialTurnSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both',
                 }}
               >
-                {liveClockLabel} — {cleanAgentLabel}
-              </div>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 9,
-                  fontSize: 14,
-                  color: 'rgba(255, 247, 237, 0.80)',
-                  lineHeight: 1.45,
-                }}
-              >
-                <span
+                <div
                   style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: '50%',
-                    background: '#fbbf24',
-                    boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
-                    animation: 'spatialPulseDot 1.1s ease-in-out infinite',
-                    flexShrink: 0,
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.12em',
+                    color: 'rgba(253, 186, 116, 0.78)',
+                    textTransform: 'uppercase',
                   }}
-                />
-                <span>{voiceStatus || 'Checking on-chain state & evaluating tools…'}</span>
+                >
+                  {cleanAgentLabel}
+                </div>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 9,
+                    fontSize: 14,
+                    color: 'rgba(255, 247, 237, 0.80)',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      background: '#fbbf24',
+                      boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
+                      animation: 'spatialPulseDot 1.1s ease-in-out infinite',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{voiceStatus || 'Working on it…'}</span>
+                </div>
+                <div
+                  aria-hidden={!isTimestampVisible}
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.1em',
+                    color: 'rgba(253, 186, 116, 0.68)',
+                    textTransform: 'uppercase',
+                    opacity: isTimestampVisible ? 1 : 0,
+                    maxHeight: isTimestampVisible ? 18 : 0,
+                    marginTop: isTimestampVisible ? 1 : -4,
+                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                    overflow: 'hidden',
+                    transition:
+                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {liveClockLabel}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* LIVE STREAMING AI RESPONSE ON THE LEFT END (Gemini Live real-time caption stream) */}
-          {showStreamingAgentTurn && (
-            <div
-              style={{
-                alignSelf: 'flex-start',
-                maxWidth: isMobile ? '88%' : '56%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-start',
-                textAlign: 'left',
-                gap: 7,
-                animation: 'spatialTurnSlideUp 0.48s cubic-bezier(0.22, 1, 0.36, 1) both',
-              }}
-            >
+          {showStreamingAgentTurn && (() => {
+            const streamingKey = '__live_streaming__';
+            const isTimestampVisible =
+              hoveredTurnKey === streamingKey || tappedTurnKey === streamingKey;
+            return (
               <div
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHoveredTurnKey(streamingKey);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse') {
+                    setHoveredTurnKey((prev) => (prev === streamingKey ? null : prev));
+                  }
+                }}
+                onClick={(e) => handleTurnTapToggle(streamingKey, e)}
                 style={{
-                  fontSize: 10.5,
-                  fontFamily: 'monospace',
-                  letterSpacing: '0.12em',
-                  color: 'rgba(253, 186, 116, 0.82)',
-                  textTransform: 'uppercase',
+                  alignSelf: 'flex-start',
+                  maxWidth: isMobile ? '88%' : '56%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  textAlign: 'left',
+                  gap: 6,
+                  cursor: 'pointer',
+                  animation: 'spatialTurnSlideUp 0.48s cubic-bezier(0.22, 1, 0.36, 1) both',
                 }}
               >
-                {liveClockLabel} — {cleanAgentLabel}
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.12em',
+                    color: 'rgba(253, 186, 116, 0.82)',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  {cleanAgentLabel}
+                </div>
+                <div
+                  style={{
+                    fontSize: isMobile ? 16 : 19,
+                    fontWeight: 420,
+                    lineHeight: 1.48,
+                    letterSpacing: '-0.012em',
+                    color: '#fff7ed',
+                    wordBreak: 'break-word',
+                    overflowWrap: 'anywhere',
+                    whiteSpace: 'pre-line',
+                    textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
+                  }}
+                >
+                  <ProgressiveSpelledText
+                    text={liveOutputText}
+                    animate={true}
+                    isStreaming={true}
+                    onTick={scrollToLatestSmooth}
+                  />
+                </div>
+                <div
+                  aria-hidden={!isTimestampVisible}
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    letterSpacing: '0.1em',
+                    color: 'rgba(253, 186, 116, 0.68)',
+                    textTransform: 'uppercase',
+                    opacity: isTimestampVisible ? 1 : 0,
+                    maxHeight: isTimestampVisible ? 18 : 0,
+                    marginTop: isTimestampVisible ? 1 : -4,
+                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                    overflow: 'hidden',
+                    transition:
+                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {liveClockLabel}
+                </div>
               </div>
-              <div
-                style={{
-                  fontSize: isMobile ? 16 : 19,
-                  fontWeight: 420,
-                  lineHeight: 1.48,
-                  letterSpacing: '-0.012em',
-                  color: '#fff7ed',
-                  wordBreak: 'break-word',
-                  overflowWrap: 'anywhere',
-                  whiteSpace: 'pre-line',
-                  textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
-                }}
-              >
-                <ProgressiveSpelledText
-                  text={liveOutputText}
-                  animate={true}
-                  isStreaming={true}
-                  onTick={scrollToLatestSmooth}
-                />
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ACTIVE CONFIRMATION / ZK PROOF OVERLAY CARDS ANCHORED ON THE LEFT END */}
           {hasOverlayCards && renderActiveOverlayCards && (

@@ -7,8 +7,22 @@ import { Transaction } from '@mysten/sui/transactions';
 import RustThreeOrb from './RustThreeOrb';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
+import AppUpdateFlashBanner from './AppUpdateFlashBanner';
 import SpatialConversationStage, { formatTurnClockTime } from './SpatialConversationStage';
 import FrostedGrainBackdrop from './FrostedGrainBackdrop';
+import {
+  clearUserWorkspaceSnapshots,
+  isValidDrawerId,
+  isValidMarketView,
+  isValidSettingsTab,
+  loadSettingsWorkspace,
+  loadStudioWorkspace,
+  readSettingsTabFromUrl,
+  resolveWorkspaceUserKey,
+  saveSettingsWorkspace,
+  saveStudioWorkspace,
+  syncSettingsTabToUrl,
+} from '../lib/workspaceState';
 import {
   ActivePolicySummary,
   CoinPolicySummary,
@@ -27,6 +41,7 @@ import {
   getBackendBaseUrl,
   getStoredGoogleSession,
   GoogleAuthSession,
+  ingestAgentMemoryFile,
   isValidPasskeyCredential,
   OnChainIWalletVerification,
   PlatformDirectoryUser,
@@ -58,6 +73,7 @@ import {
 import { backendFetch, storeSession } from '../lib/backendFetch';
 import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCalibration';
 import BudgetCalibrationFader from './BudgetCalibrationFader';
+import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
 import {
   buildActiveHistoryContext,
   filterHistoryRows,
@@ -67,6 +83,10 @@ import {
   type HistoryPanelData,
 } from '../lib/historyVoiceCommands';
 import { useGeminiLiveVoice } from '../lib/useGeminiLiveVoice';
+import {
+  useVaultEventsSocket,
+  type VaultBalanceSnapshotPayload,
+} from '../lib/useVaultEventsSocket';
 
 interface ServerStatus {
   authArchitecture?: string;
@@ -662,12 +682,16 @@ const ComposerBar = React.memo(function ComposerBar({
   onStartVoice,
   onSendPrompt,
   isAuthenticated,
+  isMobile = false,
+  isSessionReady,
   isLiveActive,
   isStandbyWake,
   isLiveConnecting,
   aiState = 'idle',
   interactionLevel = 0,
   orbPaused = false,
+  initialDraft = '',
+  onDraftChange,
 }: {
   audioPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   requestingAudio: boolean;
@@ -675,16 +699,39 @@ const ComposerBar = React.memo(function ComposerBar({
   onStartVoice: () => void;
   onSendPrompt: (text: string) => void;
   isAuthenticated: boolean;
+  isMobile?: boolean;
+  isSessionReady?: boolean;
   isLiveActive?: boolean;
   isStandbyWake?: boolean;
   isLiveConnecting?: boolean;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
   interactionLevel?: number;
   orbPaused?: boolean;
+  initialDraft?: string;
+  onDraftChange?: (draft: string) => void;
 }) {
-  const [chatInput, setChatInput] = useState('');
-  const [fileComingSoon, setFileComingSoon] = useState(false);
+  const [chatInput, setChatInput] = useState(() => initialDraft || '');
+  const lastAppliedDraftRef = useRef<string>(initialDraft || '');
+
+  useEffect(() => {
+    if (initialDraft !== lastAppliedDraftRef.current) {
+      lastAppliedDraftRef.current = initialDraft;
+      setChatInput((prev) => (prev.trim() ? prev : initialDraft));
+    }
+  }, [initialDraft]);
+
+  useEffect(() => {
+    onDraftChange?.(chatInput);
+  }, [chatInput, onDraftChange]);
+  const [attachedFile, setAttachedFile] = useState<{
+    name: string;
+    excerpt: string;
+    chunksStored: number;
+  } | null>(null);
+  const [ingestingFile, setIngestingFile] = useState(false);
+  const [fileStatusMsg, setFileStatusMsg] = useState<string | null>(null);
   const soonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
 
@@ -801,6 +848,58 @@ const ComposerBar = React.memo(function ComposerBar({
   );
 
   const mentionOpen = mentionQuery !== null;
+  const canSendComposer = Boolean(chatInput.trim() || attachedFile);
+
+  const flashFileNotice = (msg: string, ms = 3600) => {
+    setFileStatusMsg(msg);
+    if (soonTimerRef.current) clearTimeout(soonTimerRef.current);
+    soonTimerRef.current = setTimeout(() => setFileStatusMsg(null), ms);
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (
+      lowerName.endsWith('.iwallet-key.json') ||
+      lowerName.endsWith('.pem') ||
+      lowerName.endsWith('.key') ||
+      lowerName.startsWith('.env')
+    ) {
+      flashFileNotice('Recovery files belong in Settings → Security.', 4200);
+      return;
+    }
+    if (file.size > 64 * 1024) {
+      flashFileNotice('Please choose a note or document under 64 KB.', 4000);
+      return;
+    }
+
+    setIngestingFile(true);
+    setFileStatusMsg('Saving to memory…');
+    try {
+      const content = await file.text();
+      const res = await ingestAgentMemoryFile({
+        fileName: file.name,
+        content,
+      });
+      setAttachedFile({
+        name: res.fileName,
+        excerpt: res.previewExcerpt,
+        chunksStored: res.chunksStored,
+      });
+      flashFileNotice('✓ Saved to memory', 3000);
+      inputRef.current?.focus();
+    } catch (err) {
+      flashFileNotice(
+        err instanceof Error ? err.message : 'Could not save file to memory',
+        4200
+      );
+    } finally {
+      setIngestingFile(false);
+    }
+  };
 
   return (
     <form
@@ -815,29 +914,36 @@ const ComposerBar = React.memo(function ComposerBar({
             return;
           }
         }
-        if (!chatInput.trim()) {
+        if (!chatInput.trim() && !attachedFile) {
           return;
         }
-        const v = chatInput;
+        const typed = chatInput.trim();
+        const fileSnap = attachedFile;
         setChatInput('');
+        setAttachedFile(null);
         setMentionQuery(null);
         setMentionSpan(null);
-        onSendPrompt(v);
+        const promptToSend = fileSnap
+          ? typed
+            ? `${typed}\n\n[Attached & embedded file "${fileSnap.name}": ${fileSnap.excerpt}]`
+            : `Summarize the key contacts, preferences, or details from my attached file "${fileSnap.name}": ${fileSnap.excerpt}`
+          : typed;
+        onSendPrompt(promptToSend);
       }}
       style={{
         width: '100%',
-        maxWidth: 560,
+        maxWidth: 580,
         flexShrink: 0,
         zIndex: 35,
         background:
           'linear-gradient(180deg, rgba(24, 10, 4, 0.92) 0%, rgba(10, 4, 1, 0.98) 100%)',
-        border: '1px solid rgba(255, 165, 90, 0.18)',
+        border: '1px solid rgba(255, 165, 90, 0.2)',
         borderRadius: 26,
-        padding: '16px 16px 12px',
+        padding: '16px 16px 13px',
         boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65)',
         display: 'flex',
         flexDirection: 'column',
-        gap: 14,
+        gap: 13,
         boxSizing: 'border-box',
         position: 'relative',
       }}
@@ -878,9 +984,9 @@ const ComposerBar = React.memo(function ComposerBar({
               letterSpacing: '0.06em',
             }}
           >
-            <span>ON-CHAIN PLATFORM USERS (.{SUINS_PARENT_DOMAIN})</span>
+            <span>PEOPLE</span>
             <span style={{ color: '#94a3b8', fontWeight: 500 }}>
-              {mentionLoading ? 'Verifying on-chain...' : `${filteredMentionUsers.length} verified`}
+              {mentionLoading ? 'Loading…' : `${filteredMentionUsers.length} available`}
             </span>
           </div>
 
@@ -890,11 +996,11 @@ const ComposerBar = React.memo(function ComposerBar({
             </div>
           ) : mentionLoading && filteredMentionUsers.length === 0 ? (
             <div style={{ fontSize: 11.5, color: '#cbd5e1', padding: '8px 8px' }}>
-              Loading on-chain SuiNS users...
+              Loading people…
             </div>
           ) : filteredMentionUsers.length === 0 ? (
             <div style={{ fontSize: 11.5, color: '#94a3b8', padding: '8px 8px' }}>
-              No on-chain verified user matching @{mentionQuery || ''} found.
+              No one matching @{mentionQuery || ''} found.
             </div>
           ) : (
             filteredMentionUsers.map((u, idx) => {
@@ -994,21 +1100,9 @@ const ComposerBar = React.memo(function ComposerBar({
                       </span>
                     </div>
                   </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'flex-end',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#cbd5e1' }}>
-                      {u.identityId.slice(0, 6)}…{u.identityId.slice(-4)}
-                    </span>
-                    <span style={{ fontSize: 9.5, color: '#34d399', fontWeight: 600 }}>
-                      On-Chain
-                    </span>
-                  </div>
+                  <span style={{ fontSize: 10.5, color: '#34d399', fontWeight: 600, flexShrink: 0 }}>
+                    Verified
+                  </span>
                 </button>
               );
             })
@@ -1105,135 +1199,223 @@ const ComposerBar = React.memo(function ComposerBar({
           setChatInput(next);
           updateMentionFromValue(next, e.target.selectionStart);
         }}
-        placeholder={`Type @ to pick a .${SUINS_PARENT_DOMAIN} user (e.g. send 30 SUI to @david)`}
+        placeholder={
+          isMobile
+            ? 'Ask anything or type @ to pay…'
+            : 'Ask anything or type @ to send money (e.g. send 30 SUI to @david)'
+        }
         style={{
           width: '100%',
           background: 'transparent',
           border: 'none',
           color: '#fff7ed',
-          fontSize: 14.5,
+          fontSize: isMobile ? 16 : 15,
           outline: 'none',
           cursor: 'text',
           opacity: 1,
         }}
       />
 
+      {attachedFile && (
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            alignSelf: 'flex-start',
+            maxWidth: '100%',
+            padding: '5px 10px 5px 12px',
+            borderRadius: 999,
+            background: 'rgba(16, 185, 129, 0.14)',
+            border: '1px solid rgba(52, 211, 153, 0.38)',
+            color: '#a7f3d0',
+            fontSize: 11.5,
+          }}
+        >
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              fontWeight: 600,
+            }}
+          >
+            📎 {attachedFile.name} • Saved to memory
+          </span>
+          <button
+            type="button"
+            onClick={() => setAttachedFile(null)}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#6ee7b7',
+              cursor: 'pointer',
+              fontSize: 13,
+              padding: '0 2px',
+              lineHeight: 1,
+              flexShrink: 0,
+            }}
+            title="Remove attached file from prompt"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 10,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, position: 'relative' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, position: 'relative' }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".txt,.md,.markdown,.csv,.json,.tsv"
+            style={{ display: 'none' }}
+            onChange={handleFileSelected}
+          />
           <button
             type="button"
+            disabled={ingestingFile}
             onClick={() => {
-              setFileComingSoon(true);
-              if (soonTimerRef.current) clearTimeout(soonTimerRef.current);
-              soonTimerRef.current = setTimeout(() => setFileComingSoon(false), 2400);
+              if (!isAuthenticated) {
+                flashFileNotice('Sign in first to attach files.');
+                return;
+              }
+              fileInputRef.current?.click();
             }}
+            className="luma-composer-icon-btn"
             style={{
-              width: 36,
-              height: 36,
+              width: 46,
+              height: 46,
               borderRadius: '50%',
-              background: 'rgba(255, 255, 255, 0.06)',
-              border: '1px solid rgba(255, 255, 255, 0.12)',
-              color: 'rgba(255, 247, 237, 0.78)',
+              background: attachedFile
+                ? 'rgba(16, 185, 129, 0.18)'
+                : 'rgba(255, 255, 255, 0.08)',
+              border: attachedFile
+                ? '1px solid rgba(52, 211, 153, 0.48)'
+                : '1px solid rgba(255, 214, 165, 0.22)',
+              color: attachedFile ? '#6ee7b7' : 'rgba(255, 247, 237, 0.88)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              cursor: 'pointer',
+              cursor: ingestingFile ? 'wait' : 'pointer',
+              flexShrink: 0,
               overflow: 'hidden',
+              transition: 'background 0.18s ease, border-color 0.18s ease, transform 0.15s ease',
             }}
-            title="Attach file (Coming soon)"
+            title="Attach a note or document"
           >
-            <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
-              attachment
+            <span
+              className="material-symbols-rounded"
+              style={{
+                fontSize: 24,
+                fontVariationSettings: "'OPSZ' 24, 'wght' 450",
+              }}
+            >
+              {ingestingFile ? 'hourglass_top' : 'attachment'}
             </span>
           </button>
 
-          {fileComingSoon && (
+          {fileStatusMsg && (
             <span
               style={{
                 fontSize: 11.5,
                 fontWeight: 500,
-                padding: '5px 12px',
+                padding: '5px 11px',
                 borderRadius: 999,
-                background: 'rgba(255, 138, 43, 0.18)',
-                border: '1px solid rgba(255, 138, 43, 0.42)',
-                color: '#ffb366',
+                background: fileStatusMsg.startsWith('✓')
+                  ? 'rgba(16, 185, 129, 0.16)'
+                  : 'rgba(255, 138, 43, 0.18)',
+                border: fileStatusMsg.startsWith('✓')
+                  ? '1px solid rgba(52, 211, 153, 0.4)'
+                  : '1px solid rgba(255, 138, 43, 0.42)',
+                color: fileStatusMsg.startsWith('✓') ? '#6ee7b7' : '#ffb366',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
+                maxWidth: isMobile ? 180 : 320,
               }}
             >
-              Coming soon
+              {fileStatusMsg}
             </span>
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0 }}>
           {(() => {
-            const showDuplexOrb = Boolean(
-              isLiveActive ||
-                aiState === 'listening' ||
-                aiState === 'speaking' ||
-                aiState === 'thinking'
-            );
+            const connecting = Boolean(isLiveConnecting);
+            const showDuplexOrb = Boolean(!connecting && isLiveActive);
             return (
               <button
                 type="button"
-                disabled={isLiveConnecting}
-                onClick={() => onStartVoice()}
+                disabled={connecting}
+                aria-disabled={connecting}
+                onClick={() => {
+                  if (connecting) return;
+                  onStartVoice();
+                }}
+                className="luma-composer-mic-btn"
                 style={{
-                  width: 38,
-                  height: 38,
+                  width: 48,
+                  height: 48,
                   padding: 0,
                   borderRadius: '50%',
                   background: showDuplexOrb
-                    ? 'rgba(255, 247, 237, 0.04)'
-                    : isLiveConnecting
-                      ? 'rgba(251, 191, 36, 0.22)'
-                      : chatInput.trim()
-                        ? 'rgba(255, 255, 255, 0.08)'
+                    ? 'rgba(255, 247, 237, 0.05)'
+                    : connecting
+                      ? 'rgba(255, 255, 255, 0.06)'
+                      : canSendComposer
+                        ? 'rgba(255, 255, 255, 0.09)'
                         : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
                   border: showDuplexOrb
-                    ? '1px solid rgba(255, 214, 165, 0.22)'
-                    : isLiveConnecting
-                      ? '1px solid rgba(251, 191, 36, 0.55)'
-                      : chatInput.trim()
-                        ? '1px solid rgba(255, 214, 165, 0.24)'
-                        : '1px solid rgba(255, 214, 165, 0.5)',
+                    ? '1px solid rgba(255, 214, 165, 0.26)'
+                    : connecting
+                      ? '1px solid rgba(255, 214, 165, 0.18)'
+                      : canSendComposer
+                        ? '1px solid rgba(255, 214, 165, 0.26)'
+                        : '1px solid rgba(255, 214, 165, 0.55)',
                   boxShadow: showDuplexOrb
                     ? 'none'
-                    : !chatInput.trim() && !isLiveConnecting
-                      ? '0 0 20px rgba(255, 122, 0, 0.55)'
+                    : !canSendComposer && !connecting
+                      ? '0 0 24px rgba(255, 122, 0, 0.58)'
                       : 'none',
-                  color: '#ffffff',
+                  color: connecting ? 'rgba(255, 247, 237, 0.55)' : '#ffffff',
+                  opacity: connecting ? 0.46 : 1,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  cursor: isLiveConnecting ? 'wait' : 'pointer',
+                  cursor: connecting ? 'not-allowed' : 'pointer',
+                  pointerEvents: connecting ? 'none' : 'auto',
                   flexShrink: 0,
                   position: 'relative',
                   overflow: showDuplexOrb ? 'visible' : 'hidden',
-                  transition: 'background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease',
+                  transition:
+                    'background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, opacity 0.18s ease',
                 }}
                 title={
-                  isLiveConnecting
-                    ? 'Connecting Gemini Live…'
+                  connecting
+                    ? 'Connecting Gemini Live… (microphone disabled while connecting)'
                     : showDuplexOrb
-                      ? 'Live Voice Duplex Active — Click to Pause into Standby'
-                      : isStandbyWake
-                        ? 'Standby (Hands-Free Wake Active) — Say your subdomain name or click to wake'
-                        : 'Start Gemini Live Voice'
+                      ? 'Live Duplex Active — Click Orb to Turn Off Mic'
+                      : isSessionReady
+                        ? 'Gemini Live Connected — Click Mic to Start Live Duplex Voice'
+                        : isStandbyWake
+                          ? 'Standby — Click Mic to Speak'
+                          : 'Start Gemini Live Voice'
                 }
               >
                 {showDuplexOrb ? (
                   <span
                     aria-hidden="true"
                     style={{
-                      width: 34,
-                      height: 34,
+                      width: 42,
+                      height: 42,
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -1243,30 +1425,37 @@ const ComposerBar = React.memo(function ComposerBar({
                     <RustThreeOrb
                       aiState={aiState}
                       audioLevel={interactionLevel}
-                      size={34}
+                      size={42}
                       keepSphereVisible={true}
                       paused={orbPaused}
                     />
                   </span>
                 ) : (
-                  <span className="material-symbols-rounded" style={{ fontSize: 19 }}>
-                    {isLiveConnecting ? 'hourglass_top' : 'mic'}
+                  <span
+                    className="material-symbols-rounded"
+                    style={{
+                      fontSize: 25,
+                      fontVariationSettings: "'OPSZ' 24, 'wght' 500",
+                    }}
+                  >
+                    mic
                   </span>
                 )}
               </button>
             );
           })()}
 
-          {chatInput.trim() && (
+          {canSendComposer && (
             <button
               type="submit"
+              className="luma-composer-mic-btn"
               style={{
-                width: 38,
-                height: 38,
+                width: 48,
+                height: 48,
                 borderRadius: '50%',
                 background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-                border: '1px solid rgba(255, 214, 165, 0.5)',
-                boxShadow: '0 0 20px rgba(255, 122, 0, 0.55)',
+                border: '1px solid rgba(255, 214, 165, 0.55)',
+                boxShadow: '0 0 22px rgba(255, 122, 0, 0.55)',
                 color: '#ffffff',
                 display: 'flex',
                 alignItems: 'center',
@@ -1277,7 +1466,13 @@ const ComposerBar = React.memo(function ComposerBar({
               }}
               title="Send message"
             >
-              <span className="material-symbols-rounded" style={{ fontSize: 19 }}>
+              <span
+                className="material-symbols-rounded"
+                style={{
+                  fontSize: 24,
+                  fontVariationSettings: "'OPSZ' 24, 'wght' 500",
+                }}
+              >
                 arrow_upward
               </span>
             </button>
@@ -1360,17 +1555,51 @@ const DEFAULT_VOICE_PERSONA_CLIENT: UserVoicePersonaClient = {
   customPersona: '',
 };
 
+type SettingsTabId = 'profile' | 'voice' | 'vault' | 'memory' | 'security';
+
 export default function TransactStudio({
   initialView = 'hub',
 }: {
-  initialView?: 'hub' | 'voice' | 'chat';
+  initialView?: 'hub' | 'voice' | 'chat' | 'settings';
 }) {
   const router = useRouter();
+  const initialStoredUserKey =
+    typeof window !== 'undefined' ? resolveWorkspaceUserKey(getStoredGoogleSession()) : 'default';
+  const initialStudioSnap =
+    typeof window !== 'undefined' ? loadStudioWorkspace(initialStoredUserKey) : null;
+  const initialSettingsSnap =
+    typeof window !== 'undefined' ? loadSettingsWorkspace(initialStoredUserKey) : null;
+
   const [authSession, setAuthSession] = useState<GoogleAuthSession | null>(null);
   const [onChainIWallet, setOnChainIWallet] = useState<OnChainIWalletVerification | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [accountModalOpen, setAccountModalOpen] = useState(false);
-  const [voicePersona, setVoicePersona] = useState<UserVoicePersonaClient>(DEFAULT_VOICE_PERSONA_CLIENT);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>(() => {
+    const urlTab = readSettingsTabFromUrl();
+    if (urlTab) return urlTab;
+    if (initialSettingsSnap?.settingsTab && isValidSettingsTab(initialSettingsSnap.settingsTab)) {
+      return initialSettingsSnap.settingsTab;
+    }
+    return 'profile';
+  });
+  const [voicePersona, setVoicePersona] = useState<UserVoicePersonaClient>(() => {
+    const saved = initialSettingsSnap?.voicePersona;
+    if (saved && saved.voiceName) {
+      return {
+        gender: saved.gender === 'masculine' ? 'masculine' : 'feminine',
+        voiceName: saved.voiceName as UserVoicePersonaClient['voiceName'],
+        diction: (saved.diction as DictionStyleChoice) || 'conversational',
+        accentLocale: (saved.accentLocale as AccentLocaleChoice) || 'en-US',
+        customPersona: saved.customPersona || '',
+      };
+    }
+    return DEFAULT_VOICE_PERSONA_CLIENT;
+  });
+  const [composerDraft, setComposerDraft] = useState<string>(
+    () => initialStudioSnap?.composerDraft || ''
+  );
+  const composerDraftRef = useRef<string>(initialStudioSnap?.composerDraft || '');
+  const settingsMainRef = useRef<HTMLElement | null>(null);
+  const hydratedWorkspaceKeyRef = useRef<string>('');
   const [savingVoicePersona, setSavingVoicePersona] = useState(false);
   const [voicePersonaStatus, setVoicePersonaStatus] = useState<string | null>(null);
   const reconnectPersonaRef = useRef<((previewPrompt?: string) => Promise<boolean>) | null>(null);
@@ -1438,26 +1667,64 @@ export default function TransactStudio({
   const [rotatingVault, setRotatingVault] = useState<boolean>(false);
 
   const [showMainStudio] = useState(true);
-  const [studioView, setStudioView] = useState<'hub' | 'voice' | 'chat'>(initialView);
+  const [studioView, setStudioView] = useState<'hub' | 'voice' | 'chat' | 'settings'>(initialView);
+  const isSettingsView = studioView === 'settings';
   const [lumaVolume, setLumaVolume] = useState<number>(54);
 
-  const navigateView = (target: 'hub' | 'voice' | 'chat') => {
+  useEffect(() => {
+    setStudioView(initialView);
+  }, [initialView]);
+
+  const navigateView = (target: 'hub' | 'voice' | 'chat' | 'settings', tabOverride?: SettingsTabId) => {
     setStudioView(target);
-    const route = target === 'hub' ? '/' : target === 'voice' ? '/voice' : '/chat';
+    const route =
+      target === 'hub'
+        ? '/'
+        : target === 'voice'
+          ? '/voice'
+          : target === 'settings'
+            ? `/settings?tab=${encodeURIComponent(tabOverride || settingsTab)}`
+            : '/chat';
     router.push(route);
+  };
+
+  const openSettings = (tab: SettingsTabId = 'profile') => {
+    setSettingsTab(tab);
+    navigateView('settings', tab);
   };
   const [activeDrawer, setActiveDrawer] = useState<
     'none' | 'seal' | 'launch' | 'market' | 'wallet' | 'logs'
-  >('none');
+  >(() =>
+    initialStudioSnap?.activeDrawer && isValidDrawerId(initialStudioSnap.activeDrawer)
+      ? initialStudioSnap.activeDrawer
+      : 'none'
+  );
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [syncedPolicyId, setSyncedPolicyId] = useState<string>('');
   const [maxBudgetSui, setMaxBudgetSui] = useState<string>('0.5');
   const [signingPolicy, setSigningPolicy] = useState(false);
-  const [profileHoldings, setProfileHoldings] = useState<VaultHoldingSummary[]>([]);
+  const [profileHoldings, setProfileHoldings] = useState<VaultHoldingSummary[]>(
+    () => (initialSettingsSnap?.cachedHoldings as VaultHoldingSummary[]) || []
+  );
   const [profileHoldingsLoading, setProfileHoldingsLoading] = useState(false);
-  const [coinPolicies, setCoinPolicies] = useState<CoinPolicySummary[]>([]);
-  const [selectedPolicyCoinType, setSelectedPolicyCoinType] = useState<string>('0x2::sui::SUI');
-  const [budgetDraftSui, setBudgetDraftSui] = useState<number>(0.5);
+  const [coinPolicies, setCoinPolicies] = useState<CoinPolicySummary[]>(
+    () => (initialSettingsSnap?.cachedCoinPolicies as CoinPolicySummary[]) || []
+  );
+  const [selectedPolicyCoinType, setSelectedPolicyCoinType] = useState<string>(
+    () => initialSettingsSnap?.selectedPolicyCoinType || '0x2::sui::SUI'
+  );
+  const [budgetDraftSui, setBudgetDraftSui] = useState<number>(() =>
+    typeof initialSettingsSnap?.budgetDraftSui === 'number' &&
+    Number.isFinite(initialSettingsSnap.budgetDraftSui) &&
+    initialSettingsSnap.budgetDraftSui > 0
+      ? initialSettingsSnap.budgetDraftSui
+      : 0.5
+  );
+  const hasPersistedBudgetDraftRef = useRef<boolean>(
+    typeof initialSettingsSnap?.budgetDraftSui === 'number' &&
+      Number.isFinite(initialSettingsSnap.budgetDraftSui) &&
+      initialSettingsSnap.budgetDraftSui > 0
+  );
   const [preparedPolicyBudget, setPreparedPolicyBudget] = useState<{
     coinType: string;
     symbol: string;
@@ -1469,19 +1736,35 @@ export default function TransactStudio({
   const [applyingPolicyBudget, setApplyingPolicyBudget] = useState(false);
   const [policyBudgetError, setPolicyBudgetError] = useState<string | null>(null);
   const [policyBudgetSuccess, setPolicyBudgetSuccess] = useState<string | null>(null);
-  const [walletSuiBalance, setWalletSuiBalance] = useState<string | null>(null);
+  const [walletSuiBalance, setWalletSuiBalance] = useState<string | null>(
+    () => initialStudioSnap?.cachedWalletSuiBalance || null
+  );
   const [loadingBalance, setLoadingBalance] = useState(false);
 
   // Agent Send & Receive Wallet State
-  const [walletTab, setWalletTab] = useState<'send' | 'receive'>('send');
-  const [agentPortfolio, setAgentPortfolio] = useState<AgentPortfolioData | null>(null);
-  const [transferAsset, setTransferAsset] = useState<string>('SUI');
-  const [transferAmount, setTransferAmount] = useState<string>('0.05');
-  const [transferRecipient, setTransferRecipient] = useState<string>('');
+  const [walletTab, setWalletTab] = useState<'send' | 'receive'>(() =>
+    initialStudioSnap?.walletTab === 'receive' ? 'receive' : 'send'
+  );
+  const [agentPortfolio, setAgentPortfolio] = useState<AgentPortfolioData | null>(
+    () => (initialStudioSnap?.cachedPortfolio as AgentPortfolioData | null) || null
+  );
+  const [transferAsset, setTransferAsset] = useState<string>(
+    () => initialStudioSnap?.transferAsset || 'SUI'
+  );
+  const [transferAmount, setTransferAmount] = useState<string>(
+    () => initialStudioSnap?.transferAmount || '0.05'
+  );
+  const [transferRecipient, setTransferRecipient] = useState<string>(
+    () => initialStudioSnap?.transferRecipient || ''
+  );
   const [enforceTransferSeal, setEnforceTransferSeal] = useState<boolean>(true);
   const [sendingAsset, setSendingAsset] = useState<boolean>(false);
-  const [depositAsset, setDepositAsset] = useState<string>('SUI');
-  const [depositAmount, setDepositAmount] = useState<string>('0.1');
+  const [depositAsset, setDepositAsset] = useState<string>(
+    () => initialStudioSnap?.depositAsset || 'SUI'
+  );
+  const [depositAmount, setDepositAmount] = useState<string>(
+    () => initialStudioSnap?.depositAmount || '0.1'
+  );
   const [depositingAsset, setDepositingAsset] = useState<boolean>(false);
   const [stagingReceived, setStagingReceived] = useState<boolean>(false);
   const [newBotNameInput, setNewBotNameInput] = useState<string>('');
@@ -1521,6 +1804,11 @@ export default function TransactStudio({
 
   // Live Token Market & Bonding Curve Graph State
   const [tokens, setTokens] = useState<EnrichedToken[]>([]);
+  const [marketDrawerView, setMarketDrawerView] = useState<'tokens' | 'nfts' | 'curves'>(() =>
+    initialStudioSnap?.marketDrawerView && isValidMarketView(initialStudioSnap.marketDrawerView)
+      ? initialStudioSnap.marketDrawerView
+      : 'tokens'
+  );
 
   const coinPolicyByKey = React.useMemo(() => {
     const map = new Map<string, CoinPolicySummary>();
@@ -1732,19 +2020,25 @@ export default function TransactStudio({
           currentPolicySpentSui > 0 ||
           isPolicyExpired)
   );
-  const [selectedTokenSymbol, setSelectedTokenSymbol] = useState<string>('');
+  const [selectedTokenSymbol, setSelectedTokenSymbol] = useState<string>(
+    () => initialStudioSnap?.selectedTokenSymbol || ''
+  );
   const [chartTab, setChartTab] = useState<'curve' | 'history' | 'agent-api'>('curve');
   const [tradeAmountSui, setTradeAmountSui] = useState<string>('0.05');
   const [tradingAction, setTradingAction] = useState<string | null>(null);
   const [copiedSpec, setCopiedSpec] = useState(false);
-  const [onlyMyAddress, setOnlyMyAddress] = useState(true);
+  const [onlyMyAddress, setOnlyMyAddress] = useState<boolean>(() =>
+    typeof initialStudioSnap?.onlyMyAddress === 'boolean' ? initialStudioSnap.onlyMyAddress : true
+  );
 
-  // Step 4: Launch Form State (No hardcoded defaults)
-  const [tokenSymbol, setTokenSymbol] = useState('');
-  const [tokenName, setTokenName] = useState('');
-  const [tokenDesc, setTokenDesc] = useState('');
-  const [logoUrl, setLogoUrl] = useState('');
-  const [fundingAmountSui, setFundingAmountSui] = useState<string>('0.1');
+  // Step 4: Launch Form State (Hydrated from workspace if draft exists)
+  const [tokenSymbol, setTokenSymbol] = useState(() => initialStudioSnap?.tokenSymbol || '');
+  const [tokenName, setTokenName] = useState(() => initialStudioSnap?.tokenName || '');
+  const [tokenDesc, setTokenDesc] = useState(() => initialStudioSnap?.tokenDesc || '');
+  const [logoUrl, setLogoUrl] = useState(() => initialStudioSnap?.logoUrl || '');
+  const [fundingAmountSui, setFundingAmountSui] = useState<string>(
+    () => initialStudioSnap?.fundingAmountSui || '0.1'
+  );
   const [launching, setLaunching] = useState(false);
 
   // Voice & AI State
@@ -1757,6 +2051,8 @@ export default function TransactStudio({
   >('checking');
   const [requestingAudio, setRequestingAudio] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+  const [isCompactSettings, setIsCompactSettings] = useState(false);
+  const [isNarrowMobile, setIsNarrowMobile] = useState(false);
   const [latestReceipt, setLatestReceipt] = useState<ExecutionReceipt | null>(null);
   const [copiedReceiptField, setCopiedReceiptField] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -1786,7 +2082,12 @@ export default function TransactStudio({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const checkViewport = () => setIsMobile(window.innerWidth <= 640);
+    const checkViewport = () => {
+      const w = window.innerWidth;
+      setIsMobile(w <= 640);
+      setIsCompactSettings(w <= 840);
+      setIsNarrowMobile(w <= 420);
+    };
     checkViewport();
     window.addEventListener('resize', checkViewport);
     return () => window.removeEventListener('resize', checkViewport);
@@ -1855,11 +2156,12 @@ export default function TransactStudio({
             );
           };
         })
-        .catch(() => {});
+        .catch(() => {
+          if (mounted) setAudioPermission('prompt');
+        });
+    } else {
+      setAudioPermission('prompt');
     }
-
-    // Trigger browser audio authorization dialog on load
-    requestAudioPermission();
 
     return () => {
       mounted = false;
@@ -1925,6 +2227,256 @@ export default function TransactStudio({
   }
 
   const sessionStorageHydratedRef = useRef(false);
+  const workspaceUserKey = React.useMemo(
+    () => resolveWorkspaceUserKey(authSession),
+    [authSession?.gmail, authSession?.iwalletIdentityId, authSession?.passkeyAddress]
+  );
+
+  const handleComposerDraftChange = useCallback(
+    (draft: string) => {
+      composerDraftRef.current = draft;
+      setComposerDraft(draft);
+      if (typeof window !== 'undefined' && workspaceUserKey) {
+        saveStudioWorkspace(workspaceUserKey, { composerDraft: draft });
+      }
+    },
+    [workspaceUserKey]
+  );
+
+  const flushAllWorkspaceState = useCallback(() => {
+    if (typeof window === 'undefined' || !workspaceUserKey) return;
+    const serializableMessages = messages.map(
+      ({ animateReveal: _anim, fromLiveTool: _live, ...rest }) => rest
+    );
+    saveStudioWorkspace(workspaceUserKey, {
+      messages: serializableMessages as Array<Record<string, any>>,
+      composerDraft: composerDraftRef.current,
+      activeDrawer,
+      marketDrawerView,
+      selectedTokenSymbol,
+      onlyMyAddress,
+      walletTab,
+      transferAsset,
+      transferAmount,
+      transferRecipient,
+      depositAsset,
+      depositAmount,
+      tokenSymbol,
+      tokenName,
+      tokenDesc,
+      logoUrl,
+      fundingAmountSui,
+      pendingConfirmation,
+      cachedWalletSuiBalance: walletSuiBalance,
+      cachedPortfolio: agentPortfolio as unknown as Record<string, any> | null,
+    });
+    saveSettingsWorkspace(workspaceUserKey, {
+      settingsTab,
+      voicePersona,
+      selectedPolicyCoinType,
+      budgetDraftSui,
+      lumaVolume,
+      ttsEnabled,
+      autoProveInBrowser,
+      scrollTop: settingsMainRef.current?.scrollTop ?? 0,
+      cachedHoldings: profileHoldings as unknown as Array<Record<string, any>>,
+      cachedCoinPolicies: coinPolicies as unknown as Array<Record<string, any>>,
+    });
+  }, [
+    workspaceUserKey,
+    messages,
+    activeDrawer,
+    marketDrawerView,
+    selectedTokenSymbol,
+    onlyMyAddress,
+    walletTab,
+    transferAsset,
+    transferAmount,
+    transferRecipient,
+    depositAsset,
+    depositAmount,
+    tokenSymbol,
+    tokenName,
+    tokenDesc,
+    logoUrl,
+    fundingAmountSui,
+    pendingConfirmation,
+    walletSuiBalance,
+    agentPortfolio,
+    settingsTab,
+    voicePersona,
+    selectedPolicyCoinType,
+    budgetDraftSui,
+    lumaVolume,
+    ttsEnabled,
+    autoProveInBrowser,
+    profileHoldings,
+    coinPolicies,
+  ]);
+
+  // Hydrate per-user Studio & Settings workspace snapshots whenever user identity resolves
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    if (hydratedWorkspaceKeyRef.current === workspaceUserKey) return;
+    hydratedWorkspaceKeyRef.current = workspaceUserKey;
+
+    const savedStudio = loadStudioWorkspace(workspaceUserKey);
+    const savedSettings = loadSettingsWorkspace(workspaceUserKey);
+
+    if (savedSettings) {
+      const urlTab = readSettingsTabFromUrl();
+      if (urlTab) {
+        setSettingsTab(urlTab);
+      } else if (savedSettings.settingsTab && isValidSettingsTab(savedSettings.settingsTab)) {
+        setSettingsTab(savedSettings.settingsTab);
+      }
+      if (savedSettings.voicePersona?.voiceName) {
+        setVoicePersona({
+          gender: savedSettings.voicePersona.gender === 'masculine' ? 'masculine' : 'feminine',
+          voiceName:
+            savedSettings.voicePersona.voiceName as UserVoicePersonaClient['voiceName'],
+          diction: (savedSettings.voicePersona.diction as DictionStyleChoice) || 'conversational',
+          accentLocale: (savedSettings.voicePersona.accentLocale as AccentLocaleChoice) || 'en-US',
+          customPersona: savedSettings.voicePersona.customPersona || '',
+        });
+      }
+      if (savedSettings.selectedPolicyCoinType) {
+        setSelectedPolicyCoinType(savedSettings.selectedPolicyCoinType);
+      }
+      if (
+        typeof savedSettings.budgetDraftSui === 'number' &&
+        Number.isFinite(savedSettings.budgetDraftSui) &&
+        savedSettings.budgetDraftSui > 0
+      ) {
+        hasPersistedBudgetDraftRef.current = true;
+        setBudgetDraftSui(savedSettings.budgetDraftSui);
+      }
+      if (typeof savedSettings.lumaVolume === 'number') setLumaVolume(savedSettings.lumaVolume);
+      if (typeof savedSettings.ttsEnabled === 'boolean') setTtsEnabled(savedSettings.ttsEnabled);
+      if (typeof savedSettings.autoProveInBrowser === 'boolean') {
+        setAutoProveInBrowser(savedSettings.autoProveInBrowser);
+      }
+      if (Array.isArray(savedSettings.cachedHoldings) && savedSettings.cachedHoldings.length > 0) {
+        setProfileHoldings((prev) =>
+          prev.length > 0 ? prev : (savedSettings.cachedHoldings as VaultHoldingSummary[])
+        );
+      }
+      if (
+        Array.isArray(savedSettings.cachedCoinPolicies) &&
+        savedSettings.cachedCoinPolicies.length > 0
+      ) {
+        setCoinPolicies((prev) =>
+          prev.length > 0 ? prev : (savedSettings.cachedCoinPolicies as CoinPolicySummary[])
+        );
+      }
+    }
+
+    if (savedStudio) {
+      if (typeof savedStudio.composerDraft === 'string' && !composerDraftRef.current) {
+        composerDraftRef.current = savedStudio.composerDraft;
+        setComposerDraft(savedStudio.composerDraft);
+      }
+      if (savedStudio.activeDrawer && isValidDrawerId(savedStudio.activeDrawer)) {
+        setActiveDrawer(savedStudio.activeDrawer);
+      }
+      if (savedStudio.marketDrawerView && isValidMarketView(savedStudio.marketDrawerView)) {
+        setMarketDrawerView(savedStudio.marketDrawerView);
+      }
+      if (savedStudio.selectedTokenSymbol) {
+        setSelectedTokenSymbol(savedStudio.selectedTokenSymbol);
+      }
+      if (typeof savedStudio.onlyMyAddress === 'boolean') {
+        setOnlyMyAddress(savedStudio.onlyMyAddress);
+      }
+      if (savedStudio.walletTab === 'send' || savedStudio.walletTab === 'receive') {
+        setWalletTab(savedStudio.walletTab);
+      }
+      if (savedStudio.transferAsset) setTransferAsset(savedStudio.transferAsset);
+      if (savedStudio.transferAmount) setTransferAmount(savedStudio.transferAmount);
+      if (typeof savedStudio.transferRecipient === 'string') {
+        setTransferRecipient(savedStudio.transferRecipient);
+      }
+      if (savedStudio.depositAsset) setDepositAsset(savedStudio.depositAsset);
+      if (savedStudio.depositAmount) setDepositAmount(savedStudio.depositAmount);
+      if (savedStudio.tokenSymbol) setTokenSymbol(savedStudio.tokenSymbol);
+      if (savedStudio.tokenName) setTokenName(savedStudio.tokenName);
+      if (savedStudio.tokenDesc) setTokenDesc(savedStudio.tokenDesc);
+      if (savedStudio.logoUrl) setLogoUrl(savedStudio.logoUrl);
+      if (savedStudio.fundingAmountSui) setFundingAmountSui(savedStudio.fundingAmountSui);
+      if (savedStudio.pendingConfirmation?.domain) {
+        setPendingConfirmation((prev) => prev || (savedStudio.pendingConfirmation as any));
+      }
+      if (savedStudio.cachedWalletSuiBalance) {
+        setWalletSuiBalance((prev) => prev || savedStudio.cachedWalletSuiBalance || null);
+      }
+      if (savedStudio.cachedPortfolio) {
+        setAgentPortfolio((prev) => prev || (savedStudio.cachedPortfolio as AgentPortfolioData));
+      }
+      if (
+        isValidPasskeyCredential(authSession) &&
+        authSession.iwalletIdentityId &&
+        Array.isArray(savedStudio.messages) &&
+        savedStudio.messages.length > 0
+      ) {
+        const cleanedLocal = sanitizeHydratedMessages(savedStudio.messages);
+        if (cleanedLocal.length > 0) {
+          setMessages((prev) => (prev.length > 0 ? prev : cleanedLocal));
+        }
+      }
+    }
+  }, [authChecked, authSession, workspaceUserKey]);
+
+  // Keep `/settings?tab=<tab>` URL & scroll position synchronized and persisted
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (isSettingsView) {
+      syncSettingsTabToUrl(settingsTab);
+    }
+  }, [isSettingsView, settingsTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const urlTab = readSettingsTabFromUrl();
+      if (urlTab) setSettingsTab(urlTab);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (!isSettingsView || typeof window === 'undefined') return;
+    const savedTop = loadSettingsWorkspace(workspaceUserKey)?.scrollTop;
+    if (typeof savedTop === 'number' && savedTop > 0 && settingsMainRef.current) {
+      requestAnimationFrame(() => {
+        if (settingsMainRef.current) {
+          settingsMainRef.current.scrollTop = savedTop;
+        }
+      });
+    }
+  }, [isSettingsView, workspaceUserKey]);
+
+  // Debounced auto-save of Studio & Settings state + synchronous flush before unload/refresh
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    const timer = window.setTimeout(() => {
+      flushAllWorkspaceState();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [authChecked, authSession, flushAllWorkspaceState]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onFlush = () => {
+      flushAllWorkspaceState();
+    };
+    window.addEventListener('beforeunload', onFlush);
+    window.addEventListener('pagehide', onFlush);
+    return () => {
+      window.removeEventListener('beforeunload', onFlush);
+      window.removeEventListener('pagehide', onFlush);
+    };
+  }, [flushAllWorkspaceState]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !authChecked || !authSession) return;
@@ -1935,12 +2487,14 @@ export default function TransactStudio({
       sessionStorage.removeItem('iwallet_latest_receipt');
       setLatestReceipt(null);
       if (isValidPasskeyCredential(authSession) && authSession.iwalletIdentityId) {
-        const savedMsgs = sessionStorage.getItem('iwallet_messages');
+        const savedMsgs =
+          sessionStorage.getItem('iwallet_messages') ||
+          JSON.stringify(loadStudioWorkspace(workspaceUserKey)?.messages || []);
         if (savedMsgs) {
           const parsed = JSON.parse(savedMsgs);
           const cleaned = sanitizeHydratedMessages(parsed);
           if (cleaned.length > 0) {
-            setMessages(cleaned);
+            setMessages((prev) => (prev.length > 0 ? prev : cleaned));
           }
         }
       } else {
@@ -1962,7 +2516,7 @@ export default function TransactStudio({
       sessionStorage.removeItem('iwallet_auto_voice');
       setTimeout(() => void handleVoiceTrigger(), 250);
     }
-  }, [authChecked, authSession]);
+  }, [authChecked, authSession, workspaceUserKey]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !sessionStorageHydratedRef.current) return;
@@ -2277,7 +2831,7 @@ export default function TransactStudio({
 
     const stored = getStoredGoogleSession();
     if (!stored) {
-      router.replace('/');
+      router.replace(initialView === 'settings' ? '/login' : '/');
       return cleanupListeners;
     }
 
@@ -2439,7 +2993,6 @@ export default function TransactStudio({
             saveGoogleSession(needsOnboarding);
             return needsOnboarding;
           });
-          setAccountModalOpen(false);
         }
       })
       .catch(() => {
@@ -2855,28 +3408,35 @@ export default function TransactStudio({
   }, [authChecked, authSession, fetchUserVoicePersona]);
 
   useEffect(() => {
-    if (!accountModalOpen) {
+    if (!isSettingsView) {
       setPreparedPolicyBudget(null);
       return;
     }
     setPolicyBudgetError(null);
     setPolicyBudgetSuccess(null);
     setVoicePersonaStatus(null);
-    const scale = buildCoinCalibrationScale({
-      symbol: selectedPolicyCoin?.symbol || 'SUI',
-      currentCap: currentPolicyCapSui,
-      hasDedicatedPolicy: hasSelectedCoinDedicatedPolicy,
-      vaultBalance: selectedCoinVaultBalance,
-    });
-    setBudgetDraftSui(scale.initialDraft);
+    if (!hasPersistedBudgetDraftRef.current) {
+      const scale = buildCoinCalibrationScale({
+        symbol: selectedPolicyCoin?.symbol || 'SUI',
+        currentCap: currentPolicyCapSui,
+        hasDedicatedPolicy: hasSelectedCoinDedicatedPolicy,
+        vaultBalance: selectedCoinVaultBalance,
+      });
+      setBudgetDraftSui(scale.initialDraft);
+    }
     void refreshProfileVaultData();
     void fetchUserVoicePersona();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountModalOpen]);
+  }, [isSettingsView]);
 
   // Preload Gas-Station-sponsored set_policy_v2 / set_coin_policy_v3 tx bytes so Passkey signs synchronously on click
   useEffect(() => {
-    if (!accountModalOpen || !canSubmitPolicyBudget || !selectedPolicyCoin) {
+    if (
+      !isSettingsView ||
+      settingsTab !== 'vault' ||
+      !canSubmitPolicyBudget ||
+      !selectedPolicyCoin
+    ) {
       setPreparedPolicyBudget(null);
       setPreparingPolicyBudget(false);
       return;
@@ -2915,7 +3475,8 @@ export default function TransactStudio({
       clearTimeout(timer);
     };
   }, [
-    accountModalOpen,
+    isSettingsView,
+    settingsTab,
     budgetDraftSui,
     canSubmitPolicyBudget,
     selectedPolicyCoin?.coinType,
@@ -3046,7 +3607,6 @@ export default function TransactStudio({
     setPreparedSweep(null);
     setResetPasskeyOnDelete(false);
     setDeleteAgentModalOpen(true);
-    setAccountModalOpen(false);
     setEditingAgentVoiceModal(false);
     void refreshDeleteVaultHoldings();
   }
@@ -3184,7 +3744,9 @@ export default function TransactStudio({
       setDeletePasskeyChallenge(null);
       setDeleteAgentModalOpen(false);
       setEditingAgentVoiceModal(false);
-      setAccountModalOpen(false);
+      if (isSettingsView) {
+        navigateView('hub');
+      }
       speakLadyVoice(
         'Your previous agent has been deleted and its SuiNS username is released. Pick a new name whenever you are ready to create another iWallet.'
       );
@@ -3220,6 +3782,8 @@ export default function TransactStudio({
 
   function handleLogout() {
     sessionStorageHydratedRef.current = false;
+    hydratedWorkspaceKeyRef.current = '';
+    clearUserWorkspaceSnapshots(workspaceUserKey);
     clearGoogleSession();
     setAuthSession(null);
     setOnChainIWallet(null);
@@ -3231,7 +3795,6 @@ export default function TransactStudio({
     sessionStorage.removeItem('iwallet_messages');
     setPendingZkIntents([]);
     setIntentProveError(null);
-    setAccountModalOpen(false);
     setHistoryPanelOpen(false);
     setHistoryPanelData(null);
     setSelectedHistoryDigest(null);
@@ -3526,6 +4089,121 @@ export default function TransactStudio({
       .catch(() => {});
   }, [effectiveUserAddress, effectiveGmail]);
 
+  const applyLiveVaultSnapshot = useCallback((snapshot: VaultBalanceSnapshotPayload) => {
+    if (!snapshot?.identityId) return;
+    const formattedSuiNum = snapshot.sui.balanceSui.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+    setWalletSuiBalance(formattedSuiNum);
+
+    setOnChainIWallet((prev) => ({
+      address: snapshot.identityId,
+      onChainVerified: true,
+      objectType: snapshot.objectType || prev?.objectType || null,
+      version: prev?.version ?? null,
+      agentName: snapshot.agentName || prev?.agentName || null,
+      owner: snapshot.owner || prev?.owner || null,
+      identityHashHex: snapshot.identityHashHex || prev?.identityHashHex || null,
+      activePolicy: snapshot.activePolicy || prev?.activePolicy || null,
+      stagedMist: snapshot.sui.stagedMist,
+      receivingMist: snapshot.sui.receivingMist,
+      mist: snapshot.sui.balanceMist,
+      sui: snapshot.sui.balanceSui,
+      formattedSui: formattedSuiNum,
+    }));
+
+    setAgentPortfolio((prev) => ({
+      hasIWallet: true,
+      agentName: snapshot.agentName ?? prev?.agentName ?? null,
+      suggestedAgentName: snapshot.agentName ?? prev?.suggestedAgentName ?? null,
+      suinsName: snapshot.suinsName ?? prev?.suinsName ?? null,
+      suinsSubname: snapshot.suinsName ?? prev?.suinsSubname ?? null,
+      suinsUrl: prev?.suinsUrl ?? '',
+      passkeyOwnerAddress: snapshot.userOwnerAddress ?? prev?.passkeyOwnerAddress ?? null,
+      owner: snapshot.owner ?? prev?.owner ?? null,
+      authorizedGmail: prev?.authorizedGmail ?? null,
+      fundingRuleNote: prev?.fundingRuleNote ?? null,
+      userOwnerAddress: snapshot.userOwnerAddress ?? prev?.userOwnerAddress,
+      identityId: snapshot.identityId,
+      identityHashHex: snapshot.identityHashHex ?? prev?.identityHashHex,
+      agentAddress: snapshot.identityId,
+      relayerAddress: prev?.relayerAddress,
+      ownerAddress: snapshot.owner ?? prev?.ownerAddress,
+      suiscanAccountUrl:
+        prev?.suiscanAccountUrl || `https://suiscan.xyz/testnet/object/${snapshot.identityId}`,
+      suiscanVaultUrl:
+        prev?.suiscanVaultUrl || `https://suiscan.xyz/testnet/object/${snapshot.identityId}`,
+      userAgents: prev?.userAgents,
+      allAgents: prev?.allAgents,
+      sui: {
+        symbol: 'SUI',
+        coinType: snapshot.sui.coinType,
+        balanceMist: snapshot.sui.balanceMist,
+        stagedMist: snapshot.sui.stagedMist,
+        receivingMist: snapshot.sui.receivingMist,
+        relayerMist: prev?.sui?.relayerMist,
+        balanceSui: snapshot.sui.balanceSui,
+        formattedBalance: snapshot.sui.formattedBalance,
+        coinObjectIds: snapshot.sui.coinObjectIds,
+      },
+      usdc: {
+        symbol: 'USDC',
+        coinType: snapshot.usdc.coinType,
+        balanceRaw: snapshot.usdc.balanceRaw,
+        stagedRaw: snapshot.usdc.stagedRaw,
+        receivingRaw: snapshot.usdc.receivingRaw,
+        relayerRaw: prev?.usdc?.relayerRaw || '0',
+        formattedBalance: snapshot.usdc.formattedBalance,
+        coinObjectIds: snapshot.usdc.coinObjectIds,
+      },
+      tokens: snapshot.tokens.map((t) => ({
+        symbol: t.symbol,
+        name: t.name,
+        coinType: t.coinType,
+        balanceRaw: t.balanceRaw,
+        stagedRaw: t.stagedRaw,
+        receivingRaw: t.receivingRaw,
+        balanceFormatted: t.balanceFormatted,
+        coinObjectIds: t.coinObjectIds,
+      })),
+      recentTransfers: prev?.recentTransfers || [],
+    }));
+
+    setServerStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            agentSuiBalance: snapshot.sui.balanceSui,
+            agentFormattedSui: formattedSuiNum,
+            activePolicy: snapshot.activePolicy || prev.activePolicy,
+          }
+        : prev
+    );
+  }, []);
+
+  useVaultEventsSocket({
+    enabled: Boolean(authChecked && authSession && verifiedIdentityId),
+    identityId: verifiedIdentityId,
+    onSnapshot: applyLiveVaultSnapshot,
+    onVaultEvent: (evt) => {
+      if (
+        evt.kind === 'POLICY_UPDATED' ||
+        evt.kind === 'BAG_DEPOSIT' ||
+        evt.kind === 'BAG_WITHDRAW'
+      ) {
+        fetchAccountHoldings()
+          .then((res) => {
+            if (res?.holdings) setProfileHoldings(res.holdings);
+            if (evt.kind === 'POLICY_UPDATED' && Array.isArray(res?.coinPolicies)) {
+              setCoinPolicies(res.coinPolicies);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+  });
+
   const fetchWalletBalance = async (address: string) => {
     setLoadingBalance(true);
     try {
@@ -3707,7 +4385,7 @@ export default function TransactStudio({
       clampBudgetIncrease(Number.isFinite(requested) ? requested : scale.floorSui, scale.floorSui, scale.maxSui)
     );
     setActiveDrawer('none');
-    setAccountModalOpen(true);
+    openSettings('vault');
   }
 
   async function handleLaunchFormSubmit(e: React.FormEvent) {
@@ -4247,7 +4925,7 @@ export default function TransactStudio({
       authSession.iwalletIdentityId &&
       authSession.iwalletSuinsName &&
       authSession.agentCallName &&
-      !accountModalOpen &&
+      !isSettingsView &&
       !editingAgentVoiceModal &&
       !deleteAgentModalOpen
   );
@@ -4275,6 +4953,7 @@ export default function TransactStudio({
 
   const {
     liveAvailable,
+    isSessionReady,
     isLiveActive,
     isStandbyWake,
     isConnecting: isLiveConnecting,
@@ -4403,7 +5082,7 @@ export default function TransactStudio({
   isLiveActiveRef.current = isLiveActive;
   reconnectPersonaRef.current = reconnectWithUpdatedPersona;
   const stopLiveSessionRef = useRef<(() => void) | null>(null);
-  stopLiveSessionRef.current = () => stopLiveSession({ enterStandby: true });
+  stopLiveSessionRef.current = () => stopLiveSession({ closeSocket: true });
 
   async function handleSaveVoicePersona(previewLiveAfterSave = true) {
     setSavingVoicePersona(true);
@@ -4433,7 +5112,9 @@ export default function TransactStudio({
       const savedName = data?.persona?.voiceName || voicePersona.voiceName;
       setVoicePersonaStatus(`✓ Saved ${savedName} (${voicePersona.gender}) & diction`);
       if (previewLiveAfterSave) {
-        setAccountModalOpen(false);
+        if (isSettingsView) {
+          navigateView('hub');
+        }
         void reconnectWithUpdatedPersona(
           "[You have just switched to the user's newly saved voice timbre and diction profile. Greet them warmly in one short sentence so they hear your new voice and diction right away.]"
         );
@@ -4445,23 +5126,29 @@ export default function TransactStudio({
     }
   }
 
-  // Voice strictly connects to conversational Gemini Live (or pauses into hands-free Standby)
+  // Clicking the Mic starts real-time duplex audio; clicking the 3D Orb turns the mic feed OFF
   async function handleVoiceTrigger() {
     if (isLiveActive) {
-      stopLiveSession({ enterStandby: true });
+      stopLiveSession({
+        closeSocket: false,
+        statusMessage: 'Mic turned off — tap the mic button whenever you want to speak',
+      });
       return;
     }
     if (isLiveConnecting) {
       return;
     }
-    if (audioPermission !== 'granted') {
-      const granted = await requestAudioPermission();
-      if (!granted) {
-        setVoiceStatus('Please authorize microphone access in your browser to use Gemini Live.');
-        return;
-      }
+    const ok = await startLiveSession();
+    if (ok) {
+      setAudioPermission('granted');
+    } else if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((st) => {
+          if (st.state === 'denied') setAudioPermission('denied');
+        })
+        .catch(() => {});
     }
-    await startLiveSession();
   }
 
   const sendPromptRef = useRef(sendVoiceOrChatPrompt);
@@ -4799,7 +5486,7 @@ export default function TransactStudio({
               color: '#6ee7b7',
             }}
           >
-            🔐 ON-DEVICE ZK PROOF REQUIRED ({pendingZkIntents.length})
+            🔐 CONFIRM TRANSFER ({pendingZkIntents.length})
           </span>
           <label
             style={{
@@ -4810,14 +5497,14 @@ export default function TransactStudio({
               color: 'rgba(255, 247, 237, 0.78)',
               cursor: 'pointer',
             }}
-            title="When enabled, future requests during this session auto-prove locally in browser WASM without extra clicks."
+            title="Approve future transfers automatically during this session."
           >
             <input
               type="checkbox"
               checked={autoProveInBrowser}
               onChange={(e) => setAutoProveInBrowser(e.target.checked)}
             />
-            Auto-Prove in Browser
+            Approve automatically
           </label>
         </div>
 
@@ -4852,12 +5539,11 @@ export default function TransactStudio({
             }}
           >
             <span>
-              Enable <strong>Mysten Seal Autonomous MCP</strong> in Profile (by importing{' '}
-              <code>.iwallet-key.json</code>) for zero-click transfers everywhere.
+              Turn on <strong>Instant Transfers</strong> in Settings so transfers go through without extra prompts.
             </span>
             <button
               type="button"
-              onClick={() => setAccountModalOpen(true)}
+              onClick={() => openSettings('security')}
               style={{
                 background: 'rgba(16, 185, 129, 0.2)',
                 border: '1px solid rgba(52, 211, 153, 0.45)',
@@ -4870,7 +5556,7 @@ export default function TransactStudio({
                 whiteSpace: 'nowrap',
               }}
             >
-              Open Profile
+              Settings
             </button>
           </div>
         )}
@@ -4912,19 +5598,11 @@ export default function TransactStudio({
                   Agent: {intent.agentName}
                 </span>
               </div>
-              <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', fontFamily: 'monospace' }}>
-                Recipient:{' '}
+              <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.78)' }}>
+                To:{' '}
                 {intent.suinsRecipient
-                  ? (() => {
-                      const lbl = intent.suinsRecipient.split('.')[0] || '';
-                      const spelled = lbl.toUpperCase().split('').join('-');
-                      return `@${lbl} • ${spelled} • ${intent.suinsRecipient} (${shortAddr(intent.recipient)})`;
-                    })()
+                  ? `@${intent.suinsRecipient.split('.')[0] || intent.suinsRecipient} (${intent.suinsRecipient})`
                   : shortAddr(intent.recipient) || intent.recipient}
-              </div>
-              <div style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
-                Commitment: {shortAddr(intent.identityHashHex)} • Intent Hash:{' '}
-                {shortAddr(intent.intentHashHex)}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 }}>
                 <button
@@ -4950,11 +5628,7 @@ export default function TransactStudio({
                   }}
                 >
                   <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
-                  <span>
-                    {isProving
-                      ? 'Generating Groth16 Proof…'
-                      : 'Confirm & Generate ZK Proof'}
-                  </span>
+                  <span>{isProving ? 'Sending…' : 'Confirm & Send'}</span>
                 </button>
                 <button
                   type="button"
@@ -5029,7 +5703,6 @@ export default function TransactStudio({
       aiState !== 'idle' ||
       isLiveActive ||
       isStandbyWake ||
-      isLiveConnecting ||
       pendingConfirmation ||
       pendingZkIntents.length > 0
   );
@@ -5041,7 +5714,9 @@ export default function TransactStudio({
         height: '100dvh',
         backgroundColor: '#090200',
         backgroundImage:
-          studioView === 'chat'
+          studioView === 'settings'
+            ? 'radial-gradient(circle at 50% 0%, rgba(255, 115, 0, 0.24) 0%, rgba(16, 6, 2, 0.98) 42%, #060200 100%)'
+            : studioView === 'chat'
             ? 'radial-gradient(circle at 50% 0%, rgba(255, 115, 0, 0.36) 0%, rgba(16, 5, 1, 0.96) 38%, #070200 100%)'
             : studioView === 'voice'
             ? 'radial-gradient(circle at 50% 24%, #ff7b00 0%, #d44600 32%, #290901 66%, #080200 96%)'
@@ -5049,6 +5724,8 @@ export default function TransactStudio({
         boxShadow:
           studioView === 'chat'
             ? 'inset 0 0 85px rgba(255, 102, 0, 0.65), inset 0 20px 60px rgba(255, 136, 0, 0.35)'
+            : studioView === 'settings'
+            ? 'inset 0 0 65px rgba(255, 110, 0, 0.2)'
             : 'inset 0 0 55px rgba(255, 110, 0, 0.25)',
         color: '#fff7ed',
         display: 'flex',
@@ -5060,7 +5737,10 @@ export default function TransactStudio({
       }}
     >
       {/* Frosted Etched-Glass, Diffused Warm Silhouette & Analog Film-Grain Backdrop */}
-      <FrostedGrainBackdrop active={isChatEnvironmentActive} />
+      <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView} />
+
+      {/* Non-Reloading New Feature Flash Banner (preserves all Studio & Settings work) */}
+      <AppUpdateFlashBanner onBeforeRefresh={flushAllWorkspaceState} isMobile={isMobile} />
 
       {/* ULTRA-MINIMALISTIC TOP HEADER */}
       <header
@@ -5069,7 +5749,7 @@ export default function TransactStudio({
           width: '100%',
           maxWidth: 1180,
           margin: '0 auto',
-          padding: '22px 32px',
+          padding: isMobile ? '16px 18px' : '22px 32px',
           boxSizing: 'border-box',
           display: 'flex',
           justifyContent: 'space-between',
@@ -5078,44 +5758,79 @@ export default function TransactStudio({
           gap: 12,
         }}
       >
-        {/* Left: Minimal Brand Button */}
-        <div
-          onClick={() => navigateView('hub')}
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: '50%',
-            background: 'rgba(18, 7, 2, 0.38)',
-            border: '1px solid rgba(255, 255, 255, 0.2)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            backdropFilter: 'blur(8px)',
-          }}
-          title="iWallet Studio"
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{ color: '#fff7ed' }}
+        {/* Left: Minimal Brand Button + Contextual Back to Studio Pill */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div
+            onClick={() => navigateView('hub')}
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: '50%',
+              background: 'rgba(18, 7, 2, 0.38)',
+              border: '1px solid rgba(255, 255, 255, 0.2)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              flexShrink: 0,
+            }}
+            title="iWallet Studio"
           >
-            <path d="M12 2L2 7l10 5 10-5-10-5z" />
-            <path d="M2 17l10 5 10-5" />
-            <path d="M2 12l10 5 10-5" />
-          </svg>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ color: '#fff7ed' }}
+            >
+              <path d="M12 2L2 7l10 5 10-5-10-5z" />
+              <path d="M2 17l10 5 10-5" />
+              <path d="M2 12l10 5 10-5" />
+            </svg>
+          </div>
+          {isSettingsView && (
+            <button
+              type="button"
+              onClick={() => navigateView('hub')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                background: 'rgba(255, 247, 237, 0.08)',
+                border: '1px solid rgba(255, 247, 237, 0.2)',
+                color: '#fed7aa',
+                padding: isMobile ? '7px 11px' : '7px 14px',
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                backdropFilter: 'blur(12px)',
+                WebkitBackdropFilter: 'blur(12px)',
+              }}
+            >
+              <span>←</span>
+              <span>{isNarrowMobile ? 'Studio' : 'Back to Studio'}</span>
+            </button>
+          )}
         </div>
 
-        {/* Right: Clean Identity Pill (No Docs & No Unrequested Balance when authenticated) */}
+        {/* Right: Clean Identity Pill (Navigates to Dedicated /settings Page) */}
         <div
           className="luma-header-actions"
-          style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: isMobile ? 6 : 10,
+            justifyContent: 'flex-end',
+            minWidth: 0,
+          }}
         >
           {!authSession && (
             <Link
@@ -5143,11 +5858,13 @@ export default function TransactStudio({
             type="button"
             onClick={() => {
               if (authSession) {
-                setAccountModalOpen(true);
+                if (isSettingsView) {
+                  navigateView('hub');
+                } else {
+                  openSettings('profile');
+                }
               } else {
-                startGoogleOAuthRedirect().catch((err) =>
-                  alert(err instanceof Error ? err.message : String(err))
-                );
+                router.push('/login');
               }
             }}
             style={{
@@ -5155,10 +5872,14 @@ export default function TransactStudio({
               alignItems: 'center',
               gap: 8,
               background: authSession
-                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.18) 0%, rgba(15, 23, 42, 0.82) 100%)'
+                ? isSettingsView
+                  ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.24) 0%, rgba(15, 23, 42, 0.88) 100%)'
+                  : 'linear-gradient(135deg, rgba(16, 185, 129, 0.18) 0%, rgba(15, 23, 42, 0.82) 100%)'
                 : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
               border: authSession
-                ? '1px solid rgba(52, 211, 153, 0.42)'
+                ? isSettingsView
+                  ? '1px solid rgba(253, 186, 116, 0.55)'
+                  : '1px solid rgba(52, 211, 153, 0.42)'
                 : '1px solid rgba(255, 214, 165, 0.55)',
               color: '#fff7ed',
               padding: authSession ? '6px 14px 6px 8px' : '8px 14px',
@@ -5166,6 +5887,8 @@ export default function TransactStudio({
               fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
+              maxWidth: isMobile ? (isSettingsView ? 148 : 205) : 320,
+              minWidth: 0,
               backdropFilter: 'blur(8px)',
               boxShadow: authSession
                 ? '0 8px 24px rgba(16, 185, 129, 0.18)'
@@ -5173,8 +5896,10 @@ export default function TransactStudio({
             }}
             title={
               authSession
-                ? `Signed in via Google as ${authSession.gmail}`
-                : 'Sign in with Google'
+                ? isSettingsView
+                  ? 'Return to Studio'
+                  : `Open Settings (${authSession.gmail})`
+                : 'Log in'
             }
           >
             {authSession?.googlePicture ? (
@@ -5204,20 +5929,1617 @@ export default function TransactStudio({
               />
             )}
             {authSession ? (
-              <span style={{ whiteSpace: 'nowrap' }}>
+              <span
+                style={{
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  minWidth: 0,
+                }}
+              >
                 {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail}
               </span>
             ) : (
-              <span>Sign in with Google</span>
+              <span>Log in</span>
             )}
           </button>
         </div>
       </header>
 
-      {/* =========================================================
+      {isSettingsView ? (
+        <main
+          ref={settingsMainRef}
+          onScroll={(e) => {
+            saveSettingsWorkspace(workspaceUserKey, { scrollTop: e.currentTarget.scrollTop });
+          }}
+          className="iwallet-settings-scroll"
+          style={{
+            position: 'relative',
+            zIndex: 12,
+            flex: 1,
+            width: '100%',
+            minHeight: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            boxSizing: 'border-box',
+            padding: isMobile ? '4px 16px 36px' : '6px 32px 44px',
+          }}
+        >
+          <style>{`
+            .iwallet-settings-scroll {
+              scrollbar-width: thin;
+              scrollbar-color: rgba(255, 247, 237, 0.16) transparent;
+            }
+            .iwallet-settings-scroll::-webkit-scrollbar {
+              width: 5px;
+              height: 5px;
+            }
+            .iwallet-settings-scroll::-webkit-scrollbar-track {
+              background: transparent;
+            }
+            .iwallet-settings-scroll::-webkit-scrollbar-thumb {
+              background: rgba(255, 247, 237, 0.16);
+              border-radius: 999px;
+            }
+            .iwallet-settings-scroll::-webkit-scrollbar-thumb:hover {
+              background: rgba(253, 186, 116, 0.34);
+            }
+          `}</style>
+
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 1080,
+              margin: '0 auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: isMobile ? 16 : 22,
+            }}
+          >
+            {/* Top Settings Identity Banner */}
+            <div
+              style={{
+                background: 'rgba(18, 10, 5, 0.72)',
+                border: '1px solid rgba(255, 186, 120, 0.22)',
+                borderRadius: 22,
+                padding: isMobile ? '16px 18px' : '20px 24px',
+                backdropFilter: 'blur(18px)',
+                WebkitBackdropFilter: 'blur(18px)',
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 14,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+                {authSession.googlePicture && (
+                  <img
+                    src={authSession.googlePicture}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    style={{
+                      width: 46,
+                      height: 46,
+                      borderRadius: '50%',
+                      border: '1px solid rgba(52, 211, 153, 0.48)',
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <div style={{ minWidth: 0 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <h1
+                      style={{
+                        margin: 0,
+                        fontSize: isMobile ? 19 : 22,
+                        fontWeight: 700,
+                        letterSpacing: '-0.02em',
+                        color: '#fff7ed',
+                      }}
+                    >
+                      {authSession.googleName || authSession.gmail}
+                    </h1>
+                    {authSession.iwalletSuinsName && (
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          fontWeight: 700,
+                          padding: '3px 10px',
+                          borderRadius: 999,
+                          background: 'rgba(16, 185, 129, 0.16)',
+                          border: '1px solid rgba(52, 211, 153, 0.38)',
+                          color: '#6ee7b7',
+                        }}
+                      >
+                        {authSession.iwalletSuinsName}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      color: 'rgba(255, 247, 237, 0.62)',
+                      marginTop: 4,
+                    }}
+                  >
+                    Account Settings
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    border: '1px solid rgba(244, 63, 94, 0.36)',
+                    color: '#fda4af',
+                    borderRadius: 999,
+                    padding: '8px 16px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+
+            {/* Two-Column Settings Workspace (Sidebar + Active Section) */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: isCompactSettings ? '1fr' : '240px minmax(0, 1fr)',
+                gap: isCompactSettings ? 14 : 22,
+                alignItems: 'start',
+              }}
+            >
+              <nav
+                aria-label="Settings sections"
+                className="iwallet-settings-scroll"
+                style={{
+                  display: 'flex',
+                  flexDirection: isCompactSettings ? 'row' : 'column',
+                  gap: 6,
+                  overflowX: isCompactSettings ? 'auto' : 'visible',
+                  background: 'rgba(18, 10, 5, 0.62)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  borderRadius: 18,
+                  padding: 8,
+                  backdropFilter: 'blur(16px)',
+                  WebkitBackdropFilter: 'blur(16px)',
+                }}
+              >
+                {(
+                  [
+                    {
+                      id: 'profile' as const,
+                      title: 'Account',
+                      sub: 'Profile & username',
+                    },
+                    {
+                      id: 'voice' as const,
+                      title: 'Voice & Style',
+                      sub: `${voicePersona.voiceName} • ${voicePersona.gender}`,
+                    },
+                    {
+                      id: 'vault' as const,
+                      title: 'Balances & Limits',
+                      sub: 'Spending limit & add money',
+                    },
+                    {
+                      id: 'memory' as const,
+                      title: 'Memory',
+                      sub: 'Saved contacts & notes',
+                    },
+                    {
+                      id: 'security' as const,
+                      title: 'Security',
+                      sub: 'Sign-in & recovery backup',
+                    },
+                  ]
+                ).map((item) => {
+                  const active = settingsTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSettingsTab(item.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: isCompactSettings ? '9px 14px' : '11px 13px',
+                        borderRadius: 12,
+                        border: active
+                          ? '1px solid rgba(253, 186, 116, 0.42)'
+                          : '1px solid transparent',
+                        background: active
+                          ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.22), rgba(16, 185, 129, 0.12))'
+                          : 'transparent',
+                        color: active ? '#fff7ed' : 'rgba(255, 247, 237, 0.72)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 2,
+                        whiteSpace: isCompactSettings ? 'nowrap' : 'normal',
+                        flexShrink: 0,
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: active ? 700 : 600 }}>
+                        {item.title}
+                      </span>
+                      {!isCompactSettings && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: active
+                              ? 'rgba(254, 215, 170, 0.85)'
+                              : 'rgba(255, 247, 237, 0.46)',
+                          }}
+                        >
+                          {item.sub}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {/* Active Settings Panel */}
+              <div
+                style={{
+                  minWidth: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 16,
+                }}
+              >
+                {settingsTab === 'profile' && (
+                  <div
+                    style={{
+                      background: 'rgba(18, 10, 5, 0.76)',
+                      border: '1px solid rgba(52, 211, 153, 0.32)',
+                      borderRadius: 20,
+                      padding: isMobile ? 18 : 24,
+                      backdropFilter: 'blur(18px)',
+                      WebkitBackdropFilter: 'blur(18px)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 14,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                        paddingBottom: 10,
+                        borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                          Account Details
+                        </div>
+                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.6)', marginTop: 2 }}>
+                          Your email, payment username, and assistant name.
+                        </div>
+                      </div>
+                      {authSession.iwalletIdentityId && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            padding: '4px 10px',
+                            borderRadius: 999,
+                            background: 'rgba(16, 185, 129, 0.18)',
+                            border: '1px solid rgba(52, 211, 153, 0.42)',
+                            color: '#6ee7b7',
+                          }}
+                        >
+                          ✓ Active
+                        </span>
+                      )}
+                    </div>
+
+                    {!authSession.iwalletIdentityId ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 12,
+                          padding: '14px 16px',
+                          borderRadius: 14,
+                          background: 'rgba(255, 148, 41, 0.1)',
+                          border: '1px solid rgba(255, 148, 41, 0.32)',
+                        }}
+                      >
+                        <div style={{ fontSize: 13, color: '#fed7aa', lineHeight: 1.5 }}>
+                          Signed in as <strong>{authSession.gmail}</strong>. Choose a name for your assistant to finish setting up your account.
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingAgentVoiceModal(true)}
+                          style={{
+                            alignSelf: 'flex-start',
+                            background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                            border: 'none',
+                            color: '#fff7ed',
+                            borderRadius: 999,
+                            padding: '9px 18px',
+                            fontSize: 12.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Choose Assistant Name
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 13, fontSize: 13 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Email:</span>
+                          <span style={{ color: '#fff7ed', fontWeight: 600 }}>
+                            {authSession.gmail}
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Username:</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
+                              {authSession.iwalletSuinsName || 'Not set'}
+                            </span>
+                            {authSession.iwalletSuinsName && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(authSession.iwalletSuinsName!);
+                                  setCopiedReceiptField(authSession.iwalletSuinsName!);
+                                  setTimeout(() => setCopiedReceiptField(''), 1500);
+                                }}
+                                style={{
+                                  background: 'rgba(255,255,255,0.09)',
+                                  border: '1px solid rgba(255,255,255,0.2)',
+                                  color: '#fff7ed',
+                                  borderRadius: 7,
+                                  padding: '3px 9px',
+                                  fontSize: 11,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {copiedReceiptField === authSession.iwalletSuinsName ? '✓ Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            borderTop: '1px solid rgba(52, 211, 153, 0.2)',
+                            paddingTop: 12,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ color: '#fed7aa', fontWeight: 600 }}>
+                            Assistant Name:
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ color: '#34d399', fontWeight: 700 }}>
+                              {authSession.agentCallName || 'Not set'}
+                              {authSession.agentPronunciation &&
+                              authSession.agentPronunciation !== authSession.agentCallName
+                                ? ` (${authSession.agentPronunciation})`
+                                : ''}
+                            </span>
+                            {authSession.agentCallName && (
+                              <button
+                                type="button"
+                                onClick={handlePreviewPronunciation}
+                                style={{
+                                  background: 'rgba(16, 185, 129, 0.16)',
+                                  border: '1px solid rgba(52, 211, 153, 0.35)',
+                                  color: '#6ee7b7',
+                                  borderRadius: 7,
+                                  padding: '4px 9px',
+                                  fontSize: 11,
+                                  cursor: 'pointer',
+                                }}
+                                title="Hear pronunciation"
+                              >
+                                🔊 Listen
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOnboardingError(null);
+                                setRenamePasskeyChallenge(null);
+                                setAgentCallNameInput(authSession.agentCallName || '');
+                                setAgentPronunciationInput(
+                                  authSession.agentPronunciation || authSession.agentCallName || ''
+                                );
+                                setEditingAgentVoiceModal(true);
+                              }}
+                              style={{
+                                background: 'rgba(255,255,255,0.1)',
+                                border: '1px solid rgba(255,255,255,0.22)',
+                                color: '#fff7ed',
+                                borderRadius: 7,
+                                padding: '4px 10px',
+                                fontSize: 11,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Edit
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ color: '#fed7aa', fontWeight: 600 }}>Balance:</span>
+                          <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                            {activeAgentSui}
+                          </span>
+                        </div>
+
+                        <details
+                          style={{
+                            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                            paddingTop: 10,
+                            fontSize: 12,
+                            color: 'rgba(255, 247, 237, 0.65)',
+                          }}
+                        >
+                          <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'rgba(254, 215, 170, 0.78)' }}>
+                            Show wallet address &amp; receipt links
+                          </summary>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 10 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span>Wallet Address:</span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <a
+                                  href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'underline' }}
+                                >
+                                  {shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')} ↗
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const idVal = verifiedIdentityId || authSession.iwalletIdentityId || '';
+                                    navigator.clipboard.writeText(idVal);
+                                    setCopiedReceiptField(idVal);
+                                    setTimeout(() => setCopiedReceiptField(''), 1500);
+                                  }}
+                                  style={{
+                                    background: 'rgba(255,255,255,0.09)',
+                                    border: '1px solid rgba(255,255,255,0.2)',
+                                    color: '#fff7ed',
+                                    borderRadius: 7,
+                                    padding: '3px 9px',
+                                    fontSize: 11,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {copiedReceiptField === (verifiedIdentityId || authSession.iwalletIdentityId)
+                                    ? '✓ Copied'
+                                    : 'Copy'}
+                                </button>
+                              </div>
+                            </div>
+                            {authSession.gasStationTxDigest && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                <span>Setup Receipt:</span>
+                                <a
+                                  href={`https://suiscan.xyz/testnet/tx/${authSession.gasStationTxDigest}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
+                                >
+                                  View Receipt ↗
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {settingsTab === 'voice' && (
+                  <div
+                    style={{
+                      background: 'rgba(22, 13, 8, 0.78)',
+                      border: '1px solid rgba(255, 186, 120, 0.28)',
+                      borderRadius: 20,
+                      padding: isMobile ? 18 : 24,
+                      backdropFilter: 'blur(18px)',
+                      WebkitBackdropFilter: 'blur(18px)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 16,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                          Assistant Voice &amp; Speaking Style
+                        </div>
+                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
+                          Pick how your assistant sounds and speaks with you.
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: '4px 11px',
+                          borderRadius: 999,
+                          background: 'rgba(52, 211, 153, 0.14)',
+                          border: '1px solid rgba(52, 211, 153, 0.34)',
+                          color: '#6ee7b7',
+                          textTransform: 'capitalize',
+                        }}
+                      >
+                        {voicePersona.voiceName} • {voicePersona.gender}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: 8,
+                        background: 'rgba(12, 8, 6, 0.58)',
+                        padding: 5,
+                        borderRadius: 12,
+                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                      }}
+                    >
+                      {(['feminine', 'masculine'] as const).map((g) => {
+                        const selected = voicePersona.gender === g;
+                        return (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => {
+                              setVoicePersona((prev) => {
+                                const currentEntry = VOICE_OPTIONS_CATALOG.find(
+                                  (v) => v.voiceName === prev.voiceName
+                                );
+                                const nextVoice =
+                                  currentEntry && currentEntry.gender === g
+                                    ? prev.voiceName
+                                    : g === 'masculine'
+                                      ? 'Charon'
+                                      : 'Aoede';
+                                return { ...prev, gender: g, voiceName: nextVoice };
+                              });
+                              setVoicePersonaStatus(null);
+                            }}
+                            style={{
+                              padding: '9px 12px',
+                              borderRadius: 9,
+                              border: selected
+                                ? '1px solid rgba(255, 196, 138, 0.45)'
+                                : '1px solid transparent',
+                              background: selected
+                                ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28), rgba(180, 72, 12, 0.28))'
+                                : 'transparent',
+                              color: selected ? '#fff7ed' : 'rgba(254, 215, 170, 0.68)',
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              textTransform: 'capitalize',
+                            }}
+                          >
+                            {g === 'masculine' ? '♂ Masculine Voices' : '♀ Feminine Voices'}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 10 }}>
+                      {VOICE_OPTIONS_CATALOG.filter((v) => v.gender === voicePersona.gender).map((opt) => {
+                        const active = voicePersona.voiceName === opt.voiceName;
+                        return (
+                          <button
+                            key={opt.voiceName}
+                            type="button"
+                            onClick={() => {
+                              setVoicePersona((prev) => ({
+                                ...prev,
+                                gender: opt.gender,
+                                voiceName: opt.voiceName,
+                              }));
+                              setVoicePersonaStatus(null);
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '12px 14px',
+                              borderRadius: 12,
+                              background: active
+                                ? 'rgba(56, 36, 24, 0.92)'
+                                : 'rgba(15, 11, 9, 0.55)',
+                              border: active
+                                ? '1px solid rgba(52, 211, 153, 0.52)'
+                                : '1px solid rgba(255, 255, 255, 0.1)',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                fontSize: 13,
+                                fontWeight: 700,
+                                color: active ? '#fff7ed' : '#fed7aa',
+                              }}
+                            >
+                              <span>{opt.label}</span>
+                              {active && <span style={{ color: '#34d399', fontSize: 12 }}>✓</span>}
+                            </div>
+                            <span style={{ fontSize: 11.5, color: 'rgba(254, 215, 170, 0.7)' }}>
+                              {opt.tagline}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.35fr 1fr', gap: 12 }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+                          Diction &amp; Delivery
+                        </label>
+                        <select
+                          value={voicePersona.diction}
+                          onChange={(e) => {
+                            setVoicePersona((prev) => ({
+                              ...prev,
+                              diction: e.target.value as DictionStyleChoice,
+                            }));
+                            setVoicePersonaStatus(null);
+                          }}
+                          style={{
+                            background: 'rgba(12, 8, 6, 0.85)',
+                            border: '1px solid rgba(255, 214, 165, 0.24)',
+                            borderRadius: 10,
+                            padding: '9px 11px',
+                            color: '#fff7ed',
+                            fontSize: 12.5,
+                            outline: 'none',
+                          }}
+                        >
+                          {DICTION_OPTIONS_CATALOG.map((d) => (
+                            <option key={d.id} value={d.id} style={{ background: '#18110d', color: '#fff7ed' }}>
+                              {d.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+                          English Accent
+                        </label>
+                        <select
+                          value={voicePersona.accentLocale}
+                          onChange={(e) => {
+                            setVoicePersona((prev) => ({
+                              ...prev,
+                              accentLocale: e.target.value as AccentLocaleChoice,
+                            }));
+                            setVoicePersonaStatus(null);
+                          }}
+                          style={{
+                            background: 'rgba(12, 8, 6, 0.85)',
+                            border: '1px solid rgba(255, 214, 165, 0.24)',
+                            borderRadius: 10,
+                            padding: '9px 11px',
+                            color: '#fff7ed',
+                            fontSize: 12.5,
+                            outline: 'none',
+                          }}
+                        >
+                          {ACCENT_OPTIONS_CATALOG.map((a) => (
+                            <option key={a.id} value={a.id} style={{ background: '#18110d', color: '#fff7ed' }}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+                        Custom Persona &amp; Tone (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={320}
+                        value={voicePersona.customPersona}
+                        onChange={(e) => {
+                          setVoicePersona((prev) => ({ ...prev, customPersona: e.target.value }));
+                          setVoicePersonaStatus(null);
+                        }}
+                        placeholder="e.g. Address me as Chief, speak with crisp private-banker diction"
+                        style={{
+                          background: 'rgba(12, 8, 6, 0.78)',
+                          border: '1px solid rgba(255, 214, 165, 0.22)',
+                          borderRadius: 10,
+                          padding: '9px 12px',
+                          color: '#fff7ed',
+                          fontSize: 12.5,
+                          outline: 'none',
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        paddingTop: 4,
+                      }}
+                    >
+                      <span style={{ fontSize: 11.5, color: 'rgba(254, 215, 170, 0.72)', flex: 1, minWidth: 180 }}>
+                        {voicePersonaStatus ||
+                          'Or say hands-free in Studio: "Switch to a masculine executive voice"'}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <button
+                          type="button"
+                          disabled={savingVoicePersona}
+                          onClick={() => void handleSaveVoicePersona(false)}
+                          style={{
+                            borderRadius: 999,
+                            padding: '8px 16px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            background: 'rgba(255, 255, 255, 0.06)',
+                            border: '1px solid rgba(255, 255, 255, 0.16)',
+                            color: '#fed7aa',
+                            cursor: savingVoicePersona ? 'wait' : 'pointer',
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingVoicePersona}
+                          onClick={() => void handleSaveVoicePersona(true)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            borderRadius: 999,
+                            padding: '8px 18px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            background: 'rgba(56, 36, 24, 0.94)',
+                            border: '1px solid rgba(255, 214, 165, 0.36)',
+                            color: '#fed7aa',
+                            cursor: savingVoicePersona ? 'wait' : 'pointer',
+                          }}
+                        >
+                          <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                          <span>{savingVoicePersona ? 'Saving…' : 'Save & Hear Live'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {settingsTab === 'vault' && (
+                  <>
+                    {/* All Vault Balances */}
+                    <div
+                      style={{
+                        background: 'rgba(15, 23, 42, 0.64)',
+                        border: '1px solid rgba(56, 189, 248, 0.28)',
+                        borderRadius: 20,
+                        padding: isMobile ? 18 : 22,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: '#bae6fd' }}>
+                          Your Balances ({allProfileBalances.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={profileHoldingsLoading}
+                          onClick={() => void refreshProfileVaultData()}
+                          style={{
+                            background: 'rgba(56, 189, 248, 0.14)',
+                            border: '1px solid rgba(56, 189, 248, 0.35)',
+                            color: '#7dd3fc',
+                            borderRadius: 8,
+                            padding: '5px 11px',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: profileHoldingsLoading ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {profileHoldingsLoading ? 'Refreshing...' : '↻ Refresh'}
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {allProfileBalances.map((bal) => {
+                          const hasIncoming = (() => {
+                            try {
+                              return BigInt(bal.receivingRaw || '0') > 0n;
+                            } catch {
+                              return false;
+                            }
+                          })();
+                          const k = normalizeCoinTypeKey(bal.coinType);
+                          const isRowSui = k === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
+                          const isRowSelected = k === normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
+                          const rowCoinPolicy = isRowSui ? null : coinPolicyByKey.get(k);
+                          const rowCapText = isRowSui
+                            ? `Limit: ${formatBudgetCoinNum(Number(activePolicyInfo?.budgetCapSui ?? 0.5))} SUI`
+                            : rowCoinPolicy
+                            ? `Limit: ${formatBudgetCoinNum(rowCoinPolicy.budgetCapHuman)} ${bal.symbol}`
+                            : 'Standard limit';
+                          return (
+                            <button
+                              key={bal.coinType}
+                              type="button"
+                              onClick={() => handleSelectPolicyCoin(bal.coinType)}
+                              title={`Select ${bal.symbol} to adjust spending limit`}
+                              style={{
+                                width: '100%',
+                                textAlign: 'left',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
+                                background: isRowSelected
+                                  ? 'rgba(255, 148, 41, 0.12)'
+                                  : 'rgba(0, 0, 0, 0.32)',
+                                border: isRowSelected
+                                  ? '1px solid rgba(255, 148, 41, 0.65)'
+                                  : '1px solid rgba(255, 255, 255, 0.08)',
+                                borderRadius: 12,
+                                padding: '10px 14px',
+                                fontSize: 13,
+                                cursor: 'pointer',
+                                transition: 'border-color 0.15s ease, background 0.15s ease',
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                  <span style={{ fontWeight: 700, color: '#fff7ed' }}>{bal.symbol}</span>
+                                  <span style={{ fontSize: 11.5, color: '#94a3b8' }}>{bal.name}</span>
+                                  <span
+                                    style={{
+                                      fontSize: 10,
+                                      fontFamily: 'monospace',
+                                      fontWeight: 700,
+                                      padding: '2px 7px',
+                                      borderRadius: 999,
+                                      background:
+                                        isRowSui || rowCoinPolicy
+                                          ? 'rgba(16, 185, 129, 0.15)'
+                                          : 'rgba(148, 163, 184, 0.12)',
+                                      border:
+                                        isRowSui || rowCoinPolicy
+                                          ? '1px solid rgba(52, 211, 153, 0.35)'
+                                          : '1px solid rgba(148, 163, 184, 0.24)',
+                                      color: isRowSui || rowCoinPolicy ? '#6ee7b7' : '#94a3b8',
+                                    }}
+                                  >
+                                    {rowCapText}
+                                  </span>
+                                  {hasIncoming && (
+                                    <span
+                                      style={{
+                                        fontSize: 10,
+                                        fontWeight: 700,
+                                        padding: '2px 7px',
+                                        borderRadius: 999,
+                                        background: 'rgba(245, 158, 11, 0.18)',
+                                        border: '1px solid rgba(251, 191, 36, 0.38)',
+                                        color: '#fcd34d',
+                                      }}
+                                    >
+                                      Incoming
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 13.5 }}>
+                                  {bal.formattedBalance}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: 11,
+                                    color: isRowSelected ? '#fdba74' : '#64748b',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {isRowSelected ? '●' : '›'}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Spending Budget Calibration (Passkey Signed) */}
+                    <div
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(255, 138, 43, 0.09) 0%, rgba(16, 185, 129, 0.06) 100%)',
+                        border: '1px solid rgba(255, 148, 41, 0.36)',
+                        borderRadius: 20,
+                        padding: isMobile ? 18 : 22,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: '#fed7aa' }}>
+                          Spending Limit
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            padding: '3px 10px',
+                            borderRadius: 999,
+                            background: isPolicyExpired
+                              ? 'rgba(244, 63, 94, 0.18)'
+                              : hasSelectedCoinDedicatedPolicy
+                              ? 'rgba(16, 185, 129, 0.16)'
+                              : 'rgba(56, 189, 248, 0.16)',
+                            border: isPolicyExpired
+                              ? '1px solid rgba(244, 63, 94, 0.4)'
+                              : hasSelectedCoinDedicatedPolicy
+                              ? '1px solid rgba(52, 211, 153, 0.35)'
+                              : '1px solid rgba(56, 189, 248, 0.35)',
+                            color: isPolicyExpired
+                              ? '#fda4af'
+                              : hasSelectedCoinDedicatedPolicy
+                              ? '#6ee7b7'
+                              : '#7dd3fc',
+                          }}
+                        >
+                          {isPolicyExpired
+                            ? `${selectedPolicyCoin?.symbol || 'Coin'} Limit Expired`
+                            : hasSelectedCoinDedicatedPolicy
+                            ? `${formatBudgetCoinNum(currentPolicyRemainingSui)} ${selectedPolicyCoin?.symbol || 'SUI'} left`
+                            : 'Standard Limit'}
+                        </span>
+                      </div>
+
+                      {(() => {
+                        const pillCoins = selectablePolicyCoins.filter(
+                          (c, idx) =>
+                            idx < 4 ||
+                            c.hasHolding ||
+                            c.hasDedicatedPolicy ||
+                            normalizeCoinTypeKey(c.coinType) === normalizeCoinTypeKey(selectedPolicyCoin?.coinType)
+                        );
+                        const pillKeys = new Set(pillCoins.map((c) => normalizeCoinTypeKey(c.coinType)));
+                        const extraCoins = selectablePolicyCoins.filter(
+                          (c) => !pillKeys.has(normalizeCoinTypeKey(c.coinType))
+                        );
+                        return (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: 6,
+                              padding: 6,
+                              borderRadius: 12,
+                              background: 'rgba(0, 0, 0, 0.3)',
+                              border: '1px solid rgba(255, 255, 255, 0.08)',
+                            }}
+                          >
+                            {pillCoins.map((coin) => {
+                              const isActive =
+                                normalizeCoinTypeKey(coin.coinType) ===
+                                normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
+                              return (
+                                <button
+                                  key={`coin-pill-${coin.coinType}`}
+                                  type="button"
+                                  disabled={applyingPolicyBudget}
+                                  onClick={() => handleSelectPolicyCoin(coin.coinType)}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    padding: '6px 12px',
+                                    borderRadius: 999,
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    fontFamily: 'monospace',
+                                    cursor: applyingPolicyBudget ? 'wait' : 'pointer',
+                                    border: isActive
+                                      ? '1px solid rgba(255, 148, 41, 0.8)'
+                                      : coin.hasDedicatedPolicy
+                                      ? '1px solid rgba(52, 211, 153, 0.3)'
+                                      : '1px solid rgba(255, 255, 255, 0.12)',
+                                    background: isActive
+                                      ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(16, 185, 129, 0.22) 100%)'
+                                      : 'rgba(255, 255, 255, 0.05)',
+                                    color: isActive ? '#fff7ed' : '#cbd5e1',
+                                    boxShadow: isActive ? '0 0 12px rgba(255, 148, 41, 0.22)' : 'none',
+                                    transition: 'all 0.15s ease',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      width: 6,
+                                      height: 6,
+                                      borderRadius: '50%',
+                                      background: isActive
+                                        ? '#fb923c'
+                                        : coin.hasDedicatedPolicy
+                                        ? '#34d399'
+                                        : '#64748b',
+                                    }}
+                                  />
+                                  <span>{coin.symbol}</span>
+                                </button>
+                              );
+                            })}
+                            {extraCoins.length > 0 && (
+                              <select
+                                aria-label="Select another coin to set spending limit"
+                                value=""
+                                disabled={applyingPolicyBudget}
+                                onChange={(e) => {
+                                  if (e.target.value) handleSelectPolicyCoin(e.target.value);
+                                }}
+                                style={{
+                                  padding: '6px 11px',
+                                  borderRadius: 999,
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  fontFamily: 'monospace',
+                                  background: 'rgba(15, 23, 42, 0.9)',
+                                  border: '1px solid rgba(148, 163, 184, 0.28)',
+                                  color: '#cbd5e1',
+                                  cursor: 'pointer',
+                                  outline: 'none',
+                                }}
+                              >
+                                <option value="">+ Token ▾</option>
+                                {extraCoins.map((c) => (
+                                  <option key={`extra-${c.coinType}`} value={c.coinType}>
+                                    {c.symbol} — {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      <BudgetCalibrationFader
+                        value={budgetDraftSui}
+                        unitLabel={selectedPolicyCoin?.symbol || 'SUI'}
+                        hasDedicatedPolicy={hasSelectedCoinDedicatedPolicy}
+                        currentCapSui={currentPolicyCapSui}
+                        amountSpentSui={currentPolicySpentSui}
+                        remainingSui={currentPolicyRemainingSui}
+                        vaultSuiBalance={selectedCoinVaultBalance}
+                        isExpired={isPolicyExpired}
+                        disabled={applyingPolicyBudget}
+                        onChange={(nextVal) => {
+                          setPolicyBudgetError(null);
+                          setPolicyBudgetSuccess(null);
+                          setBudgetDraftSui(nextVal);
+                        }}
+                      />
+
+                      {policyBudgetError && (
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: '#fda4af',
+                            background: 'rgba(244, 63, 94, 0.12)',
+                            border: '1px solid rgba(244, 63, 94, 0.35)',
+                            borderRadius: 10,
+                            padding: '8px 12px',
+                          }}
+                        >
+                          {policyBudgetError}
+                        </div>
+                      )}
+
+                      {policyBudgetSuccess && (
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: '#6ee7b7',
+                            background: 'rgba(16, 185, 129, 0.14)',
+                            border: '1px solid rgba(52, 211, 153, 0.38)',
+                            borderRadius: 10,
+                            padding: '8px 12px',
+                          }}
+                        >
+                          {policyBudgetSuccess}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={!canSubmitPolicyBudget}
+                        onClick={() => void handleApplyPolicyBudget()}
+                        style={{
+                          width: '100%',
+                          background: canSubmitPolicyBudget
+                            ? 'linear-gradient(135deg, #ff9429 0%, #10b981 100%)'
+                            : 'rgba(255, 255, 255, 0.08)',
+                          border: 'none',
+                          color: canSubmitPolicyBudget ? '#05060a' : '#94a3b8',
+                          borderRadius: 12,
+                          padding: '11px 16px',
+                          fontSize: 13,
+                          fontWeight: 700,
+                          cursor: applyingPolicyBudget
+                            ? 'wait'
+                            : canSubmitPolicyBudget
+                            ? 'pointer'
+                            : 'not-allowed',
+                        }}
+                      >
+                        {applyingPolicyBudget
+                          ? 'Updating spending limit…'
+                          : !authSession.passkeyPublicKey
+                          ? 'Verify your device first to update limit'
+                          : canSubmitPolicyBudget
+                          ? `Update ${selectedPolicyCoin?.symbol || 'SUI'} Limit to ${formatBudgetCoinNum(
+                              clampBudgetIncrease(
+                                budgetDraftSui,
+                                budgetCalibrationScale.floorSui,
+                                budgetCalibrationScale.maxSui
+                              )
+                            )} ${selectedPolicyCoin?.symbol || 'SUI'}`
+                          : preparingPolicyBudget
+                          ? 'Preparing update…'
+                          : `Slide the bar up to raise your ${selectedPolicyCoin?.symbol || 'SUI'} limit`}
+                      </button>
+                    </div>
+
+                    {/* Add Money */}
+                    {authSession.iwalletIdentityId && (
+                      <div
+                        style={{
+                          background: 'rgba(255, 138, 43, 0.08)',
+                          border: '1px solid rgba(255, 138, 43, 0.28)',
+                          borderRadius: 20,
+                          padding: isMobile ? 18 : 22,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                        }}
+                      >
+                        <div style={{ fontSize: 14, fontWeight: 700, color: '#ffb366' }}>
+                          Add Money to Your Balance
+                        </div>
+                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.74)', lineHeight: 1.5 }}>
+                          Send SUI or USDC from any wallet directly to{' '}
+                          <strong>
+                            {authSession.iwalletSuinsName ||
+                              shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')}
+                          </strong>
+                          , then tap <strong>Refresh Incoming</strong> if it hasn&apos;t appeared yet:
+                        </div>
+                        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const target =
+                                authSession.iwalletSuinsName ||
+                                verifiedIdentityId ||
+                                authSession.iwalletIdentityId ||
+                                '';
+                              navigator.clipboard.writeText(target);
+                              setCopiedReceiptField(target);
+                              setTimeout(() => setCopiedReceiptField(''), 1500);
+                            }}
+                            style={{
+                              flex: 1,
+                              minWidth: 200,
+                              background: 'linear-gradient(135deg, #10b981, #059669)',
+                              border: 'none',
+                              color: '#05060a',
+                              borderRadius: 11,
+                              padding: '10px 14px',
+                              fontWeight: 700,
+                              fontSize: 12.5,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {copiedReceiptField ===
+                            (authSession.iwalletSuinsName ||
+                              verifiedIdentityId ||
+                              authSession.iwalletIdentityId)
+                              ? '✓ Copied'
+                              : `Copy ${authSession.iwalletSuinsName || 'Deposit Address'}`}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={stagingReceived}
+                            onClick={() => handleStageReceivedCoins()}
+                            style={{
+                              background: 'rgba(255, 255, 255, 0.08)',
+                              border: '1px solid rgba(255, 255, 255, 0.18)',
+                              color: '#fff7ed',
+                              borderRadius: 11,
+                              padding: '10px 14px',
+                              fontWeight: 600,
+                              fontSize: 12,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {stagingReceived ? 'Checking…' : 'Refresh Incoming'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {settingsTab === 'memory' && (
+                  <div
+                    style={{
+                      background: 'rgba(18, 10, 5, 0.72)',
+                      border: '1px solid rgba(255, 186, 120, 0.22)',
+                      borderRadius: 20,
+                      padding: isMobile ? 16 : 22,
+                      backdropFilter: 'blur(18px)',
+                      WebkitBackdropFilter: 'blur(18px)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 12,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                        What Your Assistant Remembers
+                      </div>
+                      <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
+                        View, search, or edit saved contacts, preferences, and notes.
+                      </div>
+                    </div>
+                    <AgentMemoryPanel
+                      isOpen={isSettingsView && settingsTab === 'memory'}
+                      agentHandle={authSession.iwalletSuinsName || authSession.iwalletAgentName}
+                      userStorageKey={workspaceUserKey}
+                    />
+                  </div>
+                )}
+
+                {settingsTab === 'security' && (
+                  <>
+                    <div
+                      style={{
+                        background: localZkSecretStatus.hasLocalSecret
+                          ? 'rgba(16, 185, 129, 0.08)'
+                          : 'rgba(245, 158, 11, 0.09)',
+                        border: localZkSecretStatus.hasLocalSecret
+                          ? '1px solid rgba(52, 211, 153, 0.34)'
+                          : '1px solid rgba(251, 191, 36, 0.38)',
+                        borderRadius: 20,
+                        padding: isMobile ? 18 : 24,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 12,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                          Instant Transfers &amp; Recovery File
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            padding: '3px 10px',
+                            borderRadius: 999,
+                            background:
+                              authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
+                                ? 'rgba(16, 185, 129, 0.2)'
+                                : 'rgba(245, 158, 11, 0.2)',
+                            color:
+                              authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
+                                ? '#6ee7b7'
+                                : '#fcd34d',
+                          }}
+                        >
+                          {authSession.custodyMode === 'agent-seal'
+                            ? 'Instant Transfers On ✓'
+                            : localZkSecretStatus.hasLocalSecret
+                            ? 'Active on This Device ✓'
+                            : 'Setup Recommended'}
+                        </span>
+                      </div>
+
+                      <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.74)', lineHeight: 1.5 }}>
+                        {authSession.custodyMode === 'agent-seal' ? (
+                          <>
+                            Instant Transfers are active — your assistant can send payments within your spending limit across all your devices without extra popups.
+                          </>
+                        ) : (
+                          <>
+                            Turn on <strong>Instant Transfers</strong> so your assistant can pay within your spending limit on any device, and save a password-protected recovery file for safekeeping.
+                          </>
+                        )}
+                      </div>
+
+                      {authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret && (
+                        <button
+                          type="button"
+                          disabled={delegatingSeal}
+                          onClick={() => void handleDelegateSecretToSeal()}
+                          style={{
+                            background:
+                              'linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(56, 189, 248, 0.2))',
+                            border: '1px solid rgba(52, 211, 153, 0.55)',
+                            color: '#a7f3d0',
+                            borderRadius: 11,
+                            padding: '10px 14px',
+                            fontSize: 12.5,
+                            fontWeight: 700,
+                            cursor: delegatingSeal ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {delegatingSeal ? 'Turning on…' : '⚡ Turn On Instant Transfers'}
+                        </button>
+                      )}
+
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <input
+                          type="password"
+                          value={backupPassphrase}
+                          onChange={(e) => setBackupPassphrase(e.target.value)}
+                          placeholder="Create a recovery password (6+ characters)"
+                          style={{
+                            flex: 1,
+                            minWidth: 180,
+                            background: 'rgba(0, 0, 0, 0.35)',
+                            border: '1px solid rgba(255, 255, 255, 0.16)',
+                            borderRadius: 10,
+                            padding: '8px 12px',
+                            color: '#fff7ed',
+                            fontSize: 12,
+                            outline: 'none',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={!localZkSecretStatus.hasLocalSecret}
+                          onClick={handleExportZkBackup}
+                          style={{
+                            background: localZkSecretStatus.hasLocalSecret
+                              ? 'rgba(56, 189, 248, 0.18)'
+                              : 'rgba(255,255,255,0.05)',
+                            border: '1px solid rgba(56, 189, 248, 0.4)',
+                            color: localZkSecretStatus.hasLocalSecret ? '#7dd3fc' : '#64748b',
+                            borderRadius: 10,
+                            padding: '8px 13px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: localZkSecretStatus.hasLocalSecret ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          Download Recovery File
+                        </button>
+                        <label
+                          style={{
+                            background: 'rgba(16, 185, 129, 0.16)',
+                            border: '1px solid rgba(52, 211, 153, 0.38)',
+                            color: '#6ee7b7',
+                            borderRadius: 10,
+                            padding: '8px 13px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Restore Recovery File
+                          <input
+                            type="file"
+                            accept=".json"
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleImportZkBackup(file);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      {backupStatusMsg && (
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            color: backupStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                          }}
+                        >
+                          {backupStatusMsg}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Sign-In Methods & Account Actions */}
+                    <div
+                      style={{
+                        background: 'rgba(18, 10, 5, 0.72)',
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        borderRadius: 20,
+                        padding: isMobile ? 18 : 24,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 14,
+                      }}
+                    >
+                      <div style={{ fontSize: 15, fontWeight: 700, color: '#fff7ed' }}>
+                        Sign-In Methods
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '10px 14px',
+                            borderRadius: 12,
+                            background: 'rgba(16, 185, 129, 0.08)',
+                            border: '1px solid rgba(52, 211, 153, 0.28)',
+                          }}
+                        >
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color: '#fff7ed' }}>
+                            Google ({authSession.gmail})
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              padding: '2px 9px',
+                              borderRadius: 999,
+                              background: 'rgba(16, 185, 129, 0.2)',
+                              color: '#6ee7b7',
+                            }}
+                          >
+                            Connected
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '10px 14px',
+                            borderRadius: 12,
+                            background: 'rgba(255, 255, 255, 0.03)',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                          }}
+                        >
+                          <span style={{ fontSize: 12.5, color: 'rgba(255, 247, 237, 0.52)' }}>
+                            Apple
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              padding: '2px 9px',
+                              borderRadius: 999,
+                              background: 'rgba(255, 255, 255, 0.08)',
+                              color: 'rgba(254, 215, 170, 0.72)',
+                            }}
+                          >
+                            Soon
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 10,
+                          paddingTop: 8,
+                          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                        }}
+                      >
+                        {authSession.iwalletIdentityId ? (
+                          <button
+                            type="button"
+                            onClick={openDeleteAgentModal}
+                            style={{
+                              background: 'rgba(244, 63, 94, 0.1)',
+                              border: '1px solid rgba(244, 63, 94, 0.35)',
+                              color: '#fda4af',
+                              borderRadius: 11,
+                              padding: '9px 14px',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Remove Assistant…
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleLogout}
+                          style={{
+                            background: 'rgba(244, 63, 94, 0.16)',
+                            border: '1px solid rgba(244, 63, 94, 0.4)',
+                            color: '#fda4af',
+                            borderRadius: 11,
+                            padding: '9px 18px',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Sign Out
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </main>
+      ) : (
+      /* =========================================================
           SINGLE ULTRA-MINIMALISTIC VIEW
           Spatial Corner-Orb Conversation Stage + Single Minimal Pill Input
-         ========================================================= */}
+         ========================================================= */
       <main
         className="luma-main"
         style={{
@@ -5427,17 +7749,20 @@ export default function TransactStudio({
             onStartVoice={stableStartVoice}
             onSendPrompt={stableSendPrompt}
             isAuthenticated={Boolean(authSession)}
+            isMobile={isMobile}
+            isSessionReady={isSessionReady}
             isLiveActive={isLiveActive}
             isStandbyWake={isStandbyWake}
             isLiveConnecting={isLiveConnecting}
             aiState={aiState}
             interactionLevel={interactionLevel}
-            orbPaused={Boolean(
-              accountModalOpen || editingAgentVoiceModal || deleteAgentModalOpen
-            )}
+            orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
+            initialDraft={composerDraft}
+            onDraftChange={handleComposerDraftChange}
           />
         </div>
       </main>
+      )}
 
       {/* MINIMAL POPOVER DRAWER: RISK SEAL */}
       {activeDrawer === 'seal' && (
@@ -6048,7 +8373,7 @@ export default function TransactStudio({
                 }}
               />
               <span style={{ fontSize: 14, fontWeight: 700, letterSpacing: '-0.01em' }}>
-                Bonding Curve & Multi-Agent Terminal
+                Sui Market, NFT & Curve Terminal
               </span>
             </div>
             <button
@@ -6059,6 +8384,53 @@ export default function TransactStudio({
             </button>
           </div>
 
+          {/* 3-Tab Trader Mode Switcher: Tokens & DEX | Sui NFTs | Bonding Curves */}
+          <div style={{ display: 'flex', gap: 6 }}>
+            {(
+              [
+                ['tokens', '📈 Tokens & DEX'],
+                ['nfts', '🖼️ Sui NFTs'],
+                ['curves', '◈ Curves'],
+              ] as const
+            ).map(([tabKey, tabLabel]) => {
+              const isTabActive = marketDrawerView === tabKey;
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => setMarketDrawerView(tabKey)}
+                  style={{
+                    flex: 1,
+                    background: isTabActive
+                      ? 'linear-gradient(135deg, rgba(56,189,248,0.22), rgba(168,85,247,0.22))'
+                      : 'rgba(255,255,255,0.03)',
+                    border: isTabActive
+                      ? '1px solid rgba(56,189,248,0.48)'
+                      : '1px solid rgba(255,255,255,0.08)',
+                    color: isTabActive ? '#f8fafc' : '#94a3b8',
+                    padding: '6px 10px',
+                    borderRadius: 999,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tabLabel}
+                </button>
+              );
+            })}
+          </div>
+
+          {marketDrawerView !== 'curves' ? (
+            <SuiMarketIntelTerminal
+              mode={marketDrawerView}
+              onAskCopilot={(prompt) => {
+                setActiveDrawer('none');
+                void sendVoiceOrChatPrompt(prompt);
+              }}
+            />
+          ) : (
+            <>
           {/* Connected Wallet Filter Toggle */}
           {currentAccount?.address && (
             <div style={{ display: 'flex', gap: 6 }}>
@@ -6767,12 +9139,15 @@ export default function TransactStudio({
               </div>
             </>
           )}
+            </>
+          )}
         </div>
       )}
 
       {/* MINIMAL POPOVER DRAWER: EXECUTION LOGS */}
       {activeDrawer === 'logs' && (
         <div
+          className="luma-drawer"
           style={{
             position: 'fixed',
             top: 76,
@@ -6874,6 +9249,7 @@ export default function TransactStudio({
           !authSession.agentCallName ||
           editingAgentVoiceModal) && (
         <div
+          className="luma-modal-overlay"
           style={{
             position: 'fixed',
             inset: 0,
@@ -6886,10 +9262,13 @@ export default function TransactStudio({
           }}
         >
           <div
+            className="luma-modal-card"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
               maxWidth: 465,
+              maxHeight: '90dvh',
+              overflowY: 'auto',
               background:
                 'linear-gradient(180deg, rgba(22, 11, 5, 0.98) 0%, rgba(9, 4, 2, 0.99) 100%)',
               border: '1px solid rgba(255, 138, 43, 0.45)',
@@ -6906,27 +9285,25 @@ export default function TransactStudio({
               <div>
                 <div style={{ fontSize: 18, fontWeight: 700 }}>
                   {!authSession.iwalletIdentityId || !authSession.iwalletSuinsName
-                    ? 'Name Your Agent & iWallet'
-                    : 'Rename or Edit Agent'}
+                    ? 'Name your assistant'
+                    : 'Edit assistant name'}
                 </div>
                 <div
                   style={{
-                    fontSize: 12.2,
+                    fontSize: 12.5,
                     color: 'rgba(255, 247, 237, 0.72)',
                     marginTop: 5,
                     lineHeight: 1.48,
                   }}
                 >
-                  Signed in via Google as{' '}
-                  <strong>{authSession.googleName ? `${authSession.googleName} (${authSession.gmail})` : authSession.gmail}</strong>.
                   {!authSession.iwalletIdentityId || !authSession.iwalletSuinsName ? (
                     <>
-                      {' '}Pick one unique person-like name — call your agent by that name, ask her to act for you, and receive funds at{' '}
-                      <code>&lt;name&gt;.{SUINS_PARENT_DOMAIN}</code>.
+                      Pick one unique name — you can call your assistant by this name and friends can send money to{' '}
+                      <strong>@{deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name'}</strong>.
                     </>
                   ) : (
                     <>
-                      {' '}Edit the name below to atomically swap your <code>.{SUINS_PARENT_DOMAIN}</code> handle with Passkey confirmation (your <code>IIdentityV2</code> vault &amp; assets stay intact), or update voice pronunciation only.
+                      Update your assistant&apos;s name or how it is pronounced. Your balance stays safe.
                     </>
                   )}
                 </div>
@@ -6973,67 +9350,14 @@ export default function TransactStudio({
               )}
             </div>
 
-            {(!hasVerifiedPasskey || !authSession.iwalletIdentityId || !authSession.iwalletSuinsName) && (
-              <div
-                style={{
-                  background: hasVerifiedPasskey
-                    ? 'rgba(16, 185, 129, 0.08)'
-                    : 'rgba(245, 158, 11, 0.09)',
-                  border: hasVerifiedPasskey
-                    ? '1px solid rgba(52, 211, 153, 0.3)'
-                    : '1px solid rgba(251, 191, 36, 0.35)',
-                  borderRadius: 12,
-                  padding: '9px 12px',
-                  fontSize: 11.5,
-                  color: hasVerifiedPasskey ? '#a7f3d0' : '#fde68a',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <span>
-                    Passkey Owner (<code>IIdentityV2.owner</code>):
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: 'monospace',
-                      color: hasVerifiedPasskey ? '#6ee7b7' : '#fcd34d',
-                      fontWeight: 700,
-                    }}
-                  >
-                    {hasVerifiedPasskey && authSession.passkeyAddress
-                      ? `${shortAddr(authSession.passkeyAddress)} ✓`
-                      : 'Passkey Not Created Yet (Will prompt WebAuthn)'}
-                  </span>
-                </div>
-                {!hasVerifiedPasskey && (
-                  <div style={{ fontSize: 10.8, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.4 }}>
-                    {typeof window !== 'undefined' && window.location.protocol === 'https:'
-                      ? `HTTPS active (${window.location.hostname}) — Face ID / Touch ID & iPhone/Android Passkeys are ready when you click Create below.`
-                      : 'Running on localhost — save the new Passkey in this Chrome browser profile (or use the HTTPS tunnel URL for iPhone Face ID QR creation).'}
-                  </div>
-                )}
-              </div>
-            )}
-
             <form
               onSubmit={handleProvisionIWallet}
               style={{ display: 'flex', flexDirection: 'column', gap: 13 }}
             >
-              {/* 1. Single Unified Person-Like Name (Call Name + .iwallet.sui SuiNS Handle) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <label style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
-                    1. Unique Name for Your Agent &amp; iWallet
+                    1. Assistant Name &amp; Username
                   </label>
                   {authSession.iwalletSuinsName && (
                     <span style={{ fontSize: 10.5, fontFamily: 'monospace', color: '#34d399', fontWeight: 600 }}>
@@ -7114,19 +9438,18 @@ export default function TransactStudio({
                       deriveUnifiedSuiNSLabel(agentCallNameInput) ===
                         deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName) && (
                         <div style={{ fontSize: 11, color: '#a7f3d0', fontWeight: 600 }}>
-                          ✓ Keeping current handle ({authSession.iwalletSuinsName}). Edit name above to rename on-chain.
+                          ✓ Keeping current username (@{deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)}).
                         </div>
                       )}
                     {nameAvailability.status === 'checking' && (
                       <div style={{ fontSize: 11, color: '#fcd34d' }}>
-                        Checking live Sui Testnet SuiNS &amp; registry availability...
+                        Checking if @{deriveUnifiedSuiNSLabel(agentCallNameInput) || 'name'} is available…
                       </div>
                     )}
                     {nameAvailability.status === 'available' &&
                       nameAvailability.checkedLabel === deriveUnifiedSuiNSLabel(agentCallNameInput) && (
                         <div style={{ fontSize: 11, color: '#6ee7b7', fontWeight: 600 }}>
-                          ✓ {nameAvailability.checkedLabel}.{SUINS_PARENT_DOMAIN} is available
-                          {nameAvailability.verifiedOnChain ? ' (verified on Sui Testnet)' : ''}
+                          ✓ @{nameAvailability.checkedLabel} is available
                         </div>
                       )}
                     {nameAvailability.status === 'taken' &&
@@ -7317,20 +9640,15 @@ export default function TransactStudio({
                             animation: 'spin 0.8s linear infinite',
                           }}
                         />
-                        <span>
-                          {onboardingStep ||
-                            `Provisioning "${agentCallNameInput.trim() || 'Agent'}"...`}
-                        </span>
+                        <span>Setting up &ldquo;{agentCallNameInput.trim() || 'Assistant'}&rdquo;…</span>
                       </>
                     ) : (
                       <span>
                         {!authSession.iwalletSuinsName
-                          ? hasVerifiedPasskey
-                            ? `Create ${agentCallNameInput.trim() || 'Agent'} & .${SUINS_PARENT_DOMAIN}`
-                            : 'Create Passkey & Claim Name'
+                          ? 'Continue'
                           : isRenameFlow
-                            ? `Authenticate Passkey & Rename to .${SUINS_PARENT_DOMAIN}`
-                            : 'Save Pronunciation'}
+                            ? 'Save New Name'
+                            : 'Save Changes'}
                       </span>
                     )}
                   </button>
@@ -7384,1400 +9702,10 @@ export default function TransactStudio({
         </div>
       )}
 
-      {/* ACCOUNT DETAILS MODAL (Google Auth + Non-Custodial Passkey Owner + On-Chain IIdentityV2) */}
-      {accountModalOpen && authSession && Boolean(authSession.iwalletIdentityId) && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(4, 2, 0, 0.86)',
-            zIndex: 80,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 18,
-          }}
-          onClick={() => setAccountModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: 580,
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              background:
-                'linear-gradient(180deg, rgba(22, 11, 5, 0.97) 0%, rgba(9, 4, 2, 0.99) 100%)',
-              border: '1px solid rgba(255, 138, 43, 0.42)',
-              borderRadius: 24,
-              padding: 24,
-              boxShadow: '0 28px 80px rgba(0, 0, 0, 0.85)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 16,
-              color: '#fff7ed',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {authSession.googlePicture && (
-                  <img
-                    src={authSession.googlePicture}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    style={{
-                      width: 38,
-                      height: 38,
-                      borderRadius: '50%',
-                      border: '1px solid rgba(52, 211, 153, 0.45)',
-                    }}
-                  />
-                )}
-                <div>
-                  <div style={{ fontSize: 17, fontWeight: 700 }}>
-                    {authSession.googleName || authSession.gmail}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.68)', marginTop: 3 }}>
-                    Google OAuth • Passkey Non-Custodial Owner • Groth16 Agent <code>IIdentityV2</code>
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAccountModalOpen(false)}
-                style={{
-                  background: 'rgba(255,255,255,0.07)',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  color: '#fff7ed',
-                  width: 30,
-                  height: 30,
-                  borderRadius: 999,
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  flexShrink: 0,
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div
-                style={{
-                  background: 'rgba(16, 185, 129, 0.09)',
-                  border: '1px solid rgba(52, 211, 153, 0.35)',
-                  borderRadius: 14,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 9,
-                  fontSize: 12,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Google Account:</span>
-                  <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700 }}>
-                    {authSession.gmail}
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Verification Status:</span>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: 'rgba(16, 185, 129, 0.2)',
-                      border: '1px solid rgba(52, 211, 153, 0.45)',
-                      color: '#6ee7b7',
-                      fontFamily: 'monospace',
-                    }}
-                  >
-                    ✓ On-Chain Verified (::prototype::IIdentityV2)
-                  </span>
-                </div>
-
-                {verifiedPasskeyOwner && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>
-                      Passkey Owner (<code>IIdentityV2.owner</code>):
-                    </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <a
-                        href={`https://suiscan.xyz/testnet/account/${verifiedPasskeyOwner}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
-                        title={verifiedPasskeyOwner}
-                      >
-                        {shortAddr(verifiedPasskeyOwner)} ↗
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(verifiedPasskeyOwner);
-                          setCopiedReceiptField(verifiedPasskeyOwner);
-                          setTimeout(() => setCopiedReceiptField(''), 1500);
-                        }}
-                        style={{
-                          background: 'rgba(255,255,255,0.1)',
-                          border: '1px solid rgba(255,255,255,0.2)',
-                          color: '#fff7ed',
-                          borderRadius: 6,
-                          padding: '2px 7px',
-                          fontSize: 10,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {copiedReceiptField === verifiedPasskeyOwner ? '✓' : 'Copy'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ color: '#fed7aa', fontWeight: 600 }}>
-                    Agent iWallet (IIdentityV2):
-                  </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <a
-                      href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'underline' }}
-                      title={verifiedIdentityId || authSession.iwalletIdentityId || ''}
-                    >
-                      {shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')} ↗
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const idVal = verifiedIdentityId || authSession.iwalletIdentityId || '';
-                        navigator.clipboard.writeText(idVal);
-                        setCopiedReceiptField(idVal);
-                        setTimeout(() => setCopiedReceiptField(''), 1500);
-                      }}
-                      style={{
-                        background: 'rgba(255,255,255,0.1)',
-                        border: '1px solid rgba(255,255,255,0.2)',
-                        color: '#fff7ed',
-                        borderRadius: 6,
-                        padding: '2px 7px',
-                        fontSize: 10,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {copiedReceiptField === (verifiedIdentityId || authSession.iwalletIdentityId)
-                        ? '✓'
-                        : 'Copy'}
-                    </button>
-                  </div>
-                </div>
-
-                {(onChainIWallet?.agentName || authSession.iwalletAgentName) && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>On-Chain Agent ID Name:</span>
-                    <span style={{ fontFamily: 'monospace', color: '#e2e8f0' }}>
-                      {onChainIWallet?.agentName || authSession.iwalletAgentName}
-                    </span>
-                  </div>
-                )}
-
-                {(onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex) && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>On-Chain Poseidon Hash:</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontFamily: 'monospace', color: '#cbd5e1', fontSize: 11 }}>
-                        {shortAddr(
-                          onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || ''
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const hVal =
-                            onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || '';
-                          navigator.clipboard.writeText(hVal);
-                          setCopiedReceiptField(hVal);
-                          setTimeout(() => setCopiedReceiptField(''), 1500);
-                        }}
-                        style={{
-                          background: 'rgba(255,255,255,0.1)',
-                          border: '1px solid rgba(255,255,255,0.2)',
-                          color: '#fff7ed',
-                          borderRadius: 6,
-                          padding: '2px 7px',
-                          fontSize: 10,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {copiedReceiptField ===
-                        (onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex)
-                          ? '✓'
-                          : 'Copy'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {(onChainIWallet?.activePolicy || authSession.activePolicy) && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>On-Chain Policy Cap:</span>
-                    <span style={{ fontFamily: 'monospace', color: '#6ee7b7', fontWeight: 700 }}>
-                      {(
-                        onChainIWallet?.activePolicy?.budgetCapSui ??
-                        authSession.activePolicy?.budgetCapSui ??
-                        0
-                      ).toFixed(2)}{' '}
-                      SUI
-                    </span>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Agent &amp; iWallet SuiNS:</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
-                      {authSession.iwalletSuinsName || 'Unclaimed'}
-                    </span>
-                    {authSession.iwalletSuinsName && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(authSession.iwalletSuinsName!);
-                          setCopiedReceiptField(authSession.iwalletSuinsName!);
-                          setTimeout(() => setCopiedReceiptField(''), 1500);
-                        }}
-                        style={{
-                          background: 'rgba(255,255,255,0.1)',
-                          border: '1px solid rgba(255,255,255,0.2)',
-                          color: '#fff7ed',
-                          borderRadius: 6,
-                          padding: '2px 7px',
-                          fontSize: 10,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {copiedReceiptField === authSession.iwalletSuinsName ? '✓' : 'Copy'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {authSession.gasStationTxDigest && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Provisioning Tx:</span>
-                    <a
-                      href={`https://suiscan.xyz/testnet/tx/${authSession.gasStationTxDigest}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
-                    >
-                      {shortAddr(authSession.gasStationTxDigest)} ↗
-                    </a>
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    borderTop: '1px solid rgba(52, 211, 153, 0.25)',
-                    paddingTop: 8,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                  }}
-                >
-                  <span style={{ color: '#fed7aa', fontWeight: 600 }}>
-                    Unified Name &amp; Pronunciation:
-                  </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
-                      {authSession.agentCallName || 'Not set'}
-                      {authSession.agentPronunciation &&
-                      authSession.agentPronunciation !== authSession.agentCallName
-                        ? ` (${authSession.agentPronunciation})`
-                        : ''}
-                    </span>
-                    {authSession.agentCallName && (
-                      <button
-                        type="button"
-                        onClick={handlePreviewPronunciation}
-                        style={{
-                          background: 'rgba(16, 185, 129, 0.16)',
-                          border: '1px solid rgba(52, 211, 153, 0.35)',
-                          color: '#6ee7b7',
-                          borderRadius: 6,
-                          padding: '2px 7px',
-                          fontSize: 10,
-                          cursor: 'pointer',
-                        }}
-                        title="Hear your agent pronounce its name"
-                      >
-                        🔊 Hear
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOnboardingError(null);
-                        setRenamePasskeyChallenge(null);
-                        setAgentCallNameInput(authSession.agentCallName || '');
-                        setAgentPronunciationInput(
-                          authSession.agentPronunciation || authSession.agentCallName || ''
-                        );
-                        setAccountModalOpen(false);
-                        setEditingAgentVoiceModal(true);
-                      }}
-                      style={{
-                        background: 'rgba(255,255,255,0.1)',
-                        border: '1px solid rgba(255,255,255,0.2)',
-                        color: '#fff7ed',
-                        borderRadius: 6,
-                        padding: '2px 7px',
-                        fontSize: 10,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Rename / Edit
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: '#fed7aa', fontWeight: 600 }}>On-Chain Balance:</span>
-                  <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700 }}>
-                    {activeAgentSui}
-                  </span>
-                </div>
-              </div>
-
-              {/* Per-User Gemini Live Voice, Masculine/Feminine Timbre, Diction & Persona */}
-              <div
-                style={{
-                  background: 'rgba(28, 18, 13, 0.72)',
-                  border: '1px solid rgba(255, 186, 120, 0.26)',
-                  borderRadius: 14,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: '#fed7aa' }}>
-                    Gemini Voice, Diction &amp; Persona
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: 'rgba(52, 211, 153, 0.14)',
-                      border: '1px solid rgba(52, 211, 153, 0.32)',
-                      color: '#6ee7b7',
-                      textTransform: 'capitalize',
-                    }}
-                  >
-                    {voicePersona.voiceName} • {voicePersona.gender}
-                  </span>
-                </div>
-
-                {/* Masculine / Feminine Timbre Switch */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: 6,
-                    background: 'rgba(12, 8, 6, 0.55)',
-                    padding: 4,
-                    borderRadius: 10,
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                  }}
-                >
-                  {(['feminine', 'masculine'] as const).map((g) => {
-                    const selected = voicePersona.gender === g;
-                    return (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => {
-                          setVoicePersona((prev) => {
-                            const currentEntry = VOICE_OPTIONS_CATALOG.find(
-                              (v) => v.voiceName === prev.voiceName
-                            );
-                            const nextVoice =
-                              currentEntry && currentEntry.gender === g
-                                ? prev.voiceName
-                                : g === 'masculine'
-                                  ? 'Charon'
-                                  : 'Aoede';
-                            return { ...prev, gender: g, voiceName: nextVoice };
-                          });
-                          setVoicePersonaStatus(null);
-                        }}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: 7,
-                          border: selected
-                            ? '1px solid rgba(255, 196, 138, 0.45)'
-                            : '1px solid transparent',
-                          background: selected
-                            ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28), rgba(180, 72, 12, 0.28))'
-                            : 'transparent',
-                          color: selected ? '#fff7ed' : 'rgba(254, 215, 170, 0.68)',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          textTransform: 'capitalize',
-                        }}
-                      >
-                        {g === 'masculine' ? '♂ Masculine Voices' : '♀ Feminine Voices'}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* 4 Prebuilt Voices for Selected Timbre */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  {VOICE_OPTIONS_CATALOG.filter((v) => v.gender === voicePersona.gender).map((opt) => {
-                    const active = voicePersona.voiceName === opt.voiceName;
-                    return (
-                      <button
-                        key={opt.voiceName}
-                        type="button"
-                        onClick={() => {
-                          setVoicePersona((prev) => ({
-                            ...prev,
-                            gender: opt.gender,
-                            voiceName: opt.voiceName,
-                          }));
-                          setVoicePersonaStatus(null);
-                        }}
-                        style={{
-                          textAlign: 'left',
-                          padding: '7px 9px',
-                          borderRadius: 9,
-                          background: active
-                            ? 'rgba(56, 36, 24, 0.92)'
-                            : 'rgba(15, 11, 9, 0.55)',
-                          border: active
-                            ? '1px solid rgba(52, 211, 153, 0.52)'
-                            : '1px solid rgba(255, 255, 255, 0.1)',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 2,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            fontSize: 11,
-                            fontWeight: 700,
-                            color: active ? '#fff7ed' : '#fed7aa',
-                          }}
-                        >
-                          <span>{opt.label}</span>
-                          {active && <span style={{ color: '#34d399', fontSize: 10 }}>✓</span>}
-                        </div>
-                        <span style={{ fontSize: 10, color: 'rgba(254, 215, 170, 0.68)' }}>
-                          {opt.tagline}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Diction Style & English Accent */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 8 }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <label style={{ fontSize: 10, fontWeight: 600, color: '#fed7aa' }}>
-                      Diction &amp; Delivery
-                    </label>
-                    <select
-                      value={voicePersona.diction}
-                      onChange={(e) => {
-                        setVoicePersona((prev) => ({
-                          ...prev,
-                          diction: e.target.value as DictionStyleChoice,
-                        }));
-                        setVoicePersonaStatus(null);
-                      }}
-                      style={{
-                        background: 'rgba(12, 8, 6, 0.85)',
-                        border: '1px solid rgba(255, 214, 165, 0.24)',
-                        borderRadius: 8,
-                        padding: '6px 8px',
-                        color: '#fff7ed',
-                        fontSize: 11,
-                        outline: 'none',
-                      }}
-                    >
-                      {DICTION_OPTIONS_CATALOG.map((d) => (
-                        <option key={d.id} value={d.id} style={{ background: '#18110d', color: '#fff7ed' }}>
-                          {d.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <label style={{ fontSize: 10, fontWeight: 600, color: '#fed7aa' }}>
-                      English Accent
-                    </label>
-                    <select
-                      value={voicePersona.accentLocale}
-                      onChange={(e) => {
-                        setVoicePersona((prev) => ({
-                          ...prev,
-                          accentLocale: e.target.value as AccentLocaleChoice,
-                        }));
-                        setVoicePersonaStatus(null);
-                      }}
-                      style={{
-                        background: 'rgba(12, 8, 6, 0.85)',
-                        border: '1px solid rgba(255, 214, 165, 0.24)',
-                        borderRadius: 8,
-                        padding: '6px 8px',
-                        color: '#fff7ed',
-                        fontSize: 11,
-                        outline: 'none',
-                      }}
-                    >
-                      {ACCENT_OPTIONS_CATALOG.map((a) => (
-                        <option key={a.id} value={a.id} style={{ background: '#18110d', color: '#fff7ed' }}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Custom Per-User Persona Instruction */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <label style={{ fontSize: 10, fontWeight: 600, color: '#fed7aa' }}>
-                    Custom Persona &amp; Tone (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={320}
-                    value={voicePersona.customPersona}
-                    onChange={(e) => {
-                      setVoicePersona((prev) => ({ ...prev, customPersona: e.target.value }));
-                      setVoicePersonaStatus(null);
-                    }}
-                    placeholder="e.g. Address me as Chief, speak with crisp private-banker diction"
-                    style={{
-                      background: 'rgba(12, 8, 6, 0.78)',
-                      border: '1px solid rgba(255, 214, 165, 0.22)',
-                      borderRadius: 8,
-                      padding: '6px 9px',
-                      color: '#fff7ed',
-                      fontSize: 11,
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                    marginTop: 2,
-                  }}
-                >
-                  <span style={{ fontSize: 10, color: 'rgba(254, 215, 170, 0.68)', flex: 1, minWidth: 150 }}>
-                    {voicePersonaStatus ||
-                      'Or say hands-free: "Switch to a masculine executive voice"'}
-                  </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                      type="button"
-                      disabled={savingVoicePersona}
-                      onClick={() => void handleSaveVoicePersona(false)}
-                      style={{
-                        borderRadius: 999,
-                        padding: '5px 11px',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        background: 'rgba(255, 255, 255, 0.06)',
-                        border: '1px solid rgba(255, 255, 255, 0.16)',
-                        color: '#fed7aa',
-                        cursor: savingVoicePersona ? 'wait' : 'pointer',
-                      }}
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingVoicePersona}
-                      onClick={() => void handleSaveVoicePersona(true)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        borderRadius: 999,
-                        padding: '5px 13px',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        background: 'rgba(56, 36, 24, 0.92)',
-                        border: '1px solid rgba(255, 214, 165, 0.32)',
-                        color: '#fed7aa',
-                        cursor: savingVoicePersona ? 'wait' : 'pointer',
-                      }}
-                    >
-                      <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
-                      <span>{savingVoicePersona ? 'Saving…' : 'Save & Hear Live'}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* All Vault Balances (SUI, USDC, & Custom Tokens) */}
-              <div
-                style={{
-                  background: 'rgba(15, 23, 42, 0.56)',
-                  border: '1px solid rgba(56, 189, 248, 0.28)',
-                  borderRadius: 14,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: '#bae6fd' }}>
-                    All Vault Balances ({allProfileBalances.length})
-                  </span>
-                  <button
-                    type="button"
-                    disabled={profileHoldingsLoading}
-                    onClick={() => void refreshProfileVaultData()}
-                    style={{
-                      background: 'rgba(56, 189, 248, 0.14)',
-                      border: '1px solid rgba(56, 189, 248, 0.35)',
-                      color: '#7dd3fc',
-                      borderRadius: 7,
-                      padding: '3px 9px',
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      cursor: profileHoldingsLoading ? 'wait' : 'pointer',
-                    }}
-                  >
-                    {profileHoldingsLoading ? 'Refreshing...' : '↻ Refresh'}
-                  </button>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {allProfileBalances.map((bal) => {
-                    const hasIncoming = (() => {
-                      try {
-                        return BigInt(bal.receivingRaw || '0') > 0n;
-                      } catch {
-                        return false;
-                      }
-                    })();
-                    const k = normalizeCoinTypeKey(bal.coinType);
-                    const isRowSui = k === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
-                    const isRowSelected = k === normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
-                    const rowCoinPolicy = isRowSui ? null : coinPolicyByKey.get(k);
-                    const rowCapText = isRowSui
-                      ? `Cap: ${formatBudgetCoinNum(Number(activePolicyInfo?.budgetCapSui ?? 0.5))} SUI`
-                      : rowCoinPolicy
-                      ? `Cap: ${formatBudgetCoinNum(rowCoinPolicy.budgetCapHuman)} ${bal.symbol}`
-                      : 'Default cap';
-                    return (
-                      <button
-                        key={bal.coinType}
-                        type="button"
-                        onClick={() => handleSelectPolicyCoin(bal.coinType)}
-                        title={`Select ${bal.symbol} to calibrate spending limit`}
-                        style={{
-                          width: '100%',
-                          textAlign: 'left',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 8,
-                          background: isRowSelected
-                            ? 'rgba(255, 148, 41, 0.12)'
-                            : 'rgba(0, 0, 0, 0.28)',
-                          border: isRowSelected
-                            ? '1px solid rgba(255, 148, 41, 0.65)'
-                            : '1px solid rgba(255, 255, 255, 0.08)',
-                          borderRadius: 10,
-                          padding: '8px 11px',
-                          fontSize: 12,
-                          cursor: 'pointer',
-                          transition: 'border-color 0.15s ease, background 0.15s ease',
-                        }}
-                      >
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <span style={{ fontWeight: 700, color: '#fff7ed' }}>{bal.symbol}</span>
-                            <span style={{ fontSize: 10.5, color: '#94a3b8' }}>{bal.name}</span>
-                            <span
-                              style={{
-                                fontSize: 9.5,
-                                fontFamily: 'monospace',
-                                fontWeight: 700,
-                                padding: '1px 6px',
-                                borderRadius: 999,
-                                background:
-                                  isRowSui || rowCoinPolicy
-                                    ? 'rgba(16, 185, 129, 0.15)'
-                                    : 'rgba(148, 163, 184, 0.12)',
-                                border:
-                                  isRowSui || rowCoinPolicy
-                                    ? '1px solid rgba(52, 211, 153, 0.35)'
-                                    : '1px solid rgba(148, 163, 184, 0.24)',
-                                color: isRowSui || rowCoinPolicy ? '#6ee7b7' : '#94a3b8',
-                              }}
-                            >
-                              {rowCapText}
-                            </span>
-                            {hasIncoming && (
-                              <span
-                                style={{
-                                  fontSize: 9.5,
-                                  fontWeight: 700,
-                                  padding: '1px 6px',
-                                  borderRadius: 999,
-                                  background: 'rgba(245, 158, 11, 0.18)',
-                                  border: '1px solid rgba(251, 191, 36, 0.38)',
-                                  color: '#fcd34d',
-                                }}
-                              >
-                                Pending Incoming
-                              </span>
-                            )}
-                          </div>
-                          <span style={{ fontSize: 10, fontFamily: 'monospace', color: '#64748b' }}>
-                            {shortAddr(bal.coinType)}
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 12.5 }}>
-                            {bal.formattedBalance}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: 10,
-                              color: isRowSelected ? '#fdba74' : '#64748b',
-                              fontWeight: 700,
-                            }}
-                          >
-                            {isRowSelected ? '●' : '›'}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Calibrated Vertical Volume-Style Spending Budget Calibration (Passkey Signed) */}
-              <div
-                style={{
-                  background:
-                    'linear-gradient(180deg, rgba(255, 138, 43, 0.09) 0%, rgba(16, 185, 129, 0.06) 100%)',
-                  border: '1px solid rgba(255, 148, 41, 0.36)',
-                  borderRadius: 14,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fed7aa' }}>
-                      Spending Budget Calibration (Passkey)
-                    </span>
-                  </div>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontFamily: 'monospace',
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: isPolicyExpired
-                        ? 'rgba(244, 63, 94, 0.18)'
-                        : hasSelectedCoinDedicatedPolicy
-                        ? 'rgba(16, 185, 129, 0.16)'
-                        : 'rgba(56, 189, 248, 0.16)',
-                      border: isPolicyExpired
-                        ? '1px solid rgba(244, 63, 94, 0.4)'
-                        : hasSelectedCoinDedicatedPolicy
-                        ? '1px solid rgba(52, 211, 153, 0.35)'
-                        : '1px solid rgba(56, 189, 248, 0.35)',
-                      color: isPolicyExpired
-                        ? '#fda4af'
-                        : hasSelectedCoinDedicatedPolicy
-                        ? '#6ee7b7'
-                        : '#7dd3fc',
-                    }}
-                  >
-                    {isPolicyExpired
-                      ? `${selectedPolicyCoin?.symbol || 'Coin'} Policy Expired`
-                      : hasSelectedCoinDedicatedPolicy
-                      ? `Remaining: ${formatBudgetCoinNum(currentPolicyRemainingSui)} ${selectedPolicyCoin?.symbol || 'SUI'}`
-                      : `Default Fallback Active`}
-                  </span>
-                </div>
-
-                {/* Sleek Pill Selector for Choosing Coin Limit */}
-                {(() => {
-                  const pillCoins = selectablePolicyCoins.filter(
-                    (c, idx) =>
-                      idx < 4 ||
-                      c.hasHolding ||
-                      c.hasDedicatedPolicy ||
-                      normalizeCoinTypeKey(c.coinType) === normalizeCoinTypeKey(selectedPolicyCoin?.coinType)
-                  );
-                  const pillKeys = new Set(pillCoins.map((c) => normalizeCoinTypeKey(c.coinType)));
-                  const extraCoins = selectablePolicyCoins.filter(
-                    (c) => !pillKeys.has(normalizeCoinTypeKey(c.coinType))
-                  );
-                  return (
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '6px',
-                        borderRadius: 11,
-                        background: 'rgba(0, 0, 0, 0.28)',
-                        border: '1px solid rgba(255, 255, 255, 0.08)',
-                      }}
-                    >
-                      {pillCoins.map((coin) => {
-                        const isActive =
-                          normalizeCoinTypeKey(coin.coinType) ===
-                          normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
-                        return (
-                          <button
-                            key={`coin-pill-${coin.coinType}`}
-                            type="button"
-                            disabled={applyingPolicyBudget}
-                            onClick={() => handleSelectPolicyCoin(coin.coinType)}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              padding: '5px 11px',
-                              borderRadius: 999,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              fontFamily: 'monospace',
-                              cursor: applyingPolicyBudget ? 'wait' : 'pointer',
-                              border: isActive
-                                ? '1px solid rgba(255, 148, 41, 0.8)'
-                                : coin.hasDedicatedPolicy
-                                ? '1px solid rgba(52, 211, 153, 0.3)'
-                                : '1px solid rgba(255, 255, 255, 0.12)',
-                              background: isActive
-                                ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(16, 185, 129, 0.22) 100%)'
-                                : 'rgba(255, 255, 255, 0.05)',
-                              color: isActive ? '#fff7ed' : '#cbd5e1',
-                              boxShadow: isActive ? '0 0 12px rgba(255, 148, 41, 0.22)' : 'none',
-                              transition: 'all 0.15s ease',
-                            }}
-                          >
-                            <span
-                              style={{
-                                width: 6,
-                                height: 6,
-                                borderRadius: '50%',
-                                background: isActive
-                                  ? '#fb923c'
-                                  : coin.hasDedicatedPolicy
-                                  ? '#34d399'
-                                  : '#64748b',
-                              }}
-                            />
-                            <span>{coin.symbol}</span>
-                          </button>
-                        );
-                      })}
-                      {extraCoins.length > 0 && (
-                        <select
-                          aria-label="Select another coin to set spending limit"
-                          value=""
-                          disabled={applyingPolicyBudget}
-                          onChange={(e) => {
-                            if (e.target.value) handleSelectPolicyCoin(e.target.value);
-                          }}
-                          style={{
-                            padding: '5px 10px',
-                            borderRadius: 999,
-                            fontSize: 11,
-                            fontWeight: 700,
-                            fontFamily: 'monospace',
-                            background: 'rgba(15, 23, 42, 0.9)',
-                            border: '1px solid rgba(148, 163, 184, 0.28)',
-                            color: '#cbd5e1',
-                            cursor: 'pointer',
-                            outline: 'none',
-                          }}
-                        >
-                          <option value="">+ Token ▾</option>
-                          {extraCoins.map((c) => (
-                            <option key={`extra-${c.coinType}`} value={c.coinType}>
-                              {c.symbol} — {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                <BudgetCalibrationFader
-                  value={budgetDraftSui}
-                  unitLabel={selectedPolicyCoin?.symbol || 'SUI'}
-                  hasDedicatedPolicy={hasSelectedCoinDedicatedPolicy}
-                  currentCapSui={currentPolicyCapSui}
-                  amountSpentSui={currentPolicySpentSui}
-                  remainingSui={currentPolicyRemainingSui}
-                  vaultSuiBalance={selectedCoinVaultBalance}
-                  isExpired={isPolicyExpired}
-                  disabled={applyingPolicyBudget}
-                  onChange={(nextVal) => {
-                    setPolicyBudgetError(null);
-                    setPolicyBudgetSuccess(null);
-                    setBudgetDraftSui(nextVal);
-                  }}
-                />
-
-                {policyBudgetError && (
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      color: '#fda4af',
-                      background: 'rgba(244, 63, 94, 0.12)',
-                      border: '1px solid rgba(244, 63, 94, 0.35)',
-                      borderRadius: 9,
-                      padding: '7px 10px',
-                    }}
-                  >
-                    {policyBudgetError}
-                  </div>
-                )}
-
-                {policyBudgetSuccess && (
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      color: '#6ee7b7',
-                      background: 'rgba(16, 185, 129, 0.14)',
-                      border: '1px solid rgba(52, 211, 153, 0.38)',
-                      borderRadius: 9,
-                      padding: '7px 10px',
-                    }}
-                  >
-                    {policyBudgetSuccess}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!canSubmitPolicyBudget}
-                  onClick={() => void handleApplyPolicyBudget()}
-                  style={{
-                    width: '100%',
-                    background: canSubmitPolicyBudget
-                      ? 'linear-gradient(135deg, #ff9429 0%, #10b981 100%)'
-                      : 'rgba(255, 255, 255, 0.08)',
-                    border: 'none',
-                    color: canSubmitPolicyBudget ? '#05060a' : '#94a3b8',
-                    borderRadius: 11,
-                    padding: '10px 14px',
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    cursor: applyingPolicyBudget
-                      ? 'wait'
-                      : canSubmitPolicyBudget
-                      ? 'pointer'
-                      : 'not-allowed',
-                  }}
-                >
-                  {applyingPolicyBudget
-                    ? 'Waiting for Passkey & Sui Testnet...'
-                    : !authSession.passkeyPublicKey
-                    ? 'Recover Passkey First to Update Budget'
-                    : canSubmitPolicyBudget
-                    ? `${hasSelectedCoinDedicatedPolicy ? 'Increase' : 'Set'} ${
-                        selectedPolicyCoin?.symbol || 'SUI'
-                      } Limit to ${formatBudgetCoinNum(
-                        clampBudgetIncrease(
-                          budgetDraftSui,
-                          budgetCalibrationScale.floorSui,
-                          budgetCalibrationScale.maxSui
-                        )
-                      )} ${selectedPolicyCoin?.symbol || 'SUI'} (Passkey Sign)`
-                    : preparingPolicyBudget
-                    ? 'Preparing Passkey Transaction...'
-                    : `Slide the Calibration Bar Up to Increase ${selectedPolicyCoin?.symbol || 'SUI'} Limit`}
-                </button>
-              </div>
-
-              {/* Device-Custodial Poseidon Secret, Encrypted Backup & SuiNS NFT Status */}
-              <div
-                style={{
-                  background: localZkSecretStatus.hasLocalSecret
-                    ? 'rgba(16, 185, 129, 0.08)'
-                    : 'rgba(245, 158, 11, 0.09)',
-                  border: localZkSecretStatus.hasLocalSecret
-                    ? '1px solid rgba(52, 211, 153, 0.32)'
-                    : '1px solid rgba(251, 191, 36, 0.38)',
-                  borderRadius: 14,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                  fontSize: 11.5,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ color: '#fff7ed', fontWeight: 700 }}>
-                    ZK Key Custody &amp; Autonomous MCP (Mysten Seal)
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background:
-                        authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
-                          ? 'rgba(16, 185, 129, 0.2)'
-                          : 'rgba(245, 158, 11, 0.2)',
-                      color:
-                        authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
-                          ? '#6ee7b7'
-                          : '#fcd34d',
-                    }}
-                  >
-                    {authSession.custodyMode === 'agent-seal'
-                      ? 'Autonomous MCP (Seal ✓)'
-                      : localZkSecretStatus.hasLocalSecret
-                      ? 'Local Auto-Prove ✓'
-                      : authSession.custodyMode === 'legacy-server'
-                      ? 'Legacy Server Vault'
-                      : 'Backup Import Needed'}
-                  </span>
-                </div>
-
-                {(authSession.iwalletSuinsNftId || serverStatus?.iwalletSuinsNftId) && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span style={{ color: '#a7f3d0', fontWeight: 600 }}>SuiNS Subdomain NFT:</span>
-                    <a
-                      href={
-                        authSession.suinsExplorerUrl ||
-                        serverStatus?.iwalletSuinsExplorerUrl ||
-                        `https://suiscan.xyz/testnet/object/${
-                          authSession.iwalletSuinsNftId || serverStatus?.iwalletSuinsNftId
-                        }`
-                      }
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
-                    >
-                      {shortAddr(
-                        authSession.iwalletSuinsNftId || serverStatus?.iwalletSuinsNftId || ''
-                      )}{' '}
-                      ↗
-                    </a>
-                  </div>
-                )}
-
-                <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.4 }}>
-                  {authSession.custodyMode === 'agent-seal' ? (
-                    <>
-                      Your Passkey strictly controls spending guardrails. Agent execution uses{' '}
-                      <strong>Mysten Seal</strong> so MCP transfers &amp; trades settle autonomously under
-                      the hood across every browser with zero extra approval popups.
-                    </>
-                  ) : (
-                    <>
-                      Delegate your Poseidon key once to <strong>Mysten Seal</strong> so MCP agents
-                      execute autonomously inside your Passkey spending limits everywhere.
-                    </>
-                  )}
-                </div>
-
-                {authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret && (
-                  <button
-                    type="button"
-                    disabled={delegatingSeal}
-                    onClick={() => void handleDelegateSecretToSeal()}
-                    style={{
-                      background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(56, 189, 248, 0.2))',
-                      border: '1px solid rgba(52, 211, 153, 0.55)',
-                      color: '#a7f3d0',
-                      borderRadius: 9,
-                      padding: '8px 11px',
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      cursor: delegatingSeal ? 'wait' : 'pointer',
-                    }}
-                  >
-                    {delegatingSeal
-                      ? 'Encrypting with Mysten Seal...'
-                      : '⚡ Enable Autonomous MCP Proving (Mysten Seal)'}
-                  </button>
-                )}
-
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input
-                    type="password"
-                    value={backupPassphrase}
-                    onChange={(e) => setBackupPassphrase(e.target.value)}
-                    placeholder="Backup passphrase (min 6 chars)"
-                    style={{
-                      flex: 1,
-                      minWidth: 160,
-                      background: 'rgba(0, 0, 0, 0.35)',
-                      border: '1px solid rgba(255, 255, 255, 0.16)',
-                      borderRadius: 8,
-                      padding: '6px 10px',
-                      color: '#fff7ed',
-                      fontSize: 11.5,
-                      outline: 'none',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={!localZkSecretStatus.hasLocalSecret}
-                    onClick={handleExportZkBackup}
-                    style={{
-                      background: localZkSecretStatus.hasLocalSecret
-                        ? 'rgba(56, 189, 248, 0.18)'
-                        : 'rgba(255,255,255,0.05)',
-                      border: '1px solid rgba(56, 189, 248, 0.4)',
-                      color: localZkSecretStatus.hasLocalSecret ? '#7dd3fc' : '#64748b',
-                      borderRadius: 8,
-                      padding: '6px 10px',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: localZkSecretStatus.hasLocalSecret ? 'pointer' : 'not-allowed',
-                    }}
-                  >
-                    Export Backup
-                  </button>
-                  <label
-                    style={{
-                      background: 'rgba(16, 185, 129, 0.16)',
-                      border: '1px solid rgba(52, 211, 153, 0.38)',
-                      color: '#6ee7b7',
-                      borderRadius: 8,
-                      padding: '6px 10px',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Import Backup
-                    <input
-                      type="file"
-                      accept=".json"
-                      style={{ display: 'none' }}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) handleImportZkBackup(file);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                </div>
-
-                {(authSession.custodyMode === 'legacy-server' ||
-                  (authSession.custodyMode !== 'agent-seal' && !localZkSecretStatus.hasLocalSecret)) && (
-                  <button
-                    type="button"
-                    disabled={rotatingVault}
-                    onClick={handleRotateToDeviceCustodialVault}
-                    style={{
-                      background: 'rgba(255, 138, 43, 0.18)',
-                      border: '1px solid rgba(255, 138, 43, 0.45)',
-                      color: '#fed7aa',
-                      borderRadius: 9,
-                      padding: '7px 11px',
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      cursor: rotatingVault ? 'wait' : 'pointer',
-                    }}
-                  >
-                    {rotatingVault
-                      ? 'Provisioning Fresh Device-Custodial Vault...'
-                      : 'Rotate to Fresh Device-Custodial Vault'}
-                  </button>
-                )}
-
-                {backupStatusMsg && (
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: backupStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
-                    }}
-                  >
-                    {backupStatusMsg}
-                  </div>
-                )}
-              </div>
-
-              {/* Per-Agent -> Per-User Dual Memory Layer (SQL Facts + pgvector Embeddings) */}
-              <AgentMemoryPanel
-                isOpen={accountModalOpen}
-                agentHandle={authSession.iwalletSuinsName || authSession.iwalletAgentName}
-              />
-
-              {/* Fund Agent iWallet Externally from Slush Wallet */}
-              <div
-                style={{
-                  background: 'rgba(255, 138, 43, 0.08)',
-                  border: '1px solid rgba(255, 138, 43, 0.28)',
-                  borderRadius: 14,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#ffb366' }}>
-                  Fund Agent iWallet from Slush Wallet
-                </div>
-                <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.45 }}>
-                  Send SUI or USDC from your <strong>Slush wallet</strong> directly to{' '}
-                  <code>{authSession.iwalletSuinsName || shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')}</code>{' '}
-                  (<code>{shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')}</code>), then stage incoming coins into your vault:
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target =
-                        authSession.iwalletSuinsName ||
-                        verifiedIdentityId ||
-                        authSession.iwalletIdentityId ||
-                        '';
-                      navigator.clipboard.writeText(target);
-                      setCopiedReceiptField(target);
-                      setTimeout(() => setCopiedReceiptField(''), 1500);
-                    }}
-                    style={{
-                      flex: 1,
-                      background: 'linear-gradient(135deg, #10b981, #059669)',
-                      border: 'none',
-                      color: '#05060a',
-                      borderRadius: 10,
-                      padding: '8px 12px',
-                      fontWeight: 700,
-                      fontSize: 12,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {copiedReceiptField ===
-                    (authSession.iwalletSuinsName ||
-                      verifiedIdentityId ||
-                      authSession.iwalletIdentityId)
-                      ? '✓ Copied Deposit Address'
-                      : `Copy ${authSession.iwalletSuinsName || 'IIdentityV2 Address'}`}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={stagingReceived}
-                    onClick={() => handleStageReceivedCoins()}
-                    style={{
-                      background: 'rgba(255, 255, 255, 0.08)',
-                      border: '1px solid rgba(255, 255, 255, 0.18)',
-                      color: '#fff7ed',
-                      borderRadius: 10,
-                      padding: '8px 12px',
-                      fontWeight: 600,
-                      fontSize: 11.5,
-                      cursor: 'pointer',
-                    }}
-                    title="Stages incoming transfer-to-object coins into your IIdentityV2 vault"
-                  >
-                    {stagingReceived ? 'Staging...' : 'Stage Incoming Coins'}
-                  </button>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAccountModalOpen(false);
-                    setActiveDrawer('wallet');
-                  }}
-                  style={{
-                    background: 'rgba(255, 138, 43, 0.16)',
-                    border: '1px solid rgba(255, 138, 43, 0.4)',
-                    color: '#ffb366',
-                    borderRadius: 10,
-                    padding: '8px 14px',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Open iWallet Vault Drawer
-                </button>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    onClick={openDeleteAgentModal}
-                    style={{
-                      background: 'rgba(244, 63, 94, 0.1)',
-                      border: '1px solid rgba(244, 63, 94, 0.35)',
-                      color: '#fda4af',
-                      borderRadius: 10,
-                      padding: '8px 12px',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Delete Agent
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    style={{
-                      background: 'rgba(244, 63, 94, 0.14)',
-                      border: '1px solid rgba(244, 63, 94, 0.35)',
-                      color: '#fda4af',
-                      borderRadius: 10,
-                      padding: '8px 14px',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Sign Out
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* DELETE AGENT & MOVE ASSETS MODAL (Passkey-Authenticated Vault Sweep + SuiNS Leaf Release) */}
       {deleteAgentModalOpen && authSession && Boolean(authSession.iwalletIdentityId) && (
         <div
+          className="luma-modal-overlay"
           style={{
             position: 'fixed',
             inset: 0,
@@ -8793,6 +9721,7 @@ export default function TransactStudio({
           }}
         >
           <div
+            className="luma-modal-card"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
@@ -8814,10 +9743,10 @@ export default function TransactStudio({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
               <div>
                 <div style={{ fontSize: 17.5, fontWeight: 700, color: '#fecdd3' }}>
-                  Delete Agent &amp; Move Assets
+                  Remove Assistant &amp; Move Balance
                 </div>
                 <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.72)', marginTop: 4, lineHeight: 1.45 }}>
-                  Releases <code>{authSession.iwalletSuinsName || 'your .iwallet.sui name'}</code> on Sui Testnet and unlinks this agent so you can create a new iWallet immediately to trade.
+                  Frees up <strong>@{deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName || '') || 'your username'}</strong> so you can pick a fresh name anytime.
                 </div>
               </div>
               <button

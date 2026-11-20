@@ -166,7 +166,10 @@ export default function BudgetCalibrationFader({
         style={{
           display: 'flex',
           alignItems: 'center',
+          justifyContent: 'center',
           gap: 10,
+          flex: '0 1 auto',
+          margin: '0 auto',
           background: 'rgba(0, 0, 0, 0.34)',
           border: '1px solid rgba(255, 255, 255, 0.1)',
           borderRadius: 16,
@@ -416,8 +419,8 @@ export default function BudgetCalibrationFader({
       {/* Right: Live Calibration Readout, Fine Adjustment & Presets */}
       <div
         style={{
-          flex: 1,
-          minWidth: 195,
+          flex: '1 1 210px',
+          minWidth: 0,
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
@@ -479,15 +482,15 @@ export default function BudgetCalibrationFader({
           <div style={{ fontSize: 10.5, color: 'rgba(255, 247, 237, 0.68)', lineHeight: 1.4 }}>
             {hasDedicatedPolicy ? (
               <>
-                Current cap: <code>{formatCoinReadout(currentCapSui)} {sym}</code> • Spent:{' '}
-                <code>{formatCoinReadout(amountSpentSui)}</code> • Remaining:{' '}
+                Current limit: <code>{formatCoinReadout(currentCapSui)} {sym}</code> • Used:{' '}
+                <code>{formatCoinReadout(amountSpentSui)}</code> • Left:{' '}
                 <code style={{ color: remainingSui <= 0.1 ? '#fda4af' : '#7dd3fc' }}>
                   {formatCoinReadout(remainingSui)} {sym}
                 </code>
                 {isExpired ? ' (Expired)' : ''}
               </>
             ) : (
-              <>Using default fallback policy • Authorize below to isolate {sym} spending at this limit.</>
+              <>Set a custom {sym} spending limit below.</>
             )}
           </div>
         </div>
@@ -619,11 +622,11 @@ export default function BudgetCalibrationFader({
         )}
 
         <div style={{ fontSize: 10.5, color: 'rgba(255, 247, 237, 0.62)', lineHeight: 1.4 }}>
-          Draw the volume bar up to calibrate your {sym} cap. Authorizing with Passkey sets a fresh{' '}
+          Slide the bar up to set a{' '}
           <strong style={{ color: '#a7f3d0' }}>
             {formatCoinReadout(safeValue)} {sym}
           </strong>{' '}
-          allowance (gas sponsored by Gas Station).
+          spending limit for your assistant.
         </div>
       </div>
     </div>

@@ -176,9 +176,15 @@ export async function GET(request: Request) {
         const bagJson = await bagRes.json();
         const nodes = bagJson?.data?.address?.dynamicFields?.nodes || [];
         for (const node of nodes) {
-          const keyName = String(node?.name?.json ?? '').toLowerCase();
-          const valType = String(node?.value?.type?.repr ?? '').toLowerCase();
-          if (keyName.includes('::sui::sui') || valType.includes('::sui::sui')) {
+          const keyName = String(node?.name?.json ?? '').trim().toLowerCase();
+          const valType = String(node?.value?.type?.repr ?? '').trim().toLowerCase();
+          const normKey = keyName.replace(/^(?:0x)?0*/, '0x');
+          const isSuiEntry =
+            normKey === '0x2::sui::sui' ||
+            keyName.endsWith('::sui::sui') ||
+            valType.includes('0x2::sui::sui') ||
+            valType.includes('0002::sui::sui');
+          if (isSuiEntry) {
             const rawVal =
               node?.value?.json?.value ??
               node?.value?.json?.fields?.value ??

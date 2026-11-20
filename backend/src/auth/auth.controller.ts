@@ -1,19 +1,67 @@
-import { Body, Controller, Get, HttpCode, HttpException, Post, Req } from '@nestjs/common';
-import type { Request } from 'express';
+import { Body, Controller, Get, HttpCode, HttpException, Post, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { AllowAgent, Public } from './auth.guard.js';
-import { AuthService } from './auth.service.js';
+import {
+  AuthService,
+  SESSION_COOKIE_NAME,
+  USER_SESSION_SECONDS,
+  extractRequestSessionToken,
+  type AuthIntent,
+} from './auth.service.js';
 import { requireUser } from './user-context.js';
 
 const bucket = new Map<string, { n: number; reset: number }>();
-/** Tiny in-memory limiter for the unauthenticated sign-in endpoints (per IP, 30 / minute). */
-function limit(req: Request) {
-  const key = `${req.ip}|${req.path}`;
+/** Per-IP rate limiter for unauthenticated auth endpoints (default 15 attempts / minute). */
+function limit(req: Request, maxPerMinute = 15) {
+  const ip =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
+      : '') ||
+    req.ip ||
+    'unknown';
+  const key = `${ip}|${req.path}`;
   const now = Date.now();
   const b = bucket.get(key);
   if (!b || b.reset < now) bucket.set(key, { n: 1, reset: now + 60_000 });
-  else if (++b.n > 30)
+  else if (++b.n > maxPerMinute)
     throw new HttpException({ ok: false, error: 'Too many sign-in attempts, slow down.' }, 429);
   if (bucket.size > 5000) bucket.clear();
+}
+
+function isSecureRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (proto.startsWith('https')) return true;
+  return process.env.NODE_ENV === 'production';
+}
+
+export function buildSessionCookieHeader(
+  token: string,
+  maxAgeSeconds: number,
+  secure: boolean
+): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function buildClearSessionCookieHeader(secure: boolean): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
 }
 
 const fail = (err: unknown, status = 401): never => {
@@ -28,20 +76,84 @@ const fail = (err: unknown, status = 401): never => {
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  /** Exchange a cryptographically verified Google OAuth ID token for a 30-day backend session. */
+  /** Exchange a cryptographically verified Google OAuth ID token (+ nonce) for a revocable session & HttpOnly cookie. */
   @Public()
   @Post('google')
   @HttpCode(200)
-  async google(@Req() req: Request, @Body() body: Record<string, any>) {
-    limit(req);
+  async google(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: Record<string, any>
+  ) {
+    limit(req, 15);
     try {
+      const idToken = String(body?.idToken || '');
+      const expectedNonce = typeof body?.nonce === 'string' ? body.nonce.trim() : undefined;
+      const intent: AuthIntent | undefined =
+        body?.intent === 'signup' ? 'signup' : body?.intent === 'login' ? 'login' : undefined;
+
+      const session = await this.auth.loginWithGoogle(idToken, {
+        expectedNonce,
+        intent,
+      });
+
+      res.setHeader(
+        'Set-Cookie',
+        buildSessionCookieHeader(session.token, USER_SESSION_SECONDS, isSecureRequest(req))
+      );
+
       return {
         ok: true,
-        ...(await this.auth.loginWithGoogle(String(body?.idToken || ''))),
+        ...session,
       };
     } catch (err) {
       return fail(err);
     }
+  }
+
+  /** Extensible Apple Sign-In OIDC slot (coming soon). */
+  @Public()
+  @Post('apple')
+  @HttpCode(501)
+  apple(@Req() req: Request) {
+    limit(req, 10);
+    throw new HttpException(
+      {
+        ok: false,
+        code: 'PROVIDER_COMING_SOON',
+        error: 'Sign in with Apple is coming soon. Please continue with Google for now.',
+      },
+      501
+    );
+  }
+
+  /** Revokes the active session JTI server-side and clears the HttpOnly session cookie. */
+  @Public()
+  @Post('logout')
+  @HttpCode(200)
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const token =
+      extractRequestSessionToken({
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+      }) ||
+      (typeof req.body?.token === 'string' ? req.body.token : null);
+    const revoked = await this.auth.revokeSessionToken(token);
+    res.setHeader('Set-Cookie', buildClearSessionCookieHeader(isSecureRequest(req)));
+    return { ok: true, revoked };
+  }
+
+  /** Providers & capabilities discovery for Login / Sign Up UI. */
+  @Public()
+  @Get('providers')
+  providers() {
+    return {
+      ok: true,
+      providers: [
+        { id: 'google', label: 'Google', enabled: true },
+        { id: 'apple', label: 'Apple', enabled: false, badge: 'Soon' },
+      ],
+    };
   }
 
   /** Step 1 of agent sign-in: get a one-time nonce to bind the Groth16 proof to. */
@@ -49,7 +161,7 @@ export class AuthController {
   @Post('agent/challenge')
   @HttpCode(200)
   agentChallenge(@Req() req: Request, @Body() body: Record<string, any>) {
-    limit(req);
+    limit(req, 30);
     return { ok: true, ...this.auth.createAgentChallenge(String(body?.agentId || '')) };
   }
 
@@ -58,7 +170,7 @@ export class AuthController {
   @Post('agent')
   @HttpCode(200)
   async agent(@Req() req: Request, @Body() body: Record<string, any>) {
-    limit(req);
+    limit(req, 30);
     try {
       return {
         ok: true,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { LiveServerMessage } from '@google/genai';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
+  buildGeminiLiveSeedTurns,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
   type ClientSocketLike,
@@ -30,11 +31,15 @@ function createMockClientSocket() {
 
 function createMockGeminiSession() {
   const realtimeInputs: any[] = [];
+  const clientContents: any[] = [];
   const toolResponses: any[] = [];
   let closed = false;
   const session: GeminiLiveSessionLike = {
     sendRealtimeInput(params) {
       realtimeInputs.push(params);
+    },
+    sendClientContent(params) {
+      clientContents.push(params);
     },
     sendToolResponse(params) {
       toolResponses.push(params);
@@ -43,7 +48,7 @@ function createMockGeminiSession() {
       closed = true;
     },
   };
-  return { session, realtimeInputs, toolResponses, isClosed: () => closed };
+  return { session, realtimeInputs, clientContents, toolResponses, isClosed: () => closed };
 }
 
 const TEST_USER: AuthUser = {
@@ -412,5 +417,45 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
       u: 'My favorite token is SUI',
       a: 'Noted, SUI is your favorite token!',
     });
+  });
+
+  it('seeds native multi-turn Gemini Live sendClientContent turns on connect with clean user->model ordering', () => {
+    const formatted = buildGeminiLiveSeedTurns([
+      { role: 'assistant', content: 'Leading orphan assistant message should be trimmed.' },
+      { role: 'user', content: 'Check DEEP and SUI prices in NGN' },
+      {
+        role: 'assistant',
+        content:
+          'SUI is 5,800 NGN and vault 0x2222222222222222222222222222222222222222222222222222222222222222 is ready.',
+      },
+      { role: 'user', content: 'Also remember @david gets weekly USDC.' },
+      { role: 'assistant', content: 'Saved @david weekly USDC preference.' },
+    ]);
+
+    assert.equal(formatted.length, 4);
+    assert.equal(formatted[0]?.role, 'user');
+    assert.equal(formatted[1]?.role, 'model');
+    assert.equal(/0x[0-9a-f]{16,}/i.test(formatted[1]?.parts[0]?.text || ''), false);
+
+    const { socket, sent } = createMockClientSocket();
+    const { session, clientContents } = createMockGeminiSession();
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+      async runAgentTurn() {
+        return { reply: 'ok', steps: [], receipts: [], policyId: '' };
+      },
+    });
+
+    bridge.seedConversationHistory([
+      { role: 'user', content: 'Analyze CETUS and DEEP' },
+      { role: 'assistant', content: 'CETUS RSI is 61 and DEEP is accumulating.' },
+    ]);
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    assert.equal(clientContents.length, 1);
+    assert.equal(clientContents[0]?.turnComplete, false);
+    assert.equal(clientContents[0]?.turns?.length, 2);
+    assert.equal(clientContents[0]?.turns?.[0]?.role, 'user');
+    assert.equal(clientContents[0]?.turns?.[1]?.role, 'model');
+    assert.ok(sent.some((m) => m.type === 'session_ready'));
   });
 });

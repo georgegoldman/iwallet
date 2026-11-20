@@ -10,6 +10,7 @@ import { PolicyModule } from './policy/policy.module.js';
 import { StatusModule } from './status/status.module.js';
 import { UiModule } from './ui/ui.module.js';
 import { UserDataModule } from './user-data/user-data.module.js';
+import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { UserDataModule } from './user-data/user-data.module.js';
     MemoryModule,
     AgentModule,
     LiveVoiceModule,
+    VaultWorkerModule,
     StatusModule,
     IWalletModule,
     PolicyModule,

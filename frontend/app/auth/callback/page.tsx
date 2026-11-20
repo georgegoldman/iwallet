@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   getStoredGoogleSession,
@@ -9,14 +10,15 @@ import {
 
 export default function AuthCallbackPage() {
   const router = useRouter();
+  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
     async function run() {
       const hash = window.location.hash || '';
-      if (!hash.includes('id_token=')) {
+      if (!hash.includes('id_token=') && !hash.includes('error=')) {
         if (!mounted) return;
-        router.replace('/');
+        router.replace('/login');
         return;
       }
 
@@ -26,14 +28,22 @@ export default function AuthCallbackPage() {
         sessionStorage.removeItem('iwallet_latest_receipt');
         window.history.replaceState({}, document.title, window.location.pathname);
         router.replace('/');
-      } catch {
+      } catch (err) {
         if (!mounted) return;
-        // Preserve any valid existing localStorage session; only return to root
-        void getStoredGoogleSession();
-        router.replace('/');
+        window.history.replaceState({}, document.title, window.location.pathname);
+        const existing = getStoredGoogleSession();
+        if (existing) {
+          router.replace('/');
+          return;
+        }
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Authentication verification failed. Please sign in again.'
+        );
       }
     }
-    run();
+    void run();
     return () => {
       mounted = false;
     };
@@ -44,9 +54,13 @@ export default function AuthCallbackPage() {
       style={{
         minHeight: '100dvh',
         display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
+        gap: 18,
+        padding: 24,
         background: '#080503',
+        color: '#fff7ed',
       }}
     >
       <style>{`
@@ -64,49 +78,88 @@ export default function AuthCallbackPage() {
           50% { transform: scale(1.15); opacity: 1; }
         }
       `}</style>
-      <div
-        style={{
-          position: 'relative',
-          width: 68,
-          height: 68,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
+
+      {authError ? (
         <div
           style={{
-            position: 'absolute',
-            inset: 0,
-            borderRadius: '50%',
-            border: '2.5px solid rgba(255, 148, 41, 0.14)',
-            borderTopColor: '#ff9429',
-            borderRightColor: 'rgba(255, 196, 112, 0.75)',
-            animation: 'iwalletSpinOuter 0.9s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite',
-            boxShadow: '0 0 28px rgba(255, 148, 41, 0.32)',
+            maxWidth: 400,
+            background: 'rgba(28, 13, 7, 0.92)',
+            border: '1px solid rgba(244, 63, 94, 0.42)',
+            borderRadius: 20,
+            padding: '24px 22px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            textAlign: 'center',
+            gap: 14,
           }}
-        />
+        >
+          <div style={{ fontSize: 15, fontWeight: 700, color: '#fda4af' }}>
+            Couldn&apos;t Sign In
+          </div>
+          <div style={{ fontSize: 12.5, color: 'rgba(255, 247, 237, 0.78)', lineHeight: 1.5 }}>
+            {authError}
+          </div>
+          <Link
+            href="/login"
+            style={{
+              background: '#ffffff',
+              color: '#111827',
+              padding: '9px 18px',
+              borderRadius: 999,
+              fontSize: 13,
+              fontWeight: 600,
+              textDecoration: 'none',
+            }}
+          >
+            Back to Log in
+          </Link>
+        </div>
+      ) : (
         <div
           style={{
-            position: 'absolute',
-            inset: 11,
-            borderRadius: '50%',
-            border: '2px solid rgba(255, 255, 255, 0.08)',
-            borderBottomColor: '#ffc470',
-            animation: 'iwalletSpinInner 1.35s linear infinite',
+            position: 'relative',
+            width: 68,
+            height: 68,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
           }}
-        />
-        <div
-          style={{
-            width: 12,
-            height: 12,
-            borderRadius: '50%',
-            background: 'radial-gradient(circle, #fff7ed 0%, #ff9429 70%, transparent 100%)',
-            boxShadow: '0 0 18px #ff9429',
-            animation: 'iwalletCorePulse 1.2s ease-in-out infinite',
-          }}
-        />
-      </div>
+        >
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: '50%',
+              border: '2.5px solid rgba(255, 148, 41, 0.14)',
+              borderTopColor: '#ff9429',
+              borderRightColor: 'rgba(255, 196, 112, 0.75)',
+              animation: 'iwalletSpinOuter 0.9s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite',
+              boxShadow: '0 0 28px rgba(255, 148, 41, 0.32)',
+            }}
+          />
+          <div
+            style={{
+              position: 'absolute',
+              inset: 11,
+              borderRadius: '50%',
+              border: '2px solid rgba(255, 255, 255, 0.08)',
+              borderBottomColor: '#ffc470',
+              animation: 'iwalletSpinInner 1.35s linear infinite',
+            }}
+          />
+          <div
+            style={{
+              width: 12,
+              height: 12,
+              borderRadius: '50%',
+              background: 'radial-gradient(circle, #fff7ed 0%, #ff9429 70%, transparent 100%)',
+              boxShadow: '0 0 18px #ff9429',
+              animation: 'iwalletCorePulse 1.2s ease-in-out infinite',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

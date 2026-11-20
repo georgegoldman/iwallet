@@ -166,7 +166,7 @@ export class AgentService {
         lookupGmail
       ).catch(() => ({ callName: '', pronunciation: '' })),
       getUserVoicePersonaFromDb(lookupAddr, lookupGmail),
-      getRecentChatHistoryFromDb(lookupAddr, lookupGmail, 8).catch(() => []),
+      getRecentChatHistoryFromDb(lookupAddr, lookupGmail, 16).catch(() => []),
     ]);
     const labelFromSuins = userIWallet?.suins_name ? userIWallet.suins_name.split('.')[0] : '';
     const callName = voiceIdentity.callName || labelFromSuins || 'iWallet Voice';
@@ -183,13 +183,17 @@ export class AgentService {
       : { promptBlock: '' };
 
     const cleanHistory = recentHistory.map(({ role, content }) => ({ role, content }));
+    if (this.memory?.syncAndDistillChatHistory && cleanHistory.length >= 4) {
+      this.memory.syncAndDistillChatHistory(user, cleanHistory);
+    }
+
     const systemInstruction = assembleLiveVoiceContextPacket({
       callName,
       pronunciation,
       suinsName,
       voicePersona,
       memoryPromptBlock: recalledMemory.promptBlock || '',
-      recentHistory: cleanHistory,
+      recentHistory: cleanHistory.slice(-8),
     });
 
     return {
@@ -215,7 +219,18 @@ export class AgentService {
       gmail: user.gmail,
       userText: u,
       agentText: a,
-    }).catch(() => {});
+    })
+      .then(async () => {
+        if (this.memory?.syncAndDistillChatHistory) {
+          const hist = await getRecentChatHistoryFromDb(user.address, user.gmail, 24).catch(
+            () => []
+          );
+          if (hist.length >= 4) {
+            this.memory.syncAndDistillChatHistory(user, hist);
+          }
+        }
+      })
+      .catch(() => {});
     this.memory.ingestCompletedTurn({
       user,
       userInput: u,
@@ -728,6 +743,16 @@ export class AgentService {
         assistantReply: finalized.reply,
         steps,
       });
+      if (this.memory.syncAndDistillChatHistory) {
+        const rollingTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [
+          ...rawHistory.slice(-28),
+          { role: 'user', content: userInput },
+          { role: 'assistant', content: finalized.reply },
+        ];
+        if (rollingTurns.length >= 4) {
+          this.memory.syncAndDistillChatHistory(user, rollingTurns);
+        }
+      }
     }
 
     return finalized;

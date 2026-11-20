@@ -15,6 +15,8 @@ import {
   getIWalletVaultPortfolio,
   prepareZkIntentForAction,
   resolveIWalletAgent,
+  resolveIWalletCoinType,
+  withVaultMutationLock,
   withdrawWithIWalletZkProof,
 } from '../iwallet_zk.js';
 import {
@@ -66,94 +68,103 @@ export async function finalizeLaunchAndTunnelTx(params: {
     clientProof,
   } = params;
 
-  const launchpadPackageId = await resolveLaunchpadPackageId();
-  const tunnelTx = new Transaction();
-  let fundingCoin: any;
-  let effectiveIdentityId = policyObjectId;
+  const launchLockTarget = suiFundingObjectId
+    ? ''
+    : (await resolveIWalletAgent().catch(() => null))?.identity_id || policyObjectId;
 
-  if (suiFundingObjectId) {
-    fundingCoin = tunnelTx.splitCoins(suiFundingObjectId, [fundingAmount])[0];
-  } else {
-    const zkRes = clientProof
-      ? await assembleIWalletZkWithdrawalWithClientProof(tunnelTx, {
-          asset: 'SUI',
-          amountInBaseUnits: fundingAmount,
-          recipientAddress: policyObjectId,
-          ...clientProof,
-        })
-      : await buildIWalletZkWithdrawalInTx(tunnelTx, {
-          asset: 'SUI',
-          amountInBaseUnits: fundingAmount,
-          recipientAddress: policyObjectId,
-        });
-    fundingCoin = zkRes.withdrawnCoin;
-    effectiveIdentityId = zkRes.identityId;
-  }
+  return withVaultMutationLock(launchLockTarget, async () => {
+    const launchpadPackageId = await resolveLaunchpadPackageId();
+    const tunnelTx = new Transaction();
+    let fundingCoin: any;
+    let effectiveIdentityId = policyObjectId;
 
-  tunnelTx.moveCall({
-    target: `${launchpadPackageId}::agent_tunnel::open_tunnel`,
-    typeArguments: [coinType],
-    arguments: [
-      tunnelTx.pure.vector('u8', agentKeypair.getPublicKey().toRawBytes()),
-      fundingCoin,
-      tunnelTx.object(treasuryCapId),
-    ],
-  });
-
-  const tunnelResult = await sponsorAndSignTransaction(tunnelTx, {
-    include: { effects: true, objectTypes: true },
-  });
-  if (tunnelResult.$kind === 'FailedTransaction') {
-    throw new Error(
-      `Open tunnel transaction failed: ${tunnelResult.FailedTransaction.status.error?.message}`
-    );
-  }
-  await client.waitForTransaction({ result: tunnelResult });
-
-  let tunnelObjectId: string | null = null;
-  for (const change of tunnelResult.Transaction.effects.changedObjects) {
-    const objectType = tunnelResult.Transaction.objectTypes[change.objectId];
-    if (change.idOperation === 'Created' && objectType?.includes('::agent_tunnel::BondingCurveTunnel<')) {
-      tunnelObjectId = change.objectId;
+    if (suiFundingObjectId) {
+      fundingCoin = tunnelTx.splitCoins(suiFundingObjectId, [fundingAmount])[0];
+    } else {
+      const zkRes = clientProof
+        ? await assembleIWalletZkWithdrawalWithClientProof(tunnelTx, {
+            asset: 'SUI',
+            amountInBaseUnits: fundingAmount,
+            recipientAddress: policyObjectId,
+            ...clientProof,
+          })
+        : await buildIWalletZkWithdrawalInTx(tunnelTx, {
+            asset: 'SUI',
+            amountInBaseUnits: fundingAmount,
+            recipientAddress: policyObjectId,
+          });
+      fundingCoin = zkRes.withdrawnCoin;
+      effectiveIdentityId = zkRes.identityId;
     }
-  }
 
-  const creatorAddress = currentUser()?.address || effectiveIdentityId || agentAddress;
-  await saveLaunchedTokenToDb({
-    creatorAddress,
-    tokenSymbol,
-    tokenName,
-    coinType,
-    treasuryCapId,
-    tunnelObjectId,
-    policyObjectId: effectiveIdentityId,
-    publishDigest,
-    tunnelDigest: tunnelResult.Transaction.digest,
-  });
-  if (tunnelObjectId) {
-    await recordTokenTrade({
-      tunnelObjectId,
-      tokenSymbol,
-      side: 'SEED',
-      suiAmountMist: fundingAmount,
-      tokenAmountRaw: 1_000_000_000_000_000n,
-      reserveSuiMist: fundingAmount,
-      reserveTokenRaw: 1_000_000_000_000_000n,
-      txDigest: tunnelResult.Transaction.digest,
-      trader: effectiveIdentityId || agentAddress,
+    tunnelTx.moveCall({
+      target: `${launchpadPackageId}::agent_tunnel::open_tunnel`,
+      typeArguments: [coinType],
+      arguments: [
+        tunnelTx.pure.vector('u8', agentKeypair.getPublicKey().toRawBytes()),
+        fundingCoin,
+        tunnelTx.object(treasuryCapId),
+      ],
     });
-  }
 
-  return {
-    publishDigest,
-    tunnelDigest: tunnelResult.Transaction.digest,
-    policyObjectId: effectiveIdentityId,
-    identityId: effectiveIdentityId,
-    treasuryCapId,
-    coinType,
-    tunnelObjectId,
-    agentAddress: effectiveIdentityId,
-  };
+    const tunnelResult = await sponsorAndSignTransaction(tunnelTx, {
+      include: { effects: true, objectTypes: true },
+    });
+    if (tunnelResult.$kind === 'FailedTransaction') {
+      throw new Error(
+        `Open tunnel transaction failed: ${tunnelResult.FailedTransaction.status.error?.message}`
+      );
+    }
+    await client.waitForTransaction({ result: tunnelResult });
+
+    let tunnelObjectId: string | null = null;
+    for (const change of tunnelResult.Transaction.effects.changedObjects) {
+      const objectType = tunnelResult.Transaction.objectTypes[change.objectId];
+      if (
+        change.idOperation === 'Created' &&
+        objectType?.includes('::agent_tunnel::BondingCurveTunnel<')
+      ) {
+        tunnelObjectId = change.objectId;
+      }
+    }
+
+    const creatorAddress = currentUser()?.address || effectiveIdentityId || agentAddress;
+    await saveLaunchedTokenToDb({
+      creatorAddress,
+      tokenSymbol,
+      tokenName,
+      coinType,
+      treasuryCapId,
+      tunnelObjectId,
+      policyObjectId: effectiveIdentityId,
+      publishDigest,
+      tunnelDigest: tunnelResult.Transaction.digest,
+    });
+    if (tunnelObjectId) {
+      await recordTokenTrade({
+        tunnelObjectId,
+        tokenSymbol,
+        side: 'SEED',
+        suiAmountMist: fundingAmount,
+        tokenAmountRaw: 1_000_000_000_000_000n,
+        reserveSuiMist: fundingAmount,
+        reserveTokenRaw: 1_000_000_000_000_000n,
+        txDigest: tunnelResult.Transaction.digest,
+        trader: effectiveIdentityId || agentAddress,
+      });
+    }
+
+    return {
+      publishDigest,
+      tunnelDigest: tunnelResult.Transaction.digest,
+      policyObjectId: effectiveIdentityId,
+      identityId: effectiveIdentityId,
+      treasuryCapId,
+      coinType,
+      tunnelObjectId,
+      agentAddress: effectiveIdentityId,
+    };
+  });
 }
 
 export async function prepareOrExecuteLaunchAndTunnel(
@@ -275,90 +286,100 @@ export async function prepareOrExecuteBuyFromCurve(
     }
   }
 
-  const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
-  const tx = new Transaction();
-  const zkRes = clientProof
-    ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
-        asset: 'SUI',
-        amountInBaseUnits: amountMist,
-        ...clientProof,
-      })
-    : await buildIWalletZkWithdrawalInTx(tx, {
-        asset: 'SUI',
-        amountInBaseUnits: amountMist,
-      });
+  const lockTarget = suiPaymentObjectId
+    ? ''
+    : (await resolveIWalletAgent().catch(() => null))?.identity_id || policyObjectId;
 
-  const paymentCoin = suiPaymentObjectId
-    ? tx.splitCoins(suiPaymentObjectId, [amountMist])[0]
-    : zkRes.withdrawnCoin;
-  const identityId = zkRes.identityId;
-  const agentName = zkRes.agent.name;
+  return withVaultMutationLock(lockTarget, async () => {
+    const canonicalTokenMeta = await resolveIWalletCoinType(coinType);
+    const canonicalCoinKey = canonicalTokenMeta.coinType;
+    const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
+    const tx = new Transaction();
+    const zkRes = clientProof
+      ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
+          asset: 'SUI',
+          amountInBaseUnits: amountMist,
+          ...clientProof,
+        })
+      : await buildIWalletZkWithdrawalInTx(tx, {
+          asset: 'SUI',
+          amountInBaseUnits: amountMist,
+        });
 
-  const [boughtTokens] = tx.moveCall({
-    target: `${launchpadPackageId}::agent_tunnel::buy_from_curve`,
-    typeArguments: [coinType],
-    arguments: [tx.object(tunnelObjectId), paymentCoin],
-  });
+    const paymentCoin = suiPaymentObjectId
+      ? tx.splitCoins(suiPaymentObjectId, [amountMist])[0]
+      : zkRes.withdrawnCoin;
+    const identityId = zkRes.identityId;
+    const agentName = zkRes.agent.name;
 
-  tx.moveCall({
-    target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
-    typeArguments: [coinType],
-    arguments: [tx.object(identityId), tx.pure.string(coinType), boughtTokens],
-  });
+    const [boughtTokens] = tx.moveCall({
+      target: `${launchpadPackageId}::agent_tunnel::buy_from_curve`,
+      typeArguments: [coinType],
+      arguments: [tx.object(tunnelObjectId), paymentCoin],
+    });
 
-  const result = await sponsorAndSignTransaction(tx, {
-    include: { effects: true, objectTypes: true },
-  });
-  if (result.$kind === 'FailedTransaction') {
-    throw new Error(`Buy from curve failed: ${result.FailedTransaction.status.error?.message}`);
-  }
-  await client.waitForTransaction({ result });
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
+      typeArguments: [coinType],
+      arguments: [tx.object(identityId), tx.pure.string(canonicalCoinKey), boughtTokens],
+    });
 
-  let boughtTokenCoinId: string | null = identityId;
-  for (const change of result.Transaction.effects.changedObjects) {
-    const objectType = result.Transaction.objectTypes[change.objectId];
-    if (change.idOperation === 'Created' && objectType?.includes(`::coin::Coin<${coinType}>`)) {
-      boughtTokenCoinId = change.objectId;
+    const result = await sponsorAndSignTransaction(tx, {
+      include: { effects: true, objectTypes: true },
+    });
+    if (result.$kind === 'FailedTransaction') {
+      throw new Error(`Buy from curve failed: ${result.FailedTransaction.status.error?.message}`);
     }
-  }
-  if (boughtTokenCoinId) {
-    await updateTokenLastBoughtCoin(tunnelObjectId, boughtTokenCoinId);
-  }
+    await client.waitForTransaction({ result });
 
-  try {
-    const tunnelObj = await client.getObject({
-      objectId: tunnelObjectId,
-      include: { json: true },
-    });
-    const fields = (tunnelObj.object?.json as Record<string, any>) || {};
-    const lockedSui = String(fields.locked_sui?.value ?? fields.locked_sui ?? amountMist);
-    const lockedTokens = String(fields.locked_tokens?.value ?? fields.locked_tokens ?? '1000000000000000');
-    const symbolMatch = coinType.split('::').pop() || 'TOKEN';
-    await recordTokenTrade({
+    let boughtTokenCoinId: string | null = identityId;
+    for (const change of result.Transaction.effects.changedObjects) {
+      const objectType = result.Transaction.objectTypes[change.objectId];
+      if (change.idOperation === 'Created' && objectType?.includes(`::coin::Coin<${coinType}>`)) {
+        boughtTokenCoinId = change.objectId;
+      }
+    }
+    if (boughtTokenCoinId) {
+      await updateTokenLastBoughtCoin(tunnelObjectId, boughtTokenCoinId);
+    }
+
+    try {
+      const tunnelObj = await client.getObject({
+        objectId: tunnelObjectId,
+        include: { json: true },
+      });
+      const fields = (tunnelObj.object?.json as Record<string, any>) || {};
+      const lockedSui = String(fields.locked_sui?.value ?? fields.locked_sui ?? amountMist);
+      const lockedTokens = String(
+        fields.locked_tokens?.value ?? fields.locked_tokens ?? '1000000000000000'
+      );
+      const symbolMatch = coinType.split('::').pop() || 'TOKEN';
+      await recordTokenTrade({
+        tunnelObjectId,
+        tokenSymbol: symbolMatch,
+        side: 'BUY',
+        suiAmountMist: amountMist,
+        tokenAmountRaw: '0',
+        reserveSuiMist: lockedSui,
+        reserveTokenRaw: lockedTokens,
+        txDigest: result.Transaction.digest,
+        trader: identityId,
+      });
+    } catch {
+      // ignore telemetry error
+    }
+
+    return {
+      digest: result.Transaction.digest,
       tunnelObjectId,
-      tokenSymbol: symbolMatch,
-      side: 'BUY',
-      suiAmountMist: amountMist,
-      tokenAmountRaw: '0',
-      reserveSuiMist: lockedSui,
-      reserveTokenRaw: lockedTokens,
-      txDigest: result.Transaction.digest,
-      trader: identityId,
-    });
-  } catch {
-    // ignore telemetry error
-  }
-
-  return {
-    digest: result.Transaction.digest,
-    tunnelObjectId,
-    coinType,
-    boughtTokenCoinId,
-    suiSpentMist: amountMist.toString(),
-    recipientAddress: identityId,
-    identityId,
-    agentName,
-  };
+      coinType,
+      boughtTokenCoinId,
+      suiSpentMist: amountMist.toString(),
+      recipientAddress: identityId,
+      identityId,
+      agentName,
+    };
+  });
 }
 
 export async function prepareOrExecuteSellToCurve(
@@ -388,73 +409,80 @@ export async function prepareOrExecuteSellToCurve(
     }
   }
 
-  const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
-  const tx = new Transaction();
-  const zkRes = clientProof
-    ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
-        asset: coinType,
-        amount: sellAmount,
-        ...clientProof,
-      })
-    : await buildIWalletZkWithdrawalInTx(tx, {
-        asset: coinType,
-        amount: sellAmount,
+  const sellLockTarget =
+    (await resolveIWalletAgent().catch(() => null))?.identity_id || '';
+
+  return withVaultMutationLock(sellLockTarget, async () => {
+    const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
+    const tx = new Transaction();
+    const zkRes = clientProof
+      ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
+          asset: coinType,
+          amount: sellAmount,
+          ...clientProof,
+        })
+      : await buildIWalletZkWithdrawalInTx(tx, {
+          asset: coinType,
+          amount: sellAmount,
+        });
+
+    const identityId = zkRes.identityId;
+    const agentName = zkRes.agent.name;
+
+    const [payoutSui] = tx.moveCall({
+      target: `${launchpadPackageId}::agent_tunnel::sell_to_curve`,
+      typeArguments: [coinType],
+      arguments: [tx.object(tunnelObjectId), zkRes.withdrawnCoin],
+    });
+
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
+      typeArguments: ['0x2::sui::SUI'],
+      arguments: [tx.object(identityId), tx.pure.string('0x2::sui::SUI'), payoutSui],
+    });
+
+    const result = await sponsorAndSignTransaction(tx);
+    if (result.$kind === 'FailedTransaction') {
+      throw new Error(`Sell to curve failed: ${result.FailedTransaction.status.error?.message}`);
+    }
+    await client.waitForTransaction({ result });
+
+    try {
+      const tunnelObj = await client.getObject({
+        objectId: tunnelObjectId,
+        include: { json: true },
       });
+      const fields = (tunnelObj.object?.json as Record<string, any>) || {};
+      const lockedSui = String(fields.locked_sui?.value ?? fields.locked_sui ?? '100000000');
+      const lockedTokens = String(
+        fields.locked_tokens?.value ?? fields.locked_tokens ?? '1000000000000000'
+      );
+      const symbolMatch = coinType.split('::').pop() || 'TOKEN';
+      await recordTokenTrade({
+        tunnelObjectId,
+        tokenSymbol: symbolMatch,
+        side: 'SELL',
+        suiAmountMist: '0',
+        tokenAmountRaw: zkRes.amountBase.toString(),
+        reserveSuiMist: lockedSui,
+        reserveTokenRaw: lockedTokens,
+        txDigest: result.Transaction.digest,
+        trader: identityId,
+      });
+    } catch {
+      // ignore telemetry error
+    }
 
-  const identityId = zkRes.identityId;
-  const agentName = zkRes.agent.name;
-
-  const [payoutSui] = tx.moveCall({
-    target: `${launchpadPackageId}::agent_tunnel::sell_to_curve`,
-    typeArguments: [coinType],
-    arguments: [tx.object(tunnelObjectId), zkRes.withdrawnCoin],
-  });
-
-  tx.moveCall({
-    target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
-    typeArguments: ['0x2::sui::SUI'],
-    arguments: [tx.object(identityId), tx.pure.string('0x2::sui::SUI'), payoutSui],
-  });
-
-  const result = await sponsorAndSignTransaction(tx);
-  if (result.$kind === 'FailedTransaction') {
-    throw new Error(`Sell to curve failed: ${result.FailedTransaction.status.error?.message}`);
-  }
-  await client.waitForTransaction({ result });
-
-  try {
-    const tunnelObj = await client.getObject({
-      objectId: tunnelObjectId,
-      include: { json: true },
-    });
-    const fields = (tunnelObj.object?.json as Record<string, any>) || {};
-    const lockedSui = String(fields.locked_sui?.value ?? fields.locked_sui ?? '100000000');
-    const lockedTokens = String(fields.locked_tokens?.value ?? fields.locked_tokens ?? '1000000000000000');
-    const symbolMatch = coinType.split('::').pop() || 'TOKEN';
-    await recordTokenTrade({
+    return {
+      digest: result.Transaction.digest,
       tunnelObjectId,
-      tokenSymbol: symbolMatch,
-      side: 'SELL',
-      suiAmountMist: '0',
-      tokenAmountRaw: zkRes.amountBase.toString(),
-      reserveSuiMist: lockedSui,
-      reserveTokenRaw: lockedTokens,
-      txDigest: result.Transaction.digest,
-      trader: identityId,
-    });
-  } catch {
-    // ignore telemetry error
-  }
-
-  return {
-    digest: result.Transaction.digest,
-    tunnelObjectId,
-    coinType,
-    tokensSoldRaw: zkRes.amountBase.toString(),
-    recipientAddress: identityId,
-    identityId,
-    agentName,
-  };
+      coinType,
+      tokensSoldRaw: zkRes.amountBase.toString(),
+      recipientAddress: identityId,
+      identityId,
+      agentName,
+    };
+  });
 }
 
 /**

@@ -12,10 +12,16 @@ import {
   fetchAgentMemorySnapshot,
   searchAgentMemory,
 } from '../lib/googleAuth';
+import {
+  loadSettingsWorkspace,
+  resolveWorkspaceUserKey,
+  saveSettingsWorkspace,
+} from '../lib/workspaceState';
 
 interface AgentMemoryPanelProps {
   isOpen: boolean;
   agentHandle?: string | null;
+  userStorageKey?: string;
 }
 
 const CATEGORIES = [
@@ -27,22 +33,36 @@ const CATEGORIES = [
   { value: 'general', label: 'General' },
 ];
 
-export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPanelProps) {
-  const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null);
+export default function AgentMemoryPanel({
+  isOpen,
+  agentHandle,
+  userStorageKey,
+}: AgentMemoryPanelProps) {
+  const effectiveUserKey = userStorageKey || resolveWorkspaceUserKey();
+  const initialSaved =
+    typeof window !== 'undefined' ? loadSettingsWorkspace(effectiveUserKey)?.memoryPanel : undefined;
+
+  const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(
+    () => (initialSaved?.cachedSnapshot as AgentMemorySnapshot | null) || null
+  );
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'facts' | 'vector'>('facts');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [activeTab, setActiveTab] = useState<'facts' | 'vector'>(
+    () => (initialSaved?.activeTab === 'vector' ? 'vector' : 'facts')
+  );
+  const [searchQuery, setSearchQuery] = useState(() => initialSaved?.searchQuery || '');
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<{
     facts: AgentMemoryFactItem[];
     semanticMemories: AgentSemanticMemoryItem[];
   } | null>(null);
 
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [category, setCategory] = useState('contact');
-  const [factKey, setFactKey] = useState('');
-  const [factValue, setFactValue] = useState('');
-  const [semanticContext, setSemanticContext] = useState('');
+  const [showAddForm, setShowAddForm] = useState(() => Boolean(initialSaved?.showAddForm));
+  const [category, setCategory] = useState(() => initialSaved?.category || 'contact');
+  const [factKey, setFactKey] = useState(() => initialSaved?.factKey || '');
+  const [factValue, setFactValue] = useState(() => initialSaved?.factValue || '');
+  const [semanticContext, setSemanticContext] = useState(
+    () => initialSaved?.semanticContext || ''
+  );
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -53,20 +73,69 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
     try {
       const data = await fetchAgentMemorySnapshot();
       setSnapshot(data);
+      saveSettingsWorkspace(effectiveUserKey, {
+        memoryPanel: { cachedSnapshot: data as unknown as Record<string, any> },
+      });
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not load agent memory');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [effectiveUserKey]);
+
+  useEffect(() => {
+    const saved = loadSettingsWorkspace(effectiveUserKey)?.memoryPanel;
+    if (!saved) return;
+    if (saved.activeTab === 'facts' || saved.activeTab === 'vector') {
+      setActiveTab(saved.activeTab);
+    }
+    if (typeof saved.searchQuery === 'string') setSearchQuery(saved.searchQuery);
+    if (typeof saved.showAddForm === 'boolean') setShowAddForm(saved.showAddForm);
+    if (typeof saved.category === 'string' && saved.category) setCategory(saved.category);
+    if (typeof saved.factKey === 'string') setFactKey(saved.factKey);
+    if (typeof saved.factValue === 'string') setFactValue(saved.factValue);
+    if (typeof saved.semanticContext === 'string') setSemanticContext(saved.semanticContext);
+    if (saved.cachedSnapshot) {
+      setSnapshot((prev) => prev || (saved.cachedSnapshot as AgentMemorySnapshot));
+    }
+  }, [effectiveUserKey]);
+
+  useEffect(() => {
+    saveSettingsWorkspace(effectiveUserKey, {
+      memoryPanel: {
+        activeTab,
+        searchQuery,
+        showAddForm,
+        category,
+        factKey,
+        factValue,
+        semanticContext,
+      },
+    });
+  }, [
+    effectiveUserKey,
+    activeTab,
+    searchQuery,
+    showAddForm,
+    category,
+    factKey,
+    factValue,
+    semanticContext,
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
-    setSearchResults(null);
-    setSearchQuery('');
     setConfirmClear(false);
     void loadSnapshot();
-  }, [isOpen, loadSnapshot]);
+    const persistedQuery = (
+      loadSettingsWorkspace(effectiveUserKey)?.memoryPanel?.searchQuery || ''
+    ).trim();
+    if (persistedQuery) {
+      searchAgentMemory(persistedQuery)
+        .then((res) => setSearchResults(res))
+        .catch(() => {});
+    }
+  }, [isOpen, loadSnapshot, effectiveUserKey]);
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -185,40 +254,22 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12.5, fontWeight: 700, color: '#c7d2fe' }}>
-            Agent Personal Memory
+          <span style={{ fontSize: 13, fontWeight: 700, color: '#c7d2fe' }}>
+            Saved Details &amp; Notes
           </span>
-          <span
-            style={{
-              fontSize: 10,
-              fontWeight: 600,
-              padding: '2px 7px',
-              borderRadius: 999,
-              background: 'rgba(129, 140, 248, 0.16)',
-              border: '1px solid rgba(129, 140, 248, 0.35)',
-              color: '#e0e7ff',
-            }}
-          >
-            {agentHandle ? `Bound to ${agentHandle}` : 'Agent → User Isolated'}
-          </span>
-          {snapshot?.schemaReady && (
+          {agentHandle && (
             <span
               style={{
-                fontSize: 9.5,
-                fontWeight: 700,
-                padding: '2px 7px',
+                fontSize: 10.5,
+                fontWeight: 600,
+                padding: '2px 8px',
                 borderRadius: 999,
-                background: 'rgba(16, 185, 129, 0.18)',
-                border: '1px solid rgba(52, 211, 153, 0.45)',
-                color: '#6ee7b7',
+                background: 'rgba(129, 140, 248, 0.16)',
+                border: '1px solid rgba(129, 140, 248, 0.35)',
+                color: '#e0e7ff',
               }}
-              title={
-                snapshot.scope
-                  ? `Agent ${snapshot.scope.agentIdentityId.slice(0, 10)}... => User ${snapshot.scope.userKey.slice(0, 12)}...`
-                  : undefined
-              }
             >
-              {snapshot.pgvectorRpcReady ? 'Supabase SQL + pgvector Live ✓' : 'Supabase SQL Live ✓'}
+              {agentHandle}
             </span>
           )}
         </div>
@@ -232,13 +283,13 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
               border: '1px solid rgba(129, 140, 248, 0.45)',
               color: '#e0e7ff',
               borderRadius: 7,
-              padding: '3px 8px',
-              fontSize: 10.5,
+              padding: '4px 10px',
+              fontSize: 11,
               fontWeight: 600,
               cursor: snapshot?.schemaReady === false ? 'not-allowed' : 'pointer',
             }}
           >
-            {showAddForm ? 'Cancel' : '+ Add Fact'}
+            {showAddForm ? 'Cancel' : '+ Add'}
           </button>
           <button
             type="button"
@@ -260,9 +311,8 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
         </div>
       </div>
 
-      <div style={{ fontSize: 11, color: 'rgba(224, 231, 255, 0.72)', lineHeight: 1.4 }}>
-        Dual private memory glued strictly to this agent and your account: <strong>SQL Facts</strong>{' '}
-        for exact contacts/rules + <strong>pgvector Embeddings</strong> for contextual understanding.
+      <div style={{ fontSize: 11.5, color: 'rgba(224, 231, 255, 0.72)', lineHeight: 1.45 }}>
+        Contacts, preferences, and helpful notes your assistant remembers privately for you.
       </div>
 
       {snapshot && !snapshot.schemaReady && (
@@ -350,7 +400,7 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
             type="text"
             value={semanticContext}
             onChange={(e) => setSemanticContext(e.target.value)}
-            placeholder="Optional context sentence for vector understanding..."
+            placeholder="Optional note (e.g. Send family gifts in USDC)"
             style={{
               background: 'rgba(0, 0, 0, 0.35)',
               border: '1px solid rgba(255,255,255,0.12)',
@@ -369,13 +419,13 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
               border: 'none',
               color: '#ffffff',
               borderRadius: 7,
-              padding: '5px 11px',
+              padding: '5px 12px',
               fontSize: 11,
               fontWeight: 600,
               cursor: saving ? 'wait' : 'pointer',
             }}
           >
-            {saving ? 'Saving...' : 'Save Fact & Embed'}
+            {saving ? 'Saving...' : 'Save'}
           </button>
         </form>
       )}
@@ -390,7 +440,7 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
                 setSearchQuery(e.target.value);
                 if (!e.target.value.trim()) setSearchResults(null);
               }}
-              placeholder="Semantic vector + SQL search (e.g. who is my brother?)"
+              placeholder="Search contacts, notes, or preferences (e.g. who is my brother?)"
               style={{
                 flex: 1,
                 background: 'rgba(0, 0, 0, 0.32)',
@@ -410,18 +460,18 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
                 border: '1px solid rgba(129, 140, 248, 0.38)',
                 color: '#c7d2fe',
                 borderRadius: 8,
-                padding: '5px 9px',
+                padding: '5px 11px',
                 fontSize: 11,
                 fontWeight: 600,
                 cursor: 'pointer',
               }}
             >
-              {searching ? '...' : 'Recall'}
+              {searching ? '...' : 'Search'}
             </button>
           </form>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 onClick={() => setActiveTab('facts')}
@@ -434,13 +484,13 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
                       : '1px solid rgba(255,255,255,0.1)',
                   color: activeTab === 'facts' ? '#e0e7ff' : '#94a3b8',
                   borderRadius: 999,
-                  padding: '3px 9px',
-                  fontSize: 10.5,
+                  padding: '5px 11px',
+                  fontSize: 11,
                   fontWeight: 600,
                   cursor: 'pointer',
                 }}
               >
-                Facts (SQL) · {displayedFacts.length}
+                Saved Details · {displayedFacts.length}
               </button>
               <button
                 type="button"
@@ -454,13 +504,13 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
                       : '1px solid rgba(255,255,255,0.1)',
                   color: activeTab === 'vector' ? '#e0e7ff' : '#94a3b8',
                   borderRadius: 999,
-                  padding: '3px 9px',
-                  fontSize: 10.5,
+                  padding: '5px 11px',
+                  fontSize: 11,
                   fontWeight: 600,
                   cursor: 'pointer',
                 }}
               >
-                Understanding (Vector) · {displayedVector.length}
+                Notes &amp; Context · {displayedVector.length}
               </button>
             </div>
 
@@ -485,19 +535,20 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
           </div>
 
           <div
+            className="iwallet-settings-scroll"
             style={{
-              maxHeight: 165,
+              maxHeight: 280,
               overflowY: 'auto',
               display: 'flex',
               flexDirection: 'column',
-              gap: 5,
+              gap: 6,
             }}
           >
             {activeTab === 'facts' ? (
               displayedFacts.length === 0 ? (
                 <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
-                  No SQL facts stored yet. Tell your agent e.g.{' '}
-                  <em>&ldquo;Remember @david is my brother&rdquo;</em> or click <strong>+ Add Fact</strong>.
+                  No saved details yet. Tell your assistant e.g.{' '}
+                  <em>&ldquo;Remember @david is my brother&rdquo;</em> or click <strong>+ Add</strong>.
                 </div>
               ) : (
                 displayedFacts.map((f) => (
@@ -549,7 +600,7 @@ export default function AgentMemoryPanel({ isOpen, agentHandle }: AgentMemoryPan
               )
             ) : displayedVector.length === 0 ? (
               <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
-                No semantic vector memories yet. Contextual insights embed automatically as you chat.
+                No saved notes yet. Helpful details are remembered automatically as you chat.
               </div>
             ) : (
               displayedVector.map((m) => (

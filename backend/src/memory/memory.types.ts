@@ -75,7 +75,12 @@ export interface UpsertAgentFactInput {
   confidence?: number;
   importance?: number;
   pinned?: boolean;
-  source?: 'explicit_tool' | 'auto_extracted' | 'ui_manual';
+  source?:
+    | 'explicit_tool'
+    | 'auto_extracted'
+    | 'ui_manual'
+    | 'history_distilled'
+    | 'history_watermark';
   metadata?: Record<string, any>;
 }
 

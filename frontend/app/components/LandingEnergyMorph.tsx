@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 
 interface RustMorphExports {
@@ -352,12 +352,14 @@ export default function LandingEnergyMorph({
   audioLevel = 0,
   paused = false,
   onClick,
+  interactivePlayful = false,
 }: {
   size?: number;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
   audioLevel?: number;
   paused?: boolean;
   onClick?: () => void;
+  interactivePlayful?: boolean;
 }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -368,7 +370,83 @@ export default function LandingEnergyMorph({
   audioLevelRef.current = audioLevel;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const interactivePlayfulRef = useRef(interactivePlayful);
+  interactivePlayfulRef.current = interactivePlayful;
   const resumeLoopRef = useRef<(() => void) | null>(null);
+  const [isGrabbing, setIsGrabbing] = useState(false);
+  const [ripples, setRipples] = useState<Array<{ id: number; combo: number }>>([]);
+  const playfulPhysicsRef = useRef({
+    impulseEnergy: 0,
+    scaleSpring: 0,
+    scaleVel: 0,
+    spinVelX: 0,
+    spinVelY: 0,
+    spinVelZ: 0,
+    rotOffsetX: 0,
+    rotOffsetY: 0,
+    rotOffsetZ: 0,
+    phaseJump: 0,
+    comboCount: 0,
+    lastClickAt: 0,
+    isDragging: false,
+    lastDragX: 0,
+    lastDragY: 0,
+    dragDistance: 0,
+  });
+
+  useEffect(() => {
+    if (!interactivePlayful) return;
+
+    const handleWindowMove = (e: PointerEvent) => {
+      const p = playfulPhysicsRef.current;
+      if (!p.isDragging) return;
+      const dx = e.clientX - p.lastDragX;
+      const dy = e.clientY - p.lastDragY;
+      p.lastDragX = e.clientX;
+      p.lastDragY = e.clientY;
+      const dist = Math.hypot(dx, dy);
+      p.dragDistance += dist;
+      p.spinVelY = Math.max(-9, Math.min(9, p.spinVelY + dx * 0.05));
+      p.spinVelX = Math.max(-9, Math.min(9, p.spinVelX + dy * 0.05));
+      p.impulseEnergy = Math.min(1.45, p.impulseEnergy + dist * 0.011);
+    };
+
+    const handleWindowUp = () => {
+      const p = playfulPhysicsRef.current;
+      if (!p.isDragging) return;
+      const wasTap = p.dragDistance < 10;
+      p.isDragging = false;
+      setIsGrabbing(false);
+
+      if (wasTap) {
+        const now = performance.now();
+        p.comboCount = now - p.lastClickAt < 920 ? Math.min(6, p.comboCount + 1) : 1;
+        p.lastClickAt = now;
+        p.impulseEnergy = Math.min(1.75, p.impulseEnergy + 0.68 + p.comboCount * 0.14);
+        p.scaleVel += 2.75 + p.comboCount * 0.35;
+        p.spinVelY += (Math.random() > 0.5 ? 1 : -1) * (2.3 + p.comboCount * 0.45);
+        p.spinVelX += (Math.random() - 0.5) * 2.4;
+        p.spinVelZ += (Math.random() - 0.5) * 1.8;
+        p.phaseJump += 0.58 + p.comboCount * 0.18;
+
+        const rippleId = Date.now() + Math.random();
+        const comboSnap = p.comboCount;
+        setRipples((prev) => [...prev.slice(-3), { id: rippleId, combo: comboSnap }]);
+        window.setTimeout(() => {
+          setRipples((prev) => prev.filter((item) => item.id !== rippleId));
+        }, 850);
+      }
+    };
+
+    window.addEventListener('pointermove', handleWindowMove, { passive: true });
+    window.addEventListener('pointerup', handleWindowUp);
+    window.addEventListener('pointercancel', handleWindowUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowMove);
+      window.removeEventListener('pointerup', handleWindowUp);
+      window.removeEventListener('pointercancel', handleWindowUp);
+    };
+  }, [interactivePlayful]);
 
   useEffect(() => {
     if (!paused) {
@@ -583,10 +661,28 @@ export default function LandingEnergyMorph({
         energy = 0.12 + Math.sin(elapsed * 2.2) * 0.04;
       }
 
+      const p = playfulPhysicsRef.current;
+      if (interactivePlayfulRef.current) {
+        p.scaleVel += (-p.scaleSpring * 44.0 - p.scaleVel * 6.8) * dt;
+        p.scaleSpring += p.scaleVel * dt;
+        p.impulseEnergy *= Math.pow(0.18, dt);
+        p.rotOffsetX += p.spinVelX * dt;
+        p.rotOffsetY += p.spinVelY * dt;
+        p.rotOffsetZ += p.spinVelZ * dt;
+        p.spinVelX *= Math.pow(0.14, dt);
+        p.spinVelY *= Math.pow(0.14, dt);
+        p.spinVelZ *= Math.pow(0.14, dt);
+
+        if (state === 'idle' && p.impulseEnergy > 0.04) {
+          energy = Math.min(1.85, energy + p.impulseEnergy);
+          mode = p.impulseEnergy > 0.55 ? 3 : p.impulseEnergy > 0.2 ? 1 : mode;
+        }
+      }
+
       if (wasmExports && wasmExports.step_orb_physics) {
         wasmExports.step_orb_physics(
           vertexCount,
-          elapsed,
+          elapsed + p.phaseJump * 0.4,
           dt,
           energy,
           mode,
@@ -609,14 +705,28 @@ export default function LandingEnergyMorph({
         state === 'speaking' || state === 'thinking'
           ? 0.08 + smoothedAudio * 0.12
           : smoothedAudio * 0.15;
-      morphMesh.scale.setScalar(1 + activeBoost);
-      morphMesh.rotation.z = Math.sin(elapsed * (0.35 + smoothedAudio * 1.1)) * 0.14;
+      const baseScale = 1 + activeBoost;
+      if (interactivePlayfulRef.current && Math.abs(p.scaleSpring) > 0.001) {
+        morphMesh.scale.set(
+          baseScale + p.scaleSpring * 0.14,
+          baseScale - p.scaleSpring * 0.09,
+          baseScale + p.scaleSpring * 0.12
+        );
+      } else {
+        morphMesh.scale.setScalar(baseScale);
+      }
+      morphMesh.rotation.z =
+        Math.sin(elapsed * (0.35 + smoothedAudio * 1.1)) * 0.14 + p.rotOffsetZ;
       morphMesh.rotation.y =
-        pointer.x * 0.28 + Math.sin(elapsed * (0.5 + smoothedAudio * 1.3)) * (0.14 + activeBoost);
+        pointer.x * 0.28 +
+        Math.sin(elapsed * (0.5 + smoothedAudio * 1.3)) * (0.14 + activeBoost) +
+        p.rotOffsetY;
       morphMesh.rotation.x =
-        -pointer.y * 0.24 + Math.cos(elapsed * (0.4 + smoothedAudio * 1.1)) * (0.1 + activeBoost * 0.8);
+        -pointer.y * 0.24 +
+        Math.cos(elapsed * (0.4 + smoothedAudio * 1.1)) * (0.1 + activeBoost * 0.8) +
+        p.rotOffsetX;
 
-      uniforms.uTime.value = elapsed;
+      uniforms.uTime.value = elapsed + p.phaseJump;
       uniforms.uEnergy.value = energy;
       uniforms.uPointer.value.set(pointer.x, pointer.y);
 
@@ -653,9 +763,21 @@ export default function LandingEnergyMorph({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handlePlayfulPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!interactivePlayful) return;
+    const p = playfulPhysicsRef.current;
+    p.isDragging = true;
+    p.lastDragX = e.clientX;
+    p.lastDragY = e.clientY;
+    p.dragDistance = 0;
+    p.scaleVel -= 0.95;
+    setIsGrabbing(true);
+  };
+
   return (
     <div
       onClick={onClick}
+      onPointerDown={interactivePlayful ? handlePlayfulPointerDown : undefined}
       style={{
         position: 'relative',
         width: size,
@@ -663,10 +785,32 @@ export default function LandingEnergyMorph({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        cursor: onClick ? 'pointer' : 'default',
+        cursor: onClick
+          ? 'pointer'
+          : interactivePlayful
+            ? isGrabbing
+              ? 'grabbing'
+              : 'grab'
+            : 'default',
+        touchAction: interactivePlayful ? 'none' : undefined,
+        userSelect: 'none',
       }}
       title={onClick ? 'Click to Start Transacting' : undefined}
     >
+      {interactivePlayful && (
+        <style>{`
+          @keyframes iwalletOrbShockwave {
+            0% {
+              transform: scale(0.58);
+              opacity: 0.72;
+            }
+            100% {
+              transform: scale(1.42);
+              opacity: 0;
+            }
+          }
+        `}</style>
+      )}
       {/* Chromatic Indigo & Fiery Crimson-Orange Outer Aura without expensive CSS blur pass */}
       <div
         style={{
@@ -678,6 +822,27 @@ export default function LandingEnergyMorph({
           pointerEvents: 'none',
         }}
       />
+      {ripples.map((ripple) => (
+        <div
+          key={ripple.id}
+          style={{
+            position: 'absolute',
+            inset: '6%',
+            borderRadius: '50%',
+            border:
+              ripple.combo >= 3
+                ? '1.5px solid rgba(253, 186, 116, 0.78)'
+                : '1.5px solid rgba(147, 197, 253, 0.68)',
+            boxShadow:
+              ripple.combo >= 3
+                ? '0 0 28px rgba(251, 146, 60, 0.45)'
+                : '0 0 24px rgba(99, 102, 241, 0.38)',
+            animation: 'iwalletOrbShockwave 0.82s cubic-bezier(0.16, 1, 0.3, 1) forwards',
+            pointerEvents: 'none',
+            zIndex: 1,
+          }}
+        />
+      ))}
       <div ref={mountRef} style={{ width: size, height: size, position: 'relative', zIndex: 2 }} />
     </div>
   );
