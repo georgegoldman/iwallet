@@ -1,12 +1,18 @@
 import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');
 import { z } from 'zod';
-import { getAuthPrincipalKey, runAsUser, type AuthUser } from '../../auth/user-context.js';
+import {
+  createExecutionContext,
+  getAuthPrincipalKey,
+  runWithExecutionContext,
+  type AuthUser,
+} from '../../auth/user-context.js';
 import { MCP_TOOLS_BY_NAME, asError } from '../tools/index.js';
 
 export interface WorkerExecMessage {
   type: 'EXEC_TOOL';
   requestId: string;
+  sessionId?: string;
   toolName: string;
   args: Record<string, any>;
   user: AuthUser;
@@ -26,20 +32,25 @@ if (!rawUser) {
   process.exit(1);
 }
 
-let boundUser: AuthUser;
+let boundUser: Readonly<AuthUser>;
 let boundPrincipalKey = '';
 try {
-  boundUser = JSON.parse(rawUser) as AuthUser;
-  boundPrincipalKey = getAuthPrincipalKey(boundUser);
-  if (!boundUser || !boundPrincipalKey) {
+  const parsed = JSON.parse(rawUser) as AuthUser;
+  boundPrincipalKey = getAuthPrincipalKey(parsed);
+  if (!parsed || !boundPrincipalKey) {
     throw new Error('Invalid AuthUser principal');
   }
+  boundUser = Object.freeze({ ...parsed });
 } catch (err) {
   console.error('[MCP Worker] Failed to parse IWALLET_SESSION_USER:', err);
   process.exit(1);
 }
 
 process.title = `iwallet-mcp-session-${sessionId.slice(0, 16)}`;
+
+process.stdin?.on('end', () => {
+  process.exit(0);
+});
 
 process.on('message', async (msg: IncomingWorkerMessage) => {
   if (!msg || typeof msg !== 'object') return;
@@ -57,6 +68,11 @@ process.on('message', async (msg: IncomingWorkerMessage) => {
           `Session isolation violation in subprocess pid=${process.pid}: bound to ${boundPrincipalKey}, got ${msgPrincipalKey || 'anonymous'}`
         );
       }
+      if (msg.sessionId && msg.sessionId !== sessionId) {
+        throw new Error(
+          `Session ID mismatch in subprocess pid=${process.pid}: bound to ${sessionId}, got ${msg.sessionId}`
+        );
+      }
 
       const tool = MCP_TOOLS_BY_NAME.get(toolName);
       if (!tool) {
@@ -64,7 +80,15 @@ process.on('message', async (msg: IncomingWorkerMessage) => {
       }
 
       const parsedArgs = z.object(tool.schema).parse(args ?? {});
-      const result = await runAsUser(boundUser, () => tool.handler(parsedArgs, boundUser));
+      const execCtx = createExecutionContext({
+        user: boundUser,
+        sessionId,
+        requestId,
+      });
+
+      const result = await runWithExecutionContext(execCtx, () =>
+        tool.handler(parsedArgs, execCtx.user)
+      );
 
       process.send?.({
         type: 'TOOL_RESULT',

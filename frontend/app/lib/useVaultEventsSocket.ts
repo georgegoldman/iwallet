@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ensureBackendSessionToken } from './backendFetch';
+import { ensureBackendSessionToken, hasActiveGoogleAuthSession } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
 
 export interface VaultBalanceSnapshotPayload {
@@ -158,14 +158,17 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
 
       const token = await ensureBackendSessionToken(getBackendBaseUrl()).catch(() => null);
       if (disposed) return;
-      if (!token) {
+      if (!token && !hasActiveGoogleAuthSession()) {
         const waitMs = Math.min(15_000, 2_000 * Math.pow(1.6, attempt++));
         reconnectTimer = setTimeout(() => void connect(), waitMs);
         return;
       }
 
       const wsBase = resolveBackendWebSocketBaseUrl();
-      const qs = new URLSearchParams({ token });
+      const qs = new URLSearchParams();
+      if (token) {
+        qs.set('token', token);
+      }
       if (latestIdentityRef.current) {
         qs.set('identityId', latestIdentityRef.current);
       }

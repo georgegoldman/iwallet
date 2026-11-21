@@ -45,29 +45,14 @@ import {
   inspectSuiNftTrades,
   monitorSuiNfts,
 } from '../market/sui-nft-intel.js';
+import {
+  buildOnChainEChartsLineSpec,
+  type EChartsLineMetric,
+  type EChartsLineVariant,
+} from '../market/sui-echarts-line.js';
 import { VaultEventListenerService } from '../vault-worker/vault-event-listener.service.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
-
-const BACKEND_BOOT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-const DEFAULT_BACKEND_VERSION = '1.4.0';
-const DEFAULT_BACKEND_RELEASE_TITLE =
-  'Sui DEX & NFT Market Terminal, Smarter Gemini Memory & Persistent Workspace';
-const DEFAULT_BACKEND_HIGHLIGHTS = [
-  'Live Sui Token, DEX & Kiosk NFT intelligence with whale swap & floor-sweep tracking',
-  'Progressive chat-history learning for Gemini Live + explicit Mic-gated 3D Duplex Orb',
-  'Persistent Studio & Settings workspace state across browser reloads',
-  'Real-time Sui Vault Bag event listener & automatic incoming coin staging',
-];
-
-function hashToolNames(names: string[]): string {
-  let h = 0x811c9dc5;
-  const joined = names.join('|');
-  for (let i = 0; i < joined.length; i++) {
-    h ^= joined.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, '0');
-}
+import { buildBackendReleaseTelemetry } from './release-telemetry.js';
 
 @Controller('api')
 export class StatusController {
@@ -80,30 +65,11 @@ export class StatusController {
   @Public()
   @Get('app-version')
   appVersion() {
-    const version = (process.env.APP_VERSION || DEFAULT_BACKEND_VERSION).trim().replace(/^v/i, '');
-    const releaseTitle =
-      (process.env.APP_RELEASE_TITLE || DEFAULT_BACKEND_RELEASE_TITLE).trim() ||
-      DEFAULT_BACKEND_RELEASE_TITLE;
-    const rawNotes = (process.env.APP_RELEASE_NOTES || '').trim();
-    const highlights = rawNotes
-      ? rawNotes
-          .split(/\r?\n|\s*\|\s*/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 5)
-      : DEFAULT_BACKEND_HIGHLIGHTS;
-    const toolNames = this.agent.tools.map((t) => t.name).sort();
-    const toolSignature = `${toolNames.length}-${hashToolNames(toolNames)}`;
+    const telemetry = buildBackendReleaseTelemetry(this.agent.tools);
     return {
       ok: true,
-      version: version || DEFAULT_BACKEND_VERSION,
-      backendBootId: BACKEND_BOOT_ID,
-      toolCount: toolNames.length,
-      toolSignature,
-      toolNames,
-      releaseTitle,
-      highlights,
-      checkedAt: new Date().toISOString(),
+      ...telemetry,
+      backendBootId: telemetry.buildId,
     };
   }
 
@@ -322,6 +288,48 @@ export class StatusController {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       throw new HttpException({ ok: false, error: message }, 502);
+    }
+  }
+
+  // Apache ECharts On-Chain Candlestick & Line Chart Spec (`/api/sui-market/line-chart` & `/api/sui-market/chart`)
+  @Public()
+  @Get(['sui-market/line-chart', 'sui-market/chart'])
+  async suiMarketLineChart(@Query() query: Record<string, string | undefined>) {
+    try {
+      const caller = currentUser();
+      const metric = ((query.metric || 'token_price').trim() as EChartsLineMetric) || 'token_price';
+      const asset = (query.asset || 'SUI').trim();
+      const compareAssets = query.compareAssets
+        ? query.compareAssets
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+      const collection = query.collection?.trim();
+      const vaultTarget = query.vaultTarget?.trim();
+      const timeframe = ((query.timeframe || '1h').trim() as AnalysisTimeframe) || '1h';
+      const rawVariant = query.variant?.trim();
+      const variant = rawVariant ? (rawVariant as EChartsLineVariant) : undefined;
+      const includeIndicators = query.includeIndicators !== 'false';
+      const limit = query.limit ? Number(query.limit) : 48;
+
+      const spec = await buildOnChainEChartsLineSpec({
+        metric,
+        asset,
+        compareAssets,
+        collection,
+        vaultTarget,
+        callerAddress: caller?.address,
+        callerVaultId: caller?.agentId || null,
+        timeframe,
+        variant,
+        includeIndicators,
+        limit,
+      });
+      return { ok: true, ...spec };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new HttpException({ ok: false, error: message }, 400);
     }
   }
 

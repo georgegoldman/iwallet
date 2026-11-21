@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import TransactStudio from '../components/TransactStudio';
+import TransactStudioClientLoader from '../components/TransactStudioClientLoader';
 
 export default function SettingsPage() {
-  return <TransactStudio initialView="settings" />;
+  return <TransactStudioClientLoader initialView="settings" />;
 }

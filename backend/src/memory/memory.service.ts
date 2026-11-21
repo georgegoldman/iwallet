@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import OpenAI from 'openai';
-import type { AuthUser } from '../auth/user-context.js';
+import { currentExecutionContext, type AuthUser } from '../auth/user-context.js';
 import type { ToolExecutionStep } from '../agent/receipts.js';
 import { embedMemoryText } from './embedding.service.js';
 import {
@@ -812,10 +812,6 @@ export interface DistilledHistoryOutput {
   }>;
 }
 
-const historyWatermarkByScope = new Map<
-  string,
-  { digest: string; turnCount: number; updatedAtMs: number }
->();
 const distillInFlightByScope = new Set<string>();
 
 export function computeChatHistoryDigest(
@@ -985,18 +981,13 @@ export async function distillConversationHistoryBatch(params: {
     return { skipped: true, reason: 'in_flight', digest, savedFacts: 0, savedVectors: 0 };
   }
 
-  const memWatermark = historyWatermarkByScope.get(scopeKey);
-  if (!force && memWatermark) {
-    if (memWatermark.digest === digest) {
-      return { skipped: true, reason: 'unchanged_digest', digest, savedFacts: 0, savedVectors: 0 };
-    }
-    if (cleanTurns.length >= memWatermark.turnCount && cleanTurns.length - memWatermark.turnCount < 4) {
-      return { skipped: true, reason: 'below_step_delta', digest, savedFacts: 0, savedVectors: 0 };
-    }
-  }
-
   distillInFlightByScope.add(scopeKey);
   try {
+    const activeExecCtx = currentExecutionContext();
+    const sessionPartitionMeta = activeExecCtx
+      ? { userId: activeExecCtx.userId, sessionId: activeExecCtx.sessionId }
+      : { userId: scope.userKey, sessionId: 'default' };
+
     const listFactsFn =
       params.storeAdapter?.listFacts ||
       ((s: AgentMemoryScope) => listAgentFactsFromDb(s, { limit: 35 }).catch(() => []));
@@ -1027,11 +1018,6 @@ export async function distillConversationHistoryBatch(params: {
           turnCount?: number;
         };
         if (parsedWm.digest === digest) {
-          historyWatermarkByScope.set(scopeKey, {
-            digest,
-            turnCount: cleanTurns.length,
-            updatedAtMs: Date.now(),
-          });
           return {
             skipped: true,
             reason: 'unchanged_db_digest',
@@ -1045,14 +1031,9 @@ export async function distillConversationHistoryBatch(params: {
           cleanTurns.length >= parsedWm.turnCount &&
           cleanTurns.length - parsedWm.turnCount < 4
         ) {
-          historyWatermarkByScope.set(scopeKey, {
-            digest: parsedWm.digest || digest,
-            turnCount: parsedWm.turnCount,
-            updatedAtMs: Date.now(),
-          });
           return {
             skipped: true,
-            reason: 'below_db_step_delta',
+            reason: 'below_step_delta',
             digest,
             savedFacts: 0,
             savedVectors: 0,
@@ -1235,6 +1216,7 @@ export async function distillConversationHistoryBatch(params: {
     const watermarkPayload = JSON.stringify({
       digest,
       turnCount: cleanTurns.length,
+      sessionId: sessionPartitionMeta.sessionId,
       updatedAt: new Date().toISOString(),
     });
     await upsertFactFn(scope, {
@@ -1245,13 +1227,8 @@ export async function distillConversationHistoryBatch(params: {
       confidence: 1,
       pinned: false,
       source: 'history_watermark',
+      metadata: sessionPartitionMeta,
     }).catch(() => {});
-
-    historyWatermarkByScope.set(scopeKey, {
-      digest,
-      turnCount: cleanTurns.length,
-      updatedAtMs: Date.now(),
-    });
 
     return {
       skipped: false,
@@ -1328,7 +1305,6 @@ export class MemoryService {
 
   async clearAllForActiveAgent(user: AuthUser) {
     const scope = await resolveAgentMemoryScope(user);
-    historyWatermarkByScope.delete(`${scope.agentIdentityId}::${scope.userKey}`);
     const purged = await purgeAgentMemoriesInDb({
       agentIdentityId: scope.agentIdentityId,
       userKey: scope.userKey,

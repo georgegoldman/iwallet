@@ -2,21 +2,28 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getBackendBaseUrl } from '../lib/googleAuth';
-import { getAppReleaseMetadata } from '../lib/releaseMetadata';
+import { formatModuleIdentifierWords } from '../lib/releaseMetadata';
 
 interface AppUpdateFlashBannerProps {
   onBeforeRefresh?: () => void;
   isMobile?: boolean;
 }
 
-const DISMISSED_SIGNATURE_KEY = 'iwallet_dismissed_update_sig_v2';
+const DISMISSED_SIGNATURE_KEY = 'iwallet_dismissed_update_sig_v3';
 const POLL_INTERVAL_MS = 45_000;
+
+interface ToolDigestClientEntry {
+  hash: string;
+  summary: string;
+}
 
 interface VersionSnapshot {
   version: string | null;
   uiBuildId: string | null;
   toolSignature: string | null;
   toolNames: string[];
+  toolDigests: Record<string, ToolDigestClientEntry>;
+  changedModules: string[];
   releaseTitle: string | null;
   highlights: string[];
 }
@@ -28,34 +35,27 @@ interface PendingUpdateBannerModel {
   shortBuildTag: string | null;
   headline: string;
   highlights: string[];
-  addedCapabilities: string[];
-}
-
-function humanizeToolName(toolName: string): string {
-  return toolName
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase())
-    .replace(/\bSui\b/g, 'Sui')
-    .replace(/\bNft(s?)\b/g, 'NFT$1')
-    .replace(/\bDex\b/g, 'DEX')
-    .replace(/\bZk\b/g, 'ZK');
 }
 
 function formatShortBuildTag(rawBuildId: string | null): string | null {
   if (!rawBuildId) return null;
   const clean = rawBuildId.replace(/^dev-/, '').trim();
   if (!clean) return null;
-  return clean.slice(0, 7);
+  return clean.slice(-7);
 }
 
 async function fetchCurrentVersionSnapshot(): Promise<VersionSnapshot> {
-  const fallbackMeta = getAppReleaseMetadata();
-  let version: string | null = null;
+  let feVersion: string | null = null;
+  let beVersion: string | null = null;
   let uiBuildId: string | null = null;
   let toolSignature: string | null = null;
   let toolNames: string[] = [];
-  let releaseTitle: string | null = null;
-  let highlights: string[] = [];
+  let toolDigests: Record<string, ToolDigestClientEntry> = {};
+  const changedModuleSet = new Set<string>();
+  let beTitle: string | null = null;
+  let feTitle: string | null = null;
+  let beHighlights: string[] = [];
+  let feHighlights: string[] = [];
 
   await Promise.all([
     fetch('/api/app-version', { cache: 'no-store' })
@@ -63,16 +63,22 @@ async function fetchCurrentVersionSnapshot(): Promise<VersionSnapshot> {
       .then((d) => {
         if (!d?.ok) return;
         if (typeof d.version === 'string' && d.version.trim()) {
-          version = d.version.trim().replace(/^v/i, '');
+          feVersion = d.version.trim().replace(/^v/i, '');
         }
         if (typeof d.uiBuildId === 'string' && d.uiBuildId.trim()) {
           uiBuildId = d.uiBuildId.trim();
         }
         if (typeof d.releaseTitle === 'string' && d.releaseTitle.trim()) {
-          releaseTitle = d.releaseTitle.trim();
+          feTitle = d.releaseTitle.trim();
+        }
+        if (Array.isArray(d.changedModules)) {
+          for (const m of d.changedModules) {
+            const s = String(m || '').trim();
+            if (s) changedModuleSet.add(s);
+          }
         }
         if (Array.isArray(d.highlights) && d.highlights.length > 0) {
-          highlights = d.highlights.map((item: unknown) => String(item || '').trim()).filter(Boolean);
+          feHighlights = d.highlights.map((item: unknown) => String(item || '').trim()).filter(Boolean);
         }
       })
       .catch(() => {}),
@@ -80,8 +86,8 @@ async function fetchCurrentVersionSnapshot(): Promise<VersionSnapshot> {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d?.ok) return;
-        if (!version && typeof d.version === 'string' && d.version.trim()) {
-          version = d.version.trim().replace(/^v/i, '');
+        if (typeof d.version === 'string' && d.version.trim()) {
+          beVersion = d.version.trim().replace(/^v/i, '');
         }
         if (typeof d.toolSignature === 'string' && d.toolSignature.trim()) {
           toolSignature = d.toolSignature.trim();
@@ -89,23 +95,45 @@ async function fetchCurrentVersionSnapshot(): Promise<VersionSnapshot> {
         if (Array.isArray(d.toolNames)) {
           toolNames = d.toolNames.map((t: unknown) => String(t || '').trim()).filter(Boolean);
         }
-        if (!releaseTitle && typeof d.releaseTitle === 'string' && d.releaseTitle.trim()) {
-          releaseTitle = d.releaseTitle.trim();
+        if (d.toolDigests && typeof d.toolDigests === 'object') {
+          const parsedDigests: Record<string, ToolDigestClientEntry> = {};
+          for (const [k, v] of Object.entries<any>(d.toolDigests)) {
+            if (v && typeof v.hash === 'string') {
+              parsedDigests[k] = {
+                hash: v.hash,
+                summary: typeof v.summary === 'string' ? v.summary : '',
+              };
+            }
+          }
+          toolDigests = parsedDigests;
         }
-        if (highlights.length === 0 && Array.isArray(d.highlights) && d.highlights.length > 0) {
-          highlights = d.highlights.map((item: unknown) => String(item || '').trim()).filter(Boolean);
+        if (Array.isArray(d.changedModules)) {
+          for (const m of d.changedModules) {
+            const s = String(m || '').trim();
+            if (s) changedModuleSet.add(s);
+          }
+        }
+        if (typeof d.releaseTitle === 'string' && d.releaseTitle.trim()) {
+          beTitle = d.releaseTitle.trim();
+        }
+        if (Array.isArray(d.highlights) && d.highlights.length > 0) {
+          beHighlights = d.highlights.map((item: unknown) => String(item || '').trim()).filter(Boolean);
         }
       })
       .catch(() => {}),
   ]);
 
+  const mergedHighlights = Array.from(new Set([...beHighlights, ...feHighlights])).slice(0, 5);
+
   return {
-    version: version || fallbackMeta.version,
+    version: beVersion || feVersion,
     uiBuildId,
     toolSignature,
     toolNames,
-    releaseTitle: releaseTitle || fallbackMeta.releaseTitle,
-    highlights: highlights.length > 0 ? highlights : fallbackMeta.highlights,
+    toolDigests,
+    changedModules: [...changedModuleSet],
+    releaseTitle: beTitle || feTitle,
+    highlights: mergedHighlights,
   };
 }
 
@@ -118,6 +146,8 @@ export default function AppUpdateFlashBanner({
     uiBuildId: null,
     toolSignature: null,
     toolNames: [],
+    toolDigests: {},
+    changedModules: [],
     releaseTitle: null,
     highlights: [],
   });
@@ -146,10 +176,12 @@ export default function AppUpdateFlashBanner({
     }
     if (!base.uiBuildId && latest.uiBuildId) {
       base.uiBuildId = latest.uiBuildId;
+      base.changedModules = latest.changedModules;
     }
     if (!base.toolSignature && latest.toolSignature) {
       base.toolSignature = latest.toolSignature;
       base.toolNames = latest.toolNames;
+      base.toolDigests = latest.toolDigests;
     }
 
     const versionChanged = Boolean(
@@ -167,20 +199,58 @@ export default function AppUpdateFlashBanner({
       if (isSignatureDismissed(nextSig)) return;
 
       const baseToolSet = new Set(base.toolNames);
-      const addedCapabilities =
+      const addedTools =
         base.toolNames.length > 0
-          ? latest.toolNames
-              .filter((name) => !baseToolSet.has(name))
-              .map(humanizeToolName)
-              .slice(0, 4)
+          ? latest.toolNames.filter((name) => !baseToolSet.has(name))
           : [];
 
-      const fallbackMeta = getAppReleaseMetadata();
-      const toVersion = latest.version || fallbackMeta.version;
-      const headline =
-        addedCapabilities.length > 0
-          ? `${latest.releaseTitle || fallbackMeta.releaseTitle} — Added: ${addedCapabilities.join(', ')}`
-          : latest.releaseTitle || fallbackMeta.releaseTitle;
+      const updatedTools =
+        Object.keys(base.toolDigests).length > 0
+          ? latest.toolNames.filter(
+              (name) =>
+                baseToolSet.has(name) &&
+                base.toolDigests[name]?.hash &&
+                latest.toolDigests[name]?.hash &&
+                base.toolDigests[name]!.hash !== latest.toolDigests[name]!.hash
+            )
+          : [];
+
+      const deltaNotes: string[] = [];
+      for (const toolName of addedTools.slice(0, 3)) {
+        const summary = latest.toolDigests[toolName]?.summary;
+        const label = formatModuleIdentifierWords(toolName);
+        deltaNotes.push(summary ? `New tool — ${label}: ${summary}` : `New tool added: ${label}`);
+      }
+      for (const toolName of updatedTools.slice(0, 3)) {
+        const summary = latest.toolDigests[toolName]?.summary;
+        const label = formatModuleIdentifierWords(toolName);
+        deltaNotes.push(
+          summary ? `Updated tool — ${label}: ${summary}` : `Updated tool schema: ${label}`
+        );
+      }
+
+      const combinedHighlights = Array.from(
+        new Set([...deltaNotes, ...latest.highlights])
+      ).slice(0, 5);
+
+      const changedToolLabels = [...addedTools, ...updatedTools]
+        .map(formatModuleIdentifierWords)
+        .slice(0, 3);
+
+      let headline = '';
+      if (changedToolLabels.length > 0 && latest.changedModules.length > 0) {
+        headline = `Updated ${latest.changedModules.slice(0, 2).join(', ')} & ${changedToolLabels.join(', ')}`;
+      } else if (changedToolLabels.length > 0) {
+        headline = `${addedTools.length > 0 ? 'Added' : 'Updated'} ${changedToolLabels.join(', ')}`;
+      } else if (latest.releaseTitle) {
+        headline = latest.releaseTitle;
+      } else if (latest.changedModules.length > 0) {
+        headline = `Updated ${latest.changedModules.slice(0, 3).join(', ')}`;
+      } else {
+        headline = 'New application build ready';
+      }
+
+      const toVersion = latest.version || base.version || 'latest';
 
       setPendingUpdate({
         signature: nextSig,
@@ -188,8 +258,7 @@ export default function AppUpdateFlashBanner({
         toVersion,
         shortBuildTag: formatShortBuildTag(latest.uiBuildId),
         headline,
-        highlights: latest.highlights.length > 0 ? latest.highlights : fallbackMeta.highlights,
-        addedCapabilities,
+        highlights: combinedHighlights,
       });
     }
   }, [isSignatureDismissed]);
@@ -223,16 +292,15 @@ export default function AppUpdateFlashBanner({
         if ('preventDefault' in event && typeof event.preventDefault === 'function') {
           event.preventDefault();
         }
-        const meta = getAppReleaseMetadata();
+        void checkForUpdate();
         setPendingUpdate((prev) =>
           prev || {
             signature: `chunk-update-${Date.now()}`,
             fromVersion: baselineRef.current.version,
-            toVersion: meta.version,
+            toVersion: baselineRef.current.version || 'latest',
             shortBuildTag: null,
-            headline: meta.releaseTitle,
-            highlights: meta.highlights,
-            addedCapabilities: [],
+            headline: 'New application bundle deployed',
+            highlights: ['A newer frontend bundle is live — refresh to load the latest modules'],
           }
         );
       }
@@ -256,11 +324,13 @@ export default function AppUpdateFlashBanner({
 
   if (!pendingUpdate) return null;
 
+  const hasSemver = /^\d/.test(pendingUpdate.toVersion);
+  const formattedToVersion = hasSemver ? `v${pendingUpdate.toVersion}` : pendingUpdate.toVersion;
   const versionBadgeLabel = pendingUpdate.fromVersion
-    ? `v${pendingUpdate.fromVersion} → v${pendingUpdate.toVersion}`
+    ? `v${pendingUpdate.fromVersion} → ${formattedToVersion}`
     : pendingUpdate.shortBuildTag
-      ? `v${pendingUpdate.toVersion} · #${pendingUpdate.shortBuildTag}`
-      : `v${pendingUpdate.toVersion}`;
+      ? `${formattedToVersion} · #${pendingUpdate.shortBuildTag}`
+      : formattedToVersion;
 
   const handleRefreshNow = () => {
     setRefreshing(true);
@@ -371,7 +441,7 @@ export default function AppUpdateFlashBanner({
                 lineHeight: 1.42,
               }}
             >
-              <strong style={{ color: '#fff7ed' }}>Feature Update:</strong>{' '}
+              <strong style={{ color: '#fff7ed' }}>Build Update:</strong>{' '}
               <span>{pendingUpdate.headline}.</span>{' '}
               <span style={{ color: 'rgba(209, 250, 229, 0.78)', fontSize: isMobile ? 11 : 11.8 }}>
                 Refresh when ready — your chat, drafts &amp; settings stay saved.
@@ -415,9 +485,7 @@ export default function AppUpdateFlashBanner({
                 whiteSpace: 'nowrap',
               }}
             >
-              {refreshing
-                ? 'Saving & Updating…'
-                : `Refresh for v${pendingUpdate.toVersion}`}
+              {refreshing ? 'Saving & Updating…' : `Refresh (${formattedToVersion})`}
             </button>
             <button
               type="button"
@@ -434,7 +502,7 @@ export default function AppUpdateFlashBanner({
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
               }}
-              title="Dismiss notification for this version"
+              title="Dismiss notification for this build"
             >
               Later ✕
             </button>
@@ -462,7 +530,7 @@ export default function AppUpdateFlashBanner({
                 letterSpacing: '0.04em',
               }}
             >
-              RELEASE NOTES · iWALLET v{pendingUpdate.toVersion}
+              BUILD CHANGELOG · iWALLET {formattedToVersion}
             </div>
             {pendingUpdate.highlights.map((note, idx) => (
               <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>

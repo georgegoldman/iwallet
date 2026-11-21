@@ -140,13 +140,20 @@ export async function savePolicyToDb(
 }
 
 export async function getLatestPolicyFromDb(userAddress?: string): Promise<string> {
-  let q = sb.from('user_policies').select('policy_object_id');
-  if (userAddress && userAddress.trim()) {
-    q = q.ilike('user_address', likeEscape(userAddress.trim()));
+  const cleanAddr = userAddress?.trim() || '';
+  // Strictly refuse unscoped lookups so an empty/unbound caller address can NEVER read another user's policy
+  if (!/^0x[0-9a-fA-F]{16,}$/.test(cleanAddr)) {
+    return '';
   }
-  const rows = must(await q.order('id', { ascending: false }).limit(1), 'getLatestPolicyFromDb') as
-    | Array<{ policy_object_id?: string }>
-    | null;
+  const rows = must(
+    await sb
+      .from('user_policies')
+      .select('policy_object_id')
+      .ilike('user_address', likeEscape(cleanAddr))
+      .order('id', { ascending: false })
+      .limit(1),
+    'getLatestPolicyFromDb'
+  ) as Array<{ policy_object_id?: string }> | null;
   return rows?.[0]?.policy_object_id || '';
 }
 
@@ -287,7 +294,8 @@ export async function getLatestLaunchedToken(
     if (bySymbol) return bySymbol;
   }
   if (cleanCreator) return latestToken({ creator: cleanCreator });
-  return latestToken({});
+  // Never fall back to an unscoped global latestToken({}) when neither symbol nor creatorAddress was provided
+  return undefined;
 }
 
 /** True when `creatorAddress` launched the token identified by tunnel object id and/or coin type. */
@@ -465,13 +473,21 @@ export async function getRecentAssetTransfers(
   limit: number = 25,
   identityOrAddress?: string
 ): Promise<AssetTransferRecord[]> {
-  let q = sb.from('asset_transfers').select('*');
-  if (identityOrAddress && identityOrAddress.trim()) {
-    const addr = identityOrAddress.trim().toLowerCase();
-    q = q.or(
-      [ciEq('sender_address', addr), ciEq('recipient_address', addr), ciEq('policy_object_id', addr)].join(',')
-    );
+  const addr = identityOrAddress?.trim().toLowerCase() || '';
+  // Strictly refuse unscoped transfer queries so empty caller addresses never leak foreign ledger rows
+  if (!addr) {
+    return [];
   }
+  const q = sb
+    .from('asset_transfers')
+    .select('*')
+    .or(
+      [
+        ciEq('sender_address', addr),
+        ciEq('recipient_address', addr),
+        ciEq('policy_object_id', addr),
+      ].join(',')
+    );
   return (must(await q.order('id', { ascending: false }).limit(limit), 'getRecentAssetTransfers') ||
     []) as AssetTransferRecord[];
 }

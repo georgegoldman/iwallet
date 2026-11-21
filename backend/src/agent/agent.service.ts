@@ -2,18 +2,28 @@ import { Injectable, Optional } from '@nestjs/common';
 import OpenAI from 'openai';
 import { findIWalletAgentStrict } from '../index.js';
 import { PLATFORM_SUINS_PARENT_DOMAIN, getAgentCustodyMode } from '../iwallet_zk.js';
-import { requireUser, type AuthUser } from '../auth/user-context.js';
+import {
+  assertExecutionContextParity,
+  createExecutionContext,
+  requireExecutionContext,
+  runWithExecutionContext,
+  type AgentExecutionContext,
+  type AuthUser,
+} from '../auth/user-context.js';
 import { getLatestLaunchedToken, getLatestPolicyFromDb } from '../db.js';
 import {
   appendChatTurnToUserRecordInDb,
   getRecentChatHistoryFromDb,
+  getScopedPendingConfirmationFromDb,
   getUserAgentVoiceIdentity,
   getUserVoicePersonaFromDb,
+  saveScopedPendingConfirmationToDb,
 } from '../user_data.js';
 import { type UserVoicePersona } from '../live-voice/voice-persona.js';
-import { McpService } from '../mcp/mcp.service.js';
+import { McpService, type McpUserSession } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
+import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
 import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
@@ -38,7 +48,6 @@ import {
 import { speakSystemTts } from './speech.js';
 
 const MODEL_ID = (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
-const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 
 function createOpenAIClient(): OpenAI {
   const apiKey = (process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
@@ -86,6 +95,41 @@ export interface ActiveHistoryContextPayload {
   rows: ActiveHistoryRowContextItem[];
 }
 
+export interface AgentTurnOptions {
+  useSystemTts?: boolean;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  pendingConfirmation?: {
+    handle?: string;
+    domain?: string;
+    spelledLetters?: string;
+    spelledSpeech?: string;
+    targetAddress?: string;
+    asset?: string;
+    amount?: string;
+    exactMatch?: boolean;
+  } | null;
+  activeHistoryContext?: ActiveHistoryContextPayload | null;
+}
+
+export interface AgentTurnResult {
+  reply: string;
+  steps: ToolExecutionStep[];
+  receipts: ExecutionReceipt[];
+  charts?: EChartsLineChartSpec[];
+  policyId: string;
+  pendingDeposit?: {
+    asset: string;
+    amount: string;
+    agentName?: string;
+    identityId?: string;
+  } | null;
+  pendingConfirmation?: PendingConfirmationState | null;
+  pendingZkIntents?: Array<Record<string, any>>;
+  updatedVoicePersona?: Record<string, any> | null;
+  historyPanel?: Record<string, any> | null;
+  selectedHistoryRow?: number | null;
+}
+
 /**
  * Classifies short confirmation/cancellation replies so "yes" / "no" deterministically
  * resolve an active spelled-out transfer preview without relying on LLM guesswork.
@@ -123,22 +167,23 @@ export function extractConfirmationIntent(
 }
 
 /**
- * AgentService (`src/agent/agent.service.ts`).
- * Owns the OpenRouter/OpenAI LLM loop and delegates all tool discovery and tool execution
- * to `McpService` (`src/mcp/`), where the set of tools is registered in `src/mcp/tools.ts`.
+ * 100% Stateless `AgentService` (`src/agent/agent.service.ts`).
+ * Holds ZERO mutable per-user, per-session, wallet, vault, MCP handle, or conversation fields
+ * on `this`. Every execution receives an explicit frozen `AgentExecutionContext` (`runTurn(ctx, input)`)
+ * backed by `AsyncLocalStorage<AgentExecutionContext>` parity assertions.
  */
 @Injectable()
 export class AgentService {
   private readonly openai = createOpenAIClient();
-  private readonly pendingConfirmationsByUser = new Map<
-    string,
-    PendingConfirmationState & { expiresAt: number }
-  >();
 
   constructor(
     private readonly mcp: McpService,
     @Optional() private readonly memory?: MemoryService
   ) {}
+
+  get tools() {
+    return this.mcp.getTools();
+  }
 
   async buildLiveVoicePersonaContext(user: AuthUser): Promise<{
     callName: string;
@@ -209,74 +254,74 @@ export class AgentService {
     };
   }
 
-  ingestLiveVoiceTurn(user: AuthUser, userText: string, assistantText: string): void {
+  ingestLiveVoiceTurn(
+    user: AuthUser,
+    userText: string,
+    assistantText: string,
+    sessionId?: string
+  ): void {
     if (!this.memory) return;
     const u = (userText || '').trim();
     const a = (assistantText || '').trim();
     if (!u || !a) return;
+    const ctx = createExecutionContext({ user, sessionId });
     void appendChatTurnToUserRecordInDb({
-      userAddress: user.address,
-      gmail: user.gmail,
+      userAddress: ctx.suiAddress,
+      gmail: ctx.user.gmail,
+      userId: ctx.userId,
+      sessionId: ctx.sessionId,
       userText: u,
       agentText: a,
     })
       .then(async () => {
         if (this.memory?.syncAndDistillChatHistory) {
-          const hist = await getRecentChatHistoryFromDb(user.address, user.gmail, 24).catch(
+          const hist = await getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 24).catch(
             () => []
           );
           if (hist.length >= 4) {
-            this.memory.syncAndDistillChatHistory(user, hist);
+            runWithExecutionContext(ctx, () => {
+              this.memory?.syncAndDistillChatHistory(ctx.user, hist);
+            });
           }
         }
       })
       .catch(() => {});
-    this.memory.ingestCompletedTurn({
-      user,
-      userInput: u,
-      assistantReply: a,
-      steps: [],
+    runWithExecutionContext(ctx, () => {
+      this.memory?.ingestCompletedTurn({
+        user: ctx.user,
+        userInput: u,
+        assistantReply: a,
+        steps: [],
+      });
     });
   }
 
-  private getUserConfirmationKey(user: AuthUser): string {
-    return (user.address || user.sub || user.gmail || '').trim().toLowerCase();
+  private async readScopedPendingConfirmation(
+    ctx: AgentExecutionContext
+  ): Promise<PendingConfirmationState | null> {
+    return getScopedPendingConfirmationFromDb<PendingConfirmationState>({
+      userId: ctx.userId,
+      sessionId: ctx.sessionId,
+      userAddress: ctx.suiAddress,
+      gmail: ctx.user.gmail,
+    }).catch(() => null);
   }
 
-  private getServerPendingConfirmation(user: AuthUser): PendingConfirmationState | null {
-    const key = this.getUserConfirmationKey(user);
-    if (!key) return null;
-    const entry = this.pendingConfirmationsByUser.get(key);
-    if (!entry) return null;
-    if (entry.expiresAt < Date.now()) {
-      this.pendingConfirmationsByUser.delete(key);
-      return null;
-    }
-    return entry;
-  }
-
-  private setServerPendingConfirmation(
-    user: AuthUser,
+  private async writeScopedPendingConfirmation(
+    ctx: AgentExecutionContext,
     pending: PendingConfirmationState | null
-  ): void {
-    const key = this.getUserConfirmationKey(user);
-    if (!key) return;
-    if (!pending) {
-      this.pendingConfirmationsByUser.delete(key);
-      return;
-    }
-    this.pendingConfirmationsByUser.set(key, {
-      ...pending,
-      expiresAt: Date.now() + CONFIRMATION_TTL_MS,
-    });
-  }
-
-  get tools() {
-    return this.mcp.getTools();
+  ): Promise<void> {
+    await saveScopedPendingConfirmationToDb({
+      userId: ctx.userId,
+      sessionId: ctx.sessionId,
+      userAddress: ctx.suiAddress,
+      gmail: ctx.user.gmail,
+      pending,
+    }).catch(() => {});
   }
 
   private async buildTurnContextPrompt(params: {
-    user: AuthUser;
+    ctx: AgentExecutionContext;
     userInput: string;
     domains: ReadonlySet<TurnDomain>;
     recalledFacts: ReadonlyArray<AgentUserFact>;
@@ -285,13 +330,13 @@ export class AgentService {
     pendingConfirmation: PendingConfirmationState | null;
     activeHistoryContext: ActiveHistoryContextPayload | null | undefined;
   }): Promise<string> {
-    const { user, userInput, domains, recalledFacts, memoryPromptBlock } = params;
-    const connectedUserAddr = user.address;
-    const connectedGmail = user.gmail;
+    const { ctx, userInput, domains, recalledFacts, memoryPromptBlock } = params;
+    const connectedUserAddr = ctx.suiAddress;
+    const connectedGmail = ctx.user.gmail;
 
     const [userIWallet, latestToken] = await Promise.all([
-      findIWalletAgentStrict(connectedUserAddr || user.agentId || connectedGmail).catch(() => null),
-      domains.has('launchpad_curve')
+      findIWalletAgentStrict(connectedUserAddr || ctx.vaultId || connectedGmail).catch(() => null),
+      domains.has('launchpad_curve') && connectedUserAddr
         ? getLatestLaunchedToken(undefined, connectedUserAddr).catch(() => null)
         : Promise.resolve(null),
     ]);
@@ -318,7 +363,7 @@ export class AgentService {
       agentCallName,
       agentPronunciation,
       suinsName: userIWallet?.suins_name || null,
-      identityId: userIWallet?.identity_id || user.agentId || null,
+      identityId: userIWallet?.identity_id || ctx.vaultId || null,
       custodyMode,
       parentDomain: PLATFORM_SUINS_PARENT_DOMAIN,
       voicePersona: userVoicePersona,
@@ -333,16 +378,15 @@ export class AgentService {
   }
 
   private async finalizeTurnResponse(params: {
-    user: AuthUser;
+    ctx: AgentExecutionContext;
     userInput?: string;
     steps: ToolExecutionStep[];
     initialReply: string;
     useSystemTts: boolean;
-  }) {
-    const { user, steps, useSystemTts } = params;
+  }): Promise<AgentTurnResult> {
+    const { ctx, steps, useSystemTts } = params;
     let reply = params.initialReply || 'Done.';
 
-    // Extract optional [SELECT_HISTORY_ROW: <n>] marker emitted when inspecting a row from activeHistoryContext
     let selectedHistoryRow: number | null = null;
     const rowTagMatch = reply.match(/\[SELECT_HISTORY_ROW:\s*#?(\d+)\s*\]/i);
     if (rowTagMatch) {
@@ -389,20 +433,31 @@ export class AgentService {
       .map((s) => buildReceiptFromStep(s))
       .filter((r): r is ExecutionReceipt => r !== null);
 
-    let pendingDeposit: {
-      asset: string;
-      amount: string;
-      agentName?: string;
-      identityId?: string;
-    } | null = null;
+    let pendingDeposit: AgentTurnResult['pendingDeposit'] = null;
     let pendingConfirmation: PendingConfirmationState | null = null;
     let updatedVoicePersona: UserVoicePersona | null = null;
+    let historyPanel: Record<string, any> | null = null;
     const pendingZkIntents: Array<Record<string, any>> = [];
+    const charts: EChartsLineChartSpec[] = [];
 
     for (const s of steps) {
       try {
         const parsed = JSON.parse(s.result);
-        if (s.tool === 'update_voice_persona' && parsed?.status === 'VOICE_PERSONA_UPDATED' && parsed?.voicePersona) {
+        if (
+          s.tool === 'render_onchain_line_chart' &&
+          parsed?.kind === 'echarts_line_chart' &&
+          (Array.isArray(parsed.series) || Array.isArray(parsed.ohlcData))
+        ) {
+          charts.push(parsed as EChartsLineChartSpec);
+        }
+        if (s.tool === 'get_iwallet_onchain_history' && Array.isArray(parsed?.transactions)) {
+          historyPanel = parsed as Record<string, any>;
+        }
+        if (
+          s.tool === 'update_voice_persona' &&
+          parsed?.status === 'VOICE_PERSONA_UPDATED' &&
+          parsed?.voicePersona
+        ) {
           updatedVoicePersona = parsed.voicePersona as UserVoicePersona;
         }
         if (s.tool === 'request_deposit_to_iwallet' && parsed?.status === 'ready_for_deposit') {
@@ -425,8 +480,8 @@ export class AgentService {
               parsed.amount !== undefined
                 ? String(parsed.amount)
                 : s.args?.amount !== undefined
-                ? String(s.args.amount)
-                : '',
+                  ? String(s.args.amount)
+                  : '',
             exactMatch: Boolean(parsed.exactMatch),
           };
         }
@@ -434,7 +489,7 @@ export class AgentService {
           pendingZkIntents.push(parsed.pendingZkIntent);
         }
       } catch {
-        // ignore
+        // ignore non-JSON tool result
       }
     }
 
@@ -444,7 +499,7 @@ export class AgentService {
     } else if (pendingZkIntents.length > 0 || receipts.some((r) => r.type === 'TRANSFER')) {
       pendingConfirmation = null;
     }
-    this.setServerPendingConfirmation(user, pendingConfirmation);
+    await this.writeScopedPendingConfirmation(ctx, pendingConfirmation);
 
     reply = truncateHexAddressesInText(reply);
 
@@ -455,306 +510,308 @@ export class AgentService {
       reply,
       steps,
       receipts,
-      policyId: (await getLatestPolicyFromDb(user.address).catch(() => '')) || '',
+      ...(charts.length > 0 ? { charts } : {}),
+      policyId: (await getLatestPolicyFromDb(ctx.suiAddress).catch(() => '')) || '',
       pendingDeposit,
       pendingConfirmation,
       pendingZkIntents,
       updatedVoicePersona,
+      ...(historyPanel ? { historyPanel } : {}),
       selectedHistoryRow,
     };
   }
 
+  private async runWithScopedMcp<T>(
+    ctx: AgentExecutionContext,
+    fn: (mcpClient: McpUserSession) => Promise<T>
+  ): Promise<T> {
+    if (typeof this.mcp.withExecutionContext === 'function') {
+      return this.mcp.withExecutionContext(ctx, (scopedCtx) => fn(scopedCtx.mcpClient!));
+    }
+    return this.mcp.withUserSession(ctx.user, fn, ctx.sessionId);
+  }
+
   /**
-   * Core agent loop used by the Web Voice/Chat UI (`/api/chat`).
-   * Handles deterministic pending transfer confirmations ("yes" / "no") and otherwise
-   * runs the OpenRouter/OpenAI LLM loop through `McpService`.
+   * Primary 100% stateless turn runner accepting an explicit frozen `AgentExecutionContext`.
+   * Enforces `AsyncLocalStorage` parity and tears down the user's ephemeral MCP child process
+   * inside `withExecutionContext`'s `try / finally` block.
+   */
+  async runTurn(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    options?: AgentTurnOptions
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const useSystemTts = Boolean(options?.useSystemTts);
+
+    return runWithExecutionContext(ctx, async () => {
+      const serverPending = await this.readScopedPendingConfirmation(ctx);
+      const reqPending =
+        options?.pendingConfirmation && options.pendingConfirmation.domain
+          ? {
+              handle: String(options.pendingConfirmation.handle || ''),
+              domain: String(options.pendingConfirmation.domain),
+              spelledLetters: String(options.pendingConfirmation.spelledLetters || ''),
+              spelledSpeech: String(options.pendingConfirmation.spelledSpeech || ''),
+              targetAddress: String(options.pendingConfirmation.targetAddress || ''),
+              asset: String(options.pendingConfirmation.asset || 'SUI'),
+              amount: String(options.pendingConfirmation.amount || ''),
+              exactMatch: Boolean(options.pendingConfirmation.exactMatch),
+            }
+          : null;
+      const activePending = reqPending || serverPending;
+      const confirmIntent = activePending
+        ? extractConfirmationIntent(userInput, activePending.domain)
+        : 'other';
+
+      if (activePending && confirmIntent === 'cancel') {
+        await this.writeScopedPendingConfirmation(ctx, null);
+        const cancelReply = 'Transfer cancelled. Who would you like to send to instead?';
+        if (useSystemTts) speakSystemTts(cancelReply);
+        return {
+          reply: cancelReply,
+          steps: [],
+          receipts: [],
+          policyId: (await getLatestPolicyFromDb(ctx.suiAddress).catch(() => '')) || '',
+          pendingDeposit: null,
+          pendingConfirmation: null,
+          pendingZkIntents: [],
+        };
+      }
+
+      if (activePending && confirmIntent === 'confirm') {
+        await this.writeScopedPendingConfirmation(ctx, null);
+        const sendArgs: Record<string, any> = {
+          recipientAddress: activePending.domain,
+          asset: activePending.asset || 'SUI',
+          ...(activePending.amount ? { amount: activePending.amount } : {}),
+          confirmed: true,
+        };
+        const steps: ToolExecutionStep[] = [];
+        let rawText = '';
+        await this.runWithScopedMcp(ctx, async (mcpClient) => {
+          const res = await mcpClient.callTool('send_asset', sendArgs);
+          rawText = res.rawText;
+          steps.push({
+            tool: 'send_asset',
+            args: sendArgs,
+            result: rawText,
+          });
+        });
+
+        let initialReply = `Confirmed ${activePending.handle || activePending.domain} (${activePending.domain}).`;
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+            initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${activePending.domain}. Prepared ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} for on-device Groth16 proving. Click Approve & Generate ZK Proof on your device.`;
+          } else if (parsed?.digest) {
+            initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${activePending.domain}.`;
+          } else if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.instruction) {
+            initialReply = String(parsed.instruction);
+          } else if (rawText.startsWith('Error')) {
+            initialReply = rawText.replace(/^Error[^:]*:\s*/i, '');
+          }
+        } catch {
+          if (rawText) initialReply = rawText;
+        }
+
+        return this.finalizeTurnResponse({
+          ctx,
+          steps,
+          initialReply,
+          useSystemTts,
+        });
+      }
+
+      if (serverPending && confirmIntent === 'other') {
+        await this.writeScopedPendingConfirmation(ctx, null);
+      }
+
+      const rawHistory =
+        Array.isArray(options?.history) && options.history.length > 0
+          ? options.history
+          : this.memory
+            ? await getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 36).catch(() => [])
+            : [];
+
+      const smartWindow = buildSmartContextWindow({
+        userInput,
+        history: rawHistory,
+      });
+
+      const activeHistoryCtx = options?.activeHistoryContext;
+      const domains = classifyTurnDomains(userInput, rawHistory, {
+        hasPendingConfirmation: Boolean(activePending?.domain),
+        hasActiveHistoryPanel: Boolean(activeHistoryCtx?.rows?.length),
+      });
+
+      const recalledMemory = this.memory
+        ? await this.memory
+            .recallForTurn(ctx.user, userInput)
+            .catch(() => ({
+              facts: [] as AgentUserFact[],
+              semanticMemories: [] as AgentSemanticMemory[],
+              promptBlock: '',
+            }))
+        : {
+            facts: [] as AgentUserFact[],
+            semanticMemories: [] as AgentSemanticMemory[],
+            promptBlock: '',
+          };
+
+      const budgetedMemory = pruneMemoryForTurnBudget({
+        userInput,
+        domains,
+        facts: recalledMemory.facts || [],
+        semanticMemories: recalledMemory.semanticMemories || [],
+      });
+
+      const contextPacket = await this.buildTurnContextPrompt({
+        ctx,
+        userInput,
+        domains,
+        recalledFacts: recalledMemory.facts || [],
+        memoryPromptBlock: budgetedMemory.promptBlock,
+        sessionDigest: smartWindow.sessionDigest,
+        pendingConfirmation: activePending,
+        activeHistoryContext: activeHistoryCtx,
+      });
+
+      const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+        {
+          role: 'system',
+          content: contextPacket,
+        },
+        ...smartWindow.messages,
+        { role: 'user', content: userInput },
+      ];
+
+      const steps: ToolExecutionStep[] = [];
+      const scopedTools = selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
+
+      let response = await this.openai.chat.completions.create({
+        model: MODEL_ID,
+        messages,
+        ...(scopedTools.length > 0 ? { tools: scopedTools, tool_choice: 'auto' as const } : {}),
+      });
+
+      let msg = response.choices[0]?.message;
+      if (msg) messages.push(msg);
+
+      let deterministicShortCircuitReply: string | null = null;
+      const MAX_TOOL_ROUNDS = 4;
+
+      if (msg && msg.tool_calls && msg.tool_calls.length > 0) {
+        await this.runWithScopedMcp(ctx, async (mcpClient) => {
+          let round = 0;
+          while (msg && msg.tool_calls && msg.tool_calls.length > 0 && round < MAX_TOOL_ROUNDS) {
+            round += 1;
+            let roundToolCount = 0;
+            for (const toolCall of msg.tool_calls) {
+              if (toolCall.type !== 'function') continue;
+              const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
+              const { rawText, isError } = await mcpClient.callTool(
+                toolCall.function.name,
+                toolArgs
+              );
+
+              steps.push({
+                tool: toolCall.function.name,
+                args: toolArgs,
+                result: rawText,
+              });
+
+              const shapedContent = shapeToolObservationForLlm(
+                toolCall.function.name,
+                rawText,
+                isError,
+                userInput
+              );
+
+              messages.push({
+                role: 'tool',
+                tool_call_id: toolCall.id,
+                content: shapedContent,
+              });
+              roundToolCount += 1;
+            }
+
+            deterministicShortCircuitReply = tryDeterministicToolReply(steps);
+            if (deterministicShortCircuitReply) {
+              break;
+            }
+
+            if (round >= 2) {
+              compactIntraTurnToolMessages(messages, roundToolCount);
+            }
+
+            response = await this.openai.chat.completions.create({
+              model: MODEL_ID,
+              messages,
+              ...(scopedTools.length > 0 ? { tools: scopedTools } : {}),
+            });
+
+            msg = response.choices[0]?.message;
+            if (msg) messages.push(msg);
+          }
+        });
+      }
+
+      const finalized = await this.finalizeTurnResponse({
+        ctx,
+        userInput,
+        steps,
+        initialReply: deterministicShortCircuitReply || msg?.content || 'Done.',
+        useSystemTts,
+      });
+
+      if (this.memory) {
+        void appendChatTurnToUserRecordInDb({
+          userAddress: ctx.suiAddress,
+          gmail: ctx.user.gmail,
+          userId: ctx.userId,
+          sessionId: ctx.sessionId,
+          userText: userInput,
+          agentText: finalized.reply,
+          steps: finalized.steps as Array<Record<string, any>>,
+          receipts: finalized.receipts as Array<Record<string, any>>,
+          ...(finalized.charts ? { charts: finalized.charts as Array<Record<string, any>> } : {}),
+        }).catch(() => {});
+        this.memory.ingestCompletedTurn({
+          user: ctx.user,
+          userInput,
+          assistantReply: finalized.reply,
+          steps,
+        });
+        if (this.memory.syncAndDistillChatHistory) {
+          const rollingTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [
+            ...rawHistory.slice(-28),
+            { role: 'user', content: userInput },
+            { role: 'assistant', content: finalized.reply },
+          ];
+          if (rollingTurns.length >= 4) {
+            this.memory.syncAndDistillChatHistory(ctx.user, rollingTurns);
+          }
+        }
+      }
+
+      return finalized;
+    });
+  }
+
+  /**
+   * Backward-compatible wrapper deriving the active `AgentExecutionContext` from `AsyncLocalStorage`
+   * and delegating directly to stateless `runTurn(ctx, userInput, ...)`.
    */
   async runAgentTurn(
     userInput: string,
     useSystemTts: boolean = false,
-    options?: {
-      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
-      pendingConfirmation?: {
-        handle?: string;
-        domain?: string;
-        spelledLetters?: string;
-        spelledSpeech?: string;
-        targetAddress?: string;
-        asset?: string;
-        amount?: string;
-        exactMatch?: boolean;
-      } | null;
-      activeHistoryContext?: ActiveHistoryContextPayload | null;
-    }
-  ): Promise<{
-    reply: string;
-    steps: ToolExecutionStep[];
-    receipts: ExecutionReceipt[];
-    policyId: string;
-    pendingDeposit?: {
-      asset: string;
-      amount: string;
-      agentName?: string;
-      identityId?: string;
-    } | null;
-    pendingConfirmation?: PendingConfirmationState | null;
-    pendingZkIntents?: Array<Record<string, any>>;
-    updatedVoicePersona?: Record<string, any> | null;
-    historyPanel?: Record<string, any> | null;
-    selectedHistoryRow?: number | null;
-  }> {
-    const user = requireUser();
-
-    const serverPending = this.getServerPendingConfirmation(user);
-    const reqPending =
-      options?.pendingConfirmation && options.pendingConfirmation.domain
-        ? {
-            handle: String(options.pendingConfirmation.handle || ''),
-            domain: String(options.pendingConfirmation.domain),
-            spelledLetters: String(options.pendingConfirmation.spelledLetters || ''),
-            spelledSpeech: String(options.pendingConfirmation.spelledSpeech || ''),
-            targetAddress: String(options.pendingConfirmation.targetAddress || ''),
-            asset: String(options.pendingConfirmation.asset || 'SUI'),
-            amount: String(options.pendingConfirmation.amount || ''),
-            exactMatch: Boolean(options.pendingConfirmation.exactMatch),
-          }
-        : null;
-    const activePending = reqPending || serverPending;
-    const confirmIntent = activePending
-      ? extractConfirmationIntent(userInput, activePending.domain)
-      : 'other';
-
-    if (activePending && confirmIntent === 'cancel') {
-      this.setServerPendingConfirmation(user, null);
-      const cancelReply = 'Transfer cancelled. Who would you like to send to instead?';
-      if (useSystemTts) speakSystemTts(cancelReply);
-      return {
-        reply: cancelReply,
-        steps: [],
-        receipts: [],
-        policyId: (await getLatestPolicyFromDb(user.address).catch(() => '')) || '',
-        pendingDeposit: null,
-        pendingConfirmation: null,
-        pendingZkIntents: [],
-      };
-    }
-
-    if (activePending && confirmIntent === 'confirm') {
-      this.setServerPendingConfirmation(user, null);
-      const sendArgs: Record<string, any> = {
-        recipientAddress: activePending.domain,
-        asset: activePending.asset || 'SUI',
-        ...(activePending.amount ? { amount: activePending.amount } : {}),
-        confirmed: true,
-      };
-      const steps: ToolExecutionStep[] = [];
-      let rawText = '';
-      await this.mcp.withUserSession(user, async (mcpSession) => {
-        const res = await mcpSession.callTool('send_asset', sendArgs);
-        rawText = res.rawText;
-        steps.push({
-          tool: 'send_asset',
-          args: sendArgs,
-          result: rawText,
-        });
-      });
-
-      let initialReply = `Confirmed ${activePending.handle || activePending.domain} (${activePending.domain}).`;
-      try {
-        const parsed = JSON.parse(rawText);
-        if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-          initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${activePending.domain}. Prepared ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} for on-device Groth16 proving. Click Approve & Generate ZK Proof on your device.`;
-        } else if (parsed?.digest) {
-          initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${activePending.domain}.`;
-        } else if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.instruction) {
-          initialReply = String(parsed.instruction);
-        } else if (rawText.startsWith('Error')) {
-          initialReply = rawText.replace(/^Error[^:]*:\s*/i, '');
-        }
-      } catch {
-        if (rawText) initialReply = rawText;
-      }
-
-      return this.finalizeTurnResponse({
-        user,
-        steps,
-        initialReply,
-        useSystemTts,
-      });
-    }
-
-    // Any new non-confirmation message clears stale pending state before starting the turn
-    if (serverPending && confirmIntent === 'other') {
-      this.setServerPendingConfirmation(user, null);
-    }
-
-    // Hydrate from SQL chat_messages_json when caller omitted history (e.g. fresh voice/API session)
-    const rawHistory =
-      Array.isArray(options?.history) && options.history.length > 0
-        ? options.history
-        : this.memory
-          ? await getRecentChatHistoryFromDb(user.address, user.gmail, 36).catch(() => [])
-          : [];
-
-    const smartWindow = buildSmartContextWindow({
-      userInput,
-      history: rawHistory,
-    });
-
-    const activeHistoryCtx = options?.activeHistoryContext;
-    const domains = classifyTurnDomains(userInput, rawHistory, {
-      hasPendingConfirmation: Boolean(activePending?.domain),
-      hasActiveHistoryPanel: Boolean(activeHistoryCtx?.rows?.length),
-    });
-
-    const recalledMemory = this.memory
-      ? await this.memory
-          .recallForTurn(user, userInput)
-          .catch(() => ({
-            facts: [] as AgentUserFact[],
-            semanticMemories: [] as AgentSemanticMemory[],
-            promptBlock: '',
-          }))
-      : {
-          facts: [] as AgentUserFact[],
-          semanticMemories: [] as AgentSemanticMemory[],
-          promptBlock: '',
-        };
-
-    const budgetedMemory = pruneMemoryForTurnBudget({
-      userInput,
-      domains,
-      facts: recalledMemory.facts || [],
-      semanticMemories: recalledMemory.semanticMemories || [],
-    });
-
-    const contextPacket = await this.buildTurnContextPrompt({
-      user,
-      userInput,
-      domains,
-      recalledFacts: recalledMemory.facts || [],
-      memoryPromptBlock: budgetedMemory.promptBlock,
-      sessionDigest: smartWindow.sessionDigest,
-      pendingConfirmation: activePending,
-      activeHistoryContext: activeHistoryCtx,
-    });
-
-    const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
-      {
-        role: 'system',
-        content: contextPacket,
-      },
-      ...smartWindow.messages,
-      { role: 'user', content: userInput },
-    ];
-
-    const steps: ToolExecutionStep[] = [];
-    const scopedTools = selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
-
-    let response = await this.openai.chat.completions.create({
-      model: MODEL_ID,
-      messages,
-      ...(scopedTools.length > 0 ? { tools: scopedTools, tool_choice: 'auto' as const } : {}),
-    });
-
-    let msg = response.choices[0]?.message;
-    if (msg) messages.push(msg);
-
-    let deterministicShortCircuitReply: string | null = null;
-    const MAX_TOOL_ROUNDS = 4;
-
-    if (msg && msg.tool_calls && msg.tool_calls.length > 0) {
-      await this.mcp.withUserSession(user, async (mcpSession) => {
-        let round = 0;
-        while (msg && msg.tool_calls && msg.tool_calls.length > 0 && round < MAX_TOOL_ROUNDS) {
-          round += 1;
-          let roundToolCount = 0;
-          for (const toolCall of msg.tool_calls) {
-            if (toolCall.type !== 'function') continue;
-            const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
-            const { rawText, isError } = await mcpSession.callTool(
-              toolCall.function.name,
-              toolArgs
-            );
-
-            steps.push({
-              tool: toolCall.function.name,
-              args: toolArgs,
-              result: rawText,
-            });
-
-            const shapedContent = shapeToolObservationForLlm(
-              toolCall.function.name,
-              rawText,
-              isError,
-              userInput
-            );
-
-            messages.push({
-              role: 'tool',
-              tool_call_id: toolCall.id,
-              content: shapedContent,
-            });
-            roundToolCount += 1;
-          }
-
-          deterministicShortCircuitReply = tryDeterministicToolReply(steps);
-          if (deterministicShortCircuitReply) {
-            break;
-          }
-
-          if (round >= 2) {
-            compactIntraTurnToolMessages(messages, roundToolCount);
-          }
-
-          response = await this.openai.chat.completions.create({
-            model: MODEL_ID,
-            messages,
-            ...(scopedTools.length > 0 ? { tools: scopedTools } : {}),
-          });
-
-          msg = response.choices[0]?.message;
-          if (msg) messages.push(msg);
-        }
-      });
-    }
-
-    const finalized = await this.finalizeTurnResponse({
-      user,
-      userInput,
-      steps,
-      initialReply: deterministicShortCircuitReply || msg?.content || 'Done.',
+    options?: Omit<AgentTurnOptions, 'useSystemTts'>
+  ): Promise<AgentTurnResult> {
+    const ctx = requireExecutionContext();
+    return this.runTurn(ctx, userInput, {
+      ...options,
       useSystemTts,
     });
-
-    // Non-blocking background persistence into user_records SQL + Agent -> User SQL fact & pgvector store
-    if (this.memory) {
-      void appendChatTurnToUserRecordInDb({
-        userAddress: user.address,
-        gmail: user.gmail,
-        userText: userInput,
-        agentText: finalized.reply,
-        steps: finalized.steps as Array<Record<string, any>>,
-        receipts: finalized.receipts as Array<Record<string, any>>,
-      }).catch(() => {});
-      this.memory.ingestCompletedTurn({
-        user,
-        userInput,
-        assistantReply: finalized.reply,
-        steps,
-      });
-      if (this.memory.syncAndDistillChatHistory) {
-        const rollingTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [
-          ...rawHistory.slice(-28),
-          { role: 'user', content: userInput },
-          { role: 'assistant', content: finalized.reply },
-        ];
-        if (rollingTurns.length >= 4) {
-          this.memory.syncAndDistillChatHistory(user, rollingTurns);
-        }
-      }
-    }
-
-    return finalized;
   }
 }

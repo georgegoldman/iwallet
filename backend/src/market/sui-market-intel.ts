@@ -974,7 +974,7 @@ export async function monitorSuiMarket(options: MonitorSuiMarketOptions = {}) {
 // RESOLVE POOL + FETCH OHLCV + ANALYZE SUI ASSET
 // ============================================================================
 
-async function resolveBestSuiPoolForAsset(
+export async function resolveBestSuiPoolForAsset(
   rawAsset: string,
   fetchFn: MarketFetchFn
 ): Promise<SuiDexPoolSummary | null> {
@@ -1057,7 +1057,7 @@ function mapTimeframeToGeckoOhlcv(tf: AnalysisTimeframe): {
   }
 }
 
-async function fetchPoolOhlcvCandles(
+export async function fetchPoolOhlcvCandles(
   poolAddress: string,
   timeframe: AnalysisTimeframe,
   isSuiBase: boolean,

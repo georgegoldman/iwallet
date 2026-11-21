@@ -458,11 +458,11 @@ export default function LandingEnergyMorph({
     if (rendererRef.current) {
       rendererRef.current.setSize(size, size);
       rendererRef.current.setPixelRatio(
-        Math.min(window.devicePixelRatio || 1, size <= 44 ? 2.5 : 1.5)
+        Math.min(window.devicePixelRatio || 1, size <= 56 ? 2.5 : 1.5)
       );
     }
     if (cameraRef.current) {
-      cameraRef.current.position.set(0, 0, size <= 44 ? 3.55 : 4.65);
+      cameraRef.current.position.set(0, 0, size <= 40 ? 3.85 : size <= 56 ? 3.35 : 4.65);
     }
   }, [size]);
 
@@ -472,8 +472,8 @@ export default function LandingEnergyMorph({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
-    // Tightly frame compact inline header pill sizes (<=44px) while keeping generous breathing room at full size
-    camera.position.set(0, 0, size <= 44 ? 3.55 : 4.65);
+    // Proportion compact inline composer orbs (<=40px) with clean breathing room
+    camera.position.set(0, 0, size <= 40 ? 3.85 : size <= 56 ? 3.35 : 4.65);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
@@ -483,7 +483,7 @@ export default function LandingEnergyMorph({
     });
     rendererRef.current = renderer;
     renderer.setSize(size, size);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, size <= 44 ? 2.5 : 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, size <= 56 ? 2.5 : 1.5));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 

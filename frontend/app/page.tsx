@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import LandingEnergyMorph, { VolumetricSmokeBackdrop } from './components/LandingEnergyMorph';
-import TransactStudio from './components/TransactStudio';
+import TransactStudioClientLoader from './components/TransactStudioClientLoader';
 import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
@@ -73,7 +73,7 @@ export default function RootPage() {
 
   // Authenticated users render the Studio directly at `/` (never `/transact` or unauthenticated page)
   if (authState === 'authenticated') {
-    return <TransactStudio initialView="hub" />;
+    return <TransactStudioClientLoader initialView="hub" />;
   }
 
   return (

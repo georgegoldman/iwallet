@@ -124,6 +124,10 @@ export interface GoogleAuthSession {
   authMode: 'google_oauth';
 }
 
+const PROFILE_NAMESPACE_PREFIX = 'iwallet:profile:';
+const ACTIVE_USER_SESSION_KEY = 'iwallet:active_user_id';
+const TAB_PENDING_PASSKEY_KEY = 'iwallet:pending_passkey';
+
 const STORAGE_KEYS = {
   GMAIL: 'iwallet_google_gmail',
   GOOGLE_SUB: 'iwallet_google_sub',
@@ -148,7 +152,7 @@ const STORAGE_KEYS = {
   AGENT_PRONUNCIATION: 'iwallet_agent_pronunciation',
   GAS_DIGEST: 'iwallet_gas_digest',
   AUTH_MODE: 'iwallet_auth_mode',
-  JWT: 'iwallet_google_id_token',
+  LEGACY_JWT: 'iwallet_google_id_token',
 };
 
 interface GoogleJwtClaims {
@@ -173,13 +177,155 @@ function decodeGoogleIdToken(jwt: string): GoogleJwtClaims {
   return JSON.parse(json) as GoogleJwtClaims;
 }
 
-function readJwtClaims(): GoogleJwtClaims | null {
-  if (typeof window === 'undefined') return null;
-  const rawJwt =
-    localStorage.getItem(STORAGE_KEYS.JWT) || sessionStorage.getItem(STORAGE_KEYS.JWT);
-  if (!rawJwt) return null;
+function normalizeProfileUserKey(rawGmail?: string | null): string | null {
+  const clean = String(rawGmail || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._+-]/g, '');
+  if (!clean || !clean.includes('@')) return null;
+  return clean.slice(0, 120);
+}
+
+function buildNamespacedProfileKey(userKey: string): string {
+  return `${PROFILE_NAMESPACE_PREFIX}${userKey}`;
+}
+
+function purgeLegacyUnscopedProfileKeys(): void {
+  if (typeof window === 'undefined') return;
   try {
-    return decodeGoogleIdToken(rawJwt);
+    Object.values(STORAGE_KEYS).forEach((k) => {
+      window.localStorage.removeItem(k);
+      window.sessionStorage.removeItem(k);
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readNamespacedProfile(userKey: string): Partial<GoogleAuthSession> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(buildNamespacedProfileKey(userKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleAuthSession>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeTabPendingPasskey(creds: {
+  passkeyAddress: string;
+  passkeyPublicKey: string;
+  passkeyCredentialId: string;
+  gmail?: string | null;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(TAB_PENDING_PASSKEY_KEY, JSON.stringify(creds));
+    const userKey = normalizeProfileUserKey(
+      creds.gmail || window.sessionStorage.getItem(ACTIVE_USER_SESSION_KEY)
+    );
+    if (userKey) {
+      const existing = readNamespacedProfile(userKey) || { gmail: userKey, authMode: 'google_oauth' as const };
+      window.localStorage.setItem(
+        buildNamespacedProfileKey(userKey),
+        JSON.stringify({
+          ...existing,
+          gmail: userKey,
+          passkeyAddress: creds.passkeyAddress,
+          passkeyPublicKey: creds.passkeyPublicKey,
+          passkeyCredentialId: creds.passkeyCredentialId,
+        })
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readTabPendingPasskey(expectedGmail?: string | null): {
+  passkeyAddress: string | null;
+  passkeyPublicKey: string | null;
+  passkeyCredentialId: string | null;
+} | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(TAB_PENDING_PASSKEY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      passkeyAddress?: string;
+      passkeyPublicKey?: string;
+      passkeyCredentialId?: string;
+      gmail?: string | null;
+    };
+    if (
+      expectedGmail &&
+      parsed.gmail &&
+      parsed.gmail.trim().toLowerCase() !== expectedGmail.trim().toLowerCase()
+    ) {
+      return null;
+    }
+    return {
+      passkeyAddress: parsed.passkeyAddress || null,
+      passkeyPublicKey: parsed.passkeyPublicKey || null,
+      passkeyCredentialId: parsed.passkeyCredentialId || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function migrateLegacyProfileIfPresent(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    window.localStorage.removeItem(STORAGE_KEYS.LEGACY_JWT);
+    window.sessionStorage.removeItem(STORAGE_KEYS.LEGACY_JWT);
+    const legacyGmail = normalizeProfileUserKey(window.localStorage.getItem(STORAGE_KEYS.GMAIL));
+    if (!legacyGmail) return null;
+
+    let activePolicy: ActivePolicySummary | null = null;
+    const rawPolicy = window.localStorage.getItem(STORAGE_KEYS.IWALLET_POLICY_JSON);
+    if (rawPolicy) {
+      try {
+        activePolicy = JSON.parse(rawPolicy) as ActivePolicySummary;
+      } catch {
+        activePolicy = null;
+      }
+    }
+    const verifiedRaw = window.localStorage.getItem(STORAGE_KEYS.IWALLET_VERIFIED);
+    const migrated: GoogleAuthSession = {
+      gmail: legacyGmail,
+      googleSub: window.localStorage.getItem(STORAGE_KEYS.GOOGLE_SUB) || null,
+      googleName: window.localStorage.getItem(STORAGE_KEYS.GOOGLE_NAME) || null,
+      googlePicture: window.localStorage.getItem(STORAGE_KEYS.GOOGLE_PICTURE) || null,
+      passkeyAddress: window.localStorage.getItem(STORAGE_KEYS.PASSKEY_ADDRESS) || null,
+      passkeyPublicKey: window.localStorage.getItem(STORAGE_KEYS.PASSKEY_PUBKEY) || null,
+      passkeyCredentialId: window.localStorage.getItem(STORAGE_KEYS.PASSKEY_CRED_ID) || null,
+      iwalletIdentityId: window.localStorage.getItem(STORAGE_KEYS.IWALLET_ID) || null,
+      iwalletAgentName: window.localStorage.getItem(STORAGE_KEYS.IWALLET_NAME) || null,
+      iwalletObjectType: window.localStorage.getItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE) || null,
+      iwalletIdentityHashHex: window.localStorage.getItem(STORAGE_KEYS.IWALLET_HASH_HEX) || null,
+      iwalletSuinsName: window.localStorage.getItem(STORAGE_KEYS.IWALLET_SUINS) || null,
+      iwalletSuinsNftId: window.localStorage.getItem(STORAGE_KEYS.SUINS_NFT_ID) || null,
+      suinsExplorerUrl: window.localStorage.getItem(STORAGE_KEYS.SUINS_EXPLORER_URL) || null,
+      suinsTxDigest: window.localStorage.getItem(STORAGE_KEYS.SUINS_TX_DIGEST) || null,
+      custodyMode:
+        (window.localStorage.getItem(STORAGE_KEYS.CUSTODY_MODE) as GoogleAuthSession['custodyMode']) ||
+        null,
+      requiresClientZkProof: window.localStorage.getItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF) === 'true',
+      activePolicy,
+      onChainVerified: verifiedRaw === null ? undefined : verifiedRaw === 'true',
+      agentCallName: window.localStorage.getItem(STORAGE_KEYS.AGENT_CALL_NAME) || null,
+      agentPronunciation: window.localStorage.getItem(STORAGE_KEYS.AGENT_PRONUNCIATION) || null,
+      gasStationTxDigest: window.localStorage.getItem(STORAGE_KEYS.GAS_DIGEST) || null,
+      authMode: 'google_oauth',
+    };
+    window.localStorage.setItem(buildNamespacedProfileKey(legacyGmail), JSON.stringify(migrated));
+    window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, legacyGmail);
+    purgeLegacyUnscopedProfileKeys();
+    return legacyGmail;
   } catch {
     return null;
   }
@@ -208,81 +354,132 @@ export function isGoogleOAuthClientConfigured(): boolean {
   return Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_ID.trim().length > 5);
 }
 
+const inFlightVerifyByAddress = new Map<string, Promise<OnChainIWalletVerification | null>>();
+const recentVerifyCacheByAddress = new Map<
+  string,
+  { expiresAt: number; value: OnChainIWalletVerification | null }
+>();
+const VERIFY_CLIENT_TTL_MS = 4_000;
+
 /**
  * Queries Sui Testnet GraphQL via `/api/balance` to verify directly on-chain that `identityId`
  * is a live `::prototype::IIdentityV2` Move object and read its metadata, `owner`, and SUI balance.
+ * Coalesces concurrent in-flight requests and caches fresh results for 4s unless `force` is set.
  */
 export async function verifyIIdentityOnChain(
-  identityId: string
+  identityId: string,
+  options?: { force?: boolean }
 ): Promise<OnChainIWalletVerification | null> {
   if (!identityId || !identityId.trim().startsWith('0x')) return null;
-  try {
-    const res = await fetch(
-      `/api/balance?address=${encodeURIComponent(identityId.trim())}`,
-      { cache: 'no-store' }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data || data.error) return null;
-    return {
-      address: String(data.address || identityId),
-      onChainVerified: Boolean(data.onChainVerified),
-      objectType: data.objectType || null,
-      version: typeof data.version === 'number' ? data.version : null,
-      agentName: data.agentName || null,
-      owner: data.owner || null,
-      identityHashHex: data.identityHashHex || null,
-      activePolicy: data.activePolicy || null,
-      stagedMist: data.stagedMist,
-      receivingMist: data.receivingMist,
-      mist: String(data.mist || '0'),
-      sui: Number(data.sui || 0),
-      formattedSui: String(data.formattedSui || '0.00'),
-    };
-  } catch {
-    return null;
+  const normalizedAddr = identityId.trim().toLowerCase();
+  const force = Boolean(options?.force);
+  const now = Date.now();
+
+  if (!force) {
+    const cached = recentVerifyCacheByAddress.get(normalizedAddr);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+    const existingInFlight = inFlightVerifyByAddress.get(normalizedAddr);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
   }
+
+  const reqPromise = (async (): Promise<OnChainIWalletVerification | null> => {
+    try {
+      const qs = `address=${encodeURIComponent(normalizedAddr)}${force ? '&force=1' : ''}`;
+      const res = await fetch(`/api/balance?${qs}`, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data || data.error) return null;
+      const parsed: OnChainIWalletVerification = {
+        address: String(data.address || normalizedAddr),
+        onChainVerified: Boolean(data.onChainVerified),
+        objectType: data.objectType || null,
+        version: typeof data.version === 'number' ? data.version : null,
+        agentName: data.agentName || null,
+        owner: data.owner || null,
+        identityHashHex: data.identityHashHex || null,
+        activePolicy: data.activePolicy || null,
+        stagedMist: data.stagedMist,
+        receivingMist: data.receivingMist,
+        mist: String(data.mist || '0'),
+        sui: Number(data.sui || 0),
+        formattedSui: String(data.formattedSui || '0.00'),
+      };
+      recentVerifyCacheByAddress.set(normalizedAddr, {
+        expiresAt: Date.now() + VERIFY_CLIENT_TTL_MS,
+        value: parsed,
+      });
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      inFlightVerifyByAddress.delete(normalizedAddr);
+    }
+  })();
+
+  inFlightVerifyByAddress.set(normalizedAddr, reqPromise);
+  return reqPromise;
 }
 
 /**
- * Reads the persisted Google OAuth + Passkey + `IIdentityV2` session from `localStorage`.
- * Never expires or clears `localStorage` automatically unless the user clicks Sign Out.
+ * Reads the persisted user-namespaced Google OAuth + Passkey + `IIdentityV2` profile from
+ * `iwallet:profile:<userId>`, strictly enforcing principal parity with `getStoredBackendSessionUser()`.
+ * Never stores or reads raw bearer/ID tokens from `localStorage`.
  */
 export function getStoredGoogleSession(): GoogleAuthSession | null {
   if (typeof window === 'undefined') return null;
+  migrateLegacyProfileIfPresent();
   if (!hasActiveGoogleAuthSession()) {
     return null;
   }
 
-  const jwtClaims = readJwtClaims();
   const backendUser = getStoredBackendSessionUser();
+  const backendGmail = normalizeProfileUserKey(backendUser?.gmail);
+  const tabActiveGmail = normalizeProfileUserKey(
+    window.sessionStorage.getItem(ACTIVE_USER_SESSION_KEY)
+  );
 
-  const gmail = (
-    jwtClaims?.email ||
-    backendUser?.gmail ||
-    localStorage.getItem(STORAGE_KEYS.GMAIL) ||
-    ''
-  )
-    .trim()
-    .toLowerCase();
+  let gmail = backendGmail || tabActiveGmail || null;
+  if (!gmail) {
+    // Fresh tab open while HttpOnly cookie rehydrates: pick the sole namespaced profile if unambiguous
+    const discoveredKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PROFILE_NAMESPACE_PREFIX)) {
+        const candidate = normalizeProfileUserKey(k.slice(PROFILE_NAMESPACE_PREFIX.length));
+        if (candidate) discoveredKeys.push(candidate);
+      }
+    }
+    if (discoveredKeys.length === 1) {
+      gmail = discoveredKeys[0]!;
+    }
+  }
 
-  if (!gmail || !gmail.includes('@')) return null;
+  if (!gmail) return null;
 
-  const rawIdentityId = (
-    localStorage.getItem(STORAGE_KEYS.IWALLET_ID) ||
-    backendUser?.agentId ||
-    ''
-  ).trim();
+  const profile = readNamespacedProfile(gmail);
+  // Enforce strict principal parity if profile envelope carries a different gmail
+  const safeProfile =
+    profile && (!profile.gmail || normalizeProfileUserKey(profile.gmail) === gmail)
+      ? profile
+      : null;
+  const pendingPk = readTabPendingPasskey(gmail);
+
+  const rawIdentityId = (safeProfile?.iwalletIdentityId || backendUser?.agentId || '').trim();
   const validIdentityId =
     rawIdentityId && rawIdentityId.startsWith('0x') ? rawIdentityId.toLowerCase() : null;
 
   const rawPasskey = (
-    localStorage.getItem(STORAGE_KEYS.PASSKEY_ADDRESS) ||
+    safeProfile?.passkeyAddress ||
+    pendingPk?.passkeyAddress ||
     (backendUser?.address && backendUser.address !== validIdentityId ? backendUser.address : '') ||
     ''
   ).trim();
-  const storedPubKey = localStorage.getItem(STORAGE_KEYS.PASSKEY_PUBKEY) || null;
-  const storedCredId = localStorage.getItem(STORAGE_KEYS.PASSKEY_CRED_ID) || null;
+  const storedPubKey = safeProfile?.passkeyPublicKey || pendingPk?.passkeyPublicKey || null;
+  const storedCredId = safeProfile?.passkeyCredentialId || pendingPk?.passkeyCredentialId || null;
   const candidatePasskeyAddress =
     rawPasskey && /^0x[0-9a-f]{64}$/i.test(rawPasskey) ? rawPasskey.toLowerCase() : null;
   const passkeyVerified = isValidPasskeyCredential({
@@ -294,224 +491,129 @@ export function getStoredGoogleSession(): GoogleAuthSession | null {
   const validPasskeyPublicKey = passkeyVerified ? storedPubKey : null;
   const validPasskeyCredentialId = passkeyVerified ? storedCredId : null;
 
-  const rawSuins = localStorage.getItem(STORAGE_KEYS.IWALLET_SUINS) || null;
+  const rawSuins = safeProfile?.iwalletSuinsName || null;
   const validSuins =
     rawSuins && rawSuins.toLowerCase().endsWith(`.${SUINS_PARENT_DOMAIN}`) ? rawSuins : null;
 
-  let activePolicy: ActivePolicySummary | null = null;
-  const rawPolicy = localStorage.getItem(STORAGE_KEYS.IWALLET_POLICY_JSON);
-  if (rawPolicy) {
-    try {
-      activePolicy = JSON.parse(rawPolicy) as ActivePolicySummary;
-    } catch {
-      activePolicy = null;
-    }
-  }
-
-  const verifiedFlag = localStorage.getItem(STORAGE_KEYS.IWALLET_VERIFIED);
+  const activePolicy: ActivePolicySummary | null = safeProfile?.activePolicy || null;
   const onChainVerified =
-    passkeyVerified && validIdentityId !== null
-      ? verifiedFlag === null
-        ? undefined
-        : verifiedFlag === 'true'
-      : false;
+    passkeyVerified && validIdentityId !== null ? safeProfile?.onChainVerified : false;
   const hasVerifiedVault = passkeyVerified && validIdentityId !== null && onChainVerified !== false;
   const scopedSuins = hasVerifiedVault ? validSuins : null;
 
   return {
     gmail,
-    googleSub: jwtClaims?.sub || localStorage.getItem(STORAGE_KEYS.GOOGLE_SUB) || null,
-    googleName:
-      jwtClaims?.name ||
-      backendUser?.name ||
-      localStorage.getItem(STORAGE_KEYS.GOOGLE_NAME) ||
-      null,
-    googlePicture:
-      jwtClaims?.picture ||
-      backendUser?.picture ||
-      localStorage.getItem(STORAGE_KEYS.GOOGLE_PICTURE) ||
-      null,
+    googleSub: backendUser?.sub || safeProfile?.googleSub || null,
+    googleName: backendUser?.name || safeProfile?.googleName || null,
+    googlePicture: backendUser?.picture || safeProfile?.googlePicture || null,
     passkeyAddress: validPasskeyAddress,
     passkeyPublicKey: validPasskeyPublicKey,
     passkeyCredentialId: validPasskeyCredentialId,
     iwalletIdentityId: hasVerifiedVault ? validIdentityId : null,
     iwalletAgentName: hasVerifiedVault
-      ? localStorage.getItem(STORAGE_KEYS.IWALLET_NAME) || backendUser?.agentName || null
+      ? safeProfile?.iwalletAgentName || backendUser?.agentName || null
       : null,
-    iwalletObjectType: hasVerifiedVault
-      ? localStorage.getItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE) || null
-      : null,
-    iwalletIdentityHashHex: hasVerifiedVault
-      ? localStorage.getItem(STORAGE_KEYS.IWALLET_HASH_HEX) || null
-      : null,
+    iwalletObjectType: hasVerifiedVault ? safeProfile?.iwalletObjectType || null : null,
+    iwalletIdentityHashHex: hasVerifiedVault ? safeProfile?.iwalletIdentityHashHex || null : null,
     iwalletSuinsName: scopedSuins,
-    iwalletSuinsNftId: scopedSuins ? localStorage.getItem(STORAGE_KEYS.SUINS_NFT_ID) : null,
-    suinsExplorerUrl: scopedSuins ? localStorage.getItem(STORAGE_KEYS.SUINS_EXPLORER_URL) : null,
-    suinsTxDigest: scopedSuins ? localStorage.getItem(STORAGE_KEYS.SUINS_TX_DIGEST) : null,
-    custodyMode: hasVerifiedVault
-      ? (localStorage.getItem(STORAGE_KEYS.CUSTODY_MODE) as GoogleAuthSession['custodyMode']) ||
-        null
-      : null,
-    requiresClientZkProof: hasVerifiedVault
-      ? localStorage.getItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF) === 'true'
-      : false,
+    iwalletSuinsNftId: scopedSuins ? safeProfile?.iwalletSuinsNftId || null : null,
+    suinsExplorerUrl: scopedSuins ? safeProfile?.suinsExplorerUrl || null : null,
+    suinsTxDigest: scopedSuins ? safeProfile?.suinsTxDigest || null : null,
+    custodyMode: hasVerifiedVault ? safeProfile?.custodyMode || null : null,
+    requiresClientZkProof: hasVerifiedVault ? Boolean(safeProfile?.requiresClientZkProof) : false,
     activePolicy: hasVerifiedVault ? activePolicy : null,
     onChainVerified: Boolean(hasVerifiedVault && onChainVerified),
-    agentCallName: hasVerifiedVault ? localStorage.getItem(STORAGE_KEYS.AGENT_CALL_NAME) || null : null,
-    agentPronunciation: hasVerifiedVault
-      ? localStorage.getItem(STORAGE_KEYS.AGENT_PRONUNCIATION) || null
-      : null,
-    gasStationTxDigest: scopedSuins ? localStorage.getItem(STORAGE_KEYS.GAS_DIGEST) : null,
+    agentCallName: hasVerifiedVault ? safeProfile?.agentCallName || null : null,
+    agentPronunciation: hasVerifiedVault ? safeProfile?.agentPronunciation || null : null,
+    gasStationTxDigest: scopedSuins ? safeProfile?.gasStationTxDigest || null : null,
     authMode: 'google_oauth',
   };
 }
 
 export function saveGoogleSession(session: GoogleAuthSession): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(STORAGE_KEYS.GMAIL, session.gmail);
-  localStorage.setItem(STORAGE_KEYS.AUTH_MODE, 'google_oauth');
+  const userKey = normalizeProfileUserKey(session.gmail);
+  if (!userKey) return;
 
-  if (session.googleSub) {
-    localStorage.setItem(STORAGE_KEYS.GOOGLE_SUB, session.googleSub);
-  }
-  if (session.googleName) {
-    localStorage.setItem(STORAGE_KEYS.GOOGLE_NAME, session.googleName);
-  }
-  if (session.googlePicture) {
-    localStorage.setItem(STORAGE_KEYS.GOOGLE_PICTURE, session.googlePicture);
-  }
+  purgeLegacyUnscopedProfileKeys();
 
-  if (session.passkeyAddress && /^0x[0-9a-f]{64}$/i.test(session.passkeyAddress)) {
-    localStorage.setItem(STORAGE_KEYS.PASSKEY_ADDRESS, session.passkeyAddress.toLowerCase());
-  } else if (session.passkeyAddress === null) {
-    localStorage.removeItem(STORAGE_KEYS.PASSKEY_ADDRESS);
-  }
-
-  if (session.passkeyPublicKey) {
-    localStorage.setItem(STORAGE_KEYS.PASSKEY_PUBKEY, session.passkeyPublicKey);
-  } else if (session.passkeyPublicKey === null) {
-    localStorage.removeItem(STORAGE_KEYS.PASSKEY_PUBKEY);
-  }
-
-  if (session.passkeyCredentialId) {
-    localStorage.setItem(STORAGE_KEYS.PASSKEY_CRED_ID, session.passkeyCredentialId);
-  } else if (session.passkeyCredentialId === null) {
-    localStorage.removeItem(STORAGE_KEYS.PASSKEY_CRED_ID);
-  }
-
-  if (session.iwalletIdentityId && session.iwalletIdentityId.startsWith('0x')) {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_ID, session.iwalletIdentityId.toLowerCase());
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.IWALLET_ID);
-  }
-
-  if (session.iwalletAgentName) {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_NAME, session.iwalletAgentName);
-  } else if (session.iwalletAgentName === null) {
-    localStorage.removeItem(STORAGE_KEYS.IWALLET_NAME);
-  }
-
-  if (session.iwalletObjectType) {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE, session.iwalletObjectType);
-  } else if (session.iwalletObjectType === null) {
-    localStorage.removeItem(STORAGE_KEYS.IWALLET_OBJECT_TYPE);
-  }
-
-  if (session.iwalletIdentityHashHex) {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_HASH_HEX, session.iwalletIdentityHashHex);
-  } else if (session.iwalletIdentityHashHex === null) {
-    localStorage.removeItem(STORAGE_KEYS.IWALLET_HASH_HEX);
-  }
-
-  if (session.activePolicy) {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_POLICY_JSON, JSON.stringify(session.activePolicy));
-  } else if (session.activePolicy === null) {
-    localStorage.removeItem(STORAGE_KEYS.IWALLET_POLICY_JSON);
-  }
-
-  if (typeof session.onChainVerified === 'boolean') {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_VERIFIED, String(session.onChainVerified));
-  }
-
-  if (
+  const cleanPasskeyAddr =
+    session.passkeyAddress && /^0x[0-9a-f]{64}$/i.test(session.passkeyAddress)
+      ? session.passkeyAddress.toLowerCase()
+      : null;
+  const cleanIdentityId =
+    session.iwalletIdentityId && session.iwalletIdentityId.startsWith('0x')
+      ? session.iwalletIdentityId.toLowerCase()
+      : null;
+  const cleanSuins =
     session.iwalletSuinsName &&
     session.iwalletSuinsName.toLowerCase().endsWith(`.${SUINS_PARENT_DOMAIN}`)
-  ) {
-    localStorage.setItem(STORAGE_KEYS.IWALLET_SUINS, session.iwalletSuinsName);
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.IWALLET_SUINS);
+      ? session.iwalletSuinsName
+      : null;
+
+  const requiresClientZkProof =
+    typeof session.requiresClientZkProof === 'boolean'
+      ? session.requiresClientZkProof
+      : session.custodyMode === 'agent-seal'
+        ? false
+        : session.custodyMode === 'user-machine'
+          ? true
+          : false;
+
+  const envelope: GoogleAuthSession = {
+    gmail: userKey,
+    googleSub: session.googleSub || null,
+    googleName: session.googleName || null,
+    googlePicture: session.googlePicture || null,
+    passkeyAddress: cleanPasskeyAddr,
+    passkeyPublicKey: session.passkeyPublicKey || null,
+    passkeyCredentialId: session.passkeyCredentialId || null,
+    iwalletAgentName: session.iwalletAgentName || null,
+    iwalletIdentityId: cleanIdentityId,
+    iwalletObjectType: session.iwalletObjectType || null,
+    iwalletIdentityHashHex: session.iwalletIdentityHashHex || null,
+    iwalletSuinsName: cleanSuins,
+    iwalletSuinsNftId: session.iwalletSuinsNftId || null,
+    suinsExplorerUrl: session.suinsExplorerUrl || null,
+    suinsTxDigest: session.suinsTxDigest || null,
+    custodyMode: session.custodyMode || null,
+    requiresClientZkProof,
+    activePolicy: session.activePolicy || null,
+    onChainVerified: session.onChainVerified,
+    agentCallName: session.agentCallName?.trim() || null,
+    agentPronunciation: session.agentPronunciation?.trim() || null,
+    gasStationTxDigest: cleanSuins && session.gasStationTxDigest ? session.gasStationTxDigest : null,
+    authMode: 'google_oauth',
+  };
+
+  try {
+    window.localStorage.setItem(buildNamespacedProfileKey(userKey), JSON.stringify(envelope));
+    window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, userKey);
+    window.sessionStorage.removeItem(TAB_PENDING_PASSKEY_KEY);
+  } catch {
+    // ignore storage quota errors
   }
 
-  if (session.iwalletSuinsNftId) {
-    localStorage.setItem(STORAGE_KEYS.SUINS_NFT_ID, session.iwalletSuinsNftId);
-  } else if (session.iwalletSuinsNftId === null) {
-    localStorage.removeItem(STORAGE_KEYS.SUINS_NFT_ID);
-  }
-
-  if (session.suinsExplorerUrl) {
-    localStorage.setItem(STORAGE_KEYS.SUINS_EXPLORER_URL, session.suinsExplorerUrl);
-  } else if (session.suinsExplorerUrl === null) {
-    localStorage.removeItem(STORAGE_KEYS.SUINS_EXPLORER_URL);
-  }
-
-  if (session.suinsTxDigest) {
-    localStorage.setItem(STORAGE_KEYS.SUINS_TX_DIGEST, session.suinsTxDigest);
-  } else if (session.suinsTxDigest === null) {
-    localStorage.removeItem(STORAGE_KEYS.SUINS_TX_DIGEST);
-  }
-
-  if (session.custodyMode) {
-    localStorage.setItem(STORAGE_KEYS.CUSTODY_MODE, session.custodyMode);
-  } else if (session.custodyMode === null) {
-    localStorage.removeItem(STORAGE_KEYS.CUSTODY_MODE);
-  }
-
-  if (typeof session.requiresClientZkProof === 'boolean') {
-    localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, String(session.requiresClientZkProof));
-  } else if (session.custodyMode === 'agent-seal') {
-    localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, 'false');
-  } else if (session.custodyMode === 'user-machine') {
-    localStorage.setItem(STORAGE_KEYS.REQUIRES_CLIENT_PROOF, 'true');
-  }
-
-  if (session.agentCallName && session.agentCallName.trim()) {
-    localStorage.setItem(STORAGE_KEYS.AGENT_CALL_NAME, session.agentCallName.trim());
-  } else if (session.agentCallName === null) {
-    localStorage.removeItem(STORAGE_KEYS.AGENT_CALL_NAME);
-  }
-
-  if (session.agentPronunciation && session.agentPronunciation.trim()) {
-    localStorage.setItem(STORAGE_KEYS.AGENT_PRONUNCIATION, session.agentPronunciation.trim());
-  } else if (session.agentPronunciation === null) {
-    localStorage.removeItem(STORAGE_KEYS.AGENT_PRONUNCIATION);
-  }
-
-  if (session.gasStationTxDigest && session.iwalletSuinsName) {
-    localStorage.setItem(STORAGE_KEYS.GAS_DIGEST, session.gasStationTxDigest);
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.GAS_DIGEST);
-  }
-
-  window.dispatchEvent(new CustomEvent('iwallet-session-changed', { detail: { session } }));
+  window.dispatchEvent(new CustomEvent('iwallet-session-changed', { detail: { session: envelope } }));
 
   if (
-    isValidPasskeyCredential(session) &&
-    session.iwalletIdentityId &&
-    session.iwalletIdentityId.startsWith('0x')
+    isValidPasskeyCredential(envelope) &&
+    envelope.iwalletIdentityId &&
+    envelope.iwalletIdentityId.startsWith('0x')
   ) {
     backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        userAddress: session.passkeyAddress,
-        gmail: session.gmail || '',
+        userAddress: envelope.passkeyAddress,
+        gmail: envelope.gmail || '',
         authMode: 'google-passkey',
-        iwalletAgentName: session.iwalletAgentName || '',
-        iwalletIdentityId: session.iwalletIdentityId || '',
-        iwalletSuinsName: session.iwalletSuinsName || '',
-        agentCallName: session.agentCallName || '',
-        agentPronunciation: session.agentPronunciation || '',
-        gasStationTxDigest: session.gasStationTxDigest || '',
+        iwalletAgentName: envelope.iwalletAgentName || '',
+        iwalletIdentityId: envelope.iwalletIdentityId || '',
+        iwalletSuinsName: envelope.iwalletSuinsName || '',
+        agentCallName: envelope.agentCallName || '',
+        agentPronunciation: envelope.agentPronunciation || '',
+        gasStationTxDigest: envelope.gasStationTxDigest || '',
       }),
     }).catch(() => {});
   }
@@ -519,18 +621,35 @@ export function saveGoogleSession(session: GoogleAuthSession): void {
 
 export function clearGoogleSession(): void {
   if (typeof window === 'undefined') return;
+  const activeKey = normalizeProfileUserKey(
+    getStoredBackendSessionUser()?.gmail || window.sessionStorage.getItem(ACTIVE_USER_SESSION_KEY)
+  );
   try {
     const backendOrigin = new URL(getBackendBaseUrl()).origin;
     void revokeBackendSessionOnServer(backendOrigin);
   } catch {
     clearBackendSession();
   }
-  localStorage.removeItem('iwallet_oauth_tx');
-  sessionStorage.removeItem('iwallet_oauth_tx');
-  Object.values(STORAGE_KEYS).forEach((k) => {
-    localStorage.removeItem(k);
-    sessionStorage.removeItem(k);
-  });
+  try {
+    window.localStorage.removeItem('iwallet_oauth_tx');
+    window.sessionStorage.removeItem('iwallet_oauth_tx');
+    window.sessionStorage.removeItem(ACTIVE_USER_SESSION_KEY);
+    window.sessionStorage.removeItem(TAB_PENDING_PASSKEY_KEY);
+    if (activeKey) {
+      window.localStorage.removeItem(buildNamespacedProfileKey(activeKey));
+    }
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PROFILE_NAMESPACE_PREFIX)) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // ignore
+  }
+  purgeLegacyUnscopedProfileKeys();
   window.dispatchEvent(new CustomEvent('iwallet-session-changed', { detail: { session: null } }));
 }
 
@@ -706,9 +825,12 @@ export async function createPasskeyUserProfile(
     throw new Error('WebAuthn did not return a Passkey credential ID.');
   }
 
-  localStorage.setItem(STORAGE_KEYS.PASSKEY_ADDRESS, passkeyAddress);
-  localStorage.setItem(STORAGE_KEYS.PASSKEY_PUBKEY, passkeyPublicKey);
-  localStorage.setItem(STORAGE_KEYS.PASSKEY_CRED_ID, capturedCredentialId);
+  writeTabPendingPasskey({
+    passkeyAddress,
+    passkeyPublicKey,
+    passkeyCredentialId: capturedCredentialId,
+    gmail,
+  });
 
   return {
     passkeyAddress,
@@ -784,9 +906,11 @@ export async function recoverPasskeyUserProfile(
     throw new Error('WebAuthn recovery did not return a Passkey credential ID.');
   }
 
-  localStorage.setItem(STORAGE_KEYS.PASSKEY_ADDRESS, passkeyAddress);
-  localStorage.setItem(STORAGE_KEYS.PASSKEY_PUBKEY, passkeyPublicKey);
-  localStorage.setItem(STORAGE_KEYS.PASSKEY_CRED_ID, capturedCredentialId);
+  writeTabPendingPasskey({
+    passkeyAddress,
+    passkeyPublicKey,
+    passkeyCredentialId: capturedCredentialId,
+  });
 
   return {
     passkeyAddress,
@@ -926,10 +1050,9 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
     intent: pendingTx.intent,
   });
 
-  localStorage.setItem(STORAGE_KEYS.GMAIL, gmail);
-  if (googleSub) localStorage.setItem(STORAGE_KEYS.GOOGLE_SUB, googleSub);
-  if (googleName) localStorage.setItem(STORAGE_KEYS.GOOGLE_NAME, googleName);
-  if (googlePicture) localStorage.setItem(STORAGE_KEYS.GOOGLE_PICTURE, googlePicture);
+  migrateLegacyProfileIfPresent();
+  const existingUserProfile = readNamespacedProfile(gmail);
+  window.sessionStorage.setItem(ACTIVE_USER_SESSION_KEY, gmail);
 
   try {
     const checkRes = await backendFetch(`${getBackendBaseUrl()}/api/user-account`);
@@ -994,9 +1117,11 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
     // Proceed with authenticated Google session; onboarding modal provisions Passkey + IIdentityV2
   }
 
-  const storedAddr = localStorage.getItem(STORAGE_KEYS.PASSKEY_ADDRESS) || null;
-  const storedPub = localStorage.getItem(STORAGE_KEYS.PASSKEY_PUBKEY) || null;
-  const storedCred = localStorage.getItem(STORAGE_KEYS.PASSKEY_CRED_ID) || null;
+  const pendingPk = readTabPendingPasskey(gmail);
+  const storedAddr = existingUserProfile?.passkeyAddress || pendingPk?.passkeyAddress || null;
+  const storedPub = existingUserProfile?.passkeyPublicKey || pendingPk?.passkeyPublicKey || null;
+  const storedCred =
+    existingUserProfile?.passkeyCredentialId || pendingPk?.passkeyCredentialId || null;
   const hasStoredPasskey = isValidPasskeyCredential({
     passkeyAddress: storedAddr,
     passkeyPublicKey: storedPub,
@@ -1201,7 +1326,9 @@ export async function provisionAgentIWallet(params: {
     }).catch(() => {});
   }
 
-  const chainCheck = mintedIdentityId ? await verifyIIdentityOnChain(mintedIdentityId) : null;
+  const chainCheck = mintedIdentityId
+    ? await verifyIIdentityOnChain(mintedIdentityId, { force: true })
+    : null;
   const existing = getStoredGoogleSession();
 
   const session: GoogleAuthSession = {

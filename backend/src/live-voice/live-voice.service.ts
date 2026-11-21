@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
@@ -14,7 +15,14 @@ import {
 } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 import { AuthService, extractRequestSessionToken } from '../auth/auth.service.js';
-import { runAsUser, type AuthUser } from '../auth/user-context.js';
+import {
+  createExecutionContext,
+  runAsUser,
+  runWithExecutionContext,
+  sanitizeSessionSegment,
+  type AgentExecutionContext,
+  type AuthUser,
+} from '../auth/user-context.js';
 import {
   AgentService,
   type ActiveHistoryContextPayload,
@@ -179,13 +187,20 @@ export class LiveVoiceSessionBridge {
   private pendingConfirmation: PendingConfirmationState | null = null;
   private pendingInputTranscript = '';
   private pendingOutputTranscript = '';
+  private readonly sessionCtx: Readonly<AgentExecutionContext>;
 
   constructor(
     private readonly user: AuthUser,
     private readonly clientWs: ClientSocketLike,
     private readonly agentService: Pick<AgentService, 'runAgentTurn'> &
-      Partial<Pick<AgentService, 'ingestLiveVoiceTurn'>>
-  ) {}
+      Partial<Pick<AgentService, 'runTurn' | 'ingestLiveVoiceTurn'>>,
+    sessionId?: string | null
+  ) {
+    this.sessionCtx = createExecutionContext({
+      user,
+      sessionId: sanitizeSessionSegment(sessionId) || `live-${crypto.randomUUID().slice(0, 12)}`,
+    });
+  }
 
   seedConversationHistory(
     turns: Array<{ role: 'user' | 'assistant'; content: string }>
@@ -479,12 +494,15 @@ export class LiveVoiceSessionBridge {
             });
             this.pendingInputTranscript = '';
           }
-          const turnRes = await runAsUser(this.user, () =>
-            this.agentService.runAgentTurn(requestText, false, {
-              history: this.conversationHistory,
-              pendingConfirmation: this.pendingConfirmation,
-              activeHistoryContext: this.activeHistoryContext,
-            })
+          const turnOpts = {
+            history: this.conversationHistory,
+            pendingConfirmation: this.pendingConfirmation,
+            activeHistoryContext: this.activeHistoryContext,
+          };
+          const turnRes = await runWithExecutionContext(this.sessionCtx, () =>
+            typeof this.agentService.runTurn === 'function'
+              ? this.agentService.runTurn(this.sessionCtx, requestText, turnOpts)
+              : this.agentService.runAgentTurn(requestText, false, turnOpts)
           );
 
           this.pendingConfirmation = turnRes.pendingConfirmation || null;
@@ -522,13 +540,16 @@ export class LiveVoiceSessionBridge {
           this.pushHistory('user', requestText);
           this.pushHistory('assistant', turnRes.reply);
 
-          // Immediately stream structured UI artifacts (receipts, History rows, confirmations, ZK intents) to browser
+          // Immediately stream structured UI artifacts (receipts, ECharts line charts, History rows, confirmations, ZK intents) to browser
           this.sendToClient({
             type: 'turn_artifacts',
             userText: requestText,
             reply: turnRes.reply,
             steps: turnRes.steps,
             receipts: turnRes.receipts,
+            ...(Array.isArray(turnRes.charts) && turnRes.charts.length > 0
+              ? { charts: turnRes.charts }
+              : {}),
             policyId: turnRes.policyId,
             pendingDeposit: turnRes.pendingDeposit,
             pendingConfirmation: turnRes.pendingConfirmation,
@@ -824,12 +845,21 @@ export class LiveVoiceService implements OnModuleDestroy {
       return;
     }
 
+    const clientSessionId = sanitizeSessionSegment(
+      parsedUrl.searchParams.get('sessionId') ||
+        (typeof req.headers['x-session-id'] === 'string' ? req.headers['x-session-id'] : '')
+    );
+
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      void this.initializeClientLiveSession(ws, user);
+      void this.initializeClientLiveSession(ws, user, clientSessionId);
     });
   }
 
-  private async initializeClientLiveSession(ws: WebSocket, user: AuthUser): Promise<void> {
+  private async initializeClientLiveSession(
+    ws: WebSocket,
+    user: AuthUser,
+    clientSessionId?: string
+  ): Promise<void> {
     const apiKey = getConfiguredGeminiApiKey();
     if (!apiKey) {
       ws.send(
@@ -843,7 +873,7 @@ export class LiveVoiceService implements OnModuleDestroy {
       return;
     }
 
-    const bridge = new LiveVoiceSessionBridge(user, ws, this.agent);
+    const bridge = new LiveVoiceSessionBridge(user, ws, this.agent, clientSessionId);
     this.activeBridges.add(bridge);
 
     ws.on('message', (data) => {
@@ -928,14 +958,14 @@ export class LiveVoiceService implements OnModuleDestroy {
               {
                 name: 'execute_iwallet_action',
                 description:
-                  'Delegates ANY iWallet operation, balance/address check, real-time SUI market price, Sui DEX/DeFi market monitoring & technical analysis (RSI/MACD/support/resistance), live DEX swap or NFT trade tape inspection, Sui NFT floor/collection analysis, token transfer, @username confirmation ("yes"/"no"), past transaction lookup, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
+                  'Delegates ANY iWallet operation, balance/address check, real-time SUI market price, interactive Apache ECharts visualization of on-chain data (token price + EMA/Bollinger, multi-token comparison, Sui TVL, DEX CVD, bonding curves, NFT sales, vault activity), Sui DEX/DeFi market monitoring & technical analysis (RSI/MACD/support/resistance), live DEX swap or NFT trade tape inspection, Sui NFT floor/collection analysis, token transfer, @username confirmation ("yes"/"no"), past transaction lookup, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
                 parameters: {
                   type: Type.OBJECT,
                   properties: {
                     request: {
                       type: Type.STRING,
                       description:
-                        'Exact natural-language English command or question from the user (e.g. "what is the realtime SUI price?", "how much is my SUI worth in USD?", "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
+                        'Exact natural-language English command or question from the user (e.g. "plot a line chart of SUI price over 24h", "what is the realtime SUI price?", "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
                     },
                   },
                   required: ['request'],

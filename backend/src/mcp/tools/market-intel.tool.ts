@@ -13,6 +13,11 @@ import {
   monitorSuiNfts,
   type SuiNftIntelDeps,
 } from '../../market/sui-nft-intel.js';
+import {
+  buildOnChainEChartsLineSpec,
+  type EChartsLineMetric,
+  type EChartsLineVariant,
+} from '../../market/sui-echarts-line.js';
 import type { AuthUser } from '../../auth/user-context.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
@@ -161,6 +166,45 @@ export async function executeInspectSuiNftTrades(
     return asText(res);
   } catch (error) {
     return asError('Error inspecting Sui NFT trades and listings', error);
+  }
+}
+
+export async function executeRenderOnchainLineChart(
+  args: {
+    metric?: EChartsLineMetric;
+    asset?: string;
+    compareAssets?: string[];
+    collection?: string;
+    vaultTarget?: string;
+    timeframe?: AnalysisTimeframe;
+    variant?: EChartsLineVariant;
+    includeIndicators?: boolean;
+    limit?: number;
+    title?: string;
+  },
+  user: AuthUser,
+  deps?: MarketIntelToolDeps
+) {
+  try {
+    const spec = await buildOnChainEChartsLineSpec({
+      metric: args.metric,
+      asset: args.asset,
+      compareAssets: args.compareAssets,
+      collection: args.collection,
+      vaultTarget: args.vaultTarget,
+      callerAddress: user.address,
+      callerVaultId: user.agentId || null,
+      timeframe: args.timeframe,
+      variant: args.variant,
+      includeIndicators: args.includeIndicators,
+      limit: args.limit,
+      title: args.title,
+      fetchFn: deps?.fetchFn,
+      nftDeps: deps?.nftDeps,
+    });
+    return asText(spec);
+  } catch (error) {
+    return asError('Error rendering Apache ECharts on-chain line chart', error);
   }
 }
 
@@ -344,5 +388,81 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
         .describe('Maximum number of NFT trade/listing rows to return (default 15)'),
     },
     handler: async (args) => executeInspectSuiNftTrades(args),
+  }),
+
+  defineTool({
+    name: 'render_onchain_line_chart',
+    description:
+      'Renders an interactive on-chain chart defaulting on most instances to `stipple_terrain` (obsidian monochrome stippled point-cloud terrain + lower impulse/volume HUD console), with optional `candlestick` (OHLC + Volume dual-grid when the user explicitly requests candlesticks/candles), `area`, `smoothed`, `basic`, `stacked_area`, or `step` modes across Sui token/DEX prices (`token_price`), multi-asset % comparison (`multi_token_compare`), Sui DeFi TVL (`sui_tvl`), DEX CVD (`dex_cvd`), iWallet BondingCurveTunnel (`bonding_curve`), Sui Kiosk NFT sales (`nft_sales`), or iWallet vault cashflow (`vault_activity`).',
+    schema: {
+      metric: z
+        .enum([
+          'token_price',
+          'multi_token_compare',
+          'sui_tvl',
+          'dex_cvd',
+          'bonding_curve',
+          'nft_sales',
+          'vault_activity',
+        ])
+        .default('token_price')
+        .describe(
+          'On-chain series to plot: "token_price", "multi_token_compare", "sui_tvl", "dex_cvd", "bonding_curve", "nft_sales", or "vault_activity"'
+        ),
+      asset: z
+        .string()
+        .default('SUI')
+        .describe(
+          'Primary Sui token ticker (e.g. "SUI", "DEEP", "CETUS", "WAL", "SCA", "SEND"), comma-separated symbols for multi_token_compare, Move coinType, or 0x pool ID'
+        ),
+      compareAssets: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Optional list of 2-4 Sui tickers for multi_token_compare (e.g. ["SUI", "DEEP", "CETUS"])'
+        ),
+      collection: z
+        .string()
+        .optional()
+        .describe('Optional Sui NFT collection name/slug when metric="nft_sales" (e.g. "Prime Machin", "SuiFrens")'),
+      vaultTarget: z
+        .string()
+        .optional()
+        .describe('Optional @username or 0x vault address when metric="vault_activity" (defaults to caller iWallet)'),
+      timeframe: z
+        .enum(['5m', '15m', '1h', '4h', '1d'])
+        .default('1h')
+        .describe('Candle / bucket interval: "5m", "15m", "1h", "4h", or "1d"'),
+      variant: z
+        .enum([
+          'stipple_terrain',
+          'candlestick',
+          'area',
+          'smoothed',
+          'basic',
+          'stacked_area',
+          'step',
+        ])
+        .optional()
+        .describe(
+          'Chart style: omit or pass "stipple_terrain" on most general chart requests; pass "candlestick", "area", "smoothed", "basic", or "step" ONLY when the user explicitly requests that chart type'
+        ),
+      includeIndicators: z
+        .boolean()
+        .default(true)
+        .describe('Include EMA-9 / EMA-21 overlays and Bollinger / Pivot reference markLines on token_price charts'),
+      limit: z
+        .number()
+        .int()
+        .min(10)
+        .max(120)
+        .default(48)
+        .describe('Number of candles / data points to plot (default 48)'),
+      title: z
+        .string()
+        .optional()
+        .describe('Optional custom chart title'),
+    },
+    handler: async (args, user) => executeRenderOnchainLineChart(args, user),
   }),
 ];

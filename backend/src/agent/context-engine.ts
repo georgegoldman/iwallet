@@ -8,6 +8,7 @@ export type TurnDomain =
   | 'wallet_balance'
   | 'market_price'
   | 'market_intel'
+  | 'chart_viz'
   | 'transfer'
   | 'history'
   | 'launchpad_curve'
@@ -28,6 +29,8 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /(?:\bsui\b.*?\b(?:price|worth|value|rate|quote|usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|jpy|trading\s+at|market\s*cap)\b|\b(?:price|worth|rate|quote|realtime\s+price|real-time\s+price|live\s+price|current\s+price|crypto\s+price)\b.*?\bsui\b|\bhow\s+much\s+is\s+(?:\d+(?:\.\d+)?\s+)?sui\b|\bsui\s+to\s+[a-z]{3}\b|\bworth\s+in\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|fiat)\b|\$\s*\d+(?:\.\d+)?\s*(?:of|in|worth\s+of)?\s*sui\b)/i,
   market_intel:
     /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal)\b/i,
+  chart_viz:
+    /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
   transfer:
     /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist)\b)/i,
   history:
@@ -52,6 +55,7 @@ const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
     'inspect_sui_trades',
     'get_sui_price',
   ],
+  chart_viz: ['render_onchain_line_chart'],
   transfer: ['send_asset', 'find_platform_names', 'add_allowlisted_address'],
   history: ['get_iwallet_onchain_history'],
   launchpad_curve: [
@@ -120,6 +124,8 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Analyze a Sui NFT collection floor/spread/pressure, single NFT 0x object Display & traits, or wallet-owned NFTs.',
   inspect_sui_nft_trades:
     'Inspect live on-chain Sui NFT sales, listings, delistings, and multi-item Kiosk sweeps.',
+  render_onchain_line_chart:
+    'Render an interactive on-chain chart (defaults to obsidian stipple_terrain HUD; pass variant="candlestick"/"area"/"step" only when explicitly requested) of Sui token prices, TVL, DEX CVD, bonding curves, NFT sales, or vault cashflow.',
   request_deposit_to_iwallet:
     'Stage incoming coins and return the user .iwallet.sui deposit handle / vault info.',
   stage_received_assets:
@@ -538,7 +544,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
 export function shapeToolObservationForLlm(
   toolName: string,
   rawText: string,
-  isError: boolean,
+  isError = false,
   userInput = ''
 ): string {
   if (isError) {
@@ -848,6 +854,33 @@ export function shapeToolObservationForLlm(
           }))
         : undefined,
     });
+  }
+
+  if (toolName === 'render_onchain_line_chart') {
+    const spec =
+      parsed.kind === 'echarts_line_chart'
+        ? parsed
+        : parsed.chartSpec?.kind === 'echarts_line_chart'
+          ? parsed.chartSpec
+          : null;
+    if (spec) {
+      return JSON.stringify({
+        kind: 'echarts_line_chart',
+        uiChartRendered: true,
+        chartId: spec.chartId,
+        title: spec.title,
+        subtitle: spec.subtitle,
+        metric: spec.metric,
+        variant: spec.variant,
+        unit: spec.unit,
+        seriesNames: (spec.series || []).map((s: any) => s.name),
+        stats: spec.stats,
+        instruction:
+          spec.variant === 'candlestick'
+            ? 'Interactive Apache ECharts Candlestick + Volume chart is now rendered on screen. Summarize the candle trend, latest price, range, and % change in 1-2 crisp sentences.'
+            : 'Interactive Apache ECharts chart is now rendered on screen. Summarize the trend, latest value, and % change in 1-2 crisp sentences.',
+      });
+    }
   }
 
   return rawText;

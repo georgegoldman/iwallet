@@ -21,7 +21,7 @@ import {
 interface AgentMemoryPanelProps {
   isOpen: boolean;
   agentHandle?: string | null;
-  userStorageKey?: string;
+  userStorageKey?: string | null;
 }
 
 const CATEGORIES = [

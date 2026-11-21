@@ -9,7 +9,16 @@ import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
 import AppUpdateFlashBanner from './AppUpdateFlashBanner';
 import SpatialConversationStage, { formatTurnClockTime } from './SpatialConversationStage';
+import type { EChartsLineChartSpecClient } from './OnChainEChartsLineCard';
 import FrostedGrainBackdrop from './FrostedGrainBackdrop';
+import { useResetIsolationBoundary } from '../providers';
+import { useSessionStore } from '../lib/sessionStore';
+import {
+  useIsolatedAgentPortfolioQuery,
+  useIsolatedVaultPoliciesQuery,
+  useIsolatedVoicePersonaQuery,
+  useIsolatedWalletBalanceQuery,
+} from '../lib/useIsolatedQueries';
 import {
   clearUserWorkspaceSnapshots,
   isValidDrawerId,
@@ -276,6 +285,7 @@ interface ChatMessage {
   timestamp?: string;
   steps?: ToolStep[];
   receipts?: ExecutionReceipt[];
+  charts?: EChartsLineChartSpecClient[];
   animateReveal?: boolean;
   fromLiveTool?: boolean;
 }
@@ -685,8 +695,10 @@ const ComposerBar = React.memo(function ComposerBar({
   isMobile = false,
   isSessionReady,
   isLiveActive,
+  isStartingMic,
   isStandbyWake,
   isLiveConnecting,
+  liveError = null,
   aiState = 'idle',
   interactionLevel = 0,
   orbPaused = false,
@@ -702,8 +714,10 @@ const ComposerBar = React.memo(function ComposerBar({
   isMobile?: boolean;
   isSessionReady?: boolean;
   isLiveActive?: boolean;
+  isStartingMic?: boolean;
   isStandbyWake?: boolean;
   isLiveConnecting?: boolean;
+  liveError?: string | null;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
   interactionLevel?: number;
   orbPaused?: boolean;
@@ -1349,99 +1363,177 @@ const ComposerBar = React.memo(function ComposerBar({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0 }}>
           {(() => {
-            const connecting = Boolean(isLiveConnecting);
-            const showDuplexOrb = Boolean(!connecting && isLiveActive);
+            const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
+            const showDuplexOrb = Boolean(isLiveActive || isStartingMic);
+            const livePillLabel = isStartingMic
+              ? 'Starting Live Duplex…'
+              : aiState === 'speaking'
+                ? 'Live Duplex • Speaking'
+                : aiState === 'thinking'
+                  ? 'Live Duplex • Thinking'
+                  : 'Live Duplex • Listening';
+
             return (
-              <button
-                type="button"
-                disabled={connecting}
-                aria-disabled={connecting}
-                onClick={() => {
-                  if (connecting) return;
-                  onStartVoice();
-                }}
-                className="luma-composer-mic-btn"
-                style={{
-                  width: 48,
-                  height: 48,
-                  padding: 0,
-                  borderRadius: '50%',
-                  background: showDuplexOrb
-                    ? 'rgba(255, 247, 237, 0.05)'
-                    : connecting
-                      ? 'rgba(255, 255, 255, 0.06)'
-                      : canSendComposer
-                        ? 'rgba(255, 255, 255, 0.09)'
-                        : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-                  border: showDuplexOrb
-                    ? '1px solid rgba(255, 214, 165, 0.26)'
-                    : connecting
-                      ? '1px solid rgba(255, 214, 165, 0.18)'
-                      : canSendComposer
-                        ? '1px solid rgba(255, 214, 165, 0.26)'
-                        : '1px solid rgba(255, 214, 165, 0.55)',
-                  boxShadow: showDuplexOrb
-                    ? 'none'
-                    : !canSendComposer && !connecting
-                      ? '0 0 24px rgba(255, 122, 0, 0.58)'
-                      : 'none',
-                  color: connecting ? 'rgba(255, 247, 237, 0.55)' : '#ffffff',
-                  opacity: connecting ? 0.46 : 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: connecting ? 'not-allowed' : 'pointer',
-                  pointerEvents: connecting ? 'none' : 'auto',
-                  flexShrink: 0,
-                  position: 'relative',
-                  overflow: showDuplexOrb ? 'visible' : 'hidden',
-                  transition:
-                    'background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, opacity 0.18s ease',
-                }}
-                title={
-                  connecting
-                    ? 'Connecting Gemini Live… (microphone disabled while connecting)'
-                    : showDuplexOrb
-                      ? 'Live Duplex Active — Click Orb to Turn Off Mic'
-                      : isSessionReady
-                        ? 'Gemini Live Connected — Click Mic to Start Live Duplex Voice'
-                        : isStandbyWake
-                          ? 'Standby — Click Mic to Speak'
-                          : 'Start Gemini Live Voice'
-                }
-              >
+              <>
                 {showDuplexOrb ? (
-                  <span
-                    aria-hidden="true"
+                  <button
+                    type="button"
+                    onClick={onStartVoice}
+                    title="Click to turn off Live Duplex microphone"
                     style={{
-                      width: 42,
-                      height: 42,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      padding: isMobile ? '5px 9px' : '5px 12px',
+                      borderRadius: 999,
+                      background:
+                        'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(255, 148, 41, 0.18) 100%)',
+                      border: '1px solid rgba(52, 211, 153, 0.42)',
+                      color: '#ecfdf5',
+                      fontSize: isMobile ? 10.5 : 11,
+                      fontWeight: 600,
+                      letterSpacing: '0.02em',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      boxShadow: '0 0 18px rgba(16, 185, 129, 0.22)',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        background: aiState === 'speaking' ? '#fb923c' : '#34d399',
+                        boxShadow:
+                          aiState === 'speaking'
+                            ? '0 0 10px rgba(251, 146, 60, 0.95)'
+                            : '0 0 10px rgba(52, 211, 153, 0.95)',
+                        animation: 'spatialPulseDot 1.2s ease-in-out infinite',
+                      }}
+                    />
+                    <span>{isMobile ? 'Live Duplex' : livePillLabel}</span>
+                  </button>
+                ) : liveError ? (
+                  <span
+                    title={liveError}
+                    style={{
+                      fontSize: 10.5,
+                      color: '#fda4af',
+                      background: 'rgba(244, 63, 94, 0.14)',
+                      border: '1px solid rgba(244, 63, 94, 0.34)',
+                      borderRadius: 999,
+                      padding: '4px 10px',
+                      maxWidth: isMobile ? 150 : 240,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {liveError}
+                  </span>
+                ) : null}
+
+                <button
+                  type="button"
+                  disabled={prewarming}
+                  aria-disabled={prewarming}
+                  aria-pressed={showDuplexOrb}
+                  onClick={() => {
+                    if (prewarming) return;
+                    onStartVoice();
+                  }}
+                  className="luma-composer-mic-btn"
+                  style={{
+                    width: 48,
+                    height: 48,
+                    padding: 0,
+                    borderRadius: '50%',
+                    background: showDuplexOrb
+                      ? 'radial-gradient(circle, rgba(99, 102, 241, 0.16) 0%, rgba(255, 110, 32, 0.14) 58%, rgba(12, 7, 4, 0.88) 100%)'
+                      : prewarming
+                        ? 'rgba(255, 255, 255, 0.06)'
+                        : canSendComposer
+                          ? 'rgba(255, 255, 255, 0.09)'
+                          : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                    border: showDuplexOrb
+                      ? '1px solid rgba(253, 186, 116, 0.45)'
+                      : prewarming
+                        ? '1px solid rgba(255, 214, 165, 0.18)'
+                        : canSendComposer
+                          ? '1px solid rgba(255, 214, 165, 0.26)'
+                          : '1px solid rgba(255, 214, 165, 0.55)',
+                    boxShadow: showDuplexOrb
+                      ? '0 0 12px rgba(255, 148, 41, 0.24)'
+                      : !canSendComposer && !prewarming
+                        ? '0 0 24px rgba(255, 122, 0, 0.58)'
+                        : 'none',
+                    color: prewarming ? 'rgba(255, 247, 237, 0.55)' : '#ffffff',
+                    opacity: prewarming ? 0.46 : 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: prewarming ? 'not-allowed' : 'pointer',
+                    pointerEvents: prewarming ? 'none' : 'auto',
+                    flexShrink: 0,
+                    position: 'relative',
+                    overflow: 'hidden',
+                    transition:
+                      'background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, opacity 0.18s ease',
+                  }}
+                  title={
+                    prewarming
+                      ? 'Connecting Gemini Live… (microphone disabled while connecting)'
+                      : showDuplexOrb
+                        ? 'Live Duplex Active — Click 3D Orb to Turn Off Mic'
+                        : isSessionReady
+                          ? 'Gemini Live Connected — Click Mic to Start Live Duplex Voice'
+                          : isStandbyWake
+                            ? 'Standby — Click Mic to Speak'
+                            : 'Start Gemini Live Voice'
+                  }
+                >
+                  {/* Pre-mounted compact 32px 3D Duplex Orb cleanly inset inside the 48px button */}
+                  <span
+                    aria-hidden={!showDuplexOrb}
+                    style={{
+                      position: 'absolute',
+                      width: 32,
+                      height: 32,
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       pointerEvents: 'none',
+                      opacity: showDuplexOrb ? 1 : 0,
+                      transform: showDuplexOrb ? 'scale(1)' : 'scale(0.68)',
+                      transition: 'opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
                     }}
                   >
                     <RustThreeOrb
-                      aiState={aiState}
+                      aiState={isStartingMic ? 'thinking' : aiState}
                       audioLevel={interactionLevel}
-                      size={42}
+                      size={32}
                       keepSphereVisible={true}
-                      paused={orbPaused}
+                      paused={!showDuplexOrb || orbPaused}
                     />
                   </span>
-                ) : (
+
+                  {/* Mic icon shown whenever Live Duplex is OFF */}
                   <span
                     className="material-symbols-rounded"
                     style={{
                       fontSize: 25,
                       fontVariationSettings: "'OPSZ' 24, 'wght' 500",
+                      opacity: showDuplexOrb ? 0 : 1,
+                      transform: showDuplexOrb ? 'scale(0.6)' : 'scale(1)',
+                      transition: 'opacity 0.18s ease, transform 0.2s ease',
+                      pointerEvents: 'none',
                     }}
                   >
                     mic
                   </span>
-                )}
-              </button>
+                </button>
+              </>
             );
           })()}
 
@@ -1563,8 +1655,15 @@ export default function TransactStudio({
   initialView?: 'hub' | 'voice' | 'chat' | 'settings';
 }) {
   const router = useRouter();
+  const resetIsolationBoundary = useResetIsolationBoundary();
+  const sessionStoreUserId = useSessionStore((s) => s.userId);
+  const sessionStoreSessionId = useSessionStore((s) => s.sessionId);
+  const bindSessionPrincipal = useSessionStore((s) => s.bindPrincipal);
+  const patchStudioStore = useSessionStore((s) => s.patchStudio);
+  const patchSettingsStore = useSessionStore((s) => s.patchSettings);
+
   const initialStoredUserKey =
-    typeof window !== 'undefined' ? resolveWorkspaceUserKey(getStoredGoogleSession()) : 'default';
+    typeof window !== 'undefined' ? resolveWorkspaceUserKey(getStoredGoogleSession()) : null;
   const initialStudioSnap =
     typeof window !== 'undefined' ? loadStudioWorkspace(initialStoredUserKey) : null;
   const initialSettingsSnap =
@@ -2206,10 +2305,19 @@ export default function TransactStudio({
               r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))
           )
         : undefined;
+      const validCharts = Array.isArray(m.charts)
+        ? m.charts.filter(
+            (c) =>
+              c &&
+              c.kind === 'echarts_line_chart' &&
+              (Array.isArray(c.series) || Array.isArray(c.ohlcData))
+          )
+        : undefined;
       return {
         ...m,
         timestamp: m.timestamp || recTime,
         receipts: txOnlyReceipts && txOnlyReceipts.length > 0 ? txOnlyReceipts : undefined,
+        charts: validCharts && validCharts.length > 0 ? validCharts : undefined,
         animateReveal: false,
       };
     });
@@ -2231,6 +2339,76 @@ export default function TransactStudio({
     () => resolveWorkspaceUserKey(authSession),
     [authSession?.gmail, authSession?.iwalletIdentityId, authSession?.passkeyAddress]
   );
+
+  // Bind authenticated principal into per-tab Context Zustand store & drive [userId, sessionId]-keyed TanStack Queries
+  useEffect(() => {
+    bindSessionPrincipal(workspaceUserKey);
+  }, [bindSessionPrincipal, workspaceUserKey]);
+
+  const isolatedBalanceQuery = useIsolatedWalletBalanceQuery(
+    sessionStoreUserId,
+    sessionStoreSessionId,
+    verifiedIdentityId
+  );
+  const isolatedPortfolioQuery = useIsolatedAgentPortfolioQuery(
+    sessionStoreUserId,
+    sessionStoreSessionId,
+    verifiedIdentityId
+  );
+  const isolatedPoliciesQuery = useIsolatedVaultPoliciesQuery(
+    sessionStoreUserId,
+    sessionStoreSessionId,
+    verifiedIdentityId,
+    isSettingsView
+  );
+  const isolatedPersonaQuery = useIsolatedVoicePersonaQuery(
+    sessionStoreUserId,
+    sessionStoreSessionId
+  );
+
+  useEffect(() => {
+    if (isolatedBalanceQuery.data?.onChainVerified) {
+      setOnChainIWallet(isolatedBalanceQuery.data);
+      setWalletSuiBalance(isolatedBalanceQuery.data.formattedSui);
+    }
+  }, [isolatedBalanceQuery.data]);
+
+  useEffect(() => {
+    if (isolatedPortfolioQuery.data?.ok) {
+      setAgentPortfolio(isolatedPortfolioQuery.data);
+    }
+  }, [isolatedPortfolioQuery.data]);
+
+  useEffect(() => {
+    if (isolatedPoliciesQuery.data) {
+      if (Array.isArray(isolatedPoliciesQuery.data.holdings)) {
+        setProfileHoldings(isolatedPoliciesQuery.data.holdings);
+      }
+      if (Array.isArray(isolatedPoliciesQuery.data.coinPolicies)) {
+        setCoinPolicies(isolatedPoliciesQuery.data.coinPolicies);
+      }
+    }
+  }, [isolatedPoliciesQuery.data]);
+
+  useEffect(() => {
+    const p = isolatedPersonaQuery.data;
+    if (p && p.voiceName) {
+      setVoicePersona((prev) =>
+        prev.voiceName === p.voiceName &&
+        prev.diction === p.diction &&
+        prev.accentLocale === p.accentLocale &&
+        prev.customPersona === String(p.customPersona || '')
+          ? prev
+          : {
+              gender: p.gender === 'masculine' ? 'masculine' : 'feminine',
+              voiceName: p.voiceName as UserVoicePersonaClient['voiceName'],
+              diction: (p.diction as DictionStyleChoice) || 'conversational',
+              accentLocale: (p.accentLocale as AccentLocaleChoice) || 'en-US',
+              customPersona: String(p.customPersona || ''),
+            }
+      );
+    }
+  }, [isolatedPersonaQuery.data]);
 
   const handleComposerDraftChange = useCallback(
     (draft: string) => {
@@ -2316,7 +2494,7 @@ export default function TransactStudio({
 
   // Hydrate per-user Studio & Settings workspace snapshots whenever user identity resolves
   useEffect(() => {
-    if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    if (typeof window === 'undefined' || !authChecked || !authSession || !workspaceUserKey) return;
     if (hydratedWorkspaceKeyRef.current === workspaceUserKey) return;
     hydratedWorkspaceKeyRef.current = workspaceUserKey;
 
@@ -2479,27 +2657,39 @@ export default function TransactStudio({
   }, [flushAllWorkspaceState]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !authChecked || !authSession) return;
+    if (typeof window === 'undefined' || !authChecked || !authSession || !workspaceUserKey) return;
+    patchStudioStore({
+      composerDraft: composerDraftRef.current,
+      activeDrawer,
+      marketDrawerView,
+      selectedTokenSymbol,
+      onlyMyAddress,
+      walletTab,
+    });
+    patchSettingsStore({
+      settingsTab,
+      selectedPolicyCoinType,
+      lumaVolume,
+      ttsEnabled,
+      autoProveInBrowser,
+    });
     if (sessionStorageHydratedRef.current) return;
-    const savedVol = sessionStorage.getItem('iwallet_luma_volume');
-    if (savedVol) setLumaVolume(Number(savedVol) || 54);
     try {
+      // Purge legacy unscoped sessionStorage keys so multi-account tabs never share transcripts
       sessionStorage.removeItem('iwallet_latest_receipt');
+      sessionStorage.removeItem('iwallet_messages');
+      sessionStorage.removeItem('iwallet_luma_volume');
       setLatestReceipt(null);
       if (isValidPasskeyCredential(authSession) && authSession.iwalletIdentityId) {
-        const savedMsgs =
-          sessionStorage.getItem('iwallet_messages') ||
-          JSON.stringify(loadStudioWorkspace(workspaceUserKey)?.messages || []);
-        if (savedMsgs) {
-          const parsed = JSON.parse(savedMsgs);
-          const cleaned = sanitizeHydratedMessages(parsed);
+        const savedMsgs = loadStudioWorkspace(workspaceUserKey)?.messages;
+        if (Array.isArray(savedMsgs) && savedMsgs.length > 0) {
+          const cleaned = sanitizeHydratedMessages(savedMsgs);
           if (cleaned.length > 0) {
             setMessages((prev) => (prev.length > 0 ? prev : cleaned));
           }
         }
       } else {
         setMessages([]);
-        sessionStorage.removeItem('iwallet_messages');
       }
     } catch {
       // ignore
@@ -2516,17 +2706,23 @@ export default function TransactStudio({
       sessionStorage.removeItem('iwallet_auto_voice');
       setTimeout(() => void handleVoiceTrigger(), 250);
     }
-  }, [authChecked, authSession, workspaceUserKey]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !sessionStorageHydratedRef.current) return;
-    try {
-      const serializable = messages.map(({ animateReveal: _anim, fromLiveTool: _live, ...rest }) => rest);
-      sessionStorage.setItem('iwallet_messages', JSON.stringify(serializable));
-    } catch {
-      // ignore
-    }
-  }, [messages]);
+  }, [
+    authChecked,
+    authSession,
+    workspaceUserKey,
+    activeDrawer,
+    marketDrawerView,
+    selectedTokenSymbol,
+    onlyMyAddress,
+    walletTab,
+    settingsTab,
+    selectedPolicyCoinType,
+    lumaVolume,
+    ttsEnabled,
+    autoProveInBrowser,
+    patchStudioStore,
+    patchSettingsStore,
+  ]);
 
   // Debounced live Sui Testnet availability check for both initial onboarding and username rename
   useEffect(() => {
@@ -2695,6 +2891,7 @@ export default function TransactStudio({
                   timestamp: merged[idx]!.timestamp || item.timestamp,
                   steps: item.steps?.length ? item.steps : merged[idx]!.steps,
                   receipts: item.receipts?.length ? item.receipts : merged[idx]!.receipts,
+                  charts: item.charts?.length ? item.charts : merged[idx]!.charts,
                 };
                 searchFrom = idx + 1;
               } else {
@@ -2793,8 +2990,28 @@ export default function TransactStudio({
 
     const onSessionUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
+      if (detail && 'session' in detail && detail.session === null) {
+        resetIsolationBoundary();
+        setAuthSession(null);
+        setOnChainIWallet(null);
+        setAgentPortfolio(null);
+        setMessages([]);
+        return;
+      }
       if (detail?.session) {
-        setAuthSession(detail.session);
+        setAuthSession((prev) => {
+          if (
+            prev?.gmail &&
+            detail.session.gmail &&
+            prev.gmail.toLowerCase() !== detail.session.gmail.toLowerCase()
+          ) {
+            resetIsolationBoundary();
+            setOnChainIWallet(null);
+            setAgentPortfolio(null);
+            setMessages([]);
+          }
+          return detail.session;
+        });
         setAuthChecked(true);
       }
       if (detail?.receipt) {
@@ -3311,7 +3528,7 @@ export default function TransactStudio({
       if (res.result?.iwalletIdentityId) {
         const mintedId = String(res.result.iwalletIdentityId);
         setSyncedPolicyId(mintedId);
-        verifyIIdentityOnChain(mintedId).then((chainRes) => {
+        verifyIIdentityOnChain(mintedId, { force: true }).then((chainRes) => {
           if (chainRes?.onChainVerified) {
             setOnChainIWallet(chainRes);
             setWalletSuiBalance(chainRes.formattedSui);
@@ -3368,7 +3585,7 @@ export default function TransactStudio({
       const [holdingsRes] = await Promise.all([
         fetchAccountHoldings().catch(() => null),
         fetchAgentPortfolio(undefined, false),
-        idTarget ? verifyIIdentityOnChain(idTarget).then((c) => c && c.onChainVerified && setOnChainIWallet(c)) : Promise.resolve(),
+        idTarget ? verifyIIdentityOnChain(idTarget, { force: true }).then((c) => c && c.onChainVerified && setOnChainIWallet(c)) : Promise.resolve(),
       ]);
       if (holdingsRes?.holdings) {
         setProfileHoldings(holdingsRes.holdings);
@@ -3392,7 +3609,7 @@ export default function TransactStudio({
           voiceName:
             data.persona.voiceName ||
             (data.persona.gender === 'masculine' ? 'Charon' : 'Aoede'),
-          diction: data.persona.diction || 'conversational',
+          diction: data.persona.dictionStyle || data.persona.diction || 'conversational',
           accentLocale: data.persona.accentLocale || 'en-US',
           customPersona: String(data.persona.customPersona || ''),
         });
@@ -3707,8 +3924,11 @@ export default function TransactStudio({
         passkeySignature,
         resetPasskeyAlso: resetPasskeyOnDelete,
       });
+      clearUserWorkspaceSnapshots(workspaceUserKey);
+      resetIsolationBoundary();
       saveGoogleSession(res.session);
       setAuthSession(res.session);
+      setMessages([]);
       setOnChainIWallet(null);
       setAgentPortfolio(null);
       setSyncedPolicyId('');
@@ -3784,6 +4004,7 @@ export default function TransactStudio({
     sessionStorageHydratedRef.current = false;
     hydratedWorkspaceKeyRef.current = '';
     clearUserWorkspaceSnapshots(workspaceUserKey);
+    resetIsolationBoundary();
     clearGoogleSession();
     setAuthSession(null);
     setOnChainIWallet(null);
@@ -4672,6 +4893,14 @@ export default function TransactStudio({
                 r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
             )
           : [];
+        const charts: EChartsLineChartSpecClient[] = Array.isArray(data.charts)
+          ? data.charts.filter(
+              (c: EChartsLineChartSpecClient) =>
+                c &&
+                c.kind === 'echarts_line_chart' &&
+                (Array.isArray(c.series) || Array.isArray(c.ohlcData))
+            )
+          : [];
 
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
@@ -4689,6 +4918,7 @@ export default function TransactStudio({
             timestamp: formatTurnClockTime(),
             steps: data.steps || [],
             receipts: recs.length > 0 ? recs : undefined,
+            charts: charts.length > 0 ? charts : undefined,
             animateReveal: true,
           },
         ]);
@@ -4921,10 +5151,6 @@ export default function TransactStudio({
   const handsFreeReady = Boolean(
     authChecked &&
       authSession &&
-      hasVerifiedPasskey &&
-      authSession.iwalletIdentityId &&
-      authSession.iwalletSuinsName &&
-      authSession.agentCallName &&
       !isSettingsView &&
       !editingAgentVoiceModal &&
       !deleteAgentModalOpen
@@ -4955,6 +5181,7 @@ export default function TransactStudio({
     liveAvailable,
     isSessionReady,
     isLiveActive,
+    isStartingMic,
     isStandbyWake,
     isConnecting: isLiveConnecting,
     isMuted: isLiveMuted,
@@ -5024,6 +5251,14 @@ export default function TransactStudio({
               r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
           )
         : [];
+      const charts: EChartsLineChartSpecClient[] = Array.isArray(payload.charts)
+        ? payload.charts.filter(
+            (c: EChartsLineChartSpecClient) =>
+              c &&
+              c.kind === 'echarts_line_chart' &&
+              (Array.isArray(c.series) || Array.isArray(c.ohlcData))
+          )
+        : [];
 
       if (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) {
         enqueuePendingZkIntents(payload.pendingZkIntents);
@@ -5034,7 +5269,7 @@ export default function TransactStudio({
         setPendingConfirmation(null);
       }
 
-      if (recs.length > 0 || (payload.steps && payload.steps.length > 0)) {
+      if (recs.length > 0 || charts.length > 0 || (payload.steps && payload.steps.length > 0)) {
         setMessages((prev) => [
           ...prev,
           {
@@ -5043,6 +5278,7 @@ export default function TransactStudio({
             timestamp: formatTurnClockTime(),
             steps: payload.steps || [],
             receipts: recs.length > 0 ? recs : undefined,
+            charts: charts.length > 0 ? charts : undefined,
             animateReveal: true,
             fromLiveTool: true,
           },
@@ -5104,7 +5340,7 @@ export default function TransactStudio({
         setVoicePersona({
           gender: data.persona.gender === 'masculine' ? 'masculine' : 'feminine',
           voiceName: data.persona.voiceName || voicePersona.voiceName,
-          diction: data.persona.diction || voicePersona.diction,
+          diction: data.persona.dictionStyle || data.persona.diction || voicePersona.diction,
           accentLocale: data.persona.accentLocale || voicePersona.accentLocale,
           customPersona: String(data.persona.customPersona || ''),
         });
@@ -5128,14 +5364,14 @@ export default function TransactStudio({
 
   // Clicking the Mic starts real-time duplex audio; clicking the 3D Orb turns the mic feed OFF
   async function handleVoiceTrigger() {
-    if (isLiveActive) {
+    if (isLiveActive || isStartingMic) {
       stopLiveSession({
         closeSocket: false,
         statusMessage: 'Mic turned off — tap the mic button whenever you want to speak',
       });
       return;
     }
-    if (isLiveConnecting) {
+    if (isLiveConnecting && !isSessionReady) {
       return;
     }
     const ok = await startLiveSession();
@@ -7752,8 +7988,10 @@ export default function TransactStudio({
             isMobile={isMobile}
             isSessionReady={isSessionReady}
             isLiveActive={isLiveActive}
+            isStartingMic={isStartingMic}
             isStandbyWake={isStandbyWake}
             isLiveConnecting={isLiveConnecting}
+            liveError={liveError}
             aiState={aiState}
             interactionLevel={interactionLevel}
             orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}

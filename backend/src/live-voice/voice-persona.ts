@@ -163,10 +163,12 @@ export function normalizeUserVoicePersona(
 
   const finalVoice = matchedVoice || defaultOption;
 
-  const rawDiction = String(raw?.dictionStyle || '').trim().toLowerCase();
+  const rawDiction = String(raw?.dictionStyle || raw?.diction || '').trim().toLowerCase();
   const matchedDiction =
     DICTION_STYLES.find(
-      (d) => d.id === rawDiction || d.label.toLowerCase().includes(rawDiction)
+      (d) =>
+        d.id === rawDiction ||
+        (rawDiction.length > 0 && d.label.toLowerCase().includes(rawDiction))
     ) || DICTION_STYLES[0]!;
 
   const rawAccent = String(raw?.accentLocale || '').trim();
@@ -174,7 +176,7 @@ export function normalizeUserVoicePersona(
     ACCENT_LOCALES.find(
       (a) =>
         a.id.toLowerCase() === rawAccent.toLowerCase() ||
-        a.label.toLowerCase().includes(rawAccent.toLowerCase())
+        (rawAccent.length > 0 && a.label.toLowerCase().includes(rawAccent.toLowerCase()))
     ) || ACCENT_LOCALES[0]!;
 
   return {

@@ -12,26 +12,29 @@ BACKEND_LOG="$STATE_DIR/backend.log"
 FRONTEND_LOG="$STATE_DIR/frontend.log"
 
 MODE="foreground"
-case "${1:-}" in
-  --background|-b) MODE="background" ;;
-  --stop|stop) MODE="stop" ;;
-  --status|status) MODE="status" ;;
-  --help|-h)
-    cat <<'EOF'
+FORCE_KILL=0
+for arg in "$@"; do
+  case "$arg" in
+    --background|-b) MODE="background" ;;
+    --stop|stop) MODE="stop" ;;
+    --status|status) MODE="status" ;;
+    --force|-f) FORCE_KILL=1 ;;
+    --help|-h)
+      cat <<'EOF'
 Usage: ./scripts/dev-local.sh [option]
   (default)         Run backend (:3001) and frontend (:3000) in foreground (Ctrl+C stops both)
-  --background, -b  Start both servers in the background and wait until healthy
+  --background, -b  Start managed servers in the background (reuses healthy external terminals)
   --status, status  Show local server process and HTTP health status
-  --stop, stop      Stop running local backend and frontend servers
+  --stop, stop      Stop managed local backend and frontend servers (add --force to kill external port owners)
 EOF
-    exit 0
-    ;;
-  "") ;;
-  *)
-    echo "Unknown option: $1" >&2
-    exit 1
-    ;;
-esac
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
 
 kill_pid_group() {
   local pid_file="$1"
@@ -57,11 +60,11 @@ kill_pid_group() {
 stop_servers() {
   kill_pid_group "$FRONTEND_PID_FILE"
   kill_pid_group "$BACKEND_PID_FILE"
-  if command -v fuser >/dev/null 2>&1; then
+  if [[ "${FORCE_KILL:-0}" == "1" ]] && command -v fuser >/dev/null 2>&1; then
     fuser -k -TERM 3000/tcp >/dev/null 2>&1 || true
     fuser -k -TERM 3001/tcp >/dev/null 2>&1 || true
   fi
-  echo "Stopped local iWallet backend (:3001) and frontend (:3000)."
+  echo "Stopped managed local iWallet backend (:3001) and frontend (:3000)."
 }
 
 check_status() {
@@ -109,13 +112,23 @@ fi
 
 stop_servers >/dev/null 2>&1 || true
 
-echo "Starting local iWallet backend (http://localhost:3001)..."
-setsid pnpm --dir "$ROOT_DIR/backend" run dev </dev/null >"$BACKEND_LOG" 2>&1 &
-echo $! > "$BACKEND_PID_FILE"
+existing_b_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
+if [[ "$existing_b_http" == "200" ]]; then
+  echo "Reusing existing healthy iWallet backend on http://localhost:3001 (external terminal)."
+else
+  echo "Starting local iWallet backend (http://localhost:3001)..."
+  setsid pnpm --dir "$ROOT_DIR/backend" run dev </dev/null >"$BACKEND_LOG" 2>&1 &
+  echo $! > "$BACKEND_PID_FILE"
+fi
 
-echo "Starting local iWallet frontend (http://localhost:3000)..."
-setsid pnpm --dir "$ROOT_DIR/frontend" run dev </dev/null >"$FRONTEND_LOG" 2>&1 &
-echo $! > "$FRONTEND_PID_FILE"
+existing_f_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
+if [[ "$existing_f_http" == "200" ]]; then
+  echo "Reusing existing healthy iWallet frontend on http://localhost:3000 (external terminal)."
+else
+  echo "Starting local iWallet frontend (http://localhost:3000)..."
+  setsid pnpm --dir "$ROOT_DIR/frontend" run dev </dev/null >"$FRONTEND_LOG" 2>&1 &
+  echo $! > "$FRONTEND_PID_FILE"
+fi
 
 if [[ "$MODE" == "foreground" ]]; then
   trap 'echo ""; stop_servers; exit 0' INT TERM EXIT

@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ensureBackendSessionToken } from './backendFetch';
+import { ensureBackendSessionToken, hasActiveGoogleAuthSession } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
+import { getOrCreateTabSessionId } from './sessionStore';
 import type { ActiveHistoryContextPayload, HistoryFilterTab } from './historyVoiceCommands';
 import type { WakeWordIdentity } from './wakeWordMatcher';
 
@@ -81,6 +82,20 @@ function base64ToInt16Array(b64: string): Int16Array {
 
 function resolveLiveWebSocketBaseUrl(): string {
   const httpBase = getBackendBaseUrl().replace(/\/$/, '');
+  if (typeof window !== 'undefined') {
+    try {
+      const u = new URL(httpBase);
+      if (
+        (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      ) {
+        u.hostname = window.location.hostname;
+        return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`;
+      }
+    } catch {
+      // fallback below
+    }
+  }
   if (httpBase.startsWith('https://')) {
     return `wss://${httpBase.slice('https://'.length)}`;
   }
@@ -95,6 +110,7 @@ export interface LiveTurnArtifactsPayload {
   reply: string;
   steps?: any[];
   receipts?: any[];
+  charts?: any[];
   policyId?: string;
   pendingDeposit?: {
     asset: string;
@@ -137,6 +153,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const [liveAvailable, setLiveAvailable] = useState<boolean | null>(null);
   const [isSessionReady, setIsSessionReady] = useState(false);
   const [isLiveActive, setIsLiveActive] = useState(false);
+  const [isStartingMic, setIsStartingMic] = useState(false);
   const [isStandbyWake, setIsStandbyWake] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -168,6 +185,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   isSessionReadyRef.current = isSessionReady;
   isLiveActiveRef.current = isLiveActive;
 
+  const backendReachableRef = useRef<boolean>(true);
+
   // Check backend Gemini Live availability on mount
   const refreshLiveStatus = useCallback(async (): Promise<boolean> => {
     try {
@@ -175,14 +194,17 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         cache: 'no-store',
       });
       if (!res.ok) {
+        backendReachableRef.current = false;
         setLiveAvailable(false);
         return false;
       }
+      backendReachableRef.current = true;
       const data = await res.json();
       const avail = Boolean(data?.available);
       setLiveAvailable(avail);
       return avail;
     } catch {
+      backendReachableRef.current = false;
       setLiveAvailable(false);
       return false;
     }
@@ -401,6 +423,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
       isLiveActiveRef.current = false;
       setIsLiveActive(false);
+      setIsStartingMic(false);
       setIsStandbyWake(false);
       setIsMuted(false);
       setMicLevel(undefined);
@@ -468,14 +491,18 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         const avail = liveAvailable ? true : await refreshLiveStatus();
         if (!avail) {
           if (!connectOpts?.silentErrors) {
-            setLiveError('Set GEMINI_API_KEY in backend/.env to use Gemini Live voice.');
+            setLiveError(
+              backendReachableRef.current === false
+                ? 'Backend (:3001) is starting or offline — start backend to use Gemini Live voice.'
+                : 'Set GEMINI_API_KEY in backend/.env to use Gemini Live voice.'
+            );
           }
           return false;
         }
 
         const backendOrigin = new URL(getBackendBaseUrl()).origin;
         const token = await ensureBackendSessionToken(backendOrigin);
-        if (!token) {
+        if (!token && !hasActiveGoogleAuthSession()) {
           if (!connectOpts?.silentErrors) {
             setLiveError('Sign in first to start Gemini Live voice.');
           }
@@ -489,7 +516,12 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         optsRef.current.onAiStateChange('idle');
         optsRef.current.onStatusText('Connecting Gemini Live voice agent…');
 
-        const wsUrl = `${resolveLiveWebSocketBaseUrl()}/ws/live-voice?token=${encodeURIComponent(token)}`;
+        const tabSessionId = getOrCreateTabSessionId();
+        const wsQs = new URLSearchParams({ sessionId: tabSessionId });
+        if (token) {
+          wsQs.set('token', token);
+        }
+        const wsUrl = `${resolveLiveWebSocketBaseUrl()}/ws/live-voice?${wsQs.toString()}`;
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
@@ -676,6 +708,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
       setLiveError(null);
       setIsStandbyWake(false);
+      setIsStartingMic(true);
+      optsRef.current.onAiStateChange('listening');
+      optsRef.current.onStatusText('Starting Live Duplex Audio…');
 
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -739,12 +774,13 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         lastActivityAtRef.current = Date.now();
         isLiveActiveRef.current = true;
         setIsLiveActive(true);
+        setIsStartingMic(false);
         setIsConnecting(false);
         setIsMuted(false);
         setMicLevel(0);
         optsRef.current.onAiStateChange('listening');
         optsRef.current.onStatusText(
-          'Live Voice Active — speak naturally anytime (click Orb to turn mic off)'
+          'Gemini Live Active — speak naturally anytime (click Orb to turn mic off)'
         );
 
         workletNode.port.onmessage = (evt: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
@@ -853,6 +889,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     liveAvailable,
     isSessionReady,
     isLiveActive,
+    isStartingMic,
     isStandbyWake,
     isConnecting,
     isMuted,

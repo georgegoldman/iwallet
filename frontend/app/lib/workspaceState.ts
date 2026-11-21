@@ -60,9 +60,10 @@ export interface SettingsWorkspaceSnapshot {
   updatedAt?: number;
 }
 
-const STUDIO_KEY_PREFIX = 'iwallet_studio_workspace_v1:';
-const SETTINGS_KEY_PREFIX = 'iwallet_settings_workspace_v1:';
-const LAST_ACTIVE_USER_KEY = 'iwallet_last_workspace_user_v1';
+const NAMESPACED_UI_PREFIX = 'iwallet:ui:';
+const LEGACY_STUDIO_PREFIX = 'iwallet_studio_workspace_v1:';
+const LEGACY_SETTINGS_PREFIX = 'iwallet_settings_workspace_v1:';
+const LEGACY_LAST_USER_KEY = 'iwallet_last_workspace_user_v1';
 
 const VALID_SETTINGS_TABS = new Set<PersistedSettingsTab>([
   'profile',
@@ -83,45 +84,67 @@ const VALID_DRAWERS = new Set<PersistedDrawerId>([
 
 const VALID_MARKET_VIEWS = new Set<PersistedMarketView>(['tokens', 'nfts', 'curves']);
 
+const SENSITIVE_VALUE_RE =
+  /\b(?:suiprivkey1[0-9a-z]{30,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}|zk_secret|passphrase)\b/i;
+
+function sanitizeUserId(raw?: string | null): string | null {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._:-]/g, '');
+  if (!clean || clean === 'default' || clean === 'anon' || clean === 'anonymous') {
+    return null;
+  }
+  return clean.slice(0, 96);
+}
+
+/**
+ * Purges legacy unscoped browser storage keys (`iwallet_messages`, `iwallet_luma_volume`,
+ * `iwallet_studio_workspace_v1:default`, etc.) so shared storage never holds unscoped state.
+ */
+export function purgeLegacyUnscopedUiStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem('iwallet_messages');
+    window.sessionStorage.removeItem('iwallet_latest_receipt');
+    window.sessionStorage.removeItem('iwallet_luma_volume');
+    window.localStorage.removeItem(LEGACY_LAST_USER_KEY);
+    window.localStorage.removeItem(`${LEGACY_STUDIO_PREFIX}default`);
+    window.localStorage.removeItem(`${LEGACY_SETTINGS_PREFIX}default`);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Resolves the canonical authenticated `userId` namespace key.
+ * Returns `null` when unauthenticated — NEVER falls back to `'default'` or shared storage.
+ */
 export function resolveWorkspaceUserKey(
   session?: {
+    googleSub?: string | null;
     gmail?: string | null;
     iwalletIdentityId?: string | null;
     passkeyAddress?: string | null;
   } | null
-): string {
-  const explicit = (
-    session?.gmail ||
-    session?.iwalletIdentityId ||
-    session?.passkeyAddress ||
-    ''
-  )
-    .trim()
-    .toLowerCase();
-
-  if (explicit) {
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(LAST_ACTIVE_USER_KEY, explicit);
-      } catch {
-        // ignore storage quota errors
-      }
-    }
-    return explicit;
-  }
-
-  if (typeof window !== 'undefined') {
+): string | null {
+  purgeLegacyUnscopedUiStorage();
+  if (!session) return null;
+  const candidate =
+    session.gmail ||
+    session.googleSub ||
+    session.passkeyAddress ||
+    session.iwalletIdentityId ||
+    '';
+  const userId = sanitizeUserId(candidate);
+  if (userId && typeof window !== 'undefined') {
     try {
-      const remembered = (window.localStorage.getItem(LAST_ACTIVE_USER_KEY) || '')
-        .trim()
-        .toLowerCase();
-      if (remembered) return remembered;
+      window.sessionStorage.setItem('iwallet:active_user_id', userId);
     } catch {
       // ignore
     }
   }
-
-  return 'default';
+  return userId;
 }
 
 export function isValidSettingsTab(raw: unknown): raw is PersistedSettingsTab {
@@ -160,11 +183,22 @@ export function syncSettingsTabToUrl(tab: PersistedSettingsTab): void {
   }
 }
 
-export function loadStudioWorkspace(userKey: string): StudioWorkspaceSnapshot | null {
+function buildStudioKey(userId: string): string {
+  return `${NAMESPACED_UI_PREFIX}${userId}:studio`;
+}
+
+function buildSettingsKey(userId: string): string {
+  return `${NAMESPACED_UI_PREFIX}${userId}:settings`;
+}
+
+export function loadStudioWorkspace(userKey?: string | null): StudioWorkspaceSnapshot | null {
   if (typeof window === 'undefined') return null;
-  const normalized = (userKey || 'default').trim().toLowerCase() || 'default';
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return null;
   try {
-    const raw = window.localStorage.getItem(`${STUDIO_KEY_PREFIX}${normalized}`);
+    const raw =
+      window.localStorage.getItem(buildStudioKey(userId)) ||
+      window.localStorage.getItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as StudioWorkspaceSnapshot) : null;
@@ -174,32 +208,42 @@ export function loadStudioWorkspace(userKey: string): StudioWorkspaceSnapshot | 
 }
 
 export function saveStudioWorkspace(
-  userKey: string,
+  userKey: string | null | undefined,
   patch: Partial<StudioWorkspaceSnapshot>
 ): void {
   if (typeof window === 'undefined') return;
-  const normalized = (userKey || 'default').trim().toLowerCase() || 'default';
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
   try {
-    const existing = loadStudioWorkspace(normalized) || {};
+    const existing = loadStudioWorkspace(userId) || {};
+    const safeDraft =
+      patch.composerDraft !== undefined && SENSITIVE_VALUE_RE.test(patch.composerDraft)
+        ? ''
+        : patch.composerDraft;
     const next: StudioWorkspaceSnapshot = {
       ...existing,
       ...patch,
+      ...(safeDraft !== undefined ? { composerDraft: safeDraft } : {}),
       updatedAt: Date.now(),
     };
     if (Array.isArray(next.messages) && next.messages.length > 80) {
       next.messages = next.messages.slice(-80);
     }
-    window.localStorage.setItem(`${STUDIO_KEY_PREFIX}${normalized}`, JSON.stringify(next));
+    window.localStorage.setItem(buildStudioKey(userId), JSON.stringify(next));
+    window.localStorage.removeItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
   } catch {
     // ignore quota errors
   }
 }
 
-export function loadSettingsWorkspace(userKey: string): SettingsWorkspaceSnapshot | null {
+export function loadSettingsWorkspace(userKey?: string | null): SettingsWorkspaceSnapshot | null {
   if (typeof window === 'undefined') return null;
-  const normalized = (userKey || 'default').trim().toLowerCase() || 'default';
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return null;
   try {
-    const raw = window.localStorage.getItem(`${SETTINGS_KEY_PREFIX}${normalized}`);
+    const raw =
+      window.localStorage.getItem(buildSettingsKey(userId)) ||
+      window.localStorage.getItem(`${LEGACY_SETTINGS_PREFIX}${userId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as SettingsWorkspaceSnapshot) : null;
@@ -209,13 +253,14 @@ export function loadSettingsWorkspace(userKey: string): SettingsWorkspaceSnapsho
 }
 
 export function saveSettingsWorkspace(
-  userKey: string,
+  userKey: string | null | undefined,
   patch: Partial<SettingsWorkspaceSnapshot>
 ): void {
   if (typeof window === 'undefined') return;
-  const normalized = (userKey || 'default').trim().toLowerCase() || 'default';
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
   try {
-    const existing = loadSettingsWorkspace(normalized) || {};
+    const existing = loadSettingsWorkspace(userId) || {};
     const mergedMemoryPanel: PersistedMemoryPanelState | undefined =
       patch.memoryPanel !== undefined
         ? {
@@ -229,18 +274,23 @@ export function saveSettingsWorkspace(
       ...(mergedMemoryPanel ? { memoryPanel: mergedMemoryPanel } : {}),
       updatedAt: Date.now(),
     };
-    window.localStorage.setItem(`${SETTINGS_KEY_PREFIX}${normalized}`, JSON.stringify(next));
+    window.localStorage.setItem(buildSettingsKey(userId), JSON.stringify(next));
+    window.localStorage.removeItem(`${LEGACY_SETTINGS_PREFIX}${userId}`);
   } catch {
     // ignore quota errors
   }
 }
 
-export function clearUserWorkspaceSnapshots(userKey: string): void {
+export function clearUserWorkspaceSnapshots(userKey?: string | null): void {
   if (typeof window === 'undefined') return;
-  const normalized = (userKey || 'default').trim().toLowerCase() || 'default';
+  purgeLegacyUnscopedUiStorage();
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
   try {
-    window.localStorage.removeItem(`${STUDIO_KEY_PREFIX}${normalized}`);
-    window.localStorage.removeItem(`${SETTINGS_KEY_PREFIX}${normalized}`);
+    window.localStorage.removeItem(buildStudioKey(userId));
+    window.localStorage.removeItem(buildSettingsKey(userId));
+    window.localStorage.removeItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
+    window.localStorage.removeItem(`${LEGACY_SETTINGS_PREFIX}${userId}`);
   } catch {
     // ignore
   }

@@ -53,7 +53,7 @@ async function bootstrap() {
           isAllowedDevTunnel(origin)
       ),
     methods: 'GET, POST, DELETE, OPTIONS',
-    allowedHeaders: 'Content-Type, Authorization',
+    allowedHeaders: 'Content-Type, Authorization, X-Session-Id',
     credentials: true,
     maxAge: 600,
   });

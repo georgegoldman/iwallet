@@ -152,13 +152,16 @@ export function mergeChatMessagesJson(
       }
     }
 
-    if (matchedIdx >= 0) {
-      const prev = merged[matchedIdx]!;
+    const matchedEntry = matchedIdx >= 0 ? merged[matchedIdx] : undefined;
+    if (matchedIdx >= 0 && matchedEntry) {
       merged[matchedIdx] = {
-        ...prev,
-        timestamp: prev.timestamp || inc.timestamp,
+        ...matchedEntry,
+        timestamp: matchedEntry.timestamp || inc.timestamp,
+        ...(inc.sessionId ? { sessionId: inc.sessionId } : {}),
+        ...(inc.userId ? { userId: inc.userId } : {}),
         ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
         ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
+        ...(Array.isArray(inc.charts) && inc.charts.length > 0 ? { charts: inc.charts } : {}),
       };
       searchFrom = matchedIdx + 1;
     } else {
@@ -166,8 +169,11 @@ export function mergeChatMessagesJson(
         role: incRole,
         text: incText,
         ...(inc.timestamp ? { timestamp: inc.timestamp } : {}),
+        ...(inc.sessionId ? { sessionId: inc.sessionId } : {}),
+        ...(inc.userId ? { userId: inc.userId } : {}),
         ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
         ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
+        ...(Array.isArray(inc.charts) && inc.charts.length > 0 ? { charts: inc.charts } : {}),
       };
       merged.push(cleanEntry);
       searchFrom = merged.length;
@@ -245,11 +251,14 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
 export async function appendChatTurnToUserRecordInDb(params: {
   userAddress?: string | null;
   gmail?: string | null;
+  userId?: string | null;
+  sessionId?: string | null;
   userText: string;
   agentText: string;
   timestamp?: string;
   steps?: Array<Record<string, any>>;
   receipts?: Array<Record<string, any>>;
+  charts?: Array<Record<string, any>>;
 }): Promise<void> {
   const uText = (params.userText || '').trim();
   const aText = (params.agentText || '').trim();
@@ -279,17 +288,24 @@ export async function appendChatTurnToUserRecordInDb(params: {
       )
     : [];
 
+  const partitionMeta = {
+    ...(params.userId ? { userId: String(params.userId).trim().toLowerCase() } : {}),
+    ...(params.sessionId ? { sessionId: String(params.sessionId).trim() } : {}),
+  };
+
   const newEntries: Array<Record<string, any>> = [];
   if (uText) {
-    newEntries.push({ role: 'user', text: uText, timestamp: ts });
+    newEntries.push({ role: 'user', text: uText, timestamp: ts, ...partitionMeta });
   }
   if (aText) {
     newEntries.push({
       role: 'agent',
       text: aText,
       timestamp: ts,
+      ...partitionMeta,
       ...(Array.isArray(params.steps) && params.steps.length > 0 ? { steps: params.steps } : {}),
       ...(txOnlyReceipts.length > 0 ? { receipts: txOnlyReceipts } : {}),
+      ...(Array.isArray(params.charts) && params.charts.length > 0 ? { charts: params.charts } : {}),
     });
   }
 
@@ -297,6 +313,98 @@ export async function appendChatTurnToUserRecordInDb(params: {
     userAddress: targetAddr,
     gmailEmail: mail || rec?.gmail_email || null,
     chatMessagesJson: JSON.stringify(newEntries),
+  });
+}
+
+const SCOPED_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Reads a pending transfer confirmation strictly partitioned by `(userId, sessionId)` in
+ * `user_records.preferences_json.pendingConfirmationsBySession` so `AgentService` stays 100% stateless.
+ */
+export async function getScopedPendingConfirmationFromDb<T extends Record<string, any>>(params: {
+  userId: string;
+  sessionId: string;
+  userAddress?: string | null;
+  gmail?: string | null;
+}): Promise<T | null> {
+  const userId = params.userId?.trim().toLowerCase();
+  const sessionId = params.sessionId?.trim();
+  if (!userId || !sessionId) return null;
+
+  const addr = params.userAddress?.trim().toLowerCase() || '';
+  const mail = params.gmail?.trim().toLowerCase() || '';
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+  if (!rec?.preferences_json) return null;
+
+  const prefs = safeParseJsonObject(rec.preferences_json);
+  const bucket = prefs.pendingConfirmationsBySession;
+  if (!bucket || typeof bucket !== 'object') return null;
+
+  const compositeKey = `${userId}::${sessionId}`;
+  const entry = bucket[compositeKey];
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.expiresAt !== 'number' || entry.expiresAt < Date.now()) {
+    return null;
+  }
+  const { expiresAt: _exp, ...rest } = entry;
+  return rest as T;
+}
+
+export async function saveScopedPendingConfirmationToDb(params: {
+  userId: string;
+  sessionId: string;
+  userAddress?: string | null;
+  gmail?: string | null;
+  pending: Record<string, any> | null;
+}): Promise<void> {
+  const userId = params.userId?.trim().toLowerCase();
+  const sessionId = params.sessionId?.trim();
+  if (!userId || !sessionId) return;
+
+  const addr = params.userAddress?.trim().toLowerCase() || '';
+  const mail = params.gmail?.trim().toLowerCase() || '';
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+
+  const targetAddr = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
+  if (!targetAddr) return;
+
+  const prefs = safeParseJsonObject(rec?.preferences_json);
+  const existingBucket =
+    prefs.pendingConfirmationsBySession && typeof prefs.pendingConfirmationsBySession === 'object'
+      ? { ...prefs.pendingConfirmationsBySession }
+      : {};
+
+  const now = Date.now();
+  for (const [k, val] of Object.entries<any>(existingBucket)) {
+    if (!val || typeof val.expiresAt !== 'number' || val.expiresAt < now) {
+      delete existingBucket[k];
+    }
+  }
+
+  const compositeKey = `${userId}::${sessionId}`;
+  if (params.pending) {
+    existingBucket[compositeKey] = {
+      ...params.pending,
+      expiresAt: now + SCOPED_CONFIRMATION_TTL_MS,
+    };
+  } else {
+    delete existingBucket[compositeKey];
+  }
+
+  const nextPrefs = {
+    ...prefs,
+    pendingConfirmationsBySession: existingBucket,
+  };
+
+  await saveUserRecordToDb({
+    userAddress: targetAddr,
+    gmailEmail: mail || rec?.gmail_email || null,
+    preferencesJson: JSON.stringify(nextPrefs),
   });
 }
 

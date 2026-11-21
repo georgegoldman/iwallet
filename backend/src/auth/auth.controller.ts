@@ -186,6 +186,51 @@ export class AuthController {
     }
   }
 
+  /**
+   * Rehydrates the caller's active session into per-tab JS memory from their `HttpOnly`
+   * `iwallet_session` cookie (or Bearer token) without ever writing raw JWTs to `localStorage`.
+   */
+  @AllowAgent()
+  @Get('session')
+  async session(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const u = requireUser();
+    const existingToken = extractRequestSessionToken({
+      authorization: req.headers.authorization,
+      cookie: req.headers.cookie,
+    });
+
+    if (existingToken && (u.kind === 'agent' || (u.address && u.agentId))) {
+      return {
+        ok: true,
+        token: existingToken,
+        jti: u.sessionJti,
+        expiresAt: new Date(Date.now() + USER_SESSION_SECONDS * 1000).toISOString(),
+        user: {
+          address: u.address || '',
+          gmail: u.gmail || '',
+          sub: u.sub,
+          name: u.name,
+          picture: u.picture,
+          kind: u.kind || 'user',
+          method: u.method || 'google',
+          agentId: u.agentId,
+          agentName: u.agentName,
+        },
+      };
+    }
+
+    const hydrated =
+      u.kind === 'user' && (!u.address || !u.agentId) && u.gmail
+        ? await this.auth.hydrateUnboundUser(u)
+        : u;
+    const issued = await this.auth.issueSessionForUser(hydrated);
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(issued.token, USER_SESSION_SECONDS, isSecureRequest(req))
+    );
+    return { ok: true, ...issued };
+  }
+
   /** Who am I (works for users and agents). */
   @AllowAgent()
   @Get('me')

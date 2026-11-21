@@ -2,7 +2,11 @@ import { fork, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { getAuthPrincipalKey, type AuthUser } from '../../auth/user-context.js';
+import {
+  getAuthPrincipalKey,
+  sanitizeSessionSegment,
+  type AuthUser,
+} from '../../auth/user-context.js';
 import type { McpToolResult } from '../tools/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -22,7 +26,7 @@ interface PendingRequest {
 export interface SessionSubprocess {
   sessionId: string;
   userAddress: string;
-  user: AuthUser;
+  user: Readonly<AuthUser>;
   child: ChildProcess;
   pid: number | null;
   spawnedAt: number;
@@ -33,6 +37,44 @@ export interface SessionSubprocess {
 
 const activeSessions = new Map<string, SessionSubprocess>();
 const spawningSessions = new Map<string, Promise<SessionSubprocess>>();
+
+const ALLOWED_WORKER_ENV_PREFIXES = [
+  'PATH',
+  'HOME',
+  'NODE_',
+  'TSX_',
+  'SUI_',
+  'SUPABASE_',
+  'DATABASE_',
+  'PG',
+  'OPENAI_',
+  'OPENROUTER_',
+  'GEMINI_',
+  'GOOGLE_',
+  'SUINS_',
+  'LAUNCHPAD_',
+  'IWALLET_',
+  'CETUS_',
+  'TRADEPORT_',
+  'SEAL_',
+  'GAS_STATION_',
+  'PORT',
+  'TZ',
+  'LANG',
+];
+
+function buildScopedWorkerEnv(sessionId: string, user: AuthUser): Record<string, string> {
+  const scopedEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v !== 'string') continue;
+    if (ALLOWED_WORKER_ENV_PREFIXES.some((prefix) => k === prefix || k.startsWith(prefix))) {
+      scopedEnv[k] = v;
+    }
+  }
+  scopedEnv.IWALLET_SESSION_ID = sanitizeSessionSegment(sessionId) || sessionId;
+  scopedEnv.IWALLET_SESSION_USER = JSON.stringify(user);
+  return scopedEnv;
+}
 
 function isPidAlive(pid: number | null | undefined): boolean {
   if (!pid || pid <= 0) return false;
@@ -73,16 +115,13 @@ async function spawnSessionSubprocess(
       'Cannot start MCP tool session without an authenticated user principal (0x address, agentId, or verified gmail).'
     );
   }
+  const frozenUser = Object.freeze({ ...user });
   const execArgv = isCompiledJs ? [] : ['--import', 'tsx'];
 
   const child = fork(WORKER_SCRIPT_PATH, [], {
     execArgv,
-    env: {
-      ...(process.env as Record<string, string>),
-      IWALLET_SESSION_ID: sessionId,
-      IWALLET_SESSION_USER: JSON.stringify(user),
-    },
-    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    env: buildScopedWorkerEnv(sessionId, frozenUser),
+    stdio: ['pipe', 'inherit', 'inherit', 'ipc'],
   });
 
   const pid = child.pid ?? null;
@@ -91,7 +130,7 @@ async function spawnSessionSubprocess(
   const sessionProc: SessionSubprocess = {
     sessionId,
     userAddress: userKey,
-    user,
+    user: frozenUser,
     child,
     pid,
     spawnedAt: Date.now(),
@@ -107,6 +146,11 @@ async function spawnSessionSubprocess(
         req.reject(new Error(`Session subprocess ${sessionId} closed (${reason})`));
       }
       activeRequests.clear();
+      try {
+        child.stdin?.end();
+      } catch {
+        // ignore closed stdin
+      }
       try {
         if (child.connected) {
           child.send({ type: 'SHUTDOWN' });
@@ -210,12 +254,6 @@ export async function acquireSessionSubprocess(
   return inflight;
 }
 
-/**
- * Called by the MCP Server (`mcp.server.ts`) to execute a tool asynchronously inside
- * an isolated OS child subprocess dedicated to `sessionId` and `user`.
- * If `autoSpinDown` is true (e.g., standalone one-shot call with no enclosing turn session),
- * the subprocess spins down immediately after the tool call finishes.
- */
 export async function runToolInIsolatedSessionSubprocess(params: {
   sessionId: string;
   user: AuthUser;
@@ -235,6 +273,7 @@ export async function runToolInIsolatedSessionSubprocess(params: {
           {
             type: 'EXEC_TOOL',
             requestId,
+            sessionId,
             toolName,
             args,
             user,
@@ -255,9 +294,6 @@ export async function runToolInIsolatedSessionSubprocess(params: {
   }
 }
 
-/**
- * Immediately spins down and terminates the isolated subprocess for `sessionId`.
- */
 export async function closeUserSessionSubprocess(
   sessionId: string,
   reason = 'user-process-done'

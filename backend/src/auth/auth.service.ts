@@ -259,6 +259,7 @@ export class AuthService {
             : 'google',
       agentId,
       agentName: payload.agentName ? String(payload.agentName) : undefined,
+      ...(typeof payload.jti === 'string' && payload.jti ? { sessionJti: payload.jti } : {}),
     };
   }
 

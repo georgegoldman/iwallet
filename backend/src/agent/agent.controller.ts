@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpException, Post } from '@nestjs/common';
 import { fetchActivePolicyFromChain } from '../index.js';
-import { requireUser } from '../auth/user-context.js';
+import { requireExecutionContext } from '../auth/user-context.js';
 import {
   AgentService,
   type ActiveHistoryContextPayload,
@@ -24,10 +24,10 @@ export class AgentController {
         policyObjectId: _ignoredPolicyId,
       } = body ?? {};
 
-      // Identity is the verified Google user of this request; userAddress/policy in the body are ignored
-      const user = requireUser();
+      // Identity is the frozen AgentExecutionContext of this request; body identity fields are ignored
+      const ctx = requireExecutionContext();
 
-      const onChainPolicy = await fetchActivePolicyFromChain(user.address);
+      const onChainPolicy = await fetchActivePolicyFromChain(ctx.suiAddress);
       const activePolicy = onChainPolicy?.policyObjectId;
       if (!activePolicy) {
         throw new HttpException(
@@ -41,7 +41,7 @@ export class AgentController {
 
       const launchPrompt = `Launch a new coin with symbol "${tokenSymbol || 'PEPE'}", name "${tokenName || 'Pepe Coin'}", description "${tokenDesc || 'Launched via iWallet Agentic Commerce'}", logo URL "${logoUrl || 'https://example.com/logo.png'}", and fundingAmountSui ${Number(fundingAmountSui) || 0.1} using launch_and_tunnel against my synced policyObjectId ${activePolicy}.`;
       console.log(`\n🚀 [Launch Form Submitted]: ${launchPrompt}`);
-      const result = await this.agent.runAgentTurn(launchPrompt);
+      const result = await this.agent.runTurn(ctx, launchPrompt);
 
       return result;
     } catch (err) {
@@ -117,8 +117,10 @@ export class AgentController {
                 })),
             }
           : null;
-      console.log(`\n🎙️ [Voice/Web User]: ${message}`);
-      const result = await this.agent.runAgentTurn(String(message), false, {
+      const ctx = requireExecutionContext();
+      console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);
+      const result = await this.agent.runTurn(ctx, String(message), {
+        useSystemTts: false,
         history: cleanHistory,
         pendingConfirmation: cleanPendingConfirmation,
         activeHistoryContext: cleanActiveHistoryContext,

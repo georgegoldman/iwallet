@@ -1,6 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import OnChainEChartsLineCard, {
+  type EChartsLineChartSpecClient,
+} from './OnChainEChartsLineCard';
 
 export interface SpatialTurnMessage {
   id?: string;
@@ -8,6 +11,7 @@ export interface SpatialTurnMessage {
   text: string;
   timestamp?: string;
   receipts?: any[];
+  charts?: EChartsLineChartSpecClient[];
   animateReveal?: boolean;
 }
 
@@ -154,7 +158,13 @@ export default function SpatialConversationStage({
 
   const handleTurnTapToggle = (turnKey: string, e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('a, button, input, textarea, [role="button"]')) return;
+    if (
+      target?.closest(
+        'a, button, input, textarea, canvas, [role="button"], [data-interactive-chart="true"]'
+      )
+    ) {
+      return;
+    }
     if (typeof window !== 'undefined') {
       const selectedText = window.getSelection?.()?.toString().trim();
       if (selectedText) return;
@@ -345,6 +355,9 @@ export default function SpatialConversationStage({
                 ? renderTurnReceipts(msg.receipts)
                 : null;
 
+            const turnCharts =
+              !isUser && Array.isArray(msg.charts) && msg.charts.length > 0 ? msg.charts : null;
+
             return (
               <div
                 key={turnKey}
@@ -359,7 +372,16 @@ export default function SpatialConversationStage({
                 onClick={(e) => handleTurnTapToggle(turnKey, e)}
                 style={{
                   alignSelf: isUser ? 'flex-end' : 'flex-start',
-                  maxWidth: isMobile ? '88%' : isUser ? '50%' : '56%',
+                  maxWidth: turnCharts
+                    ? isMobile
+                      ? '98%'
+                      : '84%'
+                    : isMobile
+                      ? '88%'
+                      : isUser
+                        ? '50%'
+                        : '56%',
+                  width: turnCharts ? '100%' : undefined,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: isUser ? 'flex-end' : 'flex-start',
@@ -407,6 +429,29 @@ export default function SpatialConversationStage({
                     />
                   )}
                 </div>
+
+                {turnCharts && (
+                  <div
+                    data-interactive-chart="true"
+                    style={{
+                      width: '100%',
+                      maxWidth: 740,
+                      marginTop: 6,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      cursor: 'default',
+                    }}
+                  >
+                    {turnCharts.map((chartSpec, cIdx) => (
+                      <OnChainEChartsLineCard
+                        key={chartSpec.chartId || `${turnKey}-chart-${cIdx}`}
+                        spec={chartSpec}
+                        isMobile={isMobile}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {renderedReceipts && (
                   <div

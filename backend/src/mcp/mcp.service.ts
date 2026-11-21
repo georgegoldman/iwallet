@@ -4,9 +4,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
+  assertExecutionContextParity,
+  createExecutionContext,
   getAuthPrincipalKey,
   getAuthSessionPrefix,
-  requireUser,
+  requireExecutionContext,
+  runWithExecutionContext,
+  sanitizeSessionSegment,
+  type AgentExecutionContext,
   type AuthUser,
 } from '../auth/user-context.js';
 import { createIWalletMcpServer } from './mcp.server.js';
@@ -25,7 +30,8 @@ export interface McpToolExecutionOutput<T = any> {
 }
 
 export interface McpUserSession {
-  sessionId: string;
+  readonly sessionId: string;
+  readonly userId: string;
   callTool: <T = any>(
     toolName: string,
     args: Record<string, any>
@@ -33,11 +39,11 @@ export interface McpUserSession {
 }
 
 /**
- * NestJS MCP Service (`src/mcp/mcp.service.ts`).
- * Hosts the in-process `McpServer` (`src/mcp/mcp.server.ts`).
- * When a user session invokes tools (`withUserSession` / `callTool`), the MCP Server
- * spawns an isolated asynchronous OS subprocess (`src/mcp/worker/tool-worker.ts`) for
- * that user session and immediately spins it down in `finally` when the session finishes.
+ * Stateless NestJS MCP Orchestrator (`src/mcp/mcp.service.ts`).
+ * Never stores per-user state on `this`. Every turn executes inside `withExecutionContext`,
+ * which spawns an isolated OS child process (`src/mcp/worker/tool-worker.ts`), attaches a frozen
+ * `mcpClient` handle strictly to that turn's `AgentExecutionContext`, and tears down the child
+ * process unconditionally in `finally`.
  */
 @Injectable()
 export class McpService implements OnModuleInit, OnModuleDestroy {
@@ -49,7 +55,7 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
     this.server = createIWalletMcpServer();
     this.client = new Client({
       name: 'iwallet-voice-mcp-client',
-      version: '1.0.0',
+      version: '1.4.0',
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([
@@ -60,7 +66,7 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
     const { tools } = await this.client.listTools();
     this.tools = tools;
     console.log(
-      `[MCP] ✅ MCP Server initialized with ${this.tools.length} tools (isolated async subprocess per user session)`
+      `[MCP] ✅ MCP Server initialized with ${this.tools.length} tools (isolated try/finally async subprocess per ExecutionContext)`
     );
   }
 
@@ -89,37 +95,41 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Runs a user turn against the MCP Server under a dedicated `sessionId`.
-   * The MCP Server spawns an isolated asynchronous child process (`tool-worker.ts`) for `sessionId`,
-   * executes all tool calls for this turn inside that subprocess, and immediately spins the
-   * subprocess down in `finally` as soon as the user's process is done.
+   * Primary execution boundary: attaches an isolated per-turn `McpUserSession` (`mcpClient`)
+   * to a frozen `AgentExecutionContext`, runs `fn(scopedCtx)` inside `AsyncLocalStorage`, and
+   * tears down the ephemeral child process in `finally`.
    */
-  async withUserSession<T>(
-    user: AuthUser,
-    fn: (session: McpUserSession) => Promise<T>
+  async withExecutionContext<T>(
+    ctx: AgentExecutionContext,
+    fn: (scopedCtx: Readonly<AgentExecutionContext<McpUserSession>>) => Promise<T>
   ): Promise<T> {
-    const principalKey = getAuthPrincipalKey(user);
-    const sessionId = `${getAuthSessionPrefix(user)}-${crypto.randomUUID().slice(0, 8)}`;
+    assertExecutionContextParity(ctx);
+    const shortParentSession = sanitizeSessionSegment(ctx.sessionId).slice(0, 14) || 'turn';
+    const mcpSessionId = `${getAuthSessionPrefix(ctx.user)}-${shortParentSession}-${crypto.randomUUID().slice(0, 8)}`;
+
     try {
-      const session: McpUserSession = {
-        sessionId,
+      const mcpClient: McpUserSession = Object.freeze({
+        sessionId: mcpSessionId,
+        userId: ctx.userId,
         callTool: async <R = any>(toolName: string, args: Record<string, any>) => {
+          assertExecutionContextParity(ctx);
           console.log(
-            `\x1b[33m[Voice -> MCP Server -> Tool: ${toolName} (session:${sessionId} user:${(principalKey || 'anon').slice(0, 14)}...)]\x1b[0m`
+            `\x1b[33m[Voice -> MCP Server -> Tool: ${toolName} (session:${mcpSessionId} user:${ctx.userId.slice(0, 14)}...)]\x1b[0m`
           );
           const result = await this.client.callTool({
             name: toolName,
             arguments: args,
             _meta: {
               'iwallet/user': {
-                address: user.address,
-                gmail: user.gmail || '',
-                sub: user.sub,
-                kind: user.kind,
-                method: user.method,
-                agentId: user.agentId,
-                agentName: user.agentName,
-                sessionId,
+                address: ctx.user.address,
+                gmail: ctx.user.gmail || '',
+                sub: ctx.user.sub,
+                kind: ctx.user.kind,
+                method: ctx.user.method,
+                agentId: ctx.user.agentId,
+                agentName: ctx.user.agentName,
+                sessionJti: ctx.user.sessionJti,
+                sessionId: mcpSessionId,
                 explicitSession: true,
               },
             },
@@ -147,29 +157,49 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
             rawText,
             isError: Boolean(result.isError),
             workerPid,
-            sessionId,
+            sessionId: mcpSessionId,
           };
         },
-      };
+      });
 
-      return await fn(session);
+      const scopedCtx = createExecutionContext<McpUserSession>({
+        user: ctx.user,
+        sessionId: ctx.sessionId,
+        requestId: ctx.requestId,
+        mcpClient,
+      });
+
+      return await runWithExecutionContext(scopedCtx, () => fn(scopedCtx));
     } finally {
-      await closeUserSessionSubprocess(sessionId, 'user-process-done');
+      await closeUserSessionSubprocess(mcpSessionId, 'turn-finally-teardown');
     }
   }
 
   /**
-   * Executes a single MCP tool call in an isolated user-session subprocess that spins up
-   * for the call and immediately spins down when done.
+   * Convenience wrapper over `withExecutionContext` for callers holding an `AuthUser`.
    */
+  async withUserSession<T>(
+    user: AuthUser,
+    fn: (session: McpUserSession) => Promise<T>,
+    sessionId?: string
+  ): Promise<T> {
+    if (!getAuthPrincipalKey(user)) {
+      throw new Error('Cannot open MCP user session for unauthenticated principal.');
+    }
+    const ctx = createExecutionContext({ user, sessionId });
+    return this.withExecutionContext(ctx, (scopedCtx) => fn(scopedCtx.mcpClient!));
+  }
+
   async callTool<T = any>(
     toolName: string,
     args: Record<string, any>,
     explicitUser?: AuthUser
   ): Promise<McpToolExecutionOutput<T>> {
-    const user = explicitUser || requireUser();
-    return this.withUserSession(user, async (session) => {
-      const out = await session.callTool<T>(toolName, args);
+    const ctx = explicitUser
+      ? createExecutionContext({ user: explicitUser })
+      : requireExecutionContext();
+    return this.withExecutionContext(ctx, async (scopedCtx) => {
+      const out = await scopedCtx.mcpClient!.callTool<T>(toolName, args);
       if (out.isError) {
         throw new Error(out.rawText || `MCP tool ${toolName} failed`);
       }
