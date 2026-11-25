@@ -262,22 +262,20 @@ test('McpService.withExecutionContext tears down ephemeral worker subprocess in 
       sessionId: 'ephemeral-check-77',
     });
 
-    // 1. Normal tool call inside withExecutionContext -> subprocess torn down in finally
+    // 1. Normal isolated-subprocess tool call inside withExecutionContext -> subprocess torn down in finally
     const res = await mcp.withExecutionContext(ctx, async (scopedCtx) => {
       assert.ok(scopedCtx.mcpClient, 'Expected scopedCtx.mcpClient to be attached');
       assert.equal(requireExecutionContext().userId, ctx.userId);
-      const chartOut = await scopedCtx.mcpClient.callTool('render_onchain_line_chart', {
-        metric: 'sui_tvl',
-        variant: 'area',
-        limit: 10,
+      const toolOut = await scopedCtx.mcpClient.callTool('update_voice_persona', {
+        voiceName: 'Aoede',
       });
-      assert.equal(chartOut.isError, false);
-      assert.equal(chartOut.parsed?.kind, 'echarts_line_chart');
+      assert.equal(toolOut.isError, false);
+      assert.equal(toolOut.parsed?.status, 'VOICE_PERSONA_UPDATED');
       assert.equal(mcp.getActiveSessionSubprocesses().length, 1);
-      return chartOut.parsed;
+      return toolOut.parsed;
     });
 
-    assert.equal(res.metric, 'sui_tvl');
+    assert.equal(res.voicePersona?.voiceName, 'Aoede');
     assert.equal(
       mcp.getActiveSessionSubprocesses().length,
       0,
@@ -288,9 +286,8 @@ test('McpService.withExecutionContext tears down ephemeral worker subprocess in 
     await assert.rejects(
       () =>
         mcp.withExecutionContext(ctx, async (scopedCtx) => {
-          await scopedCtx.mcpClient!.callTool('render_onchain_line_chart', {
-            metric: 'sui_tvl',
-            limit: 10,
+          await scopedCtx.mcpClient!.callTool('update_voice_persona', {
+            voiceName: 'Charon',
           });
           assert.equal(mcp.getActiveSessionSubprocesses().length, 1);
           throw new Error('Simulated mid-turn failure');

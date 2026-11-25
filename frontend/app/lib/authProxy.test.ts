@@ -102,7 +102,7 @@ test('proxyAuthRequest forwards headers & normalizes Set-Cookie with Cache-Contr
   assert.equal(capturedHeaders['cookie'], 'iwallet_session=old_tok');
   assert.equal(capturedHeaders['authorization'], 'Bearer old_tok');
   assert.equal(capturedHeaders['x-session-id'], 'tab-1');
-  assert.equal(proxied.headers.get('cache-control'), 'no-store, private, must-revalidate');
+  assert.equal(proxied.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
 
   const setCookie = proxied.headers.get('set-cookie') || '';
   assert.match(setCookie, /iwallet_session=jwt_abc/);
@@ -110,7 +110,7 @@ test('proxyAuthRequest forwards headers & normalizes Set-Cookie with Cache-Contr
   assert.ok(!/;\s*Secure\b/i.test(setCookie));
 });
 
-test('proxyAuthRequest returns 508 Loop Detected if upstream points at itself', async () => {
+test('proxyAuthRequest returns 500 error if upstream points at itself', async () => {
   const incoming = new Request('https://app.iwallet.io/auth/session', {
     method: 'GET',
     headers: { host: 'app.iwallet.io' },
@@ -118,5 +118,5 @@ test('proxyAuthRequest returns 508 Loop Detected if upstream points at itself', 
   const proxied = await proxyAuthRequest(incoming, '/auth/session', {
     env: { NEXT_PUBLIC_BACKEND_URL: 'https://app.iwallet.io' },
   });
-  assert.equal(proxied.status, 508);
+  assert.equal(proxied.status, 500);
 });

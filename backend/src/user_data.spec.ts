@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mergeChatMessagesJson } from './user_data.js';
 
+function parseMergedChatMessages(raw: string | null): Array<Record<string, any>> {
+  assert.ok(raw, 'Expected non-null merged chat JSON string');
+  return JSON.parse(raw) as Array<Record<string, any>>;
+}
+
 test('mergeChatMessagesJson preserves id, createdAtMs, and deduplicates overlapping turns', () => {
   const existing = JSON.stringify([
     {
@@ -44,7 +49,7 @@ test('mergeChatMessagesJson preserves id, createdAtMs, and deduplicates overlapp
     },
   ]);
 
-  const merged = JSON.parse(mergeChatMessagesJson(existing, incoming));
+  const merged = parseMergedChatMessages(mergeChatMessagesJson(existing, incoming));
   assert.equal(merged.length, 4);
   assert.deepEqual(
     merged.map((m: any) => m.id),
@@ -67,7 +72,7 @@ test('mergeChatMessagesJson keeps repeated confirmation messages distinct when I
     { id: 'a2', role: 'agent', text: 'Done second', timestamp: '10:05 AM' },
   ]);
 
-  const merged = JSON.parse(mergeChatMessagesJson(existing, incoming));
+  const merged = parseMergedChatMessages(mergeChatMessagesJson(existing, incoming));
   assert.equal(merged.length, 4);
   assert.equal(merged.filter((m: any) => m.text === 'yes').length, 2);
 });
@@ -87,7 +92,7 @@ test('mergeChatMessagesJson drops transient auth & network error messages', () =
     },
   ]);
 
-  const merged = JSON.parse(mergeChatMessagesJson(existing, '[]'));
+  const merged = parseMergedChatMessages(mergeChatMessagesJson(existing, '[]'));
   assert.equal(merged.length, 1);
   assert.equal(merged[0].id, 'm1');
 });

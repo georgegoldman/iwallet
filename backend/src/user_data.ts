@@ -112,7 +112,15 @@ export function mergePreferencesJson(
 }
 
 const TRANSIENT_CLIENT_ERROR_RE =
-  /^Error:\s*(?:Authentication required|Invalid or expired session|Failed to fetch|NetworkError)/i;
+  /^Error:\s*(?:Authentication required|Invalid or expired session|Failed to fetch|Network(?:Error|\s+failure))/i;
+
+function isTransientChatErrorMessage(m: Record<string, any> | null | undefined): boolean {
+  if (!m || typeof m !== 'object') return false;
+  const role = String(m.role || '').trim().toLowerCase();
+  const text = String(m.text || '').trim();
+  if (!role || !text) return true;
+  return role === 'agent' && TRANSIENT_CLIENT_ERROR_RE.test(text);
+}
 
 /**
  * Non-destructively merges `chat_messages_json` arrays so an empty `[]` or partial client
@@ -124,8 +132,8 @@ export function mergeChatMessagesJson(
   incomingRaw?: string | null,
   maxMessages = 500
 ): string | null {
-  const existingList = safeParseJsonArray(existingRaw);
-  const incomingList = safeParseJsonArray(incomingRaw);
+  const existingList = safeParseJsonArray(existingRaw).filter((m) => !isTransientChatErrorMessage(m));
+  const incomingList = safeParseJsonArray(incomingRaw).filter((m) => !isTransientChatErrorMessage(m));
 
   if (existingList.length === 0 && incomingList.length === 0) {
     return existingRaw && existingRaw.trim() === '[]' ? '[]' : null;
