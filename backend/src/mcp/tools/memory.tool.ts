@@ -93,6 +93,7 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'recall_agent_memory',
+    readOnly: true,
     description:
       'Searches this Agent -> User personal memory across BOTH the pgvector semantic understanding store (embedding similarity) AND the relational SQL fact store.',
     schema: {
@@ -150,6 +151,7 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'list_user_facts',
+    readOnly: true,
     description:
       'Lists all structured SQL facts currently stored exclusively for this Agent -> User pair (contacts, preferences, trading rules, goals, bookmarks).',
     schema: {

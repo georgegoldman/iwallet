@@ -21,6 +21,7 @@ import { defineTool, asText, asError, type McpToolDefinition } from './types.js'
 export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_agent_wallet_assets',
+    readOnly: true,
     description:
       `Inspects the user unique iWallet IIdentityV2 shared object (\`${IWALLET_PACKAGE_ID}::prototype\`) to check the iWallet address (\`iwalletAddress\` / \`identityId\`), Passkey owner (\`owner\`), \`.iwallet.sui\` SuiNS subdomain, and all live on-chain balances held inside the iWallet (\`staged_balances: bag::Bag\` for SUI, USDC, and all launched/custom tokens), Poseidon identity hash, and recent transfers.`,
     schema: {
@@ -33,19 +34,13 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (_args, user) => {
       try {
-        const activeIWallet = await findIWalletAgentStrict(user.address || user.gmail);
-        const resolvedOwner = activeIWallet?.identity_id || user.address || user.gmail;
-        let portfolio = await getAgentPortfolio(resolvedOwner);
-        if (portfolio.hasIWallet && portfolio.identityId && !portfolio.suinsName) {
-          await registerSuiNSForIWallet({
-            agentName: portfolio.agentName || undefined,
-            userAddress: portfolio.userOwnerAddress || resolvedOwner || undefined,
-            allowAutoSuffix: true,
-          }).catch((e) => {
-            console.warn('[iwallet.tool] Auto SuiNS link warning:', e instanceof Error ? e.message : String(e));
-          });
-          portfolio = await getAgentPortfolio(resolvedOwner);
-        }
+        const activeIWallet = await findIWalletAgentStrict(
+          user.agentId || user.address || user.gmail,
+          undefined,
+          { requireSpendCredentials: false }
+        );
+        const resolvedOwner = activeIWallet?.identity_id || user.agentId || user.address || user.gmail;
+        const portfolio = await getAgentPortfolio(resolvedOwner);
         return asText(portfolio);
       } catch (error) {
         return asError('Error fetching agent wallet assets', error);
@@ -86,6 +81,7 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'resolve_suins_name',
+    readOnly: true,
     description:
       'Resolves any `.sui` or `.iwallet.sui` SuiNS domain or subname on Sui Testnet to its target `0x...` address and checks whether that address is an `IIdentityV2` iWallet shared vault.',
     schema: {
@@ -107,6 +103,7 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'find_platform_names',
+    readOnly: true,
     description:
       'Lists every on-chain verified `<name>.iwallet.sui` user on the iWallet platform (`@username`) or fuzzy-matches a spoken/typed name against on-chain users only. For transfers, prefer calling `send_asset` directly with `confirmed: false` so it resolves on-chain and produces the spelled-out confirmation preview.',
     schema: {
@@ -310,6 +307,7 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_iwallet_onchain_history',
+    readOnly: true,
     description:
       'Queries Sui Testnet GraphQL directly for every on-chain transaction linked to or affecting the user iWallet (`IIdentityV2` object ID) or any requested `@username` / `<name>.iwallet.sui` user, returning numbered scrollable rows (`#1..#N`) so the UI opens the interactive History Rows Panel without reading rows aloud one by one.',
     schema: {
@@ -344,7 +342,9 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
     handler: async ({ limit, fetchAll, protocol, action, targetUser, identityId }, user) => {
       try {
         const activeIWallet = await findIWalletAgentStrict(
-          user.address || user.agentId || user.gmail
+          user.address || user.agentId || user.gmail,
+          undefined,
+          { requireSpendCredentials: false }
         ).catch(() => null);
         const ownIdentityId = (activeIWallet?.identity_id || user.agentId || '').trim();
         const ownSuins = (activeIWallet?.suins_name || '').trim() || null;

@@ -327,6 +327,49 @@ export class VaultEventsGateway implements OnModuleDestroy {
     }
   }
 
+  /**
+   * Broadcasts a lightweight `chat_updated` signal to all open devices/tabs belonging to the same
+   * authenticated user so laptop and mobile chat threads sync in real time.
+   */
+  notifyUserChatUpdated(params: {
+    gmail?: string | null;
+    address?: string | null;
+    identityId?: string | null;
+    source?: string;
+    updatedAt?: string;
+  }): void {
+    const targetGmail = String(params.gmail || '').trim().toLowerCase();
+    const targetAddr = normalizeVaultKey(params.address);
+    const targetVault = normalizeVaultKey(params.identityId);
+    if (!targetGmail && !targetAddr && !targetVault) return;
+
+    const frame = JSON.stringify({
+      type: 'chat_updated',
+      source: params.source || 'sync',
+      updatedAt: params.updatedAt || new Date().toISOString(),
+    });
+
+    for (const clientEntry of this.clients) {
+      if (clientEntry.ws.readyState !== WebSocket.OPEN) continue;
+      const clientGmail = String(clientEntry.user.gmail || '').trim().toLowerCase();
+      const clientAddr = normalizeVaultKey(clientEntry.user.address);
+      const clientAgent = normalizeVaultKey(clientEntry.user.agentId);
+
+      const matches =
+        (Boolean(targetGmail) && clientGmail === targetGmail) ||
+        (Boolean(targetAddr) && (clientAddr === targetAddr || clientEntry.authorizedVaultIds.has(targetAddr))) ||
+        (Boolean(targetVault) &&
+          (clientAgent === targetVault || clientEntry.authorizedVaultIds.has(targetVault)));
+
+      if (!matches) continue;
+      try {
+        clientEntry.ws.send(frame);
+      } catch {
+        // ignore broken socket write
+      }
+    }
+  }
+
   private async resolveDefaultUserVaultIds(user: AuthUser): Promise<string[]> {
     const found = new Set<string>();
     if (user.agentId && user.agentId.startsWith('0x')) {

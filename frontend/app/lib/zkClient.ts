@@ -2,6 +2,21 @@
 
 import { bcs } from '@mysten/sui/bcs';
 import { keccak_256 } from '@noble/hashes/sha3.js';
+import {
+  type EncryptedZkBackupFile,
+  ENCRYPTED_BACKUP_CODE_PREFIX,
+  parseEncryptedBackupInput,
+  serializeEncryptedBackupCode,
+  validateEncryptedBackupPayload,
+} from './zkBackupCodec';
+
+export {
+  type EncryptedZkBackupFile,
+  ENCRYPTED_BACKUP_CODE_PREFIX,
+  parseEncryptedBackupInput,
+  serializeEncryptedBackupCode,
+  validateEncryptedBackupPayload,
+};
 
 export const BN254_R =
   21888242871839275222246405745257275088548364400416034343698204186575808495617n;
@@ -52,19 +67,6 @@ export interface PendingZkIntentClient {
   actionPayload: Record<string, any>;
   createdAt: number;
   expiresAt: number;
-}
-
-export interface EncryptedZkBackupFile {
-  format: 'iwallet-zk-backup-v1';
-  passkeyAddress: string;
-  identityId: string | null;
-  identityHashHex: string;
-  kdf: 'PBKDF2-SHA256';
-  iterations: number;
-  saltHex: string;
-  ivHex: string;
-  ciphertextHex: string;
-  exportedAt: string;
 }
 
 function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
@@ -508,19 +510,22 @@ export async function importEncryptedKeyBackup(
   backup: EncryptedZkBackupFile,
   passphrase: string
 ): Promise<LocalZkSecretRecord> {
-  if (backup?.format !== 'iwallet-zk-backup-v1') {
-    throw new Error('Invalid iWallet backup file format.');
-  }
+  const validated = validateEncryptedBackupPayload(backup);
   const aesKey = await deriveBackupAesKey(
     passphrase,
-    hexToBytes(backup.saltHex),
-    Number(backup.iterations || 210_000)
+    hexToBytes(validated.saltHex),
+    Number(validated.iterations || 210_000)
   );
-  const plainBuf = await window.crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(backup.ivHex)) },
-    aesKey,
-    toArrayBuffer(hexToBytes(backup.ciphertextHex))
-  );
+  let plainBuf: ArrayBuffer;
+  try {
+    plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(validated.ivHex)) },
+      aesKey,
+      toArrayBuffer(hexToBytes(validated.ciphertextHex))
+    );
+  } catch {
+    throw new Error('Incorrect recovery password or corrupted key backup.');
+  }
   const record = JSON.parse(new TextDecoder().decode(plainBuf)) as LocalZkSecretRecord;
   if (!record?.zk_secret || !record?.salt || !record?.w || !record?.identityHashHex) {
     throw new Error('Decrypted backup payload is incomplete.');

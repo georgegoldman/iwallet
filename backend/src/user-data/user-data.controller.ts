@@ -5,12 +5,14 @@ import {
   HttpCode,
   HttpException,
   OnModuleInit,
+  Optional,
   Post,
   Query,
 } from '@nestjs/common';
 import { getAgentPortfolio } from '../index.js';
 import { Public } from '../auth/auth.guard.js';
 import { currentUser, requireUser } from '../auth/user-context.js';
+import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import {
   getLatestPolicyFromDb,
   getRecentAssetTransfers,
@@ -47,6 +49,8 @@ const parseJson = (s: string | null | undefined, fallback: unknown): unknown => 
  */
 @Controller('api')
 export class UserDataController implements OnModuleInit {
+  constructor(@Optional() private readonly vaultGateway?: VaultEventsGateway) {}
+
   onModuleInit(): void {
     // Non-blocking warm-up so typing `@` in the composer opens instantaneously.
     void listOnChainPlatformUsers().catch((err) => {
@@ -66,8 +70,9 @@ export class UserDataController implements OnModuleInit {
 
     const record =
       (userAddress ? await getUserRecordByAddressOrEmail(userAddress) : null) ||
+      (user.agentId ? await getUserRecordByAddressOrEmail(user.agentId) : null) ||
       (gmail ? await getUserRecordByAddressOrEmail(gmail) : null);
-    const lookupAddr = userAddress || record?.user_address || '';
+    const lookupAddr = userAddress || record?.user_address || user.agentId || '';
 
     const voice = await getUserAgentVoiceIdentity(lookupAddr, gmail);
 
@@ -95,13 +100,18 @@ export class UserDataController implements OnModuleInit {
       const gmail = user.gmail;
       const existingRec =
         (user.address ? await getUserRecordByAddressOrEmail(user.address) : null) ||
+        (user.agentId ? await getUserRecordByAddressOrEmail(user.agentId) : null) ||
         (gmail ? await getUserRecordByAddressOrEmail(gmail) : null);
-      const userAddress = existingRec?.user_address || user.address || '';
-      if (!userAddress.startsWith('0x')) {
+      const userAddress =
+        existingRec?.user_address ||
+        user.address ||
+        user.agentId ||
+        (gmail ? `gmail:${gmail.toLowerCase()}` : '');
+      if (!userAddress) {
         throw new HttpException(
           {
             ok: false,
-            error: 'Complete Passkey onboarding first before persisting user records.',
+            error: 'Sign in with Google first before persisting user records.',
           },
           400
         );
@@ -169,6 +179,15 @@ export class UserDataController implements OnModuleInit {
         } catch {
           // already persisted via the user record above
         }
+      }
+
+      if (Array.isArray(body.messages) && body.messages.length > 0) {
+        this.vaultGateway?.notifyUserChatUpdated({
+          gmail,
+          address: userAddress,
+          identityId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId,
+          source: 'client_sync',
+        });
       }
 
       return { ok: true, userRecord: await getUserRecordByAddressOrEmail(userAddress) };

@@ -28,6 +28,8 @@ export interface AuthUser {
   method?: 'google' | 'apple' | 'agent-zk';
   /** Revocable backend session JTI when authenticated via JWT */
   sessionJti?: string;
+  /** JWT expiration timestamp in epoch milliseconds */
+  sessionExpMs?: number;
 }
 
 /**

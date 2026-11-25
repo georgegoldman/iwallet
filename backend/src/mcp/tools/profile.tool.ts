@@ -26,6 +26,7 @@ import { defineTool, asText, asError, type McpToolDefinition } from './types.js'
 export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_saved_objects',
+    readOnly: true,
     description:
       'Queries the database for all saved Object IDs (active AgentPolicy Seal, Launchpad Package ID, Cetus Config IDs, and all launched tokens with their BondingCurveTunnel IDs, CoinTypes, TreasuryCaps, and GraduationVault IDs).',
     schema: {
@@ -55,6 +56,7 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_token_market_feed',
+    readOnly: true,
     description:
       'Returns the live multi-agent bonding curve market feed for all launched tokens (or a specific tokenSymbol), including real-time SUI reserves, token supply reserves, spot price, 500 SUI Cetus graduation progress %, trade history, and copy-ready MCP call payloads.',
     schema: {
@@ -195,6 +197,7 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_wallet_balance',
+    readOnly: true,
     description:
       'Fetches the live on-chain balance of the connected user Agent iWallet (`IIdentityV2`) directly from the Sui blockchain.',
     schema: {
@@ -202,18 +205,20 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (_args, user) => {
       try {
-        const addr = user.address;
-        if (!addr.startsWith('0x')) {
-          throw new Error('No connected address. Sign in first.');
+        const target = user.agentId || user.address || user.gmail;
+        if (!target) {
+          throw new Error('Sign in with Google first to inspect your wallet balance.');
         }
-        const portfolio = await getAgentPortfolio(addr);
+        const portfolio = await getAgentPortfolio(target);
         return asText({
+          hasIWallet: portfolio.hasIWallet,
           identityId: portfolio.identityId,
           iwalletAddress: portfolio.iwalletAddress,
           suinsName: portfolio.suinsName,
           sui: portfolio.sui,
           usdc: portfolio.usdc,
           tokens: portfolio.tokens,
+          ...(portfolio.hasIWallet ? {} : { message: portfolio.message }),
         });
       } catch (error) {
         return asError('Error fetching wallet balance', error);
@@ -223,6 +228,7 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_my_profile',
+    readOnly: true,
     description:
       'Returns everything the platform knows about the connected user: Gmail owner identity, Agent iWallet (`IIdentityV2`), `.iwallet.sui` SuiNS subdomain, agent call name and pronunciation, active policy, live on-chain balances and recent transfers.',
     schema: {
@@ -275,6 +281,7 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_recent_transfers',
+    readOnly: true,
     description:
       'Lists the most recent SUI/USDC/token transfers sent or received by the agent iWallet, optionally filtered by an address or SuiNS identity.',
     schema: {
@@ -283,9 +290,13 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async ({ limit }, user) => {
       try {
-        const own = await findIWalletAgentStrict(user.address);
+        const own = await findIWalletAgentStrict(
+          user.agentId || user.address || user.gmail,
+          undefined,
+          { requireSpendCredentials: false }
+        );
         const rows = [
-          ...(await getRecentAssetTransfers(limit, user.address)),
+          ...(user.address ? await getRecentAssetTransfers(limit, user.address) : []),
           ...(own?.identity_id ? await getRecentAssetTransfers(limit, own.identity_id) : []),
         ];
         const byId = new Map(rows.map((r) => [r.id, r]));
@@ -330,6 +341,7 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'check_agent_call_name_available',
+    readOnly: true,
     description:
       'Checks whether a unified Agent & iWallet name (<name>.iwallet.sui) is free both in database records and on-chain SuiNS Testnet.',
     schema: {

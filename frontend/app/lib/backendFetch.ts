@@ -4,7 +4,8 @@
  * Security & Multi-Tab Isolation Invariants:
  * 1. NEVER stores raw bearer session JWTs or OAuth `id_token` secrets in `localStorage`.
  * 2. Keeps short-lived bearer tokens strictly in per-tab JS memory (`inMemorySessionByOrigin`)
- *    backed by the `HttpOnly; SameSite=Lax` `iwallet_session` cookie (`credentials: 'include'`).
+ *    backed by the first-party `HttpOnly; SameSite=Lax` `iwallet_session` cookie (`credentials: 'include'`)
+ *    served via `/auth/*` on the frontend origin (immune to cross-site / mobile ITP cookie blocking).
  * 3. Stores only non-sensitive principal metadata (`jti`, `expiresAt`, `user` — NO `token`) in
  *    tab-scoped `sessionStorage`, and attaches `X-Session-Id` on every request so backend
  *    `AsyncLocalStorage<AgentExecutionContext>` isolates concurrent tabs & users cleanly.
@@ -14,6 +15,7 @@ import { getOrCreateTabSessionId } from './sessionStore';
 const LEGACY_GOOGLE_JWT_KEY = 'iwallet_google_id_token';
 const LEGACY_LOCAL_SESSION_KEY = 'iwallet_backend_session';
 const TAB_SESSION_META_KEY = 'iwallet:session_meta';
+export const AUTH_EXPIRED_EVENT = 'iwallet-auth-expired';
 
 export interface StoredSessionUser {
   address: string;
@@ -52,11 +54,29 @@ export interface GoogleSessionExchangeResult {
 }
 
 const inMemorySessionByOrigin = new Map<string, InMemorySessionEntry>();
+const inflightRehydrateByOrigin = new Map<string, Promise<string | null>>();
+let lastSyncedCookieJti: string | null = null;
+let lastAuthExpiredAt = 0;
 
 function normalizeOriginKey(origin?: string): string {
   if (origin) return origin.replace(/\/$/, '');
   if (typeof window !== 'undefined') return window.location.origin;
   return 'default';
+}
+
+export function getSameOriginAuthBaseUrl(fallbackOrigin?: string): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin.replace(/\/$/, '');
+  }
+  return normalizeOriginKey(fallbackOrigin);
+}
+
+function emitAuthExpiredEvent(origin: string): void {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastAuthExpiredAt < 1500) return;
+  lastAuthExpiredAt = now;
+  window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT, { detail: { origin } }));
 }
 
 function purgeLegacySharedTokenStorage(): void {
@@ -67,6 +87,15 @@ function purgeLegacySharedTokenStorage(): void {
     window.sessionStorage.removeItem(LEGACY_LOCAL_SESSION_KEY);
   } catch {
     // ignore storage access errors
+  }
+}
+
+function clearTabSessionMetadata(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(TAB_SESSION_META_KEY);
+  } catch {
+    // ignore
   }
 }
 
@@ -159,9 +188,31 @@ export function getActiveCompositeSessionHeader(): string {
   return jti ? `${jti.slice(0, 16)}:${tabId}` : tabId;
 }
 
+function syncFirstPartyCookieInBackground(
+  normOrigin: string,
+  token: string,
+  jti?: string
+): void {
+  if (typeof window === 'undefined' || !token) return;
+  if (jti && jti === lastSyncedCookieJti) return;
+  if (jti) lastSyncedCookieJti = jti;
+
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  void fetch(`${authBase}/auth/session?sync=1`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-Session-Id': getOrCreateTabSessionId(),
+    },
+    cache: 'no-store',
+  }).catch(() => {});
+}
+
 export function storeSession(
   origin: string,
-  session: { token: string; jti?: string; expiresAt: string; user?: StoredSessionUser }
+  session: { token: string; jti?: string; expiresAt: string; user?: StoredSessionUser },
+  opts?: { skipCookieSync?: boolean }
 ) {
   const normOrigin = normalizeOriginKey(origin);
   inMemorySessionByOrigin.set(normOrigin, {
@@ -186,25 +237,30 @@ export function storeSession(
       // ignore
     }
   }
+
+  if (opts?.skipCookieSync) {
+    if (session.jti) lastSyncedCookieJti = session.jti;
+  } else {
+    syncFirstPartyCookieInBackground(normOrigin, session.token, session.jti);
+  }
 }
 
 export function clearBackendSession() {
   inMemorySessionByOrigin.clear();
+  inflightRehydrateByOrigin.clear();
+  lastSyncedCookieJti = null;
   if (typeof window === 'undefined') return;
   purgeLegacySharedTokenStorage();
-  try {
-    window.sessionStorage.removeItem(TAB_SESSION_META_KEY);
-  } catch {
-    // ignore
-  }
+  clearTabSessionMetadata();
 }
 
 export async function revokeBackendSessionOnServer(origin: string): Promise<void> {
   const normOrigin = normalizeOriginKey(origin);
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
   const existing = loadInMemorySession(normOrigin) || loadInMemorySession();
   clearBackendSession();
   try {
-    await fetch(`${normOrigin}/auth/logout`, {
+    await fetch(`${authBase}/auth/logout`, {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -228,7 +284,8 @@ export async function exchangeGoogleIdTokenForSession(
   }
 ): Promise<GoogleSessionExchangeResult> {
   const normOrigin = normalizeOriginKey(origin);
-  const res = await fetch(`${normOrigin}/auth/google`, {
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
+  const res = await fetch(`${authBase}/auth/google`, {
     method: 'POST',
     credentials: 'include',
     headers: {
@@ -245,7 +302,7 @@ export async function exchangeGoogleIdTokenForSession(
   if (!res.ok || !json?.token) {
     throw new Error(json?.error || 'Google authentication verification failed on server.');
   }
-  storeSession(normOrigin, json);
+  storeSession(normOrigin, json, { skipCookieSync: true });
   return json as GoogleSessionExchangeResult;
 }
 
@@ -272,55 +329,79 @@ export function hasActiveGoogleAuthSession(): boolean {
   return false;
 }
 
-let inflightRehydrate: Promise<string | null> | null = null;
-
 /**
- * Returns an active bearer token in memory, transparently re-hydrating from the `HttpOnly`
- * `iwallet_session` cookie via `GET /auth/session` when a fresh tab opens or reloads.
+ * Returns an active bearer token in memory, transparently re-hydrating from the first-party
+ * `HttpOnly` `iwallet_session` cookie via `GET /auth/session` when a fresh tab opens or reloads.
  */
-export async function ensureBackendSessionToken(origin: string): Promise<string | null> {
+export async function ensureBackendSessionToken(
+  origin: string,
+  opts?: { forceRefresh?: boolean }
+): Promise<string | null> {
   const normOrigin = normalizeOriginKey(origin);
-  const mem = loadInMemorySession(normOrigin) || loadInMemorySession();
-  if (mem?.token) {
-    return mem.token;
+  const authBase = getSameOriginAuthBaseUrl(normOrigin);
+
+  if (opts?.forceRefresh) {
+    inMemorySessionByOrigin.delete(normOrigin);
+  } else {
+    const mem = loadInMemorySession(normOrigin) || loadInMemorySession();
+    if (mem?.token) {
+      return mem.token;
+    }
   }
 
-  inflightRehydrate ??= (async () => {
-    try {
-      const res = await fetch(`${normOrigin}/auth/session`, {
-        method: 'GET',
-        credentials: 'include',
-        headers: {
-          'X-Session-Id': getOrCreateTabSessionId(),
-        },
-        cache: 'no-store',
-      });
-      if (!res.ok) return null;
-      const data = await res.json().catch(() => null);
-      if (data?.token && data?.expiresAt) {
-        storeSession(normOrigin, data);
-        return String(data.token);
+  let inflight = inflightRehydrateByOrigin.get(normOrigin);
+  if (!inflight) {
+    inflight = (async () => {
+      try {
+        const res = await fetch(`${authBase}/auth/session`, {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            'X-Session-Id': getOrCreateTabSessionId(),
+          },
+          cache: 'no-store',
+        });
+        if (res.status === 401 || res.status === 403) {
+          inMemorySessionByOrigin.delete(normOrigin);
+          clearTabSessionMetadata();
+          emitAuthExpiredEvent(normOrigin);
+          return null;
+        }
+        if (!res.ok) return null;
+        const data = await res.json().catch(() => null);
+        if (data?.token && data?.expiresAt) {
+          storeSession(normOrigin, data, { skipCookieSync: true });
+          return String(data.token);
+        }
+        if (data?.session?.token && data?.session?.expiresAt) {
+          storeSession(normOrigin, data.session, { skipCookieSync: true });
+          return String(data.session.token);
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        inflightRehydrateByOrigin.delete(normOrigin);
       }
-      if (data?.session?.token && data?.session?.expiresAt) {
-        storeSession(normOrigin, data.session);
-        return String(data.session.token);
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      inflightRehydrate = null;
-    }
-  })();
+    })();
+    inflightRehydrateByOrigin.set(normOrigin, inflight);
+  }
 
-  return inflightRehydrate;
+  return inflight;
 }
 
 export async function backendFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  const normOrigin = normalizeOriginKey(new URL(input).origin);
-  const sessionHeader = getActiveCompositeSessionHeader();
-  const mem = loadInMemorySession(normOrigin);
-  const token = mem?.token || null;
+  const baseForRelative =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost';
+  const normOrigin = normalizeOriginKey(new URL(input, baseForRelative).origin);
+  const mem = loadInMemorySession(normOrigin) || loadInMemorySession();
+  let token = mem?.token || null;
+
+  if (!token) {
+    token = await ensureBackendSessionToken(normOrigin);
+  }
 
   const send = async (bearer: string | null) =>
     fetch(input, {
@@ -328,16 +409,23 @@ export async function backendFetch(input: string, init: RequestInit = {}): Promi
       credentials: init.credentials ?? 'include',
       headers: {
         ...Object.fromEntries(new Headers(init.headers).entries()),
-        'X-Session-Id': sessionHeader,
+        'X-Session-Id': getActiveCompositeSessionHeader(),
         ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       },
     });
 
-  const res = await send(token);
-  if (res.status === 401 && !token) {
-    const hydrated = await ensureBackendSessionToken(normOrigin);
-    if (hydrated) {
-      return send(hydrated);
+  let res = await send(token);
+  if (res.status === 401) {
+    if (token) {
+      const refreshed = await ensureBackendSessionToken(normOrigin, { forceRefresh: true });
+      if (refreshed && refreshed !== token) {
+        res = await send(refreshed);
+      }
+    }
+    if (res.status === 401) {
+      inMemorySessionByOrigin.delete(normOrigin);
+      clearTabSessionMetadata();
+      emitAuthExpiredEvent(normOrigin);
     }
   }
   return res;

@@ -533,7 +533,9 @@ export class AccountController {
     try {
       const user = requireUser();
       const ownAgent = await findIWalletAgentStrict(
-        user.address || user.agentId || user.gmail
+        user.address || user.agentId || user.gmail,
+        undefined,
+        { requireSpendCredentials: false }
       ).catch(() => null);
       const ownIdentityId = (ownAgent?.identity_id || user.agentId || '').trim();
       const ownSuins = (ownAgent?.suins_name || '').trim() || null;

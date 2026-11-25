@@ -12,6 +12,8 @@ export interface McpToolDefinition<TSchema extends z.ZodRawShape = z.ZodRawShape
   name: string;
   description: string;
   schema: TSchema;
+  /** Pure read-only tool: executes in-process inside the verified ExecutionContext without spawning a ZK/signing subprocess. */
+  readOnly?: boolean;
   handler: (
     args: z.infer<z.ZodObject<TSchema>>,
     user: AuthUser

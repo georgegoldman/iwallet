@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ensureBackendSessionToken, hasActiveGoogleAuthSession } from './backendFetch';
+import { ensureBackendSessionToken } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
 import { getOrCreateTabSessionId } from './sessionStore';
 import type { ActiveHistoryContextPayload, HistoryFilterTab } from './historyVoiceCommands';
@@ -502,9 +502,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
         const backendOrigin = new URL(getBackendBaseUrl()).origin;
         const token = await ensureBackendSessionToken(backendOrigin);
-        if (!token && !hasActiveGoogleAuthSession()) {
+        if (!token) {
           if (!connectOpts?.silentErrors) {
-            setLiveError('Sign in first to start Gemini Live voice.');
+            setLiveError('Session expired — sign in with Google to start Gemini Live voice.');
           }
           return false;
         }

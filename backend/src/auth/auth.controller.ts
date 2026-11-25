@@ -28,10 +28,14 @@ function limit(req: Request, maxPerMinute = 15) {
   if (bucket.size > 5000) bucket.clear();
 }
 
-function isSecureRequest(req: Request): boolean {
+export function isSecureRequest(req: Pick<Request, 'secure' | 'headers'>): boolean {
   if (req.secure) return true;
-  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  if (proto.startsWith('https')) return true;
+  const rawProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  if (rawProto === 'https') return true;
+  if (rawProto === 'http') return false;
   return process.env.NODE_ENV === 'production';
 }
 
@@ -189,6 +193,8 @@ export class AuthController {
   /**
    * Rehydrates the caller's active session into per-tab JS memory from their `HttpOnly`
    * `iwallet_session` cookie (or Bearer token) without ever writing raw JWTs to `localStorage`.
+   * Supports `?sync=1` to sync an updated Bearer token back into the first-party cookie, plus
+   * rolling 7-day refresh when remaining TTL drops below half.
    */
   @AllowAgent()
   @Get('session')
@@ -198,13 +204,61 @@ export class AuthController {
       authorization: req.headers.authorization,
       cookie: req.headers.cookie,
     });
+    const cookieToken = extractRequestSessionToken({
+      cookie: req.headers.cookie,
+    });
+    const syncRequested = String(req.query?.sync || '') === '1';
+    const nowMs = Date.now();
+    const expMs =
+      typeof u.sessionExpMs === 'number' && Number.isFinite(u.sessionExpMs)
+        ? u.sessionExpMs
+        : nowMs + USER_SESSION_SECONDS * 1000;
+    const remainingSeconds = Math.max(0, Math.floor((expMs - nowMs) / 1000));
 
-    if (existingToken && (u.kind === 'agent' || (u.address && u.agentId))) {
+    if (existingToken && u.kind === 'agent') {
       return {
         ok: true,
         token: existingToken,
         jti: u.sessionJti,
-        expiresAt: new Date(Date.now() + USER_SESSION_SECONDS * 1000).toISOString(),
+        expiresAt: new Date(expMs).toISOString(),
+        user: {
+          address: u.address || '',
+          gmail: u.gmail || '',
+          sub: u.sub,
+          name: u.name,
+          picture: u.picture,
+          kind: 'agent' as const,
+          method: u.method || 'agent-zk',
+          agentId: u.agentId,
+          agentName: u.agentName,
+        },
+      };
+    }
+
+    const hydrated =
+      u.kind === 'user' && (!u.address || !u.agentId) && u.gmail
+        ? await this.auth.hydrateUnboundUser(u)
+        : u;
+    const hydrationChanged =
+      hydrated.address !== u.address || (hydrated.agentId || '') !== (u.agentId || '');
+    const needsRollingRefresh = remainingSeconds < Math.floor(USER_SESSION_SECONDS / 2);
+
+    if (existingToken && !hydrationChanged && !needsRollingRefresh) {
+      if (syncRequested || !cookieToken || cookieToken !== existingToken) {
+        res.setHeader(
+          'Set-Cookie',
+          buildSessionCookieHeader(
+            existingToken,
+            Math.max(60, remainingSeconds),
+            isSecureRequest(req)
+          )
+        );
+      }
+      return {
+        ok: true,
+        token: existingToken,
+        jti: u.sessionJti,
+        expiresAt: new Date(expMs).toISOString(),
         user: {
           address: u.address || '',
           gmail: u.gmail || '',
@@ -219,10 +273,6 @@ export class AuthController {
       };
     }
 
-    const hydrated =
-      u.kind === 'user' && (!u.address || !u.agentId) && u.gmail
-        ? await this.auth.hydrateUnboundUser(u)
-        : u;
     const issued = await this.auth.issueSessionForUser(hydrated);
     res.setHeader(
       'Set-Cookie',

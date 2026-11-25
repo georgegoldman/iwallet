@@ -499,8 +499,10 @@ export function hasValidLocalZkCredentials(
  */
 export async function getOwnedIWalletAgentsForUser(
   userOrGmail: string,
-  filePath?: string
+  filePath?: string,
+  opts?: { requireSpendCredentials?: boolean }
 ): Promise<StoredIWalletAgent[]> {
+  const requireCreds = opts?.requireSpendCredentials !== false;
   if (!userOrGmail || !userOrGmail.trim()) return [];
   const queryLower = userOrGmail.trim().toLowerCase();
   const cfg = loadIWalletConfig(filePath);
@@ -520,7 +522,11 @@ export async function getOwnedIWalletAgentsForUser(
         a.name.toLowerCase() === row.agent_name.toLowerCase()
     );
     const hydrated = hydrateAgentFromDbRecord(row, localMatch);
-    if (hydrated && hydrated.identity_id && hasValidLocalZkCredentials(hydrated)) {
+    if (
+      hydrated &&
+      hydrated.identity_id &&
+      (!requireCreds || hasValidLocalZkCredentials(hydrated))
+    ) {
       byIdentityMap.set(hydrated.identity_id.toLowerCase(), hydrated);
     }
   }
@@ -536,7 +542,7 @@ export async function getOwnedIWalletAgentsForUser(
     : '';
 
   for (const a of allLocal) {
-    if (!a.identity_id || !hasValidLocalZkCredentials(a)) continue;
+    if (!a.identity_id || (requireCreds && !hasValidLocalZkCredentials(a))) continue;
     const matchesOwner =
       (a.owner_address && a.owner_address.toLowerCase() === queryLower) ||
       (a.identity_id && a.identity_id.toLowerCase() === queryLower) ||
@@ -585,12 +591,18 @@ async function isAgentOwnedBy(agent: StoredIWalletAgent, address: string): Promi
  */
 export async function findIWalletAgentStrict(
   agentNameOrAddress?: string,
-  filePath?: string
+  filePath?: string,
+  opts?: { requireSpendCredentials?: boolean }
 ): Promise<StoredIWalletAgent | null> {
   const user = currentUser();
   if (!user) return null;
   const effectiveCaller = user.agentId || user.address || user.gmail || '';
-  const found = await findIWalletAgentStrictInner(agentNameOrAddress, filePath, effectiveCaller);
+  const found = await findIWalletAgentStrictInner(
+    agentNameOrAddress,
+    filePath,
+    effectiveCaller,
+    opts
+  );
   if (!found) return null;
   return (await isAgentOwnedBy(found, user.address || user.agentId || '')) ? found : null;
 }
@@ -598,8 +610,10 @@ export async function findIWalletAgentStrict(
 async function findIWalletAgentStrictInner(
   agentNameOrAddress: string | undefined,
   filePath: string | undefined,
-  connectedUser: string
+  connectedUser: string,
+  opts?: { requireSpendCredentials?: boolean }
 ): Promise<StoredIWalletAgent | null> {
+  const requireCreds = opts?.requireSpendCredentials !== false;
   const cfg = loadIWalletConfig(filePath);
   const all = Object.values(cfg.agents);
   const explicitArg = (agentNameOrAddress || '').trim();
@@ -613,13 +627,13 @@ async function findIWalletAgentStrictInner(
     );
     if (dbById && dbById.identity_id.toLowerCase() === explicitArg.toLowerCase()) {
       const hydrated = hydrateAgentFromDbRecord(dbById, byIdentityId);
-      if (hydrated && hasValidLocalZkCredentials(hydrated)) return hydrated;
+      if (hydrated && (!requireCreds || hasValidLocalZkCredentials(hydrated))) return hydrated;
     }
     if (byIdentityId) {
       return byIdentityId;
     }
 
-    const owned = await getOwnedIWalletAgentsForUser(explicitArg, filePath);
+    const owned = await getOwnedIWalletAgentsForUser(explicitArg, filePath, opts);
     if (owned.length === 0) return null;
 
     const perUserActive = (await getProtocolObjectId(
@@ -665,7 +679,12 @@ async function findIWalletAgentStrictInner(
     if (direct && direct.identity_id) {
       if (!(await isAgentOwnedBy(direct, connectedUser))) {
         if (connectedUser && connectedUser !== explicitArg) {
-          const userOwn = await findIWalletAgentStrictInner(connectedUser, filePath, connectedUser);
+          const userOwn = await findIWalletAgentStrictInner(
+            connectedUser,
+            filePath,
+            connectedUser,
+            opts
+          );
           if (userOwn) return userOwn;
         }
         return null;
@@ -673,7 +692,12 @@ async function findIWalletAgentStrictInner(
       return direct;
     }
     if (connectedUser && connectedUser !== explicitArg) {
-      const userOwn = await findIWalletAgentStrictInner(connectedUser, filePath, connectedUser);
+      const userOwn = await findIWalletAgentStrictInner(
+        connectedUser,
+        filePath,
+        connectedUser,
+        opts
+      );
       if (userOwn) return userOwn;
     }
     return null;
@@ -681,10 +705,10 @@ async function findIWalletAgentStrictInner(
 
   // 3. No explicit argument passed — strictly resolve ONLY the authenticated caller's iWallet!
   if (connectedUser) {
-    return findIWalletAgentStrictInner(connectedUser, filePath, connectedUser);
+    return findIWalletAgentStrictInner(connectedUser, filePath, connectedUser, opts);
   }
   if (callerGmail) {
-    return findIWalletAgentStrictInner(callerGmail, filePath, callerGmail);
+    return findIWalletAgentStrictInner(callerGmail, filePath, callerGmail, opts);
   }
 
   return null;
@@ -759,7 +783,8 @@ export async function decryptIWalletCredentials(
  */
 export async function fetchOnChainIWalletForAddress(
   agentNameOrAddress?: string,
-  filePath?: string
+  filePath?: string,
+  opts?: { requireSpendCredentials?: boolean }
 ): Promise<{
   identityId: string;
   name: string;
@@ -880,7 +905,7 @@ export async function fetchOnChainIWalletForAddress(
 
   // Case A: Explicit non-0x agent name or Gmail passed
   if (!rawArg.startsWith('0x')) {
-    const ownedByGmail = await getOwnedIWalletAgentsForUser(rawArg, filePath);
+    const ownedByGmail = await getOwnedIWalletAgentsForUser(rawArg, filePath, opts);
     for (const candidate of ownedByGmail) {
       if (candidate?.identity_id) {
         const parsed = await parseIWalletObject(candidate.identity_id);
@@ -921,7 +946,7 @@ export async function fetchOnChainIWalletForAddress(
       }
     }
 
-    const localOwnedList = await getOwnedIWalletAgentsForUser(rawArg, filePath);
+    const localOwnedList = await getOwnedIWalletAgentsForUser(rawArg, filePath, opts);
     for (const candidate of localOwnedList) {
       if (candidate?.identity_id) {
         const verified = await parseIWalletObject(candidate.identity_id);
@@ -989,7 +1014,7 @@ export async function fetchOnChainIWalletForAddress(
 
           if (
             (matchesByNameTag || matchesByOnChainOwner || matchesByLocalOwner) &&
-            hasValidLocalZkCredentials(parsed.storedAgent)
+            (opts?.requireSpendCredentials === false || hasValidLocalZkCredentials(parsed.storedAgent))
           ) {
             return {
               ...parsed,
@@ -1775,14 +1800,18 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     requested.toLowerCase() !== (caller.address || '').toLowerCase() &&
     requested.toLowerCase() !== (caller.agentId || '').toLowerCase()
   ) {
-    const own = await findIWalletAgentStrict(requested);
+    const own = await findIWalletAgentStrict(requested, undefined, {
+      requireSpendCredentials: false,
+    });
     if (own) agentNameOrAddress = requested;
   }
   const connectedUser = caller.address || caller.agentId || '';
 
   // Check on-chain first using the package version and object type (`::prototype::IIdentityV2`)
   const onChainIWallet = await fetchOnChainIWalletForAddress(
-    agentNameOrAddress || connectedUser || caller.gmail
+    agentNameOrAddress || connectedUser || caller.gmail,
+    undefined,
+    { requireSpendCredentials: false }
   );
   const strictAgent = onChainIWallet?.storedAgent || null;
 
@@ -2083,7 +2112,9 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
 
   const allStored = listIWalletAgents();
   const userOwnedAgents = effectiveConnectedUser.startsWith('0x')
-    ? (await getOwnedIWalletAgentsForUser(effectiveConnectedUser))
+    ? (await getOwnedIWalletAgentsForUser(effectiveConnectedUser, undefined, {
+        requireSpendCredentials: false,
+      }))
     : allStored;
 
   // Total available SUI inside the user's iWallet Vault (staged + receiving)

@@ -108,6 +108,7 @@ export async function executeGetSuiPrice(
 export const PRICE_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_sui_price',
+    readOnly: true,
     description:
       'Fetches the live real-time SUI market price (USD and local fiat currencies such as NGN, EUR, GBP, CAD, JPY), 24-hour % change, 24h high/low/volume, market cap, and exact SUI <-> fiat conversions via Pyth Network Oracle, Coinbase Exchange, and CoinGecko. Set includeWalletValuation=true when the user asks how much their iWallet SUI balance is worth.',
     schema: {

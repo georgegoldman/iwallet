@@ -260,6 +260,9 @@ export class AuthService {
       agentId,
       agentName: payload.agentName ? String(payload.agentName) : undefined,
       ...(typeof payload.jti === 'string' && payload.jti ? { sessionJti: payload.jti } : {}),
+      ...(typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+        ? { sessionExpMs: payload.exp * 1000 }
+        : {}),
     };
   }
 

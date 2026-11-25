@@ -132,7 +132,9 @@ export async function requireVerifiedOwnedAccount(): Promise<VerifiedOwnedAccoun
   );
 
   for (const candidateId of candidateIds) {
-    const onChain = await fetchOnChainIWalletForAddress(candidateId).catch(() => null);
+    const onChain = await fetchOnChainIWalletForAddress(candidateId, undefined, {
+      requireSpendCredentials: false,
+    }).catch(() => null);
     if (!onChain?.identityId) continue;
     const passkeyOwner = (onChain.owner || '').trim().toLowerCase();
     const custodyMode = getAgentCustodyMode(onChain.storedAgent);

@@ -4,10 +4,13 @@ import { pathToFileURL } from 'node:url';
 dns.setDefaultResultOrder('ipv4first');
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
 import {
+  createExecutionContext,
   getAuthPrincipalKey,
   getAuthSessionPrefix,
   requireUser,
+  runWithExecutionContext,
   type AuthUser,
 } from '../auth/user-context.js';
 import { MCP_TOOLS } from './tools/index.js';
@@ -77,6 +80,21 @@ export function createIWalletMcpServer(boundUser?: AuthUser): McpServer {
   for (const tool of MCP_TOOLS) {
     server.tool(tool.name, tool.description, tool.schema, async (args: any, extra: any) => {
       const { user, sessionId, explicitSession } = resolveSessionMeta(extra, boundUser);
+      if (tool.readOnly) {
+        const parsedArgs = z.object(tool.schema).parse(args ?? {});
+        const execCtx = createExecutionContext({ user, sessionId });
+        const result = await runWithExecutionContext(execCtx, () =>
+          tool.handler(parsedArgs, execCtx.user)
+        );
+        return {
+          ...result,
+          _meta: {
+            sessionId,
+            workerPid: null,
+            inProcessRead: true,
+          },
+        };
+      }
       const { result, pid } = await runToolInIsolatedSessionSubprocess({
         sessionId,
         user,

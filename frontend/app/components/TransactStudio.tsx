@@ -76,10 +76,17 @@ import {
   importEncryptedKeyBackup,
   loadLocalZkSecret,
   LocalZkSecretRecord,
+  parseEncryptedBackupInput,
   PendingZkIntentClient,
   provePendingZkIntentOnDevice,
+  serializeEncryptedBackupCode,
 } from '../lib/zkClient';
-import { backendFetch, storeSession } from '../lib/backendFetch';
+import {
+  AUTH_EXPIRED_EVENT,
+  backendFetch,
+  clearBackendSession,
+  storeSession,
+} from '../lib/backendFetch';
 import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCalibration';
 import BudgetCalibrationFader from './BudgetCalibrationFader';
 import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
@@ -280,6 +287,7 @@ interface AgentPortfolioData {
 
 interface ChatMessage {
   id?: string;
+  createdAtMs?: number;
   role: 'user' | 'agent';
   text: string;
   timestamp?: string;
@@ -288,6 +296,26 @@ interface ChatMessage {
   charts?: EChartsLineChartSpecClient[];
   animateReveal?: boolean;
   fromLiveTool?: boolean;
+}
+
+function createChatMsgId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isAuthRequiredErrorText(status?: number, text?: string | null): boolean {
+  if (status === 401) return true;
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return (
+    /authentication\s+required/i.test(s) ||
+    /sign\s+in\s+via\s+\/auth\/google/i.test(s) ||
+    /session\s+expired/i.test(s) ||
+    /missing\s+or\s+expired\s+session/i.test(s) ||
+    /invalid\s+or\s+expired\s+session/i.test(s)
+  );
 }
 
 function shortAddr(a?: string): string {
@@ -1762,8 +1790,14 @@ export default function TransactStudio({
   }>({ checked: false, hasLocalSecret: false, identityHashHex: null });
   const [backupPassphrase, setBackupPassphrase] = useState<string>('');
   const [backupStatusMsg, setBackupStatusMsg] = useState<string | null>(null);
+  const [pendingImportFileName, setPendingImportFileName] = useState<string | null>(null);
+  const [pendingImportBackup, setPendingImportBackup] = useState<EncryptedZkBackupFile | null>(null);
+  const [pastedRecoveryCode, setPastedRecoveryCode] = useState<string>('');
+  const [showRecoveryPasteBox, setShowRecoveryPasteBox] = useState<boolean>(false);
   const [delegatingSeal, setDelegatingSeal] = useState<boolean>(false);
   const [rotatingVault, setRotatingVault] = useState<boolean>(false);
+  const [reauthRequired, setReauthRequired] = useState<boolean>(false);
+  const [reauthReason, setReauthReason] = useState<string | null>(null);
 
   const [showMainStudio] = useState(true);
   const [studioView, setStudioView] = useState<'hub' | 'voice' | 'chat' | 'settings'>(initialView);
@@ -2284,6 +2318,7 @@ export default function TransactStudio({
       if (typeof m.text !== 'string' || !m.text.trim()) return false;
       // Drop pure non-Latin ASR noise bubbles & legacy system error boilerplate
       if (!/[A-Za-z0-9]/.test(m.text)) return false;
+      if (isAuthRequiredErrorText(undefined, m.text)) return false;
       if (
         m.text.includes("Unfortunately, I'm still encountering issues") ||
         m.text.includes('persistent authentication problem') ||
@@ -2315,6 +2350,10 @@ export default function TransactStudio({
         : undefined;
       return {
         ...m,
+        ...(typeof m.id === 'string' && m.id.trim() ? { id: m.id.trim() } : {}),
+        ...(typeof m.createdAtMs === 'number' && Number.isFinite(m.createdAtMs)
+          ? { createdAtMs: m.createdAtMs }
+          : {}),
         timestamp: m.timestamp || recTime,
         receipts: txOnlyReceipts && txOnlyReceipts.length > 0 ? txOnlyReceipts : undefined,
         charts: validCharts && validCharts.length > 0 ? validCharts : undefined,
@@ -2332,6 +2371,70 @@ export default function TransactStudio({
     }
 
     return normalized;
+  }
+
+  function mergeClientAndServerMessages(
+    serverRaw: unknown,
+    localRaw: ChatMessage[]
+  ): { merged: ChatMessage[]; serverMatchesMerged: boolean } {
+    const serverMsgs = sanitizeHydratedMessages(serverRaw);
+    const cleanLocal = sanitizeHydratedMessages(localRaw);
+    if (serverMsgs.length === 0) {
+      return { merged: cleanLocal, serverMatchesMerged: cleanLocal.length === 0 };
+    }
+    if (cleanLocal.length === 0) {
+      return { merged: serverMsgs, serverMatchesMerged: true };
+    }
+
+    const sig = (m: ChatMessage) =>
+      `${String(m.role || '').toLowerCase()}::${String(m.text || '').trim()}`;
+    const merged: ChatMessage[] = serverMsgs.map((m) => ({ ...m }));
+    const matchedIndices = new Set<number>();
+    let searchFrom = 0;
+
+    for (const item of cleanLocal) {
+      let idx = -1;
+      if (item.id) {
+        idx = merged.findIndex((srv, i) => !matchedIndices.has(i) && srv.id === item.id);
+      }
+      if (idx < 0) {
+        const target = sig(item);
+        for (let i = searchFrom; i < merged.length; i++) {
+          if (!matchedIndices.has(i) && sig(merged[i]!) === target) {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx >= 0) {
+        matchedIndices.add(idx);
+        merged[idx] = {
+          ...merged[idx]!,
+          id: merged[idx]!.id || item.id,
+          createdAtMs: merged[idx]!.createdAtMs ?? item.createdAtMs,
+          timestamp: merged[idx]!.timestamp || item.timestamp,
+          steps: item.steps?.length ? item.steps : merged[idx]!.steps,
+          receipts: item.receipts?.length ? item.receipts : merged[idx]!.receipts,
+          charts: item.charts?.length ? item.charts : merged[idx]!.charts,
+        };
+        searchFrom = Math.max(searchFrom, idx + 1);
+      } else {
+        merged.push(item);
+        searchFrom = merged.length;
+      }
+    }
+
+    const serverMatchesMerged =
+      merged.length === serverMsgs.length &&
+      merged.every(
+        (m, idx) =>
+          sig(m) === sig(serverMsgs[idx]!) &&
+          Boolean(m.steps?.length) === Boolean(serverMsgs[idx]!.steps?.length) &&
+          Boolean(m.receipts?.length) === Boolean(serverMsgs[idx]!.receipts?.length) &&
+          Boolean(m.charts?.length) === Boolean(serverMsgs[idx]!.charts?.length)
+      );
+
+    return { merged, serverMatchesMerged };
   }
 
   const sessionStorageHydratedRef = useRef(false);
@@ -2823,28 +2926,116 @@ export default function TransactStudio({
     };
   }, [editingAgentVoiceModal, agentCallNameInput, authSession?.iwalletIdentityId, authSession?.iwalletSuinsName]);
 
-  // Hydrate saved user record, balance, messages, and latest receipt from the backend store
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (!effectiveUserAddress && !effectiveGmail) return;
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
+  const syncingUserRecordsRef = useRef(false);
+  const syncUserRecordsQueuedRef = useRef(false);
 
-    let cancelled = false;
-    userRecordsHydratedRef.current = false;
+  const latestRecordStateRef = useRef({
+    effectiveUserAddress: effectiveUserAddress || '',
+    verifiedPasskeyOwner: verifiedPasskeyOwner || '',
+    effectiveGmail: effectiveGmail || '',
+    hasVerifiedPasskey,
+    iwalletAgentName: authSession?.iwalletAgentName || '',
+    iwalletSuinsName: authSession?.iwalletSuinsName || '',
+    agentCallName: authSession?.agentCallName || '',
+    agentPronunciation: authSession?.agentPronunciation || '',
+    gasStationTxDigest: authSession?.gasStationTxDigest || '',
+    syncedPolicyId: syncedPolicyId || '',
+    maxBudgetSui: maxBudgetSui || '0.5',
+  });
+  latestRecordStateRef.current = {
+    effectiveUserAddress: effectiveUserAddress || '',
+    verifiedPasskeyOwner: verifiedPasskeyOwner || '',
+    effectiveGmail: effectiveGmail || '',
+    hasVerifiedPasskey,
+    iwalletAgentName: authSession?.iwalletAgentName || '',
+    iwalletSuinsName: authSession?.iwalletSuinsName || '',
+    agentCallName: authSession?.agentCallName || '',
+    agentPronunciation: authSession?.agentPronunciation || '',
+    gasStationTxDigest: authSession?.gasStationTxDigest || '',
+    syncedPolicyId: syncedPolicyId || '',
+    maxBudgetSui: maxBudgetSui || '0.5',
+  };
 
-    const qs = new URLSearchParams();
-    if (effectiveUserAddress) qs.set('address', effectiveUserAddress);
-    if (effectiveGmail) qs.set('gmail', effectiveGmail);
+  const buildSerializedUserRecord = useCallback(
+    (
+      msgs: ChatMessage[],
+      override?: { callName?: string; pron?: string; policyId?: string }
+    ): string => {
+      const st = latestRecordStateRef.current;
+      return JSON.stringify({
+        userAddress: st.verifiedPasskeyOwner || st.effectiveUserAddress || '',
+        gmail: st.effectiveGmail || '',
+        authMode: st.hasVerifiedPasskey ? 'google-passkey' : '',
+        iwalletAgentName: st.iwalletAgentName || '',
+        iwalletIdentityId: st.effectiveUserAddress || '',
+        iwalletSuinsName: st.iwalletSuinsName || '',
+        agentCallName: override?.callName ?? st.agentCallName ?? '',
+        agentPronunciation: override?.pron ?? st.agentPronunciation ?? '',
+        activePolicyId: override?.policyId ?? st.syncedPolicyId ?? '',
+        maxBudgetSui: st.maxBudgetSui || '0.5',
+        gasStationTxDigest: st.gasStationTxDigest || '',
+        messages: sanitizeHydratedMessages(msgs),
+        latestReceipt: null,
+      });
+    },
+    []
+  );
 
-    backendFetch(`${getBackendBaseUrl()}/api/user-records?${qs.toString()}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data || !data.ok) return;
-        const nextPolicy = data.latestPolicyId && !syncedPolicyId ? String(data.latestPolicyId) : syncedPolicyId;
-        if (data.latestPolicyId && !syncedPolicyId) {
+  const promptGoogleReauth = useCallback((reason?: string, pendingPrompt?: string) => {
+    if (typeof window !== 'undefined' && pendingPrompt && pendingPrompt.trim()) {
+      try {
+        window.sessionStorage.setItem('iwallet_pending_prompt', pendingPrompt.trim());
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    clearBackendSession();
+    setReauthRequired(true);
+    setReauthReason(
+      reason ||
+        'Your sign-in session expired on this device. Tap Continue with Google to reconnect and pick up right where you left off.'
+    );
+  }, []);
+
+  const syncChatFromUserRecords = useCallback(
+    async (reason?: string) => {
+      if (typeof window === 'undefined') return;
+      if (!effectiveUserAddress && !effectiveGmail) return;
+      if (syncingUserRecordsRef.current) {
+        syncUserRecordsQueuedRef.current = true;
+        return;
+      }
+
+      syncingUserRecordsRef.current = true;
+      try {
+        const qs = new URLSearchParams();
+        if (effectiveUserAddress) qs.set('address', effectiveUserAddress);
+        if (effectiveGmail) qs.set('gmail', effectiveGmail);
+
+        const res = await backendFetch(`${getBackendBaseUrl()}/api/user-records?${qs.toString()}`, {
+          cache: 'no-store',
+        });
+        if (res.status === 401) {
+          promptGoogleReauth(
+            'Your sign-in session expired on this device. Tap Continue with Google to sync your messages.'
+          );
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data || !data.ok) return;
+
+        const curPolicy = latestRecordStateRef.current.syncedPolicyId;
+        const nextPolicy =
+          data.latestPolicyId && !curPolicy ? String(data.latestPolicyId) : curPolicy;
+        if (data.latestPolicyId && !curPolicy) {
           setSyncedPolicyId(nextPolicy);
         }
-        let nextCallName = authSession?.agentCallName || '';
-        let nextPron = authSession?.agentPronunciation || '';
+
+        let nextCallName = latestRecordStateRef.current.agentCallName || '';
+        let nextPron = latestRecordStateRef.current.agentPronunciation || '';
         if (data.agentCallName) {
           const callName = String(data.agentCallName);
           const pron = String(data.agentPronunciation || data.agentCallName);
@@ -2864,99 +3055,84 @@ export default function TransactStudio({
             return next;
           });
         }
-        const hydratedMsgs =
-          Array.isArray(data.messages) && data.messages.length > 0
-            ? sanitizeHydratedMessages(data.messages)
-            : null;
-        if (hydratedMsgs && hydratedMsgs.length > 0) {
-          setMessages((prev) => {
-            const cleanPrev = sanitizeHydratedMessages(prev);
-            if (cleanPrev.length === 0) return hydratedMsgs;
-            const sig = (m: ChatMessage) =>
-              `${String(m.role || '').toLowerCase()}::${String(m.text || '').trim()}`;
-            const merged: ChatMessage[] = hydratedMsgs.map((m) => ({ ...m }));
-            let searchFrom = 0;
-            for (const item of cleanPrev) {
-              const target = sig(item);
-              let idx = -1;
-              for (let i = searchFrom; i < merged.length; i++) {
-                if (sig(merged[i]!) === target) {
-                  idx = i;
-                  break;
-                }
-              }
-              if (idx >= 0) {
-                merged[idx] = {
-                  ...merged[idx]!,
-                  timestamp: merged[idx]!.timestamp || item.timestamp,
-                  steps: item.steps?.length ? item.steps : merged[idx]!.steps,
-                  receipts: item.receipts?.length ? item.receipts : merged[idx]!.receipts,
-                  charts: item.charts?.length ? item.charts : merged[idx]!.charts,
-                };
-                searchFrom = idx + 1;
-              } else {
-                merged.push(item);
-                searchFrom = merged.length;
-              }
-            }
-            return merged;
-          });
-        }
-        setLatestReceipt(null);
-        userRecordsHydratedRef.current = true;
 
-        if (effectiveUserAddress && effectiveUserAddress.startsWith('0x')) {
-          // Only mark synced if Supabase already had latestReceipt cleared; otherwise allow the sync
-          // effect below to flush cleaned timestamps + latestReceipt: null to Supabase once!
-          if (!data.latestReceipt) {
-            lastSyncedUserRecordRef.current = JSON.stringify({
-              userAddress: verifiedPasskeyOwner || effectiveUserAddress,
-              gmail: effectiveGmail || '',
-              authMode: hasVerifiedPasskey ? 'google-passkey' : '',
-              iwalletAgentName: authSession?.iwalletAgentName || '',
-              iwalletIdentityId: effectiveUserAddress,
-              iwalletSuinsName: authSession?.iwalletSuinsName || '',
-              agentCallName: nextCallName,
-              agentPronunciation: nextPron,
-              activePolicyId: nextPolicy || '',
-              maxBudgetSui: maxBudgetSui || '0.5',
-              gasStationTxDigest: authSession?.gasStationTxDigest || '',
-              messages: hydratedMsgs || messages,
-              latestReceipt: null,
+        const { merged, serverMatchesMerged } = mergeClientAndServerMessages(
+          data.messages,
+          messagesRef.current
+        );
+
+        if (
+          (effectiveUserAddress && effectiveUserAddress.startsWith('0x')) ||
+          effectiveGmail
+        ) {
+          if (!data.latestReceipt && serverMatchesMerged) {
+            lastSyncedUserRecordRef.current = buildSerializedUserRecord(merged, {
+              callName: nextCallName,
+              pron: nextPron,
+              policyId: nextPolicy,
             });
           }
         }
-      })
-      .catch(() => {});
 
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveUserAddress, effectiveGmail]);
+        if (Array.isArray(data.messages) && data.messages.length > 0) {
+          setMessages((prev) => mergeClientAndServerMessages(data.messages, prev).merged);
+        }
+        if (reason === 'mount') {
+          setLatestReceipt(null);
+        }
+        userRecordsHydratedRef.current = true;
+      } catch {
+        // ignore transient offline/network error
+      } finally {
+        syncingUserRecordsRef.current = false;
+        if (syncUserRecordsQueuedRef.current) {
+          syncUserRecordsQueuedRef.current = false;
+          void syncChatFromUserRecords('queued');
+        }
+      }
+    },
+    [effectiveUserAddress, effectiveGmail, buildSerializedUserRecord, promptGoogleReauth]
+  );
 
-  // Persist user record, messages, and latest receipt in the backend store when changed by user actions
+  // Hydrate saved user record, balance, messages, and latest receipt from the backend store
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!effectiveUserAddress || !effectiveUserAddress.startsWith('0x')) return;
-    if (!userRecordsHydratedRef.current) return;
+    if (!effectiveUserAddress && !effectiveGmail) return;
+    userRecordsHydratedRef.current = false;
+    void syncChatFromUserRecords('mount');
+  }, [effectiveUserAddress, effectiveGmail, syncChatFromUserRecords]);
 
-    const payload = {
-      userAddress: verifiedPasskeyOwner || effectiveUserAddress,
-      gmail: effectiveGmail || '',
-      authMode: hasVerifiedPasskey ? 'google-passkey' : '',
-      iwalletAgentName: authSession?.iwalletAgentName || '',
-      iwalletIdentityId: effectiveUserAddress,
-      iwalletSuinsName: authSession?.iwalletSuinsName || '',
-      agentCallName: authSession?.agentCallName || '',
-      agentPronunciation: authSession?.agentPronunciation || '',
-      activePolicyId: syncedPolicyId || '',
-      maxBudgetSui: maxBudgetSui || '0.5',
-      gasStationTxDigest: authSession?.gasStationTxDigest || '',
-      messages,
-      latestReceipt: null,
+  // Re-pull shared cross-device chat history whenever tab regains focus, visibility, or network
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!authChecked || !authSession || reauthRequired) return;
+    if (!effectiveUserAddress && !effectiveGmail) return;
+
+    const handleVisibleOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      void syncChatFromUserRecords('focus');
     };
-    const serialized = JSON.stringify(payload);
+    const handleOnline = () => {
+      void syncChatFromUserRecords('online');
+    };
+
+    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+    window.addEventListener('focus', handleVisibleOrFocus);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+      window.removeEventListener('focus', handleVisibleOrFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [authChecked, authSession, reauthRequired, effectiveUserAddress, effectiveGmail, syncChatFromUserRecords]);
+
+  // Persist user record & messages when changed by local user actions (supports pre-onboarding Gmail history too)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!effectiveUserAddress && !effectiveGmail) return;
+    if (!userRecordsHydratedRef.current || reauthRequired) return;
+
+    const serialized = buildSerializedUserRecord(messages);
     if (serialized === lastSyncedUserRecordRef.current) return;
 
     const timer = setTimeout(() => {
@@ -2965,7 +3141,16 @@ export default function TransactStudio({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: serialized,
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res.status === 401) {
+            lastSyncedUserRecordRef.current = '';
+            promptGoogleReauth(
+              'Your sign-in session expired on this device. Tap Continue with Google to keep syncing your messages.'
+            );
+          }
+        })
+        .catch(() => {});
     }, 350);
 
     return () => clearTimeout(timer);
@@ -2982,6 +3167,8 @@ export default function TransactStudio({
     maxBudgetSui,
     messages,
     latestReceipt,
+    reauthRequired,
+    buildSerializedUserRecord,
   ]);
 
   // Load persisted Google OAuth + Passkey + IIdentityV2 session from localStorage & verify on-chain
@@ -2999,6 +3186,8 @@ export default function TransactStudio({
         return;
       }
       if (detail?.session) {
+        setReauthRequired(false);
+        setReauthReason(null);
         setAuthSession((prev) => {
           if (
             prev?.gmail &&
@@ -3021,10 +3210,25 @@ export default function TransactStudio({
         setAgentPortfolio(detail.portfolio);
       }
     };
+    const onAuthExpired = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const msg =
+        typeof detail?.message === 'string' && detail.message.trim()
+          ? detail.message.trim()
+          : '';
+      setReauthRequired(true);
+      setReauthReason(
+        msg && !isAuthRequiredErrorText(401, msg)
+          ? msg
+          : 'Your sign-in session expired on this device. Tap Continue with Google to reconnect.'
+      );
+    };
     window.addEventListener('iwallet-session-changed', onSessionUpdated);
+    window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
 
     const cleanupListeners = () => {
       window.removeEventListener('iwallet-session-changed', onSessionUpdated);
+      window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
     };
 
     if (window.location.hash.includes('id_token=')) {
@@ -3113,9 +3317,22 @@ export default function TransactStudio({
       });
     }
 
-    // 2. Sync with backend /api/user-account when backend is online (never logs user out automatically)
+    // 2. Sync with backend /api/user-account when backend is online (prompt cleanly if 401 expired)
     backendFetch(`${getBackendBaseUrl()}/api/user-account`)
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (r.status === 401) {
+          promptGoogleReauth(
+            'Your sign-in session expired on this device. Tap Continue with Google to reconnect.'
+          );
+          return null;
+        }
+        if (r.ok) {
+          setReauthRequired(false);
+          setReauthReason(null);
+          return r.json();
+        }
+        return null;
+      })
       .then((data) => {
         if (!data) return;
         if (data.session?.token && data.session?.expiresAt) {
@@ -4098,7 +4315,14 @@ export default function TransactStudio({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setIntentProveError(msg);
+      if (isAuthRequiredErrorText(undefined, msg)) {
+        setIntentProveError(null);
+        promptGoogleReauth(
+          'Your sign-in session expired before authorizing this transfer. Tap Continue with Google to reconnect.'
+        );
+      } else {
+        setIntentProveError(msg);
+      }
     } finally {
       setProvingIntentId(null);
     }
@@ -4181,6 +4405,28 @@ export default function TransactStudio({
     }
   }
 
+  async function completeImportBackupRecord(parsed: EncryptedZkBackupFile, pass: string) {
+    const rec = await importEncryptedKeyBackup(parsed, pass);
+    setLocalZkSecretStatus({
+      checked: true,
+      hasLocalSecret: Boolean(rec.zk_secret && rec.w),
+      identityHashHex: rec.identityHashHex,
+    });
+    setPendingImportBackup(null);
+    setPendingImportFileName(null);
+    setPastedRecoveryCode('');
+    setShowRecoveryPasteBox(false);
+    setIntentProveError(null);
+    if (rec.zk_secret && rec.salt && authSession?.custodyMode !== 'agent-seal') {
+      await handleDelegateSecretToSeal({ zkSecret: rec.zk_secret, salt: rec.salt }).catch(() => {});
+    }
+    setBackupStatusMsg((prevMsg) =>
+      prevMsg && prevMsg.includes('Mysten Seal')
+        ? prevMsg
+        : `✓ Restored Poseidon secret for ${shortAddr(rec.identityHashHex)} & synced Autonomous MCP.`
+    );
+  }
+
   async function handleExportZkBackup() {
     setBackupStatusMsg(null);
     try {
@@ -4211,31 +4457,76 @@ export default function TransactStudio({
     }
   }
 
-  async function handleImportZkBackup(file: File) {
+  async function handleCopyRecoveryCode() {
     setBackupStatusMsg(null);
     try {
       const pass = backupPassphrase.trim();
       if (pass.length < 6) {
-        throw new Error('Enter your backup passphrase before importing the file.');
+        throw new Error('Enter a backup passphrase of at least 6 characters first.');
       }
-      const text = await file.text();
-      const parsed = JSON.parse(text) as EncryptedZkBackupFile;
-      const rec = await importEncryptedKeyBackup(parsed, pass);
-      setLocalZkSecretStatus({
-        checked: true,
-        hasLocalSecret: Boolean(rec.zk_secret && rec.w),
-        identityHashHex: rec.identityHashHex,
+      const backup = await exportEncryptedKeyBackup({
+        passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+        identityHashHex:
+          onChainIWallet?.identityHashHex || authSession?.iwalletIdentityHashHex || null,
+        identityId: verifiedIdentityId || authSession?.iwalletIdentityId || null,
+        passphrase: pass,
       });
-      if (rec.zk_secret && rec.salt && authSession?.custodyMode !== 'agent-seal') {
-        await handleDelegateSecretToSeal({ zkSecret: rec.zk_secret, salt: rec.salt }).catch(
-          () => {}
-        );
+      const code = serializeEncryptedBackupCode(backup);
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(code);
+          setBackupStatusMsg(
+            '✓ Encrypted recovery code copied! Paste it on your phone and unlock with the same password.'
+          );
+          return;
+        } catch {
+          // Fallback below shows the code directly when clipboard API is blocked on mobile HTTP
+        }
       }
-      setBackupStatusMsg((prevMsg) =>
-        prevMsg && prevMsg.includes('Mysten Seal')
-          ? prevMsg
-          : `✓ Restored Poseidon secret for ${shortAddr(rec.identityHashHex)} & synced Autonomous MCP.`
+      setPastedRecoveryCode(code);
+      setShowRecoveryPasteBox(true);
+      setBackupStatusMsg(
+        '✓ Recovery code generated below — copy it and unlock on your other device with this same password.'
       );
+    } catch (err) {
+      setBackupStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleImportZkBackup(file: File) {
+    setBackupStatusMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = parseEncryptedBackupInput(text);
+      const pass = backupPassphrase.trim();
+      if (pass.length < 6) {
+        setPendingImportBackup(parsed);
+        setPendingImportFileName(file.name);
+        setBackupStatusMsg(
+          `✓ Loaded "${file.name}". Enter your recovery password (6+ characters) and tap Unlock Key.`
+        );
+        return;
+      }
+      await completeImportBackupRecord(parsed, pass);
+    } catch (err) {
+      setBackupStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleUnlockPendingOrPastedBackup(rawOverride?: string) {
+    setBackupStatusMsg(null);
+    try {
+      const parsed =
+        pendingImportBackup || parseEncryptedBackupInput(rawOverride ?? pastedRecoveryCode);
+      const pass = backupPassphrase.trim();
+      if (pass.length < 6) {
+        setPendingImportBackup(parsed);
+        setBackupStatusMsg(
+          '✓ Recovery key loaded. Enter your recovery password (6+ characters) and tap Unlock Key.'
+        );
+        return;
+      }
+      await completeImportBackupRecord(parsed, pass);
     } catch (err) {
       setBackupStatusMsg(err instanceof Error ? err.message : String(err));
     }
@@ -4404,9 +4695,12 @@ export default function TransactStudio({
   }, []);
 
   useVaultEventsSocket({
-    enabled: Boolean(authChecked && authSession && verifiedIdentityId),
+    enabled: Boolean(authChecked && authSession && !reauthRequired),
     identityId: verifiedIdentityId,
     onSnapshot: applyLiveVaultSnapshot,
+    onChatUpdated: () => {
+      void syncChatFromUserRecords('ws-chat-updated');
+    },
     onVaultEvent: (evt) => {
       if (
         evt.kind === 'POLICY_UPDATED' ||
@@ -4618,6 +4912,7 @@ export default function TransactStudio({
       return;
     }
 
+    const launchMsgId = createChatMsgId();
     setLaunching(true);
     setActiveDrawer('none');
     setAiState('thinking');
@@ -4627,6 +4922,8 @@ export default function TransactStudio({
     setMessages((prev) => [
       ...prev,
       {
+        id: launchMsgId,
+        createdAtMs: Date.now(),
         role: 'user',
         text: `Launch $${tokenSymbol} (${tokenName})`,
         timestamp: formatTurnClockTime(),
@@ -4647,11 +4944,20 @@ export default function TransactStudio({
           userAddress: effectiveUserAddress || undefined,
         }),
       });
-      const data = await res.json();
-      if (data.error) {
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || isAuthRequiredErrorText(res.status, data?.error)) {
+        setMessages((prev) => prev.filter((m) => m.id !== launchMsgId));
+        promptGoogleReauth(
+          'Your sign-in session expired before launching this token. Tap Continue with Google to reconnect.',
+          `Launch $${tokenSymbol} (${tokenName})`
+        );
+        setAiState('idle');
+      } else if (data.error) {
         setMessages((prev) => [
           ...prev,
           {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
             role: 'agent',
             text: `Error: ${data.error}`,
             timestamp: formatTurnClockTime(),
@@ -4670,6 +4976,8 @@ export default function TransactStudio({
         setMessages((prev) => [
           ...prev,
           {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
             role: 'agent',
             text: data.reply,
             timestamp: formatTurnClockTime(),
@@ -4690,10 +4998,24 @@ export default function TransactStudio({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMessages((prev) => [
-        ...prev,
-        { role: 'agent', text: `Error: ${msg}`, timestamp: formatTurnClockTime() },
-      ]);
+      if (isAuthRequiredErrorText(undefined, msg)) {
+        setMessages((prev) => prev.filter((m) => m.id !== launchMsgId));
+        promptGoogleReauth(
+          'Your sign-in session expired before launching this token. Tap Continue with Google to reconnect.',
+          `Launch $${tokenSymbol} (${tokenName})`
+        );
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
+            role: 'agent',
+            text: `Error: ${msg}`,
+            timestamp: formatTurnClockTime(),
+          },
+        ]);
+      }
       setAiState('idle');
     } finally {
       setLaunching(false);
@@ -4758,7 +5080,16 @@ export default function TransactStudio({
       });
       setHistoryPanelData(panel);
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : 'Unable to load history rows');
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isAuthRequiredErrorText(undefined, msg)) {
+        setHistoryError(null);
+        setHistoryPanelOpen(false);
+        promptGoogleReauth(
+          'Your sign-in session expired. Tap Continue with Google to load your transaction history.'
+        );
+      } else {
+        setHistoryError(msg || 'Unable to load history rows');
+      }
     } finally {
       setHistoryLoading(false);
     }
@@ -4822,8 +5153,9 @@ export default function TransactStudio({
 
   async function sendVoiceOrChatPrompt(text: string) {
     if (!text.trim()) return;
-    if (!effectiveUserAddress) {
-      startGoogleOAuthRedirect().catch((err) =>
+    if (!authSession) {
+      promptGoogleReauth('Sign in with Google to chat with your agent.', text.trim());
+      startGoogleOAuthRedirect('login').catch((err) =>
         alert(err instanceof Error ? err.message : String(err))
       );
       return;
@@ -4832,6 +5164,15 @@ export default function TransactStudio({
     const wakeMatch = normalizeSpokenAgentWakeCall(text);
     const effectiveText = wakeMatch.normalizedText || text.trim();
 
+    if (reauthRequired) {
+      promptGoogleReauth(
+        'Your sign-in session expired on this device. Tap Continue with Google to run your request automatically.',
+        effectiveText
+      );
+      return;
+    }
+
+    const userMsgId = createChatMsgId();
     const activePendingConfirm = pendingConfirmation;
     const recentHistory = messages
       .filter(
@@ -4849,13 +5190,19 @@ export default function TransactStudio({
     setLiveTranscript('');
     setMessages((prev) => [
       ...prev,
-      { role: 'user', text: effectiveText, timestamp: formatTurnClockTime() },
+      {
+        id: userMsgId,
+        createdAtMs: Date.now(),
+        role: 'user',
+        text: effectiveText,
+        timestamp: formatTurnClockTime(),
+      },
     ]);
     setAiState('thinking');
     setVoiceStatus(
       wakeMatch.called
-        ? `✨ Calling ${wakeMatch.callName} (${wakeMatch.pronunciation}) -> ZK Groth16 -> iWallet...`
-        : 'Agent evaluating txn -> ZK Groth16 -> Checking iWallet balance...'
+        ? `✨ Calling ${wakeMatch.callName} (${wakeMatch.pronunciation}) -> iWallet...`
+        : 'Agent thinking -> Evaluating request...'
     );
 
     try {
@@ -4870,11 +5217,22 @@ export default function TransactStudio({
           userAddress: effectiveUserAddress || undefined,
         }),
       });
-      const data = await res.json();
-      if (data.error) {
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || isAuthRequiredErrorText(res.status, data?.error)) {
+        setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+        promptGoogleReauth(
+          'Your sign-in session expired on this device. Tap Continue with Google to run your request automatically.',
+          effectiveText
+        );
+        if (!isLiveActiveRef.current) {
+          setAiState('idle');
+        }
+      } else if (data.error) {
         setMessages((prev) => [
           ...prev,
           {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
             role: 'agent',
             text: `Error: ${data.error}`,
             timestamp: formatTurnClockTime(),
@@ -4913,6 +5271,8 @@ export default function TransactStudio({
         setMessages((prev) => [
           ...prev,
           {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
             role: 'agent',
             text: data.reply,
             timestamp: formatTurnClockTime(),
@@ -4950,10 +5310,24 @@ export default function TransactStudio({
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMessages((prev) => [
-        ...prev,
-        { role: 'agent', text: `Error: ${msg}`, timestamp: formatTurnClockTime() },
-      ]);
+      if (isAuthRequiredErrorText(undefined, msg)) {
+        setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+        promptGoogleReauth(
+          'Your sign-in session expired on this device. Tap Continue with Google to run your request automatically.',
+          effectiveText
+        );
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
+            role: 'agent',
+            text: `Error: ${msg}`,
+            timestamp: formatTurnClockTime(),
+          },
+        ]);
+      }
       if (!isLiveActiveRef.current) {
         setAiState('idle');
       }
@@ -5763,37 +6137,182 @@ export default function TransactStudio({
           <div
             style={{
               display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
+              flexDirection: 'column',
               gap: 8,
               background: 'rgba(16, 185, 129, 0.08)',
               border: '1px solid rgba(52, 211, 153, 0.28)',
               borderRadius: 10,
-              padding: '7px 10px',
+              padding: '9px 11px',
               fontSize: 11,
               color: '#a7f3d0',
             }}
           >
-            <span>
-              Turn on <strong>Instant Transfers</strong> in Settings so transfers go through without extra prompts.
-            </span>
-            <button
-              type="button"
-              onClick={() => openSettings('security')}
+            <div
               style={{
-                background: 'rgba(16, 185, 129, 0.2)',
-                border: '1px solid rgba(52, 211, 153, 0.45)',
-                color: '#6ee7b7',
-                borderRadius: 8,
-                padding: '4px 9px',
-                fontSize: 10.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
               }}
             >
-              Settings
-            </button>
+              <span>
+                {pendingImportBackup
+                  ? `Key loaded${pendingImportFileName ? ` (${pendingImportFileName})` : ''}. Enter your password to unlock on this device.`
+                  : 'Need your ZK key on this device? Import your key file or paste a recovery code.'}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <label
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.22)',
+                    border: '1px solid rgba(52, 211, 153, 0.45)',
+                    color: '#6ee7b7',
+                    borderRadius: 8,
+                    padding: '4px 9px',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Import Key File
+                  <input
+                    type="file"
+                    accept=".json,application/json,text/plain,*/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleImportZkBackup(file);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryPasteBox((v) => !v)}
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.16)',
+                    border: '1px solid rgba(56, 189, 248, 0.4)',
+                    color: '#7dd3fc',
+                    borderRadius: 8,
+                    padding: '4px 9px',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {showRecoveryPasteBox ? 'Hide Paste' : 'Paste Code'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openSettings('security')}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.07)',
+                    border: '1px solid rgba(255, 255, 255, 0.22)',
+                    color: '#e2e8f0',
+                    borderRadius: 8,
+                    padding: '4px 9px',
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Settings
+                </button>
+              </div>
+            </div>
+
+            {(showRecoveryPasteBox || Boolean(pendingImportBackup)) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {!pendingImportBackup && (
+                  <textarea
+                    rows={2}
+                    value={pastedRecoveryCode}
+                    onChange={(e) => setPastedRecoveryCode(e.target.value)}
+                    placeholder="Paste iwallet-key-v1:... recovery code or .iwallet-key.json contents"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      background: 'rgba(0, 0, 0, 0.4)',
+                      border: '1px solid rgba(255, 255, 255, 0.18)',
+                      borderRadius: 8,
+                      padding: '6px 9px',
+                      color: '#fff7ed',
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      resize: 'vertical',
+                    }}
+                  />
+                )}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="password"
+                    value={backupPassphrase}
+                    onChange={(e) => setBackupPassphrase(e.target.value)}
+                    placeholder="Recovery password (6+ chars)"
+                    style={{
+                      flex: 1,
+                      minWidth: 140,
+                      background: 'rgba(0, 0, 0, 0.4)',
+                      border: '1px solid rgba(255, 255, 255, 0.18)',
+                      borderRadius: 8,
+                      padding: '6px 9px',
+                      color: '#fff7ed',
+                      fontSize: 11,
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleUnlockPendingOrPastedBackup()}
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.26)',
+                      border: '1px solid rgba(52, 211, 153, 0.5)',
+                      color: '#6ee7b7',
+                      borderRadius: 8,
+                      padding: '6px 11px',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Unlock & Approve
+                  </button>
+                  {pendingImportBackup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingImportBackup(null);
+                        setPendingImportFileName(null);
+                      }}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'rgba(255,247,237,0.65)',
+                        fontSize: 10.5,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {backupStatusMsg && (
+              <div
+                style={{
+                  fontSize: 11,
+                  color: backupStatusMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                }}
+              >
+                {backupStatusMsg}
+              </div>
+            )}
           </div>
         )}
 
@@ -6181,6 +6700,89 @@ export default function TransactStudio({
           </button>
         </div>
       </header>
+
+      {authSession && reauthRequired && (
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 1180,
+            margin: '0 auto 8px',
+            padding: isMobile ? '0 16px' : '0 32px',
+            boxSizing: 'border-box',
+            zIndex: 24,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: isMobile ? 'flex-start' : 'center',
+              justifyContent: 'space-between',
+              flexDirection: isMobile ? 'column' : 'row',
+              gap: 10,
+              background:
+                'linear-gradient(135deg, rgba(245, 158, 11, 0.16) 0%, rgba(18, 10, 5, 0.92) 100%)',
+              border: '1px solid rgba(251, 191, 36, 0.45)',
+              borderRadius: 16,
+              padding: isMobile ? '11px 13px' : '11px 16px',
+              backdropFilter: 'blur(12px)',
+              WebkitBackdropFilter: 'blur(12px)',
+              boxShadow: '0 14px 32px rgba(0, 0, 0, 0.45)',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fde68a' }}>
+                Reconnect Google Session ({authSession.gmail})
+              </span>
+              <span
+                style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.8)', lineHeight: 1.4 }}
+              >
+                {reauthReason ||
+                  'Your session expired on this device. Continue with Google to resume right where you left off.'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  startGoogleOAuthRedirect('login').catch((err) =>
+                    alert(err instanceof Error ? err.message : String(err))
+                  );
+                }}
+                style={{
+                  background: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
+                  border: '1px solid rgba(254, 215, 170, 0.5)',
+                  color: '#fff7ed',
+                  borderRadius: 10,
+                  padding: '8px 14px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Continue with Google
+              </button>
+              <button
+                type="button"
+                onClick={() => setReauthRequired(false)}
+                aria-label="Dismiss session notice"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.08)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  color: 'rgba(255, 247, 237, 0.78)',
+                  borderRadius: 10,
+                  padding: '8px 10px',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isSettingsView ? (
         <main
@@ -7572,7 +8174,7 @@ export default function TransactStudio({
                           type="password"
                           value={backupPassphrase}
                           onChange={(e) => setBackupPassphrase(e.target.value)}
-                          placeholder="Create a recovery password (6+ characters)"
+                          placeholder="Create or enter recovery password (6+ chars)"
                           style={{
                             flex: 1,
                             minWidth: 180,
@@ -7604,6 +8206,25 @@ export default function TransactStudio({
                         >
                           Download Recovery File
                         </button>
+                        <button
+                          type="button"
+                          disabled={!localZkSecretStatus.hasLocalSecret}
+                          onClick={handleCopyRecoveryCode}
+                          style={{
+                            background: localZkSecretStatus.hasLocalSecret
+                              ? 'rgba(56, 189, 248, 0.14)'
+                              : 'rgba(255,255,255,0.05)',
+                            border: '1px solid rgba(56, 189, 248, 0.34)',
+                            color: localZkSecretStatus.hasLocalSecret ? '#bae6fd' : '#64748b',
+                            borderRadius: 10,
+                            padding: '8px 13px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: localZkSecretStatus.hasLocalSecret ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          Copy Recovery Code
+                        </button>
                         <label
                           style={{
                             background: 'rgba(16, 185, 129, 0.16)',
@@ -7619,16 +8240,118 @@ export default function TransactStudio({
                           Restore Recovery File
                           <input
                             type="file"
-                            accept=".json"
+                            accept=".json,application/json,text/plain,*/*"
                             style={{ display: 'none' }}
                             onChange={(e) => {
                               const file = e.target.files?.[0];
-                              if (file) handleImportZkBackup(file);
+                              if (file) void handleImportZkBackup(file);
                               e.target.value = '';
                             }}
                           />
                         </label>
+                        <button
+                          type="button"
+                          onClick={() => setShowRecoveryPasteBox((v) => !v)}
+                          style={{
+                            background: 'rgba(16, 185, 129, 0.12)',
+                            border: '1px solid rgba(52, 211, 153, 0.32)',
+                            color: '#a7f3d0',
+                            borderRadius: 10,
+                            padding: '8px 13px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {showRecoveryPasteBox ? 'Hide Code Box' : 'Paste Recovery Code'}
+                        </button>
                       </div>
+
+                      {(showRecoveryPasteBox || Boolean(pendingImportBackup)) && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            background: 'rgba(0, 0, 0, 0.28)',
+                            border: '1px solid rgba(52, 211, 153, 0.25)',
+                            borderRadius: 12,
+                            padding: '10px 12px',
+                          }}
+                        >
+                          {pendingImportBackup ? (
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 8,
+                                fontSize: 12,
+                                color: '#a7f3d0',
+                              }}
+                            >
+                              <span>
+                                Loaded{' '}
+                                <strong>{pendingImportFileName || 'recovery payload'}</strong> —
+                                enter your password above and unlock.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPendingImportBackup(null);
+                                  setPendingImportFileName(null);
+                                }}
+                                style={{
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: 'rgba(255,247,237,0.65)',
+                                  fontSize: 11.5,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          ) : (
+                            <textarea
+                              rows={3}
+                              value={pastedRecoveryCode}
+                              onChange={(e) => setPastedRecoveryCode(e.target.value)}
+                              placeholder="Paste iwallet-key-v1:... recovery code or .iwallet-key.json contents"
+                              style={{
+                                width: '100%',
+                                boxSizing: 'border-box',
+                                background: 'rgba(0, 0, 0, 0.38)',
+                                border: '1px solid rgba(255, 255, 255, 0.16)',
+                                borderRadius: 10,
+                                padding: '8px 10px',
+                                color: '#fff7ed',
+                                fontSize: 11.5,
+                                fontFamily: 'monospace',
+                                resize: 'vertical',
+                              }}
+                            />
+                          )}
+                          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                            <button
+                              type="button"
+                              onClick={() => void handleUnlockPendingOrPastedBackup()}
+                              style={{
+                                background: 'rgba(16, 185, 129, 0.24)',
+                                border: '1px solid rgba(52, 211, 153, 0.45)',
+                                color: '#6ee7b7',
+                                borderRadius: 10,
+                                padding: '7px 14px',
+                                fontSize: 12,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Unlock Key on This Device
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {backupStatusMsg && (
                         <div

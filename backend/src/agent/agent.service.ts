@@ -24,6 +24,7 @@ import { McpService, type McpUserSession } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
@@ -178,7 +179,8 @@ export class AgentService {
 
   constructor(
     private readonly mcp: McpService,
-    @Optional() private readonly memory?: MemoryService
+    @Optional() private readonly memory?: MemoryService,
+    @Optional() private readonly vaultGateway?: VaultEventsGateway
   ) {}
 
   get tools() {
@@ -254,46 +256,76 @@ export class AgentService {
     };
   }
 
+  private async persistChatTurnAndBroadcast(params: {
+    ctx: AgentExecutionContext;
+    userText: string;
+    agentText: string;
+    steps?: ToolExecutionStep[];
+    receipts?: ExecutionReceipt[];
+    charts?: EChartsLineChartSpec[];
+    source: 'chat' | 'voice';
+  }): Promise<void> {
+    const { ctx, userText, agentText, steps, receipts, charts, source } = params;
+    try {
+      await appendChatTurnToUserRecordInDb({
+        userAddress: ctx.suiAddress,
+        gmail: ctx.user.gmail,
+        userId: ctx.userId,
+        sessionId: ctx.sessionId,
+        userText,
+        agentText,
+        steps: (steps || []) as Array<Record<string, any>>,
+        receipts: (receipts || []) as Array<Record<string, any>>,
+        ...(charts && charts.length > 0 ? { charts: charts as Array<Record<string, any>> } : {}),
+      });
+      this.vaultGateway?.notifyUserChatUpdated({
+        gmail: ctx.user.gmail,
+        address: ctx.suiAddress,
+        identityId: ctx.vaultId,
+        source,
+      });
+    } catch {
+      // Non-fatal if DB persistence fails transiently
+    }
+  }
+
   ingestLiveVoiceTurn(
     user: AuthUser,
     userText: string,
     assistantText: string,
     sessionId?: string
   ): void {
-    if (!this.memory) return;
     const u = (userText || '').trim();
     const a = (assistantText || '').trim();
     if (!u || !a) return;
     const ctx = createExecutionContext({ user, sessionId });
-    void appendChatTurnToUserRecordInDb({
-      userAddress: ctx.suiAddress,
-      gmail: ctx.user.gmail,
-      userId: ctx.userId,
-      sessionId: ctx.sessionId,
+    void this.persistChatTurnAndBroadcast({
+      ctx,
       userText: u,
       agentText: a,
-    })
-      .then(async () => {
-        if (this.memory?.syncAndDistillChatHistory) {
-          const hist = await getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 24).catch(
-            () => []
-          );
-          if (hist.length >= 4) {
-            runWithExecutionContext(ctx, () => {
-              this.memory?.syncAndDistillChatHistory(ctx.user, hist);
-            });
-          }
+      source: 'voice',
+    }).then(async () => {
+      if (this.memory?.syncAndDistillChatHistory) {
+        const hist = await getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 24).catch(
+          () => []
+        );
+        if (hist.length >= 4) {
+          runWithExecutionContext(ctx, () => {
+            this.memory?.syncAndDistillChatHistory(ctx.user, hist);
+          });
         }
-      })
-      .catch(() => {});
-    runWithExecutionContext(ctx, () => {
-      this.memory?.ingestCompletedTurn({
-        user: ctx.user,
-        userInput: u,
-        assistantReply: a,
-        steps: [],
-      });
+      }
     });
+    if (this.memory) {
+      runWithExecutionContext(ctx, () => {
+        this.memory?.ingestCompletedTurn({
+          user: ctx.user,
+          userInput: u,
+          assistantReply: a,
+          steps: [],
+        });
+      });
+    }
   }
 
   private async readScopedPendingConfirmation(
@@ -334,23 +366,36 @@ export class AgentService {
     const connectedUserAddr = ctx.suiAddress;
     const connectedGmail = ctx.user.gmail;
 
+    const needsVaultContext =
+      domains.size === 0 ||
+      domains.has('wallet_balance') ||
+      domains.has('transfer') ||
+      domains.has('history') ||
+      domains.has('launchpad_curve');
+
     const [userIWallet, latestToken] = await Promise.all([
-      findIWalletAgentStrict(connectedUserAddr || ctx.vaultId || connectedGmail).catch(() => null),
+      needsVaultContext
+        ? findIWalletAgentStrict(connectedUserAddr || ctx.vaultId || connectedGmail, undefined, {
+            requireSpendCredentials: false,
+          }).catch(() => null)
+        : Promise.resolve(null),
       domains.has('launchpad_curve') && connectedUserAddr
         ? getLatestLaunchedToken(undefined, connectedUserAddr).catch(() => null)
         : Promise.resolve(null),
     ]);
 
-    const custodyMode = getAgentCustodyMode(userIWallet);
+    const custodyMode = userIWallet ? getAgentCustodyMode(userIWallet) : 'user-machine';
     const lookupAddr =
       connectedUserAddr || userIWallet?.owner_address || userIWallet?.identity_id || undefined;
     const lookupGmail = connectedGmail || userIWallet?.authorized_gmail || undefined;
 
     const [voiceIdentity, userVoicePersona] = await Promise.all([
-      getUserAgentVoiceIdentity(
-        userIWallet?.identity_id || connectedUserAddr || undefined,
-        lookupGmail
-      ).catch(() => ({ callName: '', pronunciation: '' })),
+      needsVaultContext
+        ? getUserAgentVoiceIdentity(
+            userIWallet?.identity_id || connectedUserAddr || undefined,
+            lookupGmail
+          ).catch(() => ({ callName: '', pronunciation: '' }))
+        : Promise.resolve({ callName: '', pronunciation: '' }),
       getUserVoicePersonaFromDb(lookupAddr, lookupGmail),
     ]);
 
@@ -615,12 +660,22 @@ export class AgentService {
           if (rawText) initialReply = rawText;
         }
 
-        return this.finalizeTurnResponse({
+        const confirmedRes = await this.finalizeTurnResponse({
           ctx,
           steps,
           initialReply,
           useSystemTts,
         });
+        await this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: confirmedRes.reply,
+          steps: confirmedRes.steps,
+          receipts: confirmedRes.receipts,
+          charts: confirmedRes.charts,
+          source: 'chat',
+        });
+        return confirmedRes;
       }
 
       if (serverPending && confirmIntent === 'other') {
@@ -765,18 +820,17 @@ export class AgentService {
         useSystemTts,
       });
 
+      await this.persistChatTurnAndBroadcast({
+        ctx,
+        userText: userInput,
+        agentText: finalized.reply,
+        steps: finalized.steps,
+        receipts: finalized.receipts,
+        charts: finalized.charts,
+        source: 'chat',
+      });
+
       if (this.memory) {
-        void appendChatTurnToUserRecordInDb({
-          userAddress: ctx.suiAddress,
-          gmail: ctx.user.gmail,
-          userId: ctx.userId,
-          sessionId: ctx.sessionId,
-          userText: userInput,
-          agentText: finalized.reply,
-          steps: finalized.steps as Array<Record<string, any>>,
-          receipts: finalized.receipts as Array<Record<string, any>>,
-          ...(finalized.charts ? { charts: finalized.charts as Array<Record<string, any>> } : {}),
-        }).catch(() => {});
         this.memory.ingestCompletedTurn({
           user: ctx.user,
           userInput,

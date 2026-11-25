@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ensureBackendSessionToken, hasActiveGoogleAuthSession } from './backendFetch';
+import { ensureBackendSessionToken } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
 
 export interface VaultBalanceSnapshotPayload {
@@ -93,6 +93,7 @@ export interface UseVaultEventsSocketOptions {
   identityId: string | null;
   onSnapshot?: (snapshot: VaultBalanceSnapshotPayload) => void;
   onVaultEvent?: (event: VaultLiveSocketEvent) => void;
+  onChatUpdated?: (payload: { updatedAt?: string; source?: string }) => void;
 }
 
 function resolveBackendWebSocketBaseUrl(): string {
@@ -113,10 +114,12 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
   const wsRef = useRef<WebSocket | null>(null);
   const onSnapshotRef = useRef(options.onSnapshot);
   const onVaultEventRef = useRef(options.onVaultEvent);
+  const onChatUpdatedRef = useRef(options.onChatUpdated);
   const latestIdentityRef = useRef<string | null>(identityId);
 
   onSnapshotRef.current = options.onSnapshot;
   onVaultEventRef.current = options.onVaultEvent;
+  onChatUpdatedRef.current = options.onChatUpdated;
   latestIdentityRef.current = identityId;
 
   const nudgeVaultStaging = useCallback((overrideIdentityId?: string) => {
@@ -131,7 +134,7 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !enabled || !identityId) {
+    if (typeof window === 'undefined' || !enabled) {
       setIsConnected(false);
       return;
     }
@@ -158,8 +161,8 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
 
       const token = await ensureBackendSessionToken(getBackendBaseUrl()).catch(() => null);
       if (disposed) return;
-      if (!token && !hasActiveGoogleAuthSession()) {
-        const waitMs = Math.min(15_000, 2_000 * Math.pow(1.6, attempt++));
+      if (!token) {
+        const waitMs = Math.min(20_000, 3_000 * Math.pow(1.6, attempt++));
         reconnectTimer = setTimeout(() => void connect(), waitMs);
         return;
       }
@@ -221,6 +224,11 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
               onSnapshotRef.current?.(eventPayload.snapshot);
             }
             onVaultEventRef.current?.(eventPayload);
+          } else if (msg.type === 'chat_updated') {
+            onChatUpdatedRef.current?.({
+              updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : undefined,
+              source: typeof msg.source === 'string' ? msg.source : undefined,
+            });
           }
         } catch {
           // ignore malformed JSON
@@ -262,12 +270,23 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
       }
     };
 
+    const handleSessionChanged = () => {
+      if (disposed) return;
+      const cur = wsRef.current;
+      if (!cur || cur.readyState === WebSocket.CLOSED) {
+        attempt = 0;
+        void connect();
+      }
+    };
+
     window.addEventListener('online', handleResume);
+    window.addEventListener('iwallet-session-changed', handleSessionChanged);
     document.addEventListener('visibilitychange', handleResume);
 
     return () => {
       disposed = true;
       window.removeEventListener('online', handleResume);
+      window.removeEventListener('iwallet-session-changed', handleSessionChanged);
       document.removeEventListener('visibilitychange', handleResume);
       clearTimers();
       if (wsRef.current) {
