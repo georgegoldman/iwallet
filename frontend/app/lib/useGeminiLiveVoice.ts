@@ -5,6 +5,12 @@ import { ensureBackendSessionToken } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
 import { getOrCreateTabSessionId } from './sessionStore';
 import type { ActiveHistoryContextPayload, HistoryFilterTab } from './historyVoiceCommands';
+import {
+  formatLiveVoiceUnavailableMessage,
+  formatLiveWebSocketFailureMessage,
+  isLocalBrowserHost,
+  type LiveStatusDiagnostics,
+} from './liveVoiceDiagnostics';
 import type { WakeWordIdentity } from './wakeWordMatcher';
 
 const WORKLET_PROCESSOR_CODE = `
@@ -186,25 +192,63 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   isLiveActiveRef.current = isLiveActive;
 
   const backendReachableRef = useRef<boolean>(true);
+  const lastStatusDiagRef = useRef<LiveStatusDiagnostics>({
+    backendUrl: '',
+    reachable: true,
+    httpStatus: null,
+    reason: null,
+    environment: null,
+    commitSha: null,
+  });
 
   // Check backend Gemini Live availability on mount
   const refreshLiveStatus = useCallback(async (): Promise<boolean> => {
+    const backendUrl = getBackendBaseUrl().replace(/\/$/, '');
     try {
-      const res = await fetch(`${getBackendBaseUrl()}/api/live-voice/status`, {
+      const res = await fetch(`${backendUrl}/api/live-voice/status`, {
         cache: 'no-store',
       });
       if (!res.ok) {
         backendReachableRef.current = false;
+        lastStatusDiagRef.current = {
+          backendUrl,
+          reachable: false,
+          httpStatus: res.status,
+          reason: null,
+          environment: null,
+          commitSha: null,
+        };
         setLiveAvailable(false);
         return false;
       }
-      backendReachableRef.current = true;
       const data = await res.json();
       const avail = Boolean(data?.available);
+      backendReachableRef.current = true;
+      lastStatusDiagRef.current = {
+        backendUrl,
+        reachable: true,
+        httpStatus: res.status,
+        reason:
+          typeof data?.reason === 'string'
+            ? data.reason
+            : avail
+              ? null
+              : 'MISSING_GEMINI_API_KEY',
+        environment: typeof data?.environment === 'string' ? data.environment : null,
+        commitSha: typeof data?.commitSha === 'string' ? data.commitSha : null,
+      };
       setLiveAvailable(avail);
       return avail;
     } catch {
       backendReachableRef.current = false;
+      lastStatusDiagRef.current = {
+        backendUrl,
+        reachable: false,
+        httpStatus: null,
+        reason: null,
+        environment: null,
+        commitSha: null,
+      };
       setLiveAvailable(false);
       return false;
     }
@@ -488,14 +532,12 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
       }
 
       const runConnect = (async (): Promise<boolean> => {
+        const isLocalHost =
+          typeof window !== 'undefined' && isLocalBrowserHost(window.location.hostname);
         const avail = liveAvailable ? true : await refreshLiveStatus();
         if (!avail) {
           if (!connectOpts?.silentErrors) {
-            setLiveError(
-              backendReachableRef.current === false
-                ? 'Backend (:3001) is starting or offline — start backend to use Gemini Live voice.'
-                : 'Set GEMINI_API_KEY in backend/.env to use Gemini Live voice.'
-            );
+            setLiveError(formatLiveVoiceUnavailableMessage(lastStatusDiagRef.current, isLocalHost));
           }
           return false;
         }
@@ -525,6 +567,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
+        let receivedServerError = false;
         const readyOk = await new Promise<boolean>((resolve) => {
           let settled = false;
           const finish = (ok: boolean) => {
@@ -630,6 +673,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
             }
 
             if (msg.type === 'error') {
+              receivedServerError = true;
               const errText = String(msg.message || 'Live voice error');
               if (!connectOpts?.silentErrors || isLiveActiveRef.current) {
                 setLiveError(errText);
@@ -660,6 +704,16 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         });
 
         if (!readyOk) {
+          if (!receivedServerError && !connectOpts?.silentErrors) {
+            setLiveError((prev) =>
+              prev ||
+              formatLiveWebSocketFailureMessage({
+                wsBase: resolveLiveWebSocketBaseUrl(),
+                isLocalHost,
+                windowOrigin: typeof window !== 'undefined' ? window.location.origin : null,
+              })
+            );
+          }
           teardownSocketPipeline();
           optsRef.current.onAiStateChange('idle');
           return false;
@@ -716,9 +770,22 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         window.speechSynthesis.cancel();
       }
 
-      ensurePlaybackContext();
-
       try {
+        // Verify backend live-voice availability before prompting for microphone permissions
+        const avail = liveAvailable === true ? true : await refreshLiveStatus();
+        if (!avail) {
+          const isLocalHost =
+            typeof window !== 'undefined' && isLocalBrowserHost(window.location.hostname);
+          setLiveError(formatLiveVoiceUnavailableMessage(lastStatusDiagRef.current, isLocalHost));
+          stopLiveSession({
+            closeSocket: false,
+            statusMessage: 'Voice mode is currently unavailable',
+          });
+          return false;
+        }
+
+        ensurePlaybackContext();
+
         // Prepare mic stream & 16kHz AudioWorklet while ensuring Gemini Live WS is connected
         teardownMicCapturePipeline();
         const streamPromise = navigator.mediaDevices.getUserMedia({
@@ -821,7 +888,14 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         return false;
       }
     },
-    [connectLiveSocket, ensurePlaybackContext, stopLiveSession, teardownMicCapturePipeline]
+    [
+      connectLiveSocket,
+      ensurePlaybackContext,
+      liveAvailable,
+      refreshLiveStatus,
+      stopLiveSession,
+      teardownMicCapturePipeline,
+    ]
   );
 
   // 1) Pre-warm ONLY the Gemini Live WebSocket on Studio mount (NO microphone feed started!)

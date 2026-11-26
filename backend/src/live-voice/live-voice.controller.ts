@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Post } from '@nestjs/common';
 import { Public } from '../auth/auth.guard.js';
 import { requireUser } from '../auth/user-context.js';
 import { LiveVoiceService } from './live-voice.service.js';
@@ -9,6 +9,8 @@ export class LiveVoiceController {
 
   @Public()
   @Get('status')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   status() {
     return this.liveVoice.getStatus();
   }

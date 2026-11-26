@@ -1442,24 +1442,6 @@ const ComposerBar = React.memo(function ComposerBar({
                     />
                     <span>{isMobile ? 'Live Duplex' : livePillLabel}</span>
                   </button>
-                ) : liveError ? (
-                  <span
-                    title={liveError}
-                    style={{
-                      fontSize: 10.5,
-                      color: '#fda4af',
-                      background: 'rgba(244, 63, 94, 0.14)',
-                      border: '1px solid rgba(244, 63, 94, 0.34)',
-                      borderRadius: 999,
-                      padding: '4px 10px',
-                      maxWidth: isMobile ? 150 : 240,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {liveError}
-                  </span>
                 ) : null}
 
                 <button
@@ -1518,7 +1500,9 @@ const ComposerBar = React.memo(function ComposerBar({
                           ? 'Gemini Live Connected — Click Mic to Start Live Duplex Voice'
                           : isStandbyWake
                             ? 'Standby — Click Mic to Speak'
-                            : 'Start Gemini Live Voice'
+                            : liveError
+                              ? `Start Gemini Live Voice (${liveError})`
+                              : 'Start Gemini Live Voice'
                   }
                 >
                   {/* Pre-mounted compact 32px 3D Duplex Orb cleanly inset inside the 48px button */}

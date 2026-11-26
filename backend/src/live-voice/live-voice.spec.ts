@@ -4,6 +4,7 @@ import type { LiveServerMessage } from '@google/genai';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
   buildGeminiLiveSeedTurns,
+  buildLiveVoiceStatusPayload,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
   type ClientSocketLike,
@@ -457,5 +458,32 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.equal(clientContents[0]?.turns?.[0]?.role, 'user');
     assert.equal(clientContents[0]?.turns?.[1]?.role, 'model');
     assert.ok(sent.some((m) => m.type === 'session_ready'));
+  });
+
+  it('reports non-secret status diagnostics for missing vs configured GEMINI_API_KEY', () => {
+    const missing = buildLiveVoiceStatusPayload({
+      apiKey: '   ',
+      environment: 'production',
+      commitSha: '8fbbf1612345',
+    });
+    assert.equal(missing.ok, true);
+    assert.equal(missing.available, false);
+    assert.equal(missing.reason, 'MISSING_GEMINI_API_KEY');
+    assert.equal(missing.environment, 'production');
+    assert.equal(missing.commitSha, '8fbbf16');
+
+    const ready = buildLiveVoiceStatusPayload({
+      apiKey: 'AIzaSyFakeKeyForUnitTestOnly123456',
+      explicitModel: 'gemini-3.1-flash-live-preview',
+      voiceName: 'Charon',
+      environment: 'production',
+      commitSha: '8fbbf16',
+    });
+    assert.equal(ready.ok, true);
+    assert.equal(ready.available, true);
+    assert.equal(ready.reason, null);
+    assert.equal(ready.modelHint, 'gemini-3.1-flash-live-preview');
+    assert.equal(ready.voiceName, 'Charon');
+    assert.equal(JSON.stringify(ready).includes('AIzaSy'), false);
   });
 });

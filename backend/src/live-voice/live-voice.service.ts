@@ -151,6 +151,43 @@ export function getConfiguredGeminiVoiceName(): string {
   return (process.env.GEMINI_LIVE_VOICE || 'Aoede').trim() || 'Aoede';
 }
 
+export interface LiveVoiceStatusPayload {
+  ok: true;
+  available: boolean;
+  reason: 'MISSING_GEMINI_API_KEY' | null;
+  environment: string;
+  commitSha: string | null;
+  voiceName: string;
+  modelHint: string;
+  catalog: ReturnType<typeof getVoicePersonaCatalog>;
+}
+
+/**
+ * Builds the non-secret Gemini Live availability & runtime diagnostic payload
+ * returned by `GET /api/live-voice/status`.
+ */
+export function buildLiveVoiceStatusPayload(params: {
+  apiKey: string;
+  explicitModel?: string;
+  voiceName?: string;
+  environment?: string;
+  commitSha?: string | null;
+}): LiveVoiceStatusPayload {
+  const cleanKey = (params.apiKey || '').trim();
+  const explicitModel = (params.explicitModel || '').trim();
+  const cleanSha = (params.commitSha || '').trim().slice(0, 7) || null;
+  return {
+    ok: true,
+    available: Boolean(cleanKey),
+    reason: cleanKey ? null : 'MISSING_GEMINI_API_KEY',
+    environment: (params.environment || 'development').trim() || 'development',
+    commitSha: cleanSha,
+    voiceName: (params.voiceName || '').trim() || 'Aoede',
+    modelHint: explicitModel || DEFAULT_FALLBACK_LIVE_MODELS[0]!,
+    catalog: getVoicePersonaCatalog(),
+  };
+}
+
 /**
  * Strips non-Latin script ASR hallucinations (Arabic, Cyrillic, Devanagari, CJK, Hangul, etc.)
  * while preserving natural inter-word spacing on English transcript chunks.
@@ -701,16 +738,25 @@ export class LiveVoiceService implements OnModuleDestroy {
     private readonly agent: AgentService
   ) {}
 
-  getStatus() {
+  getStatus(): LiveVoiceStatusPayload {
     const apiKey = getConfiguredGeminiApiKey();
     const explicitModel = (process.env.GEMINI_LIVE_MODEL || '').trim();
-    return {
-      ok: true,
-      available: Boolean(apiKey),
+    const commitSha =
+      (
+        process.env.RAILWAY_GIT_COMMIT_SHA ||
+        process.env.VERCEL_GIT_COMMIT_SHA ||
+        process.env.GITHUB_SHA ||
+        ''
+      )
+        .trim()
+        .slice(0, 7) || null;
+    return buildLiveVoiceStatusPayload({
+      apiKey,
+      explicitModel,
       voiceName: getConfiguredGeminiVoiceName(),
-      modelHint: explicitModel || DEFAULT_FALLBACK_LIVE_MODELS[0],
-      catalog: getVoicePersonaCatalog(),
-    };
+      environment: process.env.NODE_ENV || 'development',
+      commitSha,
+    });
   }
 
   async getUserPersona(user: AuthUser) {
@@ -862,11 +908,14 @@ export class LiveVoiceService implements OnModuleDestroy {
   ): Promise<void> {
     const apiKey = getConfiguredGeminiApiKey();
     if (!apiKey) {
+      const isProd = process.env.NODE_ENV === 'production';
       ws.send(
         JSON.stringify({
           type: 'error',
           code: 'MISSING_GEMINI_API_KEY',
-          message: 'GEMINI_API_KEY is not configured in backend/.env yet.',
+          message: isProd
+            ? 'GEMINI_API_KEY is not active in the live backend server environment yet.'
+            : 'GEMINI_API_KEY is not configured in backend/.env yet.',
         })
       );
       ws.close(4400, 'Missing GEMINI_API_KEY');
