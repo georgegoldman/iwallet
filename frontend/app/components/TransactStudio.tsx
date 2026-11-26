@@ -37,7 +37,6 @@ import {
   CoinPolicySummary,
   checkAgentCallNameAvailability,
   clearGoogleSession,
-  delegateSecretToSeal,
   deleteAgentWithPasskey,
   deriveUnifiedSuiNSLabel,
   executeAccountAssetSweep,
@@ -46,12 +45,14 @@ import {
   fetchAccountHistory,
   fetchAccountHoldings,
   fetchAccountPasskeyChallenge,
+  fetchEncryptedCloudZkBackup,
   fetchPlatformUsers,
   getBackendBaseUrl,
   getStoredGoogleSession,
   GoogleAuthSession,
   ingestAgentMemoryFile,
   isValidPasskeyCredential,
+  migrateVaultOffSealToAes,
   OnChainIWalletVerification,
   PlatformDirectoryUser,
   prepareAccountAssetSweep,
@@ -61,6 +62,7 @@ import {
   recoverPasskeyUserProfile,
   renameAgentUsernameWithPasskey,
   saveAgentVoiceIdentity,
+  saveEncryptedCloudZkBackup,
   saveGoogleSession,
   signAccountPasskeyChallenge,
   signSponsoredPasskeyTransaction,
@@ -79,6 +81,7 @@ import {
   parseEncryptedBackupInput,
   PendingZkIntentClient,
   provePendingZkIntentOnDevice,
+  saveMigratedLocalZkSecret,
   serializeEncryptedBackupCode,
 } from '../lib/zkClient';
 import {
@@ -108,6 +111,7 @@ interface ServerStatus {
   authArchitecture?: string;
   custodyMode?: 'user-machine' | 'agent-seal' | 'local-cli' | 'legacy-server';
   requiresClientZkProof?: boolean;
+  hasEncryptedCloudBackup?: boolean;
   agentAddress: string;
   passkeyOwnerAddress?: string | null;
   owner?: string | null;
@@ -1778,7 +1782,6 @@ export default function TransactStudio({
   const [pendingImportBackup, setPendingImportBackup] = useState<EncryptedZkBackupFile | null>(null);
   const [pastedRecoveryCode, setPastedRecoveryCode] = useState<string>('');
   const [showRecoveryPasteBox, setShowRecoveryPasteBox] = useState<boolean>(false);
-  const [delegatingSeal, setDelegatingSeal] = useState<boolean>(false);
   const [rotatingVault, setRotatingVault] = useState<boolean>(false);
   const [reauthRequired, setReauthRequired] = useState<boolean>(false);
   const [reauthReason, setReauthReason] = useState<string | null>(null);
@@ -1817,6 +1820,14 @@ export default function TransactStudio({
       : 'none'
   );
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
+  const [onboardingRecoveryPassphrase, setOnboardingRecoveryPassphrase] = useState('');
+  const [cloudUnlockPassphrase, setCloudUnlockPassphrase] = useState('');
+  const [unlockingCloudBackup, setUnlockingCloudBackup] = useState(false);
+  const [cloudUnlockError, setCloudUnlockError] = useState<string | null>(null);
+  const [savingCloudBackup, setSavingCloudBackup] = useState(false);
+  const [migratingToAes, setMigratingToAes] = useState(false);
+  const [migrateAesError, setMigrateAesError] = useState<string | null>(null);
+  const [migrateAesSuccess, setMigrateAesSuccess] = useState<string | null>(null);
   const [syncedPolicyId, setSyncedPolicyId] = useState<string>('');
   const [maxBudgetSui, setMaxBudgetSui] = useState<string>('0.5');
   const [signingPolicy, setSigningPolicy] = useState(false);
@@ -3359,6 +3370,9 @@ export default function TransactStudio({
                   base.requiresClientZkProof ??
                   (data.account.custodyMode === 'user-machine')
               ),
+              hasEncryptedCloudBackup: Boolean(
+                data.account.hasEncryptedCloudBackup ?? base.hasEncryptedCloudBackup
+              ),
               activePolicy: data.account.activePolicy || base.activePolicy || null,
               onChainVerified: true,
               agentCallName: data.account.agentCallName || base.agentCallName || null,
@@ -3586,6 +3600,17 @@ export default function TransactStudio({
       );
       return;
     }
+    const cleanOnboardingRecoveryPass = onboardingRecoveryPassphrase.trim();
+    if (
+      !isEditingExisting &&
+      cleanOnboardingRecoveryPass.length > 0 &&
+      cleanOnboardingRecoveryPass.length < 8
+    ) {
+      setOnboardingError(
+        'Recovery password must be at least 8 characters (or leave it blank to set up later).'
+      );
+      return;
+    }
     const chosenPronunciation = (agentPronunciationInput.trim() || chosenAgentName).trim();
 
     setOnboardingBusy(true);
@@ -3714,14 +3739,44 @@ export default function TransactStudio({
         agentCallName: chosenAgentName,
         agentPronunciation: chosenPronunciation,
         budgetCapSui: Number(maxBudgetSui || 0.5),
+        sealMode: 'user-machine',
       });
-      const updatedSession: GoogleAuthSession = {
+      let updatedSession: GoogleAuthSession = {
         ...res.session,
         agentCallName: res.session.agentCallName || chosenAgentName,
         agentPronunciation: res.session.agentPronunciation || chosenPronunciation,
       };
       saveGoogleSession(updatedSession);
       setAuthSession(updatedSession);
+      setLocalZkSecretStatus({
+        checked: true,
+        hasLocalSecret: true,
+        identityHashHex: updatedSession.iwalletIdentityHashHex || null,
+      });
+
+      if (cleanOnboardingRecoveryPass.length >= 8) {
+        try {
+          const encryptedBackup = await exportEncryptedKeyBackup({
+            passkeyAddress: updatedSession.passkeyAddress || null,
+            identityHashHex: updatedSession.iwalletIdentityHashHex || null,
+            identityId: updatedSession.iwalletIdentityId || null,
+            passphrase: cleanOnboardingRecoveryPass,
+          });
+          await saveEncryptedCloudZkBackup(encryptedBackup);
+          updatedSession = { ...updatedSession, hasEncryptedCloudBackup: true };
+          saveGoogleSession(updatedSession);
+          setAuthSession(updatedSession);
+          setOnboardingRecoveryPassphrase('');
+          setBackupStatusMsg('✓ AES-256-GCM cloud recovery backup encrypted & saved.');
+        } catch (backupErr) {
+          setBackupStatusMsg(
+            `Vault created, but cloud recovery backup failed: ${
+              backupErr instanceof Error ? backupErr.message : String(backupErr)
+            }`
+          );
+        }
+      }
+
       setEditingAgentVoiceModal(false);
       if (res.receipt) {
         setLatestReceipt(res.receipt);
@@ -4342,55 +4397,184 @@ export default function TransactStudio({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoProveInBrowser, localZkSecretStatus.hasLocalSecret, pendingZkIntents, provingIntentId]);
 
-  async function handleDelegateSecretToSeal(override?: { zkSecret: string; salt: string }) {
+  async function handleSaveEncryptedCloudBackup() {
     if (!authSession) return;
-    setDelegatingSeal(true);
+    setSavingCloudBackup(true);
     setBackupStatusMsg(null);
     try {
-      let zkSecret = override?.zkSecret || '';
-      let salt = override?.salt || '';
-      if (!zkSecret || !salt) {
-        const rec = await loadLocalZkSecret({
-          identityHashHex:
-            onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || null,
-          identityId: verifiedIdentityId || authSession.iwalletIdentityId || null,
-          passkeyAddress: verifiedPasskeyOwner || authSession.passkeyAddress || null,
-        });
-        if (!rec?.zk_secret || !rec?.salt) {
-          throw new Error(
-            'Local Poseidon secret not found on this browser. Import your .iwallet-key.json backup first to enable autonomous MCP Seal mode.'
-          );
-        }
-        zkSecret = rec.zk_secret;
-        salt = rec.salt;
+      const pass = backupPassphrase.trim();
+      if (pass.length < 8) {
+        throw new Error('Enter a recovery password of at least 8 characters first.');
       }
-
-      await delegateSecretToSeal({ zkSecret, salt });
+      const backup = await exportEncryptedKeyBackup({
+        passkeyAddress: verifiedPasskeyOwner || authSession.passkeyAddress || null,
+        identityHashHex:
+          onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || null,
+        identityId: verifiedIdentityId || authSession.iwalletIdentityId || null,
+        passphrase: pass,
+      });
+      await saveEncryptedCloudZkBackup(backup);
       setAuthSession((prev) => {
         if (!prev) return prev;
         const nextSess: GoogleAuthSession = {
           ...prev,
-          custodyMode: 'agent-seal',
-          requiresClientZkProof: false,
+          hasEncryptedCloudBackup: true,
         };
         saveGoogleSession(nextSess);
         return nextSess;
       });
       setServerStatus((prev) =>
-        prev ? { ...prev, custodyMode: 'agent-seal', requiresClientZkProof: false } : prev
+        prev ? { ...prev, hasEncryptedCloudBackup: true } : prev
       );
       setBackupStatusMsg(
-        '✓ Autonomous Mysten Seal MCP enabled! AI transfers & trades now execute under the hood within your Passkey guardrails.'
+        '✓ Encrypted AES-256-GCM backup synced! Unlock it on any device with this same recovery password.'
       );
     } catch (err) {
       setBackupStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      setDelegatingSeal(false);
+      setSavingCloudBackup(false);
+    }
+  }
+
+  async function handleUnlockCloudZkBackup(passOverride?: string) {
+    const pass = (passOverride ?? cloudUnlockPassphrase).trim();
+    if (!pass) {
+      setCloudUnlockError('Enter your recovery password to unlock this device.');
+      return;
+    }
+    setUnlockingCloudBackup(true);
+    setCloudUnlockError(null);
+    setBackupStatusMsg(null);
+    try {
+      const expectedHash =
+        onChainIWallet?.identityHashHex ||
+        authSession?.iwalletIdentityHashHex ||
+        serverStatus?.iwalletIdentityHashHex ||
+        null;
+      const cloudRes = await fetchEncryptedCloudZkBackup(expectedHash);
+      if (!cloudRes.found || !cloudRes.backup) {
+        throw new Error(
+          'No encrypted cloud backup found for this vault. Import your .iwallet-key.json file or paste a recovery code.'
+        );
+      }
+      await completeImportBackupRecord(cloudRes.backup as EncryptedZkBackupFile, pass);
+      setCloudUnlockPassphrase('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCloudUnlockError(msg);
+      setBackupStatusMsg(msg);
+    } finally {
+      setUnlockingCloudBackup(false);
+    }
+  }
+
+  async function handleMigrateVaultToAes() {
+    if (!authSession) return;
+    if (!authSession.passkeyPublicKey) {
+      setMigrateAesError('Passkey public key missing on this session. Recover your Passkey first.');
+      return;
+    }
+    setMigratingToAes(true);
+    setMigrateAesError(null);
+    setMigrateAesSuccess(null);
+    setBackupStatusMsg(null);
+    try {
+      const targetLabel =
+        (authSession.iwalletSuinsName &&
+          deriveUnifiedSuiNSLabel(authSession.iwalletSuinsName)) ||
+        authSession.agentCallName ||
+        authSession.iwalletAgentName ||
+        undefined;
+      const ch = await fetchAccountPasskeyChallenge('migrate_to_aes', targetLabel);
+      const passkeySignature = await signAccountPasskeyChallenge(
+        ch.challengeMessage,
+        authSession.passkeyPublicKey
+      );
+      const migrated = await migrateVaultOffSealToAes({
+        challengeToken: ch.challengeToken,
+        passkeySignature,
+        requestOneTimeExport: !localZkSecretStatus.hasLocalSecret,
+      });
+
+      let resolvedHash =
+        onChainIWallet?.identityHashHex || authSession.iwalletIdentityHashHex || '';
+      if (migrated.oneTimeExport?.zk_secret && migrated.oneTimeExport?.salt) {
+        const savedRec = await saveMigratedLocalZkSecret({
+          passkeyAddress: migrated.passkeyAddress,
+          identityId: migrated.identityId,
+          identityHashHex: migrated.oneTimeExport.identityHashHex || resolvedHash || null,
+          zk_secret: migrated.oneTimeExport.zk_secret,
+          salt: migrated.oneTimeExport.salt,
+          w: migrated.oneTimeExport.w,
+        });
+        resolvedHash = savedRec.identityHashHex;
+      }
+
+      const rechecked = await loadLocalZkSecret({
+        identityHashHex: resolvedHash || null,
+        identityId: migrated.identityId,
+        passkeyAddress: migrated.passkeyAddress,
+      });
+      setLocalZkSecretStatus({
+        checked: true,
+        hasLocalSecret: Boolean(rechecked?.zk_secret && rechecked?.w),
+        identityHashHex: rechecked?.identityHashHex || resolvedHash || null,
+      });
+      setAuthSession((prev) => {
+        if (!prev) return migrated.session;
+        const nextSess: GoogleAuthSession = {
+          ...prev,
+          custodyMode: 'user-machine',
+          requiresClientZkProof: true,
+        };
+        saveGoogleSession(nextSess);
+        return nextSess;
+      });
+      setServerStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              custodyMode: 'user-machine',
+              requiresClientZkProof: true,
+            }
+          : prev
+      );
+
+      const pass = backupPassphrase.trim();
+      if (pass.length >= 8 && rechecked?.zk_secret) {
+        const encryptedBackup = await exportEncryptedKeyBackup({
+          passkeyAddress: migrated.passkeyAddress,
+          identityHashHex: rechecked.identityHashHex,
+          identityId: migrated.identityId,
+          passphrase: pass,
+        });
+        await saveEncryptedCloudZkBackup(encryptedBackup);
+        setAuthSession((prev) => {
+          if (!prev) return prev;
+          const nextSess = { ...prev, hasEncryptedCloudBackup: true };
+          saveGoogleSession(nextSess);
+          return nextSess;
+        });
+        setMigrateAesSuccess(
+          '✓ Switched to Device-Only AES-256-GCM custody, wiped server Seal secret, and saved encrypted cloud backup.'
+        );
+      } else {
+        setMigrateAesSuccess(
+          '✓ Switched to Device-Only AES-256-GCM custody and wiped Mysten Seal secret from the server.'
+        );
+      }
+    } catch (err) {
+      setMigrateAesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMigratingToAes(false);
     }
   }
 
   async function completeImportBackupRecord(parsed: EncryptedZkBackupFile, pass: string) {
-    const rec = await importEncryptedKeyBackup(parsed, pass);
+    const rec = await importEncryptedKeyBackup(parsed, pass, {
+      expectedIdentityHashHex:
+        authSession?.iwalletIdentityHashHex || serverStatus?.iwalletIdentityHashHex || null,
+    });
     setLocalZkSecretStatus({
       checked: true,
       hasLocalSecret: Boolean(rec.zk_secret && rec.w),
@@ -4401,13 +4585,9 @@ export default function TransactStudio({
     setPastedRecoveryCode('');
     setShowRecoveryPasteBox(false);
     setIntentProveError(null);
-    if (rec.zk_secret && rec.salt && authSession?.custodyMode !== 'agent-seal') {
-      await handleDelegateSecretToSeal({ zkSecret: rec.zk_secret, salt: rec.salt }).catch(() => {});
-    }
-    setBackupStatusMsg((prevMsg) =>
-      prevMsg && prevMsg.includes('Mysten Seal')
-        ? prevMsg
-        : `✓ Restored Poseidon secret for ${shortAddr(rec.identityHashHex)} & synced Autonomous MCP.`
+    setCloudUnlockError(null);
+    setBackupStatusMsg(
+      `✓ Unlocked Poseidon secret for ${shortAddr(rec.identityHashHex)} on this device (AES-256-GCM local-only).`
     );
   }
 
@@ -4415,8 +4595,8 @@ export default function TransactStudio({
     setBackupStatusMsg(null);
     try {
       const pass = backupPassphrase.trim();
-      if (pass.length < 6) {
-        throw new Error('Enter a backup passphrase of at least 6 characters first.');
+      if (pass.length < 8) {
+        throw new Error('Enter a recovery password of at least 8 characters first.');
       }
       const backup = await exportEncryptedKeyBackup({
         passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
@@ -4445,8 +4625,8 @@ export default function TransactStudio({
     setBackupStatusMsg(null);
     try {
       const pass = backupPassphrase.trim();
-      if (pass.length < 6) {
-        throw new Error('Enter a backup passphrase of at least 6 characters first.');
+      if (pass.length < 8) {
+        throw new Error('Enter a recovery password of at least 8 characters first.');
       }
       const backup = await exportEncryptedKeyBackup({
         passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
@@ -4545,6 +4725,7 @@ export default function TransactStudio({
         agentCallName: authSession.agentCallName || undefined,
         agentPronunciation: authSession.agentPronunciation || undefined,
         forceNew: true,
+        sealMode: 'user-machine',
       });
       setAuthSession(res.session);
       setLocalZkSecretStatus({
@@ -6131,6 +6312,65 @@ export default function TransactStudio({
               color: '#a7f3d0',
             }}
           >
+            {(authSession?.hasEncryptedCloudBackup || serverStatus?.hasEncryptedCloudBackup) && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  paddingBottom: 6,
+                  borderBottom: '1px solid rgba(52, 211, 153, 0.2)',
+                }}
+              >
+                <span>
+                  Encrypted AES-256-GCM cloud backup available for this vault. Enter your recovery password to unlock on this device:
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="password"
+                    value={cloudUnlockPassphrase}
+                    onChange={(e) => {
+                      setCloudUnlockPassphrase(e.target.value);
+                      if (cloudUnlockError) setCloudUnlockError(null);
+                    }}
+                    placeholder="Recovery password"
+                    style={{
+                      flex: 1,
+                      minWidth: 150,
+                      background: 'rgba(0, 0, 0, 0.4)',
+                      border: '1px solid rgba(255, 255, 255, 0.18)',
+                      borderRadius: 8,
+                      padding: '6px 9px',
+                      color: '#fff7ed',
+                      fontSize: 11,
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={unlockingCloudBackup}
+                    onClick={() => void handleUnlockCloudZkBackup()}
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.28)',
+                      border: '1px solid rgba(52, 211, 153, 0.55)',
+                      color: '#6ee7b7',
+                      borderRadius: 8,
+                      padding: '6px 11px',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: unlockingCloudBackup ? 'wait' : 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {unlockingCloudBackup ? 'Unlocking…' : '🔓 Unlock & Approve'}
+                  </button>
+                </div>
+                {cloudUnlockError && (
+                  <div style={{ fontSize: 11, color: '#fda4af' }}>{cloudUnlockError}</div>
+                )}
+              </div>
+            )}
+
             <div
               style={{
                 display: 'flex',
@@ -6143,7 +6383,9 @@ export default function TransactStudio({
               <span>
                 {pendingImportBackup
                   ? `Key loaded${pendingImportFileName ? ` (${pendingImportFileName})` : ''}. Enter your password to unlock on this device.`
-                  : 'Need your ZK key on this device? Import your key file or paste a recovery code.'}
+                  : (authSession?.hasEncryptedCloudBackup || serverStatus?.hasEncryptedCloudBackup)
+                    ? 'Or restore manually from a backup file / recovery code:'
+                    : 'Need your ZK key on this device? Import your .iwallet-key.json file or paste a recovery code.'}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <label
@@ -6235,7 +6477,7 @@ export default function TransactStudio({
                     type="password"
                     value={backupPassphrase}
                     onChange={(e) => setBackupPassphrase(e.target.value)}
-                    placeholder="Recovery password (6+ chars)"
+                    placeholder="Recovery password"
                     style={{
                       flex: 1,
                       minWidth: 140,
@@ -8078,12 +8320,14 @@ export default function TransactStudio({
                   <>
                     <div
                       style={{
-                        background: localZkSecretStatus.hasLocalSecret
-                          ? 'rgba(16, 185, 129, 0.08)'
-                          : 'rgba(245, 158, 11, 0.09)',
-                        border: localZkSecretStatus.hasLocalSecret
-                          ? '1px solid rgba(52, 211, 153, 0.34)'
-                          : '1px solid rgba(251, 191, 36, 0.38)',
+                        background:
+                          authSession.custodyMode === 'agent-seal' || !localZkSecretStatus.hasLocalSecret
+                            ? 'rgba(245, 158, 11, 0.09)'
+                            : 'rgba(16, 185, 129, 0.08)',
+                        border:
+                          authSession.custodyMode === 'agent-seal' || !localZkSecretStatus.hasLocalSecret
+                            ? '1px solid rgba(251, 191, 36, 0.38)'
+                            : '1px solid rgba(52, 211, 153, 0.34)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
                         display: 'flex',
@@ -8094,7 +8338,7 @@ export default function TransactStudio({
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                         <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
-                          Instant Transfers &amp; Recovery File
+                          Zero-Knowledge Device Custody &amp; AES-256-GCM Backup
                         </span>
                         <span
                           style={{
@@ -8103,62 +8347,146 @@ export default function TransactStudio({
                             padding: '3px 10px',
                             borderRadius: 999,
                             background:
-                              authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
+                              authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret
                                 ? 'rgba(16, 185, 129, 0.2)'
                                 : 'rgba(245, 158, 11, 0.2)',
                             color:
-                              authSession.custodyMode === 'agent-seal' || localZkSecretStatus.hasLocalSecret
+                              authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret
                                 ? '#6ee7b7'
                                 : '#fcd34d',
                           }}
                         >
                           {authSession.custodyMode === 'agent-seal'
-                            ? 'Instant Transfers On ✓'
+                            ? 'Legacy Mysten Seal'
                             : localZkSecretStatus.hasLocalSecret
-                            ? 'Active on This Device ✓'
-                            : 'Setup Recommended'}
+                              ? 'AES Device Custody Active ✓'
+                              : 'Unlock Required on This Device'}
                         </span>
                       </div>
 
                       <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.74)', lineHeight: 1.5 }}>
                         {authSession.custodyMode === 'agent-seal' ? (
                           <>
-                            Instant Transfers are active — your assistant can send payments within your spending limit across all your devices without extra popups.
+                            This vault currently uses legacy <strong>Mysten Seal</strong> server-assisted decryption. Switch to <strong>Device-Only AES-256-GCM</strong> to wipe the Seal ciphertext from the server so zero-knowledge secrets are decrypted strictly inside your browser.
                           </>
                         ) : (
                           <>
-                            Turn on <strong>Instant Transfers</strong> so your assistant can pay within your spending limit on any device, and save a password-protected recovery file for safekeeping.
+                            Your ZK secret stays strictly in this browser (protected by WebCrypto <strong>AES-256-GCM</strong> in IndexedDB — never plaintext on the server). Sync an <strong>AES-256-GCM (PBKDF2-SHA256)</strong> encrypted cloud backup or export an offline <code>.iwallet-key.json</code> file to unlock your vault on another phone or laptop.
                           </>
                         )}
                       </div>
 
-                      {authSession.custodyMode !== 'agent-seal' && localZkSecretStatus.hasLocalSecret && (
-                        <button
-                          type="button"
-                          disabled={delegatingSeal}
-                          onClick={() => void handleDelegateSecretToSeal()}
+                      {authSession.custodyMode === 'agent-seal' && (
+                        <div
                           style={{
-                            background:
-                              'linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(56, 189, 248, 0.2))',
-                            border: '1px solid rgba(52, 211, 153, 0.55)',
-                            color: '#a7f3d0',
-                            borderRadius: 11,
-                            padding: '10px 14px',
-                            fontSize: 12.5,
-                            fontWeight: 700,
-                            cursor: delegatingSeal ? 'wait' : 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            background: 'rgba(0, 0, 0, 0.26)',
+                            border: '1px solid rgba(251, 191, 36, 0.35)',
+                            borderRadius: 12,
+                            padding: '10px 12px',
                           }}
                         >
-                          {delegatingSeal ? 'Turning on…' : '⚡ Turn On Instant Transfers'}
-                        </button>
+                          <button
+                            type="button"
+                            disabled={migratingToAes}
+                            onClick={() => void handleMigrateVaultToAes()}
+                            style={{
+                              background:
+                                'linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(56, 189, 248, 0.2))',
+                              border: '1px solid rgba(52, 211, 153, 0.55)',
+                              color: '#a7f3d0',
+                              borderRadius: 11,
+                              padding: '10px 14px',
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: migratingToAes ? 'wait' : 'pointer',
+                            }}
+                          >
+                            {migratingToAes
+                              ? 'Migrating to AES-256-GCM…'
+                              : '🔐 Switch to Device-Only AES-256-GCM'}
+                          </button>
+                          <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.65)' }}>
+                            Tip: Enter an 8+ character recovery password below before switching to automatically back up the migrated key with AES-256-GCM.
+                          </div>
+                          {migrateAesError && (
+                            <div style={{ fontSize: 11.5, color: '#fda4af' }}>{migrateAesError}</div>
+                          )}
+                          {migrateAesSuccess && (
+                            <div style={{ fontSize: 11.5, color: '#6ee7b7' }}>{migrateAesSuccess}</div>
+                          )}
+                        </div>
                       )}
+
+                      {!localZkSecretStatus.hasLocalSecret &&
+                        (authSession.hasEncryptedCloudBackup || serverStatus?.hasEncryptedCloudBackup) && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 8,
+                              background: 'rgba(16, 185, 129, 0.08)',
+                              border: '1px solid rgba(52, 211, 153, 0.32)',
+                              borderRadius: 12,
+                              padding: '10px 12px',
+                            }}
+                          >
+                            <div style={{ fontSize: 12, fontWeight: 600, color: '#a7f3d0' }}>
+                              Encrypted Cloud Backup Ready — Unlock This Device
+                            </div>
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <input
+                                type="password"
+                                value={cloudUnlockPassphrase}
+                                onChange={(e) => {
+                                  setCloudUnlockPassphrase(e.target.value);
+                                  if (cloudUnlockError) setCloudUnlockError(null);
+                                }}
+                                placeholder="Enter your recovery password"
+                                style={{
+                                  flex: 1,
+                                  minWidth: 180,
+                                  background: 'rgba(0, 0, 0, 0.38)',
+                                  border: '1px solid rgba(255, 255, 255, 0.18)',
+                                  borderRadius: 10,
+                                  padding: '8px 12px',
+                                  color: '#fff7ed',
+                                  fontSize: 12,
+                                  outline: 'none',
+                                }}
+                              />
+                              <button
+                                type="button"
+                                disabled={unlockingCloudBackup}
+                                onClick={() => void handleUnlockCloudZkBackup()}
+                                style={{
+                                  background: 'rgba(16, 185, 129, 0.28)',
+                                  border: '1px solid rgba(52, 211, 153, 0.5)',
+                                  color: '#6ee7b7',
+                                  borderRadius: 10,
+                                  padding: '8px 14px',
+                                  fontSize: 12,
+                                  fontWeight: 700,
+                                  cursor: unlockingCloudBackup ? 'wait' : 'pointer',
+                                }}
+                              >
+                                {unlockingCloudBackup ? 'Unlocking…' : '🔓 Unlock Cloud Backup'}
+                              </button>
+                            </div>
+                            {cloudUnlockError && (
+                              <div style={{ fontSize: 11.5, color: '#fda4af' }}>{cloudUnlockError}</div>
+                            )}
+                          </div>
+                        )}
 
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <input
                           type="password"
                           value={backupPassphrase}
                           onChange={(e) => setBackupPassphrase(e.target.value)}
-                          placeholder="Create or enter recovery password (6+ chars)"
+                          placeholder="Create or enter recovery password (8+ chars for new backups)"
                           style={{
                             flex: 1,
                             minWidth: 180,
@@ -8171,6 +8499,33 @@ export default function TransactStudio({
                             outline: 'none',
                           }}
                         />
+                        <button
+                          type="button"
+                          disabled={!localZkSecretStatus.hasLocalSecret || savingCloudBackup}
+                          onClick={() => void handleSaveEncryptedCloudBackup()}
+                          style={{
+                            background: localZkSecretStatus.hasLocalSecret
+                              ? 'rgba(16, 185, 129, 0.22)'
+                              : 'rgba(255,255,255,0.05)',
+                            border: '1px solid rgba(52, 211, 153, 0.45)',
+                            color: localZkSecretStatus.hasLocalSecret ? '#6ee7b7' : '#64748b',
+                            borderRadius: 10,
+                            padding: '8px 13px',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: !localZkSecretStatus.hasLocalSecret
+                              ? 'not-allowed'
+                              : savingCloudBackup
+                                ? 'wait'
+                                : 'pointer',
+                          }}
+                        >
+                          {savingCloudBackup
+                            ? 'Encrypting & Saving…'
+                            : authSession.hasEncryptedCloudBackup || serverStatus?.hasEncryptedCloudBackup
+                              ? '☁️ Update Cloud Backup'
+                              : '☁️ Save Cloud Backup'}
+                        </button>
                         <button
                           type="button"
                           disabled={!localZkSecretStatus.hasLocalSecret}
@@ -10527,6 +10882,43 @@ export default function TransactStudio({
                   )}
                 </div>
               </div>
+
+              {!authSession.iwalletIdentityId && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <label
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: 'rgba(255, 247, 237, 0.86)',
+                    }}
+                  >
+                    Recovery Password{' '}
+                    <span style={{ color: 'rgba(255, 247, 237, 0.5)', fontWeight: 400 }}>
+                      (optional — AES-256-GCM cloud sync for other devices)
+                    </span>
+                  </label>
+                  <input
+                    type="password"
+                    value={onboardingRecoveryPassphrase}
+                    onChange={(e) => setOnboardingRecoveryPassphrase(e.target.value)}
+                    placeholder="8+ chars (leave blank for this device only)"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      background: 'rgba(0, 0, 0, 0.35)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
+                      borderRadius: 12,
+                      padding: '10px 14px',
+                      color: '#fff7ed',
+                      fontSize: 13.5,
+                      outline: 'none',
+                    }}
+                  />
+                  <div style={{ fontSize: 11, color: 'rgba(255, 247, 237, 0.56)', lineHeight: 1.4 }}>
+                    Your ZK secret is encrypted locally in this browser with AES-256-GCM before syncing ciphertext. Without this password, use an exported <code>.iwallet-key.json</code> file on new devices.
+                  </div>
+                </div>
+              )}
 
               {onboardingError && (
                 <div style={{ fontSize: 12, color: '#fda4af' }}>{onboardingError}</div>

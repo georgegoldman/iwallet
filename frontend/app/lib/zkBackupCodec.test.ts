@@ -63,4 +63,25 @@ test('parseEncryptedBackupInput rejects empty, wrong format, or truncated backup
       ),
     /missing salt, IV, or ciphertext/i
   );
+  assert.throws(
+    () =>
+      parseEncryptedBackupInput(
+        JSON.stringify({
+          ...SAMPLE_BACKUP,
+          aadScope: 'unknown-scope',
+        })
+      ),
+    /Unsupported backup AAD scope/i
+  );
+});
+
+test('serializeEncryptedBackupCode preserves aadScope identityHashHex:v1 for AES-GCM AAD backups', () => {
+  const withAad: EncryptedZkBackupFile = {
+    ...SAMPLE_BACKUP,
+    iterations: 310_000,
+    aadScope: 'identityHashHex:v1',
+  };
+  const decoded = parseEncryptedBackupInput(serializeEncryptedBackupCode(withAad));
+  assert.equal(decoded.iterations, 310_000);
+  assert.equal(decoded.aadScope, 'identityHashHex:v1');
 });

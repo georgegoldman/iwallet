@@ -1,3 +1,5 @@
+export type ZkBackupAadScope = 'identityHashHex:v1';
+
 export interface EncryptedZkBackupFile {
   format: 'iwallet-zk-backup-v1';
   passkeyAddress: string;
@@ -9,6 +11,7 @@ export interface EncryptedZkBackupFile {
   ivHex: string;
   ciphertextHex: string;
   exportedAt: string;
+  aadScope?: ZkBackupAadScope;
 }
 
 export const ENCRYPTED_BACKUP_CODE_PREFIX = 'iwallet-key-v1:';
@@ -56,7 +59,7 @@ export function validateEncryptedBackupPayload(raw: unknown): EncryptedZkBackupF
     throw new Error(`Unsupported backup key derivation format: ${String(obj.kdf)}`);
   }
   const iterations = Number(obj.iterations ?? 210_000);
-  if (!Number.isFinite(iterations) || iterations < 10_000) {
+  if (!Number.isFinite(iterations) || iterations < 100_000) {
     throw new Error('Invalid KDF iteration count in backup payload.');
   }
   if (!isEvenHex(obj.saltHex) || !isEvenHex(obj.ivHex) || !isEvenHex(obj.ciphertextHex)) {
@@ -64,6 +67,14 @@ export function validateEncryptedBackupPayload(raw: unknown): EncryptedZkBackupF
   }
   if (typeof obj.identityHashHex !== 'string' || !obj.identityHashHex.trim()) {
     throw new Error('Encrypted key backup is missing identityHashHex.');
+  }
+
+  let aadScope: ZkBackupAadScope | undefined;
+  if (obj.aadScope !== undefined) {
+    if (obj.aadScope !== 'identityHashHex:v1') {
+      throw new Error(`Unsupported backup AAD scope: ${String(obj.aadScope)}`);
+    }
+    aadScope = 'identityHashHex:v1';
   }
 
   return {
@@ -84,6 +95,7 @@ export function validateEncryptedBackupPayload(raw: unknown): EncryptedZkBackupF
       typeof obj.exportedAt === 'string' && obj.exportedAt.trim()
         ? obj.exportedAt.trim()
         : new Date().toISOString(),
+    ...(aadScope ? { aadScope } : {}),
   };
 }
 

@@ -269,6 +269,54 @@ export async function generateClientPoseidonIdentity(params: {
   };
 }
 
+/**
+ * Verifies Poseidon hash derivation for a one-time migrated `(zk_secret, salt)` pair
+ * and persists the complete `LocalZkSecretRecord` into hardware/origin-bound WebCrypto IndexedDB.
+ */
+export async function saveMigratedLocalZkSecret(params: {
+  passkeyAddress: string;
+  identityId?: string | null;
+  identityHashHex?: string | null;
+  zk_secret: string;
+  salt: string;
+  w?: string | null;
+}): Promise<LocalZkSecretRecord> {
+  const poseidon = await getBrowserPoseidon();
+  const secretBigInt = BigInt(params.zk_secret);
+  const saltBigInt = BigInt(params.salt);
+
+  const wRaw = poseidon([secretBigInt, saltBigInt]);
+  const wField = poseidon.F.toObject(wRaw) as bigint;
+  const hashRaw = poseidon([wField]);
+  const identityHashField = poseidon.F.toObject(hashRaw) as bigint;
+  const identityHashLE = fieldToBytes32LE(identityHashField);
+  const identityHashLeHex = bytesToHex(identityHashLE);
+  const identityHashHex = '0x' + identityHashLeHex;
+  const identityHashDec = identityHashField.toString();
+
+  if (
+    params.identityHashHex &&
+    params.identityHashHex.trim().toLowerCase() !== identityHashHex.toLowerCase()
+  ) {
+    throw new Error('Migrated Poseidon secret does not match the active vault identityHashHex.');
+  }
+
+  const record: LocalZkSecretRecord = {
+    version: 1,
+    zk_secret: secretBigInt.toString(),
+    salt: saltBigInt.toString(),
+    w: wField.toString(),
+    identityHashHex,
+    identityHashLeHex,
+    identityHashDec,
+    passkeyAddress: params.passkeyAddress.trim().toLowerCase(),
+    identityId: params.identityId ? params.identityId.trim().toLowerCase() : null,
+    createdAt: new Date().toISOString(),
+  };
+  await saveLocalZkSecret(record);
+  return record;
+}
+
 export function computeIntentHashClient(
   nonce: Uint8Array,
   amount: bigint,
@@ -476,19 +524,23 @@ export async function exportEncryptedKeyBackup(params: {
   identityId?: string | null;
   passphrase: string;
 }): Promise<EncryptedZkBackupFile> {
-  if (!params.passphrase || params.passphrase.length < 6) {
-    throw new Error('Choose a backup passphrase of at least 6 characters.');
+  if (!params.passphrase || params.passphrase.length < 8) {
+    throw new Error('Choose a backup passphrase of at least 8 characters.');
   }
   const secret = await loadLocalZkSecret(params);
   if (!secret) {
     throw new Error('No local Poseidon secret found on this device to export.');
   }
-  const iterations = 210_000;
+  const iterations = 310_000;
   const salt = window.crypto.getRandomValues(new Uint8Array(16));
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const aesKey = await deriveBackupAesKey(params.passphrase, salt, iterations);
+  const aadScope = 'identityHashHex:v1' as const;
+  const additionalData = toArrayBuffer(
+    new TextEncoder().encode(secret.identityHashHex.trim().toLowerCase())
+  );
   const cipherBuf = await window.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData },
     aesKey,
     toArrayBuffer(new TextEncoder().encode(JSON.stringify(secret)))
   );
@@ -503,14 +555,25 @@ export async function exportEncryptedKeyBackup(params: {
     ivHex: bytesToHex(iv),
     ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
     exportedAt: new Date().toISOString(),
+    aadScope,
   };
 }
 
 export async function importEncryptedKeyBackup(
   backup: EncryptedZkBackupFile,
-  passphrase: string
+  passphrase: string,
+  options?: { expectedIdentityHashHex?: string | null }
 ): Promise<LocalZkSecretRecord> {
   const validated = validateEncryptedBackupPayload(backup);
+  const expectedNormalized = options?.expectedIdentityHashHex?.trim().toLowerCase();
+  if (
+    expectedNormalized &&
+    validated.identityHashHex.trim().toLowerCase() !== expectedNormalized
+  ) {
+    throw new Error(
+      `Backup identity mismatch: expected ${expectedNormalized}, got ${validated.identityHashHex}.`
+    );
+  }
   const aesKey = await deriveBackupAesKey(
     passphrase,
     hexToBytes(validated.saltHex),
@@ -518,8 +581,19 @@ export async function importEncryptedKeyBackup(
   );
   let plainBuf: ArrayBuffer;
   try {
+    const decryptParams: AesGcmParams = {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(hexToBytes(validated.ivHex)),
+      ...(validated.aadScope === 'identityHashHex:v1'
+        ? {
+            additionalData: toArrayBuffer(
+              new TextEncoder().encode(validated.identityHashHex.trim().toLowerCase())
+            ),
+          }
+        : {}),
+    };
     plainBuf = await window.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(validated.ivHex)) },
+      decryptParams,
       aesKey,
       toArrayBuffer(hexToBytes(validated.ciphertextHex))
     );
@@ -529,6 +603,12 @@ export async function importEncryptedKeyBackup(
   const record = JSON.parse(new TextDecoder().decode(plainBuf)) as LocalZkSecretRecord;
   if (!record?.zk_secret || !record?.salt || !record?.w || !record?.identityHashHex) {
     throw new Error('Decrypted backup payload is incomplete.');
+  }
+  if (
+    expectedNormalized &&
+    record.identityHashHex.trim().toLowerCase() !== expectedNormalized
+  ) {
+    throw new Error('Decrypted backup secret does not match this vault identity.');
   }
   await saveLocalZkSecret(record);
   return record;

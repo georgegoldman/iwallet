@@ -122,6 +122,72 @@ function resolveBackendEnvFilePath(): string {
   return nestedEnv;
 }
 
+const GEMINI_API_KEY_CANDIDATES = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GOOGLE_GEMINI_API_KEY',
+  'GOOGLE_AI_API_KEY',
+] as const;
+
+const NON_KEY_GEMINI_VARS = new Set(['GEMINI_LIVE_MODEL', 'GEMINI_LIVE_VOICE']);
+
+function normalizeEnvKeyName(rawKey: string): string {
+  return String(rawKey || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+
+function normalizeEnvKeyValue(rawVal?: string): string {
+  return String(rawVal || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+
+/**
+ * Inspects an environment record for Gemini API key values (supporting normalized
+ * whitespace/quoted names and standard aliases) and returns non-secret matching key names.
+ */
+export function inspectGeminiEnvVars(
+  env: Record<string, string | undefined> = process.env
+): { apiKey: string; matchedEnvKeys: string[] } {
+  const normalizedValues = new Map<string, string>();
+  const matchedKeys = new Set<string>();
+
+  for (const [rawKey, rawVal] of Object.entries(env)) {
+    const cleanKey = normalizeEnvKeyName(rawKey);
+    if (!cleanKey) continue;
+    const cleanVal = normalizeEnvKeyValue(rawVal);
+
+    if (cleanVal && !normalizedValues.has(cleanKey)) {
+      normalizedValues.set(cleanKey, cleanVal);
+    }
+
+    if (
+      !NON_KEY_GEMINI_VARS.has(cleanKey.toUpperCase()) &&
+      /(?:gemini|google_api|google_ai)/i.test(cleanKey)
+    ) {
+      const nameTag = rawKey !== cleanKey ? `${cleanKey} [whitespace/quoted name]` : cleanKey;
+      matchedKeys.add(cleanVal ? nameTag : `${nameTag} (empty)`);
+    }
+  }
+
+  let apiKey = '';
+  for (const candidate of GEMINI_API_KEY_CANDIDATES) {
+    const found = normalizedValues.get(candidate);
+    if (found) {
+      apiKey = found;
+      break;
+    }
+  }
+
+  return {
+    apiKey,
+    matchedEnvKeys: [...matchedKeys].sort(),
+  };
+}
+
 export function getConfiguredGeminiApiKey(): string {
   const now = Date.now();
   if (now - lastEnvScanMs > 1500) {
@@ -133,7 +199,7 @@ export function getConfiguredGeminiApiKey(): string {
         if (stat.mtimeMs !== lastEnvMtimeMs) {
           lastEnvMtimeMs = stat.mtimeMs;
           const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
-          const hotKey = (parsed.GEMINI_API_KEY || parsed.GOOGLE_API_KEY || '').trim();
+          const { apiKey: hotKey } = inspectGeminiEnvVars(parsed);
           if (hotKey) {
             process.env.GEMINI_API_KEY = hotKey;
           }
@@ -144,7 +210,7 @@ export function getConfiguredGeminiApiKey(): string {
     }
   }
 
-  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  return inspectGeminiEnvVars(process.env).apiKey;
 }
 
 export function getConfiguredGeminiVoiceName(): string {
@@ -157,6 +223,7 @@ export interface LiveVoiceStatusPayload {
   reason: 'MISSING_GEMINI_API_KEY' | null;
   environment: string;
   commitSha: string | null;
+  matchedEnvKeys: string[];
   voiceName: string;
   modelHint: string;
   catalog: ReturnType<typeof getVoicePersonaCatalog>;
@@ -172,8 +239,9 @@ export function buildLiveVoiceStatusPayload(params: {
   voiceName?: string;
   environment?: string;
   commitSha?: string | null;
+  matchedEnvKeys?: string[];
 }): LiveVoiceStatusPayload {
-  const cleanKey = (params.apiKey || '').trim();
+  const cleanKey = normalizeEnvKeyValue(params.apiKey);
   const explicitModel = (params.explicitModel || '').trim();
   const cleanSha = (params.commitSha || '').trim().slice(0, 7) || null;
   return {
@@ -182,6 +250,7 @@ export function buildLiveVoiceStatusPayload(params: {
     reason: cleanKey ? null : 'MISSING_GEMINI_API_KEY',
     environment: (params.environment || 'development').trim() || 'development',
     commitSha: cleanSha,
+    matchedEnvKeys: Array.isArray(params.matchedEnvKeys) ? params.matchedEnvKeys : [],
     voiceName: (params.voiceName || '').trim() || 'Aoede',
     modelHint: explicitModel || DEFAULT_FALLBACK_LIVE_MODELS[0]!,
     catalog: getVoicePersonaCatalog(),
@@ -740,6 +809,7 @@ export class LiveVoiceService implements OnModuleDestroy {
 
   getStatus(): LiveVoiceStatusPayload {
     const apiKey = getConfiguredGeminiApiKey();
+    const { matchedEnvKeys } = inspectGeminiEnvVars(process.env);
     const explicitModel = (process.env.GEMINI_LIVE_MODEL || '').trim();
     const commitSha =
       (
@@ -756,6 +826,7 @@ export class LiveVoiceService implements OnModuleDestroy {
       voiceName: getConfiguredGeminiVoiceName(),
       environment: process.env.NODE_ENV || 'development',
       commitSha,
+      matchedEnvKeys,
     });
   }
 

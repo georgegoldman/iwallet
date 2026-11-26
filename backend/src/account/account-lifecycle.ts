@@ -27,8 +27,19 @@ import {
 import {
   generatePoseidonIdentity,
   isSealEnabled,
+  normalizeHexWithPrefix,
+  sealDecryptCredentials,
   sealEncryptCredentials,
+  validateEncryptedZkBackupPayload,
+  type EncryptedZkBackupPayload,
 } from '../zk/index.js';
+import {
+  sb as sbLifecycle,
+  must as mustLifecycle,
+  nowIso as nowIsoLifecycle,
+} from '../supabase.js';
+import { saveUserRecordToDb as saveUserRecordForLifecycle } from '../user_data.js';
+import { clearLocalAgentSealedCredentials } from '../iwallet_zk.js';
 import {
   clearUserRecordAgentFieldsInDb,
   getUserRecordByAddressOrEmail,
@@ -86,7 +97,7 @@ function pruneRedeemedJtis() {
   if (redeemedJtis.size > 5000) redeemedJtis.clear();
 }
 
-export type AccountPasskeyAction = 'rename_username' | 'delete_agent';
+export type AccountPasskeyAction = 'rename_username' | 'delete_agent' | 'migrate_to_aes';
 
 export interface VerifiedOwnedAccountContext {
   user: AuthUser;
@@ -1294,5 +1305,282 @@ export async function delegateIWalletSecretToSeal(params: {
     iwalletSuinsName: ctx.currentSuins,
     custodyMode: 'agent-seal' as const,
     requiresClientZkProof: false,
+  };
+}
+
+
+export function extractEncryptedZkBackupsMap(
+  prefs?: Record<string, any> | null,
+  rawPrefsJson?: string | null
+): Record<string, EncryptedZkBackupPayload> {
+  let source: Record<string, any> | null = prefs && typeof prefs === 'object' ? prefs : null;
+  if ((!source || !source.encryptedZkBackupsByIdentity) && rawPrefsJson) {
+    try {
+      const parsed = JSON.parse(rawPrefsJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        source = parsed as Record<string, any>;
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  const rawMap = source?.encryptedZkBackupsByIdentity;
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+    return {};
+  }
+  return { ...(rawMap as Record<string, EncryptedZkBackupPayload>) };
+}
+
+export function hasEncryptedBackupForVault(
+  prefs?: Record<string, any> | null,
+  rawPrefsJson?: string | null,
+  identityHashHex?: string | null,
+  identityId?: string | null
+): boolean {
+  const backups = extractEncryptedZkBackupsMap(prefs, rawPrefsJson);
+  const entries = Object.entries(backups);
+  if (entries.length === 0) return false;
+  if (identityHashHex && identityHashHex.trim()) {
+    const targetHash = normalizeHexWithPrefix(identityHashHex);
+    for (const [key, value] of entries) {
+      if (normalizeHexWithPrefix(key) === targetHash) return true;
+      if (value?.identityHashHex && normalizeHexWithPrefix(value.identityHashHex) === targetHash) {
+        return true;
+      }
+    }
+  }
+  if (identityId && identityId.trim()) {
+    const targetId = identityId.trim().toLowerCase();
+    for (const [, value] of entries) {
+      if (value?.identityId && value.identityId.trim().toLowerCase() === targetId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Persists a browser-encrypted `iwallet-zk-backup-v1` envelope inside
+ * `user_records.preferences_json.encryptedZkBackupsByIdentity` after validating that no
+ * plaintext ZK secrets are present and the envelope matches the active vault.
+ */
+export async function saveEncryptedZkCloudBackup(rawBackup: unknown): Promise<{
+  identityId: string;
+  identityHashHex: string;
+  aadScope: string | null;
+  iterations: number;
+  exportedAt: string;
+}> {
+  const ctx = await requireVerifiedOwnedAccount();
+  const expectedIdentityHash =
+    (ctx.agentRow as any)?.identity_hash_hex ||
+    (ctx.onChain as any)?.identityHashHex ||
+    null;
+
+  const validated = validateEncryptedZkBackupPayload(rawBackup, expectedIdentityHash);
+  if (normalizeHexWithPrefix(validated.passkeyAddress) !== normalizeHexWithPrefix(ctx.passkeyOwner)) {
+    throw new Error(
+      `ENCRYPTED_BACKUP_OWNER_MISMATCH: Backup passkeyAddress ${validated.passkeyAddress} does not match vault owner ${ctx.passkeyOwner}.`
+    );
+  }
+
+  const normalizedBackup: EncryptedZkBackupPayload = {
+    ...validated,
+    identityId: validated.identityId || ctx.identityId,
+  };
+
+  const existingBackups = extractEncryptedZkBackupsMap(ctx.prefs, ctx.userRec?.preferences_json);
+  const nextBackups: Record<string, EncryptedZkBackupPayload> = {
+    ...existingBackups,
+    [normalizedBackup.identityHashHex]: normalizedBackup,
+  };
+
+  await saveUserRecordForLifecycle({
+    userAddress: ctx.passkeyOwner,
+    gmailEmail: ctx.user.gmail || null,
+    iwalletIdentityId: ctx.identityId,
+    preferencesJson: JSON.stringify({
+      encryptedZkBackupsByIdentity: nextBackups,
+    }),
+  });
+
+  return {
+    identityId: ctx.identityId,
+    identityHashHex: normalizedBackup.identityHashHex,
+    aadScope: normalizedBackup.aadScope || null,
+    iterations: normalizedBackup.iterations,
+    exportedAt: normalizedBackup.exportedAt,
+  };
+}
+
+/**
+ * Returns only the authenticated owner's AES-256-GCM ciphertext backup envelope (if stored).
+ */
+export async function getEncryptedZkCloudBackup(identityHashHexParam?: string | null): Promise<{
+  found: boolean;
+  backup: EncryptedZkBackupPayload | null;
+}> {
+  const ctx = await requireVerifiedOwnedAccount();
+  const backups = extractEncryptedZkBackupsMap(ctx.prefs, ctx.userRec?.preferences_json);
+  const entries = Object.entries(backups);
+  if (entries.length === 0) {
+    return { found: false, backup: null };
+  }
+
+  const targetHashRaw =
+    identityHashHexParam && identityHashHexParam.trim()
+      ? identityHashHexParam.trim()
+      : (ctx.agentRow as any)?.identity_hash_hex ||
+        (ctx.onChain as any)?.identityHashHex ||
+        null;
+
+  let candidate: unknown = null;
+  if (targetHashRaw) {
+    const normalizedTarget = normalizeHexWithPrefix(targetHashRaw);
+    for (const [key, val] of entries) {
+      if (
+        normalizeHexWithPrefix(key) === normalizedTarget ||
+        (val?.identityHashHex && normalizeHexWithPrefix(val.identityHashHex) === normalizedTarget)
+      ) {
+        candidate = val;
+        break;
+      }
+    }
+  }
+
+  if (!candidate) {
+    const targetId = ctx.identityId.trim().toLowerCase();
+    for (const [, val] of entries) {
+      if (val?.identityId && val.identityId.trim().toLowerCase() === targetId) {
+        candidate = val;
+        break;
+      }
+    }
+  }
+
+  if (!candidate) {
+    return { found: false, backup: null };
+  }
+
+  const validated = validateEncryptedZkBackupPayload(candidate);
+  return { found: true, backup: validated };
+}
+
+/**
+ * Passkey-authenticated migration from legacy `agent-seal` custody to device-only
+ * `user-machine` AES-256-GCM custody. Optionally performs one final Seal decrypt so the
+ * client can re-encrypt locally before wiping `sealed_credentials_json` on the server.
+ */
+export async function migrateVaultOffSealToAes(params: {
+  challengeToken: string;
+  passkeySignature: string;
+  requestOneTimeExport?: boolean;
+}): Promise<{
+  custodyMode: 'user-machine';
+  requiresClientZkProof: true;
+  identityId: string;
+  passkeyAddress: string;
+  agentName: string | null;
+  agentCallName: string | null;
+  wipedServerSealBlob: boolean;
+  oneTimeExport: {
+    zk_secret: string;
+    salt: string;
+    w: string;
+    identityId: string;
+    identityHashHex: string | null;
+    passkeyAddress: string;
+  } | null;
+}> {
+  const ctx = await requireVerifiedOwnedAccount();
+  await verifyAndConsumePasskeyChallenge({
+    challengeToken: params.challengeToken,
+    passkeySignature: params.passkeySignature,
+    expectedAction: 'migrate_to_aes',
+    ctx,
+    consume: true,
+  });
+
+  const rawSealedJson = ctx.agentRow?.sealed_credentials_json || null;
+  const hadSealedBlob = Boolean(rawSealedJson && rawSealedJson.trim());
+  let oneTimeExport: {
+    zk_secret: string;
+    salt: string;
+    w: string;
+    identityId: string;
+    identityHashHex: string | null;
+    passkeyAddress: string;
+  } | null = null;
+
+  if (params.requestOneTimeExport && rawSealedJson) {
+    let parsedBlob: any = null;
+    try {
+      parsedBlob = JSON.parse(rawSealedJson);
+    } catch {
+      parsedBlob = null;
+    }
+    if (
+      parsedBlob &&
+      parsedBlob.ciphertext &&
+      parsedBlob.id_hex &&
+      parsedBlob.package_id &&
+      parsedBlob.policy_object_id
+    ) {
+      const decrypted = (await sealDecryptCredentials(parsedBlob)) as {
+        zk_secret?: string;
+        salt?: string;
+        w?: string;
+      };
+      if (decrypted?.zk_secret && decrypted?.salt && decrypted?.w) {
+        const identityHashHex =
+          (ctx.agentRow as any)?.identity_hash_hex ||
+          (ctx.onChain as any)?.identityHashHex ||
+          null;
+        oneTimeExport = {
+          zk_secret: String(decrypted.zk_secret),
+          salt: String(decrypted.salt),
+          w: String(decrypted.w),
+          identityId: ctx.identityId,
+          identityHashHex: identityHashHex ? normalizeHexWithPrefix(identityHashHex) : null,
+          passkeyAddress: ctx.passkeyOwner,
+        };
+      }
+    }
+  }
+
+  mustLifecycle(
+    await sbLifecycle
+      .from('iwallet_user_agents')
+      .update({
+        sealed_credentials_json: null,
+        updated_at: nowIsoLifecycle(),
+      })
+      .ilike('identity_id', ctx.identityId)
+      .select('id'),
+    'migrateVaultOffSealToAes wipe sealed_credentials_json'
+  );
+
+  clearLocalAgentSealedCredentials(ctx.identityId);
+  if (ctx.agentRow?.agent_name) {
+    clearLocalAgentSealedCredentials(ctx.agentRow.agent_name);
+  }
+
+  await saveUserRecordForLifecycle({
+    userAddress: ctx.passkeyOwner,
+    gmailEmail: ctx.user.gmail || null,
+    iwalletIdentityId: ctx.identityId,
+    preferencesJson: JSON.stringify({ custodyMode: 'user-machine' }),
+  });
+
+  return {
+    custodyMode: 'user-machine',
+    requiresClientZkProof: true,
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    agentName: ctx.agentRow?.agent_name || null,
+    agentCallName: ctx.userRec?.agent_call_name || ctx.agentRow?.agent_call_name || null,
+    wipedServerSealBlob: hadSealedBlob,
+    oneTimeExport,
   };
 }

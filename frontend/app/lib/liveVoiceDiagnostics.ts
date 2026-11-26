@@ -5,6 +5,7 @@ export interface LiveStatusDiagnostics {
   reason: string | null;
   environment: string | null;
   commitSha: string | null;
+  matchedEnvKeys?: string[] | null;
 }
 
 /** Returns true when running on a local loopback hostname. */
@@ -40,7 +41,14 @@ export function formatLiveVoiceUnavailableMessage(
   if (isLocalHost && diag.environment !== 'production') {
     return 'Set GEMINI_API_KEY in backend/.env to use Gemini Live voice.';
   }
-  return `Gemini Live unavailable: active backend (${originLabel}${shaNote}) reports GEMINI_API_KEY is unset. Redeploy Railway after saving GEMINI_API_KEY or check Vercel NEXT_PUBLIC_BACKEND_URL.`;
+  const keys = Array.isArray(diag.matchedEnvKeys) ? diag.matchedEnvKeys : null;
+  const envDetail =
+    keys === null
+      ? ''
+      : keys.length === 0
+        ? ' (0 GEMINI* variables found in active container — check Railway service, production environment, or pending Apply/Deploy).'
+        : ` (container keys found: ${keys.join(', ')} — verify GEMINI_API_KEY name and non-empty value).`;
+  return `Gemini Live unavailable: active backend (${originLabel}${shaNote}) reports GEMINI_API_KEY is unset.${envDetail}`;
 }
 
 /**

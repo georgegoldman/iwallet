@@ -5,6 +5,7 @@ import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
   buildGeminiLiveSeedTurns,
   buildLiveVoiceStatusPayload,
+  inspectGeminiEnvVars,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
   type ClientSocketLike,
@@ -485,5 +486,20 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.equal(ready.modelHint, 'gemini-3.1-flash-live-preview');
     assert.equal(ready.voiceName, 'Charon');
     assert.equal(JSON.stringify(ready).includes('AIzaSy'), false);
+
+    const normalized = inspectGeminiEnvVars({
+      ' GEMINI_API_KEY ': ' "AIzaSyTrimmedAndUnquoted123" ',
+      GEMINI_LIVE_VOICE: 'Aoede',
+      OPENROUTER_API_KEY: 'sk-or-unrelated',
+    });
+    assert.equal(normalized.apiKey, 'AIzaSyTrimmedAndUnquoted123');
+    assert.deepEqual(normalized.matchedEnvKeys, ['GEMINI_API_KEY [whitespace/quoted name]']);
+
+    const aliased = inspectGeminiEnvVars({
+      GOOGLE_GEMINI_API_KEY: 'AIzaSyAliasKey456',
+      GEMINI_API_KEY: '   ',
+    });
+    assert.equal(aliased.apiKey, 'AIzaSyAliasKey456');
+    assert.deepEqual(aliased.matchedEnvKeys, ['GEMINI_API_KEY (empty)', 'GOOGLE_GEMINI_API_KEY']);
   });
 });

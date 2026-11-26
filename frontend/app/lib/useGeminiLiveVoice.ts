@@ -199,6 +199,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     reason: null,
     environment: null,
     commitSha: null,
+    matchedEnvKeys: null,
   });
 
   // Check backend Gemini Live availability on mount
@@ -217,6 +218,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           reason: null,
           environment: null,
           commitSha: null,
+          matchedEnvKeys: null,
         };
         setLiveAvailable(false);
         return false;
@@ -236,6 +238,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
               : 'MISSING_GEMINI_API_KEY',
         environment: typeof data?.environment === 'string' ? data.environment : null,
         commitSha: typeof data?.commitSha === 'string' ? data.commitSha : null,
+        matchedEnvKeys: Array.isArray(data?.matchedEnvKeys)
+          ? data.matchedEnvKeys.map((k: unknown) => String(k))
+          : null,
       };
       setLiveAvailable(avail);
       return avail;
@@ -248,6 +253,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         reason: null,
         environment: null,
         commitSha: null,
+        matchedEnvKeys: null,
       };
       setLiveAvailable(false);
       return false;

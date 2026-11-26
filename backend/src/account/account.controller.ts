@@ -25,12 +25,16 @@ import {
   deleteIWalletAgentForUser,
   executeIWalletOwnerSweep,
   executeIWalletPolicyBudgetUpdate,
+  getEncryptedZkCloudBackup,
   getLiveVaultNonZeroHoldings,
+  hasEncryptedBackupForVault,
   issueAccountPasskeyChallenge,
+  migrateVaultOffSealToAes,
   prepareIWalletOwnerSweep,
   prepareIWalletPolicyBudgetUpdate,
   renameIWalletUsernameForUser,
   requireVerifiedOwnedAccount,
+  saveEncryptedZkCloudBackup,
   type AccountPasskeyAction,
 } from './account-lifecycle.js';
 import { AuthService } from '../auth/auth.service.js';
@@ -181,6 +185,12 @@ export class AccountController {
                 voice.pronunciation || agentRow?.agent_pronunciation || userRec?.agent_pronunciation || null,
               hasLocalZkCustody: true,
               hasSealedSecret: Boolean(agentRow?.sealed_credentials_json),
+              hasEncryptedCloudBackup: hasEncryptedBackupForVault(
+                null,
+                userRec?.preferences_json,
+                agentRow?.identity_hash_hex,
+                agentRow?.identity_id || userRec?.iwallet_identity_id
+              ),
               gasStationTxDigest: agentRow?.tx_digest || userRec?.gas_station_tx_digest || null,
             },
           };
@@ -475,7 +485,11 @@ export class AccountController {
   ) {
     try {
       const action: AccountPasskeyAction =
-        rawAction === 'rename_username' ? 'rename_username' : 'delete_agent';
+        rawAction === 'rename_username'
+          ? 'rename_username'
+          : rawAction === 'migrate_to_aes'
+            ? 'migrate_to_aes'
+            : 'delete_agent';
       const challenge = await issueAccountPasskeyChallenge({
         action,
         targetLabel: targetLabel ? String(targetLabel) : undefined,
@@ -948,6 +962,86 @@ export class AccountController {
       };
 
       return { ok: true, ...deleted, session: refreshedSession, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Stores an AES-256-GCM encrypted backup envelope (`iwallet-zk-backup-v1`) in Supabase
+   * `user_records.preferences_json.encryptedZkBackupsByIdentity` (ciphertext-only, zero plaintext).
+   */
+  @Post('account/zk-backup')
+  @HttpCode(200)
+  async saveZkCloudBackup(@Body() body: Record<string, any>) {
+    try {
+      const payload = body?.backup ?? body;
+      const saved = await saveEncryptedZkCloudBackup(payload);
+      return { ok: true, ...saved };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Returns the authenticated user's AES-256-GCM ciphertext backup envelope for the active vault.
+   */
+  @Get('account/zk-backup')
+  async getZkCloudBackup(@Query('identityHashHex') identityHashHex?: string) {
+    try {
+      const result = await getEncryptedZkCloudBackup(identityHashHex || null);
+      return { ok: true, ...result };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Passkey-verified migration from Mysten Seal (`agent-seal`) to device-only AES-256-GCM
+   * (`user-machine`). Optionally returns a one-time decrypted secret so the browser can
+   * immediately encrypt it with the user's passphrase before wiping `sealed_credentials_json`.
+   */
+  @Post('account/migrate-to-aes')
+  @HttpCode(200)
+  async migrateToAes(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const challengeToken = String(body?.challengeToken || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      const requestOneTimeExport = Boolean(body?.requestOneTimeExport);
+      if (!challengeToken || !passkeySignature) {
+        throw new Error('Missing challengeToken or passkeySignature.');
+      }
+
+      const migrated = await migrateVaultOffSealToAes({
+        challengeToken,
+        passkeySignature,
+        requestOneTimeExport,
+      });
+
+      this.auth.invalidateUserResolutionCache(user.gmail);
+      const refreshedSession = await this.auth.issueSessionForUser({
+        gmail: user.gmail,
+        sub: user.sub,
+        name: user.name,
+        picture: user.picture,
+        address: migrated.passkeyAddress,
+        agentId: migrated.identityId,
+        agentName: migrated.agentCallName || migrated.agentName || undefined,
+        kind: 'user',
+        method: 'google',
+      });
+
+      return {
+        ok: true,
+        custodyMode: migrated.custodyMode,
+        requiresClientZkProof: migrated.requiresClientZkProof,
+        wipedServerSealBlob: migrated.wipedServerSealBlob,
+        oneTimeExport: migrated.oneTimeExport,
+        identityId: migrated.identityId,
+        passkeyAddress: migrated.passkeyAddress,
+        session: refreshedSession,
+      };
     } catch (err) {
       this.toBadRequest(err);
     }

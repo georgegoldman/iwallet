@@ -372,7 +372,8 @@ export function hydrateAgentFromDbRecord(
   localFallback?: StoredIWalletAgent | null
 ): StoredIWalletAgent | null {
   if (!rec || !rec.identity_id) return localFallback || null;
-  let sealed: SealedBlob | undefined = localFallback?.sealed_credentials;
+  let sealed: SealedBlob | undefined =
+    rec.sealed_credentials_json === null ? undefined : localFallback?.sealed_credentials;
   if (rec.sealed_credentials_json) {
     try {
       const parsed = JSON.parse(rec.sealed_credentials_json);
@@ -4870,4 +4871,43 @@ export async function onboardGooglePasskeyUser(params: {
     fundingRuleNote: `Send SUI, USDC, or tokens directly to ${provisioned.suinsName || provisioned.identityId} from your Slush wallet or any Sui wallet.`,
     fundingRestriction: `Send SUI, USDC, or tokens directly to ${provisioned.suinsName || provisioned.identityId} from your Slush wallet or any Sui wallet.`,
   };
+}
+
+
+/**
+ * Clears any cached Seal ciphertext from local `~/.iwallet/config.yml` for an agent and sets
+ * `custody_mode = 'user-machine'` when migrating a vault off Mysten Seal to device-only AES.
+ */
+export function clearLocalAgentSealedCredentials(nameOrId: string): boolean {
+  const target = String(nameOrId || '').trim();
+  if (!target) return false;
+  const configPath = getConfigPath();
+  if (!fs.existsSync(configPath)) return false;
+
+  const cfg = loadIWalletConfig(configPath);
+  if (!cfg?.agents || typeof cfg.agents !== 'object') return false;
+
+  const targetLower = target.toLowerCase();
+  let modified = false;
+  for (const [key, agent] of Object.entries(cfg.agents)) {
+    if (!agent) continue;
+    const matches =
+      key.toLowerCase() === targetLower ||
+      String(agent.name || '').trim().toLowerCase() === targetLower ||
+      String(agent.identity_id || '').trim().toLowerCase() === targetLower ||
+      String(agent.identity_hash_hex || '').trim().toLowerCase() === targetLower;
+    if (!matches) continue;
+    if (agent.sealed_credentials || agent.custody_mode === 'agent-seal') {
+      delete agent.sealed_credentials;
+      agent.custody_mode = 'user-machine';
+      agent.updated_at = new Date().toISOString();
+      modified = true;
+    }
+  }
+
+  if (modified) {
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, YAML.stringify(cfg), 'utf8');
+  }
+  return modified;
 }

@@ -34,12 +34,27 @@ test('formatLiveVoiceUnavailableMessage keeps backend/.env hint locally and show
       reason: 'MISSING_GEMINI_API_KEY',
       environment: 'production',
       commitSha: '8fbbf16',
+      matchedEnvKeys: [],
     },
     false
   );
   assert.equal(liveMsg.includes('backend/.env'), false);
   assert.match(liveMsg, /https:\/\/iwallet-api\.up\.railway\.app \[build 8fbbf16\]/);
-  assert.match(liveMsg, /Redeploy Railway/);
+  assert.match(liveMsg, /0 GEMINI\* variables found in active container/);
+
+  const liveTypoMsg = formatLiveVoiceUnavailableMessage(
+    {
+      backendUrl: 'https://iwallet-api.up.railway.app',
+      reachable: true,
+      httpStatus: 200,
+      reason: 'MISSING_GEMINI_API_KEY',
+      environment: 'production',
+      commitSha: '7b96196',
+      matchedEnvKeys: ['GEMINI_API_KEY (empty)', 'NEXT_PUBLIC_GEMINI_API_KEY'],
+    },
+    false
+  );
+  assert.match(liveTypoMsg, /container keys found: GEMINI_API_KEY \(empty\), NEXT_PUBLIC_GEMINI_API_KEY/);
 });
 
 test('formatLiveVoiceUnavailableMessage surfaces 404 branch mismatch clearly in production', () => {
