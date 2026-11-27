@@ -9,7 +9,11 @@ import {
   formatLiveVoiceUnavailableMessage,
   formatLiveWebSocketFailureMessage,
   isLocalBrowserHost,
+  shouldClearWorkerProgressOnTurnComplete,
+  shouldDeferThinkingUiState,
+  type LiveAgentProgressEvent,
   type LiveStatusDiagnostics,
+  type LiveWorkerTraceSummary,
 } from './liveVoiceDiagnostics';
 import type { WakeWordIdentity } from './wakeWordMatcher';
 
@@ -117,6 +121,7 @@ export interface LiveTurnArtifactsPayload {
   steps?: any[];
   receipts?: any[];
   charts?: any[];
+  workerTrace?: LiveWorkerTraceSummary;
   policyId?: string;
   pendingDeposit?: {
     asset: string;
@@ -151,6 +156,8 @@ export interface UseGeminiLiveVoiceOptions {
   onOutputTranscript: (text: string, isFinal: boolean) => void;
   onTurnArtifacts: (payload: LiveTurnArtifactsPayload) => void;
   onHistoryNav: (payload: LiveHistoryNavPayload) => void;
+  onAgentProgress?: (event: LiveAgentProgressEvent) => void;
+  onAgentProgressClear?: () => void;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000; // 2 minutes of silence -> turn off mic duplex feed
@@ -183,6 +190,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const nextPlayTimeRef = useRef<number>(0);
   const isMutedRef = useRef<boolean>(false);
   const isSpeakingRef = useRef<boolean>(false);
+  const isWorkerPendingRef = useRef<boolean>(false);
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastActivityAtRef = useRef<number>(Date.now());
   const prewarmedRef = useRef<boolean>(false);
@@ -432,7 +440,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
             void captureCtxRef.current.resume().catch(() => {});
           }
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            optsRef.current.onAiStateChange(isMutedRef.current ? 'idle' : 'listening');
+            optsRef.current.onAiStateChange(
+              isWorkerPendingRef.current ? 'thinking' : isMutedRef.current ? 'idle' : 'listening'
+            );
           }
         }
       };
@@ -478,6 +488,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
       setIsMuted(false);
       setMicLevel(undefined);
       setOutputLevel(0);
+      isWorkerPendingRef.current = false;
+      optsRef.current.onAgentProgressClear?.();
       optsRef.current.onAiStateChange('idle');
       optsRef.current.onStatusText(
         stopOpts?.statusMessage || 'Tap the mic button below to speak'
@@ -615,7 +627,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
             if (msg.type === 'interrupted') {
               if (!isLiveActiveRef.current) return;
               lastActivityAtRef.current = Date.now();
+              isWorkerPendingRef.current = false;
               flushPlaybackQueue();
+              optsRef.current.onOutputTranscript('', true);
+              optsRef.current.onAgentProgressClear?.();
               optsRef.current.onAiStateChange('listening');
               return;
             }
@@ -646,10 +661,26 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
               return;
             }
 
+            if (msg.type === 'agent_progress' && msg.event && typeof msg.event === 'object') {
+              if (!isLiveActiveRef.current) return;
+              lastActivityAtRef.current = Date.now();
+              isWorkerPendingRef.current = true;
+              optsRef.current.onAgentProgress?.(msg.event as LiveAgentProgressEvent);
+              return;
+            }
+
+            if (msg.type === 'agent_progress_clear') {
+              isWorkerPendingRef.current = false;
+              optsRef.current.onAgentProgressClear?.();
+              return;
+            }
+
             if (msg.type === 'ai_state' && typeof msg.state === 'string') {
               if (!isLiveActiveRef.current) return;
               lastActivityAtRef.current = Date.now();
-              optsRef.current.onAiStateChange(msg.state as any);
+              if (!shouldDeferThinkingUiState(msg.state, isSpeakingRef.current)) {
+                optsRef.current.onAiStateChange(msg.state as any);
+              }
               if (typeof msg.status === 'string') {
                 optsRef.current.onStatusText(msg.status);
               }
@@ -669,11 +700,17 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
             if (msg.type === 'turn_complete') {
               if (!isLiveActiveRef.current) return;
+              if (shouldClearWorkerProgressOnTurnComplete(msg)) {
+                isWorkerPendingRef.current = false;
+                optsRef.current.onAgentProgressClear?.();
+              }
               if (captureCtxRef.current?.state === 'suspended') {
                 void captureCtxRef.current.resume().catch(() => {});
               }
               if (activeSourcesRef.current.size === 0 && !isSpeakingRef.current) {
-                optsRef.current.onAiStateChange(isMutedRef.current ? 'idle' : 'listening');
+                optsRef.current.onAiStateChange(
+                  isWorkerPendingRef.current ? 'thinking' : isMutedRef.current ? 'idle' : 'listening'
+                );
               }
               return;
             }

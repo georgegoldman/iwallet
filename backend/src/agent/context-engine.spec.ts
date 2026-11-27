@@ -16,6 +16,7 @@ import {
   pruneMemoryForTurnBudget,
 } from './context-window.js';
 import { normalizeUserVoicePersona } from '../live-voice/voice-persona.js';
+import { advanceSharedMemory, createInitialSharedMemory } from './shared-memory.js';
 import { MCP_TOOLS } from '../mcp/tools/index.js';
 import { executeTransferCoin } from '../mcp/tools/transfer-coin.tool.js';
 import { resolvePlatformRecipient } from '../suins_match.js';
@@ -98,7 +99,18 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
     assert.match(curvePacket, /active_token/);
     assert.match(curvePacket, /PEPE/);
 
-    // LiveVoice packet is also compact and preserves recent_turns + voice persona
+    // LiveVoice packet is also compact, defines Orchestrator pattern, and preserves recent_turns + shared_memory
+    const v1 = createInitialSharedMemory({ userId: '0x1', sessionId: 's1' });
+    const v2 = advanceSharedMemory(v1, {
+      authorAgent: 'wallet-execution-agent',
+      summary: 'Loaded SUI balance',
+      walletSnapshot: {
+        suinsName: 'georgegoldman.iwallet.sui',
+        suiBalance: '18.5',
+        usdcBalance: '12.0',
+        heldTokens: [],
+      },
+    });
     const livePacket = assembleLiveVoiceContextPacket({
       callName: 'georgegoldman',
       pronunciation: 'george goldman',
@@ -106,8 +118,14 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
       voicePersona: persona,
       memoryPromptBlock: '',
       recentHistory: [{ role: 'user', content: 'Send 1 SUI to @david' }],
+      sharedMemory: v2,
     });
-    assert.ok(livePacket.length < 1200);
+    assert.ok(livePacket.length < 2200);
+    assert.match(livePacket, /Voice Orchestrator/i);
+    assert.match(livePacket, /delegate_market_research/);
+    assert.match(livePacket, /execute_iwallet_action/);
+    assert.match(livePacket, /shared_memory/);
+    assert.match(livePacket, /"versionTag":"v2"/);
     assert.match(livePacket, /<recent_turns>/);
   });
 
@@ -148,6 +166,47 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
       { role: 'assistant', content: 'GOLDMAN spot price is 0.0002 SUI.' },
     ]);
     assert.equal(followUpDomains.has('launchpad_curve'), true);
+
+    // 4. Predictive / strategy / future market movement / macro research queries mount predict_market_outlook & anti-refusal directive
+    for (const q of [
+      'Predicting future market movements is speculative, and it is best to conduct your own research',
+      'Predict where SUI is headed next week',
+      'What is your SUI and DEEP outlook with Fear & Greed over the next 30d?',
+      "What is the best strategy tailored to me right now?",
+      'Look at the market, analyze it, and come up with a prediction',
+      'What should I buy or trade today?',
+    ]) {
+      const fDomains = classifyTurnDomains(q);
+      assert.equal(fDomains.has('market_forecast'), true, `Expected market_forecast for "${q}"`);
+      const fTools = selectScopedToolsForTurn(fullTools, fDomains);
+      assert.equal(
+        fTools.some((t) => t.type === 'function' && t.function.name === 'predict_market_outlook'),
+        true
+      );
+    }
+
+    const persona = normalizeUserVoicePersona({
+      gender: 'masculine',
+      voiceName: 'Charon',
+      dictionStyle: 'articulate_executive',
+      accentLocale: 'en-GB',
+    });
+
+    const forecastPacket = assembleAgentContextPacket({
+      agentCallName: 'georgegoldman',
+      agentPronunciation: 'george goldman',
+      suinsName: 'georgegoldman.iwallet.sui',
+      identityId: '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e',
+      custodyMode: 'agent-seal',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: classifyTurnDomains('Predict SUI price movement over 7 days'),
+      groundedAliases: [],
+      memoryPromptBlock: '',
+    });
+    assert.match(forecastPacket, /predict_market_outlook/);
+    assert.match(forecastPacket, /observedMarketSignals/);
+    assert.ok(forecastPacket.length < 1350);
   });
 
   it('grounds contact aliases from SQL facts and executes "my brother" -> @david transfers in 1 shot', async () => {
@@ -291,6 +350,45 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
     assert.ok(shortCircuit);
     assert.match(shortCircuit!, /D-A-V-I-D/);
     assert.match(shortCircuit!, /david\.iwallet\.sui/);
+
+    // Compact observation shaping for predict_market_outlook strips bulky forecastChart.echartsOption
+    const shapedForecast = shapeToolObservationForLlm(
+      'predict_market_outlook',
+      JSON.stringify({
+        agentId: 'market-research-service-agent',
+        asset: 'SUI',
+        horizon: '7d',
+        timeframe: '4h',
+        spotPriceUsd: 3.35,
+        directionalBias: 'LEAN_BULLISH',
+        confidenceScore: 71,
+        ewmaAnnualizedVolPct: 68.4,
+        executiveSummary: 'SUI holds bullish confluence.',
+        scenarios: {
+          bull: { probabilityPct: 35, targetLowUsd: 3.6, targetHighUsd: 4.1 },
+          base: { probabilityPct: 45, targetLowUsd: 3.25, targetHighUsd: 3.55 },
+          bear: { probabilityPct: 20, targetLowUsd: 2.8, targetHighUsd: 3.15 },
+        },
+        keyLevels: { support: [3.12], resistance: [3.62], invalidationUsd: 3.05 },
+        observedMarketSignals: ['Observed SUI spot at $3.35 (+5.3% 24h) on Cetus.'],
+        strategyPlaybook: {
+          posture: 'MOMENTUM_CONTINUATION',
+          breakoutTriggerUsd: 3.62,
+          pullbackZoneUsd: 3.12,
+          invalidationUsd: 3.05,
+        },
+        forecastChart: {
+          kind: 'echarts_line_chart',
+          echartsOption: { hugePayload: 'x'.repeat(2000) },
+        },
+        disclaimer: 'Speculative probabilistic research.',
+      })
+    );
+    assert.equal(shapedForecast.includes('hugePayload'), false);
+    assert.equal(shapedForecast.includes('"uiChartRendered":true'), true);
+    assert.equal(shapedForecast.includes('LEAN_BULLISH'), true);
+    assert.equal(shapedForecast.includes('MOMENTUM_CONTINUATION'), true);
+    assert.equal(shapedForecast.includes('Observed SUI spot at $3.35'), true);
   });
 
   it('adapts context window size: tiny L1 on standalone queries vs deep L2 salience recall 24 turns back', () => {
@@ -420,5 +518,23 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
     });
     assert.equal(txMem.keptFacts[0]?.factKey, 'contact:brother');
     assert.match(txMem.promptBlock, /contact:brother=@david/);
+  });
+
+  it('routes DeepBook V3 swaps, quotes, orderbooks, and limit orders via deepbook_trade domain', () => {
+    const fullTools = buildFullOpenAIToolCatalog();
+    const swapDomains = classifyTurnDomains('Swap 1 SUI for USDC on DeepBook');
+    assert.equal(swapDomains.has('deepbook_trade'), true);
+
+    const swapTools = selectScopedToolsForTurn(fullTools, swapDomains);
+    const swapNames = swapTools.map((t) => (t.type === 'function' ? t.function.name : ''));
+    assert.equal(swapNames.includes('swap_on_deepbook'), true);
+    assert.equal(swapNames.includes('get_deepbook_quote'), true);
+    assert.equal(swapNames.includes('get_deepbook_orderbook'), true);
+    assert.equal(swapNames.includes('place_deepbook_limit_order'), true);
+    assert.equal(swapNames.includes('cancel_deepbook_orders'), true);
+    assert.equal(swapNames.includes('withdraw_deepbook_manager'), true);
+
+    const bookDomains = classifyTurnDomains('Show me the SUI/DBUSDC orderbook and place a limit order');
+    assert.equal(bookDomains.has('deepbook_trade'), true);
   });
 });

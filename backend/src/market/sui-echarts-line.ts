@@ -16,8 +16,14 @@ import {
   resolveBestSuiPoolForAsset,
   type AnalysisTimeframe,
   type MarketFetchFn,
+  type OhlcvCandle,
 } from './sui-market-intel.js';
 import { inspectSuiNftTrades, type SuiNftIntelDeps } from './sui-nft-intel.js';
+import { gatherMarketResearchEvidence } from '../market-research/market-data.js';
+import {
+  computeQuantForecast,
+  normalizeForecastHorizon,
+} from '../market-research/quant-forecast.js';
 
 export type EChartsLineVariant =
   | 'stipple_terrain'
@@ -30,6 +36,7 @@ export type EChartsLineVariant =
 
 export type EChartsLineMetric =
   | 'token_price'
+  | 'token_forecast'
   | 'multi_token_compare'
   | 'sui_tvl'
   | 'dex_cvd'
@@ -108,6 +115,25 @@ export interface BuildOnChainEChartsLineOptions {
   limit?: number;
   points?: number;
   title?: string;
+  horizon?: string;
+  forecastOverlay?: {
+    asset: string;
+    horizon: string;
+    spotPriceUsd: number;
+    directionalBias: string;
+    confidenceScore: number;
+    historicalCandles: OhlcvCandle[];
+    projectionSeries: {
+      timestampsSec: number[];
+      basePath: number[];
+      bullPath: number[];
+      bearPath: number[];
+    };
+    supportUsd?: number | null;
+    resistanceUsd?: number | null;
+    invalidationUsd?: number | null;
+    sourceLabel?: string;
+  };
   fetchFn?: MarketFetchFn;
   nftDeps?: SuiNftIntelDeps;
   getLatestTokenFn?: (
@@ -858,6 +884,170 @@ export async function buildOnChainEChartsLineSpec(
   const requestedPoints = options.limit ?? options.points ?? 60;
   const maxPts = Math.max(8, Math.min(120, requestedPoints));
   const chartId = `echarts-${metric}-${crypto.randomUUID().slice(0, 8)}`;
+
+  // -------------------------------------------------------------------------
+  // 0. PROBABILISTIC FORECAST SCENARIO CONE (`token_forecast`)
+  // -------------------------------------------------------------------------
+  if (metric === 'token_forecast') {
+    const variant: EChartsLineVariant =
+      options.variant && options.variant !== 'candlestick' ? options.variant : 'smoothed';
+
+    let overlay = options.forecastOverlay;
+    if (!overlay) {
+      const targetAsset = (options.asset || 'SUI').trim();
+      const horizon = normalizeForecastHorizon(options.horizon || '7d');
+      const evidence = await gatherMarketResearchEvidence({
+        asset: targetAsset,
+        timeframe,
+        fetchFn,
+      });
+      const quant = computeQuantForecast(evidence, horizon);
+      overlay = {
+        asset: evidence.asset,
+        horizon,
+        spotPriceUsd: quant.spotPriceUsd,
+        directionalBias: quant.directionalBias,
+        confidenceScore: quant.confidenceScore,
+        historicalCandles: evidence.candles,
+        projectionSeries: quant.projectionSeries,
+        supportUsd: quant.keyLevels.support[0] ?? null,
+        resistanceUsd: quant.keyLevels.resistance[0] ?? null,
+        invalidationUsd: quant.keyLevels.invalidationUsd,
+        sourceLabel: evidence.venueLabel,
+      };
+    }
+
+    const histCandles = overlay.historicalCandles.slice(-Math.min(36, maxPts));
+    const histCloses =
+      histCandles.length > 0
+        ? histCandles.map((c) => roundChartVal(c.close))
+        : [roundChartVal(overlay.spotPriceUsd)];
+    const lastHistClose = histCloses[histCloses.length - 1] ?? roundChartVal(overlay.spotPriceUsd);
+    const histLabels =
+      histCandles.length > 0
+        ? histCandles.map((c) => formatEpochLabel(c.timestampSec, timeframe))
+        : ['Spot'];
+
+    const proj = overlay.projectionSeries;
+    const futureTf: AnalysisTimeframe = overlay.horizon === '30d' ? '1d' : timeframe;
+    const futureLabels = proj.timestampsSec.map((ts, idx) =>
+      idx === 0 ? `→ ${formatEpochLabel(ts, futureTf)}` : formatEpochLabel(ts, futureTf)
+    );
+
+    const histLen = histCloses.length;
+    const futLen = proj.basePath.length;
+    const xAxisCategories = [...histLabels, ...futureLabels];
+    const nullHistPrefix = new Array<null>(Math.max(0, histLen - 1)).fill(null);
+    const nullFutureTail = new Array<null>(futLen).fill(null);
+
+    const series: EChartsLineSeriesItem[] = [
+      {
+        name: `${overlay.asset} Historical (USD)`,
+        data: [...histCloses, ...nullFutureTail],
+        color: '#f8fafc',
+        smooth: true,
+        area: variant === 'area',
+        lineType: 'solid',
+        showMinMaxMarks: false,
+      },
+      {
+        name: `Bull Scenario (${overlay.horizon})`,
+        data: [...nullHistPrefix, lastHistClose, ...proj.bullPath],
+        color: '#34d399',
+        smooth: true,
+        area: false,
+        lineType: 'dashed',
+      },
+      {
+        name: `Base Forecast (${overlay.horizon})`,
+        data: [...nullHistPrefix, lastHistClose, ...proj.basePath],
+        color: '#38bdf8',
+        smooth: true,
+        area: false,
+        lineType: 'dashed',
+      },
+      {
+        name: `Bear Scenario (${overlay.horizon})`,
+        data: [...nullHistPrefix, lastHistClose, ...proj.bearPath],
+        color: '#fb7185',
+        smooth: true,
+        area: false,
+        lineType: 'dashed',
+      },
+    ];
+
+    const markLines: EChartsMarkLineItem[] = [
+      {
+        label: `Spot ($${roundChartVal(overlay.spotPriceUsd)})`,
+        yValue: roundChartVal(overlay.spotPriceUsd),
+        color: 'rgba(248, 250, 252, 0.45)',
+      },
+    ];
+    if (overlay.resistanceUsd && overlay.resistanceUsd > 0) {
+      markLines.push({
+        label: `R1 ($${roundChartVal(overlay.resistanceUsd)})`,
+        yValue: roundChartVal(overlay.resistanceUsd),
+        color: '#34d399',
+      });
+    }
+    if (overlay.supportUsd && overlay.supportUsd > 0) {
+      markLines.push({
+        label: `S1 ($${roundChartVal(overlay.supportUsd)})`,
+        yValue: roundChartVal(overlay.supportUsd),
+        color: '#38bdf8',
+      });
+    }
+    if (overlay.invalidationUsd && overlay.invalidationUsd > 0) {
+      markLines.push({
+        label: `Invalidation ($${roundChartVal(overlay.invalidationUsd)})`,
+        yValue: roundChartVal(overlay.invalidationUsd),
+        color: '#fb7185',
+      });
+    }
+
+    const allFinite = [...histCloses, ...proj.bullPath, ...proj.basePath, ...proj.bearPath].filter(
+      (v) => Number.isFinite(v) && v > 0
+    );
+    const baseEnd = proj.basePath[proj.basePath.length - 1] ?? overlay.spotPriceUsd;
+    const baseDeltaPct =
+      overlay.spotPriceUsd > 0
+        ? Number((((baseEnd - overlay.spotPriceUsd) / overlay.spotPriceUsd) * 100).toFixed(2))
+        : 0;
+    const stats: EChartsLineChartSpec['stats'] = {
+      latest: roundChartVal(baseEnd),
+      first: roundChartVal(overlay.spotPriceUsd),
+      min: allFinite.length > 0 ? roundChartVal(Math.min(...allFinite)) : null,
+      max: allFinite.length > 0 ? roundChartVal(Math.max(...allFinite)) : null,
+      changePct: baseDeltaPct,
+      pointsCount: xAxisCategories.length,
+      source: overlay.sourceLabel || 'Quant EWMA + Market Research Agent',
+    };
+
+    const echartsOption = buildApacheEChartsOption({
+      xAxisCategories,
+      series,
+      markLines,
+      unit: 'USD',
+      variant,
+    });
+
+    return {
+      kind: 'echarts_line_chart',
+      chartId,
+      title: options.title || `${overlay.asset}/USD ${overlay.horizon.toUpperCase()} Forecast Cone`,
+      subtitle: `${overlay.directionalBias} • Confidence ${overlay.confidenceScore}% • EWMA Scenario Bands`,
+      metric,
+      variant,
+      timeframe,
+      unit: 'USD',
+      xAxisCategories,
+      series,
+      markLines,
+      stats,
+      echartsOption,
+      generatedAt: new Date().toISOString(),
+    };
+  }
 
   // -------------------------------------------------------------------------
   // 1. HISTORICAL SUI DEFI CHAIN TVL (`sui_tvl`)

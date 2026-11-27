@@ -13,9 +13,13 @@ const DEFILLAMA_CHAINS_URL = 'https://api.llama.fi/v2/chains';
 const DEFILLAMA_PROTOCOLS_URL = 'https://api.llama.fi/protocols';
 const COINBASE_SUI_CANDLES_URL = 'https://api.exchange.coinbase.com/products/SUI-USD/candles';
 
-const UPSTREAM_TIMEOUT_MS = 4_500;
+const UPSTREAM_TIMEOUT_MS = 7_500;
+const COINBASE_FAST_TIMEOUT_MS = 2_500;
+const DB_FALLBACK_TIMEOUT_MS = 3_000;
 const POOL_CACHE_TTL_MS = 20_000;
+const POOL_OHLCV_CACHE_TTL_MS = 60_000;
 const TVL_CACHE_TTL_MS = 60_000;
+const DEFAULT_MARKET_FETCH: MarketFetchFn = (url, init) => globalThis.fetch(url, init);
 
 export const KNOWN_SUI_ECOSYSTEM_TOKENS: Record<
   string,
@@ -199,6 +203,10 @@ export interface SuiExecutedTradeItem {
 }
 
 let cachedPoolsMap = new Map<string, { fetchedAtMs: number; pools: SuiDexPoolSummary[] }>();
+let cachedPoolByAsset = new Map<string, { fetchedAtMs: number; pool: SuiDexPoolSummary | null }>();
+let inFlightPoolByAsset = new Map<string, Promise<SuiDexPoolSummary | null>>();
+let cachedPoolOhlcv = new Map<string, { fetchedAtMs: number; candles: OhlcvCandle[] }>();
+let inFlightPoolOhlcv = new Map<string, Promise<OhlcvCandle[]>>();
 let cachedDefiTvl: {
   fetchedAtMs: number;
   suiTvlUsd: number | null;
@@ -207,7 +215,18 @@ let cachedDefiTvl: {
 
 export function clearSuiMarketCacheForTests(): void {
   cachedPoolsMap = new Map();
+  cachedPoolByAsset = new Map();
+  inFlightPoolByAsset = new Map();
+  cachedPoolOhlcv = new Map();
+  inFlightPoolOhlcv = new Map();
   cachedDefiTvl = null;
+}
+
+async function withTimeoutFallback<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
 }
 
 function roundSig(val: number, decimals = 6): number {
@@ -976,63 +995,95 @@ export async function monitorSuiMarket(options: MonitorSuiMarketOptions = {}) {
 
 export async function resolveBestSuiPoolForAsset(
   rawAsset: string,
-  fetchFn: MarketFetchFn
+  fetchFn: MarketFetchFn = DEFAULT_MARKET_FETCH,
+  useCache = fetchFn === DEFAULT_MARKET_FETCH
 ): Promise<SuiDexPoolSummary | null> {
   const cleaned = rawAsset.trim().replace(/^\$/, '');
   const upper = cleaned.toUpperCase();
+  const cacheKey = upper || 'SUI';
 
-  // Case 1: Direct 0x... pool address (66 chars without `::`)
-  if (/^0x[0-9a-fA-F]{40,64}$/.test(cleaned) && !cleaned.includes('::')) {
-    const res = await fetchFn(
-      `${GECKOTERMINAL_BASE}/networks/sui-network/pools/${cleaned}`,
+  if (useCache) {
+    const cached = cachedPoolByAsset.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAtMs < POOL_CACHE_TTL_MS) {
+      return cached.pool;
+    }
+    const pending = inFlightPoolByAsset.get(cacheKey);
+    if (pending) return pending;
+  }
+
+  const work = (async (): Promise<SuiDexPoolSummary | null> => {
+    // Case 1: Direct 0x... pool address (66 chars without `::`)
+    if (/^0x[0-9a-fA-F]{40,64}$/.test(cleaned) && !cleaned.includes('::')) {
+      const res = await fetchFn(
+        `${GECKOTERMINAL_BASE}/networks/sui-network/pools/${cleaned}`,
+        {
+          headers: GECKOTERMINAL_HEADERS,
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        }
+      ).catch(() => null);
+      if (res?.ok) {
+        const json = (await res.json()) as { data?: Record<string, any> };
+        const parsed = json?.data ? parseGeckoTerminalPool(json.data) : null;
+        if (parsed) {
+          if (useCache) cachedPoolByAsset.set(cacheKey, { fetchedAtMs: Date.now(), pool: parsed });
+          return parsed;
+        }
+      }
+    }
+
+    const known = KNOWN_SUI_ECOSYSTEM_TOKENS[upper];
+    const searchQuery = known
+      ? known.searchQuery
+      : cleaned.includes('::')
+        ? cleaned.split('::').pop() || cleaned
+        : cleaned;
+
+    let candidates: SuiDexPoolSummary[] = [];
+    const searchRes = await fetchFn(
+      `${GECKOTERMINAL_BASE}/search/pools?query=${encodeURIComponent(searchQuery)}&network=sui-network&page=1`,
       {
         headers: GECKOTERMINAL_HEADERS,
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       }
     ).catch(() => null);
-    if (res?.ok) {
-      const json = (await res.json()) as { data?: Record<string, any> };
-      const parsed = json?.data ? parseGeckoTerminalPool(json.data) : null;
-      if (parsed) return parsed;
+
+    if (searchRes?.ok) {
+      const json = (await searchRes.json()) as { data?: Array<Record<string, any>> };
+      candidates = (json?.data || [])
+        .map(parseGeckoTerminalPool)
+        .filter((p): p is SuiDexPoolSummary => Boolean(p));
+    }
+
+    if (candidates.length === 0) {
+      candidates = await searchSuiDexPoolsFallback(`${searchQuery} SUI`, fetchFn).catch(() => []);
+    }
+
+    if (candidates.length === 0) return null;
+
+    const targetSymUpper = (
+      known?.symbol || (cleaned.includes('::') ? cleaned.split('::').pop()! : cleaned)
+    ).toUpperCase();
+    const exactBase = candidates.filter((p) => p.baseSymbol.toUpperCase() === targetSymUpper);
+    const poolSet = exactBase.length > 0 ? exactBase : candidates;
+
+    // Rank by liquidity + 24h volume so we always analyze the deepest, cleanest primary pool
+    poolSet.sort((a, b) => b.liquidityUsd + b.volume24hUsd - (a.liquidityUsd + a.volume24hUsd));
+    const best = poolSet[0] || null;
+    if (useCache && best) {
+      cachedPoolByAsset.set(cacheKey, { fetchedAtMs: Date.now(), pool: best });
+    }
+    return best;
+  })();
+
+  if (useCache) {
+    inFlightPoolByAsset.set(cacheKey, work);
+    try {
+      return await work;
+    } finally {
+      inFlightPoolByAsset.delete(cacheKey);
     }
   }
-
-  const known = KNOWN_SUI_ECOSYSTEM_TOKENS[upper];
-  const searchQuery = known
-    ? known.searchQuery
-    : cleaned.includes('::')
-      ? cleaned.split('::').pop() || cleaned
-      : cleaned;
-
-  let candidates: SuiDexPoolSummary[] = [];
-  const searchRes = await fetchFn(
-    `${GECKOTERMINAL_BASE}/search/pools?query=${encodeURIComponent(searchQuery)}&network=sui-network&page=1`,
-    {
-      headers: GECKOTERMINAL_HEADERS,
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    }
-  ).catch(() => null);
-
-  if (searchRes?.ok) {
-    const json = (await searchRes.json()) as { data?: Array<Record<string, any>> };
-    candidates = (json?.data || [])
-      .map(parseGeckoTerminalPool)
-      .filter((p): p is SuiDexPoolSummary => Boolean(p));
-  }
-
-  if (candidates.length === 0) {
-    candidates = await searchSuiDexPoolsFallback(`${searchQuery} SUI`, fetchFn).catch(() => []);
-  }
-
-  if (candidates.length === 0) return null;
-
-  const targetSymUpper = (known?.symbol || (cleaned.includes('::') ? cleaned.split('::').pop()! : cleaned)).toUpperCase();
-  const exactBase = candidates.filter((p) => p.baseSymbol.toUpperCase() === targetSymUpper);
-  const poolSet = exactBase.length > 0 ? exactBase : candidates;
-
-  // Rank by liquidity + 24h volume so we always analyze the deepest, cleanest primary pool
-  poolSet.sort((a, b) => b.liquidityUsd + b.volume24hUsd - (a.liquidityUsd + a.volume24hUsd));
-  return poolSet[0] || null;
+  return work;
 }
 
 export type AnalysisTimeframe = '5m' | '15m' | '1h' | '4h' | '1d';
@@ -1061,61 +1112,92 @@ export async function fetchPoolOhlcvCandles(
   poolAddress: string,
   timeframe: AnalysisTimeframe,
   isSuiBase: boolean,
-  fetchFn: MarketFetchFn
+  fetchFn: MarketFetchFn = DEFAULT_MARKET_FETCH,
+  useCache = fetchFn === DEFAULT_MARKET_FETCH
 ): Promise<OhlcvCandle[]> {
-  const { unit, aggregate, cbGranularity } = mapTimeframeToGeckoOhlcv(timeframe);
-  const gtUrl = `${GECKOTERMINAL_BASE}/networks/sui-network/pools/${poolAddress}/ohlcv/${unit}?aggregate=${aggregate}&limit=80&currency=usd`;
-  const res = await fetchFn(gtUrl, {
-    headers: GECKOTERMINAL_HEADERS,
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-  }).catch(() => null);
-
-  if (res?.ok) {
-    const json = (await res.json()) as {
-      data?: { attributes?: { ohlcv_list?: Array<[number, number, number, number, number, number]> } };
-    };
-    const list = json?.data?.attributes?.ohlcv_list || [];
-    if (list.length > 0) {
-      return list
-        .map(([ts, o, h, l, c, v]) => ({
-          timestampSec: Number(ts),
-          open: Number(o),
-          high: Number(h),
-          low: Number(l),
-          close: Number(c),
-          volume: Number(v),
-        }))
-        .filter((c) => Number.isFinite(c.close) && c.close > 0)
-        .sort((a, b) => a.timestampSec - b.timestampSec);
+  const cacheKey = `${poolAddress}|${timeframe}|${isSuiBase}`;
+  if (useCache) {
+    const cached = cachedPoolOhlcv.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAtMs < POOL_OHLCV_CACHE_TTL_MS) {
+      return cached.candles;
     }
+    const pending = inFlightPoolOhlcv.get(cacheKey);
+    if (pending) return pending;
   }
 
-  // Fallback for SUI/USD candles via Coinbase Exchange if GeckoTerminal OHLCV was rate-limited
-  if (isSuiBase) {
-    const cbRes = await fetchFn(`${COINBASE_SUI_CANDLES_URL}?granularity=${cbGranularity}`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'iwallet-sui-market-intel/1.0' },
+  const work = (async (): Promise<OhlcvCandle[]> => {
+    const { unit, aggregate, cbGranularity } = mapTimeframeToGeckoOhlcv(timeframe);
+    const gtUrl = `${GECKOTERMINAL_BASE}/networks/sui-network/pools/${poolAddress}/ohlcv/${unit}?aggregate=${aggregate}&limit=80&currency=usd`;
+    const res = await fetchFn(gtUrl, {
+      headers: GECKOTERMINAL_HEADERS,
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     }).catch(() => null);
-    if (cbRes?.ok) {
-      const rows = (await cbRes.json()) as Array<[number, number, number, number, number, number]>;
-      if (Array.isArray(rows) && rows.length > 0) {
-        return rows
-          .slice(0, 80)
-          .map(([ts, low, high, open, close, vol]) => ({
+
+    if (res?.ok) {
+      const json = (await res.json()) as {
+        data?: { attributes?: { ohlcv_list?: Array<[number, number, number, number, number, number]> } };
+      };
+      const list = json?.data?.attributes?.ohlcv_list || [];
+      if (list.length > 0) {
+        const candles = list
+          .map(([ts, o, h, l, c, v]) => ({
             timestampSec: Number(ts),
-            open: Number(open),
-            high: Number(high),
-            low: Number(low),
-            close: Number(close),
-            volume: Number(vol),
+            open: Number(o),
+            high: Number(h),
+            low: Number(l),
+            close: Number(c),
+            volume: Number(v),
           }))
           .filter((c) => Number.isFinite(c.close) && c.close > 0)
           .sort((a, b) => a.timestampSec - b.timestampSec);
+        if (useCache && candles.length > 0) {
+          cachedPoolOhlcv.set(cacheKey, { fetchedAtMs: Date.now(), candles });
+        }
+        return candles;
       }
     }
-  }
 
-  return [];
+    // Fallback for SUI/USD candles via Coinbase Exchange if GeckoTerminal OHLCV was rate-limited
+    if (isSuiBase) {
+      const cbRes = await fetchFn(`${COINBASE_SUI_CANDLES_URL}?granularity=${cbGranularity}`, {
+        headers: { Accept: 'application/json', 'User-Agent': 'iwallet-sui-market-intel/1.0' },
+        signal: AbortSignal.timeout(COINBASE_FAST_TIMEOUT_MS),
+      }).catch(() => null);
+      if (cbRes?.ok) {
+        const rows = (await cbRes.json()) as Array<[number, number, number, number, number, number]>;
+        if (Array.isArray(rows) && rows.length > 0) {
+          const candles = rows
+            .slice(0, 80)
+            .map(([ts, low, high, open, close, vol]) => ({
+              timestampSec: Number(ts),
+              open: Number(open),
+              high: Number(high),
+              low: Number(low),
+              close: Number(close),
+              volume: Number(vol),
+            }))
+            .filter((c) => Number.isFinite(c.close) && c.close > 0)
+            .sort((a, b) => a.timestampSec - b.timestampSec);
+          if (useCache && candles.length > 0) {
+            cachedPoolOhlcv.set(cacheKey, { fetchedAtMs: Date.now(), candles });
+          }
+          return candles;
+        }
+      }
+    }
+
+    return [];
+  })();
+
+  if (useCache) {
+    inFlightPoolOhlcv.set(cacheKey, work);
+    try {
+      return await work;
+    } finally {
+      inFlightPoolOhlcv.delete(cacheKey);
+    }
+  }
+  return work;
 }
 
 export interface AnalyzeSuiMarketOptions {
@@ -1129,7 +1211,8 @@ export interface AnalyzeSuiMarketOptions {
 }
 
 export async function analyzeSuiMarket(options: AnalyzeSuiMarketOptions = {}) {
-  const fetchFn: MarketFetchFn = options.fetchFn || globalThis.fetch.bind(globalThis);
+  const fetchFn: MarketFetchFn = options.fetchFn || DEFAULT_MARKET_FETCH;
+  const useCache = !options.fresh && fetchFn === DEFAULT_MARKET_FETCH;
   const rawAsset = (options.asset || 'SUI').trim();
   const timeframe: AnalysisTimeframe = options.timeframe || '1h';
   const customTradeUsd =
@@ -1138,7 +1221,7 @@ export async function analyzeSuiMarket(options: AnalyzeSuiMarketOptions = {}) {
       : 1_000;
 
   const [pool, suiSpot] = await Promise.all([
-    resolveBestSuiPoolForAsset(rawAsset, fetchFn),
+    resolveBestSuiPoolForAsset(rawAsset, fetchFn, useCache),
     fetchRealtimeSuiPrice({ currency: 'USD', fresh: options.fresh, fetchFn }).catch(() => null),
   ]);
 
@@ -1146,9 +1229,21 @@ export async function analyzeSuiMarket(options: AnalyzeSuiMarketOptions = {}) {
   if (!pool) {
     const getTokFn = options.getLatestTokenFn || getLatestLaunchedToken;
     const getTradesFn = options.getTunnelTradesFn || getTradesForTunnel;
-    const localToken = await getTokFn(rawAsset.replace(/^\$/, '')).catch(() => undefined);
+    const localToken = options.getLatestTokenFn
+      ? await getTokFn(rawAsset.replace(/^\$/, '')).catch(() => undefined)
+      : await withTimeoutFallback(
+          getTokFn(rawAsset.replace(/^\$/, '')),
+          DB_FALLBACK_TIMEOUT_MS,
+          undefined
+        );
     if (localToken && localToken.tunnel_object_id) {
-      const trades = await getTradesFn(localToken.tunnel_object_id).catch(() => []);
+      const trades = options.getTunnelTradesFn
+        ? await getTradesFn(localToken.tunnel_object_id).catch(() => [])
+        : await withTimeoutFallback(
+            getTradesFn(localToken.tunnel_object_id),
+            DB_FALLBACK_TIMEOUT_MS,
+            []
+          );
       const last = trades[trades.length - 1];
       const reserveSui = Number(last?.reserve_sui_mist || '100000000') / 1e9;
       const reserveTokens = Math.max(1e-9, Number(last?.reserve_token_raw || '1000000000000000') / 1e9);
@@ -1199,7 +1294,8 @@ export async function analyzeSuiMarket(options: AnalyzeSuiMarketOptions = {}) {
     pool.poolAddress,
     timeframe,
     isSuiBase,
-    fetchFn
+    fetchFn,
+    useCache
   );
   const ta = computeTechnicalIndicators(candles, effectiveSpotUsd);
 
@@ -1278,7 +1374,8 @@ export interface InspectSuiTradesOptions {
 }
 
 export async function inspectSuiTrades(options: InspectSuiTradesOptions = {}) {
-  const fetchFn: MarketFetchFn = options.fetchFn || globalThis.fetch.bind(globalThis);
+  const fetchFn: MarketFetchFn = options.fetchFn || DEFAULT_MARKET_FETCH;
+  const useCache = fetchFn === DEFAULT_MARKET_FETCH;
   const rawAsset = (options.asset || 'SUI').trim();
   const sideFilter = options.side || 'ALL';
   const minUsd = options.minUsdValue && options.minUsdValue > 0 ? options.minUsdValue : 0;
@@ -1292,7 +1389,7 @@ export async function inspectSuiTrades(options: InspectSuiTradesOptions = {}) {
   let venueLabel = 'Sui DEX';
 
   if (sourceMode !== 'bonding_curve') {
-    resolvedPool = await resolveBestSuiPoolForAsset(rawAsset, fetchFn);
+    resolvedPool = await resolveBestSuiPoolForAsset(rawAsset, fetchFn, useCache);
     if (resolvedPool) {
       venueLabel = `${resolvedPool.dex} (${resolvedPool.pairName})`;
       const res = await fetchFn(
@@ -1343,17 +1440,29 @@ export async function inspectSuiTrades(options: InspectSuiTradesOptions = {}) {
     }
   }
 
-  // Check local iWallet BondingCurveTunnel trades if requested or if no DEX pool matched
-  if (trades.length === 0 || sourceMode === 'bonding_curve') {
+  // Check local iWallet BondingCurveTunnel trades only when no public DEX pool matched (or explicitly requested)
+  if ((!resolvedPool && trades.length === 0) || sourceMode === 'bonding_curve') {
     const getTokFn = options.getLatestTokenFn || getLatestLaunchedToken;
     const getTradesFn = options.getTunnelTradesFn || getTradesForTunnel;
     const suiSpot = await fetchRealtimeSuiPrice({ currency: 'USD', fetchFn }).catch(() => null);
     const suiUsd = suiSpot?.priceUsd || 0;
-    const localTok = await getTokFn(rawAsset.replace(/^\$/, '')).catch(() => undefined);
+    const localTok = options.getLatestTokenFn
+      ? await getTokFn(rawAsset.replace(/^\$/, '')).catch(() => undefined)
+      : await withTimeoutFallback(
+          getTokFn(rawAsset.replace(/^\$/, '')),
+          DB_FALLBACK_TIMEOUT_MS,
+          undefined
+        );
 
     if (localTok?.tunnel_object_id) {
       venueLabel = `iWallet BondingCurve (${localTok.token_symbol}/SUI)`;
-      const curveTrades = await getTradesFn(localTok.tunnel_object_id).catch(() => []);
+      const curveTrades = options.getTunnelTradesFn
+        ? await getTradesFn(localTok.tunnel_object_id).catch(() => [])
+        : await withTimeoutFallback(
+            getTradesFn(localTok.tunnel_object_id),
+            DB_FALLBACK_TIMEOUT_MS,
+            []
+          );
       for (const ct of [...curveTrades].reverse()) {
         if (ct.side === 'SEED') continue;
         const suiAmt = Number(ct.sui_amount_mist || '0') / 1e9;

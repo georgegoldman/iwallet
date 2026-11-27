@@ -40,6 +40,11 @@ export default function SuiMarketIntelTerminal({
   const [tradesData, setTradesData] = useState<any | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
+  // Market Research & Forecast Service Agent state
+  const [forecastHorizon, setForecastHorizon] = useState<'24h' | '7d' | '30d'>('7d');
+  const [forecastData, setForecastData] = useState<any | null>(null);
+  const [loadingForecast, setLoadingForecast] = useState(false);
+
   // NFT state
   const [nftOverview, setNftOverview] = useState<any | null>(null);
   const [nftTrades, setNftTrades] = useState<any | null>(null);
@@ -83,6 +88,21 @@ export default function SuiMarketIntelTerminal({
     }
   }, []);
 
+  const fetchMarketForecast = useCallback(async (asset: string, horizon: '24h' | '7d' | '30d') => {
+    setLoadingForecast(true);
+    try {
+      const res = await fetch(
+        `${getBackendBaseUrl()}/api/sui-market/forecast?asset=${encodeURIComponent(asset)}&horizon=${encodeURIComponent(horizon)}`,
+        { cache: 'no-store' }
+      ).catch(() => null);
+      if (res?.ok) {
+        setForecastData(await res.json());
+      }
+    } finally {
+      setLoadingForecast(false);
+    }
+  }, []);
+
   const fetchNftPulse = useCallback(async (paid: boolean) => {
     setLoadingNfts(true);
     try {
@@ -116,6 +136,12 @@ export default function SuiMarketIntelTerminal({
       void fetchTokenAnalysisAndTrades(selectedAsset, timeframe);
     }
   }, [mode, selectedAsset, timeframe, fetchTokenAnalysisAndTrades]);
+
+  useEffect(() => {
+    if (mode === 'tokens' && selectedAsset) {
+      void fetchMarketForecast(selectedAsset, forecastHorizon);
+    }
+  }, [mode, selectedAsset, forecastHorizon, fetchMarketForecast]);
 
   if (mode === 'nfts') {
     const collections = nftOverview?.collections || [];
@@ -468,6 +494,35 @@ export default function SuiMarketIntelTerminal({
         </div>
       </div>
 
+      {/* Sui Ecosystem Quick Asset Pills */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>SUI ASSET:</span>
+        {(['SUI', 'DEEP', 'CETUS', 'WAL', 'NAVX', 'SCA'] as const).map((sym) => {
+          const isSel = selectedAsset.toUpperCase() === sym;
+          return (
+            <button
+              key={sym}
+              type="button"
+              onClick={() => setSelectedAsset(sym)}
+              style={{
+                background: isSel ? 'rgba(168,85,247,0.22)' : 'rgba(255,255,255,0.03)',
+                border: isSel
+                  ? '1px solid rgba(168,85,247,0.55)'
+                  : '1px solid rgba(255,255,255,0.08)',
+                color: isSel ? '#f3e8ff' : '#94a3b8',
+                borderRadius: 999,
+                padding: '3px 9px',
+                fontSize: 10,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {sym}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Category Filter Pills */}
       <div style={{ display: 'flex', gap: 6 }}>
         {(
@@ -580,7 +635,7 @@ export default function SuiMarketIntelTerminal({
         )}
       </div>
 
-      {/* Selected Asset Quant TA Card */}
+      {/* Selected Asset Quant TA Card (Sui DEX & BondingCurve tokens) */}
       <div
         style={{
           background: 'rgba(255,255,255,0.03)',
@@ -727,7 +782,206 @@ export default function SuiMarketIntelTerminal({
         ) : null}
       </div>
 
-      {/* Live Executed Swap Tape */}
+      {/* Specialist AI Forecast & Market Research Service Agent Card */}
+      <div
+        style={{
+          background: 'linear-gradient(180deg, rgba(168,85,247,0.08), rgba(56,189,248,0.04))',
+          border: '1px solid rgba(168,85,247,0.28)',
+          borderRadius: 14,
+          padding: 12,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#f8fafc' }}>
+              ✦ {selectedAsset.toUpperCase()} Forecast Agent
+            </span>
+            {forecastData?.directionalBias && (
+              <span
+                style={{
+                  fontSize: 9,
+                  fontWeight: 700,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  background: forecastData.directionalBias.includes('BULL')
+                    ? 'rgba(52,211,153,0.18)'
+                    : forecastData.directionalBias.includes('BEAR')
+                      ? 'rgba(248,113,113,0.18)'
+                      : 'rgba(148,163,184,0.18)',
+                  color: forecastData.directionalBias.includes('BULL')
+                    ? '#34d399'
+                    : forecastData.directionalBias.includes('BEAR')
+                      ? '#f87171'
+                      : '#cbd5e1',
+                }}
+              >
+                {forecastData.directionalBias.replace(/_/g, ' ')} • {forecastData.confidenceScore}% CONF
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {(['24h', '7d', '30d'] as const).map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => setForecastHorizon(h)}
+                style={{
+                  background:
+                    forecastHorizon === h ? 'rgba(56,189,248,0.24)' : 'rgba(255,255,255,0.04)',
+                  border:
+                    forecastHorizon === h
+                      ? '1px solid rgba(56,189,248,0.55)'
+                      : '1px solid rgba(255,255,255,0.08)',
+                  color: forecastHorizon === h ? '#e0f2fe' : '#94a3b8',
+                  borderRadius: 6,
+                  padding: '2px 6px',
+                  fontSize: 10,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {h}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => void fetchMarketForecast(selectedAsset, forecastHorizon)}
+              title="Refresh Forecast"
+              style={{
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                color: '#cbd5e1',
+                borderRadius: 6,
+                padding: '2px 6px',
+                fontSize: 10,
+                cursor: 'pointer',
+              }}
+            >
+              {loadingForecast ? '…' : '↻'}
+            </button>
+          </div>
+        </div>
+
+        {loadingForecast && !forecastData ? (
+          <div style={{ fontSize: 11, color: '#94a3b8' }}>
+            Running EWMA volatility, BTC correlation &amp; scenario research…
+          </div>
+        ) : forecastData?.scenarios ? (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              {(
+                [
+                  ['BULL', forecastData.scenarios.bull, '#34d399', 'rgba(52,211,153,0.12)'],
+                  ['BASE', forecastData.scenarios.base, '#38bdf8', 'rgba(56,189,248,0.12)'],
+                  ['BEAR', forecastData.scenarios.bear, '#f87171', 'rgba(248,113,113,0.12)'],
+                ] as const
+              ).map(([label, sc, color, bg]) => (
+                <div
+                  key={label}
+                  style={{
+                    background: bg,
+                    border: '1px solid rgba(255,255,255,0.07)',
+                    borderRadius: 9,
+                    padding: '6px 7px',
+                    fontSize: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color }}>
+                    <strong>{label}</strong>
+                    <span>{sc.probabilityPct}%</span>
+                  </div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+                    {formatCompactUsd(sc.targetLowUsd)}–{formatCompactUsd(sc.targetHighUsd)}
+                  </div>
+                  <div style={{ fontSize: 9.5, color: '#cbd5e1' }}>
+                    {sc.expectedReturnPct >= 0 ? '+' : ''}
+                    {sc.expectedReturnPct}% est.
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 6,
+                fontSize: 10,
+                color: '#cbd5e1',
+                background: 'rgba(5,6,10,0.5)',
+                borderRadius: 8,
+                padding: '5px 8px',
+              }}
+            >
+              <span>
+                Invalidation:{' '}
+                <strong style={{ color: '#fb7185' }}>
+                  {formatCompactUsd(forecastData.keyLevels?.invalidationUsd)}
+                </strong>
+              </span>
+              <span>
+                F&amp;G:{' '}
+                <strong>
+                  {forecastData.macroContext?.fearAndGreed
+                    ? `${forecastData.macroContext.fearAndGreed.value} (${forecastData.macroContext.fearAndGreed.classification})`
+                    : '—'}
+                </strong>
+              </span>
+              <span>
+                BTC ρ:{' '}
+                <strong>{forecastData.macroContext?.correlations?.btcCorrelation ?? '—'}</strong>
+              </span>
+            </div>
+
+            {Array.isArray(forecastData.observedMarketSignals) &&
+              forecastData.observedMarketSignals.length > 0 && (
+                <div style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.45 }}>
+                  <strong style={{ color: '#e2e8f0' }}>Market Observations:</strong>{' '}
+                  {forecastData.observedMarketSignals.slice(0, 2).join(' ')}
+                </div>
+              )}
+
+            {forecastData.catalysts?.[0] && (
+              <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.4 }}>
+                <strong style={{ color: '#cbd5e1' }}>Research Note:</strong> {forecastData.catalysts[0]}
+              </div>
+            )}
+
+            <div style={{ fontSize: 9, color: '#64748b' }}>
+              Observation-based probabilistic estimate — future market behavior is uncertain, not guaranteed or financial advice.
+            </div>
+
+            {onAskCopilot && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAskCopilot(
+                    `Predict future market movements for ${selectedAsset} over ${forecastHorizon} with full research, Bull/Base/Bear scenarios, and Forecast Cone chart`
+                  )
+                }
+                style={{
+                  background: 'linear-gradient(135deg, rgba(168,85,247,0.26), rgba(56,189,248,0.22))',
+                  border: '1px solid rgba(168,85,247,0.5)',
+                  color: '#f3e8ff',
+                  borderRadius: 9,
+                  padding: '6px 10px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                ✦ Deep-Dive {selectedAsset.toUpperCase()} Forecast Cone in Co-Pilot
+              </button>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {/* Live Executed Swap Tape (Sui DEX & BondingCurve tokens) */}
       <div
         style={{
           background: 'rgba(255,255,255,0.025)',

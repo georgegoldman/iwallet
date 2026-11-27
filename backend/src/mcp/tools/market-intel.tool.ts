@@ -405,6 +405,7 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
       metric: z
         .enum([
           'token_price',
+          'token_forecast',
           'multi_token_compare',
           'sui_tvl',
           'dex_cvd',
@@ -414,7 +415,7 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
         ])
         .default('token_price')
         .describe(
-          'On-chain series to plot: "token_price", "multi_token_compare", "sui_tvl", "dex_cvd", "bonding_curve", "nft_sales", or "vault_activity"'
+          'On-chain series to plot: "token_price", "token_forecast", "multi_token_compare", "sui_tvl", "dex_cvd", "bonding_curve", "nft_sales", or "vault_activity"'
         ),
       asset: z
         .string()

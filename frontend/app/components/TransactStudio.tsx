@@ -101,6 +101,11 @@ import {
   type HistoryFilterTab,
   type HistoryPanelData,
 } from '../lib/historyVoiceCommands';
+import {
+  reduceLiveWorkerProgressRun,
+  type LiveWorkerProgressRun,
+  type LiveWorkerTraceSummary,
+} from '../lib/liveVoiceDiagnostics';
 import { useGeminiLiveVoice } from '../lib/useGeminiLiveVoice';
 import {
   useVaultEventsSocket,
@@ -189,6 +194,9 @@ interface ExecutionReceipt {
     | 'LAUNCH'
     | 'BUY'
     | 'SELL'
+    | 'SWAP'
+    | 'LIMIT_ORDER'
+    | 'CANCEL_ORDER'
     | 'CLOSE'
     | 'GRADUATE'
     | 'POLICY'
@@ -298,6 +306,7 @@ interface ChatMessage {
   steps?: ToolStep[];
   receipts?: ExecutionReceipt[];
   charts?: EChartsLineChartSpecClient[];
+  workerTrace?: LiveWorkerTraceSummary;
   animateReveal?: boolean;
   fromLiveTool?: boolean;
 }
@@ -2197,6 +2206,7 @@ export default function TransactStudio({
   const [historyTargetQuery, setHistoryTargetQuery] = useState<string>('');
 
   const [liveOutputText, setLiveOutputText] = useState<string>('');
+  const [liveProgressRun, setLiveProgressRun] = useState<LiveWorkerProgressRun | null>(null);
   const isLiveActiveRef = useRef(false);
 
   const aiStateRef = useRef(aiState);
@@ -5364,6 +5374,25 @@ export default function TransactStudio({
       },
     ]);
     setAiState('thinking');
+    const chatReqStartedAt = Date.now();
+    setLiveProgressRun({
+      workerLabel: /\b(?:predict|forecast|analy[sz]e|strategy|market|outlook|scan)\b/i.test(effectiveText)
+        ? 'Market Analyst & Prediction Agent'
+        : 'iWallet Execution & MCP Agent',
+      startedAtMs: chatReqStartedAt,
+      steps: [
+        {
+          runId: `chat-${chatReqStartedAt}`,
+          worker: 'wallet-execution-agent',
+          workerLabel: 'Agent Orchestrator',
+          stageId: 'chat_exec',
+          label: 'Processing request & executing specialist tools…',
+          status: 'running',
+          startedAtMs: chatReqStartedAt,
+          elapsedMs: 0,
+        },
+      ],
+    });
     setVoiceStatus(
       wakeMatch.called
         ? `✨ Calling ${wakeMatch.callName} (${wakeMatch.pronunciation}) -> iWallet...`
@@ -5497,6 +5526,7 @@ export default function TransactStudio({
         setAiState('idle');
       }
     } finally {
+      setLiveProgressRun(null);
       setVoiceStatus('Tap the mic button below to speak');
     }
   }
@@ -5739,8 +5769,16 @@ export default function TransactStudio({
     wakeIdentity: wakeIdentityMemo,
     activeHistoryContext: null,
     pendingConfirmation,
-    onAiStateChange: setAiState,
+    onAiStateChange: (nextState) => {
+      setAiState(nextState);
+    },
     onStatusText: setVoiceStatus,
+    onAgentProgress: (event) => {
+      setLiveProgressRun((prev) => reduceLiveWorkerProgressRun(prev, event));
+    },
+    onAgentProgressClear: () => {
+      setLiveProgressRun(null);
+    },
     onInputTranscript: (txt, isFinal) => {
       if (isFinal && txt.trim()) {
         setLiveTranscript('');
@@ -5818,6 +5856,7 @@ export default function TransactStudio({
             steps: payload.steps || [],
             receipts: recs.length > 0 ? recs : undefined,
             charts: charts.length > 0 ? charts : undefined,
+            ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
             animateReveal: true,
             fromLiveTool: true,
           },
@@ -6580,10 +6619,15 @@ export default function TransactStudio({
                 </span>
               </div>
               <div style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.78)' }}>
-                To:{' '}
-                {intent.suinsRecipient
-                  ? `@${intent.suinsRecipient.split('.')[0] || intent.suinsRecipient} (${intent.suinsRecipient})`
-                  : shortAddr(intent.recipient) || intent.recipient}
+                {intent.action === 'deepbook_swap' && intent.actionPayload?.toAsset
+                  ? `DeepBook Swap: ${intent.actionPayload.amount ?? intent.amountHuman} ${intent.actionPayload.fromAsset || intent.asset} → ${intent.actionPayload.toAsset}${intent.actionPayload.poolKey ? ` (${intent.actionPayload.poolKey})` : ''}`
+                  : intent.action === 'deepbook_limit_order' && intent.actionPayload?.poolKey
+                    ? `DeepBook Limit ${String(intent.actionPayload.side || 'BUY').toUpperCase()}: ${intent.actionPayload.quantity ?? ''} @ ${intent.actionPayload.price ?? ''} (${intent.actionPayload.poolKey})`
+                    : `To: ${
+                        intent.suinsRecipient
+                          ? `@${intent.suinsRecipient.split('.')[0] || intent.suinsRecipient} (${intent.suinsRecipient})`
+                          : shortAddr(intent.recipient) || intent.recipient
+                      }`}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 }}>
                 <button
@@ -8885,6 +8929,7 @@ export default function TransactStudio({
             liveTranscript={liveTranscript}
             liveOutputText={liveOutputText}
             voiceStatus={voiceStatus}
+            liveProgressRun={liveProgressRun}
             liveError={liveError}
             liveAvailable={liveAvailable}
             isLiveActive={isLiveActive}

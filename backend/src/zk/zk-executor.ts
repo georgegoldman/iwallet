@@ -26,6 +26,10 @@ import {
   updateTokenLastBoughtCoin,
 } from '../db.js';
 import { compileDynamicToken, resolveMemcoinPackageForObject } from '../index.js';
+import {
+  prepareOrExecuteDeepBookLimitOrder,
+  prepareOrExecuteDeepBookSwap,
+} from '../deepbook/deepbook.service.js';
 import { markZkIntentRedeemed, verifySignedZkIntentToken } from './zk-intent.js';
 
 export interface ClientProofSubmission {
@@ -589,6 +593,47 @@ export async function executePendingZkIntentOnServer(params: {
         p.tokenCoinObjectId ? String(p.tokenCoinObjectId) : undefined,
         clientProof
       )) as Record<string, any>;
+      break;
+    }
+    case 'deepbook_swap': {
+      const p = intent.actionPayload || {};
+      toolArgs = {
+        poolKey: p.poolKey,
+        fromAsset: p.fromAsset,
+        toAsset: p.toAsset,
+        amount: p.amount,
+        slippageBps: p.slippageBps,
+      };
+      result = (await prepareOrExecuteDeepBookSwap({
+        poolKey: p.poolKey ? String(p.poolKey) : undefined,
+        fromAsset: String(p.fromAsset || intent.asset),
+        toAsset: String(p.toAsset || ''),
+        amount: Number(p.amount),
+        slippageBps: p.slippageBps !== undefined ? Number(p.slippageBps) : undefined,
+        payWithDeep: typeof p.payWithDeep === 'boolean' ? p.payWithDeep : undefined,
+        clientProof,
+      })) as Record<string, any>;
+      break;
+    }
+    case 'deepbook_limit_order': {
+      const p = intent.actionPayload || {};
+      toolArgs = {
+        poolKey: p.poolKey,
+        side: p.side,
+        price: p.price,
+        quantity: p.quantity,
+        orderType: p.orderType,
+      };
+      result = (await prepareOrExecuteDeepBookLimitOrder({
+        poolKey: String(p.poolKey || ''),
+        side: String(p.side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+        price: Number(p.price),
+        quantity: Number(p.quantity),
+        orderType: p.orderType ? String(p.orderType) : undefined,
+        expirationMs: p.expirationMs !== undefined ? Number(p.expirationMs) : undefined,
+        payWithDeep: typeof p.payWithDeep === 'boolean' ? p.payWithDeep : false,
+        clientProof,
+      })) as Record<string, any>;
       break;
     }
     default:

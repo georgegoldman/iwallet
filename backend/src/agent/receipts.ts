@@ -9,6 +9,9 @@ export interface ExecutionReceipt {
     | 'LAUNCH'
     | 'BUY'
     | 'SELL'
+    | 'SWAP'
+    | 'LIMIT_ORDER'
+    | 'CANCEL_ORDER'
     | 'CLOSE'
     | 'GRADUATE'
     | 'POLICY'
@@ -250,6 +253,189 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
                 label: 'BondingCurveTunnel ID',
                 id: String(parsed.tunnelObjectId),
                 suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.tunnelObjectId}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (
+    (step.tool === 'swap_on_deepbook' || (step.tool === 'swap_coin' && parsed.poolKey)) &&
+    parsed.digest
+  ) {
+    const fromAsset = String(parsed.fromAsset || args.fromAsset || 'SUI').toUpperCase();
+    const toAsset = String(parsed.toAsset || args.toAsset || 'DBUSDC').toUpperCase();
+    const inputAmt = parsed.inputAmount ?? args.amount ?? '';
+    const estOut = parsed.estimatedOutput ?? '';
+    const poolKey = String(parsed.poolKey || `${fromAsset}_${toAsset}`);
+    return {
+      type: 'SWAP',
+      title: `DeepBook V3 Swap Receipt — ${fromAsset} → ${toAsset}`,
+      subtitle: `Atomic ZK-verified CLOB execution settled back into IIdentityV2`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Pulled ${inputAmt} ${fromAsset} from Agent iWallet via BN254 Groth16 ZK Proof`,
+        `Executed ${parsed.executionMode || 'DeepBook V3'} swap on pool ${poolKey}`,
+        `Settled proceeds (${estOut ? `~${estOut} ${toAsset}` : toAsset}) directly back into IIdentityV2`,
+      ],
+      metrics: [
+        { label: 'Pair', value: `${fromAsset} → ${toAsset}` },
+        { label: 'Pool', value: poolKey },
+        ...(estOut ? [{ label: 'Est. Output', value: `~${estOut} ${toAsset}` }] : []),
+        ...(parsed.executionMode
+          ? [{ label: 'Route', value: String(parsed.executionMode) }]
+          : []),
+      ],
+      transactions: [
+        {
+          label: 'DeepBook Swap Tx',
+          digest: String(parsed.digest),
+          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+        },
+      ],
+      objects: [
+        ...(parsed.poolAddress
+          ? [
+              {
+                label: `DeepBook Pool (${poolKey})`,
+                id: String(parsed.poolAddress),
+                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.poolAddress}`,
+              },
+            ]
+          : []),
+        ...(parsed.balanceManagerId
+          ? [
+              {
+                label: 'Vault BalanceManager ID',
+                id: String(parsed.balanceManagerId),
+                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (step.tool === 'place_deepbook_limit_order' && parsed.digest) {
+    const poolKey = String(parsed.poolKey || 'DEEPBOOK');
+    const side = String(parsed.side || 'BUY').toUpperCase();
+    return {
+      type: 'LIMIT_ORDER',
+      title: `DeepBook Limit Order — ${side} ${poolKey}`,
+      subtitle: `${parsed.quantity ?? ''} units @ ${parsed.price ?? ''} via BalanceManager`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Funded BalanceManager collateral from IIdentityV2 via Groth16 ZK Proof`,
+        `Placed ${side} ${parsed.orderType || 'NO_RESTRICTION'} limit order on ${poolKey}`,
+      ],
+      metrics: [
+        { label: 'Pool', value: poolKey },
+        { label: 'Side', value: side },
+        { label: 'Price', value: String(parsed.price ?? '—') },
+        { label: 'Quantity', value: String(parsed.quantity ?? '—') },
+        ...(parsed.orderId ? [{ label: 'Order ID', value: String(parsed.orderId) }] : []),
+      ],
+      transactions: [
+        {
+          label: 'Limit Order Tx',
+          digest: String(parsed.digest),
+          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+        },
+      ],
+      objects: [
+        ...(parsed.balanceManagerId
+          ? [
+              {
+                label: 'Vault BalanceManager ID',
+                id: String(parsed.balanceManagerId),
+                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (step.tool === 'cancel_deepbook_orders' && parsed.digest) {
+    const poolKey = String(parsed.poolKey || 'DEEPBOOK');
+    return {
+      type: 'CANCEL_ORDER',
+      title: `DeepBook Cancel Orders — ${poolKey}`,
+      subtitle: `Canceled open order(s) and settled BalanceManager funds`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Canceled ${Array.isArray(parsed.canceledOrderIds) ? parsed.canceledOrderIds.length : 'all'} open order(s) in ${poolKey}`,
+        ...(parsed.settledToVault
+          ? ['Withdrew settled base & quote balances back into IIdentityV2']
+          : []),
+      ],
+      metrics: [
+        { label: 'Pool', value: poolKey },
+        {
+          label: 'Canceled',
+          value: Array.isArray(parsed.canceledOrderIds)
+            ? parsed.canceledOrderIds.join(', ')
+            : 'ALL OPEN',
+        },
+      ],
+      transactions: [
+        {
+          label: 'Cancel Orders Tx',
+          digest: String(parsed.digest),
+          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+        },
+      ],
+      objects: [
+        ...(parsed.balanceManagerId
+          ? [
+              {
+                label: 'Vault BalanceManager ID',
+                id: String(parsed.balanceManagerId),
+                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (step.tool === 'withdraw_deepbook_manager' && parsed.digest) {
+    return {
+      type: 'RECEIVE',
+      title: 'DeepBook BalanceManager Settlement',
+      subtitle: 'Withdrew settled funds from BalanceManager back to Agent iWallet',
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        'Settled completed DeepBook V3 pool balances into BalanceManager',
+        'Swept available Coin<T> balances directly back into IIdentityV2 staged_balances',
+      ],
+      metrics: [
+        {
+          label: 'Assets Swept',
+          value: Array.isArray(parsed.withdrawnAssets)
+            ? parsed.withdrawnAssets.join(', ')
+            : 'ALL',
+        },
+      ],
+      transactions: [
+        {
+          label: 'BalanceManager Withdraw Tx',
+          digest: String(parsed.digest),
+          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+        },
+      ],
+      objects: [
+        ...(parsed.balanceManagerId
+          ? [
+              {
+                label: 'Vault BalanceManager ID',
+                id: String(parsed.balanceManagerId),
+                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
               },
             ]
           : []),

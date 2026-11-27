@@ -4,23 +4,62 @@ import {
   prepareOrExecuteBuyFromCurve,
   prepareOrExecuteSellToCurve,
 } from '../../zk/zk-executor.js';
+import { prepareOrExecuteDeepBookSwap } from '../../deepbook/deepbook.service.js';
 import { getLatestLaunchedToken } from '../../db.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
+
+const DEEPBOOK_KNOWN_SYMBOLS = new Set([
+  'SUI',
+  'DEEP',
+  'USDC',
+  'DBUSDC',
+  'USDT',
+  'DBUSDT',
+  'WAL',
+  'BTC',
+  'WBTC',
+  'XBTC',
+  'DBTC',
+]);
 
 export const SWAP_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'swap_coin',
     description:
-      'Swaps coins (BUY token with SUI or SELL token for SUI) on the BondingCurveTunnel using the user Agent iWallet (`IIdentityV2`) and a BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2`).',
+      'Swaps coins on DeepBook V3 (SUI, DEEP, DBUSDC/USDC, WAL, DBUSDT, DBTC) OR BondingCurveTunnel tokens using the user Agent iWallet (IIdentityV2) and a BN254 Groth16 ZK Proof.',
     schema: {
       side: z
         .enum(['BUY', 'SELL'])
         .default('BUY')
-        .describe('"BUY" to swap SUI -> token, or "SELL" to swap token -> SUI'),
+        .describe('"BUY" to swap SUI -> token, or "SELL" to swap token -> SUI (bonding curve mode)'),
+      fromAsset: z
+        .string()
+        .optional()
+        .describe('Source asset for DeepBook V3 swap (e.g., SUI, DEEP, DBUSDC, USDC, WAL)'),
+      toAsset: z
+        .string()
+        .optional()
+        .describe('Destination asset for DeepBook V3 swap (e.g., DBUSDC, USDC, SUI, DEEP, WAL)'),
+      amount: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Human-readable amount of fromAsset for DeepBook V3 swap'),
+      poolKey: z
+        .string()
+        .optional()
+        .describe('Optional DeepBook Testnet poolKey (e.g., SUI_DBUSDC, DEEP_SUI)'),
+      slippageBps: z
+        .number()
+        .int()
+        .min(10)
+        .max(5000)
+        .optional()
+        .describe('Optional DeepBook slippage tolerance in basis points (default 100 = 1%)'),
       tokenSymbol: z
         .string()
         .optional()
-        .describe('Token symbol (e.g., GOLDMAN, PEPE) to swap'),
+        .describe('Token symbol (e.g., GOLDMAN, PEPE, or DEEP/USDC) to swap'),
       amountSui: z
         .number()
         .optional()
@@ -37,16 +76,71 @@ export const SWAP_COIN_TOOLS: McpToolDefinition<any>[] = [
       coinType: z.string().optional().describe('Optional Move coinType string'),
     },
     handler: async (
-      { side, tokenSymbol, amountSui, suiAmountMist, tokenAmount, tunnelObjectId, coinType },
+      {
+        side,
+        fromAsset,
+        toAsset,
+        amount,
+        poolKey,
+        slippageBps,
+        tokenSymbol,
+        amountSui,
+        suiAmountMist,
+        tokenAmount,
+        tunnelObjectId,
+        coinType,
+      },
       user
     ) => {
       try {
+        const cleanSym = (tokenSymbol || '').replace(/^\$/, '').trim().toUpperCase();
+        if (fromAsset && toAsset) {
+          const fallbackAmt =
+            amount ??
+            amountSui ??
+            (suiAmountMist ? Number(suiAmountMist) / 1e9 : undefined) ??
+            (tokenAmount && !isNaN(Number(tokenAmount)) ? Number(tokenAmount) : undefined);
+          if (!fallbackAmt || fallbackAmt <= 0) {
+            throw new Error('Specify a positive swap amount for DeepBook.');
+          }
+          const result = await prepareOrExecuteDeepBookSwap({
+            fromAsset,
+            toAsset,
+            amount: fallbackAmt,
+            poolKey,
+            slippageBps,
+          });
+          return asText(result);
+        }
+
         const savedToken = await getLatestLaunchedToken(tokenSymbol);
         const resolvedTunnelId = tunnelObjectId || savedToken?.tunnel_object_id;
         const resolvedCoinType = coinType || savedToken?.coin_type;
+
+        if (!resolvedTunnelId && cleanSym && DEEPBOOK_KNOWN_SYMBOLS.has(cleanSym)) {
+          const isSell = String(side).toUpperCase() === 'SELL';
+          const dbFrom = isSell ? cleanSym : 'SUI';
+          const dbTo = isSell ? 'SUI' : cleanSym;
+          const dbAmt = isSell
+            ? Number(tokenAmount && !isNaN(Number(tokenAmount)) ? tokenAmount : amount ?? amountSui ?? 1)
+            : Number(
+                amount ??
+                  amountSui ??
+                  (suiAmountMist ? Number(suiAmountMist) / 1e9 : 0.05)
+              );
+          const result = await prepareOrExecuteDeepBookSwap({
+            fromAsset: dbFrom,
+            toAsset: dbTo,
+            amount: dbAmt,
+            poolKey,
+            slippageBps,
+          });
+          return asText(result);
+        }
+
         if (!resolvedTunnelId || !resolvedCoinType) {
           throw new Error(
-            'No tunnelObjectId or coinType found in DB. Launch a token first or provide them.'
+            'No BondingCurveTunnel found and pair did not specify a DeepBook Testnet asset (use swap_on_deepbook for DeepBook pools like SUI_DBUSDC, DEEP_SUI, WAL_SUI).'
           );
         }
 

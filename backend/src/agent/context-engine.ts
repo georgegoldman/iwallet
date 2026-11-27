@@ -1,6 +1,10 @@
 import type OpenAI from 'openai';
 import type { ActiveHistoryContextPayload, PendingConfirmationState } from './agent.service.js';
 import type { ToolExecutionStep } from './receipts.js';
+import {
+  projectSharedMemoryContextSlice,
+  type ImmutableSharedMemoryState,
+} from './shared-memory.js';
 import type { AgentUserFact } from '../memory/memory.types.js';
 import { buildVoiceDictionPromptDirective, type UserVoicePersona } from '../live-voice/voice-persona.js';
 
@@ -8,9 +12,11 @@ export type TurnDomain =
   | 'wallet_balance'
   | 'market_price'
   | 'market_intel'
+  | 'market_forecast'
   | 'chart_viz'
   | 'transfer'
   | 'history'
+  | 'deepbook_trade'
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona';
@@ -29,12 +35,16 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /(?:\bsui\b.*?\b(?:price|worth|value|rate|quote|usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|jpy|trading\s+at|market\s*cap)\b|\b(?:price|worth|rate|quote|realtime\s+price|real-time\s+price|live\s+price|current\s+price|crypto\s+price)\b.*?\bsui\b|\bhow\s+much\s+is\s+(?:\d+(?:\.\d+)?\s+)?sui\b|\bsui\s+to\s+[a-z]{3}\b|\bworth\s+in\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|fiat)\b|\$\s*\d+(?:\.\d+)?\s*(?:of|in|worth\s+of)?\s*sui\b)/i,
   market_intel:
     /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal)\b/i,
+  market_forecast:
+    /\b(?:predict|prediction|predictions|forecast|forecasts|outlook|projection|projections|future\s+(?:market\s+)?movements?|market\s+movements?|price\s+targets?|scenarios?|bull\s+case|bear\s+case|where\s+is\s+.+?\s+(?:going|headed)|will\s+.+?\s+(?:go\s+up|go\s+down|rise|fall|drop|pump|dump|rally|crash|breakout)|next\s+move|conduct\s+(?:your\s+)?(?:own\s+)?research|market\s+research|deep\s+research|speculative|macro\s+outlook|fear\s*(?:&|and)\s*greed|strateg(?:y|ies)|best\s+(?:play|token|coin|move|trade)|what\s+should\s+i\s+(?:buy|sell|trade|hold|do)|recommend(?:ation)?|financial\s+advice|tailored\s+to\s+(?:me|you)|trade\s+setup|market\s+trends?|look\s+at\s+the\s+market|come\s+up\s+with)\b/i,
   chart_viz:
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
   transfer:
     /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist)\b)/i,
   history:
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
+  deepbook_trade:
+    /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc))\b/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
   nft: /\b(?:nfts?|collectibles?|badges?|mint\s+(?:an?\s+)?nft|kiosk|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
@@ -55,9 +65,25 @@ const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
     'inspect_sui_trades',
     'get_sui_price',
   ],
+  market_forecast: [
+    'predict_market_outlook',
+    'analyze_sui_market',
+    'monitor_sui_market',
+    'get_sui_price',
+  ],
   chart_viz: ['render_onchain_line_chart'],
   transfer: ['send_asset', 'find_platform_names', 'add_allowlisted_address'],
   history: ['get_iwallet_onchain_history'],
+  deepbook_trade: [
+    'get_deepbook_quote',
+    'swap_on_deepbook',
+    'get_deepbook_orderbook',
+    'place_deepbook_limit_order',
+    'cancel_deepbook_orders',
+    'get_deepbook_orders',
+    'withdraw_deepbook_manager',
+    'get_deepbook_pools',
+  ],
   launchpad_curve: [
     'launch_and_tunnel',
     'buy_from_curve',
@@ -91,6 +117,8 @@ const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
 const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'get_agent_wallet_assets',
   'get_sui_price',
+  'predict_market_outlook',
+  'monitor_sui_market',
   'send_asset',
   'get_iwallet_onchain_history',
   'request_deposit_to_iwallet',
@@ -98,6 +126,8 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'launch_and_tunnel',
   'buy_from_curve',
   'sell_to_curve',
+  'get_deepbook_quote',
+  'swap_on_deepbook',
   'remember_user_fact',
   'recall_agent_memory',
   'update_voice_persona',
@@ -118,6 +148,8 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Run quantitative TA (RSI-14, MACD, EMA/SMA, Bollinger Bands, ATR, VWAP, Support/Resistance, order flow, slippage) on any Sui token or pool.',
   inspect_sui_trades:
     'Inspect live Sui DEX or bonding-curve executed swaps, buy/sell CVD net flow, whale prints, and top active trader wallets.',
+  predict_market_outlook:
+    'Delegate to the specialist Market Research & Forecast Service Agent for multi-horizon (24h/7d/30d) Sui ecosystem or $TOKEN bonding-curve Bull/Base/Bear scenarios, probabilities, invalidation levels, background BTC macro correlation, and a Forecast Cone chart.',
   monitor_sui_nfts:
     'Monitor active Sui NFT collections, Kiosk/TradePort floor asks in SUI & USD, recent sales volume, and floor sweeps.',
   analyze_sui_nft:
@@ -152,6 +184,22 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Graduate a >=500 SUI BondingCurveTunnel into a Cetus CLMM Pool + GraduationVault.',
   execute_graduation:
     'Finalize Cetus CLMM liquidity injection from a GraduationVault.',
+  get_deepbook_pools:
+    'List supported DeepBook V3 Testnet pools (DEEP_SUI, SUI_DBUSDC, WAL_SUI, etc.), mid prices, and zero-fee whitelist status.',
+  get_deepbook_quote:
+    'Simulate a live DeepBook V3 Testnet swap quote (expected output, minOut, effective price, DEEP fee, BalanceManager/direct routing).',
+  get_deepbook_orderbook:
+    'Inspect DeepBook V3 Level-2 orderbook bids/asks, spread, tickSize, and lotSize for any Testnet pool.',
+  get_deepbook_orders:
+    'Check your DeepBook V3 BalanceManager balances and open limit orders on Sui Testnet.',
+  swap_on_deepbook:
+    'Execute an atomic ZK-verified token swap on DeepBook V3 Testnet (SUI, DEEP, DBUSDC/USDC, WAL, DBUSDT, DBTC) and settle proceeds back into IIdentityV2.',
+  place_deepbook_limit_order:
+    'Place a BUY/SELL limit order on DeepBook V3 Testnet via your vault BalanceManager funded from IIdentityV2 with Groth16 ZK proof.',
+  cancel_deepbook_orders:
+    'Cancel one or all open DeepBook V3 orders in a pool and sweep settled funds back to IIdentityV2.',
+  withdraw_deepbook_manager:
+    'Settle DeepBook V3 orders and sweep available BalanceManager funds back into IIdentityV2.',
   mint_nft:
     'Mint an on-chain Sui NFT / collectible to the user vault or @username / 0x recipient.',
   remember_user_fact:
@@ -381,6 +429,7 @@ export interface AgentContextPacketInput {
   } | null;
   pendingConfirmation?: PendingConfirmationState | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  sharedMemory?: ImmutableSharedMemoryState | null;
 }
 
 /**
@@ -410,6 +459,11 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
 
   if (input.sessionDigest) {
     contextLines.push(`session_digest: ${JSON.stringify(input.sessionDigest)}`);
+  }
+
+  const sharedMemorySlice = projectSharedMemoryContextSlice(input.sharedMemory);
+  if (sharedMemorySlice) {
+    contextLines.push(`shared_memory: ${JSON.stringify(sharedMemorySlice)}`);
   }
 
   if (input.groundedAliases.length > 0) {
@@ -479,7 +533,18 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     `- Act directly via mounted tools (Object IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.`,
     `- @usernames resolve strictly to <name>.${input.parentDomain}: exact matches settle autonomously; ONLY spell out spelledLetters (D-A-V-I-D) on status="NEEDS_CONFIRMATION". Note device/Seal prompt on REQUIRES_CLIENT_ZK_PROOF.`,
     '- Save any personal fact, alias ("@david is my brother"), preference, or rule via remember_user_fact (include semanticContext).',
-    '- Reply strictly in English (1-2 short sentences). Omit 0x hashes, Move types, digests, and URLs (truncate 0x1234…abcd only if user asks for their address).',
+    ...(input.domains.has('market_forecast')
+      ? [
+          '- Market/strategy queries: ALWAYS call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & uncertain probabilistic scenarios concisely in English.',
+        ]
+      : [
+          '- Reply strictly in English (1-2 short sentences). Omit 0x hashes, Move types, digests, and URLs (truncate 0x1234…abcd only if user asks for their address).',
+        ]),
+    ...(input.domains.has('market_forecast')
+      ? [
+          '- Reply strictly in English. Omit 0x hashes, Move types, digests, and URLs.',
+        ]
+      : []),
     '<context>',
     ...contextLines,
     '</context>',
@@ -494,6 +559,7 @@ export interface LiveVoiceContextPacketInput {
   voicePersona: UserVoicePersona;
   memoryPromptBlock: string;
   recentHistory: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
+  sharedMemory?: ImmutableSharedMemoryState | null;
 }
 
 /**
@@ -522,15 +588,22 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
         ]
       : [];
 
+  const sharedMemorySlice = projectSharedMemoryContextSlice(input.sharedMemory);
+  const sharedContextLines = sharedMemorySlice
+    ? ['<context>', `shared_memory: ${JSON.stringify(sharedMemorySlice)}`, '</context>']
+    : [];
+
   return [
-    `You are ${input.callName}${pronNote}, live real-time voice co-pilot for Sui iWallet${
+    `You are ${input.callName}${pronNote}, Voice Orchestrator for Sui iWallet${
       input.suinsName ? ` (${input.suinsName})` : ''
     }.`,
     dictionDirective,
-    'VOICE & ROUTING RULES:',
-    '- Speak & transcribe strictly in English (1-2 natural, conversational sentences; zero robotic phrasing).',
-    '- For ANY wallet balance/address check, live SUI/market/NFT analysis or trade check, transfer, confirmation ("yes"/"no"), history lookup, token launch/buy/sell/close, voice/persona change, or personal fact/memory mention, IMMEDIATELY call execute_iwallet_action with the exact English intent—never guess balances, prices, or tx outcomes.',
-    '- Never read 0x hex addresses, digests, or URLs aloud; convey spokenReply naturally in your configured voice and diction.',
+    'Role: Warm conversational English Orchestrator ("assist buddy"). Workers run non-blocking: trigger tool calls immediately, tell the user briefly what is being handled while it runs, let your thought finish, then deliver the outcome concisely without 0x hashes or URLs.',
+    'Workers:',
+    '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy setups, probabilistic predictions (asset="AUTO" if unnamed).',
+    '- execute_iwallet_action(request): balances, DeepBook swaps/orders, spot price, ECharts, NFTs, transfers, confirmations ("yes"/"no"), history, bonding curves, voice persona, memory.',
+    '- navigate_history_panel(action, rowNumber?, category?): control open History panel.',
+    ...sharedContextLines,
     ...(input.memoryPromptBlock ? [input.memoryPromptBlock.trim()] : []),
     ...continuityLines,
   ].join('\n');
@@ -651,6 +724,10 @@ export function shapeToolObservationForLlm(
     toolName === 'buy_from_curve' ||
     toolName === 'sell_to_curve' ||
     toolName === 'swap_coin' ||
+    toolName === 'swap_on_deepbook' ||
+    toolName === 'place_deepbook_limit_order' ||
+    toolName === 'cancel_deepbook_orders' ||
+    toolName === 'withdraw_deepbook_manager' ||
     toolName === 'close_tunnel' ||
     toolName === 'mint_nft'
   ) {
@@ -662,12 +739,70 @@ export function shapeToolObservationForLlm(
         uiAction: 'On-device ZK proof pill displayed on screen.',
       });
     }
+    if (
+      toolName === 'swap_on_deepbook' ||
+      (toolName === 'swap_coin' && parsed.poolKey && parsed.fromAsset)
+    ) {
+      return JSON.stringify({
+        status: 'CONFIRMED',
+        action: toolName,
+        poolKey: parsed.poolKey,
+        fromAsset: parsed.fromAsset,
+        toAsset: parsed.toAsset,
+        inputAmount: parsed.inputAmount,
+        estimatedOutput: parsed.estimatedOutput,
+        executionMode: parsed.executionMode,
+        uiReceiptDisplayed: Boolean(parsed.digest),
+      });
+    }
+    if (toolName === 'place_deepbook_limit_order' || toolName === 'cancel_deepbook_orders') {
+      return JSON.stringify({
+        status: 'CONFIRMED',
+        action: toolName,
+        poolKey: parsed.poolKey,
+        side: parsed.side ?? null,
+        price: parsed.price ?? null,
+        quantity: parsed.quantity ?? null,
+        orderId: parsed.orderId ?? null,
+        canceledOrderIds: parsed.canceledOrderIds ?? null,
+        uiReceiptDisplayed: Boolean(parsed.digest),
+      });
+    }
     return JSON.stringify({
       status: parsed.status || 'CONFIRMED',
       action: toolName,
       symbol: parsed.tokenSymbol || parsed.symbol || parsed.name || null,
       amount: parsed.amountFormatted || parsed.tokensBoughtFormatted || parsed.suiOutFormatted || null,
       uiReceiptDisplayed: Boolean(parsed.digest || parsed.tunnelDigest || parsed.publishDigest),
+    });
+  }
+
+  if (toolName === 'get_deepbook_quote') {
+    return JSON.stringify({
+      poolKey: parsed.poolKey,
+      fromAsset: parsed.fromAsset,
+      toAsset: parsed.toAsset,
+      inputAmount: parsed.inputAmount,
+      estimatedOutput: parsed.estimatedOutput,
+      minOutput: parsed.minOutput,
+      effectivePrice: parsed.effectivePrice,
+      midPrice: parsed.midPrice,
+      executionMode: parsed.executionMode,
+      feeAsset: parsed.feeAsset,
+      notes: parsed.notes,
+    });
+  }
+
+  if (toolName === 'get_deepbook_orderbook') {
+    return JSON.stringify({
+      poolKey: parsed.poolKey,
+      midPrice: parsed.midPrice,
+      bestBid: parsed.bestBid,
+      bestAsk: parsed.bestAsk,
+      spreadBps: parsed.spreadBps,
+      whitelisted: parsed.whitelisted,
+      topBids: Array.isArray(parsed.bids) ? parsed.bids.slice(0, 5) : [],
+      topAsks: Array.isArray(parsed.asks) ? parsed.asks.slice(0, 5) : [],
     });
   }
 
@@ -853,6 +988,55 @@ export function shapeToolObservationForLlm(
             traits: n.traits,
           }))
         : undefined,
+    });
+  }
+
+  if (toolName === 'predict_market_outlook') {
+    const hasChart = parsed.forecastChart?.kind === 'echarts_line_chart';
+    return JSON.stringify({
+      agentId: parsed.agentId || 'market-research-service-agent',
+      asset: parsed.asset,
+      horizon: parsed.horizon,
+      timeframe: parsed.timeframe,
+      spotPriceUsd: parsed.spotPriceUsd,
+      directionalBias: parsed.directionalBias,
+      confidenceScore: parsed.confidenceScore,
+      ewmaAnnualizedVolPct: parsed.ewmaAnnualizedVolPct,
+      executiveSummary: parsed.executiveSummary,
+      scenarios: parsed.scenarios,
+      keyLevels: parsed.keyLevels,
+      observedMarketSignals: Array.isArray(parsed.observedMarketSignals)
+        ? parsed.observedMarketSignals.slice(0, 4)
+        : undefined,
+      strategyPlaybook: parsed.strategyPlaybook ?? null,
+      marketLeaders: Array.isArray(parsed.marketScan?.candidates)
+        ? parsed.marketScan.candidates.slice(0, 3).map((c: any) => ({
+            symbol: c.symbol,
+            priceUsd: c.priceUsd,
+            change24hPct: c.change24hPct,
+            buyPressure24hPct: c.buyPressure24hPct,
+          }))
+        : undefined,
+      macroContext: parsed.macroContext
+        ? {
+            macroRegime: parsed.macroContext.macroRegime,
+            btc24hPct: parsed.macroContext.btcQuote?.change24hPct ?? null,
+            fearAndGreed: parsed.macroContext.fearAndGreed
+              ? `${parsed.macroContext.fearAndGreed.value} (${parsed.macroContext.fearAndGreed.classification})`
+              : null,
+            btcCorrelation: parsed.macroContext.correlations?.btcCorrelation ?? null,
+          }
+        : null,
+      catalysts: Array.isArray(parsed.catalysts) ? parsed.catalysts.slice(0, 3) : [],
+      risks: Array.isArray(parsed.risks) ? parsed.risks.slice(0, 3) : [],
+      contextTelemetry: parsed.contextTelemetry
+        ? {
+            focusDomains: parsed.contextTelemetry.focusDomains,
+            memoryFactsUsed: parsed.contextTelemetry.memoryFactsUsed,
+          }
+        : undefined,
+      disclaimer: parsed.disclaimer,
+      uiChartRendered: hasChart,
     });
   }
 

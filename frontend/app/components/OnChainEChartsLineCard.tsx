@@ -306,12 +306,14 @@ export default function OnChainEChartsLineCard({
   const instanceRef = useRef<echarts.ECharts | null>(null);
   const hasOhlcData = Array.isArray(spec.ohlcData) && spec.ohlcData.length > 0;
   const isMultiAssetCompare = spec.metric === 'multi_token_compare' && spec.series.length > 1;
+  const isForecastCone = spec.metric === 'token_forecast' && spec.series.length > 1;
+  const useColoredMultiSeries = isMultiAssetCompare || isForecastCone;
 
   const resolveInitialVariant = useCallback((): EChartsLineVariantClient => {
     if (spec.variant === 'candlestick' && !hasOhlcData) return 'stipple_terrain';
     if (spec.variant) return spec.variant;
-    return isMultiAssetCompare ? 'smoothed' : 'stipple_terrain';
-  }, [hasOhlcData, isMultiAssetCompare, spec.variant]);
+    return useColoredMultiSeries ? 'smoothed' : 'stipple_terrain';
+  }, [hasOhlcData, spec.variant, useColoredMultiSeries]);
 
   const [activeVariant, setActiveVariant] = useState<EChartsLineVariantClient>(resolveInitialVariant);
 
@@ -938,13 +940,18 @@ export default function OnChainEChartsLineCard({
     const monoPalette = ['#ffffff', '#94a3b8', '#cbd5e1', '#64748b'];
 
     const seriesList = spec.series.map((s, idx) => {
-      const strokeColor = isMultiAssetCompare ? s.color : monoPalette[idx % monoPalette.length]!;
+      const strokeColor = useColoredMultiSeries
+        ? s.color
+        : monoPalette[idx % monoPalette.length]!;
       const isPrimary = idx === 0 || activeVariant === 'stacked_area';
       const useStep = activeVariant === 'step' && idx === 0 ? 'end' : false;
       const useSmooth =
         useStep ? false : activeVariant === 'basic' ? false : idx > 0 ? s.smooth : true;
       const useArea =
-        isPrimary && (activeVariant === 'area' || activeVariant === 'stacked_area');
+        isPrimary &&
+        (activeVariant === 'area' ||
+          activeVariant === 'stacked_area' ||
+          (isForecastCone && activeVariant === 'smoothed'));
 
       const item: Record<string, any> = {
         name: s.name,
@@ -995,7 +1002,11 @@ export default function OnChainEChartsLineCard({
           data: markLines.map((ml) => ({
             name: ml.label,
             yAxis: ml.yValue,
-            lineStyle: { color: 'rgba(255, 255, 255, 0.32)', type: 'dashed', width: 1 },
+            lineStyle: {
+              color: useColoredMultiSeries && ml.color ? ml.color : 'rgba(255, 255, 255, 0.32)',
+              type: 'dashed',
+              width: 1,
+            },
           })),
         };
       }
@@ -1078,7 +1089,7 @@ export default function OnChainEChartsLineCard({
   }, [
     activeVariant,
     isCandlestickMode,
-    isMultiAssetCompare,
+    isForecastCone,
     isTerrainMode,
     spec.markLines,
     spec.ohlcData,
@@ -1088,6 +1099,7 @@ export default function OnChainEChartsLineCard({
     spec.volumeData,
     spec.xAxisCategories,
     terrainLayers,
+    useColoredMultiSeries,
   ]);
 
   useEffect(() => {
@@ -1147,6 +1159,14 @@ export default function OnChainEChartsLineCard({
   }, [spec.series, spec.unit, spec.xAxisCategories]);
 
   const switcherModes = useMemo(() => {
+    if (isForecastCone) {
+      const forecastModes: Array<[EChartsLineVariantClient, string]> = [
+        ['smoothed', '✦ CONE'],
+        ['area', 'AREA'],
+        ['basic', 'LINE'],
+      ];
+      return forecastModes;
+    }
     const modes: Array<[EChartsLineVariantClient, string]> = [
       ['stipple_terrain', '◈ TERRAIN'],
       ...(hasOhlcData ? ([['candlestick', '🕯 CANDLES']] as Array<[EChartsLineVariantClient, string]>) : []),
@@ -1155,7 +1175,7 @@ export default function OnChainEChartsLineCard({
       ['step', 'STEP'],
     ];
     return modes;
-  }, [hasOhlcData]);
+  }, [hasOhlcData, isForecastCone]);
 
   return (
     <div

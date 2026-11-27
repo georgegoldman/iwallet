@@ -4,6 +4,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { IWalletModule } from './iwallet/iwallet.module.js';
 import { LiveVoiceModule } from './live-voice/live-voice.module.js';
+import { MarketResearchModule } from './market-research/market-research.module.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { MemoryModule } from './memory/memory.module.js';
 import { PolicyModule } from './policy/policy.module.js';
@@ -20,6 +21,7 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     MemoryModule,
     AgentModule,
     LiveVoiceModule,
+    MarketResearchModule,
     VaultWorkerModule,
     StatusModule,
     IWalletModule,

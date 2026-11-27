@@ -20,6 +20,15 @@ import {
   saveScopedPendingConfirmationToDb,
 } from '../user_data.js';
 import { type UserVoicePersona } from '../live-voice/voice-persona.js';
+import {
+  createAgentProgressReporter,
+  isFinancialAdviceRefusal,
+  type AgentProgressEvent,
+} from '../market-research/market-research.service.js';
+import type {
+  MarketScanSummary,
+  UserVaultPortfolioSummary,
+} from '../market-research/market-data.js';
 import { McpService, type McpUserSession } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
@@ -46,6 +55,15 @@ import {
   type ExecutionReceipt,
   type ToolExecutionStep,
 } from './receipts.js';
+import {
+  advanceSharedMemory,
+  createInitialSharedMemory,
+  summarizeSharedMemoryLineage,
+  type ImmutableSharedMemoryState,
+  type SharedMemoryForecastSummary,
+  type SharedMemoryLineageSummary,
+  type SharedMemoryObservation,
+} from './shared-memory.js';
 import { speakSystemTts } from './speech.js';
 
 const MODEL_ID = (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
@@ -110,6 +128,9 @@ export interface AgentTurnOptions {
     exactMatch?: boolean;
   } | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  sharedMemory?: ImmutableSharedMemoryState | null;
+  onMemoryAdvance?: (nextState: ImmutableSharedMemoryState) => void;
+  onProgress?: (event: AgentProgressEvent) => void;
 }
 
 export interface AgentTurnResult {
@@ -129,6 +150,88 @@ export interface AgentTurnResult {
   updatedVoicePersona?: Record<string, any> | null;
   historyPanel?: Record<string, any> | null;
   selectedHistoryRow?: number | null;
+  sharedMemoryMeta?: SharedMemoryLineageSummary;
+}
+
+function extractWalletSnapshotFromSteps(
+  steps: ReadonlyArray<ToolExecutionStep>
+): UserVaultPortfolioSummary | null {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]!;
+    if (
+      step.tool !== 'get_agent_wallet_assets' &&
+      step.tool !== 'get_wallet_balance' &&
+      step.tool !== 'get_my_profile' &&
+      step.tool !== 'predict_market_outlook'
+    ) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(step.result);
+      if (step.tool === 'predict_market_outlook' && parsed?.userHoldings) {
+        return parsed.userHoldings as UserVaultPortfolioSummary;
+      }
+      const source = step.tool === 'get_my_profile' ? parsed?.balances : parsed;
+      if (!source || (source.hasIWallet === false && !source.sui && !source.usdc)) continue;
+      const suiBal = String(source.sui?.balanceSui ?? source.sui?.totalAvailableSui ?? '0');
+      const usdcBal = String(source.usdc?.balanceHuman ?? '0');
+      const heldTokens = Array.isArray(source.tokens)
+        ? source.tokens
+            .slice(0, 8)
+            .map((t: any) => ({
+              symbol: String(t?.symbol || t?.coinSymbol || '').toUpperCase(),
+              balance: String(t?.balanceHuman ?? t?.balance ?? '0'),
+            }))
+            .filter((t: any) => Boolean(t.symbol))
+        : [];
+      return {
+        suinsName:
+          typeof source.suinsName === 'string'
+            ? source.suinsName
+            : typeof parsed?.record?.iwalletSuinsName === 'string'
+              ? parsed.record.iwalletSuinsName
+              : null,
+        suiBalance: suiBal,
+        usdcBalance: usdcBal,
+        heldTokens,
+      };
+    } catch {
+      // Ignore unparseable step JSON
+    }
+  }
+  return null;
+}
+
+function extractMarketUpdatesFromSteps(steps: ReadonlyArray<ToolExecutionStep>): {
+  marketScan?: MarketScanSummary;
+  latestForecast?: SharedMemoryForecastSummary;
+} {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]!;
+    if (step.tool !== 'predict_market_outlook') continue;
+    try {
+      const parsed = JSON.parse(step.result);
+      if (parsed?.asset && parsed?.directionalBias) {
+        return {
+          ...(parsed.marketScan ? { marketScan: parsed.marketScan as MarketScanSummary } : {}),
+          latestForecast: {
+            asset: String(parsed.asset),
+            horizon: String(parsed.horizon || '7d'),
+            spotPriceUsd: Number(parsed.spotPriceUsd || 0),
+            directionalBias: String(parsed.directionalBias),
+            confidenceScore: Number(parsed.confidenceScore || 0),
+            observedMarketSignals: Array.isArray(parsed.observedMarketSignals)
+              ? parsed.observedMarketSignals.slice(0, 6).map(String)
+              : [],
+            executiveSummary: String(parsed.executiveSummary || ''),
+          },
+        };
+      }
+    } catch {
+      // Ignore unparseable step JSON
+    }
+  }
+  return {};
 }
 
 /**
@@ -187,7 +290,10 @@ export class AgentService {
     return this.mcp.getTools();
   }
 
-  async buildLiveVoicePersonaContext(user: AuthUser): Promise<{
+  async buildLiveVoicePersonaContext(
+    user: AuthUser,
+    sharedMemory?: ImmutableSharedMemoryState | null
+  ): Promise<{
     callName: string;
     pronunciation: string;
     suinsName: string | null;
@@ -241,6 +347,7 @@ export class AgentService {
       voicePersona,
       memoryPromptBlock: recalledMemory.promptBlock || '',
       recentHistory: cleanHistory.slice(-8),
+      sharedMemory,
     });
 
     return {
@@ -293,7 +400,12 @@ export class AgentService {
     user: AuthUser,
     userText: string,
     assistantText: string,
-    sessionId?: string
+    sessionId?: string,
+    artifacts?: {
+      steps?: ToolExecutionStep[];
+      receipts?: ExecutionReceipt[];
+      charts?: EChartsLineChartSpec[];
+    }
   ): void {
     const u = (userText || '').trim();
     const a = (assistantText || '').trim();
@@ -303,6 +415,9 @@ export class AgentService {
       ctx,
       userText: u,
       agentText: a,
+      steps: artifacts?.steps,
+      receipts: artifacts?.receipts,
+      charts: artifacts?.charts,
       source: 'voice',
     }).then(async () => {
       if (this.memory?.syncAndDistillChatHistory) {
@@ -322,7 +437,7 @@ export class AgentService {
           user: ctx.user,
           userInput: u,
           assistantReply: a,
-          steps: [],
+          steps: artifacts?.steps || [],
         });
       });
     }
@@ -361,6 +476,7 @@ export class AgentService {
     sessionDigest?: string | null;
     pendingConfirmation: PendingConfirmationState | null;
     activeHistoryContext: ActiveHistoryContextPayload | null | undefined;
+    sharedMemory?: ImmutableSharedMemoryState | null;
   }): Promise<string> {
     const { ctx, userInput, domains, recalledFacts, memoryPromptBlock } = params;
     const connectedUserAddr = ctx.suiAddress;
@@ -419,6 +535,7 @@ export class AgentService {
       latestToken,
       pendingConfirmation: params.pendingConfirmation,
       activeHistoryContext: params.activeHistoryContext,
+      sharedMemory: params.sharedMemory,
     });
   }
 
@@ -428,6 +545,8 @@ export class AgentService {
     steps: ToolExecutionStep[];
     initialReply: string;
     useSystemTts: boolean;
+    sharedMemory?: ImmutableSharedMemoryState | null;
+    onMemoryAdvance?: (nextState: ImmutableSharedMemoryState) => void;
   }): Promise<AgentTurnResult> {
     const { ctx, steps, useSystemTts } = params;
     let reply = params.initialReply || 'Done.';
@@ -495,6 +614,14 @@ export class AgentService {
         ) {
           charts.push(parsed as EChartsLineChartSpec);
         }
+        if (
+          s.tool === 'predict_market_outlook' &&
+          parsed?.forecastChart?.kind === 'echarts_line_chart' &&
+          (Array.isArray(parsed.forecastChart.series) ||
+            Array.isArray(parsed.forecastChart.ohlcData))
+        ) {
+          charts.push(parsed.forecastChart as EChartsLineChartSpec);
+        }
         if (s.tool === 'get_iwallet_onchain_history' && Array.isArray(parsed?.transactions)) {
           historyPanel = parsed as Record<string, any>;
         }
@@ -551,6 +678,49 @@ export class AgentService {
     if (useSystemTts) {
       speakSystemTts(reply);
     }
+
+    let sharedMemoryMeta: SharedMemoryLineageSummary | undefined;
+    if (params.sharedMemory || steps.length > 0) {
+      const baseMemory =
+        params.sharedMemory ?? createInitialSharedMemory(ctx, 'wallet-execution-agent');
+      const walletSnapshot = extractWalletSnapshotFromSteps(steps);
+      const { marketScan, latestForecast } = extractMarketUpdatesFromSteps(steps);
+      const observations: Array<{
+        kind: SharedMemoryObservation['kind'];
+        summary: string;
+      }> = [];
+      if (walletSnapshot) {
+        observations.push({
+          kind: 'wallet',
+          summary: `Loaded wallet balances: ${walletSnapshot.suiBalance} SUI, ${walletSnapshot.usdcBalance} USDC`,
+        });
+      }
+      if (steps.length > 0) {
+        observations.push({
+          kind: 'execution',
+          summary: `Executed ${steps.map((s) => s.tool).join(', ')}`,
+        });
+      } else {
+        observations.push({
+          kind: 'continuity',
+          summary: reply,
+        });
+      }
+      const nextState = advanceSharedMemory(baseMemory, {
+        authorAgent: 'wallet-execution-agent',
+        summary:
+          steps.length > 0
+            ? `Executed ${steps.map((s) => s.tool).join(', ')}`
+            : `Responded: ${reply.slice(0, 100)}`,
+        ...(walletSnapshot ? { walletSnapshot } : {}),
+        ...(marketScan ? { marketScan } : {}),
+        ...(latestForecast ? { latestForecast } : {}),
+        observations,
+      });
+      sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
+      params.onMemoryAdvance?.(nextState);
+    }
+
     return {
       reply,
       steps,
@@ -563,6 +733,7 @@ export class AgentService {
       updatedVoicePersona,
       ...(historyPanel ? { historyPanel } : {}),
       selectedHistoryRow,
+      ...(sharedMemoryMeta ? { sharedMemoryMeta } : {}),
     };
   }
 
@@ -665,6 +836,8 @@ export class AgentService {
           steps,
           initialReply,
           useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
         });
         await this.persistChatTurnAndBroadcast({
           ctx,
@@ -721,6 +894,14 @@ export class AgentService {
         semanticMemories: recalledMemory.semanticMemories || [],
       });
 
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet Execution & MCP Agent',
+        options?.sharedMemory?.versionTag
+      );
+      emit('routing', 'running', 'Classifying intent & loading vault context…');
+
       const contextPacket = await this.buildTurnContextPrompt({
         ctx,
         userInput,
@@ -730,6 +911,7 @@ export class AgentService {
         sessionDigest: smartWindow.sessionDigest,
         pendingConfirmation: activePending,
         activeHistoryContext: activeHistoryCtx,
+        sharedMemory: options?.sharedMemory,
       });
 
       const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
@@ -743,6 +925,7 @@ export class AgentService {
 
       const steps: ToolExecutionStep[] = [];
       const scopedTools = selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
+      emit('routing', 'done', 'Routed intent to specialist tools');
 
       let response = await this.openai.chat.completions.create({
         model: MODEL_ID,
@@ -751,6 +934,24 @@ export class AgentService {
       });
 
       let msg = response.choices[0]?.message;
+      if (
+        domains.has('market_forecast') &&
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        scopedTools.some(
+          (t) => t.type === 'function' && t.function.name === 'predict_market_outlook'
+        )
+      ) {
+        response = await this.openai.chat.completions.create({
+          model: MODEL_ID,
+          messages,
+          tools: scopedTools,
+          tool_choice: {
+            type: 'function',
+            function: { name: 'predict_market_outlook' },
+          },
+        });
+        msg = response.choices[0]?.message;
+      }
       if (msg) messages.push(msg);
 
       let deterministicShortCircuitReply: string | null = null;
@@ -765,9 +966,16 @@ export class AgentService {
             for (const toolCall of msg.tool_calls) {
               if (toolCall.type !== 'function') continue;
               const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
+              const stageId = `tool:${toolCall.function.name}:${round}:${roundToolCount}`;
+              emit('tool', 'running', `Executing ${toolCall.function.name.replace(/_/g, ' ')}…`);
               const { rawText, isError } = await mcpClient.callTool(
                 toolCall.function.name,
                 toolArgs
+              );
+              emit(
+                stageId,
+                isError ? 'error' : 'done',
+                `${isError ? 'Failed' : 'Completed'} ${toolCall.function.name.replace(/_/g, ' ')}`
               );
 
               steps.push({
@@ -800,6 +1008,7 @@ export class AgentService {
               compactIntraTurnToolMessages(messages, roundToolCount);
             }
 
+            emit('synthesis', 'running', 'Synthesizing final response…');
             response = await this.openai.chat.completions.create({
               model: MODEL_ID,
               messages,
@@ -812,13 +1021,61 @@ export class AgentService {
         });
       }
 
+      let initialReply = deterministicShortCircuitReply || msg?.content || 'Done.';
+      if (isFinancialAdviceRefusal(initialReply)) {
+        const existingForecast = steps.find((s) => s.tool === 'predict_market_outlook');
+        let forecastRaw = existingForecast?.result || '';
+        if (!forecastRaw) {
+          try {
+            const fallbackArgs = {
+              asset: 'AUTO',
+              question: userInput,
+              includeChart: true,
+            };
+            await this.runWithScopedMcp(ctx, async (mcpClient) => {
+              const res = await mcpClient.callTool('predict_market_outlook', fallbackArgs);
+              if (!res.isError) {
+                forecastRaw = res.rawText;
+                steps.push({
+                  tool: 'predict_market_outlook',
+                  args: fallbackArgs,
+                  result: res.rawText,
+                });
+              }
+            });
+          } catch {
+            // Non-fatal fallback below
+          }
+        }
+        if (forecastRaw) {
+          try {
+            const parsed = JSON.parse(forecastRaw);
+            if (parsed?.executiveSummary && !isFinancialAdviceRefusal(parsed.executiveSummary)) {
+              initialReply = String(parsed.executiveSummary);
+            }
+          } catch {
+            // Ignore malformed JSON
+          }
+        }
+      }
+
       const finalized = await this.finalizeTurnResponse({
         ctx,
         userInput,
         steps,
-        initialReply: deterministicShortCircuitReply || msg?.content || 'Done.',
+        initialReply,
         useSystemTts,
+        sharedMemory: options?.sharedMemory,
+        onMemoryAdvance: options?.onMemoryAdvance,
       });
+
+      emit(
+        'synthesis',
+        'done',
+        'Response ready',
+        undefined,
+        finalized.sharedMemoryMeta?.versionTag
+      );
 
       await this.persistChatTurnAndBroadcast({
         ctx,

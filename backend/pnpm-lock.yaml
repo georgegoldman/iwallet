@@ -17,6 +17,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.1
         version: 1.32.1(zod@4.6.7)
+      '@mysten/deepbook-v3':
+        specifier: ^2.13.0
+        version: 2.13.0(@mysten/sui@2.36.0(typescript@6.0.3))(debug@4.4.3)
       '@mysten/seal':
         specifier: ^1.5.4
         version: 1.5.4(@mysten/sui@2.36.0(typescript@6.0.3))
@@ -627,6 +630,12 @@ packages:
 
   '@mysten/bcs@2.1.4':
     resolution: {integrity: sha512-ksfm0HGy82iDcuLaf4kAduaeTNqALH8D8WCdxxwU/L2Gpk4SnqoC7D8R4qMoMpCSkh56CFVG3Tme343Iz2P8PA==}
+
+  '@mysten/deepbook-v3@2.13.0':
+    resolution: {integrity: sha512-QJYkNsOKaS8v2sbFLjcNl0pBTBJyG69eg/VC1RBs3nzzPXP2cKGOf+K4hTnEiFxkL7uk5mZrHTpYHX5WA0UNmQ==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@mysten/sui': ^2.39.1
 
   '@mysten/seal@1.5.4':
     resolution: {integrity: sha512-WYE51o3ZbnThkii9QuI+eEBbkbCAJL/fVjViQlUAWrOYYlqkEa7BAtHpyGZ0whIq3RZtuKzF51MwhjmKzWu4bw==}
@@ -3594,6 +3603,17 @@ snapshots:
     dependencies:
       '@mysten/utils': 0.4.2
       '@scure/base': 2.4.0
+
+  '@mysten/deepbook-v3@2.13.0(@mysten/sui@2.36.0(typescript@6.0.3))(debug@4.4.3)':
+    dependencies:
+      '@mysten/bcs': 2.1.4
+      '@mysten/sui': 2.36.0(typescript@6.0.3)
+      '@noble/hashes': 2.4.0
+      axios: 1.21.1(debug@4.4.3)
+      axios-retry: 4.5.0(axios@1.21.1(debug@4.4.3))
+    transitivePeerDependencies:
+      - debug
+      - supports-color
 
   '@mysten/seal@1.5.4(@mysten/sui@2.36.0(typescript@6.0.3))':
     dependencies:

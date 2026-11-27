@@ -10,7 +10,9 @@ export type ZkIntentAction =
   | 'send_asset'
   | 'launch_and_tunnel'
   | 'buy_from_curve'
-  | 'sell_to_curve';
+  | 'sell_to_curve'
+  | 'deepbook_swap'
+  | 'deepbook_limit_order';
 
 export interface PendingZkIntentPayload {
   intentId: string;

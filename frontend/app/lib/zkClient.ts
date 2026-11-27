@@ -51,7 +51,13 @@ export interface LocalZkSecretRecord {
 export interface PendingZkIntentClient {
   intentId: string;
   intentToken: string;
-  action: 'send_asset' | 'launch_and_tunnel' | 'buy_from_curve' | 'sell_to_curve';
+  action:
+    | 'send_asset'
+    | 'launch_and_tunnel'
+    | 'buy_from_curve'
+    | 'sell_to_curve'
+    | 'deepbook_swap'
+    | 'deepbook_limit_order';
   agentName: string;
   identityId: string;
   identityHashHex: string;

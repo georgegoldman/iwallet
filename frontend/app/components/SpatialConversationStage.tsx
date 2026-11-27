@@ -1,6 +1,10 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import type {
+  LiveWorkerProgressRun,
+  LiveWorkerTraceSummary,
+} from '../lib/liveVoiceDiagnostics';
 import OnChainEChartsLineCard, {
   type EChartsLineChartSpecClient,
 } from './OnChainEChartsLineCard';
@@ -12,6 +16,7 @@ export interface SpatialTurnMessage {
   timestamp?: string;
   receipts?: any[];
   charts?: EChartsLineChartSpecClient[];
+  workerTrace?: LiveWorkerTraceSummary;
   animateReveal?: boolean;
 }
 
@@ -24,6 +29,7 @@ export interface SpatialConversationStageProps {
   liveTranscript: string;
   liveOutputText: string;
   voiceStatus: string;
+  liveProgressRun?: LiveWorkerProgressRun | null;
   liveError: string | null;
   liveAvailable: boolean | null;
   isLiveActive: boolean;
@@ -140,6 +146,7 @@ export default function SpatialConversationStage({
   liveTranscript,
   liveOutputText,
   voiceStatus,
+  liveProgressRun = null,
   liveError,
   liveAvailable,
   isLiveActive,
@@ -176,6 +183,7 @@ export default function SpatialConversationStage({
     messages.length > 0 ||
     Boolean(liveTranscript.trim()) ||
     Boolean(liveOutputText.trim()) ||
+    Boolean(liveProgressRun && liveProgressRun.steps.length > 0) ||
     hasOverlayCards;
 
   const isStageActive =
@@ -222,7 +230,25 @@ export default function SpatialConversationStage({
   const showLiveUserTurn = Boolean(liveTranscript.trim());
 
   const showStreamingAgentTurn = Boolean(liveOutputText.trim());
-  const showThinkingTurn = aiState === 'thinking' && !showStreamingAgentTurn;
+  const hasActiveProgress = Boolean(liveProgressRun && liveProgressRun.steps.length > 0);
+  // NEVER suppress active thinking/worker telemetry when a spoken preamble exists
+  const showThinkingTurn = aiState === 'thinking' || hasActiveProgress;
+
+  const [elapsedTenths, setElapsedTenths] = useState(0);
+  const thinkingStartedAtMs = liveProgressRun?.startedAtMs;
+  useEffect(() => {
+    if (!showThinkingTurn) {
+      setElapsedTenths(0);
+      return;
+    }
+    const baseMs = thinkingStartedAtMs || Date.now();
+    const update = () => {
+      setElapsedTenths(Math.max(0, Math.floor((Date.now() - baseMs) / 100)));
+    };
+    update();
+    const id = setInterval(update, 100);
+    return () => clearInterval(id);
+  }, [showThinkingTurn, thinkingStartedAtMs]);
 
   return (
     <div
@@ -465,6 +491,39 @@ export default function SpatialConversationStage({
                   </div>
                 )}
 
+                {!isUser && msg.workerTrace && msg.workerTrace.stages.length > 0 && (
+                  <div
+                    title={
+                      msg.workerTrace.memoryLineage && msg.workerTrace.memoryLineage.length > 0
+                        ? `Immutable Memory Stack: ${msg.workerTrace.memoryLineage.join(' → ')}`
+                        : undefined
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: 6,
+                      marginTop: 2,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      background: 'rgba(255, 247, 237, 0.05)',
+                      border: '1px solid rgba(253, 186, 116, 0.16)',
+                      fontSize: 10.5,
+                      fontFamily: 'monospace',
+                      color: 'rgba(253, 186, 116, 0.8)',
+                      letterSpacing: '0.02em',
+                    }}
+                  >
+                    <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                    <span>
+                      {msg.workerTrace.workerLabel}
+                      {msg.workerTrace.memoryVersion ? ` • ${msg.workerTrace.memoryVersion}` : ''} •{' '}
+                      {msg.workerTrace.stages.length} stages •{' '}
+                      {(msg.workerTrace.elapsedMs / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                )}
+
                 <div
                   aria-hidden={!isTimestampVisible}
                   style={{
@@ -570,11 +629,15 @@ export default function SpatialConversationStage({
             );
           })()}
 
-          {/* THINKING / TOOL EVALUATION INDICATOR ON THE LEFT END */}
+          {/* LIVE WORKER TELEMETRY / THINKING INDICATOR ON THE LEFT END */}
           {showThinkingTurn && (() => {
             const thinkingKey = '__live_thinking__';
             const isTimestampVisible =
               hoveredTurnKey === thinkingKey || tappedTurnKey === thinkingKey;
+            const activeWorkerTitle = liveProgressRun?.workerLabel
+              ? `ORCHESTRATOR → ${liveProgressRun.workerLabel.toUpperCase()}`
+              : cleanAgentLabel;
+            const elapsedLabel = `${(elapsedTenths / 10).toFixed(1)}s`;
             return (
               <div
                 onPointerEnter={(e) => {
@@ -588,49 +651,148 @@ export default function SpatialConversationStage({
                 onClick={(e) => handleTurnTapToggle(thinkingKey, e)}
                 style={{
                   alignSelf: 'flex-start',
-                  maxWidth: isMobile ? '88%' : '54%',
+                  width: '100%',
+                  maxWidth: isMobile ? '94%' : 560,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'flex-start',
                   textAlign: 'left',
                   gap: 6,
                   cursor: 'pointer',
-                  animation: 'spatialTurnSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both',
+                  animation: 'spatialTurnSlideUp 0.35s cubic-bezier(0.22, 1, 0.36, 1) both',
                 }}
               >
                 <div
                   style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
                     fontSize: 10.5,
                     fontFamily: 'monospace',
-                    letterSpacing: '0.12em',
-                    color: 'rgba(253, 186, 116, 0.78)',
+                    letterSpacing: '0.1em',
+                    color: 'rgba(253, 186, 116, 0.86)',
                     textTransform: 'uppercase',
                   }}
                 >
-                  {cleanAgentLabel}
+                  <span>{activeWorkerTitle}</span>
+                  {liveProgressRun?.memoryVersion && (
+                    <span
+                      style={{
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: 'rgba(251, 191, 36, 0.14)',
+                        border: '1px solid rgba(251, 191, 36, 0.3)',
+                        color: '#fde68a',
+                        fontSize: 9.5,
+                        letterSpacing: '0.06em',
+                      }}
+                    >
+                      {liveProgressRun.memoryVersion}
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      fontVariantNumeric: 'tabular-nums',
+                      color: '#fbbf24',
+                      opacity: 0.92,
+                    }}
+                  >
+                    {elapsedLabel}
+                  </span>
                 </div>
                 <div
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 9,
-                    fontSize: 14,
-                    color: 'rgba(255, 247, 237, 0.80)',
-                    lineHeight: 1.45,
+                    width: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 7,
+                    padding: '10px 13px',
+                    borderRadius: 14,
+                    background: 'rgba(18, 12, 8, 0.72)',
+                    border: '1px solid rgba(251, 191, 36, 0.24)',
+                    backdropFilter: 'blur(12px)',
+                    WebkitBackdropFilter: 'blur(12px)',
+                    boxShadow: '0 8px 28px rgba(0, 0, 0, 0.38)',
                   }}
                 >
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      background: '#fbbf24',
-                      boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
-                      animation: 'spatialPulseDot 1.1s ease-in-out infinite',
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span>{voiceStatus || 'Working on it…'}</span>
+                  {liveProgressRun && liveProgressRun.steps.length > 0 ? (
+                    liveProgressRun.steps.map((step) => (
+                      <div
+                        key={`${step.runId}-${step.stageId}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 8,
+                          fontSize: 13,
+                          lineHeight: 1.4,
+                          color:
+                            step.status === 'done'
+                              ? 'rgba(255, 247, 237, 0.72)'
+                              : step.status === 'error'
+                                ? '#fda4af'
+                                : 'rgba(255, 247, 237, 0.96)',
+                        }}
+                      >
+                        {step.status === 'done' ? (
+                          <span style={{ color: '#34d399', fontWeight: 700, flexShrink: 0 }}>✓</span>
+                        ) : step.status === 'error' ? (
+                          <span style={{ color: '#fb7185', fontWeight: 700, flexShrink: 0 }}>✕</span>
+                        ) : (
+                          <span
+                            style={{
+                              width: 7,
+                              height: 7,
+                              marginTop: 5,
+                              borderRadius: '50%',
+                              background: '#fbbf24',
+                              boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
+                              animation: 'spatialPulseDot 1.05s ease-in-out infinite',
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          <span>{step.label}</span>
+                          {step.detail && (
+                            <span
+                              style={{
+                                fontSize: 11.5,
+                                fontFamily: 'monospace',
+                                color: 'rgba(253, 186, 116, 0.72)',
+                              }}
+                            >
+                              {step.detail}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        fontSize: 13.5,
+                        color: 'rgba(255, 247, 237, 0.88)',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '50%',
+                          background: '#fbbf24',
+                          boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
+                          animation: 'spatialPulseDot 1.1s ease-in-out infinite',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span>{voiceStatus || 'Processing request…'}</span>
+                    </div>
+                  )}
                 </div>
                 <div
                   aria-hidden={!isTimestampVisible}

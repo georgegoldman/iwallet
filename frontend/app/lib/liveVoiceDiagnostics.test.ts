@@ -4,6 +4,9 @@ import {
   formatLiveVoiceUnavailableMessage,
   formatLiveWebSocketFailureMessage,
   isLocalBrowserHost,
+  reduceLiveWorkerProgressRun,
+  shouldClearWorkerProgressOnTurnComplete,
+  shouldDeferThinkingUiState,
 } from './liveVoiceDiagnostics';
 
 test('isLocalBrowserHost detects localhost and 127.0.0.1 only', () => {
@@ -88,4 +91,63 @@ test('formatLiveWebSocketFailureMessage flags missing NEXT_PUBLIC_BACKEND_URL wh
   });
   assert.equal(railwayWsMsg.includes('NEXT_PUBLIC_BACKEND_URL'), false);
   assert.match(railwayWsMsg, /wss:\/\/iwallet-api\.up\.railway\.app\/ws\/live-voice/);
+});
+
+test('reduceLiveWorkerProgressRun updates matching runId+stageId milestones cleanly in order', () => {
+  const t0 = 1_760_000_000_000;
+  let run = reduceLiveWorkerProgressRun(null, {
+    runId: 'mr-1',
+    worker: 'market-research-agent',
+    workerLabel: 'Market Analyst & Prediction Agent',
+    stageId: 'scan',
+    label: 'Scanning live Sui DEX pools…',
+    status: 'running',
+    memoryVersion: 'v2',
+    startedAtMs: t0,
+    elapsedMs: 5,
+  });
+  assert.equal(run.steps.length, 1);
+  assert.equal(run.steps[0]?.status, 'running');
+  assert.equal(run.memoryVersion, 'v2');
+
+  run = reduceLiveWorkerProgressRun(run, {
+    runId: 'mr-1',
+    worker: 'market-research-agent',
+    workerLabel: 'Market Analyst & Prediction Agent',
+    stageId: 'scan',
+    label: 'Scanned 4 Sui setups → Lead: HAEDAL',
+    detail: 'HAEDAL, HASUI, MAGMA, DEEP',
+    status: 'done',
+    memoryVersion: 'v2',
+    startedAtMs: t0,
+    elapsedMs: 850,
+  });
+  assert.equal(run.steps.length, 1);
+  assert.equal(run.steps[0]?.status, 'done');
+  assert.equal(run.steps[0]?.detail, 'HAEDAL, HASUI, MAGMA, DEEP');
+
+  run = reduceLiveWorkerProgressRun(run, {
+    runId: 'mr-1',
+    worker: 'market-research-agent',
+    workerLabel: 'Market Analyst & Prediction Agent',
+    stageId: 'forecast',
+    label: 'Computing EWMA forecast…',
+    status: 'done',
+    memoryVersion: 'v3',
+    startedAtMs: t0,
+    elapsedMs: 900,
+  });
+  assert.equal(run.steps.length, 2);
+  assert.equal(run.steps[1]?.stageId, 'forecast');
+  assert.equal(run.memoryVersion, 'v3');
+});
+
+test('shouldDeferThinkingUiState and shouldClearWorkerProgressOnTurnComplete keep audio & progress smooth', () => {
+  assert.equal(shouldDeferThinkingUiState('thinking', true), true);
+  assert.equal(shouldDeferThinkingUiState('thinking', false), false);
+  assert.equal(shouldDeferThinkingUiState('listening', true), false);
+
+  assert.equal(shouldClearWorkerProgressOnTurnComplete({ workerPending: true }), false);
+  assert.equal(shouldClearWorkerProgressOnTurnComplete({ workerPending: false }), true);
+  assert.equal(shouldClearWorkerProgressOnTurnComplete({}), true);
 });

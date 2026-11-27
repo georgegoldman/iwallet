@@ -169,6 +169,14 @@ export const USDC_MAINNET_TYPE =
   '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
 export const DEEP_TESTNET_TYPE =
   '0x36dbef866a1d62bf7328989a10fb2f07d769f4ee587c0de4a0a256e57e0a58a8::deep::DEEP';
+export const DBUSDC_TESTNET_TYPE =
+  '0xf7152c05930480cd740d7311b5b8b45c6f488e3a53a11c3f74a6fac36a52e0d7::DBUSDC::DBUSDC';
+export const DBUSDT_TESTNET_TYPE =
+  '0xf7152c05930480cd740d7311b5b8b45c6f488e3a53a11c3f74a6fac36a52e0d7::DBUSDT::DBUSDT';
+export const WAL_TESTNET_TYPE =
+  '0x9ef7676a9f81937a52ae4b2af8d511a28a0b080477c0c2db40b0ab8882240d76::wal::WAL';
+export const DBTC_TESTNET_TYPE =
+  '0x6502dae813dbe5e42643c119a6450a518481f03063febc7e20238e43b6ea9e86::dbtc::DBTC';
 
 export const DEFAULT_IWALLET_AGENT = process.env.IWALLET_AGENT_NAME || 'goldman_bot';
 
@@ -1123,11 +1131,46 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
 
   if (
     upper === 'USDC' ||
-    upper === 'DBUSDC' ||
     canon === canonicalCoinTypeKey(USDC_TESTNET_TYPE) ||
     canon === canonicalCoinTypeKey(USDC_MAINNET_TYPE)
   ) {
     return { symbol: 'USDC', name: 'USD Coin (Testnet)', coinType: USDC_TESTNET_TYPE, decimals: 6 };
+  }
+
+  if (upper === 'DBUSDC' || canon === canonicalCoinTypeKey(DBUSDC_TESTNET_TYPE)) {
+    return {
+      symbol: 'DBUSDC',
+      name: 'DeepBook USD Coin (Testnet)',
+      coinType: DBUSDC_TESTNET_TYPE,
+      decimals: 6,
+    };
+  }
+
+  if (upper === 'DBUSDT' || canon === canonicalCoinTypeKey(DBUSDT_TESTNET_TYPE)) {
+    return {
+      symbol: 'DBUSDT',
+      name: 'DeepBook USDT (Testnet)',
+      coinType: DBUSDT_TESTNET_TYPE,
+      decimals: 6,
+    };
+  }
+
+  if (upper === 'WAL' || canon === canonicalCoinTypeKey(WAL_TESTNET_TYPE)) {
+    return {
+      symbol: 'WAL',
+      name: 'Walrus (Testnet)',
+      coinType: WAL_TESTNET_TYPE,
+      decimals: 9,
+    };
+  }
+
+  if (upper === 'DBTC' || canon === canonicalCoinTypeKey(DBTC_TESTNET_TYPE)) {
+    return {
+      symbol: 'DBTC',
+      name: 'DeepBook BTC (Testnet)',
+      coinType: DBTC_TESTNET_TYPE,
+      decimals: 8,
+    };
   }
 
   if (upper === 'DEEP' || canon === canonicalCoinTypeKey(DEEP_TESTNET_TYPE)) {

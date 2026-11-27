@@ -1,15 +1,15 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import dotenv from 'dotenv';
+import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import {
+  Behavior,
+  FunctionResponseScheduling,
   GoogleGenAI,
   Modality,
   Type,
   type FunctionCall,
+  type FunctionDeclaration,
   type LiveServerMessage,
   type Session as GeminiLiveSession,
 } from '@google/genai';
@@ -28,9 +28,30 @@ import {
   type ActiveHistoryContextPayload,
   type PendingConfirmationState,
 } from '../agent/agent.service.js';
-import { sanitizeForSpeech } from '../agent/receipts.js';
+import { classifyTurnDomains } from '../agent/context-engine.js';
+import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
+import {
+  advanceSharedMemory,
+  createInitialSharedMemory,
+  summarizeSharedMemoryLineage,
+  type ImmutableSharedMemoryState,
+} from '../agent/shared-memory.js';
+import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import {
+  isFinancialAdviceRefusal,
+  MarketResearchAgentService,
+  type AgentProgressEvent,
+  type MarketResearchReport,
+} from '../market-research/market-research.service.js';
 import { getUserVoicePersonaFromDb, saveUserVoicePersonaToDb } from '../user_data.js';
+import {
+  getConfiguredGeminiApiKey,
+  inspectGeminiEnvVars,
+  normalizeEnvKeyValue,
+} from './gemini-env.js';
 import { getVoicePersonaCatalog } from './voice-persona.js';
+
+export { getConfiguredGeminiApiKey, inspectGeminiEnvVars };
 
 const DEFAULT_FALLBACK_LIVE_MODELS = [
   'gemini-2.5-flash-native-audio-preview-12-2025',
@@ -112,107 +133,6 @@ export interface ClientSocketLike {
 
 const WS_OPEN = 1;
 
-let lastEnvScanMs = 0;
-let lastEnvMtimeMs = -1;
-
-function resolveBackendEnvFilePath(): string {
-  const cwdEnv = path.resolve(process.cwd(), '.env');
-  if (fs.existsSync(cwdEnv)) return cwdEnv;
-  const nestedEnv = path.resolve(process.cwd(), 'backend', '.env');
-  return nestedEnv;
-}
-
-const GEMINI_API_KEY_CANDIDATES = [
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-  'GOOGLE_GEMINI_API_KEY',
-  'GOOGLE_AI_API_KEY',
-] as const;
-
-const NON_KEY_GEMINI_VARS = new Set(['GEMINI_LIVE_MODEL', 'GEMINI_LIVE_VOICE']);
-
-function normalizeEnvKeyName(rawKey: string): string {
-  return String(rawKey || '')
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .trim();
-}
-
-function normalizeEnvKeyValue(rawVal?: string): string {
-  return String(rawVal || '')
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .trim();
-}
-
-/**
- * Inspects an environment record for Gemini API key values (supporting normalized
- * whitespace/quoted names and standard aliases) and returns non-secret matching key names.
- */
-export function inspectGeminiEnvVars(
-  env: Record<string, string | undefined> = process.env
-): { apiKey: string; matchedEnvKeys: string[] } {
-  const normalizedValues = new Map<string, string>();
-  const matchedKeys = new Set<string>();
-
-  for (const [rawKey, rawVal] of Object.entries(env)) {
-    const cleanKey = normalizeEnvKeyName(rawKey);
-    if (!cleanKey) continue;
-    const cleanVal = normalizeEnvKeyValue(rawVal);
-
-    if (cleanVal && !normalizedValues.has(cleanKey)) {
-      normalizedValues.set(cleanKey, cleanVal);
-    }
-
-    if (
-      !NON_KEY_GEMINI_VARS.has(cleanKey.toUpperCase()) &&
-      /(?:gemini|google_api|google_ai)/i.test(cleanKey)
-    ) {
-      const nameTag = rawKey !== cleanKey ? `${cleanKey} [whitespace/quoted name]` : cleanKey;
-      matchedKeys.add(cleanVal ? nameTag : `${nameTag} (empty)`);
-    }
-  }
-
-  let apiKey = '';
-  for (const candidate of GEMINI_API_KEY_CANDIDATES) {
-    const found = normalizedValues.get(candidate);
-    if (found) {
-      apiKey = found;
-      break;
-    }
-  }
-
-  return {
-    apiKey,
-    matchedEnvKeys: [...matchedKeys].sort(),
-  };
-}
-
-export function getConfiguredGeminiApiKey(): string {
-  const now = Date.now();
-  if (now - lastEnvScanMs > 1500) {
-    lastEnvScanMs = now;
-    try {
-      const envPath = resolveBackendEnvFilePath();
-      if (fs.existsSync(envPath)) {
-        const stat = fs.statSync(envPath);
-        if (stat.mtimeMs !== lastEnvMtimeMs) {
-          lastEnvMtimeMs = stat.mtimeMs;
-          const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
-          const { apiKey: hotKey } = inspectGeminiEnvVars(parsed);
-          if (hotKey) {
-            process.env.GEMINI_API_KEY = hotKey;
-          }
-        }
-      }
-    } catch {
-      // Ignore transient file read errors
-    }
-  }
-
-  return inspectGeminiEnvVars(process.env).apiKey;
-}
-
 export function getConfiguredGeminiVoiceName(): string {
   return (process.env.GEMINI_LIVE_VOICE || 'Aoede').trim() || 'Aoede';
 }
@@ -278,34 +198,163 @@ export function sanitizeEnglishTranscript(raw: string): string {
   return out;
 }
 
+const STALLED_PROCESSING_PROMISE_RE =
+  /\b(?:please\s+be\s+patient(?:\s+as\s+i\s+process(?:\s+the\s+data)?)?|processing\s+(?:the|your)\s+(?:data|request)|one\s+moment(?:\s+please)?|hold\s+on(?:\s+a\s+moment)?|give\s+me\s+a\s+(?:second|moment)|let\s+me\s+(?:look\s+into|check|analyze|process|pull\s+up)|i(?:'ll|\s+will)\s+(?:check|analyze|look|process|gather)|working\s+on\s+(?:that|it|your\s+request))\b/i;
+
 /**
- * Stateful per-connection bridge linking a single authenticated browser WebSocket
- * to an upstream Gemini Live audio session (`@google/genai`) and delegating all
- * wallet/MCP/history/memory tool calls to the OpenAI model in `AgentService`.
+ * Detects spoken filler/processing-promise replies where Gemini Live stalled
+ * and closed `turnComplete` without actually emitting a worker `toolCall`.
+ */
+export function isStalledProcessingPromise(text?: string | null): boolean {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length > 220) return false;
+  return STALLED_PROCESSING_PROMISE_RE.test(clean);
+}
+
+/**
+ * Formats a concise, speech-safe 2-4 sentence spoken brief from a specialist
+ * `MarketResearchReport` without hex hashes or financial-advice refusal disclaimers.
+ */
+export function buildSpokenResearchBrief(report: MarketResearchReport): string {
+  const rawSummary = String(report.executiveSummary || '').trim();
+  if (rawSummary && !isFinancialAdviceRefusal(rawSummary)) {
+    return sanitizeForSpeech(rawSummary);
+  }
+  const { bull, base, bear } = report.scenarios;
+  const observationLead =
+    Array.isArray(report.observedMarketSignals) && report.observedMarketSignals.length > 0
+      ? `From live market observations, ${report.observedMarketSignals[0]} `
+      : `Based on live market observations, ${report.asset} trades near $${report.spotPriceUsd}. `;
+  const playbook = report.strategyPlaybook?.summary ? ` ${report.strategyPlaybook.summary}` : '';
+  const fallback =
+    `${observationLead}` +
+    `Without claiming certainty on future market behavior, the ${report.horizon} model leans ${report.directionalBias.replace(/_/g, ' ')} (${report.confidenceScore}% confidence): ` +
+    `Base scenario (${base.probabilityPct}%) estimates $${base.targetLowUsd} to $${base.targetHighUsd}, Bull (${bull.probabilityPct}%) $${bull.targetLowUsd} to $${bull.targetHighUsd}, and Bear (${bear.probabilityPct}%) $${bear.targetLowUsd} to $${bear.targetHighUsd}.${playbook} ` +
+    `These are observation-based probabilistic estimates, not guarantees or financial advice.`;
+  return sanitizeForSpeech(fallback);
+}
+
+/**
+ * Declares the specialist worker agent tools orchestrated by the Gemini Live voice model.
+ */
+export function buildLiveVoiceFunctionDeclarations(options?: {
+  nonBlocking?: boolean;
+}): FunctionDeclaration[] {
+  const useNonBlocking = options?.nonBlocking !== false;
+  const asyncBehavior = useNonBlocking ? { behavior: Behavior.NON_BLOCKING } : {};
+
+  return [
+    {
+      name: 'delegate_market_research',
+      ...asyncBehavior,
+      description:
+        'Specialist Market Analyst & Probabilistic Prediction Agent. Call for market scans, TA, strategy setups, or probabilistic price predictions from live observations (asset="AUTO" if unnamed).',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          request: {
+            type: Type.STRING,
+            description: 'Market analysis, strategy, or prediction query.',
+          },
+          asset: {
+            type: Type.STRING,
+            description: 'Sui token ticker or "AUTO".',
+          },
+          horizon: {
+            type: Type.STRING,
+            description: 'Forecast horizon: "24h", "7d", or "30d".',
+          },
+          includePortfolioContext: {
+            type: Type.BOOLEAN,
+            description: 'True when user asks relative to their holdings.',
+          },
+        },
+        required: ['request'],
+      },
+    },
+    {
+      name: 'execute_iwallet_action',
+      ...asyncBehavior,
+      description:
+        'Specialist iWallet Execution, DeepBook & Memory Agent. Delegates wallet balances/address, DeepBook V3 swaps/quotes/orderbook/limit/cancel orders, spot price, ECharts visualizations, NFTs, transfers, confirmations ("yes"/"no"), history, bonding curves, voice persona, and memory.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          request: {
+            type: Type.STRING,
+            description: 'Natural-language wallet action or query.',
+          },
+        },
+        required: ['request'],
+      },
+    },
+    {
+      name: 'navigate_history_panel',
+      description:
+        'Navigates an open History panel (select_row, next_row, prev_row, back_to_list, filter_category, close_panel).',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            description:
+              'One of: "select_row", "next_row", "prev_row", "back_to_list", "filter_category", "close_panel".',
+          },
+          rowNumber: {
+            type: Type.NUMBER,
+            description: '1-based row number to inspect when action is "select_row".',
+          },
+          category: {
+            type: Type.STRING,
+            description: 'Category filter tab when action is "filter_category".',
+          },
+        },
+        required: ['action'],
+      },
+    },
+  ];
+}
+
+/**
+ * Stateful per-connection Voice Orchestrator bridge linking an authenticated browser WebSocket
+ * to an upstream Gemini Live audio session (`@google/genai`) and routing tool calls across
+ * specialist worker agents (`MarketResearchAgentService`, `AgentService` + MCP, and History UI nav).
  */
 export class LiveVoiceSessionBridge {
   private geminiSession: GeminiLiveSessionLike | null = null;
-  private isToolCallPending = false;
+  private activeWorkerCount = 0;
   private turnHandledToolCall = false;
   private closed = false;
+  private useNonBlockingTools = true;
   private conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private activeHistoryContext: ActiveHistoryContextPayload | null = null;
   private pendingConfirmation: PendingConfirmationState | null = null;
   private pendingInputTranscript = '';
   private pendingOutputTranscript = '';
   private readonly sessionCtx: Readonly<AgentExecutionContext>;
+  private sharedMemory: ImmutableSharedMemoryState;
 
   constructor(
     private readonly user: AuthUser,
     private readonly clientWs: ClientSocketLike,
     private readonly agentService: Pick<AgentService, 'runAgentTurn'> &
       Partial<Pick<AgentService, 'runTurn' | 'ingestLiveVoiceTurn'>>,
-    sessionId?: string | null
+    sessionId?: string | null,
+    private readonly marketResearch?: Pick<MarketResearchAgentService, 'predictMarketOutlook'>
   ) {
     this.sessionCtx = createExecutionContext({
       user,
       sessionId: sanitizeSessionSegment(sessionId) || `live-${crypto.randomUUID().slice(0, 12)}`,
     });
+    this.sharedMemory = createInitialSharedMemory(this.sessionCtx, 'gemini-orchestrator');
+  }
+
+  get currentSharedMemory(): ImmutableSharedMemoryState {
+    return this.sharedMemory;
+  }
+
+  setNonBlockingToolsEnabled(enabled: boolean): void {
+    this.useNonBlockingTools = enabled;
   }
 
   seedConversationHistory(
@@ -343,7 +392,7 @@ export class LiveVoiceSessionBridge {
   }
 
   get toolCallInFlight(): boolean {
-    return this.isToolCallPending;
+    return this.activeWorkerCount > 0;
   }
 
   private sendToClient(payload: Record<string, unknown>): void {
@@ -389,7 +438,7 @@ export class LiveVoiceSessionBridge {
 
     if (msg.type === 'audio_chunk') {
       // CRITICAL: Gate realtime mic packets while a toolCall is executing to prevent WS 1008 errors
-      if (!this.geminiSession || this.isToolCallPending) return;
+      if (!this.geminiSession || this.activeWorkerCount > 0) return;
       const base64 = typeof msg.data === 'string' ? msg.data : '';
       if (!base64) return;
       try {
@@ -407,7 +456,7 @@ export class LiveVoiceSessionBridge {
 
     if (msg.type === 'wake_prompt' && typeof msg.text === 'string') {
       const wakeText = msg.text.trim();
-      if (!wakeText || !this.geminiSession || this.isToolCallPending) return;
+      if (!wakeText || !this.geminiSession || this.activeWorkerCount > 0) return;
       try {
         this.geminiSession.sendRealtimeInput({ text: wakeText });
       } catch {
@@ -417,7 +466,7 @@ export class LiveVoiceSessionBridge {
     }
 
     if (msg.type === 'audio_stream_end') {
-      if (!this.geminiSession || this.isToolCallPending) return;
+      if (!this.geminiSession || this.activeWorkerCount > 0) return;
       try {
         this.geminiSession.sendRealtimeInput({ audioStreamEnd: true });
       } catch {
@@ -502,6 +551,32 @@ export class LiveVoiceSessionBridge {
       if (sc.turnComplete) {
         const cleanUser = this.pendingInputTranscript.trim();
         const cleanAgent = this.pendingOutputTranscript.trim();
+        const workerPending = this.activeWorkerCount > 0;
+        const stalledUserPrompt =
+          !this.turnHandledToolCall &&
+          !workerPending &&
+          isStalledProcessingPromise(cleanAgent)
+            ? cleanUser ||
+              [...this.conversationHistory].reverse().find((m) => m.role === 'user')?.content ||
+              ''
+            : '';
+
+        if (stalledUserPrompt) {
+          if (cleanUser) {
+            this.pushHistory('user', cleanUser);
+            this.sendToClient({
+              type: 'input_transcript',
+              text: cleanUser,
+              final: true,
+            });
+          }
+          this.pendingInputTranscript = '';
+          this.pendingOutputTranscript = '';
+          this.turnHandledToolCall = false;
+          await this.recoverStalledVoiceTurn(stalledUserPrompt);
+          return;
+        }
+
         if (cleanUser) {
           this.pushHistory('user', cleanUser);
           this.sendToClient({
@@ -518,13 +593,16 @@ export class LiveVoiceSessionBridge {
             final: true,
           });
         }
-        if (!this.turnHandledToolCall && cleanUser && cleanAgent) {
+        if (!this.turnHandledToolCall && !workerPending && cleanUser && cleanAgent) {
           this.agentService.ingestLiveVoiceTurn?.(this.user, cleanUser, cleanAgent);
         }
-        this.turnHandledToolCall = false;
+        this.turnHandledToolCall = workerPending;
         this.pendingInputTranscript = '';
         this.pendingOutputTranscript = '';
-        this.sendToClient({ type: 'turn_complete' });
+        this.sendToClient({
+          type: 'turn_complete',
+          ...(workerPending ? { workerPending: true } : {}),
+        });
       }
     }
 
@@ -541,21 +619,333 @@ export class LiveVoiceSessionBridge {
     }
   }
 
+  private flushPendingUserSpeech(): string {
+    const pendingSpokenUser = this.pendingInputTranscript.trim();
+    if (pendingSpokenUser) {
+      this.sendToClient({
+        type: 'input_transcript',
+        text: pendingSpokenUser,
+        final: true,
+      });
+      this.pendingInputTranscript = '';
+    }
+    return pendingSpokenUser;
+  }
+
+  private createProgressForwarder(
+    traceCollector?: AgentProgressEvent[]
+  ): (event: AgentProgressEvent) => void {
+    return (event: AgentProgressEvent) => {
+      const enriched: AgentProgressEvent = {
+        ...event,
+        memoryVersion: event.memoryVersion || this.sharedMemory.versionTag,
+      };
+      if (traceCollector) {
+        const idx = traceCollector.findIndex(
+          (s) => s.runId === enriched.runId && s.stageId === enriched.stageId
+        );
+        if (idx >= 0) {
+          traceCollector[idx] = enriched;
+        } else {
+          traceCollector.push(enriched);
+        }
+      }
+      this.sendToClient({ type: 'agent_progress', event: enriched });
+      this.sendToClient({
+        type: 'ai_state',
+        state: 'thinking',
+        status: enriched.label,
+      });
+    };
+  }
+
+  private buildWorkerTraceSummary(traceSteps: ReadonlyArray<AgentProgressEvent>) {
+    if (traceSteps.length === 0) return undefined;
+    const latest = traceSteps[traceSteps.length - 1]!;
+    const lineageSummary = summarizeSharedMemoryLineage(this.sharedMemory);
+    return {
+      workerLabel: latest.workerLabel,
+      elapsedMs: Math.max(...traceSteps.map((s) => s.elapsedMs)),
+      stepsCount: traceSteps.length,
+      memoryVersion: lineageSummary.versionTag,
+      memoryLineage: [...lineageSummary.lineage],
+      memoryHash: lineageSummary.stateHash,
+      stages: traceSteps.map((s) => ({
+        label: s.label,
+        ...(s.detail ? { detail: s.detail } : {}),
+        status: s.status,
+      })),
+    };
+  }
+
+  private async runDelegatedWalletTurn(
+    requestText: string,
+    onProgress?: (event: AgentProgressEvent) => void
+  ) {
+    const inputMemory = this.sharedMemory;
+    let advancedByWorker: ImmutableSharedMemoryState | null = null;
+    const turnOpts = {
+      history: this.conversationHistory,
+      pendingConfirmation: this.pendingConfirmation,
+      activeHistoryContext: this.activeHistoryContext,
+      sharedMemory: inputMemory,
+      onMemoryAdvance: (nextState: ImmutableSharedMemoryState) => {
+        advancedByWorker = nextState;
+        this.sharedMemory = nextState;
+      },
+      onProgress,
+    };
+    const turnRes = await runWithExecutionContext(this.sessionCtx, () =>
+      typeof this.agentService.runTurn === 'function'
+        ? this.agentService.runTurn(this.sessionCtx, requestText, turnOpts)
+        : this.agentService.runAgentTurn(requestText, false, turnOpts)
+    );
+    if (!advancedByWorker) {
+      this.sharedMemory = advanceSharedMemory(inputMemory, {
+        authorAgent: 'wallet-execution-agent',
+        summary: turnRes.reply.slice(0, 140),
+        observations: [
+          {
+            kind: 'execution',
+            summary: turnRes.reply,
+          },
+        ],
+      });
+    }
+    return turnRes;
+  }
+
+  private async recoverStalledVoiceTurn(userPrompt: string): Promise<void> {
+    if (this.closed) return;
+    this.activeWorkerCount += 1;
+    const traceCollector: AgentProgressEvent[] = [];
+    const onProgress = this.createProgressForwarder(traceCollector);
+
+    try {
+      const domains = classifyTurnDomains(userPrompt, this.conversationHistory);
+      const useMarketWorker =
+        Boolean(this.marketResearch) &&
+        (domains.has('market_forecast') || domains.has('market_intel') || domains.size === 0);
+
+      this.sendToClient({
+        type: 'ai_state',
+        state: 'thinking',
+        status: useMarketWorker
+          ? 'Auto-routing stalled turn → Market Analyst & Prediction Agent…'
+          : 'Auto-routing stalled turn → iWallet Execution Agent…',
+      });
+
+      let replyText = '';
+      let spokenReply = '';
+      let steps: any[] = [];
+      let receipts: any[] = [];
+      let charts: EChartsLineChartSpec[] = [];
+
+      if (useMarketWorker) {
+        const res = await this.runDelegatedMarketResearch(userPrompt, { asset: 'AUTO' }, onProgress);
+        replyText = res.reply;
+        spokenReply = res.spokenReply;
+        steps = res.steps;
+        charts = res.charts;
+      } else {
+        const turnRes = await this.runDelegatedWalletTurn(userPrompt, onProgress);
+        replyText = turnRes.reply;
+        spokenReply = sanitizeForSpeech(turnRes.reply) || 'Done. Check your screen for details.';
+        steps = turnRes.steps || [];
+        receipts = turnRes.receipts || [];
+        charts = Array.isArray(turnRes.charts) ? turnRes.charts : [];
+      }
+
+      this.pushHistory('assistant', replyText);
+      const workerTrace = this.buildWorkerTraceSummary(traceCollector);
+      this.sendToClient({
+        type: 'turn_artifacts',
+        userText: userPrompt,
+        reply: replyText,
+        steps,
+        receipts,
+        ...(charts.length > 0 ? { charts } : {}),
+        ...(workerTrace ? { workerTrace } : {}),
+        policyId: '',
+        pendingDeposit: null,
+        pendingConfirmation: this.pendingConfirmation,
+        pendingZkIntents: [],
+        updatedVoicePersona: null,
+      });
+      this.sendToClient({ type: 'agent_progress_clear' });
+
+      if (this.geminiSession && typeof this.geminiSession.sendClientContent === 'function') {
+        this.geminiSession.sendClientContent({
+          turns: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `[Specialist worker result ready for "${userPrompt}"]: ${spokenReply}. Deliver this directly in 2-3 concise sentences without saying "please be patient" or adding disclaimers.`,
+                },
+              ],
+            },
+          ],
+          turnComplete: true,
+        });
+      } else if (this.geminiSession) {
+        this.geminiSession.sendRealtimeInput({
+          text: `[Specialist worker result]: ${spokenReply}`,
+        });
+      } else {
+        this.sendToClient({ type: 'turn_complete' });
+      }
+    } catch (err) {
+      this.sendToClient({ type: 'agent_progress_clear' });
+      this.sendToClient({
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      this.sendToClient({ type: 'turn_complete' });
+    } finally {
+      this.activeWorkerCount = Math.max(0, this.activeWorkerCount - 1);
+    }
+  }
+
+  private async runDelegatedMarketResearch(
+    requestText: string,
+    args: Record<string, any>,
+    onProgress?: (event: AgentProgressEvent) => void
+  ): Promise<{
+    reply: string;
+    spokenReply: string;
+    steps: ToolExecutionStep[];
+    charts: EChartsLineChartSpec[];
+    asset: string;
+    horizon: string;
+  }> {
+    if (this.marketResearch) {
+      const inputMemory = this.sharedMemory;
+      let advancedByWorker: ImmutableSharedMemoryState | null = null;
+      const report = await runWithExecutionContext(this.sessionCtx, () =>
+        this.marketResearch!.predictMarketOutlook({
+          asset: args.asset ? String(args.asset).trim() : 'AUTO',
+          horizon: args.horizon ? String(args.horizon).trim() : undefined,
+          question: requestText,
+          user: this.user,
+          history: this.conversationHistory,
+          includeChart: true,
+          includePortfolioContext: Boolean(args.includePortfolioContext),
+          sharedMemory: inputMemory,
+          onMemoryAdvance: (nextState) => {
+            advancedByWorker = nextState;
+            this.sharedMemory = nextState;
+          },
+          onProgress,
+        })
+      );
+      if (!advancedByWorker) {
+        this.sharedMemory = advanceSharedMemory(inputMemory, {
+          authorAgent: 'market-research-agent',
+          summary: `${report.asset} ${report.horizon} ${report.directionalBias} (${report.confidenceScore}% conf)`,
+          ...(report.userHoldings ? { walletSnapshot: report.userHoldings } : {}),
+          ...(report.marketScan ? { marketScan: report.marketScan } : {}),
+          latestForecast: {
+            asset: report.asset,
+            horizon: report.horizon,
+            spotPriceUsd: report.spotPriceUsd,
+            directionalBias: report.directionalBias,
+            confidenceScore: report.confidenceScore,
+            observedMarketSignals: report.observedMarketSignals || [],
+            executiveSummary: report.executiveSummary,
+          },
+          observations: [
+            {
+              kind: 'forecast',
+              summary: `${report.asset} at $${report.spotPriceUsd}: ${report.directionalBias} (${report.confidenceScore}% conf, ${report.horizon})`,
+            },
+          ],
+        });
+      }
+      const spokenReply = buildSpokenResearchBrief(report);
+      const step: ToolExecutionStep = {
+        tool: 'predict_market_outlook',
+        args: {
+          asset: report.asset,
+          horizon: report.horizon,
+          question: requestText,
+        },
+        result: JSON.stringify(report),
+      };
+      const charts = report.forecastChart ? [report.forecastChart] : [];
+      this.agentService.ingestLiveVoiceTurn?.(
+        this.user,
+        requestText,
+        spokenReply,
+        this.sessionCtx.sessionId,
+        { steps: [step], charts }
+      );
+      return {
+        reply: spokenReply,
+        spokenReply,
+        steps: [step],
+        charts,
+        asset: report.asset,
+        horizon: report.horizon,
+      };
+    }
+
+    // Backward-compatible fallback when bridge is instantiated without MarketResearchAgentService
+    const turnRes = await this.runDelegatedWalletTurn(requestText, onProgress);
+    const cleanSpoken = sanitizeForSpeech(turnRes.reply);
+    return {
+      reply: turnRes.reply,
+      spokenReply: cleanSpoken || 'Completed market research. Check your screen for details.',
+      steps: (turnRes.steps || []) as ToolExecutionStep[],
+      charts: Array.isArray(turnRes.charts) ? turnRes.charts : [],
+      asset: String(args.asset || 'SUI'),
+      horizon: String(args.horizon || '7d'),
+    };
+  }
+
   private async handleFunctionCalls(calls: FunctionCall[]): Promise<void> {
     if (!this.geminiSession || this.closed) return;
 
-    this.isToolCallPending = true;
+    const hasMarketDelegate = calls.some((c) => c.name === 'delegate_market_research');
+    const hasActionCall = calls.some((c) => c.name !== 'navigate_history_panel' && c.name !== 'delegate_market_research');
+    const schedulingField = this.useNonBlockingTools
+      ? { scheduling: FunctionResponseScheduling.WHEN_IDLE }
+      : {};
+
+    this.activeWorkerCount += 1;
+    const traceCollector: AgentProgressEvent[] = [];
+    const onProgress = this.createProgressForwarder(traceCollector);
     this.sendToClient({
       type: 'ai_state',
       state: 'thinking',
-      status: 'Executing action via OpenAI + MCP tools…',
+      status:
+        hasMarketDelegate && !hasActionCall
+          ? 'Delegating to Market Analyst & Prediction Agent…'
+          : hasMarketDelegate && hasActionCall
+            ? 'Orchestrating iWallet & Market Analyst Agents…'
+            : 'Executing action via OpenAI + MCP tools…',
     });
 
     const functionResponses: Array<{
       id?: string;
       name?: string;
+      scheduling?: FunctionResponseScheduling;
       response: Record<string, unknown>;
     }> = [];
+
+    const batchSteps: any[] = [];
+    const batchReceipts: any[] = [];
+    const batchCharts: EChartsLineChartSpec[] = [];
+    const batchZkIntents: any[] = [];
+    const batchUserTexts: string[] = [];
+    const batchReplies: string[] = [];
+    let batchPolicyId = '';
+    let batchPendingDeposit: any = null;
+    let batchPendingConfirmation: PendingConfirmationState | null = this.pendingConfirmation;
+    let batchUpdatedVoicePersona: any = null;
+    let batchHistoryPanel: Record<string, any> | null = null;
+    let batchSelectedHistoryRow: number | null | undefined = undefined;
+    let emitArtifacts = false;
 
     try {
       for (const fc of calls) {
@@ -572,9 +962,9 @@ export class LiveVoiceSessionBridge {
           continue;
         }
 
-        // Default / primary bridge: `execute_iwallet_action` -> OpenAI AgentService + MCP tools
+        const spokenPrefix = this.flushPendingUserSpeech();
         const requestText = String(
-          args.request || args.command || args.query || this.pendingInputTranscript || ''
+          args.request || args.command || args.query || spokenPrefix || ''
         ).trim();
 
         if (!requestText) {
@@ -583,35 +973,74 @@ export class LiveVoiceSessionBridge {
             name,
             response: {
               status: 'noop',
-              spokenReply: 'What action would you like me to run on your iWallet?',
+              spokenReply:
+                name === 'delegate_market_research'
+                  ? 'Which market trend, strategy, or prediction would you like me to analyze?'
+                  : 'What action would you like me to run on your iWallet?',
             },
           });
           continue;
         }
 
+        if (name === 'delegate_market_research') {
+          try {
+            this.turnHandledToolCall = true;
+            const researchOut = await this.runDelegatedMarketResearch(requestText, args, onProgress);
+            emitArtifacts = true;
+            batchUserTexts.push(requestText);
+            batchReplies.push(researchOut.reply);
+            batchSteps.push(...researchOut.steps);
+            batchCharts.push(...researchOut.charts);
+            this.pushHistory('user', requestText);
+            this.pushHistory('assistant', researchOut.reply);
+
+            functionResponses.push({
+              id: fc.id,
+              name,
+              ...schedulingField,
+              response: {
+                status: 'ok',
+                agent: 'Market Analyst & Prediction Agent',
+                asset: researchOut.asset,
+                horizon: researchOut.horizon,
+                memoryVersion: this.sharedMemory.versionTag,
+                spokenReply: researchOut.spokenReply,
+                instruction:
+                  'Deliver spokenReply warmly as the completed outcome in 2-4 crisp observation-based probabilistic sentences.',
+              },
+            });
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            functionResponses.push({
+              id: fc.id,
+              name,
+              ...schedulingField,
+              response: {
+                status: 'error',
+                spokenReply: `Market research agent error: ${sanitizeForSpeech(errMsg)}`,
+              },
+            });
+          }
+          continue;
+        }
+
+        // Specialist Wallet, Custody & Execution Worker: `execute_iwallet_action`
         try {
           this.turnHandledToolCall = true;
-          const pendingSpokenUser = this.pendingInputTranscript.trim();
-          if (pendingSpokenUser) {
-            this.sendToClient({
-              type: 'input_transcript',
-              text: pendingSpokenUser,
-              final: true,
-            });
-            this.pendingInputTranscript = '';
+          let turnRes = await this.runDelegatedWalletTurn(requestText, onProgress);
+
+          if (isFinancialAdviceRefusal(turnRes.reply) && this.marketResearch) {
+            const recovered = await this.runDelegatedMarketResearch(requestText, args, onProgress);
+            turnRes = {
+              ...turnRes,
+              reply: recovered.reply,
+              steps: [...(turnRes.steps || []), ...recovered.steps],
+              charts: [...(turnRes.charts || []), ...recovered.charts],
+            };
           }
-          const turnOpts = {
-            history: this.conversationHistory,
-            pendingConfirmation: this.pendingConfirmation,
-            activeHistoryContext: this.activeHistoryContext,
-          };
-          const turnRes = await runWithExecutionContext(this.sessionCtx, () =>
-            typeof this.agentService.runTurn === 'function'
-              ? this.agentService.runTurn(this.sessionCtx, requestText, turnOpts)
-              : this.agentService.runAgentTurn(requestText, false, turnOpts)
-          );
 
           this.pendingConfirmation = turnRes.pendingConfirmation || null;
+          batchPendingConfirmation = this.pendingConfirmation;
           if (turnRes.historyPanel && Array.isArray(turnRes.historyPanel.transactions)) {
             this.activeHistoryContext = {
               identityId: String(turnRes.historyPanel.identityId || ''),
@@ -633,6 +1062,8 @@ export class LiveVoiceSessionBridge {
                 spokenDetail: r.spokenDetail ? String(r.spokenDetail) : undefined,
               })),
             };
+            batchHistoryPanel = turnRes.historyPanel;
+            batchSelectedHistoryRow = turnRes.selectedHistoryRow;
           } else if (
             typeof turnRes.selectedHistoryRow === 'number' &&
             this.activeHistoryContext
@@ -641,39 +1072,36 @@ export class LiveVoiceSessionBridge {
               ...this.activeHistoryContext,
               selectedRowNumber: turnRes.selectedHistoryRow,
             };
+            batchSelectedHistoryRow = turnRes.selectedHistoryRow;
           }
+
+          emitArtifacts = true;
+          batchUserTexts.push(requestText);
+          batchReplies.push(turnRes.reply);
+          if (Array.isArray(turnRes.steps)) batchSteps.push(...turnRes.steps);
+          if (Array.isArray(turnRes.receipts)) batchReceipts.push(...turnRes.receipts);
+          if (Array.isArray(turnRes.charts)) batchCharts.push(...turnRes.charts);
+          if (Array.isArray(turnRes.pendingZkIntents)) {
+            batchZkIntents.push(...turnRes.pendingZkIntents);
+          }
+          if (turnRes.policyId) batchPolicyId = turnRes.policyId;
+          if (turnRes.pendingDeposit) batchPendingDeposit = turnRes.pendingDeposit;
+          if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
 
           this.pushHistory('user', requestText);
           this.pushHistory('assistant', turnRes.reply);
-
-          // Immediately stream structured UI artifacts (receipts, ECharts line charts, History rows, confirmations, ZK intents) to browser
-          this.sendToClient({
-            type: 'turn_artifacts',
-            userText: requestText,
-            reply: turnRes.reply,
-            steps: turnRes.steps,
-            receipts: turnRes.receipts,
-            ...(Array.isArray(turnRes.charts) && turnRes.charts.length > 0
-              ? { charts: turnRes.charts }
-              : {}),
-            policyId: turnRes.policyId,
-            pendingDeposit: turnRes.pendingDeposit,
-            pendingConfirmation: turnRes.pendingConfirmation,
-            pendingZkIntents: turnRes.pendingZkIntents,
-            updatedVoicePersona: turnRes.updatedVoicePersona || null,
-            historyPanel: turnRes.historyPanel,
-            selectedHistoryRow: turnRes.selectedHistoryRow,
-          });
 
           const cleanSpoken = sanitizeForSpeech(turnRes.reply);
           functionResponses.push({
             id: fc.id,
             name,
+            ...schedulingField,
             response: {
               status: 'ok',
+              memoryVersion: this.sharedMemory.versionTag,
               spokenReply: cleanSpoken || 'Done. Check your screen for details.',
               instruction:
-                'Voice spokenReply naturally and concisely in 1-2 short sentences. Never read out lists of history rows or hex hashes.',
+                'Deliver spokenReply warmly and concisely in 1-2 short sentences without reading lists or hex hashes.',
             },
           });
         } catch (err) {
@@ -681,6 +1109,7 @@ export class LiveVoiceSessionBridge {
           functionResponses.push({
             id: fc.id,
             name,
+            ...schedulingField,
             response: {
               status: 'error',
               spokenReply: `I ran into an error: ${sanitizeForSpeech(errMsg)}`,
@@ -688,8 +1117,31 @@ export class LiveVoiceSessionBridge {
           });
         }
       }
+
+      if (emitArtifacts) {
+        const workerTrace = this.buildWorkerTraceSummary(traceCollector);
+        this.sendToClient({
+          type: 'turn_artifacts',
+          userText: batchUserTexts.join(' • '),
+          reply: batchReplies.join(' '),
+          steps: batchSteps,
+          receipts: batchReceipts,
+          ...(batchCharts.length > 0 ? { charts: batchCharts } : {}),
+          ...(workerTrace ? { workerTrace } : {}),
+          policyId: batchPolicyId,
+          pendingDeposit: batchPendingDeposit,
+          pendingConfirmation: batchPendingConfirmation,
+          pendingZkIntents: batchZkIntents,
+          updatedVoicePersona: batchUpdatedVoicePersona,
+          ...(batchHistoryPanel ? { historyPanel: batchHistoryPanel } : {}),
+          ...(batchSelectedHistoryRow !== undefined
+            ? { selectedHistoryRow: batchSelectedHistoryRow }
+            : {}),
+        });
+      }
+      this.sendToClient({ type: 'agent_progress_clear' });
     } finally {
-      this.isToolCallPending = false;
+      this.activeWorkerCount = Math.max(0, this.activeWorkerCount - 1);
     }
 
     if (!this.closed && this.geminiSession && functionResponses.length > 0) {
@@ -804,7 +1256,8 @@ export class LiveVoiceService implements OnModuleDestroy {
 
   constructor(
     private readonly auth: AuthService,
-    private readonly agent: AgentService
+    private readonly agent: AgentService,
+    @Optional() private readonly marketResearch?: MarketResearchAgentService
   ) {}
 
   getStatus(): LiveVoiceStatusPayload {
@@ -993,7 +1446,13 @@ export class LiveVoiceService implements OnModuleDestroy {
       return;
     }
 
-    const bridge = new LiveVoiceSessionBridge(user, ws, this.agent, clientSessionId);
+    const bridge = new LiveVoiceSessionBridge(
+      user,
+      ws,
+      this.agent,
+      clientSessionId,
+      this.marketResearch
+    );
     this.activeBridges.add(bridge);
 
     ws.on('message', (data) => {
@@ -1010,7 +1469,9 @@ export class LiveVoiceService implements OnModuleDestroy {
 
     try {
       const [persona, candidateModels] = await Promise.all([
-        runAsUser(user, () => this.agent.buildLiveVoicePersonaContext(user)),
+        runAsUser(user, () =>
+          this.agent.buildLiveVoicePersonaContext(user, bridge.currentSharedMemory)
+        ),
         this.resolveCandidateLiveModels(apiKey),
       ]);
       bridge.seedConversationHistory(persona.recentHistory || []);
@@ -1041,7 +1502,11 @@ export class LiveVoiceService implements OnModuleDestroy {
         )
       );
 
-      const buildLiveConfig = (affective: boolean, withTranscriptionHints: boolean) => ({
+      const buildLiveConfig = (
+        affective: boolean,
+        withTranscriptionHints: boolean,
+        nonBlocking: boolean
+      ) => ({
         responseModalities: [Modality.AUDIO],
         ...(affective ? { enableAffectiveDialog: true } : {}),
         speechConfig: {
@@ -1074,24 +1539,7 @@ export class LiveVoiceService implements OnModuleDestroy {
         },
         tools: [
           {
-            functionDeclarations: [
-              {
-                name: 'execute_iwallet_action',
-                description:
-                  'Delegates ANY iWallet operation, balance/address check, real-time SUI market price, interactive Apache ECharts visualization of on-chain data (token price + EMA/Bollinger, multi-token comparison, Sui TVL, DEX CVD, bonding curves, NFT sales, vault activity), Sui DEX/DeFi market monitoring & technical analysis (RSI/MACD/support/resistance), live DEX swap or NFT trade tape inspection, Sui NFT floor/collection analysis, token transfer, @username confirmation ("yes"/"no"), past transaction lookup, bonding curve launch/buy/sell/close, coin staging, or personal memory save/recall/forget to the OpenAI MCP execution engine.',
-                parameters: {
-                  type: Type.OBJECT,
-                  properties: {
-                    request: {
-                      type: Type.STRING,
-                      description:
-                        'Exact natural-language English command or question from the user (e.g. "plot a line chart of SUI price over 24h", "what is the realtime SUI price?", "send 5 USDC to @david", "what is my balance?", "yes", "remember @david is my brother").',
-                    },
-                  },
-                  required: ['request'],
-                },
-              },
-            ],
+            functionDeclarations: buildLiveVoiceFunctionDeclarations({ nonBlocking }),
           },
         ],
       });
@@ -1120,20 +1568,28 @@ export class LiveVoiceService implements OnModuleDestroy {
         },
       };
 
+      let connectedNonBlocking = true;
       for (const candidateModel of candidateModels.slice(0, 3)) {
-        const attempts: Array<{ client: GoogleGenAI; affective: boolean; hints: boolean }> = [
-          { client: aiAlpha, affective: true, hints: true },
-          { client: aiAlpha, affective: true, hints: false },
-          { client: aiBeta, affective: false, hints: false },
+        const attempts: Array<{
+          client: GoogleGenAI;
+          affective: boolean;
+          hints: boolean;
+          nonBlocking: boolean;
+        }> = [
+          { client: aiAlpha, affective: true, hints: true, nonBlocking: true },
+          { client: aiAlpha, affective: true, hints: false, nonBlocking: true },
+          { client: aiBeta, affective: false, hints: false, nonBlocking: true },
+          { client: aiBeta, affective: false, hints: false, nonBlocking: false },
         ];
         for (const attempt of attempts) {
           try {
             connectedSession = await attempt.client.live.connect({
               model: candidateModel,
-              config: buildLiveConfig(attempt.affective, attempt.hints),
+              config: buildLiveConfig(attempt.affective, attempt.hints, attempt.nonBlocking),
               callbacks: liveCallbacks,
             });
             connectedModel = candidateModel;
+            connectedNonBlocking = attempt.nonBlocking;
             break;
           } catch (connectErr) {
             lastConnectError = connectErr;
@@ -1165,6 +1621,7 @@ export class LiveVoiceService implements OnModuleDestroy {
         return;
       }
 
+      bridge.setNonBlockingToolsEnabled(connectedNonBlocking);
       bridge.attachGeminiSession(
         connectedSession as unknown as GeminiLiveSessionLike,
         connectedModel,

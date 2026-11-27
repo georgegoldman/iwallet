@@ -1,11 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { LiveServerMessage } from '@google/genai';
+import {
+  Behavior,
+  FunctionResponseScheduling,
+  type LiveServerMessage,
+} from '@google/genai';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
   buildGeminiLiveSeedTurns,
+  buildLiveVoiceFunctionDeclarations,
   buildLiveVoiceStatusPayload,
   inspectGeminiEnvVars,
+  isStalledProcessingPromise,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
   type ClientSocketLike,
@@ -501,5 +507,471 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     });
     assert.equal(aliased.apiKey, 'AIzaSyAliasKey456');
     assert.deepEqual(aliased.matchedEnvKeys, ['GEMINI_API_KEY (empty)', 'GOOGLE_GEMINI_API_KEY']);
+  });
+
+  it('orchestrates delegate_market_research directly to MarketResearchAgentService and supports multi-worker turns', async () => {
+    const declarations = buildLiveVoiceFunctionDeclarations();
+    const names = declarations.map((d) => d.name);
+    assert.deepEqual(names, [
+      'delegate_market_research',
+      'execute_iwallet_action',
+      'navigate_history_panel',
+    ]);
+    assert.equal(declarations[0]?.behavior, Behavior.NON_BLOCKING);
+    assert.equal(declarations[1]?.behavior, Behavior.NON_BLOCKING);
+    assert.equal(declarations[2]?.behavior, undefined);
+
+    const blockingFallback = buildLiveVoiceFunctionDeclarations({ nonBlocking: false });
+    assert.equal(blockingFallback[0]?.behavior, undefined);
+    assert.equal(blockingFallback[1]?.behavior, undefined);
+
+    const { socket, sent } = createMockClientSocket();
+    const { session, toolResponses } = createMockGeminiSession();
+    let agentTurnCalls = 0;
+    const seenResearchInputMemory: string[] = [];
+    const ingested: Array<{ u: string; a: string; chartsLen: number }> = [];
+
+    const mockMarketResearch = {
+      async predictMarketOutlook(opts: any) {
+        seenResearchInputMemory.push(opts.sharedMemory?.versionTag || 'none');
+        assert.equal(opts.asset, 'AUTO');
+        assert.match(String(opts.question), /best strategy/i);
+        opts.onProgress?.({
+          runId: 'mr-test-1',
+          worker: 'market-research-agent',
+          workerLabel: 'Market Analyst & Prediction Agent',
+          stageId: 'scan',
+          label: 'Scanned 4 Sui pools → Lead: DEEP',
+          detail: 'DEEP, SUI, CETUS, WAL',
+          status: 'done',
+          startedAtMs: Date.now() - 120,
+          elapsedMs: 120,
+        });
+        return {
+          agentId: 'market-research-service-agent' as const,
+          agentName: 'iWallet Quantitative Market Research & Forecast Agent',
+          asset: 'DEEP',
+          assetKind: 'SUI_DEX_POOL' as const,
+          venueLabel: 'Cetus (DEEP / USDC)',
+          timeframe: '4h' as const,
+          horizon: '7d' as const,
+          asOf: new Date().toISOString(),
+          spotPriceUsd: 0.185,
+          spotPriceSui: 0.055,
+          priceChanges: { m5Pct: 0.5, h1Pct: 1.8, h6Pct: 4.2, h24Pct: 8.4 },
+          directionalBias: 'LEAN_BULLISH' as const,
+          confidenceScore: 73,
+          ewmaAnnualizedVolPct: 74.2,
+          horizonExpectedMovePct: 11.4,
+          executiveSummary:
+            'DEEP leads Sui DEX momentum at $0.185 with a LEAN BULLISH 7d outlook (73% confidence). Base case (46%) targets $0.178-$0.198, Bull case (34%) targets $0.205-$0.235, invalidation at $0.165.',
+          scenarios: {
+            bull: {
+              probabilityPct: 34,
+              targetLowUsd: 0.205,
+              targetHighUsd: 0.235,
+              midpointUsd: 0.22,
+              expectedReturnPct: 18.9,
+              thesis: 'Break above $0.198 on rising CVD.',
+            },
+            base: {
+              probabilityPct: 46,
+              targetLowUsd: 0.178,
+              targetHighUsd: 0.198,
+              midpointUsd: 0.188,
+              expectedReturnPct: 1.6,
+              thesis: 'Consolidation above S1 support.',
+            },
+            bear: {
+              probabilityPct: 20,
+              targetLowUsd: 0.148,
+              targetHighUsd: 0.17,
+              midpointUsd: 0.159,
+              expectedReturnPct: -14.1,
+              thesis: 'Loss of $0.165 invalidation.',
+            },
+          },
+          keyLevels: { support: [0.172], resistance: [0.198], invalidationUsd: 0.165, vwapUsd: 0.181 },
+          observedMarketSignals: [
+            'Observed DEEP spot at $0.185 (+8.4% 24h) on Cetus (DEEP / USDC).',
+            '4H technicals read UPTREND (+42/100), RSI(14) 61, MACD BULLISH MOMENTUM.',
+          ],
+          strategyPlaybook: {
+            posture: 'MOMENTUM_CONTINUATION' as const,
+            breakoutTriggerUsd: 0.198,
+            pullbackZoneUsd: 0.172,
+            invalidationUsd: 0.165,
+            upsideTargetUsd: 0.22,
+            riskRewardRatio: 1.75,
+            summary:
+              'Observed uptrend structure shows buyer support near $0.172 and resistance near $0.198, invalidated below $0.165 (not guaranteed).',
+          },
+          technicalSummary: {
+            confluenceScore: 42,
+            regime: 'UPTREND',
+            signalBias: 'LEAN_BULLISH',
+            rsi14: 61,
+            macdState: 'BULLISH_MOMENTUM',
+            trendAlignment: 'BULLISH_STACK',
+            bbSqueeze: false,
+            higherTimeframeBias: 'BULLISH',
+          },
+          liquidityAndOrderFlow: {
+            liquidityUsd: 4_800_000,
+            volume24hUsd: 7_200_000,
+            buyPressure24hPct: 62,
+            flowBias: 'NET_ACCUMULATION' as const,
+            netFlowUsd: 320_000,
+            whaleTradesCount: 3,
+            sampledTrades: 20,
+            liquidityHealth: 'HEALTHY',
+          },
+          macroContext: {
+            macroRegime: 'RISK_ON' as const,
+            btcQuote: null,
+            suiQuote: null,
+            fearAndGreed: null,
+            correlations: {
+              btcCorrelation: 0.68,
+              btcBeta: 1.25,
+              suiCorrelation: 0.84,
+              suiBeta: 1.32,
+              sampleSize: 40,
+            },
+            suiChainTvlUsd: 1_920_000_000,
+          },
+          catalysts: ['Rising Cetus DEX volume'],
+          risks: ['Loss of $0.165'],
+          newsResearch: { summary: 'Active Sui DEX rotation', headlines: [], sources: [], grounded: false },
+          researchMethod: ['sui-market-opportunity-scan'],
+          contextTelemetry: {
+            focusDomains: ['scenario_targets'],
+            mountedSlices: ['asset_snapshot'],
+            packetChars: 420,
+            estimatedTokens: 110,
+            memoryFactsUsed: 0,
+            semanticMemoriesUsed: 0,
+            l2TurnsUsed: 0,
+          },
+          disclaimer: 'Speculative research — not financial advice.',
+          forecastChart: {
+            kind: 'echarts_line_chart' as const,
+            chartId: 'chart-deep-forecast',
+            title: 'DEEP/USD 7D Forecast Cone',
+            subtitle: 'LEAN_BULLISH',
+            metric: 'token_forecast' as const,
+            variant: 'smoothed' as const,
+            timeframe: '4h' as const,
+            unit: 'USD',
+            xAxisCategories: ['t0', 't1'],
+            series: [{ name: 'Base', data: [0.185, 0.192], color: '#38bdf8' }],
+            stats: { latest: 0.192, first: 0.185, min: 0.185, max: 0.192, changePct: 3.78, pointsCount: 2, source: 'test' },
+            echartsOption: {},
+            generatedAt: new Date().toISOString(),
+          },
+        };
+      },
+    };
+
+    const bridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      socket,
+      {
+        async runAgentTurn() {
+          agentTurnCalls += 1;
+          return { reply: 'You hold 15.00 SUI.', steps: [], receipts: [], policyId: '' };
+        },
+        ingestLiveVoiceTurn(_u, u, a, _sid, artifacts) {
+          ingested.push({ u, a, chartsLen: artifacts?.charts?.length || 0 });
+        },
+      },
+      'sess-orch-1',
+      mockMarketResearch as any
+    );
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    // 1. Direct specialist delegation bypasses OpenAI AgentService completely
+    await bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-market-1',
+            name: 'delegate_market_research',
+            args: {
+              request: 'Look at the market, analyze it, and tell me the best strategy and prediction',
+              asset: 'AUTO',
+              horizon: '7d',
+            },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(agentTurnCalls, 0);
+    assert.equal(ingested.length, 1);
+    assert.equal(ingested[0]?.chartsLen, 1);
+    const firstArtifacts = sent.find((m) => m.type === 'turn_artifacts');
+    assert.ok(firstArtifacts, 'Expected turn_artifacts with Forecast Cone chart');
+    assert.equal(firstArtifacts.charts.length, 1);
+    assert.equal(firstArtifacts.charts[0].metric, 'token_forecast');
+    assert.ok(firstArtifacts.workerTrace, 'Expected workerTrace telemetry on turn_artifacts');
+    assert.equal(firstArtifacts.workerTrace.stepsCount, 1);
+    assert.ok(sent.some((m) => m.type === 'agent_progress' && m.event?.stageId === 'scan'));
+    assert.ok(sent.some((m) => m.type === 'agent_progress_clear'));
+    assert.equal(toolResponses.length, 1);
+    assert.equal(toolResponses[0].functionResponses[0].response.agent, 'Market Analyst & Prediction Agent');
+    assert.match(toolResponses[0].functionResponses[0].response.spokenReply, /DEEP leads Sui DEX momentum/);
+
+    // 4. Stalled spoken filler ("Please be patient as I process the data.") without a toolCall auto-recovers!
+    assert.equal(isStalledProcessingPromise('Please be patient as I process the data.'), true);
+    assert.equal(isStalledProcessingPromise('SUI trades at $3.35 with bullish momentum.'), false);
+    const { socket: stallSock, sent: stallSent } = createMockClientSocket();
+    const { session: stallSession, clientContents: stallContents } = createMockGeminiSession();
+    const stallBridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      stallSock,
+      {
+        async runAgentTurn() {
+          throw new Error('should auto-route market turn directly to MarketResearchAgentService');
+        },
+      },
+      'sess-stall-1',
+      mockMarketResearch as any
+    );
+    stallBridge.attachGeminiSession(stallSession, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    await stallBridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'Look at the market and tell me the best strategy right now' },
+        outputTranscription: { text: 'Please be patient as I process the data.' },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.ok(stallSent.some((m) => m.type === 'agent_progress'));
+    const recoveredArtifact = stallSent.find((m) => m.type === 'turn_artifacts');
+    assert.ok(recoveredArtifact, 'Expected stalled turn to auto-dispatch MarketResearchAgentService');
+    assert.equal(recoveredArtifact.charts.length, 1);
+    assert.equal(stallContents.length, 1);
+    assert.match(stallContents[0].turns[0].parts[0].text, /DEEP leads Sui DEX momentum/);
+
+    // 2. Multi-worker batch in one turn merges artifacts cleanly + recovers if execute_iwallet_action refused
+    const { socket: batchSock, sent: batchSent } = createMockClientSocket();
+    const { session: batchSession, toolResponses: batchResponses } = createMockGeminiSession();
+    const batchBridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      batchSock,
+      {
+        async runAgentTurn(req) {
+          if (/refuse/i.test(req)) {
+            return {
+              reply:
+                "While I can't provide specific financial advice or determine the 'best' strategy tailored to you, we can review current market data.",
+              steps: [],
+              receipts: [],
+              policyId: '',
+            };
+          }
+          return { reply: 'You hold 15.00 SUI.', steps: [{ tool: 'get_agent_wallet_assets', args: {}, result: '{}' }], receipts: [], policyId: '' };
+        },
+      },
+      'sess-orch-2',
+      mockMarketResearch as any
+    );
+    batchBridge.attachGeminiSession(batchSession, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    await batchBridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-bal', name: 'execute_iwallet_action', args: { request: 'check my balance' } },
+          {
+            id: 'fc-res',
+            name: 'delegate_market_research',
+            args: { request: 'best strategy and prediction', asset: 'AUTO' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(batchResponses.length, 1);
+    assert.equal(batchResponses[0].functionResponses.length, 2);
+    assert.equal(batchResponses[0].functionResponses[0].response.memoryVersion, 'v2');
+    assert.equal(batchResponses[0].functionResponses[1].response.memoryVersion, 'v3');
+    assert.equal(seenResearchInputMemory[seenResearchInputMemory.length - 1], 'v2');
+    assert.equal(batchBridge.currentSharedMemory.version, 3);
+    assert.equal(batchBridge.currentSharedMemory.previousState?.version, 2);
+    assert.equal(batchBridge.currentSharedMemory.previousState?.previousState?.version, 1);
+    const mergedArtifactMsgs = batchSent.filter((m) => m.type === 'turn_artifacts');
+    assert.equal(mergedArtifactMsgs.length, 1);
+    assert.equal(mergedArtifactMsgs[0].charts.length, 1);
+    assert.equal(mergedArtifactMsgs[0].steps.length, 2);
+    assert.equal(mergedArtifactMsgs[0].workerTrace.memoryVersion, 'v3');
+    assert.deepEqual(mergedArtifactMsgs[0].workerTrace.memoryLineage, [
+      'v1:gemini-orchestrator',
+      'v2:wallet-execution-agent',
+      'v3:market-research-agent',
+    ]);
+
+    // 3. Even if execute_iwallet_action ever returned a refusal, LiveVoiceSessionBridge recovers via MarketResearchAgentService
+    await batchBridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-recover',
+            name: 'execute_iwallet_action',
+            args: { request: 'refuse best strategy query' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+    assert.equal(batchResponses.length, 2);
+    assert.match(batchResponses[1].functionResponses[0].response.spokenReply, /DEEP leads Sui DEX momentum/);
+    assert.equal(batchBridge.currentSharedMemory.version, 5);
+  });
+
+  it('lets assist-buddy finish handoff speech uninterrupted during non-blocking worker offload and schedules outcome WHEN_IDLE', async () => {
+    const { socket, sent } = createMockClientSocket();
+    const { session, toolResponses } = createMockGeminiSession();
+
+    let resolveResearch!: (val: any) => void;
+    const researchPromise = new Promise<any>((res) => {
+      resolveResearch = res;
+    });
+
+    const mockMarketResearch = {
+      async predictMarketOutlook(opts: any) {
+        opts.onProgress?.({
+          runId: 'mr-async-1',
+          worker: 'market-research-agent',
+          workerLabel: 'Market Analyst & Prediction Agent',
+          stageId: 'scan',
+          label: 'Scanning live Sui DEX pools…',
+          status: 'running',
+          startedAtMs: Date.now(),
+          elapsedMs: 12,
+        });
+        return researchPromise;
+      },
+    };
+
+    const bridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      socket,
+      {
+        async runAgentTurn() {
+          throw new Error('should not fall back for active non-blocking worker');
+        },
+      },
+      'sess-buddy-1',
+      mockMarketResearch as any
+    );
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Gemini starts speaking before AND after invoking delegate_market_research
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        outputTranscription: { text: "I've passed that to our" },
+      },
+    } as unknown as LiveServerMessage);
+
+    // Offload happens while Gemini is still talking (fire-and-forget as in Gemini Live WS onmessage)
+    const workerHandling = bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-async-1',
+            name: 'delegate_market_research',
+            args: { request: 'Analyze the Sui market and predict next move', asset: 'AUTO' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(bridge.toolCallInFlight, true);
+
+    // Rest of handoff audio & transcript arrive while background worker runs
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        outputTranscription: { text: 'Market Analyst Agent to scan Sui liquidity right now.' },
+        modelTurn: {
+          parts: [{ inlineData: { data: 'AQID', mimeType: 'audio/pcm;rate=24000' } }],
+        },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    const handoffAudio = sent.find((m) => m.type === 'audio_chunk' && m.data === 'AQID');
+    assert.ok(handoffAudio, 'Expected 24kHz handoff audio chunk to stream without interruption');
+
+    const finalHandoffTranscript = sent.find(
+      (m) => m.type === 'output_transcript' && m.final === true
+    );
+    assert.equal(
+      finalHandoffTranscript?.text,
+      "I've passed that to our Market Analyst Agent to scan Sui liquidity right now."
+    );
+
+    const midWorkerTurnComplete = sent.find((m) => m.type === 'turn_complete');
+    assert.equal(midWorkerTurnComplete?.workerPending, true);
+    assert.equal(
+      sent.some((m) => m.type === 'agent_progress_clear'),
+      false,
+      'Must NOT clear Worker Activity Card while background worker is still running'
+    );
+
+    // Resolve background worker and verify WHEN_IDLE scheduling & artifact completion
+    resolveResearch({
+      agentId: 'market-research-service-agent' as const,
+      agentName: 'iWallet Quantitative Market Research & Forecast Agent',
+      asset: 'SUI',
+      assetKind: 'SUI_DEX_POOL' as const,
+      venueLabel: 'Cetus (SUI / USDC)',
+      timeframe: '4h' as const,
+      horizon: '7d' as const,
+      asOf: new Date().toISOString(),
+      spotPriceUsd: 3.42,
+      spotPriceSui: 1,
+      priceChanges: { m5Pct: 0.2, h1Pct: 1.1, h6Pct: 2.5, h24Pct: 6.1 },
+      directionalBias: 'LEAN_BULLISH' as const,
+      confidenceScore: 74,
+      ewmaAnnualizedVolPct: 58,
+      horizonExpectedMovePct: 11,
+      executiveSummary:
+        'Based on live market observations, SUI trades near $3.42 with balanced accumulation.',
+      scenarios: {
+        bull: { label: 'Bull', probabilityPct: 35, targetLowUsd: 3.6, targetHighUsd: 3.9, targetMidUsd: 3.75, expectedReturnPct: 9.6, thesis: 'Upside.' },
+        base: { label: 'Base', probabilityPct: 45, targetLowUsd: 3.3, targetHighUsd: 3.55, targetMidUsd: 3.42, expectedReturnPct: 0, thesis: 'Range.' },
+        bear: { label: 'Bear', probabilityPct: 20, targetLowUsd: 3.05, targetHighUsd: 3.25, targetMidUsd: 3.15, expectedReturnPct: -7.9, thesis: 'Pullback.' },
+      },
+      keyLevels: { support: [3.2], resistance: [3.65], invalidationUsd: 3.05, vwapUsd: 3.38 },
+      strategyPlaybook: {
+        posture: 'TREND_CONTINUATION_WATCH',
+        summary: 'Conditional support near $3.20; invalidation below $3.05.',
+        pullbackZoneUsd: [3.25, 3.35] as [number, number],
+        breakoutTriggerUsd: 3.65,
+        invalidationUsd: 3.05,
+        upsideTargetUsd: 3.9,
+        riskRewardRatio: 1.6,
+        portfolioNote: null,
+      },
+      observedMarketSignals: ['SUI 24h change +6.1% with positive DEX flow'],
+      technicalSummary: { confluenceScore: 68, regime: 'TRENDING_UP', signalBias: 'LEAN_BULLISH', rsi14: 59, macdState: 'BULLISH', trendAlignment: 'ALIGNED_BULLISH', bbSqueeze: false, higherTimeframeBias: 'BULLISH' },
+      liquidityAndOrderFlow: { liquidityUsd: 12000000, volume24hUsd: 24000000, buyPressure24hPct: 57, flowBias: 'NET_ACCUMULATION', netFlowUsd: 900000, whaleTradesCount: 5, sampledTrades: 50, liquidityHealth: 'DEEP' },
+      macroContext: { macroRegime: 'MIXED_ROTATION', btcQuote: null, suiQuote: null, fearAndGreed: null, correlations: { btcCorrelation: 0.65, btcBeta: 1.2, suiCorrelation: 1, suiBeta: 1, sampleSize: 40 }, suiChainTvlUsd: 400000000 },
+      catalysts: ['Spot accumulation'],
+      risks: ['BTC volatility'],
+      newsResearch: { summary: 'Live data', headlines: [], sources: [], grounded: false },
+      researchMethod: ['geckoterminal-sui-dex'],
+      contextTelemetry: { focusDomains: ['scenario_targets'], mountedSlices: ['asset_snapshot'], promptOverheadChars: 240, packetChars: 900, estimatedTokens: 225, memoryFactsUsed: 0, semanticMemoriesUsed: 0, l2TurnsUsed: 0 },
+      disclaimer: 'Probabilistic observation only.',
+    });
+
+    await workerHandling;
+    assert.equal(bridge.toolCallInFlight, false);
+    assert.ok(sent.some((m) => m.type === 'agent_progress_clear'));
+    assert.equal(toolResponses.length, 1);
+    const resp = toolResponses[0].functionResponses[0];
+    assert.equal(resp.scheduling, FunctionResponseScheduling.WHEN_IDLE);
+    assert.match(resp.response.spokenReply, /Based on live market observations/);
   });
 });

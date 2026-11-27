@@ -27,6 +27,11 @@ const EXPECTED_READ_ONLY_TOOLS = [
   'analyze_sui_nft',
   'inspect_sui_nft_trades',
   'render_onchain_line_chart',
+  'predict_market_outlook',
+  'get_deepbook_pools',
+  'get_deepbook_quote',
+  'get_deepbook_orderbook',
+  'get_deepbook_orders',
 ];
 
 const EXPECTED_ISOLATED_WRITE_TOOLS = [
@@ -35,6 +40,10 @@ const EXPECTED_ISOLATED_WRITE_TOOLS = [
   'stage_received_assets',
   'add_allowlisted_address',
   'swap_coin',
+  'swap_on_deepbook',
+  'place_deepbook_limit_order',
+  'cancel_deepbook_orders',
+  'withdraw_deepbook_manager',
   'buy_from_curve',
   'sell_to_curve',
   'launch_and_tunnel',

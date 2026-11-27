@@ -1,3 +1,91 @@
+export interface LiveAgentProgressEvent {
+  runId: string;
+  worker: 'market-research-agent' | 'wallet-execution-agent';
+  workerLabel: string;
+  stageId: string;
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+  memoryVersion?: string;
+  startedAtMs: number;
+  elapsedMs: number;
+}
+
+export interface LiveWorkerProgressRun {
+  workerLabel: string;
+  memoryVersion?: string;
+  startedAtMs: number;
+  steps: LiveAgentProgressEvent[];
+}
+
+export interface LiveWorkerTraceSummary {
+  workerLabel: string;
+  elapsedMs: number;
+  stepsCount: number;
+  memoryVersion?: string;
+  memoryLineage?: string[];
+  memoryHash?: string;
+  stages: Array<{
+    label: string;
+    detail?: string;
+    status: 'running' | 'done' | 'error';
+  }>;
+}
+
+/**
+ * Merges incoming real-time backend worker milestone events into the active UI progress run.
+ */
+export function reduceLiveWorkerProgressRun(
+  prev: LiveWorkerProgressRun | null,
+  event: LiveAgentProgressEvent
+): LiveWorkerProgressRun {
+  if (!prev) {
+    return {
+      workerLabel: event.workerLabel,
+      ...(event.memoryVersion ? { memoryVersion: event.memoryVersion } : {}),
+      startedAtMs: event.startedAtMs || Date.now(),
+      steps: [event],
+    };
+  }
+  const steps = [...prev.steps];
+  const existingIdx = steps.findIndex(
+    (s) => s.runId === event.runId && s.stageId === event.stageId
+  );
+  if (existingIdx >= 0) {
+    steps[existingIdx] = event;
+  } else {
+    steps.push(event);
+  }
+  const memoryVersion = event.memoryVersion || prev.memoryVersion;
+  return {
+    workerLabel: event.workerLabel || prev.workerLabel,
+    ...(memoryVersion ? { memoryVersion } : {}),
+    startedAtMs: prev.startedAtMs,
+    steps,
+  };
+}
+
+/**
+ * Avoids overwriting `'speaking'` with `'thinking'` while Gemini's handoff speech audio
+ * continues playing through the Web Audio queue.
+ */
+export function shouldDeferThinkingUiState(
+  nextState: string,
+  isAudioPlaying: boolean
+): boolean {
+  return nextState === 'thinking' && isAudioPlaying;
+}
+
+/**
+ * Keeps the Worker Activity Card visible across a mid-task `turn_complete` when the
+ * backend indicates background worker tasks are still in flight.
+ */
+export function shouldClearWorkerProgressOnTurnComplete(msg: {
+  workerPending?: boolean;
+}): boolean {
+  return !msg.workerPending;
+}
+
 export interface LiveStatusDiagnostics {
   backendUrl: string;
   reachable: boolean;
