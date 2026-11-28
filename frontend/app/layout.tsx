@@ -105,8 +105,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             }
             /* Prevent iOS Safari auto-zoom on form field focus */
             .luma-composer input,
+            .iwallet-zk-banner input:not([type="checkbox"]):not([type="file"]),
+            .iwallet-zk-banner textarea,
             .iwallet-settings-scroll input:not([type="checkbox"]):not([type="file"]),
             .iwallet-settings-scroll select,
+            .iwallet-settings-scroll textarea,
             .luma-modal-card input:not([type="checkbox"]):not([type="file"]),
             .luma-modal-card select {
               font-size: 16px !important;

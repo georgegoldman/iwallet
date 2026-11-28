@@ -21,17 +21,15 @@ import {
   saveProtocolObjectId,
   unlinkDeletedIWalletAgentInDb,
   updateIWalletAgentBudgetInDb,
+  updateIWalletAgentIdentityHashInDb,
   updateIWalletAgentUsernameInDb,
   type IWalletUserAgentRecord,
 } from '../db.js';
 import {
   generatePoseidonIdentity,
   isSealEnabled,
-  normalizeHexWithPrefix,
   sealDecryptCredentials,
   sealEncryptCredentials,
-  validateEncryptedZkBackupPayload,
-  type EncryptedZkBackupPayload,
 } from '../zk/index.js';
 import {
   sb as sbLifecycle,
@@ -1308,163 +1306,9 @@ export async function delegateIWalletSecretToSeal(params: {
   };
 }
 
-
-export function extractEncryptedZkBackupsMap(
-  prefs?: Record<string, any> | null,
-  rawPrefsJson?: string | null
-): Record<string, EncryptedZkBackupPayload> {
-  let source: Record<string, any> | null = prefs && typeof prefs === 'object' ? prefs : null;
-  if ((!source || !source.encryptedZkBackupsByIdentity) && rawPrefsJson) {
-    try {
-      const parsed = JSON.parse(rawPrefsJson);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        source = parsed as Record<string, any>;
-      }
-    } catch {
-      // ignore invalid JSON
-    }
-  }
-  const rawMap = source?.encryptedZkBackupsByIdentity;
-  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
-    return {};
-  }
-  return { ...(rawMap as Record<string, EncryptedZkBackupPayload>) };
-}
-
-export function hasEncryptedBackupForVault(
-  prefs?: Record<string, any> | null,
-  rawPrefsJson?: string | null,
-  identityHashHex?: string | null,
-  identityId?: string | null
-): boolean {
-  const backups = extractEncryptedZkBackupsMap(prefs, rawPrefsJson);
-  const entries = Object.entries(backups);
-  if (entries.length === 0) return false;
-  if (identityHashHex && identityHashHex.trim()) {
-    const targetHash = normalizeHexWithPrefix(identityHashHex);
-    for (const [key, value] of entries) {
-      if (normalizeHexWithPrefix(key) === targetHash) return true;
-      if (value?.identityHashHex && normalizeHexWithPrefix(value.identityHashHex) === targetHash) {
-        return true;
-      }
-    }
-  }
-  if (identityId && identityId.trim()) {
-    const targetId = identityId.trim().toLowerCase();
-    for (const [, value] of entries) {
-      if (value?.identityId && value.identityId.trim().toLowerCase() === targetId) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * Persists a browser-encrypted `iwallet-zk-backup-v1` envelope inside
- * `user_records.preferences_json.encryptedZkBackupsByIdentity` after validating that no
- * plaintext ZK secrets are present and the envelope matches the active vault.
- */
-export async function saveEncryptedZkCloudBackup(rawBackup: unknown): Promise<{
-  identityId: string;
-  identityHashHex: string;
-  aadScope: string | null;
-  iterations: number;
-  exportedAt: string;
-}> {
-  const ctx = await requireVerifiedOwnedAccount();
-  const expectedIdentityHash =
-    (ctx.agentRow as any)?.identity_hash_hex ||
-    (ctx.onChain as any)?.identityHashHex ||
-    null;
-
-  const validated = validateEncryptedZkBackupPayload(rawBackup, expectedIdentityHash);
-  if (normalizeHexWithPrefix(validated.passkeyAddress) !== normalizeHexWithPrefix(ctx.passkeyOwner)) {
-    throw new Error(
-      `ENCRYPTED_BACKUP_OWNER_MISMATCH: Backup passkeyAddress ${validated.passkeyAddress} does not match vault owner ${ctx.passkeyOwner}.`
-    );
-  }
-
-  const normalizedBackup: EncryptedZkBackupPayload = {
-    ...validated,
-    identityId: validated.identityId || ctx.identityId,
-  };
-
-  const existingBackups = extractEncryptedZkBackupsMap(ctx.prefs, ctx.userRec?.preferences_json);
-  const nextBackups: Record<string, EncryptedZkBackupPayload> = {
-    ...existingBackups,
-    [normalizedBackup.identityHashHex]: normalizedBackup,
-  };
-
-  await saveUserRecordForLifecycle({
-    userAddress: ctx.passkeyOwner,
-    gmailEmail: ctx.user.gmail || null,
-    iwalletIdentityId: ctx.identityId,
-    preferencesJson: JSON.stringify({
-      encryptedZkBackupsByIdentity: nextBackups,
-    }),
-  });
-
-  return {
-    identityId: ctx.identityId,
-    identityHashHex: normalizedBackup.identityHashHex,
-    aadScope: normalizedBackup.aadScope || null,
-    iterations: normalizedBackup.iterations,
-    exportedAt: normalizedBackup.exportedAt,
-  };
-}
-
-/**
- * Returns only the authenticated owner's AES-256-GCM ciphertext backup envelope (if stored).
- */
-export async function getEncryptedZkCloudBackup(identityHashHexParam?: string | null): Promise<{
-  found: boolean;
-  backup: EncryptedZkBackupPayload | null;
-}> {
-  const ctx = await requireVerifiedOwnedAccount();
-  const backups = extractEncryptedZkBackupsMap(ctx.prefs, ctx.userRec?.preferences_json);
-  const entries = Object.entries(backups);
-  if (entries.length === 0) {
-    return { found: false, backup: null };
-  }
-
-  const targetHashRaw =
-    identityHashHexParam && identityHashHexParam.trim()
-      ? identityHashHexParam.trim()
-      : (ctx.agentRow as any)?.identity_hash_hex ||
-        (ctx.onChain as any)?.identityHashHex ||
-        null;
-
-  let candidate: unknown = null;
-  if (targetHashRaw) {
-    const normalizedTarget = normalizeHexWithPrefix(targetHashRaw);
-    for (const [key, val] of entries) {
-      if (
-        normalizeHexWithPrefix(key) === normalizedTarget ||
-        (val?.identityHashHex && normalizeHexWithPrefix(val.identityHashHex) === normalizedTarget)
-      ) {
-        candidate = val;
-        break;
-      }
-    }
-  }
-
-  if (!candidate) {
-    const targetId = ctx.identityId.trim().toLowerCase();
-    for (const [, val] of entries) {
-      if (val?.identityId && val.identityId.trim().toLowerCase() === targetId) {
-        candidate = val;
-        break;
-      }
-    }
-  }
-
-  if (!candidate) {
-    return { found: false, backup: null };
-  }
-
-  const validated = validateEncryptedZkBackupPayload(candidate);
-  return { found: true, backup: validated };
+function normalizeHexWithPrefix(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.startsWith('0x') ? trimmed : `0x${trimmed}`;
 }
 
 /**
@@ -1582,5 +1426,204 @@ export async function migrateVaultOffSealToAes(params: {
     agentCallName: ctx.userRec?.agent_call_name || ctx.agentRow?.agent_call_name || null,
     wipedServerSealBlob: hadSealedBlob,
     oneTimeExport,
+  };
+}
+
+function parseValidatedNewIdentityCommitment(params: {
+  identityHashHex?: string;
+  identityHashLeHex?: string;
+  identityHashDec?: string;
+}): {
+  identityHashHex: string;
+  identityHashLeHex: string;
+  identityHashDec: string;
+  identityHashBytes: Buffer;
+} {
+  const rawLe = String(params.identityHashLeHex || params.identityHashHex || '')
+    .trim()
+    .replace(/^0x/i, '')
+    .toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(rawLe)) {
+    throw new Error(
+      'INVALID_IDENTITY_HASH: New ZK commitment must be a 32-byte (64-char hex) Poseidon hash.'
+    );
+  }
+  const identityHashBytes = Buffer.from(rawLe, 'hex');
+  const identityHashHex = `0x${rawLe}`;
+  if (params.identityHashHex) {
+    const providedHex = normalizeHexWithPrefix(params.identityHashHex);
+    if (providedHex !== identityHashHex) {
+      throw new Error('INVALID_IDENTITY_HASH: identityHashHex does not match identityHashLeHex.');
+    }
+  }
+
+  let derivedDec = 0n;
+  for (let i = identityHashBytes.length - 1; i >= 0; i--) {
+    derivedDec = (derivedDec << 8n) | BigInt(identityHashBytes[i]!);
+  }
+  if (derivedDec === 0n) {
+    throw new Error('INVALID_IDENTITY_HASH: New ZK commitment cannot be all zeros.');
+  }
+
+  if (params.identityHashDec !== undefined && String(params.identityHashDec).trim()) {
+    let providedDec: bigint;
+    try {
+      providedDec = BigInt(String(params.identityHashDec).trim());
+    } catch {
+      throw new Error('INVALID_IDENTITY_HASH: identityHashDec must be a valid decimal integer.');
+    }
+    if (providedDec !== derivedDec) {
+      throw new Error(
+        'INVALID_IDENTITY_HASH: identityHashDec does not match little-endian identityHashLeHex.'
+      );
+    }
+  }
+
+  return {
+    identityHashHex,
+    identityHashLeHex: rawLe,
+    identityHashDec: derivedDec.toString(),
+    identityHashBytes,
+  };
+}
+
+/**
+ * Prepares a Gas-Station-sponsored PTB calling `prototype::rotate_identity_hash_v6` so the
+ * Passkey owner can reset/rotate their vault's ZK identity commitment in place without creating
+ * a new vault or losing balances / SuiNS handle.
+ */
+export async function prepareIWalletZkKeyReset(params: {
+  identityHashHex?: string;
+  identityHashLeHex?: string;
+  identityHashDec?: string;
+}) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const commitment = parseValidatedNewIdentityCommitment(params);
+  const oldIdentityHashHex = normalizeHexWithPrefix(
+    ctx.onChain.identityHashHex || ctx.agentRow?.identity_hash_hex || ''
+  );
+  if (oldIdentityHashHex === commitment.identityHashHex) {
+    throw new Error(
+      'IDENTITY_HASH_UNCHANGED: Generated ZK key matches the vault commitment already on-chain.'
+    );
+  }
+
+  const tx = new Transaction();
+  tx.moveCall({
+    target: `${IWALLET_PACKAGE_ID}::prototype::rotate_identity_hash_v6`,
+    arguments: [
+      tx.object(ctx.identityId),
+      tx.pure.vector('u8', Array.from(commitment.identityHashBytes)),
+    ],
+  });
+
+  const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, DEFAULT_GAS_BUDGET_MIST);
+  const resetTicket = await signSponsoredTxTicket({
+    purpose: 'account_zk_key_reset',
+    ctx,
+    txBytes,
+    extraPayload: {
+      oldIdentityHashHex,
+      newIdentityHashHex: commitment.identityHashHex,
+      newIdentityHashLeHex: commitment.identityHashLeHex,
+      newIdentityHashDec: commitment.identityHashDec,
+    },
+  });
+
+  return {
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    oldIdentityHashHex,
+    newIdentityHashHex: commitment.identityHashHex,
+    newIdentityHashLeHex: commitment.identityHashLeHex,
+    newIdentityHashDec: commitment.identityHashDec,
+    resetTicket,
+    txBytesBase64: Buffer.from(txBytes).toString('base64'),
+  };
+}
+
+/**
+ * Verifies the Passkey owner's signature over the prepared `rotate_identity_hash_v6` PTB,
+ * co-signs with the Gas Station, submits on Sui Testnet, and updates DB + local cache to the
+ * new public commitment (zero ZK secrets ever touch the backend).
+ */
+export async function executeIWalletZkKeyReset(params: {
+  resetTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const { payload: p, txBytes } = await verifyAndRedeemSponsoredTxTicket({
+    ticket: params.resetTicket,
+    txBytesBase64: params.txBytesBase64,
+    passkeySignature: params.passkeySignature,
+    expectedPurpose: 'account_zk_key_reset',
+    label: 'ZK key reset',
+    ctx,
+  });
+
+  const res = await submitUserSponsoredTransaction(txBytes, params.passkeySignature);
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `ZK key reset failed on-chain: ${res.FailedTransaction.status.error?.message || 'unknown error'}`
+    );
+  }
+  await client.waitForTransaction({ result: res });
+  const digest = res.Transaction.digest;
+
+  const newIdentityHashHex = normalizeHexWithPrefix(String(p.newIdentityHashHex || ''));
+  const newIdentityHashLeHex = String(p.newIdentityHashLeHex || newIdentityHashHex.replace(/^0x/i, ''))
+    .trim()
+    .toLowerCase();
+  const newIdentityHashDec = String(p.newIdentityHashDec || '').trim();
+  const oldIdentityHashHex = String(p.oldIdentityHashHex || '').trim().toLowerCase();
+
+  await Promise.all([
+    updateIWalletAgentIdentityHashInDb({
+      identityId: ctx.identityId,
+      identityHashHex: newIdentityHashHex,
+      identityHashDec: newIdentityHashDec,
+      identityHashLe: newIdentityHashLeHex,
+      txDigest: digest,
+    }),
+    saveUserRecordToDb({
+      userAddress: ctx.passkeyOwner,
+      gmailEmail: ctx.user.gmail || null,
+      iwalletIdentityId: ctx.identityId,
+      gasStationTxDigest: digest,
+      preferencesJson: JSON.stringify({
+        ...ctx.prefs,
+        custodyMode: 'user-machine',
+      }),
+    }),
+  ]);
+
+  clearLocalAgentSealedCredentials(ctx.identityId);
+  if (ctx.agentRow?.agent_name) {
+    clearLocalAgentSealedCredentials(ctx.agentRow.agent_name);
+  }
+  if (ctx.onChain.storedAgent) {
+    const { sealed_credentials: _removedSeal, ...restStored } = ctx.onChain.storedAgent;
+    saveIWalletAgent({
+      ...restStored,
+      identity_hash: newIdentityHashDec,
+      identity_hash_hex: newIdentityHashHex,
+      identity_hash_le: newIdentityHashLeHex,
+      custody_mode: 'user-machine',
+      updated_at: nowIsoLifecycle(),
+    });
+  }
+
+  return {
+    digest,
+    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    oldIdentityHashHex,
+    identityHashHex: newIdentityHashHex,
+    identityHashLeHex: newIdentityHashLeHex,
+    identityHashDec: newIdentityHashDec,
+    custodyMode: 'user-machine' as const,
+    requiresClientZkProof: true,
   };
 }

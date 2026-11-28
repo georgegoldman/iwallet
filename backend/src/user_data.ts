@@ -87,6 +87,9 @@ export function mergePreferencesJson(
 ): string | null {
   const existingObj = safeParseJsonObject(existingRaw);
   const incomingObj = safeParseJsonObject(incomingRaw);
+  // Strict client-only ZK key policy: never retain or accept server-stored ZK backup blobs
+  delete existingObj.encryptedZkBackupsByIdentity;
+  delete incomingObj.encryptedZkBackupsByIdentity;
   const hasExisting = Object.keys(existingObj).length > 0;
   const hasIncoming = Object.keys(incomingObj).length > 0;
   if (!hasExisting && !hasIncoming) return null;
@@ -97,6 +100,7 @@ export function mergePreferencesJson(
     ...existingObj,
     ...incomingObj,
   };
+  delete merged.encryptedZkBackupsByIdentity;
   if (
     existingObj.voicePersona &&
     typeof existingObj.voicePersona === 'object' &&

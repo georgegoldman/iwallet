@@ -8,8 +8,10 @@ mkdir -p "$STATE_DIR"
 
 BACKEND_PID_FILE="$STATE_DIR/backend.pid"
 FRONTEND_PID_FILE="$STATE_DIR/frontend.pid"
+SIGNER_PID_FILE="$STATE_DIR/local-signer.pid"
 BACKEND_LOG="$STATE_DIR/backend.log"
 FRONTEND_LOG="$STATE_DIR/frontend.log"
+SIGNER_LOG="$STATE_DIR/local-signer.log"
 
 MODE="foreground"
 FORCE_KILL=0
@@ -60,19 +62,32 @@ kill_pid_group() {
 stop_servers() {
   kill_pid_group "$FRONTEND_PID_FILE"
   kill_pid_group "$BACKEND_PID_FILE"
+  kill_pid_group "$SIGNER_PID_FILE"
   if [[ "${FORCE_KILL:-0}" == "1" ]] && command -v fuser >/dev/null 2>&1; then
     fuser -k -TERM 3000/tcp >/dev/null 2>&1 || true
     fuser -k -TERM 3001/tcp >/dev/null 2>&1 || true
+    fuser -k -TERM 4789/tcp >/dev/null 2>&1 || true
   fi
-  echo "Stopped managed local iWallet backend (:3001) and frontend (:3000)."
+  echo "Stopped managed local iWallet backend (:3001), frontend (:3000), and local machine signer (:4789)."
 }
 
 check_status() {
-  local b_http f_http users_json
+  local b_http f_http s_http users_json signer_json
   b_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
   f_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
+  s_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4789/health || echo 000)"
   echo "Backend  http://127.0.0.1:3001/health -> HTTP $b_http (log: $BACKEND_LOG)"
   echo "Frontend http://127.0.0.1:3000        -> HTTP $f_http (log: $FRONTEND_LOG)"
+  echo "Signer   http://127.0.0.1:4789/health -> HTTP $s_http (log: $SIGNER_LOG)"
+  if [[ "$s_http" == "200" ]]; then
+    signer_json="$(curl -sf http://127.0.0.1:4789/health || true)"
+    if [[ -n "$signer_json" ]]; then
+      node -e "
+        const d = JSON.parse(process.argv[1]);
+        console.log('Machine ZK Vault:', d.vaultDir, '-> keys:', d.keyCount);
+      " "$signer_json" 2>/dev/null || true
+    fi
+  fi
   if [[ "$b_http" == "200" ]]; then
     users_json="$(curl -sf http://127.0.0.1:3001/api/platform-users || true)"
     if [[ -n "$users_json" ]]; then
@@ -83,7 +98,7 @@ check_status() {
       " "$users_json" 2>/dev/null || echo "Platform users payload received."
     fi
   fi
-  [[ "$b_http" == "200" && "$f_http" == "200" ]]
+  [[ "$b_http" == "200" && "$f_http" == "200" && "$s_http" == "200" ]]
 }
 
 if [[ "$MODE" == "stop" ]]; then
@@ -130,6 +145,15 @@ else
   echo $! > "$FRONTEND_PID_FILE"
 fi
 
+existing_s_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4789/health || echo 000)"
+if [[ "$existing_s_http" == "200" ]]; then
+  echo "Reusing existing healthy iWallet local machine signer on http://127.0.0.1:4789 (external terminal)."
+else
+  echo "Starting local machine ZK signer (http://127.0.0.1:4789 -> ~/.iwallet/zk-keys/)..."
+  setsid pnpm --dir "$ROOT_DIR/backend" run signer </dev/null >"$SIGNER_LOG" 2>&1 &
+  echo $! > "$SIGNER_PID_FILE"
+fi
+
 if [[ "$MODE" == "foreground" ]]; then
   trap 'echo ""; stop_servers; exit 0' INT TERM EXIT
 fi
@@ -139,7 +163,8 @@ ready=0
 for _ in $(seq 1 90); do
   b_ok="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
   f_ok="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
-  if [[ "$b_ok" == "200" && "$f_ok" == "200" ]]; then
+  s_ok="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4789/health || echo 000)"
+  if [[ "$b_ok" == "200" && "$f_ok" == "200" && "$s_ok" == "200" ]]; then
     ready=1
     break
   fi
@@ -152,6 +177,8 @@ if [[ "$ready" -ne 1 ]]; then
   tail -n 30 "$BACKEND_LOG" >&2 || true
   echo "=== frontend ($FRONTEND_LOG) ===" >&2
   tail -n 30 "$FRONTEND_LOG" >&2 || true
+  echo "=== signer ($SIGNER_LOG) ===" >&2
+  tail -n 30 "$SIGNER_LOG" >&2 || true
   [[ "$MODE" == "foreground" ]] && exit 1
   exit 1
 fi

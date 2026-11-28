@@ -159,6 +159,7 @@ export default function SpatialConversationStage({
   renderActiveOverlayCards,
 }: SpatialConversationStageProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const overlayAnchorRef = useRef<HTMLDivElement | null>(null);
   const userScrolledUpRef = useRef(false);
   const [hoveredTurnKey, setHoveredTurnKey] = useState<string | null>(null);
   const [tappedTurnKey, setTappedTurnKey] = useState<string | null>(null);
@@ -208,10 +209,23 @@ export default function SpatialConversationStage({
     const raf = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el) return;
+      const overlayEl = overlayAnchorRef.current;
+      const topBuffer = isMobile ? 12 : 28;
+      if (hasOverlayCards && overlayEl && overlayEl.offsetHeight > el.clientHeight - topBuffer) {
+        const targetTop =
+          el.scrollTop +
+          (overlayEl.getBoundingClientRect().top - el.getBoundingClientRect().top) -
+          topBuffer;
+        el.scrollTo({
+          top: Math.max(0, targetTop),
+          behavior: 'smooth',
+        });
+        return;
+      }
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(raf);
-  }, [messages.length, aiState, isStandbyWake, hasOverlayCards]);
+  }, [messages.length, aiState, isStandbyWake, hasOverlayCards, isMobile]);
 
   useEffect(() => {
     scrollToLatestSmooth();
@@ -344,15 +358,24 @@ export default function SpatialConversationStage({
           overflowX: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          padding: isMobile ? '18px 6px 14px' : '24px 14px 18px',
+          padding: isMobile ? '12px 6px 14px' : '24px 14px 18px',
           boxSizing: 'border-box',
+          scrollPaddingTop: isMobile ? 12 : 32,
           opacity: isStageActive ? 1 : 0,
           pointerEvents: isStageActive ? 'auto' : 'none',
           transition: 'opacity 0.35s ease',
           maskImage:
-            'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
+            isMobile && hasOverlayCards
+              ? 'none'
+              : isMobile
+                ? 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.75) 10px, #000 20px, #000 100%)'
+                : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
           WebkitMaskImage:
-            'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
+            isMobile && hasOverlayCards
+              ? 'none'
+              : isMobile
+                ? 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.75) 10px, #000 20px, #000 100%)'
+                : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
         }}
       >
         <div
@@ -904,6 +927,7 @@ export default function SpatialConversationStage({
           {/* ACTIVE CONFIRMATION / ZK PROOF OVERLAY CARDS ANCHORED ON THE LEFT END */}
           {hasOverlayCards && renderActiveOverlayCards && (
             <div
+              ref={overlayAnchorRef}
               style={{
                 alignSelf: 'flex-start',
                 width: '100%',

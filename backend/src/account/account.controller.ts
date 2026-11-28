@@ -25,16 +25,15 @@ import {
   deleteIWalletAgentForUser,
   executeIWalletOwnerSweep,
   executeIWalletPolicyBudgetUpdate,
-  getEncryptedZkCloudBackup,
+  executeIWalletZkKeyReset,
   getLiveVaultNonZeroHoldings,
-  hasEncryptedBackupForVault,
   issueAccountPasskeyChallenge,
   migrateVaultOffSealToAes,
   prepareIWalletOwnerSweep,
   prepareIWalletPolicyBudgetUpdate,
+  prepareIWalletZkKeyReset,
   renameIWalletUsernameForUser,
   requireVerifiedOwnedAccount,
-  saveEncryptedZkCloudBackup,
   type AccountPasskeyAction,
 } from './account-lifecycle.js';
 import { AuthService } from '../auth/auth.service.js';
@@ -185,12 +184,6 @@ export class AccountController {
                 voice.pronunciation || agentRow?.agent_pronunciation || userRec?.agent_pronunciation || null,
               hasLocalZkCustody: true,
               hasSealedSecret: Boolean(agentRow?.sealed_credentials_json),
-              hasEncryptedCloudBackup: hasEncryptedBackupForVault(
-                null,
-                userRec?.preferences_json,
-                agentRow?.identity_hash_hex,
-                agentRow?.identity_id || userRec?.iwallet_identity_id
-              ),
               gasStationTxDigest: agentRow?.tx_digest || userRec?.gas_station_tx_digest || null,
             },
           };
@@ -968,35 +961,6 @@ export class AccountController {
   }
 
   /**
-   * Stores an AES-256-GCM encrypted backup envelope (`iwallet-zk-backup-v1`) in Supabase
-   * `user_records.preferences_json.encryptedZkBackupsByIdentity` (ciphertext-only, zero plaintext).
-   */
-  @Post('account/zk-backup')
-  @HttpCode(200)
-  async saveZkCloudBackup(@Body() body: Record<string, any>) {
-    try {
-      const payload = body?.backup ?? body;
-      const saved = await saveEncryptedZkCloudBackup(payload);
-      return { ok: true, ...saved };
-    } catch (err) {
-      this.toBadRequest(err);
-    }
-  }
-
-  /**
-   * Returns the authenticated user's AES-256-GCM ciphertext backup envelope for the active vault.
-   */
-  @Get('account/zk-backup')
-  async getZkCloudBackup(@Query('identityHashHex') identityHashHex?: string) {
-    try {
-      const result = await getEncryptedZkCloudBackup(identityHashHex || null);
-      return { ok: true, ...result };
-    } catch (err) {
-      this.toBadRequest(err);
-    }
-  }
-
-  /**
    * Passkey-verified migration from Mysten Seal (`agent-seal`) to device-only AES-256-GCM
    * (`user-machine`). Optionally returns a one-time decrypted secret so the browser can
    * immediately encrypt it with the user's passphrase before wiping `sealed_credentials_json`.
@@ -1042,6 +1006,95 @@ export class AccountController {
         passkeyAddress: migrated.passkeyAddress,
         session: refreshedSession,
       };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Prepares a Passkey-signed, Gas-Station-sponsored PTB calling `prototype::rotate_identity_hash_v6`
+   * to rotate the vault's on-chain ZK identity commitment in place (zero ZK secrets touch the server).
+   */
+  @Post('account/zk-key/reset/prepare')
+  @HttpCode(200)
+  async prepareZkKeyReset(@Body() body: Record<string, any>) {
+    try {
+      if (body?.zkSecret || body?.zk_secret || body?.salt || body?.w) {
+        throw new Error(
+          'USER_MACHINE_SECRET_VIOLATION: Never send Poseidon secrets (zk_secret, salt, w) to the backend.'
+        );
+      }
+      const res = await prepareIWalletZkKeyReset({
+        identityHashHex: body?.identityHashHex ? String(body.identityHashHex) : undefined,
+        identityHashLeHex: body?.identityHashLeHex ? String(body.identityHashLeHex) : undefined,
+        identityHashDec: body?.identityHashDec ? String(body.identityHashDec) : undefined,
+      });
+      return { ok: true, ...res };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Verifies the Passkey owner's signature over the prepared `rotate_identity_hash_v6` PTB,
+   * co-signs with the Gas Station, submits on Sui Testnet, and returns a confirmed receipt.
+   */
+  @Post('account/zk-key/reset/execute')
+  @HttpCode(200)
+  async executeZkKeyReset(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const resetTicket = String(body?.resetTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!resetTicket || !txBytesBase64 || !passkeySignature) {
+        throw new Error('Missing resetTicket, txBytesBase64, or passkeySignature.');
+      }
+
+      const res = await executeIWalletZkKeyReset({
+        resetTicket,
+        txBytesBase64,
+        passkeySignature,
+      });
+      this.auth.invalidateUserResolutionCache(user.gmail);
+
+      const receipt: ExecutionReceipt = {
+        type: 'POLICY',
+        title: `ZK Signing Key Rotated On-Chain`,
+        subtitle: `Passkey Signed • Gas-Station Sponsored • prototype::rotate_identity_hash_v6`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        summarySteps: [
+          `Verified Passkey owner signature (${res.passkeyAddress.slice(0, 8)}...${res.passkeyAddress.slice(-4)})`,
+          `Rotated IIdentityV2.identity_hash in place on Sui Testnet`,
+          `Preserved vault address, balances, spending caps, and .iwallet.sui handle; previous ZK key permanently revoked`,
+        ],
+        metrics: [
+          { label: 'New Commitment', value: `${res.identityHashHex.slice(0, 10)}...${res.identityHashHex.slice(-6)}` },
+          { label: 'Custody Mode', value: 'Device-Only (Zero Server Secret)' },
+          { label: 'Vault Kept', value: `${res.identityId.slice(0, 8)}...${res.identityId.slice(-4)}` },
+        ],
+        transactions: [
+          {
+            label: 'Rotate ZK Identity Hash Tx',
+            digest: res.digest,
+            suiscanUrl: res.suiscanUrl,
+          },
+        ],
+        objects: [
+          {
+            label: 'Agent IIdentityV2',
+            id: res.identityId,
+            suiscanUrl: `https://suiscan.xyz/testnet/object/${res.identityId}`,
+          },
+        ],
+      };
+
+      return { ok: true, ...res, receipt };
     } catch (err) {
       this.toBadRequest(err);
     }

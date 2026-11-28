@@ -116,7 +116,6 @@ export interface GoogleAuthSession {
   suinsTxDigest?: string | null;
   custodyMode?: 'user-machine' | 'agent-seal' | 'local-cli' | 'legacy-server' | null;
   requiresClientZkProof?: boolean;
-  hasEncryptedCloudBackup?: boolean;
   activePolicy?: ActivePolicySummary | null;
   onChainVerified?: boolean;
   agentCallName?: string | null;
@@ -522,7 +521,6 @@ export function getStoredGoogleSession(): GoogleAuthSession | null {
     suinsTxDigest: scopedSuins ? safeProfile?.suinsTxDigest || null : null,
     custodyMode: hasVerifiedVault ? safeProfile?.custodyMode || null : null,
     requiresClientZkProof: hasVerifiedVault ? Boolean(safeProfile?.requiresClientZkProof) : false,
-    hasEncryptedCloudBackup: hasVerifiedVault ? Boolean(safeProfile?.hasEncryptedCloudBackup) : false,
     activePolicy: hasVerifiedVault ? activePolicy : null,
     onChainVerified: Boolean(hasVerifiedVault && onChainVerified),
     agentCallName: hasVerifiedVault ? safeProfile?.agentCallName || null : null,
@@ -580,7 +578,6 @@ export function saveGoogleSession(session: GoogleAuthSession): void {
     suinsTxDigest: session.suinsTxDigest || null,
     custodyMode: session.custodyMode || null,
     requiresClientZkProof,
-    hasEncryptedCloudBackup: Boolean(session.hasEncryptedCloudBackup),
     activePolicy: session.activePolicy || null,
     onChainVerified: session.onChainVerified,
     agentCallName: session.agentCallName?.trim() || null,
@@ -1098,7 +1095,6 @@ export async function processGoogleOAuthCallbackHash(hashString?: string) {
               checkData.account.requiresClientZkProof ??
                 checkData.account.custodyMode === 'user-machine'
             ),
-            hasEncryptedCloudBackup: Boolean(checkData.account.hasEncryptedCloudBackup),
             activePolicy: chainCheck?.activePolicy || checkData.account.activePolicy || null,
             onChainVerified: true,
             agentCallName: checkData.account.agentCallName || null,
@@ -1621,6 +1617,93 @@ export async function executePolicyBudgetUpdate(params: {
   return data;
 }
 
+export async function prepareZkKeyReset(commitment: {
+  identityHashHex: string;
+  identityHashLeHex: string;
+  identityHashDec: string;
+}): Promise<{
+  identityId: string;
+  passkeyAddress: string;
+  oldIdentityHashHex: string;
+  newIdentityHashHex: string;
+  newIdentityHashLeHex: string;
+  newIdentityHashDec: string;
+  resetTicket: string;
+  txBytesBase64: string;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/zk-key/reset/prepare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      identityHashHex: commitment.identityHashHex,
+      identityHashLeHex: commitment.identityHashLeHex,
+      identityHashDec: commitment.identityHashDec,
+    }),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare ZK key reset');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to prepare Passkey ZK key reset transaction');
+  }
+  return data;
+}
+
+export async function executeZkKeyReset(params: {
+  resetTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}): Promise<{
+  digest: string;
+  suiscanUrl: string;
+  identityId: string;
+  passkeyAddress: string;
+  oldIdentityHashHex: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  identityHashDec: string;
+  custodyMode: 'user-machine';
+  requiresClientZkProof: true;
+  receipt: any;
+  session: GoogleAuthSession | null;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/zk-key/reset/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute ZK key reset');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to rotate ZK signing key on-chain');
+  }
+
+  const existing = getStoredGoogleSession();
+  let nextSession: GoogleAuthSession | null = existing;
+  if (existing) {
+    nextSession = {
+      ...existing,
+      iwalletIdentityHashHex: data.identityHashHex || existing.iwalletIdentityHashHex || null,
+      custodyMode: 'user-machine',
+      requiresClientZkProof: true,
+      gasStationTxDigest: data.digest || existing.gasStationTxDigest || null,
+    };
+    saveGoogleSession(nextSession);
+  }
+
+  return {
+    digest: String(data.digest || ''),
+    suiscanUrl: String(data.suiscanUrl || ''),
+    identityId: String(data.identityId || ''),
+    passkeyAddress: String(data.passkeyAddress || ''),
+    oldIdentityHashHex: String(data.oldIdentityHashHex || ''),
+    identityHashHex: String(data.identityHashHex || ''),
+    identityHashLeHex: String(data.identityHashLeHex || ''),
+    identityHashDec: String(data.identityHashDec || ''),
+    custodyMode: 'user-machine',
+    requiresClientZkProof: true,
+    receipt: data.receipt,
+    session: nextSession,
+  };
+}
+
 export async function renameAgentUsernameWithPasskey(params: {
   newName: string;
   agentPronunciation?: string;
@@ -1960,89 +2043,6 @@ export async function fetchAccountHistory(params?: {
     throw new Error('Invalid history response payload');
   }
   return normalized;
-}
-
-
-/**
- * Stores an AES-256-GCM encrypted key backup envelope in the authenticated user's
- * Supabase `user_records.preferences_json.encryptedZkBackupsByIdentity`.
- */
-export async function saveEncryptedCloudZkBackup(backup: {
-  format: 'iwallet-zk-backup-v1';
-  passkeyAddress: string;
-  identityId: string | null;
-  identityHashHex: string;
-  kdf: 'PBKDF2-SHA256';
-  iterations: number;
-  saltHex: string;
-  ivHex: string;
-  ciphertextHex: string;
-  exportedAt: string;
-  aadScope?: 'identityHashHex:v1';
-}): Promise<{
-  identityId: string;
-  identityHashHex: string;
-  aadScope: string | null;
-  iterations: number;
-  exportedAt: string;
-}> {
-  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/zk-backup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ backup }),
-  });
-  const data = await parseApiJsonResponse(res, 'save encrypted cloud backup');
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Failed to save encrypted recovery backup');
-  }
-  const existing = getStoredGoogleSession();
-  if (existing) {
-    saveGoogleSession({ ...existing, hasEncryptedCloudBackup: true });
-  }
-  return {
-    identityId: String(data.identityId || ''),
-    identityHashHex: String(data.identityHashHex || backup.identityHashHex),
-    aadScope: data.aadScope || null,
-    iterations: Number(data.iterations || backup.iterations),
-    exportedAt: String(data.exportedAt || backup.exportedAt),
-  };
-}
-
-/**
- * Fetches the authenticated user's AES-256-GCM ciphertext backup envelope (if stored)
- * for client-side decryption inside the browser.
- */
-export async function fetchEncryptedCloudZkBackup(identityHashHex?: string | null): Promise<{
-  found: boolean;
-  backup: {
-    format: 'iwallet-zk-backup-v1';
-    passkeyAddress: string;
-    identityId: string | null;
-    identityHashHex: string;
-    kdf: 'PBKDF2-SHA256';
-    iterations: number;
-    saltHex: string;
-    ivHex: string;
-    ciphertextHex: string;
-    exportedAt: string;
-    aadScope?: 'identityHashHex:v1';
-  } | null;
-}> {
-  const qs =
-    identityHashHex && identityHashHex.trim()
-      ? `?identityHashHex=${encodeURIComponent(identityHashHex.trim())}`
-      : '';
-  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/zk-backup${qs}`, {
-    cache: 'no-store',
-  });
-  const data = await parseApiJsonResponse(res, 'fetch encrypted cloud backup');
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Failed to check encrypted recovery backup');
-  }
-  return {
-    found: Boolean(data.found && data.backup),
-    backup: data.backup || null,
-  };
 }
 
 /**

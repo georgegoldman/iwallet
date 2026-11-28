@@ -3,18 +3,39 @@
 import { bcs } from '@mysten/sui/bcs';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import {
+  type DirectZkSecretExportFile,
   type EncryptedZkBackupFile,
+  type ParsedZkKeyImport,
+  DIRECT_SECRET_CODE_PREFIX,
   ENCRYPTED_BACKUP_CODE_PREFIX,
   parseEncryptedBackupInput,
+  parseZkKeyImportInput,
+  serializeDirectZkSecretCode,
   serializeEncryptedBackupCode,
+  validateDirectZkSecretPayload,
   validateEncryptedBackupPayload,
 } from './zkBackupCodec';
+import {
+  exportSecretFromLocalMachineSigner,
+  probeLocalMachineSigner,
+  proveIntentWithLocalMachineSigner,
+  storeSecretInLocalMachineSigner,
+  type LocalMachineSignerStatus,
+} from './localSignerClient';
 
 export {
+  type DirectZkSecretExportFile,
   type EncryptedZkBackupFile,
+  type LocalMachineSignerStatus,
+  type ParsedZkKeyImport,
+  DIRECT_SECRET_CODE_PREFIX,
   ENCRYPTED_BACKUP_CODE_PREFIX,
   parseEncryptedBackupInput,
+  parseZkKeyImportInput,
+  probeLocalMachineSigner,
+  serializeDirectZkSecretCode,
   serializeEncryptedBackupCode,
+  validateDirectZkSecretPayload,
   validateEncryptedBackupPayload,
 };
 
@@ -407,12 +428,43 @@ interface StoredEncryptedRecord {
   updatedAt: string;
 }
 
-export async function saveLocalZkSecret(record: LocalZkSecretRecord): Promise<void> {
+function normalizeCommitmentHexClient(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const clean = raw.trim().replace(/^0x/i, '').toLowerCase();
+  if (!clean) return null;
+  return `0x${clean}`;
+}
+
+function idbGetAll<T = unknown>(db: IDBDatabase, store: string): Promise<T[]> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).getAll();
+    req.onsuccess = () => resolve((req.result as T[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveLocalZkSecret(
+  record: LocalZkSecretRecord,
+  options?: { mirrorToMachineSigner?: boolean }
+): Promise<void> {
+  const normalizedHash =
+    normalizeCommitmentHexClient(record.identityHashHex) || record.identityHashHex.toLowerCase();
+  const normalizedRecord: LocalZkSecretRecord = {
+    ...record,
+    identityHashHex: normalizedHash,
+    identityHashLeHex: (record.identityHashLeHex || normalizedHash.replace(/^0x/i, ''))
+      .replace(/^0x/i, '')
+      .toLowerCase(),
+    passkeyAddress: (record.passkeyAddress || '').trim().toLowerCase(),
+    identityId: record.identityId ? record.identityId.trim().toLowerCase() : null,
+  };
+
   const db = await openVaultDb();
   try {
     const key = await getOrCreateDeviceAesKey(db);
     const iv = window.crypto.getRandomValues(new Uint8Array(12));
-    const encoded = new TextEncoder().encode(JSON.stringify(record));
+    const encoded = new TextEncoder().encode(JSON.stringify(normalizedRecord));
     const cipherBuf = await window.crypto.subtle.encrypt(
       { name: 'AES-GCM', iv: toArrayBuffer(iv) },
       key,
@@ -421,20 +473,59 @@ export async function saveLocalZkSecret(record: LocalZkSecretRecord): Promise<vo
     const envelope: StoredEncryptedRecord = {
       ivHex: bytesToHex(iv),
       ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
-      identityHashHex: record.identityHashHex.toLowerCase(),
-      passkeyAddress: record.passkeyAddress.toLowerCase(),
-      identityId: record.identityId ? record.identityId.toLowerCase() : null,
+      identityHashHex: normalizedRecord.identityHashHex,
+      passkeyAddress: normalizedRecord.passkeyAddress,
+      identityId: normalizedRecord.identityId || null,
       updatedAt: new Date().toISOString(),
     };
-    await idbPut(db, STORE_VAULTS, `hash:${record.identityHashHex.toLowerCase()}`, envelope);
-    if (record.passkeyAddress) {
-      await idbPut(db, STORE_VAULTS, `owner:${record.passkeyAddress.toLowerCase()}`, envelope);
+    await idbPut(db, STORE_VAULTS, `hash:${normalizedRecord.identityHashHex}`, envelope);
+    if (normalizedRecord.passkeyAddress) {
+      await idbPut(db, STORE_VAULTS, `owner:${normalizedRecord.passkeyAddress}`, envelope);
     }
-    if (record.identityId) {
-      await idbPut(db, STORE_VAULTS, `id:${record.identityId.toLowerCase()}`, envelope);
+    if (normalizedRecord.identityId) {
+      await idbPut(db, STORE_VAULTS, `id:${normalizedRecord.identityId}`, envelope);
     }
   } finally {
     db.close();
+  }
+
+  if (options?.mirrorToMachineSigner !== false) {
+    // Best-effort mirror to the OS-level machine vault (~/.iwallet/zk-keys/) if loopback signer is running
+    void storeSecretInLocalMachineSigner({
+      format: 'iwallet-zk-secret-v1',
+      zk_secret: normalizedRecord.zk_secret,
+      salt: normalizedRecord.salt,
+      w: normalizedRecord.w,
+      identityHashHex: normalizedRecord.identityHashHex,
+      identityHashLeHex: normalizedRecord.identityHashLeHex,
+      identityHashDec: normalizedRecord.identityHashDec,
+      passkeyAddress: normalizedRecord.passkeyAddress,
+      identityId: normalizedRecord.identityId || null,
+      exportedAt: new Date().toISOString(),
+    });
+  }
+}
+
+async function decryptVaultEnvelope(
+  key: CryptoKey,
+  envelope: StoredEncryptedRecord
+): Promise<LocalZkSecretRecord | null> {
+  if (!envelope?.ciphertextHex || !envelope?.ivHex) return null;
+  try {
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(envelope.ivHex)) },
+      key,
+      toArrayBuffer(hexToBytes(envelope.ciphertextHex))
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as LocalZkSecretRecord;
+    if (!parsed?.zk_secret || !parsed?.salt || !parsed?.identityHashHex) return null;
+    return {
+      ...parsed,
+      identityHashHex:
+        normalizeCommitmentHexClient(parsed.identityHashHex) || parsed.identityHashHex.toLowerCase(),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -447,43 +538,162 @@ export async function loadLocalZkSecret(params: {
   const db = await openVaultDb().catch(() => null);
   if (!db) return null;
   try {
-    const candidates = [
-      params.identityHashHex ? `hash:${params.identityHashHex.trim().toLowerCase()}` : '',
+    const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+    if (!key) return null;
+
+    const expectedHash = normalizeCommitmentHexClient(params.identityHashHex);
+    const expectedHashNoPrefix = expectedHash ? expectedHash.replace(/^0x/i, '') : null;
+
+    const candidateKeys = [
+      expectedHash ? `hash:${expectedHash}` : '',
+      expectedHashNoPrefix ? `hash:${expectedHashNoPrefix}` : '',
       params.identityId ? `id:${params.identityId.trim().toLowerCase()}` : '',
       params.passkeyAddress ? `owner:${params.passkeyAddress.trim().toLowerCase()}` : '',
     ].filter(Boolean);
 
-    let found: StoredEncryptedRecord | undefined;
-    for (const k of candidates) {
-      const rec = await idbGet<StoredEncryptedRecord>(db, STORE_VAULTS, k);
-      if (rec?.ciphertextHex) {
-        found = rec;
-        break;
+    const triedCiphertexts = new Set<string>();
+    for (const k of candidateKeys) {
+      const env = await idbGet<StoredEncryptedRecord>(db, STORE_VAULTS, k);
+      if (!env?.ciphertextHex || triedCiphertexts.has(env.ciphertextHex)) continue;
+      triedCiphertexts.add(env.ciphertextHex);
+      const parsed = await decryptVaultEnvelope(key, env);
+      if (!parsed) continue;
+      if (!expectedHash || parsed.identityHashHex === expectedHash) {
+        return parsed;
       }
     }
-    if (!found) return null;
 
-    const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
-    if (!key) return null;
-
-    const plainBuf = await window.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(found.ivHex)) },
-      key,
-      toArrayBuffer(hexToBytes(found.ciphertextHex))
-    );
-    const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as LocalZkSecretRecord;
-    if (
-      params.identityHashHex &&
-      parsed.identityHashHex.toLowerCase() !== params.identityHashHex.trim().toLowerCase()
-    ) {
-      return null;
+    // Fallback scan across all IndexedDB vault records so an overwritten `owner:`/`id:` slot
+    // or missing `0x` prefix never hides a valid key stored in this browser origin.
+    const allEnvelopes = await idbGetAll<StoredEncryptedRecord>(db, STORE_VAULTS).catch(() => []);
+    for (const env of allEnvelopes) {
+      if (!env?.ciphertextHex || triedCiphertexts.has(env.ciphertextHex)) continue;
+      triedCiphertexts.add(env.ciphertextHex);
+      const parsed = await decryptVaultEnvelope(key, env);
+      if (!parsed) continue;
+      if (!expectedHash || parsed.identityHashHex === expectedHash) {
+        return parsed;
+      }
     }
-    return parsed;
+
+    return null;
   } catch {
     return null;
   } finally {
     db.close();
   }
+}
+
+export interface LocalZkVaultInspection {
+  origin: string;
+  hasLocalSecret: boolean;
+  activeSource: 'both' | 'machine' | 'browser' | 'none';
+  identityHashHex: string | null;
+  hasMatchingBrowserKey: boolean;
+  browserCommitments: string[];
+  machineSignerReachable: boolean;
+  hasMatchingMachineKey: boolean;
+  machineVaultDir: string | null;
+  machineCommitments: string[];
+}
+
+/**
+ * Inspects both the OS-level Machine Vault (`127.0.0.1:4789` -> `~/.iwallet/zk-keys/`)
+ * and this browser origin's WebCrypto IndexedDB vault (`iwallet-zk-vault`), returning
+ * public commitment availability and key source diagnostics (never exposes raw secrets).
+ */
+export async function inspectLocalZkVault(params: {
+  identityHashHex?: string | null;
+  passkeyAddress?: string | null;
+  identityId?: string | null;
+}): Promise<LocalZkVaultInspection> {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const expectedHash = normalizeCommitmentHexClient(params.identityHashHex);
+
+  const [browserSecret, browserCommitments, machineStatus] = await Promise.all([
+    loadLocalZkSecret(params).catch(() => null),
+    (async () => {
+      if (typeof window === 'undefined') return [] as string[];
+      const db = await openVaultDb().catch(() => null);
+      if (!db) return [] as string[];
+      try {
+        const all = await idbGetAll<StoredEncryptedRecord>(db, STORE_VAULTS).catch(() => []);
+        const uniq = new Set<string>();
+        for (const item of all) {
+          const norm = normalizeCommitmentHexClient(item?.identityHashHex);
+          if (norm) uniq.add(norm);
+        }
+        return Array.from(uniq);
+      } finally {
+        db.close();
+      }
+    })(),
+    probeLocalMachineSigner(expectedHash || params.identityHashHex || null),
+  ]);
+
+  const hasMatchingBrowserKey = Boolean(browserSecret?.zk_secret && browserSecret?.w);
+  const hasMatchingMachineKey = Boolean(
+    machineStatus.reachable &&
+      (expectedHash
+        ? machineStatus.hasMatchingKey && machineStatus.matchedCommitment === expectedHash
+        : machineStatus.hasMatchingKey)
+  );
+  const activeSource: LocalZkVaultInspection['activeSource'] =
+    hasMatchingMachineKey && hasMatchingBrowserKey
+      ? 'both'
+      : hasMatchingMachineKey
+        ? 'machine'
+        : hasMatchingBrowserKey
+          ? 'browser'
+          : 'none';
+
+  return {
+    origin,
+    hasLocalSecret: hasMatchingMachineKey || hasMatchingBrowserKey,
+    activeSource,
+    identityHashHex:
+      machineStatus.matchedCommitment || browserSecret?.identityHashHex || expectedHash || null,
+    hasMatchingBrowserKey,
+    browserCommitments,
+    machineSignerReachable: machineStatus.reachable,
+    hasMatchingMachineKey,
+    machineVaultDir: machineStatus.vaultDir,
+    machineCommitments: machineStatus.storedCommitments,
+  };
+}
+
+/**
+ * Promotes an existing Browser IndexedDB ZK key into the OS-level Machine Vault (`~/.iwallet/zk-keys/`)
+ * via the loopback signer (`127.0.0.1:4789`) so all origins (`localhost:3000`, `iwalet.vercel.app`)
+ * and browsers on this computer share it automatically.
+ */
+export async function syncBrowserKeyToMachineVault(params: {
+  identityHashHex?: string | null;
+  passkeyAddress?: string | null;
+  identityId?: string | null;
+}): Promise<{ identityHashHex: string; vaultDir: string | null }> {
+  const secret = await loadLocalZkSecret(params);
+  if (!secret) {
+    throw new Error('No browser ZK key found in this origin to sync to the machine vault.');
+  }
+  const res = await storeSecretInLocalMachineSigner({
+    format: 'iwallet-zk-secret-v1',
+    zk_secret: secret.zk_secret,
+    salt: secret.salt,
+    w: secret.w,
+    identityHashHex: secret.identityHashHex,
+    identityHashLeHex: secret.identityHashLeHex,
+    identityHashDec: secret.identityHashDec,
+    passkeyAddress: secret.passkeyAddress || params.passkeyAddress || undefined,
+    identityId: secret.identityId || params.identityId || null,
+    exportedAt: new Date().toISOString(),
+  });
+  if (!res.stored) {
+    throw new Error(
+      'Local machine signer (127.0.0.1:4789) is not reachable. Start it on this machine with `pnpm --dir backend run signer` or `./scripts/dev-local.sh`.'
+    );
+  }
+  return { identityHashHex: secret.identityHashHex, vaultDir: res.vaultDir };
 }
 
 export async function bindLocalZkSecretToIdentityId(params: {
@@ -522,6 +732,92 @@ async function deriveBackupAesKey(passphrase: string, salt: Uint8Array, iteratio
     false,
     ['encrypt', 'decrypt']
   );
+}
+
+export async function exportDirectZkSecret(params: {
+  passkeyAddress?: string | null;
+  identityHashHex?: string | null;
+  identityId?: string | null;
+}): Promise<DirectZkSecretExportFile> {
+  const secret = await loadLocalZkSecret(params);
+  if (secret) {
+    return validateDirectZkSecretPayload({
+      format: 'iwallet-zk-secret-v1',
+      zk_secret: secret.zk_secret,
+      salt: secret.salt,
+      w: secret.w,
+      identityHashHex: secret.identityHashHex,
+      identityHashLeHex: secret.identityHashLeHex,
+      identityHashDec: secret.identityHashDec,
+      passkeyAddress: secret.passkeyAddress || params.passkeyAddress || undefined,
+      identityId: secret.identityId || params.identityId || null,
+      exportedAt: new Date().toISOString(),
+    });
+  }
+
+  const normalizedHash = normalizeCommitmentHexClient(params.identityHashHex);
+  if (normalizedHash) {
+    const machineSecret = await exportSecretFromLocalMachineSigner(normalizedHash);
+    if (machineSecret) {
+      return validateDirectZkSecretPayload({
+        ...machineSecret,
+        passkeyAddress: machineSecret.passkeyAddress || params.passkeyAddress || undefined,
+        identityId: machineSecret.identityId || params.identityId || null,
+        exportedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  throw new Error('No local Poseidon ZK secret found on this device or machine vault to export.');
+}
+
+/**
+ * Verifies a passwordless exported ZK secret locally via Poseidon (`Poseidon(Poseidon(zk_secret, salt))`),
+ * checks that it matches the active vault's on-chain commitment, and saves it into WebCrypto IndexedDB.
+ */
+export async function importDirectZkSecret(
+  secret: DirectZkSecretExportFile,
+  options?: {
+    expectedIdentityHashHex?: string | null;
+    passkeyAddress?: string | null;
+    identityId?: string | null;
+  }
+): Promise<LocalZkSecretRecord> {
+  const validated = validateDirectZkSecretPayload(secret);
+  const poseidon = await getBrowserPoseidon();
+  const secretBigInt = BigInt(validated.zk_secret);
+  const saltBigInt = BigInt(validated.salt);
+
+  const wRaw = poseidon([secretBigInt, saltBigInt]);
+  const wField = poseidon.F.toObject(wRaw) as bigint;
+  const hashRaw = poseidon([wField]);
+  const identityHashField = poseidon.F.toObject(hashRaw) as bigint;
+  const identityHashLE = fieldToBytes32LE(identityHashField);
+  const identityHashLeHex = bytesToHex(identityHashLE);
+  const identityHashHex = '0x' + identityHashLeHex;
+  const identityHashDec = identityHashField.toString();
+
+  const expectedNormalized = options?.expectedIdentityHashHex?.trim().toLowerCase();
+  if (expectedNormalized && identityHashHex.toLowerCase() !== expectedNormalized) {
+    throw new Error(
+      `ZK secret mismatch: this key belongs to commitment ${identityHashHex.slice(0, 12)}..., not your active vault (${expectedNormalized.slice(0, 12)}...).`
+    );
+  }
+
+  const record: LocalZkSecretRecord = {
+    version: 1,
+    zk_secret: secretBigInt.toString(),
+    salt: saltBigInt.toString(),
+    w: wField.toString(),
+    identityHashHex,
+    identityHashLeHex,
+    identityHashDec,
+    passkeyAddress: (options?.passkeyAddress || validated.passkeyAddress || '').trim().toLowerCase(),
+    identityId: (options?.identityId || validated.identityId || null)?.trim().toLowerCase() || null,
+    createdAt: new Date().toISOString(),
+  };
+  await saveLocalZkSecret(record);
+  return record;
 }
 
 export async function exportEncryptedKeyBackup(params: {
@@ -649,6 +945,27 @@ export async function provePendingZkIntentOnDevice(params: {
     );
   }
 
+  // 1. Prefer the OS-level Machine Vault signer (127.0.0.1:4789 -> ~/.iwallet/zk-keys/) if available
+  // so raw zk_secret/salt stay strictly on disk and work across localhost + iwalet.vercel.app.
+  const machineProbe = await probeLocalMachineSigner(intent.identityHashHex);
+  if (machineProbe.reachable && machineProbe.hasMatchingKey) {
+    const machineProof = await proveIntentWithLocalMachineSigner({
+      intentToken: intent.intentToken,
+      identityHashHex: intent.identityHashHex,
+      nonceHex: intent.nonceHex,
+      amountBase: intent.amountBase,
+      recipient: intent.recipient,
+      intentHashHex: intent.intentHashHex,
+    });
+    return {
+      intentToken: machineProof.intentToken,
+      nonceHex: machineProof.nonceHex,
+      proofBytesHex: machineProof.proofBytesHex,
+      publicInputsBytesHex: machineProof.publicInputsBytesHex,
+    };
+  }
+
+  // 2. Fallback to browser WebCrypto IndexedDB + client WASM Groth16 proving (mobile & remote browsers)
   const localSecret = await loadLocalZkSecret({
     identityHashHex: intent.identityHashHex,
     identityId: intent.identityId,
@@ -656,7 +973,7 @@ export async function provePendingZkIntentOnDevice(params: {
   });
   if (!localSecret) {
     throw new Error(
-      `No Poseidon secret stored on this device for identity commitment ${intent.identityHashHex.slice(0, 12)}... Import your .iwallet-key.json backup or create a fresh device-custodial vault.`
+      `No ZK key is loaded on this machine or browser for identity ${intent.identityHashHex.slice(0, 12)}... Export your ZK secret from Settings → Security on your original device and import it here — or reset your ZK key with your Passkey in Settings → Security.`
     );
   }
 

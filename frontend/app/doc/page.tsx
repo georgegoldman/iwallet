@@ -964,56 +964,73 @@ export default function DocumentationPage() {
             </div>
             <div className="doc-section-body">
               <p>
-                <span className="doc-code">.iwallet-key.json</span> is a passphrase-encrypted
-                client-side recovery file (<span className="doc-code">iwallet-zk-backup-v1</span>)
-                protected locally with <strong>PBKDF2-SHA256</strong> (210,000 iterations) and{' '}
-                <strong>AES-256-GCM</strong>.
+                <span className="doc-code">.iwallet-key.json</span> is a direct client-only ZK
+                secret export (<span className="doc-code">iwallet-zk-secret-v1</span>) — or compact{' '}
+                <span className="doc-code">iwallet-secret-v1:...</span> string — with{' '}
+                <strong>no export passphrase or mnemonic required</strong>. Inside each browser,
+                your secret is wrapped at rest by an origin-bound WebCrypto{' '}
+                <strong>AES-256-GCM</strong> key inside IndexedDB.
               </p>
 
               <div className="doc-callout doc-callout-safe">
-                <strong>Is .iwallet-key.json stored on the deployed server?</strong>
+                <strong>Machine-Local Custody (Origin-Independent on Desktop):</strong>
                 <br />
-                No. Neither Railway nor Vercel stores your backup passphrase or{' '}
-                <span className="doc-code">.iwallet-key.json</span> file. Encryption and decryption
-                run exclusively inside your browser via Web Crypto.
+                Neither Railway nor Vercel ever stores your{' '}
+                <span className="doc-code">zk_secret</span>, <span className="doc-code">salt</span>,
+                or exported <span className="doc-code">.iwallet-key.json</span> file. On desktop,
+                the loopback Machine Signer (<span className="doc-code">127.0.0.1:4789</span>)
+                stores keys in <span className="doc-code">~/.iwallet/zk-keys/</span> (
+                <span className="doc-code">chmod 0600</span>) and generates Groth16 proofs directly
+                on your machine — shared across <span className="doc-code">localhost:3000</span>,{' '}
+                <span className="doc-code">iwalet.vercel.app</span>, and all browsers. On mobile,
+                your key stays wrapped inside WebCrypto IndexedDB.
               </div>
 
               <div id="export-import">
                 <p style={{ marginBottom: 14 }}>
                   <strong style={{ color: '#f5f5f5' }}>
-                    How to migrate or upgrade an earlier vault
+                    How to move your ZK key to another device (or reset it with your Passkey)
                   </strong>
                 </p>
                 <div className="doc-steps">
                   <div className="doc-step">
                     <span className="doc-step-num">01</span>
                     <div>
-                      <h3 className="doc-step-title">Export Backup on original browser</h3>
+                      <h3 className="doc-step-title">Export ZK Secret on original device</h3>
                       <p className="doc-step-desc">
-                        Open <strong>Profile → ZK Key Custody</strong> where your key lives, enter a
-                        passphrase (minimum 6 characters), and click <strong>Export Backup</strong>.
+                        Open <strong>Settings → Security → Export ZK Secret</strong> where your key
+                        lives and tap <strong>Download .iwallet-key.json</strong>,{' '}
+                        <strong>Copy ZK Secret</strong>, or <strong>Share ZK Key</strong> (1 click,
+                        no password).
                       </p>
                     </div>
                   </div>
                   <div className="doc-step">
                     <span className="doc-step-num">02</span>
                     <div>
-                      <h3 className="doc-step-title">Import Backup on destination device</h3>
+                      <h3 className="doc-step-title">1-Click Import on destination device</h3>
                       <p className="doc-step-desc">
-                        Sign into the same Google account on your new browser or local session, type
-                        the same passphrase, and click <strong>Import Backup</strong> with your{' '}
-                        <span className="doc-code">.iwallet-key.json</span> file.
+                        Sign into the same Google account on your phone or new browser, open{' '}
+                        <strong>Settings → Security</strong>, and select{' '}
+                        <span className="doc-code">.iwallet-key.json</span> or paste your{' '}
+                        <span className="doc-code">iwallet-secret-v1:...</span> string. Your browser
+                        verifies the Poseidon commitment locally and saves it to WebCrypto IndexedDB
+                        automatically.
                       </p>
                     </div>
                   </div>
                   <div className="doc-step">
                     <span className="doc-step-num">03</span>
                     <div>
-                      <h3 className="doc-step-title">Automatic Mysten Seal delegation</h3>
+                      <h3 className="doc-step-title">Lost old device? Reset ZK Key with Passkey</h3>
                       <p className="doc-step-desc">
-                        Valid imports automatically sync{' '}
-                        <span className="doc-code">Autonomous MCP (Seal ✓)</span> so cross-browser
-                        and MCP tool transfers work autonomously right away.
+                        Click <strong>Reset ZK Key with Passkey</strong> in{' '}
+                        <strong>Settings → Security</strong>. Your browser generates a fresh
+                        Poseidon key locally and signs{' '}
+                        <span className="doc-code">prototype::rotate_identity_hash_v6</span> with
+                        your Passkey — keeping your exact vault ID, balances, spending caps, and{' '}
+                        <span className="doc-code">.iwallet.sui</span> handle intact while
+                        permanently revoking the old key.
                       </p>
                     </div>
                   </div>
@@ -1021,12 +1038,13 @@ export default function DocumentationPage() {
               </div>
 
               <div id="recovery-rules" className="doc-callout doc-callout-warn">
-                <strong>Warning — avoid accidental Vault Rotation:</strong>
+                <strong>Keep your exported ZK secret private:</strong>
                 <br />
-                Do not click <em>Rotate to Fresh Device-Custodial Vault</em> unless you intentionally
-                want a brand-new empty vault identity. Always use{' '}
-                <strong>Import Backup</strong> with <span className="doc-code">.iwallet-key.json</span>{' '}
-                to preserve access to existing funded balances.
+                Anyone with your <span className="doc-code">.iwallet-key.json</span> or{' '}
+                <span className="doc-code">iwallet-secret-v1:...</span> string can generate Groth16
+                proofs up to your active spending cap. Your Passkey remains the sole on-chain vault
+                owner and can rotate/revoke the ZK key in place anytime via{' '}
+                <strong>Reset ZK Key with Passkey</strong>.
               </div>
 
               <div id="passkeys" className="doc-panel">

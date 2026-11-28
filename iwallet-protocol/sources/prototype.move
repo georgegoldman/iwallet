@@ -25,6 +25,7 @@ const EBudgetExceeded: u64 = 6;
 const EInvalidProtocolScope: u64 = 7;
 const ENotOwner: u64 = 8;
 const EZeroAmount: u64 = 11;
+const EInvalidIdentityHash: u64 = 12;
 
 // ── Events ──
 public struct AgentExecutionEvent has copy, drop {
@@ -82,6 +83,13 @@ public struct OwnerWithdrawEvent has copy, drop {
     coin_type: String,
     amount: u64,
     owner: address,
+}
+
+public struct IdentityHashRotatedEvent has copy, drop {
+    identity_id: address,
+    owner: address,
+    old_identity_hash: vector<u8>,
+    new_identity_hash: vector<u8>,
 }
 
 public struct AgentPolicy has store, drop {
@@ -531,4 +539,29 @@ public fun update_policy_allow_list_v5(
 
 public fun get_balance(iwallet: &IIdentityV2): &bag::Bag {
     &iwallet.staged_balances
+}
+
+// ── V6: Rotate ZK identity commitment in-place (Passkey owner only) ──
+public fun rotate_identity_hash_v6(
+    identity: &mut IIdentityV2,
+    new_identity_hash: vector<u8>,
+    ctx: &TxContext,
+) {
+    assert!(ctx.sender() == identity.owner, ENotOwner);
+    assert!(vector::length(&new_identity_hash) == 32, EInvalidIdentityHash);
+    assert!(new_identity_hash != identity.identity_hash, EInvalidIdentityHash);
+
+    let old_identity_hash = identity.identity_hash;
+    identity.identity_hash = new_identity_hash;
+
+    event::emit(IdentityHashRotatedEvent {
+        identity_id: identity.id.uid_to_address(),
+        owner: identity.owner,
+        old_identity_hash,
+        new_identity_hash,
+    });
+}
+
+public fun identity_hash_v2(identity: &IIdentityV2): vector<u8> {
+    identity.identity_hash
 }

@@ -11,6 +11,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "seal": "tsx src/setupUserSeal.ts",
     "mcp": "tsx src/mcp_server.ts",
+    "signer": "tsx src/local-signer/server.ts",
+    "signer:list": "tsx src/local-signer/cli.ts list",
+    "signer:import": "tsx src/local-signer/cli.ts import",
     "seal:policy": "tsx src/setupSealPolicy.ts",
     "migrate:sqlite": "tsx scripts/migrate-sqlite-to-supabase.ts",
     "migrate:memory": "tsx scripts/apply-memory-migration.ts"

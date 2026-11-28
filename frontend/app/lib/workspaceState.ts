@@ -85,7 +85,7 @@ const VALID_DRAWERS = new Set<PersistedDrawerId>([
 const VALID_MARKET_VIEWS = new Set<PersistedMarketView>(['tokens', 'nfts', 'curves']);
 
 const SENSITIVE_VALUE_RE =
-  /\b(?:suiprivkey1[0-9a-z]{30,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}|zk_secret|passphrase)\b/i;
+  /\b(?:suiprivkey1[0-9a-z]{30,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}|zk_secret|passphrase|iwallet-zk-secret-v1)\b|iwallet-secret-v1:/i;
 
 function sanitizeUserId(raw?: string | null): string | null {
   const clean = String(raw || '')
@@ -191,6 +191,104 @@ function buildSettingsKey(userId: string): string {
   return `${NAMESPACED_UI_PREFIX}${userId}:settings`;
 }
 
+function buildPendingIntentsKey(userId: string): string {
+  return `${NAMESPACED_UI_PREFIX}${userId}:pending_intents`;
+}
+
+export interface PersistedPendingZkIntentItem {
+  intentId: string;
+  intentToken: string;
+  expiresAt: number;
+  [key: string]: any;
+}
+
+export function filterValidPendingZkIntents<T extends PersistedPendingZkIntentItem>(
+  items: unknown,
+  nowMs: number = Date.now()
+): T[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const valid: T[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as T;
+    const id = typeof item.intentId === 'string' ? item.intentId.trim() : '';
+    const token = typeof item.intentToken === 'string' ? item.intentToken.trim() : '';
+    const exp = Number(item.expiresAt || 0);
+    if (!id || !token || !Number.isFinite(exp) || exp <= nowMs) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    valid.push(item);
+  }
+  return valid;
+}
+
+export function loadPendingZkIntentsSession<
+  T extends PersistedPendingZkIntentItem = PersistedPendingZkIntentItem,
+>(
+  userKey?: string | null,
+  nowMs: number = Date.now(),
+  storageOverride?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+): T[] {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.sessionStorage : null);
+  if (!store) return [];
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return [];
+  const key = buildPendingIntentsKey(userId);
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const valid = filterValidPendingZkIntents<T>(parsed, nowMs);
+    if (valid.length === 0) {
+      store.removeItem(key);
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+export function savePendingZkIntentsSession<
+  T extends PersistedPendingZkIntentItem = PersistedPendingZkIntentItem,
+>(
+  userKey: string | null | undefined,
+  intents: T[],
+  nowMs: number = Date.now(),
+  storageOverride?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+): void {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.sessionStorage : null);
+  if (!store) return;
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
+  const key = buildPendingIntentsKey(userId);
+  try {
+    const valid = filterValidPendingZkIntents<T>(intents, nowMs);
+    if (valid.length === 0) {
+      store.removeItem(key);
+      return;
+    }
+    store.setItem(key, JSON.stringify(valid));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearPendingZkIntentsSession(
+  userKey?: string | null,
+  storageOverride?: Pick<Storage, 'removeItem'> | null
+): void {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.sessionStorage : null);
+  if (!store) return;
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
+  try {
+    store.removeItem(buildPendingIntentsKey(userId));
+  } catch {
+    // ignore
+  }
+}
+
 export function loadStudioWorkspace(userKey?: string | null): StudioWorkspaceSnapshot | null {
   if (typeof window === 'undefined') return null;
   const userId = sanitizeUserId(userKey);
@@ -284,6 +382,7 @@ export function saveSettingsWorkspace(
 export function clearUserWorkspaceSnapshots(userKey?: string | null): void {
   if (typeof window === 'undefined') return;
   purgeLegacyUnscopedUiStorage();
+  clearPendingZkIntentsSession(userKey);
   const userId = sanitizeUserId(userKey);
   if (!userId) return;
   try {

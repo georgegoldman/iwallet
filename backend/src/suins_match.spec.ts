@@ -15,7 +15,8 @@ import {
   sanitizeForSpeech,
   truncateHexAddressesInText,
 } from './agent/receipts.js';
-import { verifyUserSuinsOnChain } from './user_data.js';
+import { mergePreferencesJson, verifyUserSuinsOnChain } from './user_data.js';
+import { containsSensitiveSecretMaterial } from './memory/memory.scope.js';
 import { AgentService, extractConfirmationIntent } from './agent/agent.service.js';
 import {
   getAuthPrincipalKey,
@@ -833,5 +834,37 @@ describe('Autonomous Mysten Seal Custody Classification (agent-seal)', () => {
       created_at: new Date().toISOString(),
     });
     assert.equal(getAgentCustodyMode(userMachineAgent), 'user-machine');
+  });
+});
+
+describe('Strict Client-Only ZK Key Custody (Zero Backend Backup Storage)', () => {
+  it('strips legacy and incoming encryptedZkBackupsByIdentity in mergePreferencesJson while preserving Passkey and voicePersona', () => {
+    const existing = JSON.stringify({
+      passkeyAddress: CALLER_OWNER,
+      voicePersona: { voiceName: 'Aoede', diction: 'conversational' },
+      encryptedZkBackupsByIdentity: {
+        '0xdeadbeef': { format: 'iwallet-zk-backup-v1', ciphertextHex: 'aa'.repeat(32) },
+      },
+    });
+    const incoming = JSON.stringify({
+      voicePersona: { accentLocale: 'en-US' },
+      encryptedZkBackupsByIdentity: {
+        '0xfeedface': { format: 'iwallet-zk-backup-v1', ciphertextHex: 'bb'.repeat(32) },
+      },
+    });
+
+    const mergedRaw = mergePreferencesJson(existing, incoming);
+    assert.ok(mergedRaw);
+    const merged = JSON.parse(mergedRaw!);
+    assert.equal(merged.passkeyAddress, CALLER_OWNER);
+    assert.equal(merged.voicePersona.voiceName, 'Aoede');
+    assert.equal(merged.voicePersona.accentLocale, 'en-US');
+    assert.equal('encryptedZkBackupsByIdentity' in merged, false);
+  });
+
+  it('blocks direct passwordless ZK secret exports in memory secret redaction', () => {
+    assert.equal(containsSensitiveSecretMaterial('iwallet-secret-v1:eyJmb3JtYXQiOiJpd2FsbGV0LXprLXNlY3JldC12MSJ9'), true);
+    assert.equal(containsSensitiveSecretMaterial('{"format":"iwallet-zk-secret-v1","salt":"123"}'), true);
+    assert.equal(containsSensitiveSecretMaterial('Prefer SUI limit orders on DeepBook'), false);
   });
 });

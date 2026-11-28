@@ -752,6 +752,34 @@ export async function updateIWalletAgentBudgetInDb(params: {
   );
 }
 
+export async function updateIWalletAgentIdentityHashInDb(params: {
+  identityId: string;
+  identityHashHex: string;
+  identityHashDec: string;
+  identityHashLe: string;
+  txDigest?: string | null;
+}): Promise<void> {
+  const idClean = params.identityId.trim().toLowerCase();
+  if (!idClean) return;
+  const patch: Record<string, any> = {
+    identity_hash_hex: params.identityHashHex.trim().toLowerCase(),
+    identity_hash_dec: String(params.identityHashDec).trim(),
+    identity_hash_le: params.identityHashLe.replace(/^0x/i, '').trim().toLowerCase(),
+    sealed_credentials_json: null,
+    updated_at: new Date().toISOString(),
+  };
+  if (params.txDigest !== undefined) {
+    patch.tx_digest = params.txDigest;
+  }
+  must(
+    await sb
+      .from('iwallet_user_agents')
+      .update(patch)
+      .ilike('identity_id', likeEscape(idClean)),
+    'updateIWalletAgentIdentityHashInDb'
+  );
+}
+
 export async function unlinkDeletedIWalletAgentInDb(params: {
   identityId: string;
   userAddress?: string;

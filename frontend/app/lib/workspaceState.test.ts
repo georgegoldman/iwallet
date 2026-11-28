@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  clearPendingZkIntentsSession,
+  filterValidPendingZkIntents,
+  loadPendingZkIntentsSession,
+  savePendingZkIntentsSession,
+  type PersistedPendingZkIntentItem,
+} from './workspaceState';
+
+function createMemoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+  };
+}
+
+const NOW = 1_795_000_000_000;
+
+const VALID_INTENT: PersistedPendingZkIntentItem = {
+  intentId: 'intent-1',
+  intentToken: 'jwt-token-1',
+  action: 'deepbook_swap',
+  agentName: 'georgegoldman_c85c90_2668',
+  amountHuman: '5',
+  asset: 'SUI',
+  expiresAt: NOW + 120_000,
+};
+
+const EXPIRED_INTENT: PersistedPendingZkIntentItem = {
+  intentId: 'intent-expired',
+  intentToken: 'jwt-token-old',
+  action: 'send_asset',
+  expiresAt: NOW - 1_000,
+};
+
+test('filterValidPendingZkIntents drops expired, duplicate, and malformed intents', () => {
+  const valid = filterValidPendingZkIntents(
+    [VALID_INTENT, VALID_INTENT, EXPIRED_INTENT, { intentId: 'missing-token', expiresAt: NOW + 50_000 }],
+    NOW
+  );
+  assert.equal(valid.length, 1);
+  assert.equal(valid[0]?.intentId, 'intent-1');
+});
+
+test('pending ZK intents session persistence isolates by user and prunes expired items', () => {
+  const storage = createMemoryStorage();
+  savePendingZkIntentsSession('alice@gmail.com', [VALID_INTENT, EXPIRED_INTENT], NOW, storage);
+
+  const aliceLoaded = loadPendingZkIntentsSession('alice@gmail.com', NOW, storage);
+  assert.equal(aliceLoaded.length, 1);
+  assert.equal(aliceLoaded[0]?.intentId, 'intent-1');
+
+  const bobLoaded = loadPendingZkIntentsSession('bob@gmail.com', NOW, storage);
+  assert.equal(bobLoaded.length, 0);
+
+  // Once expired, load returns empty and removes the stale key
+  const afterExpiry = loadPendingZkIntentsSession('alice@gmail.com', NOW + 200_000, storage);
+  assert.equal(afterExpiry.length, 0);
+  assert.equal(storage.getItem('iwallet:ui:alice@gmail.com:pending_intents'), null);
+});
+
+test('clearPendingZkIntentsSession clears persisted intents for the active user only', () => {
+  const storage = createMemoryStorage();
+  savePendingZkIntentsSession('alice@gmail.com', [VALID_INTENT], NOW, storage);
+  savePendingZkIntentsSession('bob@gmail.com', [VALID_INTENT], NOW, storage);
+
+  clearPendingZkIntentsSession('alice@gmail.com', storage);
+
+  assert.equal(loadPendingZkIntentsSession('alice@gmail.com', NOW, storage).length, 0);
+  assert.equal(loadPendingZkIntentsSession('bob@gmail.com', NOW, storage).length, 1);
+});

@@ -167,4 +167,162 @@ module iwallet::prototype_tests {
 
         test_scenario::end(scenario);
     }
+
+    #[test]
+    fun test_iidentity_v6_rotate_identity_hash_preserves_vault_and_balances() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let old_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+        let new_hash = x"11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                old_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let sui_key = string::utf8(b"0x2::sui::SUI");
+            let deposit = coin::mint_for_testing<SUI>(300_000_000, test_scenario::ctx(&mut scenario));
+            prototype::deposit_coin_v2(&mut identity, sui_key, deposit);
+            assert!(prototype::identity_hash_v2(&identity) == old_hash, 20);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let sui_key = string::utf8(b"0x2::sui::SUI");
+            prototype::rotate_identity_hash_v6(
+                &mut identity,
+                new_hash,
+                test_scenario::ctx(&mut scenario),
+            );
+            assert!(prototype::identity_hash_v2(&identity) == new_hash, 21);
+            assert!(prototype::staged_balance_v2<SUI>(&identity, sui_key) == 300_000_000, 22);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::ENotOwner)]
+    fun test_iidentity_v6_rotate_identity_hash_requires_owner() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let old_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+        let new_hash = x"11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                old_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::rotate_identity_hash_v6(
+                &mut identity,
+                new_hash,
+                test_scenario::ctx(&mut scenario),
+            );
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::EInvalidIdentityHash)]
+    fun test_iidentity_v6_rotate_identity_hash_rejects_bad_length() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let old_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                old_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::rotate_identity_hash_v6(
+                &mut identity,
+                x"1234",
+                test_scenario::ctx(&mut scenario),
+            );
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::EInvalidIdentityHash)]
+    fun test_iidentity_v6_rotate_identity_hash_rejects_same_hash() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let old_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                old_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::rotate_identity_hash_v6(
+                &mut identity,
+                old_hash,
+                test_scenario::ctx(&mut scenario),
+            );
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
 }

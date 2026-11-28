@@ -17,6 +17,8 @@ const SECRET_PATTERNS: RegExp[] = [
   /\beyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\b/,
   /\b(?:zk_secret|zkSecret|ephemeral_secret_key|passphrase|mnemonic|seed\s+phrase)\s*[:=]\s*\S+/i,
   /\biwallet-zk-backup-v1\b/i,
+  /\biwallet-zk-secret-v1\b/i,
+  /\biwallet-secret-v1:/i,
   // 12+ lowercase BIP-39-like words sequence heuristic when labeled as seed/recovery
   /\b(?:seed|mnemonic|recovery)\b[\s\S]{0,30}(?:\b[a-z]{3,10}\s+){11}[a-z]{3,10}\b/i,
 ];
