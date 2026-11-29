@@ -61,6 +61,7 @@ import {
   getAgentCustodyMode,
   getIWalletVaultPortfolio,
   inspectSuiNSRecordOnChainStrict,
+  isIWalletV4PackageConfigured,
   isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   listAllCoinPoliciesOnChain,
@@ -1625,5 +1626,107 @@ export async function executeIWalletZkKeyReset(params: {
     identityHashDec: newIdentityHashDec,
     custodyMode: 'user-machine' as const,
     requiresClientZkProof: true,
+  };
+}
+
+/**
+ * Gas-Station-sponsored PTB calling Move v4 `prototype::unstage_to_vault_address_v6<T>` for
+ * every non-zero entry in `IIdentityV2.staged_balances` (including legacy split keys like
+ * `0x2::sui::SUI` + `0x0000...0002::sui::SUI`), surfacing all existing vault balances directly
+ * onto `AddressOwner(identityId)` so they appear natively on Suiscan Account & Balance Changes.
+ * 100% non-custodial: coins stay exclusively owned by `IIdentityV2`.
+ */
+export async function unstageIWalletStagedBalancesToVaultAddress() {
+  const ctx = await requireVerifiedOwnedAccount();
+  const bagId = ctx.onChain.stagedBagId;
+  const bagSize = ctx.onChain.stagedBagSize;
+  const suiscanAccountUrl = `https://suiscan.xyz/testnet/account/${ctx.identityId}`;
+
+  if (!bagId || bagSize <= 0) {
+    return {
+      alreadyClear: true,
+      identityId: ctx.identityId,
+      suiscanAccountUrl,
+      unstagedAssets: [] as Array<{ bagKey: string; coinType: string; symbol: string; rawAmount: string }>,
+    };
+  }
+
+  const entries = await listStagedBalanceBagEntries(bagId);
+  const nonZeroEntries: Array<{
+    bagKey: string;
+    coinType: string;
+    symbol: string;
+    rawAmount: string;
+  }> = [];
+
+  for (const entry of entries) {
+    const rawBal = await readStagedBalanceMist(
+      ctx.identityId,
+      entry.coinType,
+      entry.bagKey,
+      IWALLET_PACKAGE_ID
+    ).catch(() => 0n);
+    if (rawBal > 0n) {
+      const meta = await resolveIWalletCoinType(entry.coinType).catch(() => ({
+        symbol: entry.coinType.split('::').pop() || 'COIN',
+        coinType: entry.coinType,
+      }));
+      nonZeroEntries.push({
+        bagKey: entry.bagKey,
+        coinType: entry.coinType,
+        symbol: meta.symbol,
+        rawAmount: rawBal.toString(),
+      });
+    }
+  }
+
+  if (nonZeroEntries.length === 0) {
+    return {
+      alreadyClear: true,
+      identityId: ctx.identityId,
+      suiscanAccountUrl,
+      unstagedAssets: [],
+    };
+  }
+
+  if (!isIWalletV4PackageConfigured()) {
+    throw new Error(
+      'MOVE_V4_UPGRADE_REQUIRED: Surfacing legacy staged_balances onto your IIdentityV2 Suiscan address requires publishing the staged Move v4 upgrade (prototype::unstage_to_vault_address_v6). All new swaps and trades already settle directly to your vault address.'
+    );
+  }
+
+  const tx = new Transaction();
+  for (const item of nonZeroEntries) {
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
+      typeArguments: [item.coinType],
+      arguments: [tx.object(ctx.identityId), tx.pure.string(item.bagKey)],
+    });
+  }
+  attachIWalletTraceLink(
+    tx,
+    ctx.identityId,
+    'iwallet',
+    'unstage_to_vault_address',
+    nonZeroEntries.map((a) => a.symbol).join(',')
+  );
+
+  const res = await sponsorAndSignTransaction(tx, {
+    include: { effects: true, events: true },
+  });
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `Failed to surface vault balances on Suiscan: ${res.FailedTransaction.status.error?.message || 'Unknown error'}`
+    );
+  }
+  await client.waitForTransaction({ result: res });
+
+  return {
+    alreadyClear: false,
+    digest: res.Transaction.digest,
+    suiscanUrl: `https://suiscan.xyz/testnet/tx/${res.Transaction.digest}`,
+    suiscanAccountUrl,
+    identityId: ctx.identityId,
+    unstagedAssets: nonZeroEntries,
   };
 }

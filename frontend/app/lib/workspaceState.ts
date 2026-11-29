@@ -195,6 +195,89 @@ function buildPendingIntentsKey(userId: string): string {
   return `${NAMESPACED_UI_PREFIX}${userId}:pending_intents`;
 }
 
+function buildComposerDraftKey(userId: string): string {
+  return `${NAMESPACED_UI_PREFIX}${userId}:draft`;
+}
+
+function buildSettingsScrollKey(userId: string): string {
+  return `${NAMESPACED_UI_PREFIX}${userId}:settings_scroll`;
+}
+
+/** Lightweight single-key composer draft storage (avoids serializing 80+ messages on typing). */
+export function loadComposerDraft(
+  userKey?: string | null,
+  storageOverride?: Pick<Storage, 'getItem'> | null
+): string | null {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!store) return null;
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return null;
+  try {
+    const val = store.getItem(buildComposerDraftKey(userId));
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveComposerDraft(
+  userKey: string | null | undefined,
+  draft: string,
+  storageOverride?: Pick<Storage, 'setItem' | 'removeItem'> | null
+): void {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!store) return;
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
+  const key = buildComposerDraftKey(userId);
+  try {
+    const clean = SENSITIVE_VALUE_RE.test(draft) ? '' : draft;
+    if (!clean) {
+      store.removeItem(key);
+    } else {
+      store.setItem(key, clean);
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/** Lightweight single-key settings scrollTop storage (avoids JSON parsing holdings/memory on scroll). */
+export function loadSettingsScrollTop(
+  userKey?: string | null,
+  storageOverride?: Pick<Storage, 'getItem'> | null
+): number | null {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!store) return null;
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return null;
+  try {
+    const raw = store.getItem(buildSettingsScrollKey(userId));
+    if (raw === null) return null;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSettingsScrollTop(
+  userKey: string | null | undefined,
+  scrollTop: number,
+  storageOverride?: Pick<Storage, 'setItem'> | null
+): void {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!store) return;
+  const userId = sanitizeUserId(userKey);
+  if (!userId) return;
+  try {
+    const safe = Number.isFinite(scrollTop) && scrollTop >= 0 ? Math.round(scrollTop) : 0;
+    store.setItem(buildSettingsScrollKey(userId), String(safe));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export interface PersistedPendingZkIntentItem {
   intentId: string;
   intentToken: string;
@@ -388,6 +471,8 @@ export function clearUserWorkspaceSnapshots(userKey?: string | null): void {
   try {
     window.localStorage.removeItem(buildStudioKey(userId));
     window.localStorage.removeItem(buildSettingsKey(userId));
+    window.localStorage.removeItem(buildComposerDraftKey(userId));
+    window.localStorage.removeItem(buildSettingsScrollKey(userId));
     window.localStorage.removeItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
     window.localStorage.removeItem(`${LEGACY_SETTINGS_PREFIX}${userId}`);
   } catch {

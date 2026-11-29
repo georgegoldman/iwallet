@@ -973,7 +973,7 @@ export async function provePendingZkIntentOnDevice(params: {
   });
   if (!localSecret) {
     throw new Error(
-      `No ZK key is loaded on this machine or browser for identity ${intent.identityHashHex.slice(0, 12)}... Export your ZK secret from Settings → Security on your original device and import it here — or reset your ZK key with your Passkey in Settings → Security.`
+      `NO_LOCAL_ZK_KEY: No ZK key is loaded on this machine or browser for identity ${intent.identityHashHex.slice(0, 12)}... Export your ZK secret from Settings → Security on your original device and import it here — or reset your ZK key with your Passkey in Settings → Security.`
     );
   }
 

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import IWalletLogo from '../components/IWalletLogo';
 import ParticleBridgeHero, { type ParticleBridgeHeroHandle } from './ParticleBridgeHero';
 
 interface MatrixColumn {
@@ -173,6 +174,7 @@ export default function DocMotionStage({ matrixColumns, children }: DocMotionSta
       {/* Minimal Header */}
       <header className="doc-topbar" style={{ opacity: revealed ? 1 : 0.35, transition: 'opacity 0.7s ease' }}>
         <Link href="/" className="doc-brand">
+          <IWalletLogo variant="mark" size={14} />
           <span>iWallet</span>
           <span className="doc-brand-sep">/</span>
           <span className="doc-brand-tag">Docs</span>

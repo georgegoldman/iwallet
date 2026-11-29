@@ -14,6 +14,7 @@ import {
   isStalledProcessingPromise,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
+  stripPrematureCompletionClaims,
   type ClientSocketLike,
   type GeminiLiveSessionLike,
 } from './live-voice.service.js';
@@ -973,5 +974,90 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     const resp = toolResponses[0].functionResponses[0];
     assert.equal(resp.scheduling, FunctionResponseScheduling.WHEN_IDLE);
     assert.match(resp.response.spokenReply, /Based on live market observations/);
+  });
+
+  it('strips premature completion claims while a swap worker is in flight and sends pending_device_zk status', async () => {
+    assert.equal(
+      stripPrematureCompletionClaims(
+        "Sure thing, I'm initiating that swap for you now. Just a moment while that goes through. Okay, that swap is complete. You've successfully swapped 5 SUI for USDC."
+      ),
+      "Sure thing, I'm initiating that swap for you now. Just a moment while that goes through."
+    );
+    assert.equal(stripPrematureCompletionClaims('The swap is fully complete now.'), '');
+    assert.equal(
+      stripPrematureCompletionClaims(
+        "I've passed that to our Market Analyst Agent to scan Sui liquidity right now."
+      ),
+      "I've passed that to our Market Analyst Agent to scan Sui liquidity right now."
+    );
+
+    const { socket, sent } = createMockClientSocket();
+    const { session, toolResponses } = createMockGeminiSession();
+
+    let resolveSwapTurn!: (val: any) => void;
+    const swapTurnPromise = new Promise<any>((res) => {
+      resolveSwapTurn = res;
+    });
+
+    const bridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      socket,
+      {
+        async runAgentTurn() {
+          return swapTurnPromise;
+        },
+      },
+      'sess-zk-swap-1'
+    );
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Start non-blocking DeepBook swap worker
+    const workerHandling = bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-swap-1',
+            name: 'execute_iwallet_action',
+            args: { request: 'Swap 5 SUI for USDC' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    // Gemini Live prematurely claims swap completion before tool returns
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        outputTranscription: {
+          text: "Sure thing, I'm initiating that swap for you now. Okay, that swap is complete. You've successfully swapped 5 SUI for USDC.",
+        },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    const emittedFinal = sent.find((m) => m.type === 'output_transcript' && m.final === true);
+    assert.equal(emittedFinal?.text, "Sure thing, I'm initiating that swap for you now.");
+
+    // Worker finishes preparation and returns REQUIRES_CLIENT_ZK_PROOF (no digest yet)
+    resolveSwapTurn({
+      reply: 'The swap is fully complete now.',
+      steps: [{ tool: 'swap_on_deepbook', args: { amount: 5 }, result: '{"status":"REQUIRES_CLIENT_ZK_PROOF"}' }],
+      receipts: [],
+      pendingZkIntents: [
+        {
+          intentId: 'intent-swap-1',
+          action: 'deepbook_swap',
+          amountHuman: '5',
+          asset: 'SUI',
+        },
+      ],
+    });
+
+    await workerHandling;
+    assert.equal(toolResponses.length, 1);
+    const fnResp = toolResponses[0].functionResponses[0]?.response;
+    assert.equal(fnResp.status, 'pending_device_zk');
+    assert.equal(fnResp.completedOnChain, false);
+    assert.doesNotMatch(String(fnResp.spokenReply || ''), /\bcomplete\b/i);
+    assert.match(String(fnResp.spokenReply || ''), /ZK proof|submitting/i);
   });
 });

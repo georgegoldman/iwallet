@@ -3,8 +3,12 @@ import test from 'node:test';
 import {
   clearPendingZkIntentsSession,
   filterValidPendingZkIntents,
+  loadComposerDraft,
   loadPendingZkIntentsSession,
+  loadSettingsScrollTop,
+  saveComposerDraft,
   savePendingZkIntentsSession,
+  saveSettingsScrollTop,
   type PersistedPendingZkIntentItem,
 } from './workspaceState';
 
@@ -77,4 +81,19 @@ test('clearPendingZkIntentsSession clears persisted intents for the active user 
 
   assert.equal(loadPendingZkIntentsSession('alice@gmail.com', NOW, storage).length, 0);
   assert.equal(loadPendingZkIntentsSession('bob@gmail.com', NOW, storage).length, 1);
+});
+
+test('lightweight composer draft and settings scrollTop helpers isolate by user and scrub secrets', () => {
+  const storage = createMemoryStorage();
+  saveComposerDraft('alice@gmail.com', 'send 5 SUI to @david', storage);
+  assert.equal(loadComposerDraft('alice@gmail.com', storage), 'send 5 SUI to @david');
+  assert.equal(loadComposerDraft('bob@gmail.com', storage), null);
+
+  // Sensitive secrets must never persist
+  saveComposerDraft('alice@gmail.com', 'suiprivkey1qpzry9x8gf2tvdw0s3jn54khce6mua7l123456', storage);
+  assert.equal(loadComposerDraft('alice@gmail.com', storage), null);
+
+  saveSettingsScrollTop('alice@gmail.com', 412.7, storage);
+  assert.equal(loadSettingsScrollTop('alice@gmail.com', storage), 413);
+  assert.equal(loadSettingsScrollTop('bob@gmail.com', storage), null);
 });

@@ -76,7 +76,7 @@ function readPackageMajorMinor(): string {
   } catch {
     // ignore
   }
-  return '1.4';
+  return '1.5';
 }
 
 function runGit(repoRoot: string, args: string[]): string | null {

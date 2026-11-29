@@ -7,6 +7,7 @@ import VoiceBarcodeWave from './VoiceBarcodeWave';
 export interface RustThreeOrbProps {
   aiState: 'idle' | 'listening' | 'thinking' | 'speaking';
   audioLevel?: number;
+  audioLevelRef?: React.RefObject<number>;
   size?: number;
   compact?: boolean;
   paused?: boolean;
@@ -18,6 +19,7 @@ export interface RustThreeOrbProps {
 export default function RustThreeOrb({
   aiState,
   audioLevel = 0,
+  audioLevelRef,
   size = 240,
   compact = false,
   paused = false,
@@ -56,6 +58,7 @@ export default function RustThreeOrb({
           size={size}
           aiState={aiState}
           audioLevel={audioLevel}
+          audioLevelRef={audioLevelRef}
           paused={isVoiceWave || paused}
           onClick={onClick}
         />

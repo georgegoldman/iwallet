@@ -1,6 +1,6 @@
 {
   "name": "ts_openrouter_agent",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "",
   "main": "index.js",
   "scripts": {
@@ -16,7 +16,8 @@
     "signer:import": "tsx src/local-signer/cli.ts import",
     "seal:policy": "tsx src/setupSealPolicy.ts",
     "migrate:sqlite": "tsx scripts/migrate-sqlite-to-supabase.ts",
-    "migrate:memory": "tsx scripts/apply-memory-migration.ts"
+    "migrate:memory": "tsx scripts/apply-memory-migration.ts",
+    "migrate:chat-dag": "tsx scripts/apply-chat-dag-migration.ts"
   },
   "keywords": [],
   "author": "",

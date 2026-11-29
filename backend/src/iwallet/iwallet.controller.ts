@@ -1,16 +1,20 @@
-import { Body, Controller, HttpCode, HttpException, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpException, Optional, Post } from '@nestjs/common';
 import { getAgentPortfolio } from '../index.js';
 import { saveProtocolObjectId } from '../db.js';
 import { requireUser } from '../auth/user-context.js';
 import { getOwnedIWalletAgentsForUser } from '../iwallet_zk.js';
 import { executePendingZkIntentOnServer } from '../zk/zk-executor.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
+import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
+import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
 
 /**
  * IWalletController (`src/iwallet/iwallet.controller.ts`).
  */
 @Controller('api')
 export class IWalletController {
+  constructor(@Optional() private readonly chatEventStream?: ChatEventStreamService) {}
+
   /**
    * Executes a pending ZK spend intent (`send_asset`, `launch_and_tunnel`, `buy_from_curve`, `sell_to_curve`)
    * using ONLY a BN254 Groth16 proof generated locally on the user's machine.
@@ -19,7 +23,7 @@ export class IWalletController {
   @HttpCode(200)
   async executeZkIntent(@Body() body: Record<string, any>) {
     try {
-      requireUser();
+      const user = requireUser();
       const { intentToken, nonceHex, proofBytesHex, publicInputsBytesHex } = body ?? {};
       if (!intentToken || !nonceHex || !proofBytesHex || !publicInputsBytesHex) {
         throw new Error(
@@ -39,6 +43,27 @@ export class IWalletController {
         args: execRes.toolArgs,
         result: JSON.stringify(execRes.result),
       });
+
+      if (receipt && this.chatEventStream) {
+        const roomKey = resolveCanonicalRoomKey({
+          userAddress: user.address,
+          gmail: user.gmail,
+          vaultId: user.agentId,
+        });
+        if (roomKey) {
+          this.chatEventStream.emit({
+            type: 'ZK_RECEIPT_CONFIRMED',
+            roomKey,
+            userAddress: user.address || null,
+            userGmail: user.gmail || null,
+            vaultId: user.agentId || null,
+            intentId: execRes.intentId,
+            action: execRes.action,
+            summaryText: receipt.title || `Executed ${execRes.action.replace(/_/g, ' ')} via Groth16 ZK proof.`,
+            receipt,
+          });
+        }
+      }
 
       return {
         ok: true,

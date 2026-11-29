@@ -6,38 +6,54 @@ export interface FrostedGrainBackdropProps {
   active: boolean;
 }
 
-const FRACTAL_GRAIN_SVG_URI = `url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.95'/%3E%3C/svg%3E")`;
-
 /**
- * Tactile 3-layer Frosted Etched-Glass, Diffused Warm Silhouette & Analog Film-Grain/Dust Backdrop.
- * Cross-fades smoothly into place when a chat or Gemini Live voice conversation is active.
+ * Lightweight pre-diffused Warm Obsidian/Terracotta & Analog Film-Grain Backdrop.
+ * Uses pre-softened static radial gradients + a single once-per-mount canvas grain/dust tile
+ * with zero full-viewport `backdrop-filter: blur(...)`, zero live SVG `<feTurbulence>`,
+ * and zero continuous CSS transform animations underneath blur passes.
  */
-export default function FrostedGrainBackdrop({ active }: FrostedGrainBackdropProps) {
+const FrostedGrainBackdrop = React.memo(function FrostedGrainBackdrop({
+  active,
+}: FrostedGrainBackdropProps) {
   const [speckleTileUrl, setSpeckleTileUrl] = useState<string>('');
 
-  // Generate a static analog micro-dust & etched-glass fleck tile once on mount (zero RAF overhead)
+  // Generate a single static analog film-grain + etched micro-dust tile once on mount (zero RAF overhead)
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const size = 340;
+    const size = 256;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Deterministic LCG PRNG so the analog print flecks look natural and consistent
+    // Deterministic LCG PRNG so the analog print grain & flecks look crisp and consistent
     let seed = 918273;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
 
+    // Subtle matte sandblast / film grain baked into raw pixels (replaces expensive live SVG feTurbulence)
+    const imgData = ctx.createImageData(size, size);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const n = rand();
+      const bright = n > 0.5 ? 255 : 18;
+      const alpha = Math.floor(Math.abs(n - 0.5) * 28);
+      data[i] = bright;
+      data[i + 1] = bright > 128 ? 242 : 10;
+      data[i + 2] = bright > 128 ? 228 : 6;
+      data[i + 3] = alpha;
+    }
+    ctx.putImageData(imgData, 0, 0);
+
     // Fine dark espresso & charcoal dust specks
-    for (let i = 0; i < 210; i++) {
+    for (let i = 0; i < 150; i++) {
       const x = rand() * size;
       const y = rand() * size;
-      const r = 0.45 + rand() * 1.15;
-      const alpha = 0.08 + rand() * 0.24;
+      const r = 0.45 + rand() * 1.1;
+      const alpha = 0.08 + rand() * 0.22;
       ctx.fillStyle = `rgba(14, 6, 3, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(x, y, r, r * (0.65 + rand() * 0.7), rand() * Math.PI, 0, Math.PI * 2);
@@ -45,11 +61,11 @@ export default function FrostedGrainBackdrop({ active }: FrostedGrainBackdropPro
     }
 
     // Subtle warm ivory etched-glass micro-flecks
-    for (let i = 0; i < 95; i++) {
+    for (let i = 0; i < 72; i++) {
       const x = rand() * size;
       const y = rand() * size;
-      const r = 0.35 + rand() * 0.9;
-      const alpha = 0.05 + rand() * 0.16;
+      const r = 0.35 + rand() * 0.85;
+      const alpha = 0.05 + rand() * 0.14;
       ctx.fillStyle = `rgba(255, 244, 230, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -68,133 +84,31 @@ export default function FrostedGrainBackdrop({ active }: FrostedGrainBackdropPro
         zIndex: 2,
         pointerEvents: 'none',
         overflow: 'hidden',
+        contain: 'strict',
         opacity: active ? 1 : 0,
-        transition: 'opacity 0.72s cubic-bezier(0.22, 1, 0.36, 1)',
-        willChange: 'opacity',
+        visibility: active ? 'visible' : 'hidden',
+        transition: active
+          ? 'opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s'
+          : 'opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.42s',
       }}
     >
-      <style>{`
-        @keyframes frostedSilhouetteDrift {
-          0%, 100% {
-            transform: translate3d(0px, 0px, 0) scale(1);
-          }
-          50% {
-            transform: translate3d(14px, -12px, 0) scale(1.045);
-          }
-        }
-      `}</style>
-
-      {/* LAYER 1: Sub-Surface High-Contrast Organic Light & Shadow Forms (Behind the Frosted Glass) */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: '-8%',
-          background:
-            'linear-gradient(180deg, #351508 0%, #240d04 42%, #0b0503 78%, #050201 100%)',
-        }}
-      >
-        {/* Frosted Champagne / Warm Ivory Perimeter Rim Mist (Upper Left & Upper Right) */}
-        <div
-          style={{
-            position: 'absolute',
-            top: '-6%',
-            left: '-8%',
-            width: '54%',
-            height: '58%',
-            borderRadius: '50%',
-            background:
-              'radial-gradient(circle, rgba(255, 236, 214, 0.30) 0%, rgba(255, 190, 138, 0.12) 48%, transparent 74%)',
-          }}
-        />
-        <div
-          style={{
-            position: 'absolute',
-            top: '-4%',
-            right: '-10%',
-            width: '56%',
-            height: '62%',
-            borderRadius: '50%',
-            background:
-              'radial-gradient(circle, rgba(255, 234, 210, 0.28) 0%, rgba(255, 172, 108, 0.11) 50%, transparent 75%)',
-          }}
-        />
-
-        {/* Central Organic Silhouette: Dark Espresso Crown + Sunlit Warm Peach/Terracotta Core */}
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            animation: active ? 'frostedSilhouetteDrift 22s ease-in-out infinite' : 'none',
-          }}
-        >
-          {/* Upper Dark Umber Crown */}
-          <div
-            style={{
-              position: 'absolute',
-              top: '7%',
-              left: '31%',
-              width: '38%',
-              height: '26%',
-              borderRadius: '50%',
-              background:
-                'radial-gradient(ellipse at center, rgba(12, 4, 2, 0.94) 0%, rgba(26, 9, 4, 0.72) 55%, transparent 82%)',
-            }}
-          />
-          {/* Sunlit Peach / Amber / Terracotta Center Core */}
-          <div
-            style={{
-              position: 'absolute',
-              top: '18%',
-              left: '24%',
-              width: '52%',
-              height: '46%',
-              borderRadius: '50%',
-              background:
-                'radial-gradient(ellipse at 46% 38%, rgba(255, 206, 156, 0.72) 0%, rgba(238, 108, 34, 0.62) 38%, rgba(146, 48, 12, 0.42) 68%, transparent 88%)',
-            }}
-          />
-        </div>
-
-        {/* Deep Velvety Obsidian-Charcoal Shadow Grounding the Lower Frame */}
-        <div
-          style={{
-            position: 'absolute',
-            left: '-10%',
-            right: '-10%',
-            bottom: '-6%',
-            height: '52%',
-            background:
-              'radial-gradient(ellipse at 50% 85%, rgba(5, 3, 2, 0.98) 0%, rgba(9, 4, 2, 0.92) 48%, rgba(16, 7, 3, 0.55) 75%, transparent 100%)',
-          }}
-        />
-      </div>
-
-      {/* LAYER 2: Heavy Frosted Etched-Glass Diffusion Plane */}
+      {/* LAYER 1: Pre-Diffused Warm Terracotta / Obsidian Silhouette (No real-time GPU blur pass) */}
       <div
         style={{
           position: 'absolute',
           inset: 0,
-          backdropFilter: 'blur(54px) saturate(118%) contrast(106%)',
-          WebkitBackdropFilter: 'blur(54px) saturate(118%) contrast(106%)',
-          background:
-            'linear-gradient(180deg, rgba(255, 238, 220, 0.08) 0%, rgba(28, 12, 5, 0.22) 48%, rgba(6, 3, 2, 0.76) 100%)',
+          background: [
+            'radial-gradient(ellipse 68% 54% at 48% 36%, rgba(255, 194, 138, 0.34) 0%, rgba(226, 98, 28, 0.26) 36%, rgba(132, 42, 10, 0.14) 64%, transparent 86%)',
+            'radial-gradient(circle 48% at 12% 10%, rgba(255, 234, 210, 0.18) 0%, rgba(255, 178, 122, 0.07) 48%, transparent 76%)',
+            'radial-gradient(circle 50% at 88% 12%, rgba(255, 232, 206, 0.16) 0%, rgba(255, 166, 102, 0.06) 50%, transparent 78%)',
+            'radial-gradient(ellipse 46% 28% at 50% 14%, rgba(12, 4, 2, 0.56) 0%, rgba(24, 8, 3, 0.28) 54%, transparent 82%)',
+            'radial-gradient(ellipse 92% 54% at 50% 94%, rgba(5, 2, 1, 0.96) 0%, rgba(10, 4, 2, 0.84) 50%, rgba(18, 7, 3, 0.42) 76%, transparent 100%)',
+            'linear-gradient(180deg, #321307 0%, #210c04 42%, #0a0402 78%, #050201 100%)',
+          ].join(', '),
         }}
       />
 
-      {/* LAYER 3A: Fine Matte Sandblast / Analog Film Grain */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          backgroundImage: FRACTAL_GRAIN_SVG_URI,
-          backgroundRepeat: 'repeat',
-          backgroundSize: '210px 210px',
-          mixBlendMode: 'overlay',
-          opacity: 0.34,
-        }}
-      />
-
-      {/* LAYER 3B: Organic Micro-Dust & Etched Glass Flecks */}
+      {/* LAYER 2: Baked Static Analog Film Grain & Micro-Dust Tile */}
       {speckleTileUrl && (
         <div
           style={{
@@ -202,11 +116,13 @@ export default function FrostedGrainBackdrop({ active }: FrostedGrainBackdropPro
             inset: 0,
             backgroundImage: `url("${speckleTileUrl}")`,
             backgroundRepeat: 'repeat',
-            backgroundSize: '340px 340px',
-            opacity: 0.78,
+            backgroundSize: '256px 256px',
+            opacity: 0.72,
           }}
         />
       )}
     </div>
   );
-}
+});
+
+export default FrostedGrainBackdrop;

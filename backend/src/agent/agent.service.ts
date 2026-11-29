@@ -34,6 +34,8 @@ import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
+import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
+import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
 import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
@@ -283,7 +285,8 @@ export class AgentService {
   constructor(
     private readonly mcp: McpService,
     @Optional() private readonly memory?: MemoryService,
-    @Optional() private readonly vaultGateway?: VaultEventsGateway
+    @Optional() private readonly vaultGateway?: VaultEventsGateway,
+    @Optional() private readonly chatEventStream?: ChatEventStreamService
   ) {}
 
   get tools() {
@@ -370,9 +373,10 @@ export class AgentService {
     steps?: ToolExecutionStep[];
     receipts?: ExecutionReceipt[];
     charts?: EChartsLineChartSpec[];
+    pendingZkIntentId?: string;
     source: 'chat' | 'voice';
   }): Promise<void> {
-    const { ctx, userText, agentText, steps, receipts, charts, source } = params;
+    const { ctx, userText, agentText, steps, receipts, charts, pendingZkIntentId, source } = params;
     try {
       await appendChatTurnToUserRecordInDb({
         userAddress: ctx.suiAddress,
@@ -385,6 +389,28 @@ export class AgentService {
         receipts: (receipts || []) as Array<Record<string, any>>,
         ...(charts && charts.length > 0 ? { charts: charts as Array<Record<string, any>> } : {}),
       });
+      const roomKey = resolveCanonicalRoomKey({
+        userAddress: ctx.suiAddress,
+        gmail: ctx.user.gmail,
+        vaultId: ctx.vaultId,
+      });
+      if (roomKey && this.chatEventStream) {
+        this.chatEventStream.emit({
+          type: 'AGENT_TURN_CREATED',
+          roomKey,
+          userAddress: ctx.suiAddress,
+          userGmail: ctx.user.gmail,
+          vaultId: ctx.vaultId,
+          sessionId: ctx.sessionId,
+          source,
+          userText,
+          agentText,
+          steps,
+          receipts,
+          charts: charts as Array<Record<string, any>> | undefined,
+          pendingZkIntentId,
+        });
+      }
       this.vaultGateway?.notifyUserChatUpdated({
         gmail: ctx.user.gmail,
         address: ctx.suiAddress,
@@ -673,6 +699,25 @@ export class AgentService {
     }
     await this.writeScopedPendingConfirmation(ctx, pendingConfirmation);
 
+    if (
+      pendingZkIntents.length > 0 &&
+      receipts.length === 0 &&
+      /\b(?:complete|completed|finished|all\s+set|all\s+done|done\s+now|has\s+gone\s+through|went\s+through|successfully\s+(?:swapped|sent|placed|bought|sold|executed|launched|transferred)|swap\s+is\s+(?:fully\s+)?(?:complete|done|confirmed))\b/i.test(
+        reply
+      )
+    ) {
+      const firstIntent = pendingZkIntents[0] || {};
+      const actionRaw = String(firstIntent.action || 'transaction').replace(/_/g, ' ');
+      const actionNoun = actionRaw.includes('swap')
+        ? 'swap'
+        : actionRaw.includes('limit')
+          ? 'limit order'
+          : actionRaw.includes('send')
+            ? 'transfer'
+            : actionRaw;
+      reply = `Generating your Groth16 ZK proof and submitting your ${actionNoun} on-chain now...`;
+    }
+
     reply = truncateHexAddressesInText(reply);
 
     if (useSystemTts) {
@@ -819,7 +864,7 @@ export class AgentService {
         try {
           const parsed = JSON.parse(rawText);
           if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-            initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${activePending.domain}. Prepared ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} for on-device Groth16 proving. Click Approve & Generate ZK Proof on your device.`;
+            initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${activePending.domain}. Generating your Groth16 ZK proof and submitting ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} autonomously now...`;
           } else if (parsed?.digest) {
             initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${activePending.domain}.`;
           } else if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.instruction) {
@@ -846,6 +891,10 @@ export class AgentService {
           steps: confirmedRes.steps,
           receipts: confirmedRes.receipts,
           charts: confirmedRes.charts,
+          pendingZkIntentId:
+            Array.isArray(confirmedRes.pendingZkIntents) && confirmedRes.pendingZkIntents[0]?.intentId
+              ? String(confirmedRes.pendingZkIntents[0].intentId)
+              : undefined,
           source: 'chat',
         });
         return confirmedRes;
@@ -1084,6 +1133,10 @@ export class AgentService {
         steps: finalized.steps,
         receipts: finalized.receipts,
         charts: finalized.charts,
+        pendingZkIntentId:
+          Array.isArray(finalized.pendingZkIntents) && finalized.pendingZkIntents[0]?.intentId
+            ? String(finalized.pendingZkIntents[0].intentId)
+            : undefined,
         source: 'chat',
       });
 

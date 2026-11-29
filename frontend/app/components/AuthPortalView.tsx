@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { VolumetricSmokeBackdrop } from './LandingEnergyMorph';
+import IWalletLogo from './IWalletLogo';
 import {
   getStoredGoogleSession,
   startGoogleOAuthRedirect,
@@ -15,6 +16,16 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
+
+  useEffect(() => {
+    const syncViewport = () => setIsMobile(window.innerWidth <= 768);
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   useEffect(() => {
     const existing = getStoredGoogleSession();
@@ -66,19 +77,30 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         backgroundColor: '#160601',
       }}
     >
-      {/* Ambient Warm Studio Backdrop */}
+      {/* Ambient Warm Studio Backdrop (zero blur/WebGL tax on mobile) */}
       <div
-        style={{
-          position: 'absolute',
-          inset: '-10%',
-          backgroundImage: `url('/no-pressure-bg.jpg')`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center center',
-          filter: 'blur(54px) saturate(1.15) brightness(0.68)',
-          transform: 'scale(1.08)',
-          pointerEvents: 'none',
-          zIndex: 0,
-        }}
+        style={
+          isMobile
+            ? {
+                position: 'absolute',
+                inset: 0,
+                background:
+                  'radial-gradient(ellipse 85% 60% at 50% 24%, rgba(214, 78, 16, 0.34) 0%, rgba(44, 14, 4, 0.9) 55%, #0c0402 100%)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }
+            : {
+                position: 'absolute',
+                inset: '-10%',
+                backgroundImage: `url('/no-pressure-bg.jpg')`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center center',
+                filter: 'blur(54px) saturate(1.15) brightness(0.68)',
+                transform: 'scale(1.08)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }
+        }
       />
       <div
         style={{
@@ -90,7 +112,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           zIndex: 1,
         }}
       />
-      <VolumetricSmokeBackdrop />
+      {!isMobile && <VolumetricSmokeBackdrop />}
 
       {/* Top Navigation */}
       <header
@@ -116,18 +138,19 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
             alignItems: 'center',
             gap: 8,
             textDecoration: 'none',
-            background: 'rgba(255, 255, 255, 0.09)',
+            background: 'rgba(14, 6, 2, 0.36)',
             border: '1px solid rgba(255, 255, 255, 0.2)',
             color: '#fff7ed',
-            padding: '8px 15px',
+            padding: '6px 14px 6px 8px',
             borderRadius: 999,
             fontSize: 13,
             fontWeight: 500,
-            backdropFilter: 'blur(16px)',
-            WebkitBackdropFilter: 'blur(16px)',
+            backdropFilter: isMobile ? 'none' : 'blur(16px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(16px)',
           }}
         >
-          <span>←</span>
+          <span style={{ opacity: 0.78 }}>←</span>
+          <IWalletLogo variant="badge" shape="circle" size={20} />
           <span>iWallet</span>
         </Link>
 
@@ -142,7 +165,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
             fontSize: 12.5,
             fontWeight: 600,
             textDecoration: 'none',
-            backdropFilter: 'blur(14px)',
+            backdropFilter: isMobile ? 'none' : 'blur(14px)',
           }}
         >
           {isSignup ? 'Log in' : 'Sign up'}
@@ -165,32 +188,38 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           style={{
             width: '100%',
             maxWidth: 400,
-            background:
-              'linear-gradient(180deg, rgba(28, 13, 7, 0.84) 0%, rgba(12, 5, 2, 0.92) 100%)',
+            background: isMobile
+              ? 'linear-gradient(180deg, rgba(24, 11, 6, 0.96) 0%, rgba(11, 5, 2, 0.98) 100%)'
+              : 'linear-gradient(180deg, rgba(28, 13, 7, 0.84) 0%, rgba(12, 5, 2, 0.92) 100%)',
             border: '1px solid rgba(255, 194, 140, 0.26)',
             borderRadius: 26,
             padding: 'clamp(26px, 6vw, 34px) clamp(20px, 5vw, 28px)',
-            boxShadow: '0 28px 90px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
-            backdropFilter: 'blur(26px)',
-            WebkitBackdropFilter: 'blur(26px)',
+            boxShadow: isMobile
+              ? '0 14px 36px rgba(0, 0, 0, 0.55)'
+              : '0 28px 90px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
+            backdropFilter: isMobile ? 'none' : 'blur(26px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(26px)',
             display: 'flex',
             flexDirection: 'column',
             gap: 22,
           }}
         >
-          <h1
-            style={{
-              margin: 0,
-              fontSize: 'clamp(23px, 6vw, 28px)',
-              fontWeight: 600,
-              letterSpacing: '-0.025em',
-              color: '#fff7ed',
-              lineHeight: 1.2,
-              textAlign: 'center',
-            }}
-          >
-            {isSignup ? 'Create your iWallet' : 'Welcome back'}
-          </h1>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+            <IWalletLogo variant="badge" shape="rounded" size={48} title="iWallet" />
+            <h1
+              style={{
+                margin: 0,
+                fontSize: 'clamp(23px, 6vw, 28px)',
+                fontWeight: 600,
+                letterSpacing: '-0.025em',
+                color: '#fff7ed',
+                lineHeight: 1.2,
+                textAlign: 'center',
+              }}
+            >
+              {isSignup ? 'Create your iWallet' : 'Welcome back'}
+            </h1>
+          </div>
 
           {errorMsg && (
             <div

@@ -128,6 +128,45 @@ export const IWALLET_STRUCT_PACKAGE_ID = (
   process.env.IWALLET_STRUCT_PACKAGE_ID || IWALLET_PACKAGE_ID
 ).trim();
 
+const LEGACY_V3_PACKAGE_ID =
+  '0x534f3baa38daa6ea4865d5f0ae33cd36d6a3a23cebb7e4b604c633112f2acd0d';
+
+/**
+ * True when the deployed `IWALLET_PACKAGE_ID` includes Move v4 (`return_coin_to_vault_v6`,
+ * `unstage_to_vault_address_v6`, `rotate_identity_hash_v6`).
+ */
+export function isIWalletV4PackageConfigured(): boolean {
+  const explicit = (process.env.IWALLET_V4_ENABLED || '').trim().toLowerCase();
+  if (explicit === 'true' || explicit === '1') return true;
+  if (explicit === 'false' || explicit === '0') return false;
+  return IWALLET_PACKAGE_ID.toLowerCase() !== LEGACY_V3_PACKAGE_ID;
+}
+
+/**
+ * Settles a returned `Coin<T>` directly onto the `IIdentityV2` object's own Sui address
+ * (`AddressOwner(identityId)`) so balances and transaction Balance Changes appear natively
+ * on Suiscan while staying 100% under `IIdentityV2` Transfer-to-Object custody.
+ * Uses `return_coin_to_vault_v6` on Move v4 (destroys zero-value coins cleanly) and falls
+ * back to direct `transferObjects` on Move v3.
+ */
+export function appendReturnCoinToVaultAddress(
+  tx: Transaction,
+  identityId: string,
+  coinType: string,
+  coinArg: ReturnType<Transaction['moveCall']>[number],
+  packageId: string = IWALLET_PACKAGE_ID
+): void {
+  if (isIWalletV4PackageConfigured()) {
+    tx.moveCall({
+      target: `${packageId}::prototype::return_coin_to_vault_v6`,
+      typeArguments: [coinType],
+      arguments: [tx.object(identityId), coinArg],
+    });
+    return;
+  }
+  tx.transferObjects([coinArg], tx.pure.address(identityId));
+}
+
 export function isMatchingIWalletObjectType(objectType?: string | null): boolean {
   if (!objectType) return false;
   const lower = objectType.toLowerCase();
@@ -2230,7 +2269,7 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     owner: onChainOwner,
     relayerAddress: agentAddress,
     suiscanVaultUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
-    suiscanAccountUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
+    suiscanAccountUrl: `https://suiscan.xyz/testnet/account/${identityId}`,
     activePolicy,
     sui: {
       symbol: 'SUI',
@@ -3284,6 +3323,16 @@ async function appendStageAndWithdrawCalls(
     ],
   });
 
+  // On Move v4+, immediately surface leftover change from `staged_balances` back to
+  // `AddressOwner(identityId)` in the same atomic PTB so Suiscan Balance Changes show the exact net delta.
+  if (isIWalletV4PackageConfigured()) {
+    tx.moveCall({
+      target: `${packageId}::prototype::unstage_to_vault_address_v6`,
+      typeArguments: [resolvedAsset.coinType],
+      arguments: [tx.object(identityId), tx.pure.string(resolvedBagKey)],
+    });
+  }
+
   const zkPipelineStages = [
     `Transaction requires funds: ${reqHuman} ${resolvedAsset.symbol}`,
     `ZK Groth16 proof verified on-device (intentHash: 0x${Buffer.from(proofData.intentHashBytes).toString('hex').slice(0, 12)}...)`,
@@ -3429,6 +3478,132 @@ export async function buildIWalletZkWithdrawalInTx(
   );
 }
 
+export interface LocalMachineDirectProof {
+  nonceHex: string;
+  proofBytesHex: string;
+  publicInputsBytesHex: string;
+}
+
+export function resolveLoopbackMachineSignerUrl(override?: string): string | null {
+  if ((process.env.IWALLET_LOCAL_SIGNER_ENABLED || '').trim().toLowerCase() === 'false') {
+    return null;
+  }
+  const raw = (override || process.env.IWALLET_LOCAL_SIGNER_URL || 'http://127.0.0.1:4789')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+      return null;
+    }
+    if (u.protocol !== 'http:') return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calls the machine-local loopback signer (`127.0.0.1:4789`) to autonomously generate a BN254
+ * Groth16 proof from `~/.iwallet/zk-keys/` without raw secrets ever entering backend memory.
+ * Returns `null` silently if the loopback signer is not running or does not hold that key.
+ */
+export async function requestProofFromLoopbackMachineSigner(
+  intent: {
+    identityHashHex: string;
+    nonceHex: string;
+    amountBase: string;
+    recipient: string;
+    intentHashHex: string;
+  },
+  signerUrlOverride?: string
+): Promise<LocalMachineDirectProof | null> {
+  const signerUrl = resolveLoopbackMachineSignerUrl(signerUrlOverride);
+  if (!signerUrl) return null;
+
+  try {
+    const statusRes = await fetch(
+      `${signerUrl}/keys/status?identityHashHex=${encodeURIComponent(intent.identityHashHex)}`,
+      { method: 'GET', signal: AbortSignal.timeout(600) }
+    );
+    if (!statusRes.ok) return null;
+    const statusJson = (await statusRes.json().catch(() => null)) as Record<string, any> | null;
+    if (!statusJson?.ok || !statusJson?.available) return null;
+  } catch {
+    return null;
+  }
+
+  try {
+    const proveRes = await fetch(`${signerUrl}/prove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        intent: {
+          intentToken: 'local-machine-direct',
+          ...intent,
+        },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!proveRes.ok) return null;
+    const proveJson = (await proveRes.json().catch(() => null)) as Record<string, any> | null;
+    if (
+      !proveJson?.ok ||
+      typeof proveJson.proofBytesHex !== 'string' ||
+      typeof proveJson.publicInputsBytesHex !== 'string' ||
+      typeof proveJson.nonceHex !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      nonceHex: proveJson.nonceHex,
+      proofBytesHex: proveJson.proofBytesHex,
+      publicInputsBytesHex: proveJson.publicInputsBytesHex,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prepares an unsigned spend intent and tries to prove it autonomously via the machine-local
+ * loopback signer (`127.0.0.1:4789`). Returns a verified `LocalMachineDirectProof` if available,
+ * or `null` when running on a remote cloud host (e.g. Railway) that must delegate to the client.
+ */
+export async function tryProveIntentViaLocalMachineSigner(params: {
+  agentName?: string;
+  asset?: string;
+  amount?: number | string;
+  amountInBaseUnits?: number | string | bigint;
+  recipientAddress?: string;
+  recipientSuinsName?: string;
+  autoAllowlist?: boolean;
+  signerUrlOverride?: string;
+}): Promise<LocalMachineDirectProof | null> {
+  if (!resolveLoopbackMachineSignerUrl(params.signerUrlOverride)) return null;
+  const prep = await prepareIWalletZkWithdrawalIntent({
+    agentName: params.agentName,
+    asset: params.asset,
+    amount: params.amount,
+    amountInBaseUnits: params.amountInBaseUnits,
+    recipientAddress: params.recipientAddress,
+    recipientSuinsName: params.recipientSuinsName,
+    autoAllowlist: params.autoAllowlist,
+  });
+  return requestProofFromLoopbackMachineSigner(
+    {
+      identityHashHex: prep.agent.identity_hash_hex,
+      nonceHex: prep.nonceHex,
+      amountBase: prep.amountBase.toString(),
+      recipient: prep.recipient,
+      intentHashHex: prep.intentHashHex,
+    },
+    params.signerUrlOverride
+  );
+}
+
 export async function prepareZkIntentForAction(params: {
   action: ZkIntentAction;
   agentName?: string;
@@ -3488,7 +3663,7 @@ export async function prepareZkIntentForAction(params: {
     status: 'REQUIRES_CLIENT_ZK_PROOF',
     custodyMode: 'user-machine',
     pendingZkIntent,
-    message: `Prepared ${prep.amountFormatted} intent (${params.action}) for on-device Groth16 proving. Approve and generate the ZK proof on your device to submit on-chain.`,
+    message: `Executing ${prep.amountFormatted} (${params.action}) autonomously via your device ZK key.`,
   };
 }
 
@@ -3539,9 +3714,9 @@ export async function withdrawWithIWalletZkProof(params: {
       : undefined);
 
   const agent = await resolveIWalletAgent(params.agentName);
-  if (!params.clientProof && getAgentCustodyMode(agent) === 'user-machine') {
-    return prepareZkIntentForAction({
-      action: 'send_asset',
+  let effectiveClientProof = params.clientProof;
+  if (!effectiveClientProof && getAgentCustodyMode(agent) === 'user-machine') {
+    const localMachineProof = await tryProveIntentViaLocalMachineSigner({
       agentName: agent.name,
       asset: params.asset,
       amount: resolvedAmount,
@@ -3549,11 +3724,25 @@ export async function withdrawWithIWalletZkProof(params: {
       recipientAddress: recipient,
       recipientSuinsName: resolvedSuinsRecipient || undefined,
       autoAllowlist: params.autoAllowlist,
-      actionPayload: {
-        recipientAddress: recipient,
-        recipientSuinsName: resolvedSuinsRecipient,
-      },
     });
+    if (localMachineProof) {
+      effectiveClientProof = localMachineProof;
+    } else {
+      return prepareZkIntentForAction({
+        action: 'send_asset',
+        agentName: agent.name,
+        asset: params.asset,
+        amount: resolvedAmount,
+        amountInBaseUnits: params.amountInBaseUnits,
+        recipientAddress: recipient,
+        recipientSuinsName: resolvedSuinsRecipient || undefined,
+        autoAllowlist: params.autoAllowlist,
+        actionPayload: {
+          recipientAddress: recipient,
+          recipientSuinsName: resolvedSuinsRecipient,
+        },
+      });
+    }
   }
 
   return withVaultMutationLock(agent.identity_id || agent.name, async () => {
@@ -3576,10 +3765,10 @@ export async function withdrawWithIWalletZkProof(params: {
       nonce,
       intentHashBytes,
       targetHolding,
-    } = params.clientProof
+    } = effectiveClientProof
       ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
           ...withdrawArgs,
-          ...params.clientProof,
+          ...effectiveClientProof,
         })
       : await buildIWalletZkWithdrawalInTx(tx, withdrawArgs);
 

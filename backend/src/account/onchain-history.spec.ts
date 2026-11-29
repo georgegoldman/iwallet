@@ -152,4 +152,97 @@ describe('onchain-history formatting & row enrichment', () => {
     assert.equal(rows[2]!.amountFormatted, '+0.5 SUI');
     assert.equal(rows[2]!.counterpartyHandle, '@alice');
   });
+
+  it('decodes DeepBook V3 market swaps with partial fills and vault refunds instead of generic self-sends', () => {
+    const myVault = '0x65922a0e04c696cf7e180ab6845420ea1ce45c137f20d32ce1c0da29a138c12e';
+    const swapNode = {
+      digest: '2R9MTus3wv5inFFvr8aXb1yF5FCzhj6TXZ9WpqEEHfzN',
+      sender: { address: '0xa35de887586ac1a9e644bc8f1b24a0d54c6eea66b8feef8bfd94297adde8d479' },
+      kind: {
+        __typename: 'ProgrammableTransaction',
+        commands: {
+          nodes: [
+            {
+              __typename: 'MoveCallCommand',
+              function: {
+                module: { package: { address: '0xfb28c4' }, name: 'pool' },
+                name: 'place_market_order',
+              },
+            },
+          ],
+        },
+      },
+      effects: {
+        status: 'SUCCESS',
+        timestamp: '2026-11-28T12:59:26.889Z',
+        checkpoint: { sequenceNumber: 500 },
+        balanceChanges: { nodes: [] },
+        events: {
+          nodes: [
+            {
+              contents: {
+                type: { repr: '0x534f::prototype::AgentExecutionEvent' },
+                json: {
+                  identity_id: myVault,
+                  amount: '5000000000',
+                  recipient: myVault,
+                  coin_type: '0x2::sui::SUI',
+                },
+              },
+            },
+            {
+              contents: {
+                type: { repr: '0xfb28::balance_manager::BalanceEvent' },
+                json: {
+                  asset: '0000000000000000000000000000000000000000000000000000000000000002::sui::SUI',
+                  amount: '5000000000',
+                  deposit: true,
+                },
+              },
+            },
+            {
+              contents: {
+                type: { repr: '0xfb28::order_info::OrderInfo' },
+                json: {
+                  pool_id: '0x1c19362ca52b8ffd7a33cee805a67d40f31e6ba303753fd3a4cfdfacea7163a5',
+                  is_bid: false,
+                  market_order: true,
+                  executed_quantity: '2600000000',
+                  cumulative_quote_quantity: '4473872',
+                },
+              },
+            },
+            {
+              contents: {
+                type: { repr: '0xfb28::balance_manager::BalanceEvent' },
+                json: {
+                  asset: '0000000000000000000000000000000000000000000000000000000000000002::sui::SUI',
+                  amount: '2396750000',
+                  deposit: false,
+                },
+              },
+            },
+            {
+              contents: {
+                type: { repr: '0xfb28::balance_manager::BalanceEvent' },
+                json: {
+                  asset: 'f7152c05930480cd740d7311b5b8b45c6f488e3a53a11c3f74a6fac36a52e0d7::DBUSDC::DBUSDC',
+                  amount: '4473872',
+                  deposit: false,
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const rows = normalizeHistoryNodes({ identityId: myVault, nodes: [swapNode] });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.protocol, 'deepbook');
+    assert.equal(rows[0]!.action, 'deepbook_swap');
+    assert.equal(rows[0]!.title, 'Swapped 2.6 SUI → 4.4738 DBUSDC');
+    assert.match(rows[0]!.subtitle, /Returned 2\.3967 SUI unfilled/i);
+    assert.equal(rows[0]!.amountFormatted, '+4.4738 DBUSDC');
+  });
 });

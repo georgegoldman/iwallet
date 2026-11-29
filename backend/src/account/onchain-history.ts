@@ -382,6 +382,10 @@ function classifyAndEnrichHistoryEntry(params: {
   const tunnelClosed = events.find((e) => e.shortName === 'TunnelClosedEvent');
   const gradInit = events.find((e) => e.shortName === 'GraduationInitiatedEvent');
   const gradExec = events.find((e) => e.shortName === 'GraduationExecutedEvent');
+  const orderInfo = events.find((e) => e.shortName === 'OrderInfo');
+  const orderPlaced = events.find((e) => e.shortName === 'OrderPlaced');
+  const orderCanceled = events.find((e) => e.shortName === 'OrderCanceled');
+  const balanceEvents = events.filter((e) => e.shortName === 'BalanceEvent');
   const exec = events.find((e) => e.shortName === 'AgentExecutionEvent');
   const deposit = events.find((e) => e.shortName === 'VaultDepositEvent');
   const ownerWd = events.find((e) => e.shortName === 'OwnerWithdrawEvent');
@@ -392,6 +396,114 @@ function classifyAndEnrichHistoryEntry(params: {
   // Vault-specific vs counterparty balance deltas
   const vaultChanges = balanceChanges.filter((b) => b.owner.trim().toLowerCase() === idLower);
   const externalChanges = balanceChanges.filter((b) => b.owner.trim().toLowerCase() !== idLower);
+
+  // DeepBook V3 CLOB swap / market order / limit order classification (prioritized above generic AgentExecutionEvent)
+  const isDeepBookMoveCall = moveCalls.some(
+    (c) => c.module === 'pool' || c.module === 'balance_manager'
+  );
+  if (orderInfo || orderPlaced || orderCanceled || (isDeepBookMoveCall && balanceEvents.length > 0)) {
+    const normalizeEventAsset = (raw?: string | null): string => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      return s.startsWith('0x') ? s : `0x${s}`;
+    };
+    const bmDeposits = balanceEvents.filter((e) => Boolean(e.data.deposit));
+    const bmWithdraws = balanceEvents.filter((e) => e.data.deposit === false);
+    const depositCoinTypes = bmDeposits.map((e) => normalizeEventAsset(e.data.asset)).filter(Boolean);
+    const withdrawCoinTypes = bmWithdraws.map((e) => normalizeEventAsset(e.data.asset)).filter(Boolean);
+
+    if (orderInfo && (Boolean(orderInfo.data.market_order) || BigInt(String(orderInfo.data.executed_quantity || '0')) > 0n)) {
+      const isBid = Boolean(orderInfo.data.is_bid);
+      const execBaseRaw = String(orderInfo.data.executed_quantity || '0');
+      const execQuoteRaw = String(orderInfo.data.cumulative_quote_quantity || '0');
+      const inputAssetType =
+        depositCoinTypes[0] || String(exec?.data?.coin_type || '') || '0x2::sui::SUI';
+      const outputAssetType =
+        withdrawCoinTypes.find(
+          (ct) => shortCoinSymbol(ct) !== shortCoinSymbol(inputAssetType)
+        ) ||
+        vaultChanges.find(
+          (c) => !c.amount.startsWith('-') && shortCoinSymbol(c.coinType) !== shortCoinSymbol(inputAssetType)
+        )?.coinType ||
+        (shortCoinSymbol(inputAssetType) === 'SUI'
+          ? '0xf7152c05930480cd740d7311b5b8b45c6f488e3a53a11c3f74a6fac36a52e0d7::DBUSDC::DBUSDC'
+          : '0x2::sui::SUI');
+
+      const baseType = isBid ? outputAssetType : inputAssetType;
+      const quoteType = isBid ? inputAssetType : outputAssetType;
+      const baseFmt = formatRawCoinAmount(execBaseRaw, baseType);
+      const quoteFmt = formatRawCoinAmount(execQuoteRaw, quoteType);
+      const soldFmt = isBid ? quoteFmt : baseFmt;
+      const boughtFmt = isBid ? baseFmt : quoteFmt;
+
+      const refundedEv = bmWithdraws.find(
+        (e) => shortCoinSymbol(normalizeEventAsset(e.data.asset)) === shortCoinSymbol(inputAssetType)
+      );
+      const refundFmt = refundedEv
+        ? formatRawCoinAmount(refundedEv.data.amount, inputAssetType)
+        : null;
+      const hasRefund = Boolean(refundFmt && !refundFmt.isZero);
+
+      const title = `Swapped ${soldFmt.formatted} → ${boughtFmt.formatted}`;
+      const subtitle = hasRefund
+        ? `DeepBook V3 • Returned ${refundFmt!.formatted} unfilled to vault`
+        : 'DeepBook V3 • Groth16 ZK CLOB Swap';
+      return {
+        protocol: 'deepbook',
+        action: 'deepbook_swap',
+        category: 'other',
+        direction: 'SELF',
+        title,
+        subtitle,
+        amountFormatted: `+${boughtFmt.formatted}`,
+        counterpartyAddress: String(orderInfo.data.pool_id || '') || null,
+        counterpartyHandle: null,
+        counterpartyDomain: null,
+        reference: String(orderInfo.data.pool_id || `${soldFmt.symbol}_${boughtFmt.symbol}`),
+        summary: `[deepbook] ${title} — ${status}`,
+        spokenBody: `Swapped ${soldFmt.formatted} for ${boughtFmt.formatted} on DeepBook V3.`,
+      };
+    }
+
+    if (orderPlaced) {
+      const isBid = Boolean(orderPlaced.data.is_bid);
+      const side = isBid ? 'BUY' : 'SELL';
+      const title = `DeepBook ${side} Limit Order`;
+      return {
+        protocol: 'deepbook',
+        action: 'deepbook_limit_order',
+        category: 'other',
+        direction: 'SELF',
+        title,
+        subtitle: `DeepBook V3 • Order #${String(orderPlaced.data.order_id || '').slice(-8) || 'CLOB'}`,
+        amountFormatted: side,
+        counterpartyAddress: String(orderPlaced.data.pool_id || '') || null,
+        counterpartyHandle: null,
+        counterpartyDomain: null,
+        reference: String(orderPlaced.data.order_id || orderPlaced.data.pool_id || ''),
+        summary: `[deepbook] ${title} — ${status}`,
+        spokenBody: `Placed a DeepBook V3 ${side.toLowerCase()} limit order.`,
+      };
+    }
+
+    if (orderCanceled) {
+      return {
+        protocol: 'deepbook',
+        action: 'cancel_deepbook_orders',
+        category: 'other',
+        direction: 'SELF',
+        title: 'Canceled DeepBook Order',
+        subtitle: 'DeepBook V3 • Settled funds returned to vault',
+        amountFormatted: 'Canceled',
+        counterpartyAddress: String(orderCanceled.data.pool_id || '') || null,
+        counterpartyHandle: null,
+        counterpartyDomain: null,
+        reference: String(orderCanceled.data.order_id || orderCanceled.data.pool_id || ''),
+        summary: `[deepbook] Canceled DeepBook order — ${status}`,
+        spokenBody: 'Canceled your DeepBook V3 order and returned funds to your vault.',
+      };
+    }
+  }
 
   if (exec) {
     const coinType = String(exec.data.coin_type || '0x2::sui::SUI');

@@ -18,18 +18,39 @@ interface RustMorphExports {
   ) => void;
 }
 
+function isLowPowerMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return true;
+    if (window.innerWidth <= 768) return true;
+    if (window.matchMedia?.('(pointer: coarse)').matches) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 export function VolumetricSmokeBackdrop() {
   const cloudCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [disabledOnMobile, setDisabledOnMobile] = useState<boolean>(() => isLowPowerMobileDevice());
 
   useEffect(() => {
+    const sync = () => setDisabledOnMobile(isLowPowerMobileDevice());
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+
+  useEffect(() => {
+    if (disabledOnMobile) return;
     const canvas = cloudCanvasRef.current;
     if (!canvas) return;
 
     const renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
-      antialias: true,
-      powerPreference: 'high-performance',
+      antialias: false,
+      powerPreference: 'default',
     });
 
     const scene = new THREE.Scene();
@@ -81,11 +102,11 @@ export function VolumetricSmokeBackdrop() {
             );
           }
 
-          // Smooth billow FBM for fluffy cumulus cloud edges
+          // Smooth billow FBM for fluffy cumulus cloud edges (3 octaves for fast GPU fill)
           float billow(vec2 p) {
             float v = 0.0;
             float a = 0.55;
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 3; i++) {
               v += a * noise(p);
               p = p * 1.95 + vec2(3.1, 5.7);
               a *= 0.5;
@@ -142,8 +163,8 @@ export function VolumetricSmokeBackdrop() {
     const clouds: CloudPuff[] = [];
     const planeGeo = new THREE.PlaneGeometry(1, 1);
 
-    // Create 18 layered 3D volumetric cloud puffs across left/right sky and lower horizon
-    const totalClouds = 18;
+    // Create 12 layered 3D volumetric cloud puffs across left/right sky and lower horizon
+    const totalClouds = 12;
     for (let i = 0; i < totalClouds; i++) {
       const layer = i / totalClouds;
       // Place clouds in atmospheric bands: left/right flanks and soft lower cloud bed
@@ -234,7 +255,7 @@ export function VolumetricSmokeBackdrop() {
       const w = window.innerWidth;
       const h = Math.max(window.innerHeight, 1);
       renderer.setSize(w, h);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
     };
@@ -329,7 +350,9 @@ export function VolumetricSmokeBackdrop() {
       clouds.forEach((c) => c.mat.dispose());
       renderer.dispose();
     };
-  }, []);
+  }, [disabledOnMobile]);
+
+  if (disabledOnMobile) return null;
 
   return (
     <canvas
@@ -350,6 +373,7 @@ export default function LandingEnergyMorph({
   size = 250,
   aiState = 'idle',
   audioLevel = 0,
+  audioLevelRef: externalAudioLevelRef,
   paused = false,
   onClick,
   interactivePlayful = false,
@@ -357,6 +381,7 @@ export default function LandingEnergyMorph({
   size?: number;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
   audioLevel?: number;
+  audioLevelRef?: React.RefObject<number>;
   paused?: boolean;
   onClick?: () => void;
   interactivePlayful?: boolean;
@@ -368,6 +393,8 @@ export default function LandingEnergyMorph({
   aiStateRef.current = aiState;
   const audioLevelRef = useRef(audioLevel);
   audioLevelRef.current = audioLevel;
+  const externalLevelPropRef = useRef(externalAudioLevelRef);
+  externalLevelPropRef.current = externalAudioLevelRef;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const interactivePlayfulRef = useRef(interactivePlayful);
@@ -455,10 +482,11 @@ export default function LandingEnergyMorph({
   }, [paused]);
 
   useEffect(() => {
+    const lowPower = isLowPowerMobileDevice();
     if (rendererRef.current) {
       rendererRef.current.setSize(size, size);
       rendererRef.current.setPixelRatio(
-        Math.min(window.devicePixelRatio || 1, size <= 56 ? 2.5 : 1.5)
+        Math.min(window.devicePixelRatio || 1, lowPower ? 1.0 : 1.5)
       );
     }
     if (cameraRef.current) {
@@ -470,25 +498,30 @@ export default function LandingEnergyMorph({
     const container = mountRef.current;
     if (!container) return;
 
+    const lowPower = isLowPowerMobileDevice();
+    const isCompactOrb = size <= 56;
+    const minFrameMs = lowPower ? 33 : 0; // Cap mobile WebGL orb to 30fps
+
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
     // Proportion compact inline composer orbs (<=40px) with clean breathing room
-    camera.position.set(0, 0, size <= 40 ? 3.85 : size <= 56 ? 3.35 : 4.65);
+    camera.position.set(0, 0, size <= 40 ? 3.85 : isCompactOrb ? 3.35 : 4.65);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !lowPower && !isCompactOrb,
       alpha: true,
-      powerPreference: 'high-performance',
+      powerPreference: lowPower ? 'low-power' : 'default',
     });
     rendererRef.current = renderer;
     renderer.setSize(size, size);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, size <= 56 ? 2.5 : 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowPower ? 1.0 : 1.5));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Balanced sphere geometry deformed by Rust Wasm step_orb_physics
-    const geometry = new THREE.SphereGeometry(1.0, 40, 40);
+    // Adaptive sphere tessellation (avoids burning 1,681 vertices inside a 32px button or on mobile)
+    const segs = isCompactOrb ? 18 : lowPower ? 24 : 36;
+    const geometry = new THREE.SphereGeometry(1.0, segs, segs);
     const posAttr = geometry.attributes.position as THREE.BufferAttribute;
     const vertexCount = posAttr.count;
 
@@ -605,6 +638,7 @@ export default function LandingEnergyMorph({
       .catch(() => {});
 
     const pointer = { x: 0, y: 0, targetX: 0, targetY: 0 };
+    const trackMouse = !lowPower && !isCompactOrb;
     const onMove = (e: MouseEvent) => {
       if (pausedRef.current || document.hidden) return;
       const rect = renderer.domElement.getBoundingClientRect();
@@ -614,7 +648,9 @@ export default function LandingEnergyMorph({
       pointer.targetX = Math.max(-1, Math.min(1, nx));
       pointer.targetY = Math.max(-1, Math.min(1, ny));
     };
-    window.addEventListener('mousemove', onMove, { passive: true });
+    if (trackMouse) {
+      window.addEventListener('mousemove', onMove, { passive: true });
+    }
 
     let animId = 0;
     let lastTime = performance.now();
@@ -626,6 +662,10 @@ export default function LandingEnergyMorph({
         animId = 0;
         return;
       }
+      if (minFrameMs > 0 && now - lastTime < minFrameMs) {
+        animId = requestAnimationFrame(animate);
+        return;
+      }
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
       elapsed += dt;
@@ -633,7 +673,11 @@ export default function LandingEnergyMorph({
       pointer.x += (pointer.targetX - pointer.x) * 0.08;
       pointer.y += (pointer.targetY - pointer.y) * 0.08;
 
-      const rawAudio = Math.max(0, Math.min(1, Number(audioLevelRef.current) || 0));
+      const liveAudioVal =
+        externalLevelPropRef.current && typeof externalLevelPropRef.current.current === 'number'
+          ? externalLevelPropRef.current.current
+          : audioLevelRef.current;
+      const rawAudio = Math.max(0, Math.min(1, Number(liveAudioVal) || 0));
       smoothedAudio += (rawAudio - smoothedAudio) * (rawAudio > smoothedAudio ? 0.34 : 0.14);
 
       const state = aiStateRef.current;
@@ -698,7 +742,9 @@ export default function LandingEnergyMorph({
 
         (posAttr.array as Float32Array).set(cachedWasmOutPos);
         posAttr.needsUpdate = true;
-        geometry.computeVertexNormals();
+        if (!isCompactOrb) {
+          geometry.computeVertexNormals();
+        }
       }
 
       const activeBoost =
@@ -754,7 +800,9 @@ export default function LandingEnergyMorph({
       rendererRef.current = null;
       cancelAnimationFrame(animId);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('mousemove', onMove);
+      if (trackMouse) {
+        window.removeEventListener('mousemove', onMove);
+      }
       geometry.dispose();
       material.dispose();
       renderer.dispose();

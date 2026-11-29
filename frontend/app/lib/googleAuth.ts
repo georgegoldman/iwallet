@@ -2105,3 +2105,29 @@ export async function migrateVaultOffSealToAes(params: {
     session: nextSession,
   };
 }
+
+export async function unstageLegacyVaultBalances(): Promise<{
+  alreadyClear: boolean;
+  digest?: string;
+  suiscanUrl?: string;
+  suiscanAccountUrl: string;
+  identityId: string;
+  unstagedAssets: Array<{ bagKey: string; coinType: string; symbol: string; rawAmount: string }>;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/unstage-vault`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await parseApiJsonResponse(res, 'surface legacy vault balances on Suiscan');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return {
+    alreadyClear: Boolean(data.alreadyClear),
+    digest: data.digest ? String(data.digest) : undefined,
+    suiscanUrl: data.suiscanUrl ? String(data.suiscanUrl) : undefined,
+    suiscanAccountUrl: String(data.suiscanAccountUrl || ''),
+    identityId: String(data.identityId || ''),
+    unstagedAssets: Array.isArray(data.unstagedAssets) ? data.unstagedAssets : [],
+  };
+}

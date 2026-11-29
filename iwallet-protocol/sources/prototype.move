@@ -565,3 +565,45 @@ public fun rotate_identity_hash_v6(
 public fun identity_hash_v2(identity: &IIdentityV2): vector<u8> {
     identity.identity_hash
 }
+
+// ── V6: Return coin directly to IIdentityV2's own Sui address (AddressOwner(identity_id)) ──
+// Destroys 0-value coins cleanly; transfers non-zero coins to the vault address so balances
+// and transaction Balance Changes appear natively on Suiscan while staying 100% under IIdentityV2 custody.
+public fun return_coin_to_vault_v6<T>(
+    identity: &mut IIdentityV2,
+    coin: coin::Coin<T>,
+) {
+    let amount = coin::value(&coin);
+    if (amount == 0) {
+        coin::destroy_zero(coin);
+    } else {
+        let vault_addr = identity.id.uid_to_address();
+        event::emit(VaultDepositEvent {
+            identity_id: vault_addr,
+            coin_type: canonical_coin_key<T>(),
+            amount,
+        });
+        transfer::public_transfer(coin, vault_addr);
+    };
+}
+
+// ── V6: Surface staged_balances[key] directly onto IIdentityV2's own Sui address ──
+// 100% non-custodial: coins stay owned exclusively by `identity.id.uid_to_address()` (only
+// `iwallet::prototype` can receive via `&mut identity.id`), while becoming natively visible on Suiscan.
+public fun unstage_to_vault_address_v6<T>(
+    identity: &mut IIdentityV2,
+    key: String,
+    ctx: &mut TxContext,
+) {
+    if (!sui::bag::contains(&identity.staged_balances, key)) {
+        return
+    };
+    let bal: balance::Balance<T> = sui::bag::remove(&mut identity.staged_balances, key);
+    let amount = balance::value(&bal);
+    if (amount == 0) {
+        balance::destroy_zero(bal);
+        return
+    };
+    let out_coin = coin::from_balance<T>(bal, ctx);
+    transfer::public_transfer(out_coin, identity.id.uid_to_address());
+}

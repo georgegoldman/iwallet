@@ -181,7 +181,7 @@ function readBaseMajorMinor(repoRoot: string): string {
       // ignore
     }
   }
-  return '1.4';
+  return '1.5';
 }
 
 function runGitSafe(repoRoot: string, args: string[]): string | null {

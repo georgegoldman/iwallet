@@ -16,12 +16,16 @@ import {
 import { getProtocolObjectId, saveProtocolObjectId } from '../db.js';
 import {
   IWALLET_PACKAGE_ID,
+  appendReturnCoinToVaultAddress,
   assembleIWalletZkWithdrawalWithClientProof,
+  attachIWalletTraceLink,
   buildIWalletZkWithdrawalInTx,
   getAgentCustodyMode,
   getIWalletVaultPortfolio,
+  isIWalletV4PackageConfigured,
   prepareZkIntentForAction,
   resolveIWalletAgent,
+  tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
 } from '../iwallet_zk.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
@@ -785,11 +789,10 @@ function appendDepositBackToVault(
   coinMeta: DeepBookCoinMeta,
   coinArg: ReturnType<Transaction['moveCall']>[number]
 ) {
-  tx.moveCall({
-    target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
-    typeArguments: [coinMeta.type],
-    arguments: [tx.object(identityId), tx.pure.string(coinMeta.type), coinArg],
-  });
+  // Settle returned swap / BalanceManager proceeds directly onto the IIdentityV2 vault address
+  // (`AddressOwner(identityId)`) instead of burying them in `staged_balances`, so every coin
+  // and transaction Balance Change is natively traceable on Suiscan while staying 100% non-custodial.
+  appendReturnCoinToVaultAddress(tx, identityId, coinMeta.type, coinArg, IWALLET_PACKAGE_ID);
 }
 
 function appendBalanceManagerWithdrawAndDepositToVault(
@@ -843,21 +846,31 @@ export async function prepareOrExecuteDeepBookSwap(params: {
     requiredAmount: quote.inputAmount,
   });
 
-  if (!params.clientProof && getAgentCustodyMode(agent) === 'user-machine') {
-    return prepareZkIntentForAction({
-      action: 'deepbook_swap',
+  let effectiveClientProof = params.clientProof;
+  if (!effectiveClientProof && getAgentCustodyMode(agent) === 'user-machine') {
+    const localMachineProof = await tryProveIntentViaLocalMachineSigner({
       agentName: agent.name,
       asset: route.fromMeta.type,
       amountInBaseUnits: amountBaseUnits,
-      actionPayload: {
-        poolKey: route.poolKey,
-        fromAsset: route.fromCoin,
-        toAsset: route.toCoin,
-        amount: quote.inputAmount,
-        slippageBps: quote.slippageBps,
-        payWithDeep: params.payWithDeep,
-      },
     });
+    if (localMachineProof) {
+      effectiveClientProof = localMachineProof;
+    } else {
+      return prepareZkIntentForAction({
+        action: 'deepbook_swap',
+        agentName: agent.name,
+        asset: route.fromMeta.type,
+        amountInBaseUnits: amountBaseUnits,
+        actionPayload: {
+          poolKey: route.poolKey,
+          fromAsset: route.fromCoin,
+          toAsset: route.toCoin,
+          amount: quote.inputAmount,
+          slippageBps: quote.slippageBps,
+          payWithDeep: params.payWithDeep,
+        },
+      });
+    }
   }
 
   const lockTarget = agent.identity_id || '';
@@ -902,11 +915,11 @@ export async function prepareOrExecuteDeepBookSwap(params: {
     }
 
     const tx = new Transaction();
-    const zkRes = params.clientProof
+    const zkRes = effectiveClientProof
       ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
           asset: route.fromMeta.type,
           amountInBaseUnits: amountBaseUnits,
-          ...params.clientProof,
+          ...effectiveClientProof,
         })
       : await buildIWalletZkWithdrawalInTx(tx, {
           asset: route.fromMeta.type,
@@ -944,7 +957,15 @@ export async function prepareOrExecuteDeepBookSwap(params: {
       const [baseOut, quoteOut, deepOut] = swapResult;
       appendDepositBackToVault(tx, identityId, route.baseMeta, baseOut);
       appendDepositBackToVault(tx, identityId, route.quoteMeta, quoteOut);
-      appendDepositBackToVault(tx, identityId, DEEPBOOK_TESTNET_COINS.DEEP, deepOut);
+      if (isIWalletV4PackageConfigured()) {
+        appendDepositBackToVault(tx, identityId, DEEPBOOK_TESTNET_COINS.DEEP, deepOut);
+      } else {
+        tx.moveCall({
+          target: '0x2::coin::destroy_zero',
+          typeArguments: [DEEPBOOK_TESTNET_COINS.DEEP.type],
+          arguments: [deepOut],
+        });
+      }
     } else {
       const dbExec = createDeepBookClient({
         VAULT: { address: String(balanceManagerId) },
@@ -981,6 +1002,8 @@ export async function prepareOrExecuteDeepBookSwap(params: {
         route.quoteMeta
       );
     }
+
+    attachIWalletTraceLink(tx, identityId, 'deepbook', 'swap', route.poolKey);
 
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, events: true, objectTypes: true },
@@ -1088,24 +1111,38 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
   const amountBaseUnits =
     shortfall > 0 ? toBaseUnitsBigInt(shortfall * 1.001, collateralMeta.decimals) : 0n;
 
-  if (amountBaseUnits > 0n && !params.clientProof && getAgentCustodyMode(agent) === 'user-machine') {
-    return prepareZkIntentForAction({
-      action: 'deepbook_limit_order',
+  let effectiveLimitClientProof = params.clientProof;
+  if (
+    amountBaseUnits > 0n &&
+    !effectiveLimitClientProof &&
+    getAgentCustodyMode(agent) === 'user-machine'
+  ) {
+    const localMachineProof = await tryProveIntentViaLocalMachineSigner({
       agentName: agent.name,
       asset: collateralMeta.type,
       amountInBaseUnits: amountBaseUnits,
-      actionPayload: {
-        poolKey: pool.poolKey,
-        side: isBid ? 'BUY' : 'SELL',
-        price: alignedPrice,
-        quantity: alignedQty,
-        orderType: params.orderType || 'NO_RESTRICTION',
-        expirationMs: params.expirationMs,
-        payWithDeep,
-        collateralCoinType: collateralMeta.type,
-        amountBaseUnits: amountBaseUnits.toString(),
-      },
     });
+    if (localMachineProof) {
+      effectiveLimitClientProof = localMachineProof;
+    } else {
+      return prepareZkIntentForAction({
+        action: 'deepbook_limit_order',
+        agentName: agent.name,
+        asset: collateralMeta.type,
+        amountInBaseUnits: amountBaseUnits,
+        actionPayload: {
+          poolKey: pool.poolKey,
+          side: isBid ? 'BUY' : 'SELL',
+          price: alignedPrice,
+          quantity: alignedQty,
+          orderType: params.orderType || 'NO_RESTRICTION',
+          expirationMs: params.expirationMs,
+          payWithDeep,
+          collateralCoinType: collateralMeta.type,
+          amountBaseUnits: amountBaseUnits.toString(),
+        },
+      });
+    }
   }
 
   return withVaultMutationLock(identityId, async () => {
@@ -1113,11 +1150,11 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
     let activeAgentName = agent.name;
 
     if (amountBaseUnits > 0n) {
-      const zkRes = params.clientProof
+      const zkRes = effectiveLimitClientProof
         ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
             asset: collateralMeta.type,
             amountInBaseUnits: amountBaseUnits,
-            ...params.clientProof,
+            ...effectiveLimitClientProof,
           })
         : await buildIWalletZkWithdrawalInTx(tx, {
             asset: collateralMeta.type,
@@ -1144,6 +1181,8 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
       ...(params.expirationMs ? { expiration: params.expirationMs } : {}),
       payWithDeep,
     })(tx);
+
+    attachIWalletTraceLink(tx, identityId, 'deepbook', 'limit_order', pool.poolKey);
 
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, events: true, objectTypes: true },
@@ -1228,6 +1267,8 @@ export async function cancelDeepBookOrders(params: {
       appendBalanceManagerWithdrawAndDepositToVault(tx, identityId, balanceManagerId, quoteMeta);
     }
 
+    attachIWalletTraceLink(tx, identityId, 'deepbook', 'cancel_orders', pool.poolKey);
+
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, events: true, objectTypes: true },
     });
@@ -1295,6 +1336,8 @@ export async function withdrawDeepBookManagerFunds(params?: {
         DEEPBOOK_TESTNET_COINS[key]
       );
     }
+
+    attachIWalletTraceLink(tx, identityId, 'deepbook', 'withdraw_manager', coinKeys.join(','));
 
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },

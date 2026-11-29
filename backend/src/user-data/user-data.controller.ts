@@ -13,6 +13,8 @@ import { getAgentPortfolio } from '../index.js';
 import { Public } from '../auth/auth.guard.js';
 import { currentUser, requireUser } from '../auth/user-context.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
+import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
+import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
 import {
   getLatestPolicyFromDb,
   getRecentAssetTransfers,
@@ -49,7 +51,10 @@ const parseJson = (s: string | null | undefined, fallback: unknown): unknown => 
  */
 @Controller('api')
 export class UserDataController implements OnModuleInit {
-  constructor(@Optional() private readonly vaultGateway?: VaultEventsGateway) {}
+  constructor(
+    @Optional() private readonly vaultGateway?: VaultEventsGateway,
+    @Optional() private readonly chatEventStream?: ChatEventStreamService
+  ) {}
 
   onModuleInit(): void {
     // Non-blocking warm-up so typing `@` in the composer opens instantaneously.
@@ -182,6 +187,22 @@ export class UserDataController implements OnModuleInit {
       }
 
       if (Array.isArray(body.messages) && body.messages.length > 0) {
+        const roomKey = resolveCanonicalRoomKey({
+          userAddress,
+          gmail,
+          vaultId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId,
+        });
+        if (roomKey && this.chatEventStream) {
+          this.chatEventStream.emit({
+            type: 'CLIENT_MESSAGES_SYNCED',
+            roomKey,
+            userAddress,
+            userGmail: nz(gmail),
+            vaultId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId || null,
+            source: 'client_sync',
+            messages: body.messages,
+          });
+        }
         this.vaultGateway?.notifyUserChatUpdated({
           gmail,
           address: userAddress,

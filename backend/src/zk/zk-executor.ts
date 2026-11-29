@@ -8,6 +8,7 @@ import {
 } from '../gas-station/gas-station.service.js';
 import {
   IWALLET_PACKAGE_ID,
+  appendReturnCoinToVaultAddress,
   assembleIWalletZkWithdrawalWithClientProof,
   attachIWalletTraceLink,
   buildIWalletZkWithdrawalInTx,
@@ -16,6 +17,7 @@ import {
   prepareZkIntentForAction,
   resolveIWalletAgent,
   resolveIWalletCoinType,
+  tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
   withdrawWithIWalletZkProof,
 } from '../iwallet_zk.js';
@@ -224,27 +226,38 @@ export async function prepareOrExecuteLaunchAndTunnel(
   if (!treasuryCapId || !coinType) throw new Error('Failed to extract TreasuryCap');
 
   const effectiveIdentityId = preflightPortfolio.identityId || policyObjectId;
-  if (!suiFundingObjectId && !clientProof) {
+  let effectiveClientProof = clientProof;
+  if (!suiFundingObjectId && !effectiveClientProof) {
     const agent = await resolveIWalletAgent(preflightPortfolio.agentName || undefined);
     if (getAgentCustodyMode(agent) === 'user-machine') {
-      return prepareZkIntentForAction({
-        action: 'launch_and_tunnel',
+      const localMachineProof = await tryProveIntentViaLocalMachineSigner({
         agentName: agent.name,
         asset: 'SUI',
         amountInBaseUnits: fundingAmount,
         recipientAddress: preflightPortfolio.identityId,
-        actionPayload: {
-          policyObjectId: effectiveIdentityId,
-          tokenSymbol,
-          tokenName,
-          tokenDesc,
-          logoUrl,
-          fundingAmountMist: fundingAmount.toString(),
-          treasuryCapId,
-          coinType,
-          publishDigest: publishResult.Transaction.digest,
-        },
       });
+      if (localMachineProof) {
+        effectiveClientProof = localMachineProof;
+      } else {
+        return prepareZkIntentForAction({
+          action: 'launch_and_tunnel',
+          agentName: agent.name,
+          asset: 'SUI',
+          amountInBaseUnits: fundingAmount,
+          recipientAddress: preflightPortfolio.identityId,
+          actionPayload: {
+            policyObjectId: effectiveIdentityId,
+            tokenSymbol,
+            tokenName,
+            tokenDesc,
+            logoUrl,
+            fundingAmountMist: fundingAmount.toString(),
+            treasuryCapId,
+            coinType,
+            publishDigest: publishResult.Transaction.digest,
+          },
+        });
+      }
     }
   }
 
@@ -259,7 +272,7 @@ export async function prepareOrExecuteLaunchAndTunnel(
     treasuryCapId,
     coinType,
     publishDigest: publishResult.Transaction.digest,
-    clientProof,
+    clientProof: effectiveClientProof,
   });
 }
 
@@ -272,21 +285,31 @@ export async function prepareOrExecuteBuyFromCurve(
   clientProof?: ClientProofSubmission
 ) {
   const amountMist = BigInt(suiAmountMist);
-  if (!suiPaymentObjectId && !clientProof) {
+  let effectiveBuyClientProof = clientProof;
+  if (!suiPaymentObjectId && !effectiveBuyClientProof) {
     const agent = await resolveIWalletAgent();
     if (getAgentCustodyMode(agent) === 'user-machine') {
-      return prepareZkIntentForAction({
-        action: 'buy_from_curve',
+      const localMachineProof = await tryProveIntentViaLocalMachineSigner({
         agentName: agent.name,
         asset: 'SUI',
         amountInBaseUnits: amountMist,
-        actionPayload: {
-          policyObjectId,
-          tunnelObjectId,
-          coinType,
-          suiAmountMist: amountMist.toString(),
-        },
       });
+      if (localMachineProof) {
+        effectiveBuyClientProof = localMachineProof;
+      } else {
+        return prepareZkIntentForAction({
+          action: 'buy_from_curve',
+          agentName: agent.name,
+          asset: 'SUI',
+          amountInBaseUnits: amountMist,
+          actionPayload: {
+            policyObjectId,
+            tunnelObjectId,
+            coinType,
+            suiAmountMist: amountMist.toString(),
+          },
+        });
+      }
     }
   }
 
@@ -299,11 +322,11 @@ export async function prepareOrExecuteBuyFromCurve(
     const canonicalCoinKey = canonicalTokenMeta.coinType;
     const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
     const tx = new Transaction();
-    const zkRes = clientProof
+    const zkRes = effectiveBuyClientProof
       ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
           asset: 'SUI',
           amountInBaseUnits: amountMist,
-          ...clientProof,
+          ...effectiveBuyClientProof,
         })
       : await buildIWalletZkWithdrawalInTx(tx, {
           asset: 'SUI',
@@ -322,11 +345,8 @@ export async function prepareOrExecuteBuyFromCurve(
       arguments: [tx.object(tunnelObjectId), paymentCoin],
     });
 
-    tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
-      typeArguments: [coinType],
-      arguments: [tx.object(identityId), tx.pure.string(canonicalCoinKey), boughtTokens],
-    });
+    appendReturnCoinToVaultAddress(tx, identityId, coinType, boughtTokens, IWALLET_PACKAGE_ID);
+    attachIWalletTraceLink(tx, identityId, 'memcoin', 'buy_from_curve', tunnelObjectId);
 
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },
@@ -396,20 +416,30 @@ export async function prepareOrExecuteSellToCurve(
   const isNumericAmount = rawArg !== '' && !rawArg.startsWith('0x') && !isNaN(Number(rawArg));
   const sellAmount = isNumericAmount ? Number(rawArg) : 'ALL';
 
-  if (!clientProof) {
+  let effectiveSellClientProof = clientProof;
+  if (!effectiveSellClientProof) {
     const agent = await resolveIWalletAgent();
     if (getAgentCustodyMode(agent) === 'user-machine') {
-      return prepareZkIntentForAction({
-        action: 'sell_to_curve',
+      const localMachineProof = await tryProveIntentViaLocalMachineSigner({
         agentName: agent.name,
         asset: coinType,
         amount: sellAmount,
-        actionPayload: {
-          tunnelObjectId,
-          coinType,
-          tokenCoinObjectId: tokenCoinObjectId || null,
-        },
       });
+      if (localMachineProof) {
+        effectiveSellClientProof = localMachineProof;
+      } else {
+        return prepareZkIntentForAction({
+          action: 'sell_to_curve',
+          agentName: agent.name,
+          asset: coinType,
+          amount: sellAmount,
+          actionPayload: {
+            tunnelObjectId,
+            coinType,
+            tokenCoinObjectId: tokenCoinObjectId || null,
+          },
+        });
+      }
     }
   }
 
@@ -419,11 +449,11 @@ export async function prepareOrExecuteSellToCurve(
   return withVaultMutationLock(sellLockTarget, async () => {
     const launchpadPackageId = await resolveLaunchpadPackageId(tunnelObjectId);
     const tx = new Transaction();
-    const zkRes = clientProof
+    const zkRes = effectiveSellClientProof
       ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
           asset: coinType,
           amount: sellAmount,
-          ...clientProof,
+          ...effectiveSellClientProof,
         })
       : await buildIWalletZkWithdrawalInTx(tx, {
           asset: coinType,
@@ -439,11 +469,8 @@ export async function prepareOrExecuteSellToCurve(
       arguments: [tx.object(tunnelObjectId), zkRes.withdrawnCoin],
     });
 
-    tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::deposit_coin_v2`,
-      typeArguments: ['0x2::sui::SUI'],
-      arguments: [tx.object(identityId), tx.pure.string('0x2::sui::SUI'), payoutSui],
-    });
+    appendReturnCoinToVaultAddress(tx, identityId, '0x2::sui::SUI', payoutSui, IWALLET_PACKAGE_ID);
+    attachIWalletTraceLink(tx, identityId, 'memcoin', 'sell_to_curve', tunnelObjectId);
 
     const result = await sponsorAndSignTransaction(tx);
     if (result.$kind === 'FailedTransaction') {
@@ -641,10 +668,17 @@ export async function executePendingZkIntentOnServer(params: {
   }
 
   markZkIntentRedeemed(intent.intentId, intent.expiresAt);
+  const canonicalToolName =
+    intent.action === 'deepbook_swap'
+      ? 'swap_on_deepbook'
+      : intent.action === 'deepbook_limit_order'
+        ? 'place_deepbook_limit_order'
+        : intent.action;
   return {
     ok: true,
+    intentId: intent.intentId,
     action: intent.action,
-    toolName: intent.action,
+    toolName: canonicalToolName,
     toolArgs,
     result,
   };

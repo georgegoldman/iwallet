@@ -125,6 +125,31 @@ export function buildGeminiLiveSeedTurns(
   return merged.slice(-maxTurns);
 }
 
+const PREMATURE_COMPLETION_SENTENCE_RE =
+  /\b(?:(?:that|the|your)\s+[^.!?]{0,48}?\b(?:swap|transfer|order|transaction|trade|launch|mint|buy|sell)\b[^.!?]{0,48}?\b(?:is\s+(?:now\s+|fully\s+)?(?:complete|completed|done|finished|confirmed)|has\s+(?:gone\s+through|been\s+(?:completed|confirmed|executed|placed|sent|swapped))|went\s+through)|(?:you(?:'ve|\s+have)|i(?:'ve|\s+have))\s+(?:successfully\s+)?(?:swapped|sent|transferred|placed|executed|completed|bought|sold|minted|launched)\b|successfully\s+(?:swapped|sent|transferred|placed|executed|completed|bought|sold|minted|launched)|all\s+(?:done|set)\s*(?:!|\.|,|$)|(?:is|are)\s+(?:now\s+|fully\s+)?(?:complete|completed|finished)\s*(?:now)?\s*(?:!|\.|,|$))/i;
+
+/**
+ * Strips premature completion claims spoken/transcribed by Gemini Live while a non-blocking
+ * on-chain worker or device-side Groth16 ZK proof is still in flight, while preserving honest
+ * present-tense acknowledgements (e.g., "Sure thing, I'm initiating that swap for you now.").
+ */
+export function stripPrematureCompletionClaims(text: string): string {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return '';
+  const sentences = trimmed
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const kept: string[] = [];
+  for (const sentence of sentences) {
+    if (PREMATURE_COMPLETION_SENTENCE_RE.test(sentence)) {
+      break;
+    }
+    kept.push(sentence);
+  }
+  return kept.join(' ').trim();
+}
+
 export interface ClientSocketLike {
   readonly readyState: number;
   send(data: string): void;
@@ -323,6 +348,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
 export class LiveVoiceSessionBridge {
   private geminiSession: GeminiLiveSessionLike | null = null;
   private activeWorkerCount = 0;
+  private awaitingClientZkProof = false;
   private turnHandledToolCall = false;
   private closed = false;
   private useNonBlockingTools = true;
@@ -502,6 +528,7 @@ export class LiveVoiceSessionBridge {
 
       const finalIn = sanitizeEnglishTranscript(sc.inputTranscription?.text || '');
       if (finalIn) {
+        this.awaitingClientZkProof = false;
         if (
           this.pendingInputTranscript &&
           !/\s$/.test(this.pendingInputTranscript) &&
@@ -529,11 +556,17 @@ export class LiveVoiceSessionBridge {
         } else {
           this.pendingOutputTranscript += outText;
         }
-        this.sendToClient({
-          type: 'output_transcript',
-          text: this.pendingOutputTranscript.trim(),
-          final: false,
-        });
+        const safeLiveOut =
+          this.activeWorkerCount > 0 || this.awaitingClientZkProof
+            ? stripPrematureCompletionClaims(this.pendingOutputTranscript.trim())
+            : this.pendingOutputTranscript.trim();
+        if (safeLiveOut) {
+          this.sendToClient({
+            type: 'output_transcript',
+            text: safeLiveOut,
+            final: false,
+          });
+        }
       }
 
       if (sc.modelTurn?.parts) {
@@ -550,8 +583,12 @@ export class LiveVoiceSessionBridge {
 
       if (sc.turnComplete) {
         const cleanUser = this.pendingInputTranscript.trim();
-        const cleanAgent = this.pendingOutputTranscript.trim();
         const workerPending = this.activeWorkerCount > 0;
+        const rawCleanAgent = this.pendingOutputTranscript.trim();
+        const cleanAgent =
+          workerPending || this.awaitingClientZkProof
+            ? stripPrematureCompletionClaims(rawCleanAgent)
+            : rawCleanAgent;
         const stalledUserPrompt =
           !this.turnHandledToolCall &&
           !workerPending &&
@@ -1091,19 +1128,55 @@ export class LiveVoiceSessionBridge {
           this.pushHistory('user', requestText);
           this.pushHistory('assistant', turnRes.reply);
 
+          const hasPendingZkOnly =
+            Array.isArray(turnRes.pendingZkIntents) &&
+            turnRes.pendingZkIntents.length > 0 &&
+            (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+
           const cleanSpoken = sanitizeForSpeech(turnRes.reply);
-          functionResponses.push({
-            id: fc.id,
-            name,
-            ...schedulingField,
-            response: {
-              status: 'ok',
-              memoryVersion: this.sharedMemory.versionTag,
-              spokenReply: cleanSpoken || 'Done. Check your screen for details.',
-              instruction:
-                'Deliver spokenReply warmly and concisely in 1-2 short sentences without reading lists or hex hashes.',
-            },
-          });
+          if (hasPendingZkOnly) {
+            this.awaitingClientZkProof = true;
+            const firstActionRaw = String(
+              turnRes.pendingZkIntents?.[0]?.action || 'transaction'
+            ).replace(/_/g, ' ');
+            const actionNoun = firstActionRaw.includes('swap')
+              ? 'swap'
+              : firstActionRaw.includes('limit')
+                ? 'limit order'
+                : firstActionRaw.includes('send')
+                  ? 'transfer'
+                  : firstActionRaw;
+            const safePresentReply =
+              stripPrematureCompletionClaims(cleanSpoken) ||
+              `Generating your Groth16 ZK proof and submitting your ${actionNoun} now.`;
+            functionResponses.push({
+              id: fc.id,
+              name,
+              ...schedulingField,
+              response: {
+                status: 'pending_device_zk',
+                completedOnChain: false,
+                memoryVersion: this.sharedMemory.versionTag,
+                spokenReply: safePresentReply,
+                instruction:
+                  'The on-chain transaction has NOT executed yet — the user device is generating the Groth16 ZK proof right now. Briefly inform the user in present tense in 1 short sentence and NEVER claim the swap, transfer, or order is complete, finished, or confirmed yet.',
+              },
+            });
+          } else {
+            this.awaitingClientZkProof = false;
+            functionResponses.push({
+              id: fc.id,
+              name,
+              ...schedulingField,
+              response: {
+                status: 'ok',
+                memoryVersion: this.sharedMemory.versionTag,
+                spokenReply: cleanSpoken || 'Done. Check your screen for details.',
+                instruction:
+                  'Deliver spokenReply warmly and concisely in 1-2 short sentences without reading lists or hex hashes.',
+              },
+            });
+          }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
           functionResponses.push({

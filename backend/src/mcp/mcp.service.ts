@@ -55,7 +55,7 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
     this.server = createIWalletMcpServer();
     this.client = new Client({
       name: 'iwallet-voice-mcp-client',
-      version: '1.4.0',
+      version: '1.5.0',
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([

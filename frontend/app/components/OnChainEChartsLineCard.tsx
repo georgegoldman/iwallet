@@ -152,8 +152,9 @@ function buildStippleTerrainLayers(params: {
   rawSeries: ReadonlyArray<number | null>;
   ohlcData?: ReadonlyArray<[number, number, number, number]>;
   volumeData?: ReadonlyArray<{ value: number; direction: 1 | -1 }>;
+  isMobile?: boolean;
 }) {
-  const { seedKey, rawSeries, ohlcData, volumeData } = params;
+  const { seedKey, rawSeries, ohlcData, volumeData, isMobile = false } = params;
   const n = rawSeries.length;
   if (n < 2) return null;
 
@@ -185,7 +186,7 @@ function buildStippleTerrainLayers(params: {
     return seed / 4294967296;
   };
 
-  const cols = 216;
+  const cols = isMobile ? 96 : 216;
   const spireDots: Array<[number, number]> = [];
   const crestDots: Array<[number, number]> = [];
   const midSlopeDots: Array<[number, number]> = [];
@@ -295,19 +296,40 @@ function buildStippleTerrainLayers(params: {
   };
 }
 
-export default function OnChainEChartsLineCard({
+const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
   spec,
   isMobile = false,
 }: {
   spec: EChartsLineChartSpecClient;
   isMobile?: boolean;
 }) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
+  const [isNearViewport, setIsNearViewport] = useState<boolean>(false);
   const hasOhlcData = Array.isArray(spec.ohlcData) && spec.ohlcData.length > 0;
   const isMultiAssetCompare = spec.metric === 'multi_token_compare' && spec.series.length > 1;
   const isForecastCone = spec.metric === 'token_forecast' && spec.series.length > 1;
   const useColoredMultiSeries = isMultiAssetCompare || isForecastCone;
+
+  // Viewport-lazy ECharts mounting so offscreen chat history charts consume zero canvas GPU/RAM
+  useEffect(() => {
+    const cardEl = cardRef.current;
+    if (!cardEl || typeof IntersectionObserver === 'undefined') {
+      setIsNearViewport(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setIsNearViewport(entry.isIntersecting);
+      },
+      { rootMargin: '420px 0px' }
+    );
+    io.observe(cardEl);
+    return () => io.disconnect();
+  }, []);
 
   const resolveInitialVariant = useCallback((): EChartsLineVariantClient => {
     if (spec.variant === 'candlestick' && !hasOhlcData) return 'stipple_terrain';
@@ -325,14 +347,25 @@ export default function OnChainEChartsLineCard({
   const isCandlestickMode = activeVariant === 'candlestick' && hasOhlcData;
 
   const terrainLayers = useMemo(() => {
-    if (!isTerrainMode || !spec.series[0]?.data?.length) return null;
+    if (!isNearViewport || !isTerrainMode || !spec.series[0]?.data?.length) return null;
     return buildStippleTerrainLayers({
       seedKey: `${spec.chartId}-${spec.title}-${spec.xAxisCategories.length}`,
       rawSeries: spec.series[0].data,
       ohlcData: spec.ohlcData,
       volumeData: spec.volumeData,
+      isMobile,
     });
-  }, [isTerrainMode, spec.chartId, spec.ohlcData, spec.series, spec.title, spec.volumeData, spec.xAxisCategories.length]);
+  }, [
+    isNearViewport,
+    isMobile,
+    isTerrainMode,
+    spec.chartId,
+    spec.ohlcData,
+    spec.series,
+    spec.title,
+    spec.volumeData,
+    spec.xAxisCategories.length,
+  ]);
 
   const computedOption = useMemo(() => {
     const markLines = spec.markLines || [];
@@ -1103,24 +1136,40 @@ export default function OnChainEChartsLineCard({
   ]);
 
   useEffect(() => {
+    if (!isNearViewport) return;
     const el = containerRef.current;
     if (!el) return;
 
-    const chart = echarts.init(el, undefined, { renderer: 'canvas' });
+    const dpr = Math.min(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      isMobile ? 1.25 : 2
+    );
+    const chart = echarts.init(el, undefined, {
+      renderer: 'canvas',
+      devicePixelRatio: dpr,
+    });
     instanceRef.current = chart;
     chart.setOption(computedOption, true);
 
+    let resizeRaf: number | null = null;
     const observer = new ResizeObserver(() => {
-      chart.resize();
+      if (resizeRaf !== null) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = null;
+        if (instanceRef.current === chart) {
+          chart.resize();
+        }
+      });
     });
     observer.observe(el);
 
     return () => {
+      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
       observer.disconnect();
       chart.dispose();
       instanceRef.current = null;
     };
-  }, [computedOption]);
+  }, [computedOption, isNearViewport, isMobile]);
 
   const handleExportPng = useCallback(() => {
     const chart = instanceRef.current;
@@ -1179,6 +1228,7 @@ export default function OnChainEChartsLineCard({
 
   return (
     <div
+      ref={cardRef}
       onClick={(e) => e.stopPropagation()}
       style={{
         position: 'relative',
@@ -1189,7 +1239,9 @@ export default function OnChainEChartsLineCard({
         border: '1px solid rgba(255, 255, 255, 0.18)',
         borderRadius: 10,
         padding: isMobile ? '11px 11px 10px' : '14px 16px 12px',
-        boxShadow: '0 24px 60px rgba(0, 0, 0, 0.84), inset 0 0 0 1px rgba(255, 255, 255, 0.04)',
+        boxShadow: isMobile
+          ? '0 10px 26px rgba(0, 0, 0, 0.65)'
+          : '0 24px 60px rgba(0, 0, 0, 0.84), inset 0 0 0 1px rgba(255, 255, 255, 0.04)',
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
@@ -1463,4 +1515,6 @@ export default function OnChainEChartsLineCard({
       )}
     </div>
   );
-}
+});
+
+export default OnChainEChartsLineCard;

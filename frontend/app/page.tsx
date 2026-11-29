@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import LandingEnergyMorph, { VolumetricSmokeBackdrop } from './components/LandingEnergyMorph';
 import TransactStudioClientLoader from './components/TransactStudioClientLoader';
+import IWalletLogo from './components/IWalletLogo';
 import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
@@ -92,19 +93,30 @@ export default function RootPage() {
         userSelect: 'none',
       }}
     >
-      {/* LAYER 1: Seamless Widescreen Ambient Studio Color Extension */}
+      {/* LAYER 1: Seamless Widescreen Ambient Studio Color Extension (zero blur filter on mobile) */}
       <div
-        style={{
-          position: 'absolute',
-          inset: '-10%',
-          backgroundImage: `url('/no-pressure-bg.jpg')`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center center',
-          filter: 'blur(52px) saturate(1.18) brightness(0.92)',
-          transform: 'scale(1.08)',
-          pointerEvents: 'none',
-          zIndex: 0,
-        }}
+        style={
+          isMobile
+            ? {
+                position: 'absolute',
+                inset: 0,
+                background:
+                  'radial-gradient(ellipse 85% 65% at 50% 34%, #d94c0c 0%, #8e2502 46%, #240701 82%, #0e0300 100%)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }
+            : {
+                position: 'absolute',
+                inset: '-10%',
+                backgroundImage: `url('/no-pressure-bg.jpg')`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center center',
+                filter: 'blur(52px) saturate(1.18) brightness(0.92)',
+                transform: 'scale(1.08)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }
+        }
       />
 
       {/* Warm Studio Vignette to unify widescreen edges */}
@@ -154,8 +166,8 @@ export default function RootPage() {
         }}
       />
 
-      {/* LAYER 3: Real-time WebGL Volumetric Swirling Smoke Environment */}
-      <VolumetricSmokeBackdrop />
+      {/* LAYER 3: Real-time WebGL Volumetric Swirling Smoke Environment (desktop only — zero GPU tax on mobile) */}
+      {!isMobile && <VolumetricSmokeBackdrop />}
 
       {/* LAYER 4: Balanced Desktop & Mobile Header */}
       <header
@@ -177,32 +189,18 @@ export default function RootPage() {
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
+            gap: 9,
             cursor: 'default',
-            background: 'rgba(255, 255, 255, 0.13)',
-            border: '1px solid rgba(255, 255, 255, 0.28)',
-            padding: '8px 16px',
+            background: 'rgba(14, 6, 2, 0.34)',
+            border: '1px solid rgba(255, 255, 255, 0.24)',
+            padding: '5px 15px 5px 6px',
             borderRadius: 999,
-            backdropFilter: 'blur(18px)',
-            WebkitBackdropFilter: 'blur(18px)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
+            backdropFilter: isMobile ? 'none' : 'blur(18px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(18px)',
+            boxShadow: isMobile ? '0 4px 14px rgba(0, 0, 0, 0.26)' : '0 8px 24px rgba(0, 0, 0, 0.22)',
           }}
         >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{ color: '#fff7ed' }}
-          >
-            <path d="M12 2L2 7l10 5 10-5-10-5z" />
-            <path d="M2 17l10 5 10-5" />
-            <path d="M2 12l10 5 10-5" />
-          </svg>
+          <IWalletLogo variant="badge" shape="circle" size={26} />
           <span style={{ fontWeight: 600, fontSize: 15, letterSpacing: '-0.02em', color: '#fff7ed' }}>
             iWallet
           </span>

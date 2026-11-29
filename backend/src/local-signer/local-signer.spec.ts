@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { computeIntentHash, generatePoseidonIdentity } from '../zk/prover.js';
+import {
+  requestProofFromLoopbackMachineSigner,
+  resolveLoopbackMachineSignerUrl,
+} from '../iwallet_zk.js';
 import { startLocalSignerServer } from './server.js';
 import {
   listMachineVaultEntries,
@@ -195,6 +199,38 @@ describe('Machine-Local ZK Vault & Loopback Signer', () => {
       assert.equal(proveJson.intentToken, 'tok-valid');
       assert.equal(proveJson.proofBytesHex.replace(/^0x/, '').length, 256); // 128 bytes
       assert.equal(proveJson.publicInputsBytesHex.replace(/^0x/, '').length, 128); // 64 bytes
+
+      // 7. Backend direct loopback client obtains Groth16 proof autonomously without REQUIRES_CLIENT_ZK_PROOF
+      const directProof = await requestProofFromLoopbackMachineSigner(
+        {
+          identityHashHex: identity.identityHashHex,
+          nonceHex,
+          amountBase,
+          recipient,
+          intentHashHex: validIntentHashHex,
+        },
+        baseUrl
+      );
+      assert.ok(directProof);
+      assert.equal(directProof!.nonceHex, nonceHex.toLowerCase());
+      assert.equal(directProof!.proofBytesHex.replace(/^0x/, '').length, 256);
+      assert.equal(directProof!.publicInputsBytesHex.replace(/^0x/, '').length, 128);
+
+      // 8. Missing key or unreachable/non-loopback signer returns null cleanly (falls back to client proving)
+      const missingKeyProof = await requestProofFromLoopbackMachineSigner(
+        {
+          identityHashHex: '0x' + '22'.repeat(32),
+          nonceHex,
+          amountBase,
+          recipient,
+          intentHashHex: validIntentHashHex,
+        },
+        baseUrl
+      );
+      assert.equal(missingKeyProof, null);
+      assert.equal(resolveLoopbackMachineSignerUrl('https://evil.example:4789'), null);
+      assert.equal(resolveLoopbackMachineSignerUrl('http://192.168.1.50:4789'), null);
+      assert.equal(resolveLoopbackMachineSignerUrl(baseUrl), baseUrl);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });

@@ -171,8 +171,14 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const [isConnecting, setIsConnecting] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
-  const [micLevel, setMicLevel] = useState<number | undefined>(undefined);
-  const [outputLevel, setOutputLevel] = useState<number>(0);
+  // Zero-re-render audio level refs read directly inside the 3D Orb RAF loop (avoids 20-40Hz root re-renders)
+  const micLevelRef = useRef<number>(0);
+  const outputLevelRef = useRef<number>(0);
+  const interactionLevelRef = useRef<number>(0);
+
+  const syncInteractionLevel = useCallback(() => {
+    interactionLevelRef.current = Math.max(micLevelRef.current, outputLevelRef.current);
+  }, []);
 
   const optsRef = useRef(options);
   optsRef.current = options;
@@ -334,8 +340,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     activeSourcesRef.current.clear();
     nextPlayTimeRef.current = 0;
     isSpeakingRef.current = false;
-    setOutputLevel(0);
-  }, []);
+    outputLevelRef.current = 0;
+    syncInteractionLevel();
+  }, [syncInteractionLevel]);
 
   const teardownMicCapturePipeline = useCallback(() => {
     if (workletNodeRef.current) {
@@ -407,7 +414,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         sumSq += sample * sample;
       }
       const chunkRms = Math.sqrt(sumSq / float32.length);
-      setOutputLevel(Math.min(1, chunkRms * 3.4));
+      outputLevelRef.current = Math.min(1, chunkRms * 3.4);
+      syncInteractionLevel();
       lastActivityAtRef.current = Date.now();
 
       const audioBuf = ctx.createBuffer(1, float32.length, 24000);
@@ -431,7 +439,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         lastActivityAtRef.current = Date.now();
         if (activeSourcesRef.current.size === 0) {
           isSpeakingRef.current = false;
-          setOutputLevel(0);
+          outputLevelRef.current = 0;
+          syncInteractionLevel();
           if (!isLiveActiveRef.current) {
             optsRef.current.onAiStateChange('idle');
             return;
@@ -486,8 +495,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
       setIsStartingMic(false);
       setIsStandbyWake(false);
       setIsMuted(false);
-      setMicLevel(undefined);
-      setOutputLevel(0);
+      micLevelRef.current = 0;
+      outputLevelRef.current = 0;
+      interactionLevelRef.current = 0;
       isWorkerPendingRef.current = false;
       optsRef.current.onAgentProgressClear?.();
       optsRef.current.onAiStateChange('idle');
@@ -887,7 +897,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         setIsStartingMic(false);
         setIsConnecting(false);
         setIsMuted(false);
-        setMicLevel(0);
+        micLevelRef.current = 0;
+        syncInteractionLevel();
         optsRef.current.onAiStateChange('listening');
         optsRef.current.onStatusText(
           'Gemini Live Active — speak naturally anytime (click Orb to turn mic off)'
@@ -901,7 +912,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
             sock.readyState !== WebSocket.OPEN ||
             isMutedRef.current
           ) {
-            setMicLevel(0);
+            micLevelRef.current = 0;
+            syncInteractionLevel();
             return;
           }
           const rmsVal =
@@ -909,7 +921,8 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           if (rmsVal >= 0.022) {
             lastActivityAtRef.current = Date.now();
           }
-          setMicLevel(Math.max(0, Math.min(1, rmsVal)));
+          micLevelRef.current = Math.max(0, Math.min(1, rmsVal));
+          syncInteractionLevel();
           const base64 = arrayBufferToBase64(evt.data.pcm);
           sock.send(JSON.stringify({ type: 'audio_chunk', data: base64 }));
         };
@@ -1000,8 +1013,6 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     [startLiveSession, stopLiveSession]
   );
 
-  const interactionLevel = Math.max(micLevel ?? 0, outputLevel);
-
   return {
     liveAvailable,
     isSessionReady,
@@ -1010,9 +1021,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     isStandbyWake,
     isConnecting,
     isMuted,
-    micLevel,
-    outputLevel,
-    interactionLevel,
+    micLevelRef,
+    outputLevelRef,
+    interactionLevelRef,
     liveError,
     startLiveSession,
     stopLiveSession,

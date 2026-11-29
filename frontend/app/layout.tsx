@@ -15,11 +15,12 @@ export const metadata = {
   description: 'Create, fund, monitor, and audit iWallets for existing AI agents on Sui without exposing private keys.',
   icons: {
     icon: [
-      { url: '/icon.svg', type: 'image/svg+xml' },
-      { url: '/favicon.svg', type: 'image/svg+xml' },
+      { url: '/icon.svg?v=3', type: 'image/svg+xml' },
+      { url: '/favicon-32x32.png?v=3', sizes: '32x32', type: 'image/png' },
+      { url: '/favicon.ico?v=3', sizes: 'any' },
     ],
-    shortcut: '/icon.svg',
-    apple: '/icon.svg',
+    shortcut: '/favicon.ico?v=3',
+    apple: [{ url: '/apple-touch-icon.png?v=3', sizes: '180x180', type: 'image/png' }],
   },
 };
 
@@ -105,6 +106,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             }
             /* Prevent iOS Safari auto-zoom on form field focus */
             .luma-composer input,
+            .luma-chat-search input,
             .iwallet-zk-banner input:not([type="checkbox"]):not([type="file"]),
             .iwallet-zk-banner textarea,
             .iwallet-settings-scroll input:not([type="checkbox"]):not([type="file"]),
@@ -142,6 +144,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               padding: 8px 13px !important;
               font-size: 12px !important;
               white-space: nowrap !important;
+            }
+            /* Prevent stacked mobile GPU blur stalls across scrolled headers & settings cards */
+            .luma-header *,
+            .iwallet-settings-scroll * {
+              backdrop-filter: none !important;
+              -webkit-backdrop-filter: none !important;
             }
           }
           @media (max-width: 390px) {

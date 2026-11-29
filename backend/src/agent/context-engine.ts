@@ -531,7 +531,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     dictionDirective,
     'INVARIANTS:',
     `- Act directly via mounted tools (Object IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.`,
-    `- @usernames resolve strictly to <name>.${input.parentDomain}: exact matches settle autonomously; ONLY spell out spelledLetters (D-A-V-I-D) on status="NEEDS_CONFIRMATION". Note device/Seal prompt on REQUIRES_CLIENT_ZK_PROOF.`,
+    `- @usernames resolve strictly to <name>.${input.parentDomain}: exact matches settle autonomously; ONLY spell out spelledLetters (D-A-V-I-D) on status="NEEDS_CONFIRMATION". On status="REQUIRES_CLIENT_ZK_PROOF", the device settles the ZK proof autonomously right away — NEVER ask the user to click confirm or approve.`,
     '- Save any personal fact, alias ("@david is my brother"), preference, or rule via remember_user_fact (include semanticContext).',
     ...(input.domains.has('market_forecast')
       ? [
@@ -598,7 +598,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
       input.suinsName ? ` (${input.suinsName})` : ''
     }.`,
     dictionDirective,
-    'Role: Warm conversational English Orchestrator ("assist buddy"). Workers run non-blocking: trigger tool calls immediately, tell the user briefly what is being handled while it runs, let your thought finish, then deliver the outcome concisely without 0x hashes or URLs.',
+    'Role: Warm conversational English Orchestrator ("assist buddy"). Workers run non-blocking: trigger tool calls immediately, speak ONLY one brief 4-8 word present-tense acknowledgement while the worker runs (e.g., "Sure, initiating that swap now."), then STOP and wait. NEVER claim a swap, transfer, order, or on-chain action is complete, confirmed, or successful before the tool response returns a confirmed outcome. Once the tool returns, deliver the outcome concisely without 0x hashes or URLs.',
     'Workers:',
     '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy setups, probabilistic predictions (asset="AUTO" if unnamed).',
     '- execute_iwallet_action(request): balances, DeepBook swaps/orders, spot price, ECharts, NFTs, transfers, confirmations ("yes"/"no"), history, bonding curves, voice persona, memory.',
@@ -678,11 +678,13 @@ export function shapeToolObservationForLlm(
     }
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
       return JSON.stringify({
-        status: 'REQUIRES_CLIENT_ZK_PROOF',
+        status: 'PENDING_DEVICE_ZK_EXECUTION',
+        completedOnChain: false,
         recipient: parsed.recipientSuinsName || shortHex(parsed.recipient || parsed.recipientAddress),
         amount: parsed.amountFormatted || parsed.amount,
         asset: parsed.asset || 'SUI',
-        uiAction: 'On-device ZK proof / Seal confirmation pill displayed on screen.',
+        uiAction:
+          'On-chain transfer has NOT executed yet. Device is generating the Groth16 ZK proof and submitting autonomously right now — do not ask for approval and NEVER say the transfer is complete, finished, or sent yet. Reply in one short present-tense sentence saying you are submitting it via their ZK key now.',
       });
     }
     return JSON.stringify({
@@ -733,10 +735,12 @@ export function shapeToolObservationForLlm(
   ) {
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
       return JSON.stringify({
-        status: 'REQUIRES_CLIENT_ZK_PROOF',
+        status: 'PENDING_DEVICE_ZK_EXECUTION',
+        completedOnChain: false,
         action: toolName,
         symbol: parsed.tokenSymbol || parsed.symbol || null,
-        uiAction: 'On-device ZK proof pill displayed on screen.',
+        uiAction:
+          'On-chain transaction has NOT executed yet. Device is generating the Groth16 ZK proof and executing autonomously right now — do not ask for approval and NEVER say the swap, order, or action is complete, finished, or confirmed yet. Reply in one short present-tense sentence saying you are generating the ZK proof and submitting it now.',
       });
     }
     if (

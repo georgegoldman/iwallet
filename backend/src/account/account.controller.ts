@@ -34,6 +34,7 @@ import {
   prepareIWalletZkKeyReset,
   renameIWalletUsernameForUser,
   requireVerifiedOwnedAccount,
+  unstageIWalletStagedBalancesToVaultAddress,
   type AccountPasskeyAction,
 } from './account-lifecycle.js';
 import { AuthService } from '../auth/auth.service.js';
@@ -1095,6 +1096,22 @@ export class AccountController {
       };
 
       return { ok: true, ...res, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Surfaces any legacy `IIdentityV2.staged_balances` Bag holdings directly onto
+   * `AddressOwner(identityId)` via Move v4 `prototype::unstage_to_vault_address_v6`
+   * so all balances and transactions appear natively on Suiscan Account.
+   */
+  @Post('account/unstage-vault')
+  @HttpCode(200)
+  async unstageVaultBalances() {
+    try {
+      const res = await unstageIWalletStagedBalancesToVaultAddress();
+      return { ok: true, ...res };
     } catch (err) {
       this.toBadRequest(err);
     }

@@ -8,7 +8,23 @@ import RustThreeOrb from './RustThreeOrb';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
 import AppUpdateFlashBanner from './AppUpdateFlashBanner';
-import SpatialConversationStage, { formatTurnClockTime } from './SpatialConversationStage';
+import IWalletLogo from './IWalletLogo';
+import SpatialConversationStage, {
+  formatTurnClockTime,
+  type SpatialConversationStageHandle,
+} from './SpatialConversationStage';
+import ChatSearchOverlay, { type ChatSearchOverlayHandle } from './ChatSearchOverlay';
+import {
+  countChatSearchCategories,
+  fetchChatDagWindow,
+  fetchServerChatSearch,
+  mergeLocalAndServerSearchHits,
+  searchChatMessages,
+  shortDigest,
+  type ChatSearchCategoryCounts,
+  type ChatSearchFilter,
+  type ServerChatSearchHit,
+} from '../lib/chatSearch';
 import type { EChartsLineChartSpecClient } from './OnChainEChartsLineCard';
 import FrostedGrainBackdrop from './FrostedGrainBackdrop';
 import { useResetIsolationBoundary } from '../providers';
@@ -25,12 +41,16 @@ import {
   isValidDrawerId,
   isValidMarketView,
   isValidSettingsTab,
+  loadComposerDraft,
   loadPendingZkIntentsSession,
+  loadSettingsScrollTop,
   loadSettingsWorkspace,
   loadStudioWorkspace,
   readSettingsTabFromUrl,
   resolveWorkspaceUserKey,
+  saveComposerDraft,
   savePendingZkIntentsSession,
+  saveSettingsScrollTop,
   saveSettingsWorkspace,
   saveStudioWorkspace,
   syncSettingsTabToUrl,
@@ -72,6 +92,7 @@ import {
   signSponsoredSweepTransaction,
   startGoogleOAuthRedirect,
   SUINS_PARENT_DOMAIN,
+  unstageLegacyVaultBalances,
   VaultHoldingSummary,
   verifyIIdentityOnChain,
 } from '../lib/googleAuth';
@@ -318,6 +339,7 @@ interface ChatMessage {
   workerTrace?: LiveWorkerTraceSummary;
   animateReveal?: boolean;
   fromLiveTool?: boolean;
+  pendingZkIntentId?: string;
 }
 
 function createChatMsgId(): string {
@@ -751,6 +773,7 @@ const ComposerBar = React.memo(function ComposerBar({
   liveError = null,
   aiState = 'idle',
   interactionLevel = 0,
+  interactionLevelRef,
   orbPaused = false,
   initialDraft = '',
   onDraftChange,
@@ -770,6 +793,7 @@ const ComposerBar = React.memo(function ComposerBar({
   liveError?: string | null;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
   interactionLevel?: number;
+  interactionLevelRef?: React.RefObject<number>;
   orbPaused?: boolean;
   initialDraft?: string;
   onDraftChange?: (draft: string) => void;
@@ -1527,30 +1551,51 @@ const ComposerBar = React.memo(function ComposerBar({
                               : 'Start Gemini Live Voice'
                   }
                 >
-                  {/* Pre-mounted compact 32px 3D Duplex Orb cleanly inset inside the 48px button */}
-                  <span
-                    aria-hidden={!showDuplexOrb}
-                    style={{
-                      position: 'absolute',
-                      width: 32,
-                      height: 32,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      pointerEvents: 'none',
-                      opacity: showDuplexOrb ? 1 : 0,
-                      transform: showDuplexOrb ? 'scale(1)' : 'scale(0.68)',
-                      transition: 'opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
-                    }}
-                  >
-                    <RustThreeOrb
-                      aiState={isStartingMic ? 'thinking' : aiState}
-                      audioLevel={interactionLevel}
-                      size={32}
-                      keepSphereVisible={true}
-                      paused={!showDuplexOrb || orbPaused}
-                    />
-                  </span>
+                  {/* Lazy-mounted active Duplex Orb: zero WebGL on mobile (pure CSS pulse), lightweight 3D on desktop */}
+                  {showDuplexOrb && (
+                    <span
+                      aria-hidden={!showDuplexOrb}
+                      style={{
+                        position: 'absolute',
+                        width: 32,
+                        height: 32,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      {isMobile ? (
+                        <span
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: '50%',
+                            background:
+                              aiState === 'speaking'
+                                ? 'radial-gradient(circle at 35% 30%, #fff7ed 0%, #fb923c 45%, #ea580c 78%, #312e81 100%)'
+                                : aiState === 'thinking'
+                                  ? 'radial-gradient(circle at 35% 30%, #fef3c7 0%, #f59e0b 52%, #6366f1 100%)'
+                                  : 'radial-gradient(circle at 35% 30%, #e0e7ff 0%, #6366f1 46%, #f97316 86%, #7c2d12 100%)',
+                            boxShadow:
+                              aiState === 'speaking'
+                                ? '0 0 14px rgba(251, 146, 60, 0.8)'
+                                : '0 0 12px rgba(129, 140, 248, 0.65)',
+                            animation: 'spatialPulseDot 1.15s ease-in-out infinite',
+                          }}
+                        />
+                      ) : (
+                        <RustThreeOrb
+                          aiState={isStartingMic ? 'thinking' : aiState}
+                          audioLevel={interactionLevel}
+                          audioLevelRef={interactionLevelRef}
+                          size={32}
+                          keepSphereVisible={true}
+                          paused={orbPaused}
+                        />
+                      )}
+                    </span>
+                  )}
 
                   {/* Mic icon shown whenever Live Duplex is OFF */}
                   <span
@@ -1728,9 +1773,11 @@ export default function TransactStudio({
     return DEFAULT_VOICE_PERSONA_CLIENT;
   });
   const [composerDraft, setComposerDraft] = useState<string>(
-    () => initialStudioSnap?.composerDraft || ''
+    () => loadComposerDraft(initialStoredUserKey) ?? initialStudioSnap?.composerDraft ?? ''
   );
-  const composerDraftRef = useRef<string>(initialStudioSnap?.composerDraft || '');
+  const composerDraftRef = useRef<string>(
+    loadComposerDraft(initialStoredUserKey) ?? initialStudioSnap?.composerDraft ?? ''
+  );
   const settingsMainRef = useRef<HTMLElement | null>(null);
   const hydratedWorkspaceKeyRef = useRef<string>('');
   const [savingVoicePersona, setSavingVoicePersona] = useState(false);
@@ -1755,6 +1802,12 @@ export default function TransactStudio({
     challengeMessage: string;
   } | null>(null);
   const [deleteAgentModalOpen, setDeleteAgentModalOpen] = useState(false);
+  const [unstagingVault, setUnstagingVault] = useState(false);
+  const [unstageVaultStatus, setUnstageVaultStatus] = useState<{
+    kind: 'success' | 'info' | 'error';
+    text: string;
+    txUrl?: string;
+  } | null>(null);
   const [deleteVaultLoading, setDeleteVaultLoading] = useState(false);
   const [deleteVaultHoldings, setDeleteVaultHoldings] = useState<VaultHoldingSummary[]>([]);
   const [deletePasskeyChallenge, setDeletePasskeyChallenge] = useState<{
@@ -1786,9 +1839,9 @@ export default function TransactStudio({
     amount: string;
     exactMatch: boolean;
   } | null>(null);
-  const [autoProveInBrowser, setAutoProveInBrowser] = useState<boolean>(true);
   const [provingIntentId, setProvingIntentId] = useState<string | null>(null);
   const provingIntentRef = useRef<string | null>(null);
+  const attemptedAutoProveIdsRef = useRef<Set<string>>(new Set());
   const pendingIntentsHydratedKeyRef = useRef<string>('');
   const recoveryPassInputRef = useRef<HTMLInputElement | null>(null);
   const settingsImportPassInputRef = useRef<HTMLInputElement | null>(null);
@@ -2229,6 +2282,34 @@ export default function TransactStudio({
   const [copiedReceiptField, setCopiedReceiptField] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
+  // Chat Room Search (Hybrid Local + Server Message DAG Index) & Inline Receipt Expansion
+  const chatSearchRef = useRef<ChatSearchOverlayHandle | null>(null);
+  const stageRef = useRef<SpatialConversationStageHandle | null>(null);
+  const archiveWindowCacheRef = useRef<
+    Map<string, { focusNodeId: string; messages: ChatMessage[] }>
+  >(new Map());
+  const archivePrefetchInFlightRef = useRef<Set<string>>(new Set());
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchFilter, setChatSearchFilter] = useState<ChatSearchFilter>('all');
+  const [chatSearchTrayOpen, setChatSearchTrayOpen] = useState(true);
+  const [chatSearchActiveIdx, setChatSearchActiveIdx] = useState(-1);
+  const [chatSearchJumpNonce, setChatSearchJumpNonce] = useState(0);
+  const [chatSearchJumpTurnKey, setChatSearchJumpTurnKey] = useState<string | null>(null);
+  const [serverSearchHits, setServerSearchHits] = useState<ServerChatSearchHit[]>([]);
+  const [serverSearchCounts, setServerSearchCounts] = useState<ChatSearchCategoryCounts | null>(
+    null
+  );
+  const [serverSearchLoading, setServerSearchLoading] = useState(false);
+  const [serverSearchReady, setServerSearchReady] = useState(false);
+  const [historicalWindowMessages, setHistoricalWindowMessages] = useState<ChatMessage[] | null>(
+    null
+  );
+  const [loadingArchiveWindow, setLoadingArchiveWindow] = useState(false);
+  const [expandedReceiptTurnKeys, setExpandedReceiptTurnKeys] = useState<Record<string, boolean>>(
+    {}
+  );
+
   // Scrollable User History Rows & Detail Panel State (Hides 3D Orb While Open)
   const [historyPanelOpen, setHistoryPanelOpen] = useState(false);
   const [historyPanelData, setHistoryPanelData] = useState<HistoryPanelData | null>(null);
@@ -2553,21 +2634,65 @@ export default function TransactStudio({
     }
   }, [isolatedPersonaQuery.data]);
 
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const settingsScrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestSettingsScrollTopRef = useRef<number>(0);
+
+  const handleSettingsScroll = useCallback(
+    (scrollTop: number) => {
+      latestSettingsScrollTopRef.current = scrollTop;
+      if (typeof window === 'undefined' || !workspaceUserKey) return;
+      if (settingsScrollSaveTimerRef.current) return;
+      settingsScrollSaveTimerRef.current = setTimeout(() => {
+        settingsScrollSaveTimerRef.current = null;
+        saveSettingsScrollTop(workspaceUserKey, latestSettingsScrollTopRef.current);
+      }, 250);
+    },
+    [workspaceUserKey]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (settingsScrollSaveTimerRef.current) {
+        clearTimeout(settingsScrollSaveTimerRef.current);
+        settingsScrollSaveTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleComposerDraftChange = useCallback(
     (draft: string) => {
       composerDraftRef.current = draft;
-      setComposerDraft(draft);
-      if (typeof window !== 'undefined' && workspaceUserKey) {
-        saveStudioWorkspace(workspaceUserKey, { composerDraft: draft });
+      if (typeof window === 'undefined' || !workspaceUserKey) return;
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
       }
+      draftSaveTimerRef.current = setTimeout(() => {
+        draftSaveTimerRef.current = null;
+        saveComposerDraft(workspaceUserKey, composerDraftRef.current);
+      }, 350);
     },
     [workspaceUserKey]
   );
 
   const flushAllWorkspaceState = useCallback(() => {
     if (typeof window === 'undefined' || !workspaceUserKey) return;
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
     const serializableMessages = messages.map(
-      ({ animateReveal: _anim, fromLiveTool: _live, ...rest }) => rest
+      ({ animateReveal: _anim, fromLiveTool: _live, pendingZkIntentId: _zkId, ...rest }) => rest
     );
     saveStudioWorkspace(workspaceUserKey, {
       messages: serializableMessages as Array<Record<string, any>>,
@@ -2598,7 +2723,7 @@ export default function TransactStudio({
       budgetDraftSui,
       lumaVolume,
       ttsEnabled,
-      autoProveInBrowser,
+      autoProveInBrowser: true,
       scrollTop: settingsMainRef.current?.scrollTop ?? 0,
       cachedHoldings: profileHoldings as unknown as Array<Record<string, any>>,
       cachedCoinPolicies: coinPolicies as unknown as Array<Record<string, any>>,
@@ -2630,7 +2755,6 @@ export default function TransactStudio({
     budgetDraftSui,
     lumaVolume,
     ttsEnabled,
-    autoProveInBrowser,
     profileHoldings,
     coinPolicies,
   ]);
@@ -2674,9 +2798,6 @@ export default function TransactStudio({
       }
       if (typeof savedSettings.lumaVolume === 'number') setLumaVolume(savedSettings.lumaVolume);
       if (typeof savedSettings.ttsEnabled === 'boolean') setTtsEnabled(savedSettings.ttsEnabled);
-      if (typeof savedSettings.autoProveInBrowser === 'boolean') {
-        setAutoProveInBrowser(savedSettings.autoProveInBrowser);
-      }
       if (Array.isArray(savedSettings.cachedHoldings) && savedSettings.cachedHoldings.length > 0) {
         setProfileHoldings((prev) =>
           prev.length > 0 ? prev : (savedSettings.cachedHoldings as VaultHoldingSummary[])
@@ -2781,7 +2902,8 @@ export default function TransactStudio({
 
   useEffect(() => {
     if (!isSettingsView || typeof window === 'undefined') return;
-    const savedTop = loadSettingsWorkspace(workspaceUserKey)?.scrollTop;
+    const savedTop =
+      loadSettingsScrollTop(workspaceUserKey) ?? loadSettingsWorkspace(workspaceUserKey)?.scrollTop;
     if (typeof savedTop === 'number' && savedTop > 0 && settingsMainRef.current) {
       requestAnimationFrame(() => {
         if (settingsMainRef.current) {
@@ -2828,7 +2950,7 @@ export default function TransactStudio({
       selectedPolicyCoinType,
       lumaVolume,
       ttsEnabled,
-      autoProveInBrowser,
+      autoProveInBrowser: true,
     });
     if (sessionStorageHydratedRef.current) return;
     try {
@@ -2876,7 +2998,6 @@ export default function TransactStudio({
     selectedPolicyCoinType,
     lumaVolume,
     ttsEnabled,
-    autoProveInBrowser,
     patchStudioStore,
     patchSettingsStore,
   ]);
@@ -4310,6 +4431,7 @@ export default function TransactStudio({
     sessionStorage.removeItem('iwallet_latest_receipt');
     sessionStorage.removeItem('iwallet_messages');
     setPendingZkIntents([]);
+    attemptedAutoProveIdsRef.current.clear();
     setIntentProveError(null);
     setHistoryPanelOpen(false);
     setHistoryPanelData(null);
@@ -4400,6 +4522,7 @@ export default function TransactStudio({
         identityId: verifiedIdentityId || authSession?.iwalletIdentityId || null,
         passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
       });
+      attemptedAutoProveIdsRef.current.clear();
       await refreshLocalZkVaultStatus({ identityHashHex: res.identityHashHex });
       setMachineSyncMsg(
         `✓ Saved key ${shortAddr(res.identityHashHex)} to Machine Vault (${res.vaultDir || '~/.iwallet/zk-keys'}). Every origin (localhost:3000 & iwalet.vercel.app) on this machine now shares it automatically.`
@@ -4462,6 +4585,7 @@ export default function TransactStudio({
   async function handleApproveAndProveIntent(intent: PendingZkIntentClient) {
     if (provingIntentRef.current) return;
     provingIntentRef.current = intent.intentId;
+    attemptedAutoProveIdsRef.current.add(intent.intentId);
     setProvingIntentId(intent.intentId);
     setIntentProveError(null);
     try {
@@ -4471,9 +4595,52 @@ export default function TransactStudio({
       });
       const res = await executePendingZkIntent(proof);
       setPendingZkIntents((prev) => prev.filter((item) => item.intentId !== intent.intentId));
+      setLocalZkSecretStatus((prev) => ({
+        ...prev,
+        checked: true,
+        hasLocalSecret: true,
+        identityHashHex: prev.identityHashHex || intent.identityHashHex,
+      }));
+      void refreshLocalZkVaultStatus({ identityHashHex: intent.identityHashHex });
 
-      if (res.receipt) {
-        setLatestReceipt(res.receipt);
+      const rawResult = (res.result || {}) as Record<string, any>;
+      const fallbackDigest = String(rawResult.digest || '').trim();
+      const resolvedReceipt: ExecutionReceipt | null =
+        res.receipt ||
+        (fallbackDigest
+          ? {
+              type:
+                intent.action === 'deepbook_swap'
+                  ? 'SWAP'
+                  : intent.action === 'deepbook_limit_order'
+                    ? 'LIMIT_ORDER'
+                    : intent.action === 'send_asset'
+                      ? 'TRANSFER'
+                      : 'OTHER',
+              title: `${intent.action.replace(/_/g, ' ').toUpperCase()} Receipt`,
+              subtitle: 'Executed via Groth16 ZK Proof',
+              status: 'CONFIRMED',
+              timestamp: new Date().toISOString(),
+              summarySteps: [],
+              metrics: [],
+              transactions: [
+                {
+                  label:
+                    intent.action === 'deepbook_swap'
+                      ? 'DeepBook Swap Tx'
+                      : intent.action === 'deepbook_limit_order'
+                        ? 'Limit Order Tx'
+                        : 'Sui Transaction',
+                  digest: fallbackDigest,
+                  suiscanUrl: `https://suiscan.xyz/testnet/tx/${fallbackDigest}`,
+                },
+              ],
+              objects: [],
+            }
+          : null);
+
+      if (resolvedReceipt) {
+        setLatestReceipt(resolvedReceipt);
       }
       const amountDisplay = String(intent.amountHuman || '').trim();
       const assetTicker = String(intent.asset || '').trim();
@@ -4481,15 +4648,54 @@ export default function TransactStudio({
         assetTicker && !amountDisplay.toUpperCase().endsWith(assetTicker.toUpperCase())
           ? `${amountDisplay} ${assetTicker}`
           : amountDisplay;
-      const successMsg = `Authorized & executed ${intent.action} (${formattedAmount}) via on-device Groth16 ZK proof.`;
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'agent',
-          text: successMsg,
-          receipts: res.receipt ? [res.receipt] : undefined,
-        },
-      ]);
+
+      let successMsg = `Executed ${intent.action.replace(/_/g, ' ')} (${formattedAmount}) autonomously via Groth16 ZK proof.`;
+      if (intent.action === 'deepbook_swap' && (rawResult.fromAsset || rawResult.toAsset)) {
+        const fromSym = String(rawResult.fromAsset || assetTicker || 'SUI').toUpperCase();
+        const toSym = String(rawResult.toAsset || 'USDC').toUpperCase();
+        const inAmt = rawResult.inputAmount ?? amountDisplay;
+        const estOut = rawResult.estimatedOutput;
+        successMsg = estOut
+          ? `Swapped ${inAmt} ${fromSym} for ~${estOut} ${toSym} on DeepBook via Groth16 ZK proof.`
+          : `Swapped ${inAmt} ${fromSym} for ${toSym} on DeepBook via Groth16 ZK proof.`;
+      } else if (intent.action === 'deepbook_limit_order' && rawResult.poolKey) {
+        const side = String(rawResult.side || 'BUY').toUpperCase();
+        successMsg = `Placed DeepBook ${side} limit order on ${rawResult.poolKey} (${rawResult.quantity ?? formattedAmount} @ ${rawResult.price ?? 'limit'}) via Groth16 ZK proof.`;
+      }
+
+      const finalReceipts = resolvedReceipt ? [resolvedReceipt] : undefined;
+      setMessages((prev) => {
+        const matchIdx = [...prev]
+          .reverse()
+          .findIndex((m) => m.role === 'agent' && m.pendingZkIntentId === intent.intentId);
+        if (matchIdx !== -1) {
+          const targetIdx = prev.length - 1 - matchIdx;
+          const updated = [...prev];
+          const existing = updated[targetIdx];
+          updated[targetIdx] = {
+            ...existing,
+            text: successMsg,
+            timestamp: existing.timestamp || formatTurnClockTime(),
+            receipts: finalReceipts || existing.receipts,
+            pendingZkIntentId: undefined,
+            fromLiveTool: false,
+            animateReveal: false,
+          };
+          return updated;
+        }
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
+            role: 'agent',
+            text: successMsg,
+            timestamp: formatTurnClockTime(),
+            receipts: finalReceipts,
+            animateReveal: false,
+          },
+        ];
+      });
       if (effectiveUserAddress) {
         fetchWalletBalance(effectiveUserAddress).catch(() => {});
         fetchAgentPortfolio(undefined, false).catch(() => {});
@@ -4500,11 +4706,19 @@ export default function TransactStudio({
       if (isAuthRequiredErrorText(undefined, msg)) {
         setIntentProveError(null);
         promptGoogleReauth(
-          'Your sign-in session expired before authorizing this transfer. Tap Continue with Google to reconnect.'
+          'Your sign-in session expired before executing this action. Tap Continue with Google to reconnect.'
         );
+      } else if (/^NO_LOCAL_ZK_KEY:/i.test(msg)) {
+        setLocalZkSecretStatus((prev) => ({
+          ...prev,
+          checked: true,
+          hasLocalSecret: false,
+          activeSource: 'none',
+        }));
+        setIntentProveError(null);
       } else if (/ZK intent expired/i.test(msg)) {
         setIntentProveError(
-          'This pending action expired (>5 min). Tap Reject and send your request again — your ZK key stays unlocked on this device.'
+          'This pending action expired (>5 min). Dismiss it and ask your agent again.'
         );
       } else {
         setIntentProveError(msg);
@@ -4518,6 +4732,11 @@ export default function TransactStudio({
   function enqueuePendingZkIntents(incoming: PendingZkIntentClient[]) {
     if (!Array.isArray(incoming) || incoming.length === 0) return;
     setIntentProveError(null);
+    for (const item of incoming) {
+      if (item?.intentId) {
+        attemptedAutoProveIdsRef.current.delete(item.intentId);
+      }
+    }
     setPendingZkIntents((prev) => {
       const seen = new Set(prev.map((p) => p.intentId));
       const merged = [...prev];
@@ -4531,19 +4750,19 @@ export default function TransactStudio({
     });
   }
 
-  // Zero-click autonomous proving fallback while a vault is still in 'user-machine' custody
+  // Always execute pending ZK intents autonomously with zero permission prompts
+  // (checks both local Machine Vault 127.0.0.1:4789 and browser IndexedDB directly)
   useEffect(() => {
-    if (
-      !autoProveInBrowser ||
-      !localZkSecretStatus.hasLocalSecret ||
-      provingIntentId ||
-      pendingZkIntents.length === 0
-    ) {
+    if (provingIntentId || pendingZkIntents.length === 0) {
       return;
     }
-    void handleApproveAndProveIntent(pendingZkIntents[0]);
+    const nextIntent = pendingZkIntents.find(
+      (item) => !attemptedAutoProveIdsRef.current.has(item.intentId)
+    );
+    if (!nextIntent) return;
+    void handleApproveAndProveIntent(nextIntent);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoProveInBrowser, localZkSecretStatus.hasLocalSecret, pendingZkIntents, provingIntentId]);
+  }, [localZkSecretStatus.hasLocalSecret, pendingZkIntents, provingIntentId]);
 
   async function handleMigrateVaultToAes() {
     if (!authSession) return;
@@ -4642,6 +4861,7 @@ export default function TransactStudio({
       passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
       identityId: verifiedIdentityId || authSession?.iwalletIdentityId || null,
     });
+    attemptedAutoProveIdsRef.current.clear();
     setLocalZkSecretStatus((prev) => ({
       ...prev,
       checked: true,
@@ -4672,6 +4892,7 @@ export default function TransactStudio({
         serverStatus?.iwalletIdentityHashHex ||
         null,
     });
+    attemptedAutoProveIdsRef.current.clear();
     setLocalZkSecretStatus((prev) => ({
       ...prev,
       checked: true,
@@ -4811,13 +5032,6 @@ export default function TransactStudio({
       const parsed = parseZkKeyImportInput(text);
       if (parsed.kind === 'direct') {
         await completeDirectSecretImport(parsed.secret);
-        if (
-          (options?.autoExecutePending ?? true) &&
-          !autoProveInBrowser &&
-          pendingZkIntents.length > 0
-        ) {
-          void handleApproveAndProveIntent(pendingZkIntents[0]);
-        }
         return;
       }
 
@@ -4839,13 +5053,6 @@ export default function TransactStudio({
         return;
       }
       await completeImportBackupRecord(parsed.backup, pass);
-      if (
-        (options?.autoExecutePending ?? true) &&
-        !autoProveInBrowser &&
-        pendingZkIntents.length > 0
-      ) {
-        void handleApproveAndProveIntent(pendingZkIntents[0]);
-      }
     } catch (err) {
       setBackupStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -4877,18 +5084,12 @@ export default function TransactStudio({
           return;
         }
         await completeImportBackupRecord(pendingImportBackup, pass);
-        if ((options?.autoExecutePending ?? true) && !autoProveInBrowser && pendingZkIntents.length > 0) {
-          void handleApproveAndProveIntent(pendingZkIntents[0]);
-        }
         return;
       }
 
       const parsed = parseZkKeyImportInput(rawOverride ?? pastedRecoveryCode);
       if (parsed.kind === 'direct') {
         await completeDirectSecretImport(parsed.secret);
-        if ((options?.autoExecutePending ?? true) && !autoProveInBrowser && pendingZkIntents.length > 0) {
-          void handleApproveAndProveIntent(pendingZkIntents[0]);
-        }
         return;
       }
 
@@ -4910,9 +5111,6 @@ export default function TransactStudio({
         return;
       }
       await completeImportBackupRecord(parsed.backup, pass);
-      if ((options?.autoExecutePending ?? true) && !autoProveInBrowser && pendingZkIntents.length > 0) {
-        void handleApproveAndProveIntent(pendingZkIntents[0]);
-      }
     } catch (err) {
       setBackupStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -5159,7 +5357,7 @@ export default function TransactStudio({
       relayerAddress: prev?.relayerAddress,
       ownerAddress: snapshot.owner ?? prev?.ownerAddress,
       suiscanAccountUrl:
-        prev?.suiscanAccountUrl || `https://suiscan.xyz/testnet/object/${snapshot.identityId}`,
+        prev?.suiscanAccountUrl || `https://suiscan.xyz/testnet/account/${snapshot.identityId}`,
       suiscanVaultUrl:
         prev?.suiscanVaultUrl || `https://suiscan.xyz/testnet/object/${snapshot.identityId}`,
       userAgents: prev?.userAgents,
@@ -5486,6 +5684,10 @@ export default function TransactStudio({
         if (recs.length > 0) {
           setLatestReceipt(recs[recs.length - 1]);
         }
+        const firstPendingZkId =
+          Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
+            ? String(data.pendingZkIntents[0]?.intentId || '') || undefined
+            : undefined;
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
         }
@@ -5500,6 +5702,7 @@ export default function TransactStudio({
             steps: data.steps || [],
             receipts: recs,
             animateReveal: true,
+            ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
           },
         ]);
         await fetchMarketFeed();
@@ -5795,6 +5998,10 @@ export default function TransactStudio({
             )
           : [];
 
+        const firstPendingZkId =
+          Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
+            ? String(data.pendingZkIntents[0]?.intentId || '') || undefined
+            : undefined;
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
           setPendingConfirmation(null);
@@ -5815,6 +6022,7 @@ export default function TransactStudio({
             receipts: recs.length > 0 ? recs : undefined,
             charts: charts.length > 0 ? charts : undefined,
             animateReveal: true,
+            ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
           },
         ]);
         fetchMarketFeed();
@@ -6087,6 +6295,19 @@ export default function TransactStudio({
     ]
   );
 
+  // Coalesce high-frequency interim Gemini Live transcript chunks (~80ms) to prevent mobile root re-render storms
+  const pendingInputTranscriptRef = useRef<string | null>(null);
+  const inputTranscriptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingOutputTranscriptRef = useRef<string | null>(null);
+  const outputTranscriptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (inputTranscriptTimerRef.current) clearTimeout(inputTranscriptTimerRef.current);
+      if (outputTranscriptTimerRef.current) clearTimeout(outputTranscriptTimerRef.current);
+    };
+  }, []);
+
   const {
     liveAvailable,
     isSessionReady,
@@ -6095,8 +6316,7 @@ export default function TransactStudio({
     isStandbyWake,
     isConnecting: isLiveConnecting,
     isMuted: isLiveMuted,
-    micLevel,
-    interactionLevel,
+    interactionLevelRef,
     liveError,
     startLiveSession,
     stopLiveSession,
@@ -6122,26 +6342,56 @@ export default function TransactStudio({
     },
     onInputTranscript: (txt, isFinal) => {
       if (isFinal && txt.trim()) {
+        if (inputTranscriptTimerRef.current) {
+          clearTimeout(inputTranscriptTimerRef.current);
+          inputTranscriptTimerRef.current = null;
+        }
+        pendingInputTranscriptRef.current = null;
         setLiveTranscript('');
         setMessages((prev) => [
           ...prev,
-          { role: 'user', text: txt.trim(), timestamp: formatTurnClockTime() },
+          {
+            id: createChatMsgId(),
+            createdAtMs: Date.now(),
+            role: 'user',
+            text: txt.trim(),
+            timestamp: formatTurnClockTime(),
+          },
         ]);
       } else {
-        setLiveTranscript(txt);
+        pendingInputTranscriptRef.current = txt;
+        if (!inputTranscriptTimerRef.current) {
+          inputTranscriptTimerRef.current = setTimeout(() => {
+            inputTranscriptTimerRef.current = null;
+            if (pendingInputTranscriptRef.current !== null) {
+              setLiveTranscript(pendingInputTranscriptRef.current);
+              pendingInputTranscriptRef.current = null;
+            }
+          }, 80);
+        }
       }
     },
     onOutputTranscript: (txt, isFinal) => {
-      setLiveOutputText(txt);
       if (isFinal && txt.trim()) {
+        if (outputTranscriptTimerRef.current) {
+          clearTimeout(outputTranscriptTimerRef.current);
+          outputTranscriptTimerRef.current = null;
+        }
+        pendingOutputTranscriptRef.current = null;
         const finalAgentText = txt.trim();
         const ts = formatTurnClockTime();
         setMessages((prev) => {
           const lastIdx = prev.length - 1;
           const last = prev[lastIdx];
           // Replace in-place if the previous message was the pre-populated tool reply (`fromLiveTool`)
-          // or an immediate consecutive agent chunk from the same turn so agent bubbles never duplicate
-          if (last && last.role === 'agent' && (last.fromLiveTool || last.timestamp === ts)) {
+          // or an immediate consecutive agent chunk from the same turn so agent bubbles never duplicate.
+          // Never overwrite a message that has already settled with confirmed on-chain receipts.
+          if (
+            last &&
+            last.role === 'agent' &&
+            !(last.receipts && last.receipts.length > 0) &&
+            (last.fromLiveTool || last.pendingZkIntentId || last.timestamp === ts)
+          ) {
             const updated = [...prev];
             updated[lastIdx] = {
               ...last,
@@ -6152,12 +6402,41 @@ export default function TransactStudio({
             };
             return updated;
           }
+          if (last && last.role === 'agent' && last.receipts && last.receipts.length > 0 && last.timestamp === ts) {
+            // Confirmed ZK receipt message is already displayed for this turn — skip redundant spoken echo
+            return prev;
+          }
           return [
             ...prev,
-            { role: 'agent', text: finalAgentText, timestamp: ts, animateReveal: false },
+            {
+              id: createChatMsgId(),
+              createdAtMs: Date.now(),
+              role: 'agent',
+              text: finalAgentText,
+              timestamp: ts,
+              animateReveal: false,
+            },
           ];
         });
         setLiveOutputText('');
+      } else if (!txt) {
+        if (outputTranscriptTimerRef.current) {
+          clearTimeout(outputTranscriptTimerRef.current);
+          outputTranscriptTimerRef.current = null;
+        }
+        pendingOutputTranscriptRef.current = null;
+        setLiveOutputText('');
+      } else {
+        pendingOutputTranscriptRef.current = txt;
+        if (!outputTranscriptTimerRef.current) {
+          outputTranscriptTimerRef.current = setTimeout(() => {
+            outputTranscriptTimerRef.current = null;
+            if (pendingOutputTranscriptRef.current !== null) {
+              setLiveOutputText(pendingOutputTranscriptRef.current);
+              pendingOutputTranscriptRef.current = null;
+            }
+          }, 80);
+        }
       }
     },
     onTurnArtifacts: (payload) => {
@@ -6178,6 +6457,10 @@ export default function TransactStudio({
           )
         : [];
 
+      const firstPendingZkId =
+        Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0
+          ? String(payload.pendingZkIntents[0]?.intentId || '') || undefined
+          : undefined;
       if (Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0) {
         enqueuePendingZkIntents(payload.pendingZkIntents);
         setPendingConfirmation(null);
@@ -6187,21 +6470,57 @@ export default function TransactStudio({
         setPendingConfirmation(null);
       }
 
-      if (recs.length > 0 || charts.length > 0 || (payload.steps && payload.steps.length > 0)) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'agent',
-            text: payload.reply,
-            timestamp: formatTurnClockTime(),
-            steps: payload.steps || [],
-            receipts: recs.length > 0 ? recs : undefined,
-            charts: charts.length > 0 ? charts : undefined,
-            ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
-            animateReveal: true,
-            fromLiveTool: true,
-          },
-        ]);
+      if (
+        recs.length > 0 ||
+        charts.length > 0 ||
+        Boolean(firstPendingZkId) ||
+        (payload.steps && payload.steps.length > 0)
+      ) {
+        setMessages((prev) => {
+          const ts = formatTurnClockTime();
+          const lastIdx = prev.length - 1;
+          const last = prev[lastIdx];
+          // Upgrade an immediate pre-tool acknowledgement bubble in place when this turn carries pending ZK proving
+          if (
+            firstPendingZkId &&
+            last &&
+            last.role === 'agent' &&
+            !last.receipts?.length &&
+            !last.pendingZkIntentId
+          ) {
+            const updated = [...prev];
+            updated[lastIdx] = {
+              ...last,
+              text: payload.reply || last.text,
+              timestamp: last.timestamp || ts,
+              steps: payload.steps || last.steps || [],
+              receipts: recs.length > 0 ? recs : last.receipts,
+              charts: charts.length > 0 ? charts : last.charts,
+              ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
+              pendingZkIntentId: firstPendingZkId,
+              animateReveal: false,
+              fromLiveTool: true,
+            };
+            return updated;
+          }
+          return [
+            ...prev,
+            {
+              id: createChatMsgId(),
+              createdAtMs: Date.now(),
+              role: 'agent',
+              text: payload.reply,
+              timestamp: ts,
+              steps: payload.steps || [],
+              receipts: recs.length > 0 ? recs : undefined,
+              charts: charts.length > 0 ? charts : undefined,
+              ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
+              ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
+              animateReveal: true,
+              fromLiveTool: true,
+            },
+          ];
+        });
       }
 
       fetchMarketFeed();
@@ -6314,6 +6633,7 @@ export default function TransactStudio({
   requestAudioRef.current = requestAudioPermission;
 
   const stableSendPrompt = useCallback((text: string) => {
+    setHistoricalWindowMessages(null);
     sendPromptRef.current(text);
   }, []);
   const stableStartVoice = useCallback(() => {
@@ -6321,6 +6641,507 @@ export default function TransactStudio({
   }, []);
   const stableRequestAudio = useCallback(() => requestAudioRef.current(), []);
   const handleOpenMarketDrawer = useCallback(() => setActiveDrawer('market'), []);
+
+  const handleUnstageLegacyBagToVaultAddress = useCallback(async () => {
+    if (unstagingVault) return;
+    setUnstagingVault(true);
+    setUnstageVaultStatus(null);
+    try {
+      const data = await unstageLegacyVaultBalances();
+      if (data.alreadyClear) {
+        setUnstageVaultStatus({
+          kind: 'info',
+          text: 'All vault balances are already directly visible at your IIdentityV2 address on Suiscan.',
+        });
+      } else {
+        setUnstageVaultStatus({
+          kind: 'success',
+          text: `Surfaced ${data.unstagedAssets.length || 1} legacy Bag balance(s) directly onto your IIdentityV2 address on Suiscan.`,
+          txUrl: data.suiscanUrl || undefined,
+        });
+        void fetchAgentPortfolio(undefined, false);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUnstageVaultStatus({
+        kind: 'error',
+        text: msg.replace(/^MOVE_V4_UPGRADE_REQUIRED:\s*/i, ''),
+      });
+    } finally {
+      setUnstagingVault(false);
+    }
+  }, [unstagingVault]);
+
+  const toggleReceiptDetailsForTurn = useCallback((turnKey: string) => {
+    setExpandedReceiptTurnKeys((prev) => ({
+      ...prev,
+      [turnKey]: !prev[turnKey],
+    }));
+  }, []);
+
+  const renderTurnReceiptsCallback = useCallback(
+    (recs: ExecutionReceipt[], turnKey?: string, isSearchFocused = false) => {
+      const txLinks = recs.flatMap((rec) =>
+        (rec.transactions || [])
+          .filter((tx) => Boolean(tx?.suiscanUrl))
+          .map((tx) => ({
+            label: tx.label || 'View on Suiscan',
+            digest: tx.digest || '',
+            url: tx.suiscanUrl,
+            isCurve: rec.type === 'LAUNCH' || rec.type === 'BUY' || rec.type === 'SELL',
+          }))
+      );
+      if (txLinks.length === 0) return null;
+      const hasCurve = txLinks.some((t) => t.isCurve);
+      const resolvedKey = turnKey || txLinks[0]?.digest || txLinks[0]?.url || 'receipt';
+      const isExpanded = Boolean(expandedReceiptTurnKeys[resolvedKey]);
+      const primaryDigest = txLinks[0]?.digest || '';
+
+      return (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            gap: 8,
+            width: '100%',
+            marginTop: 2,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            {txLinks.map((tx, idx) => (
+              <a
+                key={`${tx.url}-${idx}`}
+                href={tx.url}
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 11px',
+                  borderRadius: 999,
+                  background: 'rgba(32, 16, 8, 0.82)',
+                  border: '1px solid rgba(255, 247, 237, 0.2)',
+                  color: '#fed7aa',
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  textDecoration: 'none',
+                  letterSpacing: '0.01em',
+                }}
+              >
+                <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                <span>{txLinks.length > 1 ? tx.label : 'View on Suiscan'} ↗</span>
+              </a>
+            ))}
+            <button
+              type="button"
+              onClick={() => toggleReceiptDetailsForTurn(resolvedKey)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '4px 10px',
+                borderRadius: 999,
+                background: isExpanded
+                  ? 'rgba(255, 148, 41, 0.22)'
+                  : 'rgba(32, 16, 8, 0.78)',
+                border: isExpanded
+                  ? '1px solid rgba(253, 186, 116, 0.52)'
+                  : '1px solid rgba(255, 247, 237, 0.16)',
+                color: isExpanded ? '#fff7ed' : 'rgba(255, 247, 237, 0.78)',
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+              title={isExpanded ? 'Hide receipt details' : 'Inspect full on-chain receipt inline'}
+            >
+              <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
+            </button>
+            {isSearchFocused && primaryDigest && !isExpanded && (
+              <span
+                style={{
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  background: 'rgba(251, 191, 36, 0.14)',
+                  border: '1px solid rgba(251, 191, 36, 0.35)',
+                  color: '#fde68a',
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                }}
+                title={primaryDigest}
+              >
+                {shortDigest(primaryDigest)}
+              </span>
+            )}
+            {hasCurve && (
+              <button
+                type="button"
+                onClick={handleOpenMarketDrawer}
+                style={{
+                  background: 'rgba(32, 16, 8, 0.78)',
+                  border: '1px solid rgba(255, 247, 237, 0.16)',
+                  color: '#fff7ed',
+                  padding: '4px 11px',
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                ◈ Curve
+              </button>
+            )}
+          </div>
+          {isExpanded && (
+            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {recs.map((rec, rIdx) => (
+                <ReceiptCard
+                  key={`${resolvedKey}-card-${rIdx}`}
+                  receipt={rec}
+                  onDismiss={() => toggleReceiptDetailsForTurn(resolvedKey)}
+                  onOpenMarket={handleOpenMarketDrawer}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    },
+    [expandedReceiptTurnKeys, handleOpenMarketDrawer, toggleReceiptDetailsForTurn]
+  );
+
+  // =========================================================================
+  // CHAT ROOM SEARCH (Hybrid Local Instant + Server Message DAG Index)
+  // =========================================================================
+  const stageDisplayMessages = historicalWindowMessages ?? messages;
+
+  const localChatSearchCounts = React.useMemo(
+    () => countChatSearchCategories(messages),
+    [messages]
+  );
+
+  const mergedChatSearchCounts = React.useMemo<ChatSearchCategoryCounts>(() => {
+    if (!serverSearchCounts) return localChatSearchCounts;
+    return {
+      all: Math.max(localChatSearchCounts.all, serverSearchCounts.all),
+      transactions: Math.max(localChatSearchCounts.transactions, serverSearchCounts.transactions),
+      transfers: Math.max(localChatSearchCounts.transfers, serverSearchCounts.transfers),
+      swaps: Math.max(localChatSearchCounts.swaps, serverSearchCounts.swaps),
+      launches: Math.max(localChatSearchCounts.launches, serverSearchCounts.launches),
+      charts: Math.max(localChatSearchCounts.charts, serverSearchCounts.charts),
+    };
+  }, [localChatSearchCounts, serverSearchCounts]);
+
+  const localChatSearchResults = React.useMemo(() => {
+    if (!chatSearchOpen) return [];
+    return searchChatMessages(messages, chatSearchQuery, chatSearchFilter);
+  }, [chatSearchOpen, messages, chatSearchQuery, chatSearchFilter]);
+
+  const chatSearchResults = React.useMemo(() => {
+    if (!chatSearchOpen) return [];
+    return mergeLocalAndServerSearchHits(localChatSearchResults, serverSearchHits, messages);
+  }, [chatSearchOpen, localChatSearchResults, serverSearchHits, messages]);
+
+  const matchedChatTurnKeys = React.useMemo(() => {
+    const set = new Set<string>();
+    if (!chatSearchOpen) return set;
+    for (const r of chatSearchResults) {
+      set.add(r.turnKey);
+      if (r.nodeId) set.add(r.nodeId);
+    }
+    return set;
+  }, [chatSearchOpen, chatSearchResults]);
+
+  // Reset search state cleanly on logout or navigating to Settings
+  useEffect(() => {
+    if (!authSession || isSettingsView) {
+      setChatSearchOpen(false);
+      setHistoricalWindowMessages(null);
+      setServerSearchHits([]);
+    }
+  }, [authSession, isSettingsView]);
+
+  // Debounced server DAG index query (`GET /api/chat/search`) when search is active
+  useEffect(() => {
+    if (!chatSearchOpen || !authSession || isSettingsView) return;
+
+    const hasInput = Boolean(chatSearchQuery.trim()) || chatSearchFilter !== 'all';
+    const controller = new AbortController();
+    const delayMs = chatSearchQuery.trim() ? 140 : 40;
+
+    const timer = setTimeout(() => {
+      if (hasInput) setServerSearchLoading(true);
+      void fetchServerChatSearch({
+        query: chatSearchQuery,
+        filter: chatSearchFilter,
+        limit: 40,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          if (!res) {
+            setServerSearchReady(false);
+            return;
+          }
+          setServerSearchReady(Boolean(res.schemaReady));
+          if (res.counts) setServerSearchCounts(res.counts);
+          if (res.schemaReady && hasInput) {
+            setServerSearchHits(res.results || []);
+          } else {
+            setServerSearchHits([]);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setServerSearchLoading(false);
+        });
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [chatSearchOpen, authSession, isSettingsView, chatSearchQuery, chatSearchFilter]);
+
+  const handlePrefetchArchiveHit = useCallback(
+    (index: number) => {
+      const hit = chatSearchResults[index];
+      if (!hit || !hit.isHistoricalArchive || !hit.nodeId) return;
+      const nodeId = hit.nodeId;
+      if (
+        archiveWindowCacheRef.current.has(nodeId) ||
+        archivePrefetchInFlightRef.current.has(nodeId)
+      ) {
+        return;
+      }
+      archivePrefetchInFlightRef.current.add(nodeId);
+      void fetchChatDagWindow({ aroundNodeId: nodeId, before: 20, after: 20 })
+        .then((win) => {
+          if (win?.schemaReady && Array.isArray(win.messages) && win.messages.length > 0) {
+            const sanitized = sanitizeHydratedMessages(win.messages);
+            if (archiveWindowCacheRef.current.size >= 24) {
+              const oldestKey = archiveWindowCacheRef.current.keys().next().value;
+              if (oldestKey) archiveWindowCacheRef.current.delete(oldestKey);
+            }
+            archiveWindowCacheRef.current.set(nodeId, {
+              focusNodeId: win.focusNodeId || nodeId,
+              messages: sanitized,
+            });
+          }
+        })
+        .finally(() => {
+          archivePrefetchInFlightRef.current.delete(nodeId);
+        });
+    },
+    [chatSearchResults]
+  );
+
+  const jumpToSearchResultAt = useCallback(
+    async (index: number, collapseTray: boolean) => {
+      if (index < 0 || index >= chatSearchResults.length) return;
+      const hit = chatSearchResults[index];
+      if (!hit) return;
+
+      // Fast path: target turn is already mounted in the live stage -> scroll synchronously (<16ms)!
+      if (!hit.isHistoricalArchive && !historicalWindowMessages) {
+        stageRef.current?.jumpToTurn(hit.turnKey);
+      }
+
+      setChatSearchActiveIdx(index);
+      if (collapseTray) setChatSearchTrayOpen(false);
+
+      if (hit.isHistoricalArchive && hit.nodeId) {
+        const cached = archiveWindowCacheRef.current.get(hit.nodeId);
+        if (cached) {
+          setHistoricalWindowMessages(cached.messages);
+          setChatSearchJumpTurnKey(cached.focusNodeId);
+          setChatSearchJumpNonce((n) => n + 1);
+          return;
+        }
+        setLoadingArchiveWindow(true);
+        try {
+          const win = await fetchChatDagWindow({
+            aroundNodeId: hit.nodeId,
+            before: 20,
+            after: 20,
+          });
+          if (win?.schemaReady && Array.isArray(win.messages) && win.messages.length > 0) {
+            const sanitized = sanitizeHydratedMessages(win.messages);
+            const focusId = win.focusNodeId || hit.nodeId;
+            archiveWindowCacheRef.current.set(hit.nodeId, {
+              focusNodeId: focusId,
+              messages: sanitized,
+            });
+            setHistoricalWindowMessages(sanitized);
+            setChatSearchJumpTurnKey(focusId);
+            setChatSearchJumpNonce((n) => n + 1);
+            return;
+          }
+        } finally {
+          setLoadingArchiveWindow(false);
+        }
+      } else if (historicalWindowMessages) {
+        // Hit lives in the active live viewport; return to live messages before scrolling
+        setHistoricalWindowMessages(null);
+      }
+
+      setChatSearchJumpTurnKey(hit.turnKey);
+      setChatSearchJumpNonce((n) => n + 1);
+    },
+    [chatSearchResults, historicalWindowMessages]
+  );
+
+  const handleStepSearchResult = useCallback(
+    (delta: -1 | 1) => {
+      if (chatSearchResults.length === 0) return;
+      const base = chatSearchActiveIdx < 0 ? (delta > 0 ? -1 : 0) : chatSearchActiveIdx;
+      const nextIdx = (base + delta + chatSearchResults.length) % chatSearchResults.length;
+      void jumpToSearchResultAt(nextIdx, false);
+    },
+    [chatSearchResults.length, chatSearchActiveIdx, jumpToSearchResultAt]
+  );
+
+  const handleOpenChatSearch = useCallback(() => {
+    setChatSearchOpen(true);
+    setChatSearchTrayOpen(true);
+    requestAnimationFrame(() => {
+      chatSearchRef.current?.focusInput();
+    });
+  }, []);
+
+  const handleReturnToLatestFromStage = useCallback(() => {
+    setHistoricalWindowMessages(null);
+    setChatSearchJumpTurnKey(null);
+  }, []);
+
+  const renderActiveOverlayCardsCallback = useCallback(() => {
+    return (
+      <>
+        {/* Sleek Frosted Pill Recipient Confirmation Actions (matches View on Suiscan ↗) */}
+        {pendingConfirmation && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 8,
+              marginTop: 2,
+            }}
+          >
+            <button
+              type="button"
+              disabled={aiState === 'thinking'}
+              onClick={() =>
+                void sendPromptRef.current(
+                  `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
+                )
+              }
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 7,
+                padding: '6px 14px',
+                borderRadius: 999,
+                background: 'rgba(34, 17, 8, 0.88)',
+                border: '1px solid rgba(255, 247, 237, 0.22)',
+                color: '#fed7aa',
+                fontSize: 12,
+                fontWeight: 500,
+                letterSpacing: '0.01em',
+                cursor: aiState === 'thinking' ? 'wait' : 'pointer',
+              }}
+            >
+              <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+              <span>
+                Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={aiState === 'thinking'}
+              onClick={() => setPendingConfirmation(null)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 13px',
+                borderRadius: 999,
+                background: 'rgba(24, 12, 6, 0.78)',
+                border: '1px solid rgba(255, 247, 237, 0.16)',
+                color: 'rgba(255, 247, 237, 0.72)',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              <span>✕ Cancel</span>
+            </button>
+          </div>
+        )}
+
+        {/* Pending On-Device ZK Proof Authorization Card */}
+        {renderPendingZkIntentsBanner()}
+      </>
+    );
+  }, [
+    pendingConfirmation,
+    aiState,
+    pendingZkIntents,
+    isMobile,
+    provingIntentId,
+    intentProveError,
+    localZkSecretStatus,
+    authSession,
+    pendingImportBackup,
+    pendingImportFileName,
+    unlockingRecoveryBackup,
+    showRecoveryPasteBox,
+    pastedRecoveryCode,
+    backupPassphrase,
+    backupStatusMsg,
+  ]);
+
+  const handleCloseChatSearch = useCallback(() => {
+    setChatSearchOpen(false);
+    setChatSearchJumpTurnKey(null);
+  }, []);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K and Cmd/Ctrl+F open chat search; Esc closes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!authSession || isSettingsView) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (editingAgentVoiceModal || deleteAgentModalOpen) return;
+
+      const keyLower = (e.key || '').toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && (keyLower === 'k' || keyLower === 'f')) {
+        e.preventDefault();
+        setChatSearchOpen(true);
+        setChatSearchTrayOpen(true);
+        requestAnimationFrame(() => {
+          chatSearchRef.current?.focusInput();
+        });
+        return;
+      }
+
+      if (e.key === 'Escape' && chatSearchOpen) {
+        e.preventDefault();
+        setChatSearchOpen(false);
+        setChatSearchJumpTurnKey(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authSession, isSettingsView, chatSearchOpen, editingAgentVoiceModal, deleteAgentModalOpen]);
 
   const latestAgentMessage =
     liveOutputText || [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
@@ -6603,12 +7424,57 @@ export default function TransactStudio({
   const renderPendingZkIntentsBanner = (compact = false) => {
     if (pendingZkIntents.length === 0) return null;
     const compactLayout = compact || isMobile;
+    const isActivelyProving = Boolean(provingIntentId);
+    const allAttempted = pendingZkIntents.every((item) =>
+      attemptedAutoProveIdsRef.current.has(item.intentId)
+    );
     const needsLocalKey =
-      !localZkSecretStatus.hasLocalSecret && authSession?.custodyMode !== 'agent-seal';
-    const allDeepBook = pendingZkIntents.every((i) => i.action.startsWith('deepbook_'));
-    const headerBadgeLabel = allDeepBook
-      ? `🔐 CONFIRM SWAP (${pendingZkIntents.length})`
-      : `🔐 CONFIRM TRANSFER (${pendingZkIntents.length})`;
+      !isActivelyProving &&
+      allAttempted &&
+      !localZkSecretStatus.hasLocalSecret &&
+      authSession?.custodyMode !== 'agent-seal';
+
+    // Seamless autonomous proving pill (zero confirmation buttons, zero permission checkboxes)
+    if (!needsLocalKey && !intentProveError) {
+      const activeIntent = pendingZkIntents[0];
+      const summaryLabel =
+        activeIntent.action === 'deepbook_swap' && activeIntent.actionPayload?.toAsset
+          ? `${activeIntent.actionPayload.amount ?? activeIntent.amountHuman} ${activeIntent.actionPayload.fromAsset || activeIntent.asset} → ${activeIntent.actionPayload.toAsset}`
+          : `${activeIntent.amountHuman} ${activeIntent.asset}`.trim();
+      return (
+        <div
+          className="iwallet-zk-banner"
+          style={{
+            width: '100%',
+            maxWidth: compact ? '100%' : 560,
+            boxSizing: 'border-box',
+            marginTop: 8,
+            background: 'rgba(16, 185, 129, 0.1)',
+            border: '1px solid rgba(52, 211, 153, 0.36)',
+            borderRadius: 14,
+            padding: compactLayout ? '9px 12px' : '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            fontSize: 12,
+            color: '#a7f3d0',
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>
+            ⚡ Executing autonomously via ZK proof ({summaryLabel})…
+          </span>
+          <span style={{ fontSize: 11, color: 'rgba(167, 243, 208, 0.72)' }}>
+            No approval required
+          </span>
+        </div>
+      );
+    }
+
+    const headerBadgeLabel = needsLocalKey
+      ? `🔑 ZK KEY NEEDED ON THIS DEVICE (${pendingZkIntents.length})`
+      : `⚠️ ZK EXECUTION RETRY (${pendingZkIntents.length})`;
 
     const focusRecoveryControl = () => {
       setShowRecoveryPasteBox(true);
@@ -6628,7 +7494,9 @@ export default function TransactStudio({
           marginTop: 8,
           background:
             'linear-gradient(180deg, rgba(24, 15, 4, 0.94) 0%, rgba(12, 6, 2, 0.98) 100%)',
-          border: '1px solid rgba(52, 211, 153, 0.5)',
+          border: needsLocalKey
+            ? '1px solid rgba(251, 191, 36, 0.45)'
+            : '1px solid rgba(244, 63, 94, 0.45)',
           borderRadius: 18,
           padding: compactLayout ? '12px 13px' : '14px 16px',
           textAlign: 'left',
@@ -6654,32 +7522,17 @@ export default function TransactStudio({
               letterSpacing: '0.05em',
               padding: '3px 9px',
               borderRadius: 999,
-              background: 'rgba(16, 185, 129, 0.16)',
-              border: '1px solid rgba(52, 211, 153, 0.45)',
-              color: '#6ee7b7',
+              background: needsLocalKey
+                ? 'rgba(245, 158, 11, 0.16)'
+                : 'rgba(244, 63, 94, 0.16)',
+              border: needsLocalKey
+                ? '1px solid rgba(251, 191, 36, 0.45)'
+                : '1px solid rgba(244, 63, 94, 0.45)',
+              color: needsLocalKey ? '#fcd34d' : '#fda4af',
             }}
           >
             {headerBadgeLabel}
           </span>
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              minHeight: 28,
-              fontSize: 11,
-              color: 'rgba(255, 247, 237, 0.78)',
-              cursor: 'pointer',
-            }}
-            title="Approve future transfers automatically during this session."
-          >
-            <input
-              type="checkbox"
-              checked={autoProveInBrowser}
-              onChange={(e) => setAutoProveInBrowser(e.target.checked)}
-            />
-            Approve automatically
-          </label>
         </div>
 
         {intentProveError && (
@@ -6891,8 +7744,8 @@ export default function TransactStudio({
                     {unlockingRecoveryBackup
                       ? 'Importing…'
                       : pendingImportBackup
-                        ? '🔓 Decrypt & Approve'
-                        : '🔓 Import & Approve'}
+                        ? '🔓 Decrypt & Execute'
+                        : '🔓 Import & Execute'}
                   </button>
                   {pendingImportBackup && (
                     <button
@@ -7034,7 +7887,10 @@ export default function TransactStudio({
                   <button
                     type="button"
                     disabled={Boolean(provingIntentId)}
-                    onClick={() => handleApproveAndProveIntent(intent)}
+                    onClick={() => {
+                      attemptedAutoProveIdsRef.current.delete(intent.intentId);
+                      void handleApproveAndProveIntent(intent);
+                    }}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -7044,19 +7900,17 @@ export default function TransactStudio({
                       padding: '6px 14px',
                       borderRadius: 999,
                       background: isProving
-                        ? 'rgba(255, 247, 237, 0.14)'
-                        : 'rgba(255, 247, 237, 0.09)',
+                        ? 'rgba(42, 22, 12, 0.84)'
+                        : 'rgba(28, 14, 7, 0.78)',
                       border: '1px solid rgba(255, 247, 237, 0.22)',
-                      backdropFilter: 'blur(14px)',
-                      WebkitBackdropFilter: 'blur(14px)',
                       color: '#fed7aa',
                       fontSize: 12,
                       fontWeight: 500,
                       cursor: provingIntentId ? 'wait' : 'pointer',
                     }}
                   >
-                    <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
-                    <span>{isProving ? 'Sending…' : 'Confirm & Send'}</span>
+                    <span style={{ color: '#34d399', fontWeight: 700 }}>↻</span>
+                    <span>{isProving ? 'Executing…' : 'Retry'}</span>
                   </button>
                 )}
                 <button
@@ -7075,17 +7929,15 @@ export default function TransactStudio({
                     minHeight: 36,
                     padding: '6px 13px',
                     borderRadius: 999,
-                    background: 'rgba(255, 247, 237, 0.04)',
-                    border: '1px solid rgba(255, 247, 237, 0.14)',
-                    backdropFilter: 'blur(14px)',
-                    WebkitBackdropFilter: 'blur(14px)',
+                    background: 'rgba(24, 12, 6, 0.72)',
+                    border: '1px solid rgba(255, 247, 237, 0.16)',
                     color: 'rgba(255, 247, 237, 0.72)',
                     fontSize: 12,
                     fontWeight: 500,
                     cursor: 'pointer',
                   }}
                 >
-                  <span>✕ Reject</span>
+                  <span>✕ Dismiss</span>
                 </button>
               </div>
             </div>
@@ -7152,8 +8004,9 @@ export default function TransactStudio({
             : studioView === 'voice'
             ? 'radial-gradient(circle at 50% 24%, #ff7b00 0%, #d44600 32%, #290901 66%, #080200 96%)'
             : 'linear-gradient(180deg, #f36800 0%, #b83700 34%, #250801 66%, #0a0300 100%)',
-        boxShadow:
-          studioView === 'chat'
+        boxShadow: isMobile
+          ? 'none'
+          : studioView === 'chat'
             ? 'inset 0 0 85px rgba(255, 102, 0, 0.65), inset 0 20px 60px rgba(255, 136, 0, 0.35)'
             : studioView === 'settings'
             ? 'inset 0 0 65px rgba(255, 110, 0, 0.2)'
@@ -7197,32 +8050,19 @@ export default function TransactStudio({
               width: 38,
               height: 38,
               borderRadius: '50%',
-              background: 'rgba(18, 7, 2, 0.38)',
-              border: '1px solid rgba(255, 255, 255, 0.2)',
+              background: 'rgba(0, 0, 0, 0.88)',
+              border: '1px solid rgba(255, 120, 74, 0.3)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
               backdropFilter: 'blur(8px)',
+              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.35)',
               flexShrink: 0,
             }}
             title="iWallet Studio"
           >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{ color: '#fff7ed' }}
-            >
-              <path d="M12 2L2 7l10 5 10-5-10-5z" />
-              <path d="M2 17l10 5 10-5" />
-              <path d="M2 12l10 5 10-5" />
-            </svg>
+            <IWalletLogo variant="mark" size={14} title="iWallet" />
           </div>
           {isSettingsView && (
             <button
@@ -7284,6 +8124,60 @@ export default function TransactStudio({
             >
               Docs
             </Link>
+          )}
+          {authSession && !isSettingsView && (
+            <button
+              type="button"
+              onClick={() => {
+                if (chatSearchOpen) {
+                  handleCloseChatSearch();
+                } else {
+                  handleOpenChatSearch();
+                }
+              }}
+              aria-label={chatSearchOpen ? 'Close chat search' : 'Search chat & transactions'}
+              title="Search chat & transactions (⌘K / ⌘F)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                height: 34,
+                padding: isMobile ? '0 9px' : '0 12px',
+                borderRadius: 999,
+                background: chatSearchOpen
+                  ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(224, 79, 0, 0.26) 100%)'
+                  : 'rgba(18, 9, 4, 0.56)',
+                border: chatSearchOpen
+                  ? '1px solid rgba(253, 186, 116, 0.58)'
+                  : '1px solid rgba(255, 255, 255, 0.18)',
+                color: chatSearchOpen ? '#fff7ed' : 'rgba(255, 247, 237, 0.86)',
+                cursor: 'pointer',
+                backdropFilter: 'blur(10px)',
+                WebkitBackdropFilter: 'blur(10px)',
+                flexShrink: 0,
+                transition: 'background 0.16s ease, border-color 0.16s ease',
+              }}
+            >
+              <span
+                className="material-symbols-rounded"
+                style={{ fontSize: 18, lineHeight: 1 }}
+              >
+                search
+              </span>
+              {!isMobile && (
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    color: chatSearchOpen ? '#fed7aa' : 'rgba(255, 247, 237, 0.56)',
+                    letterSpacing: '0.02em',
+                  }}
+                >
+                  ⌘K
+                </span>
+              )}
+            </button>
           )}
           <button
             type="button"
@@ -7464,7 +8358,7 @@ export default function TransactStudio({
         <main
           ref={settingsMainRef}
           onScroll={(e) => {
-            saveSettingsWorkspace(workspaceUserKey, { scrollTop: e.currentTarget.scrollTop });
+            handleSettingsScroll(e.currentTarget.scrollTop);
           }}
           className="iwallet-settings-scroll"
           style={{
@@ -7475,6 +8369,8 @@ export default function TransactStudio({
             minHeight: 0,
             overflowY: 'auto',
             overflowX: 'hidden',
+            WebkitOverflowScrolling: 'touch',
+            overscrollBehaviorY: 'contain',
             boxSizing: 'border-box',
             padding: isMobile ? '4px 16px 36px' : '6px 32px 44px',
           }}
@@ -7960,10 +8856,10 @@ export default function TransactStudio({
                           </summary>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 10 }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span>Wallet Address:</span>
+                              <span>Vault Coins &amp; Activity (Suiscan):</span>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                 <a
-                                  href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
+                                  href={`https://suiscan.xyz/testnet/account/${verifiedIdentityId || authSession.iwalletIdentityId}`}
                                   target="_blank"
                                   rel="noreferrer"
                                   style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'underline' }}
@@ -7994,6 +8890,17 @@ export default function TransactStudio({
                                 </button>
                               </div>
                             </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                              <span>IIdentityV2 Object (Policy &amp; State):</span>
+                              <a
+                                href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: '#7dd3fc', fontFamily: 'monospace', textDecoration: 'underline' }}
+                              >
+                                Inspect Object ↗
+                              </a>
+                            </div>
                             {authSession.gasStationTxDigest && (
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                                 <span>Setup Receipt:</span>
@@ -8005,6 +8912,69 @@ export default function TransactStudio({
                                 >
                                   View Receipt ↗
                                 </a>
+                              </div>
+                            )}
+                            {((Number(agentPortfolio?.sui?.stagedMist || 0) > 0) ||
+                              (agentPortfolio?.tokens || []).some((t) => Number(t.stagedRaw || 0) > 0)) && (
+                              <div
+                                style={{
+                                  marginTop: 4,
+                                  padding: '8px 10px',
+                                  borderRadius: 10,
+                                  background: 'rgba(251, 191, 36, 0.08)',
+                                  border: '1px solid rgba(251, 191, 36, 0.24)',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 7,
+                                }}
+                              >
+                                <div style={{ fontSize: 11.5, color: '#fde68a', lineHeight: 1.45 }}>
+                                  Some older funds sit inside your <code>IIdentityV2.staged_balances</code> Bag (hidden from Suiscan Account view). Surface them onto your vault address with one sponsored tx so Suiscan shows your full portfolio.
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    disabled={unstagingVault}
+                                    onClick={() => void handleUnstageLegacyBagToVaultAddress()}
+                                    style={{
+                                      background: 'rgba(251, 191, 36, 0.16)',
+                                      border: '1px solid rgba(251, 191, 36, 0.42)',
+                                      color: '#fef3c7',
+                                      borderRadius: 8,
+                                      padding: '5px 11px',
+                                      fontSize: 11.5,
+                                      fontWeight: 600,
+                                      cursor: unstagingVault ? 'wait' : 'pointer',
+                                    }}
+                                  >
+                                    {unstagingVault ? 'Surfacing on Suiscan…' : 'Surface Legacy Bag on Suiscan'}
+                                  </button>
+                                  {unstageVaultStatus && (
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        color:
+                                          unstageVaultStatus.kind === 'error'
+                                            ? '#fda4af'
+                                            : unstageVaultStatus.kind === 'success'
+                                              ? '#6ee7b7'
+                                              : '#fed7aa',
+                                      }}
+                                    >
+                                      {unstageVaultStatus.text}{' '}
+                                      {unstageVaultStatus.txUrl && (
+                                        <a
+                                          href={unstageVaultStatus.txUrl}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          style={{ color: '#7dd3fc', textDecoration: 'underline' }}
+                                        >
+                                          View Tx ↗
+                                        </a>
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -9936,6 +10906,49 @@ export default function TransactStudio({
           minHeight: 0,
         }}
       >
+        <ChatSearchOverlay
+          ref={chatSearchRef}
+          isOpen={chatSearchOpen}
+          isMobile={isMobile}
+          agentDisplayName={
+            authSession.agentCallName ||
+            (authSession.iwalletSuinsName
+              ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+              : 'iWallet AI')
+          }
+          query={chatSearchQuery}
+          filter={chatSearchFilter}
+          results={chatSearchResults}
+          counts={mergedChatSearchCounts}
+          activeIndex={chatSearchActiveIdx}
+          trayOpen={chatSearchTrayOpen}
+          isSearchingServer={serverSearchLoading}
+          serverIndexedReady={serverSearchReady}
+          loadingArchiveWindow={loadingArchiveWindow}
+          viewingHistoricalWindow={Boolean(historicalWindowMessages)}
+          onQueryChange={(nextQ) => {
+            setChatSearchQuery(nextQ);
+            setChatSearchTrayOpen(true);
+            setChatSearchActiveIdx(-1);
+          }}
+          onFilterChange={(nextF) => {
+            setChatSearchFilter(nextF);
+            setChatSearchTrayOpen(true);
+            setChatSearchActiveIdx(-1);
+          }}
+          onSelectResult={(idx) => {
+            void jumpToSearchResultAt(idx, true);
+          }}
+          onPrefetchResult={handlePrefetchArchiveHit}
+          onStepResult={handleStepSearchResult}
+          onToggleTray={() => setChatSearchTrayOpen((v) => !v)}
+          onReturnToLatest={() => {
+            setHistoricalWindowMessages(null);
+            setChatSearchJumpTurnKey(null);
+          }}
+          onClose={handleCloseChatSearch}
+        />
+
         <div
           className="luma-center-scroll"
           style={{
@@ -9951,6 +10964,7 @@ export default function TransactStudio({
           }}
         >
           <SpatialConversationStage
+            ref={stageRef}
             aiState={aiState}
             isMobile={isMobile}
             agentDisplayName={
@@ -9960,7 +10974,7 @@ export default function TransactStudio({
                 : 'iWallet AI')
             }
             wakeSubdomainLabel={wakeSubdomainLabel}
-            messages={messages}
+            messages={stageDisplayMessages}
             liveTranscript={liveTranscript}
             liveOutputText={liveOutputText}
             voiceStatus={voiceStatus}
@@ -9971,150 +10985,16 @@ export default function TransactStudio({
             isStandbyWake={isStandbyWake}
             isLiveConnecting={isLiveConnecting}
             isLiveMuted={isLiveMuted}
-            micLevel={micLevel}
             hasOverlayCards={Boolean(pendingConfirmation || pendingZkIntents.length > 0)}
-            renderTurnReceipts={(recs: ExecutionReceipt[]) => {
-              const txLinks = recs.flatMap((rec) =>
-                (rec.transactions || [])
-                  .filter((tx) => Boolean(tx?.suiscanUrl))
-                  .map((tx) => ({
-                    label: tx.label || 'View on Suiscan',
-                    url: tx.suiscanUrl,
-                    isCurve: rec.type === 'LAUNCH' || rec.type === 'BUY' || rec.type === 'SELL',
-                  }))
-              );
-              if (txLinks.length === 0) return null;
-              const hasCurve = txLinks.some((t) => t.isCurve);
-              return (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginTop: 2,
-                  }}
-                >
-                  {txLinks.map((tx, idx) => (
-                    <a
-                      key={`${tx.url}-${idx}`}
-                      href={tx.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '4px 11px',
-                        borderRadius: 999,
-                        background: 'rgba(255, 247, 237, 0.08)',
-                        border: '1px solid rgba(255, 247, 237, 0.18)',
-                        backdropFilter: 'blur(12px)',
-                        WebkitBackdropFilter: 'blur(12px)',
-                        color: '#fed7aa',
-                        fontSize: 11.5,
-                        fontWeight: 500,
-                        textDecoration: 'none',
-                        letterSpacing: '0.01em',
-                      }}
-                    >
-                      <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
-                      <span>{txLinks.length > 1 ? tx.label : 'View on Suiscan'} ↗</span>
-                    </a>
-                  ))}
-                  {hasCurve && (
-                    <button
-                      type="button"
-                      onClick={handleOpenMarketDrawer}
-                      style={{
-                        background: 'rgba(255, 247, 237, 0.07)',
-                        border: '1px solid rgba(255, 247, 237, 0.16)',
-                        color: '#fff7ed',
-                        padding: '4px 11px',
-                        borderRadius: 999,
-                        fontSize: 11.5,
-                        fontWeight: 500,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      ◈ Curve
-                    </button>
-                  )}
-                </div>
-              );
-            }}
-              renderActiveOverlayCards={() => (
-                <>
-                  {/* Sleek Frosted Pill Recipient Confirmation Actions (matches View on Suiscan ↗) */}
-                  {pendingConfirmation && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                        gap: 8,
-                        marginTop: 2,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        disabled={aiState === 'thinking'}
-                        onClick={() =>
-                          void sendVoiceOrChatPrompt(
-                            `Yes, send ${pendingConfirmation.amount ? `${pendingConfirmation.amount} ` : ''}${pendingConfirmation.asset} to ${pendingConfirmation.domain}`
-                          )
-                        }
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 7,
-                          padding: '6px 14px',
-                          borderRadius: 999,
-                          background: 'rgba(255, 247, 237, 0.09)',
-                          border: '1px solid rgba(255, 247, 237, 0.22)',
-                          backdropFilter: 'blur(14px)',
-                          WebkitBackdropFilter: 'blur(14px)',
-                          color: '#fed7aa',
-                          fontSize: 12,
-                          fontWeight: 500,
-                          letterSpacing: '0.01em',
-                          cursor: aiState === 'thinking' ? 'wait' : 'pointer',
-                        }}
-                      >
-                        <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
-                        <span>
-                          Confirm {pendingConfirmation.handle} ({pendingConfirmation.domain})
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={aiState === 'thinking'}
-                        onClick={() => setPendingConfirmation(null)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '6px 13px',
-                          borderRadius: 999,
-                          background: 'rgba(255, 247, 237, 0.04)',
-                          border: '1px solid rgba(255, 247, 237, 0.14)',
-                          backdropFilter: 'blur(14px)',
-                          WebkitBackdropFilter: 'blur(14px)',
-                          color: 'rgba(255, 247, 237, 0.72)',
-                          fontSize: 12,
-                          fontWeight: 500,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <span>✕ Cancel</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Pending On-Device ZK Proof Authorization Card */}
-                  {renderPendingZkIntentsBanner()}
-                </>
-              )}
+            searchQuery={chatSearchOpen ? chatSearchQuery : ''}
+            matchedTurnKeys={chatSearchOpen ? matchedChatTurnKeys : undefined}
+            activeJumpTurnKey={chatSearchJumpTurnKey}
+            jumpNonce={chatSearchJumpNonce}
+            isSearchOpen={chatSearchOpen}
+            viewingHistoricalWindow={Boolean(historicalWindowMessages)}
+            onReturnToLatest={handleReturnToLatestFromStage}
+            renderTurnReceipts={renderTurnReceiptsCallback}
+            renderActiveOverlayCards={renderActiveOverlayCardsCallback}
             />
         </div>
 
@@ -10135,7 +11015,7 @@ export default function TransactStudio({
             isLiveConnecting={isLiveConnecting}
             liveError={liveError}
             aiState={aiState}
-            interactionLevel={interactionLevel}
+            interactionLevelRef={interactionLevelRef}
             orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
             initialDraft={composerDraft}
             onDraftChange={handleComposerDraftChange}
@@ -10441,6 +11321,17 @@ export default function TransactStudio({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8' }}>Vault Coins &amp; Activity:</span>
+                  <a
+                    href={`https://suiscan.xyz/testnet/account/${agentPortfolio.identityId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'none' }}
+                  >
+                    {shortAddr(agentPortfolio.identityId)} ↗
+                  </a>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#94a3b8' }}>Vault Object (IIdentityV2):</span>
                   <a
                     href={`https://suiscan.xyz/testnet/object/${agentPortfolio.identityId}`}
@@ -10448,7 +11339,7 @@ export default function TransactStudio({
                     rel="noreferrer"
                     style={{ color: '#7dd3fc', fontFamily: 'monospace', textDecoration: 'none' }}
                   >
-                    {shortAddr(agentPortfolio.identityId)} ↗
+                    Inspect Object ↗
                   </a>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>

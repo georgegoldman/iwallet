@@ -868,3 +868,51 @@ describe('Strict Client-Only ZK Key Custody (Zero Backend Backup Storage)', () =
     assert.equal(containsSensitiveSecretMaterial('Prefer SUI limit orders on DeepBook'), false);
   });
 });
+
+describe('DeepBook ZK Intent Receipt Generation', () => {
+  it('builds a confirmed SWAP receipt with clickable Suiscan link for both swap_on_deepbook and deepbook_swap', () => {
+    for (const tool of ['swap_on_deepbook', 'deepbook_swap']) {
+      const receipt = buildReceiptFromStep({
+        tool,
+        args: { fromAsset: 'SUI', toAsset: 'DBUSDC', amount: 5 },
+        result: JSON.stringify({
+          digest: '5SwapDigestMock1111111111111111111111111111',
+          poolKey: 'SUI_DBUSDC',
+          fromAsset: 'SUI',
+          toAsset: 'DBUSDC',
+          inputAmount: 5,
+          estimatedOutput: 9.85,
+          executionMode: 'DeepBook V3',
+        }),
+      });
+      assert.ok(receipt, `Expected SWAP receipt for tool=${tool}`);
+      assert.equal(receipt!.type, 'SWAP');
+      assert.equal(receipt!.status, 'CONFIRMED');
+      assert.equal(
+        receipt!.transactions[0]?.suiscanUrl,
+        'https://suiscan.xyz/testnet/tx/5SwapDigestMock1111111111111111111111111111'
+      );
+    }
+  });
+
+  it('builds a confirmed LIMIT_ORDER receipt with clickable Suiscan link for deepbook_limit_order', () => {
+    const receipt = buildReceiptFromStep({
+      tool: 'deepbook_limit_order',
+      args: { poolKey: 'SUI_DBUSDC', side: 'BUY', price: 1.9, quantity: 10 },
+      result: JSON.stringify({
+        digest: 'LimitOrderDigestMock22222222222222222222222',
+        poolKey: 'SUI_DBUSDC',
+        side: 'BUY',
+        price: 1.9,
+        quantity: 10,
+        orderType: 'NO_RESTRICTION',
+      }),
+    });
+    assert.ok(receipt);
+    assert.equal(receipt!.type, 'LIMIT_ORDER');
+    assert.equal(
+      receipt!.transactions[0]?.suiscanUrl,
+      'https://suiscan.xyz/testnet/tx/LimitOrderDigestMock22222222222222222222222'
+    );
+  });
+});

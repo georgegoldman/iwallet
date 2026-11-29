@@ -325,4 +325,89 @@ module iwallet::prototype_tests {
 
         test_scenario::end(scenario);
     }
+
+    #[test]
+    fun test_iidentity_v6_return_coin_and_unstage_to_vault_address() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        let vault_addr = {
+            let ctx = test_scenario::ctx(&mut scenario);
+            prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            )
+        };
+
+        // Stage a legacy Bag balance AND return a non-zero + zero coin directly to the vault address
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let sui_key = string::utf8(b"0x2::sui::SUI");
+            let legacy_deposit = coin::mint_for_testing<SUI>(400_000_000, test_scenario::ctx(&mut scenario));
+            prototype::deposit_coin_v2(&mut identity, sui_key, legacy_deposit);
+            assert!(prototype::staged_balance_v2<SUI>(&identity, sui_key) == 400_000_000, 30);
+
+            // Unstage legacy Bag balance directly onto IIdentityV2's own Sui address
+            prototype::unstage_to_vault_address_v6<SUI>(
+                &mut identity,
+                sui_key,
+                test_scenario::ctx(&mut scenario),
+            );
+            assert!(prototype::staged_balance_v2<SUI>(&identity, sui_key) == 0, 31);
+            assert!(!prototype::has_staged_balance_v2(&identity, sui_key), 32);
+
+            // Calling unstage on a missing key is a safe no-op
+            prototype::unstage_to_vault_address_v6<SUI>(
+                &mut identity,
+                sui_key,
+                test_scenario::ctx(&mut scenario),
+            );
+
+            // return_coin_to_vault_v6 destroys 0-value coins cleanly and transfers non-zero coins to vault_addr
+            let zero_coin = coin::zero<SUI>(test_scenario::ctx(&mut scenario));
+            prototype::return_coin_to_vault_v6(&mut identity, zero_coin);
+
+            let swap_proceeds = coin::mint_for_testing<SUI>(250_000_000, test_scenario::ctx(&mut scenario));
+            prototype::return_coin_to_vault_v6(&mut identity, swap_proceeds);
+
+            test_scenario::return_shared(identity);
+        };
+
+        // Verify both coins now live directly at `vault_addr` (visible on Suiscan Account)
+        // and can still be received & withdrawn ONLY through IIdentityV2
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let sui_key = string::utf8(b"0x2::sui::SUI");
+            let mut coin_ids = test_scenario::ids_for_address<coin::Coin<SUI>>(vault_addr);
+            assert!(vector::length(&coin_ids) == 2, 32);
+            while (!vector::is_empty(&coin_ids)) {
+                let cid = vector::pop_back(&mut coin_ids);
+                let recv = test_scenario::receiving_ticket_by_id<coin::Coin<SUI>>(cid);
+                prototype::receive_coin_v2(&mut identity, sui_key, recv);
+            };
+            assert!(prototype::staged_balance_v2<SUI>(&identity, sui_key) == 650_000_000, 33);
+
+            let swept = prototype::owner_withdraw_v2<SUI>(
+                &mut identity,
+                650_000_000,
+                sui_key,
+                test_scenario::ctx(&mut scenario),
+            );
+            assert!(coin::value(&swept) == 650_000_000, 34);
+            sui::transfer::public_transfer(swept, passkey_owner);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
 }

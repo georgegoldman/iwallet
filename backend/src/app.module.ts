@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AccountModule } from './account/account.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AgentModule } from './agent/agent.module.js';
+import { ChatDagModule } from './chat-dag/chat-dag.module.js';
 import { IWalletModule } from './iwallet/iwallet.module.js';
 import { LiveVoiceModule } from './live-voice/live-voice.module.js';
 import { MarketResearchModule } from './market-research/market-research.module.js';
@@ -23,6 +24,7 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     LiveVoiceModule,
     MarketResearchModule,
     VaultWorkerModule,
+    ChatDagModule,
     StatusModule,
     IWalletModule,
     PolicyModule,

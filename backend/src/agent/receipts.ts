@@ -261,7 +261,9 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   }
 
   if (
-    (step.tool === 'swap_on_deepbook' || (step.tool === 'swap_coin' && parsed.poolKey)) &&
+    (step.tool === 'swap_on_deepbook' ||
+      step.tool === 'deepbook_swap' ||
+      (step.tool === 'swap_coin' && parsed.poolKey)) &&
     parsed.digest
   ) {
     const fromAsset = String(parsed.fromAsset || args.fromAsset || 'SUI').toUpperCase();
@@ -296,6 +298,15 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         },
       ],
       objects: [
+        ...(parsed.identityId
+          ? [
+              {
+                label: 'Vault on Suiscan',
+                id: String(parsed.identityId),
+                suiscanUrl: `https://suiscan.xyz/testnet/account/${parsed.identityId}`,
+              },
+            ]
+          : []),
         ...(parsed.poolAddress
           ? [
               {
@@ -318,7 +329,10 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
-  if (step.tool === 'place_deepbook_limit_order' && parsed.digest) {
+  if (
+    (step.tool === 'place_deepbook_limit_order' || step.tool === 'deepbook_limit_order') &&
+    parsed.digest
+  ) {
     const poolKey = String(parsed.poolKey || 'DEEPBOOK');
     const side = String(parsed.side || 'BUY').toUpperCase();
     return {

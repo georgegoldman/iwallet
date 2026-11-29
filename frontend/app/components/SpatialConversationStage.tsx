@@ -1,6 +1,13 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type {
   LiveWorkerProgressRun,
   LiveWorkerTraceSummary,
@@ -8,6 +15,16 @@ import type {
 import OnChainEChartsLineCard, {
   type EChartsLineChartSpecClient,
 } from './OnChainEChartsLineCard';
+import { splitTextWithHighlights } from '../lib/chatSearch';
+import {
+  computeCenteredScrollTop,
+  scrollContainerToTop,
+  type AdaptiveScrollHandle,
+} from '../lib/chatScroll';
+
+export interface SpatialConversationStageHandle {
+  jumpToTurn: (turnKey: string) => boolean;
+}
 
 export interface SpatialTurnMessage {
   id?: string;
@@ -36,11 +53,39 @@ export interface SpatialConversationStageProps {
   isStandbyWake?: boolean;
   isLiveConnecting: boolean;
   isLiveMuted: boolean;
-  micLevel?: number;
   hasOverlayCards: boolean;
-  renderTurnReceipts?: (receipts: any[]) => React.ReactNode;
+  searchQuery?: string;
+  matchedTurnKeys?: ReadonlySet<string>;
+  activeJumpTurnKey?: string | null;
+  jumpNonce?: number;
+  isSearchOpen?: boolean;
+  viewingHistoricalWindow?: boolean;
+  onReturnToLatest?: () => void;
+  renderTurnReceipts?: (
+    receipts: any[],
+    turnKey?: string,
+    isSearchFocused?: boolean
+  ) => React.ReactNode;
   renderActiveOverlayCards?: () => React.ReactNode;
 }
+
+const LiveElapsedClock = React.memo(function LiveElapsedClock({
+  startedAtMs,
+}: {
+  startedAtMs?: number;
+}) {
+  const [elapsedTenths, setElapsedTenths] = useState(0);
+  useEffect(() => {
+    const baseMs = startedAtMs || Date.now();
+    const update = () => {
+      setElapsedTenths(Math.max(0, Math.floor((Date.now() - baseMs) / 100)));
+    };
+    update();
+    const id = setInterval(update, 100);
+    return () => clearInterval(id);
+  }, [startedAtMs]);
+  return <>{`${(elapsedTenths / 10).toFixed(1)}s`}</>;
+});
 
 export function formatTurnClockTime(date: Date = new Date()): string {
   return date.toLocaleTimeString([], {
@@ -58,6 +103,45 @@ export function cleanSpatialProse(raw: string): string {
     .trim();
 }
 
+function HighlightedProse({
+  text,
+  query,
+  isFocusedTurn = false,
+}: {
+  text: string;
+  query?: string;
+  isFocusedTurn?: boolean;
+}) {
+  if (!query || !query.trim()) {
+    return <>{text}</>;
+  }
+  const segments = splitTextWithHighlights(text, query);
+  return (
+    <>
+      {segments.map((seg, i) =>
+        seg.highlight ? (
+          <mark
+            key={i}
+            style={{
+              background: isFocusedTurn
+                ? 'rgba(251, 191, 36, 0.48)'
+                : 'rgba(251, 191, 36, 0.28)',
+              color: '#fffbeb',
+              borderRadius: 5,
+              padding: '0 3px',
+              boxShadow: isFocusedTurn ? '0 0 12px rgba(251, 191, 36, 0.4)' : 'none',
+            }}
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <React.Fragment key={i}>{seg.text}</React.Fragment>
+        )
+      )}
+    </>
+  );
+}
+
 /**
  * Progressively spells out the AI's spoken words on screen at natural speech cadence,
  * supporting both streaming chunks (Gemini Live `outputTranscription`) and full-turn
@@ -67,11 +151,17 @@ function ProgressiveSpelledText({
   text,
   animate,
   isStreaming,
+  isMobile,
+  searchQuery,
+  isFocusedTurn,
   onTick,
 }: {
   text: string;
   animate: boolean;
   isStreaming?: boolean;
+  isMobile?: boolean;
+  searchQuery?: string;
+  isFocusedTurn?: boolean;
   onTick?: () => void;
 }) {
   const cleanText = cleanSpatialProse(text);
@@ -94,14 +184,32 @@ function ProgressiveSpelledText({
     if (visibleLen >= cleanText.length) return;
 
     const remaining = cleanText.length - visibleLen;
-    const stepChars = remaining > 220 ? 3 : remaining > 90 ? 2 : 1;
+    // Lower timer cadence on mobile / streaming captions so live voice stays buttery smooth
+    const lowChurn = Boolean(isMobile || isStreaming);
+    const stepChars = lowChurn
+      ? remaining > 160
+        ? 6
+        : remaining > 60
+          ? 4
+          : 2
+      : remaining > 220
+        ? 3
+        : remaining > 90
+          ? 2
+          : 1;
     const nextChar = cleanText[visibleLen] || '';
     const punctuationPause =
       nextChar === '.' || nextChar === '!' || nextChar === '?'
-        ? 95
+        ? lowChurn
+          ? 90
+          : 95
         : nextChar === ',' || nextChar === '—' || nextChar === ':'
-          ? 52
-          : 22;
+          ? lowChurn
+            ? 56
+            : 52
+          : lowChurn
+            ? 46
+            : 22;
 
     const timer = setTimeout(() => {
       setVisibleLen((prev) => Math.min(targetRef.current.length, prev + stepChars));
@@ -109,14 +217,14 @@ function ProgressiveSpelledText({
     }, punctuationPause);
 
     return () => clearTimeout(timer);
-  }, [animate, cleanText, visibleLen]);
+  }, [animate, cleanText, visibleLen, isMobile, isStreaming]);
 
   const shown = animate ? cleanText.slice(0, visibleLen) : cleanText;
   const showCaret = Boolean((animate && visibleLen < cleanText.length) || isStreaming);
 
   return (
     <span>
-      {shown}
+      <HighlightedProse text={shown} query={searchQuery} isFocusedTurn={isFocusedTurn} />
       {showCaret && (
         <span
           aria-hidden="true"
@@ -137,32 +245,398 @@ function ProgressiveSpelledText({
   );
 }
 
-export default function SpatialConversationStage({
-  aiState,
+interface SpatialTurnRowProps {
+  msg: SpatialTurnMessage;
+  turnKey: string;
+  isMobile: boolean;
+  cleanAgentLabel: string;
+  isLatestAgentMsg: boolean;
+  isActiveSearchTurn: boolean;
+  isSearchMatchTurn: boolean;
+  isPulsingTurn: boolean;
+  highlightQuery: string;
+  registerNode: (turnKey: string, el: HTMLDivElement | null) => void;
+  onTickScroll: () => void;
+  renderTurnReceipts?: (
+    receipts: any[],
+    turnKey?: string,
+    isSearchFocused?: boolean
+  ) => React.ReactNode;
+}
+
+const SpatialTurnRow = React.memo(function SpatialTurnRow({
+  msg,
+  turnKey,
   isMobile,
-  agentDisplayName,
-  wakeSubdomainLabel,
-  messages,
-  liveTranscript,
-  liveOutputText,
-  voiceStatus,
-  liveProgressRun = null,
-  liveError,
-  liveAvailable,
-  isLiveActive,
-  isStandbyWake = false,
-  isLiveConnecting,
-  isLiveMuted,
-  micLevel,
-  hasOverlayCards,
+  cleanAgentLabel,
+  isLatestAgentMsg,
+  isActiveSearchTurn,
+  isSearchMatchTurn,
+  isPulsingTurn,
+  highlightQuery,
+  registerNode,
+  onTickScroll,
   renderTurnReceipts,
-  renderActiveOverlayCards,
-}: SpatialConversationStageProps) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const overlayAnchorRef = useRef<HTMLDivElement | null>(null);
-  const userScrolledUpRef = useRef(false);
-  const [hoveredTurnKey, setHoveredTurnKey] = useState<string | null>(null);
-  const [tappedTurnKey, setTappedTurnKey] = useState<string | null>(null);
+}: SpatialTurnRowProps) {
+  const [isHovered, setIsHovered] = useState(false);
+  const [isTapped, setIsTapped] = useState(false);
+
+  const isUser = msg.role === 'user';
+  const timeLabel = msg.timestamp || 'EARLIER';
+  const isTimestampVisible = isHovered || isTapped || isActiveSearchTurn;
+
+  const renderedReceipts =
+    !isUser && Array.isArray(msg.receipts) && msg.receipts.length > 0 && renderTurnReceipts
+      ? renderTurnReceipts(msg.receipts, turnKey, isActiveSearchTurn)
+      : null;
+
+  const turnCharts =
+    !isUser && Array.isArray(msg.charts) && msg.charts.length > 0 ? msg.charts : null;
+
+  const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'a, button, input, textarea, canvas, [role="button"], [data-interactive-chart="true"]'
+      )
+    ) {
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      const selectedText = window.getSelection?.()?.toString().trim();
+      if (selectedText) return;
+    }
+    setIsTapped((prev) => !prev);
+  };
+
+  return (
+    <div
+      data-turn-key={turnKey}
+      ref={(el) => registerNode(turnKey, el)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setIsHovered(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') setIsHovered(false);
+      }}
+      onClick={handleTap}
+      style={{
+        alignSelf: isUser ? 'flex-end' : 'flex-start',
+        maxWidth: turnCharts
+          ? isMobile
+            ? '98%'
+            : '84%'
+          : isMobile
+            ? '88%'
+            : isUser
+              ? '50%'
+              : '56%',
+        width: turnCharts ? '100%' : undefined,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: isUser ? 'flex-end' : 'flex-start',
+        textAlign: isUser ? 'right' : 'left',
+        gap: 6,
+        cursor: 'pointer',
+        contain: 'layout style',
+        padding: isActiveSearchTurn ? '10px 14px' : isSearchMatchTurn ? '6px 10px' : undefined,
+        borderRadius: isActiveSearchTurn || isSearchMatchTurn ? 16 : undefined,
+        background: isActiveSearchTurn
+          ? 'rgba(255, 148, 41, 0.13)'
+          : isSearchMatchTurn
+            ? 'rgba(255, 148, 41, 0.05)'
+            : undefined,
+        border: isActiveSearchTurn
+          ? '1px solid rgba(251, 191, 36, 0.52)'
+          : isSearchMatchTurn
+            ? '1px solid rgba(253, 186, 116, 0.18)'
+            : undefined,
+        transition: 'background 0.18s ease, border-color 0.18s ease',
+        animation: isPulsingTurn
+          ? 'spatialSearchFocusPulse 1.35s ease-out both'
+          : msg.animateReveal
+            ? 'spatialTurnSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both'
+            : undefined,
+      }}
+    >
+      <div
+        style={{
+          fontSize: 10.5,
+          fontFamily: 'monospace',
+          letterSpacing: '0.12em',
+          color: isUser ? 'rgba(255, 247, 237, 0.52)' : 'rgba(253, 186, 116, 0.78)',
+          textTransform: 'uppercase',
+        }}
+      >
+        {isUser ? 'YOU' : cleanAgentLabel}
+      </div>
+
+      <div
+        style={{
+          fontSize: isMobile ? 16 : 19,
+          fontWeight: isUser ? 440 : 420,
+          lineHeight: 1.48,
+          letterSpacing: '-0.012em',
+          color: isUser ? 'rgba(255, 247, 237, 0.96)' : '#fff7ed',
+          wordBreak: 'break-word',
+          overflowWrap: 'anywhere',
+          whiteSpace: 'pre-line',
+          textShadow: isMobile ? 'none' : '0 2px 20px rgba(0, 0, 0, 0.45)',
+          userSelect: 'text',
+        }}
+      >
+        {isUser ? (
+          <HighlightedProse
+            text={cleanSpatialProse(msg.text)}
+            query={highlightQuery}
+            isFocusedTurn={isActiveSearchTurn}
+          />
+        ) : (
+          <ProgressiveSpelledText
+            text={msg.text}
+            animate={isLatestAgentMsg}
+            isMobile={isMobile}
+            searchQuery={highlightQuery}
+            isFocusedTurn={isActiveSearchTurn}
+            onTick={onTickScroll}
+          />
+        )}
+      </div>
+
+      {turnCharts && (
+        <div
+          data-interactive-chart="true"
+          style={{
+            width: '100%',
+            maxWidth: 740,
+            marginTop: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            cursor: 'default',
+          }}
+        >
+          {turnCharts.map((chartSpec, cIdx) => (
+            <OnChainEChartsLineCard
+              key={chartSpec.chartId || `${turnKey}-chart-${cIdx}`}
+              spec={chartSpec}
+              isMobile={isMobile}
+            />
+          ))}
+        </div>
+      )}
+
+      {renderedReceipts && (
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 560,
+            marginTop: 4,
+          }}
+        >
+          {renderedReceipts}
+        </div>
+      )}
+
+      {!isUser && msg.workerTrace && msg.workerTrace.stages.length > 0 && (
+        <div
+          title={
+            msg.workerTrace.memoryLineage && msg.workerTrace.memoryLineage.length > 0
+              ? `Immutable Memory Stack: ${msg.workerTrace.memoryLineage.join(' → ')}`
+              : undefined
+          }
+          style={{
+            display: 'inline-flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 6,
+            marginTop: 2,
+            padding: '4px 10px',
+            borderRadius: 999,
+            background: 'rgba(255, 247, 237, 0.05)',
+            border: '1px solid rgba(253, 186, 116, 0.16)',
+            fontSize: 10.5,
+            fontFamily: 'monospace',
+            color: 'rgba(253, 186, 116, 0.8)',
+            letterSpacing: '0.02em',
+          }}
+        >
+          <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+          <span>
+            {msg.workerTrace.workerLabel}
+            {msg.workerTrace.memoryVersion ? ` • ${msg.workerTrace.memoryVersion}` : ''} •{' '}
+            {msg.workerTrace.stages.length} stages • {(msg.workerTrace.elapsedMs / 1000).toFixed(1)}s
+          </span>
+        </div>
+      )}
+
+      <div
+        aria-hidden={!isTimestampVisible}
+        style={{
+          fontSize: 10,
+          fontFamily: 'monospace',
+          letterSpacing: '0.1em',
+          color: isUser ? 'rgba(255, 247, 237, 0.48)' : 'rgba(253, 186, 116, 0.68)',
+          textTransform: 'uppercase',
+          opacity: isTimestampVisible ? 1 : 0,
+          maxHeight: isTimestampVisible ? 18 : 0,
+          marginTop: isTimestampVisible ? 1 : -4,
+          transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+          overflow: 'hidden',
+          transition:
+            'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+          pointerEvents: 'none',
+        }}
+      >
+        {timeLabel}
+      </div>
+    </div>
+  );
+});
+
+const SpatialConversationStage = React.memo(
+  React.forwardRef<SpatialConversationStageHandle, SpatialConversationStageProps>(
+    function SpatialConversationStage(
+      {
+        aiState,
+        isMobile,
+        agentDisplayName,
+        wakeSubdomainLabel,
+        messages,
+        liveTranscript,
+        liveOutputText,
+        voiceStatus,
+        liveProgressRun = null,
+        liveError,
+        liveAvailable,
+        isLiveActive,
+        isStandbyWake = false,
+        isLiveConnecting,
+        isLiveMuted,
+        hasOverlayCards,
+        searchQuery = '',
+        matchedTurnKeys,
+        activeJumpTurnKey = null,
+        jumpNonce = 0,
+        isSearchOpen = false,
+        viewingHistoricalWindow = false,
+        onReturnToLatest,
+        renderTurnReceipts,
+        renderActiveOverlayCards,
+      },
+      ref
+    ) {
+      const scrollRef = useRef<HTMLDivElement | null>(null);
+      const overlayAnchorRef = useRef<HTMLDivElement | null>(null);
+      const turnNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+      const activeScrollAnimRef = useRef<AdaptiveScrollHandle | null>(null);
+      const lastImmediateJumpRef = useRef<{ turnKey: string; atMs: number } | null>(null);
+      const userScrolledUpRef = useRef(false);
+      const pendingScrollRafRef = useRef<number | null>(null);
+      const prevMsgCountRef = useRef(0);
+      const prevHasOverlayRef = useRef(false);
+      const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+      const [hoveredTurnKey, setHoveredTurnKey] = useState<string | null>(null);
+      const [tappedTurnKey, setTappedTurnKey] = useState<string | null>(null);
+      const [pulsingTurnKey, setPulsingTurnKey] = useState<string | null>(null);
+      const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
+      // Progressive chat history windowing: mount latest 60 turns initially on mobile (120 desktop)
+      // and transparently expand upward as the user scrolls or jumps to an older search match.
+      const [visibleCount, setVisibleCount] = useState<number>(() => (isMobile ? 60 : 120));
+      const prependAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(
+        null
+      );
+      const visibleStartIndex = Math.max(0, messages.length - visibleCount);
+      const visibleMessages =
+        visibleStartIndex > 0 ? messages.slice(visibleStartIndex) : messages;
+
+      const ensureTurnMountedInWindow = useCallback(
+        (turnKey: string): boolean => {
+          if (visibleStartIndex <= 0) return false;
+          const idx = messages.findIndex((m, i) => (m.id || `${m.role}-${i}`) === turnKey);
+          if (idx >= 0 && idx < visibleStartIndex) {
+            const neededCount = messages.length - Math.max(0, idx - 12);
+            setVisibleCount((prev) => Math.max(prev, neededCount));
+            return true;
+          }
+          return false;
+        },
+        [messages, visibleStartIndex]
+      );
+
+      // Preserve exact scroll offset when prepending older turns while scrolling upward
+      useLayoutEffect(() => {
+        const anchor = prependAnchorRef.current;
+        if (!anchor) return;
+        prependAnchorRef.current = null;
+        const el = scrollRef.current;
+        if (!el) return;
+        const delta = el.scrollHeight - anchor.prevScrollHeight;
+        if (delta > 0) {
+          el.scrollTop = anchor.prevScrollTop + delta;
+        }
+      }, [visibleStartIndex]);
+
+      const registerTurnNode = useCallback((turnKey: string, el: HTMLDivElement | null) => {
+        if (el) {
+          turnNodesRef.current.set(turnKey, el);
+        } else {
+          turnNodesRef.current.delete(turnKey);
+        }
+      }, []);
+
+      const executeJumpToTurn = useCallback((turnKey: string): boolean => {
+        const container = scrollRef.current;
+        const targetEl = turnNodesRef.current.get(turnKey);
+        if (!container || !targetEl) return false;
+
+        userScrolledUpRef.current = true;
+        const containerRect = container.getBoundingClientRect();
+        const targetRect = targetEl.getBoundingClientRect();
+        const centeredTop = computeCenteredScrollTop({
+          containerScrollTop: container.scrollTop,
+          containerTop: containerRect.top,
+          containerHeight: container.clientHeight,
+          containerScrollHeight: container.scrollHeight,
+          targetTop: targetRect.top,
+          targetHeight: targetRect.height,
+        });
+
+        activeScrollAnimRef.current = scrollContainerToTop(container, centeredTop, {
+          previousHandle: activeScrollAnimRef.current,
+          maxDurationMs: 160,
+        });
+
+        const distFromBottom = container.scrollHeight - centeredTop - container.clientHeight;
+        setShowScrollToBottom(distFromBottom > 180);
+
+        setPulsingTurnKey(turnKey);
+        if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = setTimeout(() => {
+          setPulsingTurnKey((cur) => (cur === turnKey ? null : cur));
+        }, 1450);
+
+        return true;
+      }, []);
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          jumpToTurn: (turnKey: string) => {
+            if (ensureTurnMountedInWindow(turnKey)) {
+              // Target sits above current progressive window; expanding visibleCount will mount & jump on next commit
+              return false;
+            }
+            const ok = executeJumpToTurn(turnKey);
+            if (ok) {
+              lastImmediateJumpRef.current = { turnKey, atMs: Date.now() };
+            }
+            return ok;
+          },
+        }),
+        [ensureTurnMountedInWindow, executeJumpToTurn]
+      );
 
   const handleTurnTapToggle = (turnKey: string, e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -193,19 +667,57 @@ export default function SpatialConversationStage({
     isLiveActive ||
     isStandbyWake;
 
-  const scrollToLatestSmooth = () => {
-    const el = scrollRef.current;
-    if (!el || userScrolledUpRef.current) return;
-    const target = el.scrollHeight - el.clientHeight;
-    if (target <= 0) return;
-    el.scrollTo({
-      top: target,
-      behavior: 'smooth',
+  const scheduleInstantScrollToBottom = useCallback(() => {
+    if (userScrolledUpRef.current || pendingScrollRafRef.current !== null) return;
+    pendingScrollRafRef.current = requestAnimationFrame(() => {
+      pendingScrollRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el || userScrolledUpRef.current) return;
+      const target = el.scrollHeight - el.clientHeight;
+      if (target > 0) {
+        el.scrollTop = target;
+      }
     });
-  };
+  }, []);
 
   useEffect(() => {
-    userScrolledUpRef.current = false;
+    return () => {
+      activeScrollAnimRef.current?.cancel();
+      if (pendingScrollRafRef.current !== null) {
+        cancelAnimationFrame(pendingScrollRafRef.current);
+        pendingScrollRafRef.current = null;
+      }
+      if (pulseTimerRef.current) {
+        clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Smart auto-scroll: never yank the viewport back to the bottom while searching,
+  // inspecting a historical DAG window, or reading scrolled-up turns.
+  useEffect(() => {
+    const prevCount = prevMsgCountRef.current;
+    const prevOverlay = prevHasOverlayRef.current;
+    prevMsgCountRef.current = messages.length;
+    prevHasOverlayRef.current = hasOverlayCards;
+
+    if (isSearchOpen || viewingHistoricalWindow) return;
+
+    const appendedNewMsg = messages.length > prevCount;
+    const latestIsUser = appendedNewMsg && messages[messages.length - 1]?.role === 'user';
+    const overlayJustAppeared = hasOverlayCards && !prevOverlay;
+    const initialHydration = prevCount === 0 && messages.length > 0;
+
+    if (!initialHydration && !latestIsUser && !overlayJustAppeared && userScrolledUpRef.current) {
+      return;
+    }
+
+    if (latestIsUser || initialHydration || overlayJustAppeared) {
+      userScrolledUpRef.current = false;
+      setShowScrollToBottom(false);
+    }
+
     const raf = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el) return;
@@ -222,21 +734,79 @@ export default function SpatialConversationStage({
         });
         return;
       }
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      el.scrollTo({ top: el.scrollHeight, behavior: initialHydration ? 'auto' : 'smooth' });
     });
     return () => cancelAnimationFrame(raf);
-  }, [messages.length, aiState, isStandbyWake, hasOverlayCards, isMobile]);
+  }, [messages.length, hasOverlayCards, isMobile, isSearchOpen, viewingHistoricalWindow, messages]);
+
+  // Fallback jump-to-turn when a target mounts asynchronously (e.g. expanded progressive window or archive DAG window)
+  useEffect(() => {
+    if (!activeJumpTurnKey || jumpNonce <= 0) return;
+
+    const recent = lastImmediateJumpRef.current;
+    if (recent && recent.turnKey === activeJumpTurnKey && Date.now() - recent.atMs < 240) {
+      return;
+    }
+
+    if (ensureTurnMountedInWindow(activeJumpTurnKey)) {
+      return;
+    }
+
+    if (executeJumpToTurn(activeJumpTurnKey)) return;
+    const raf = requestAnimationFrame(() => {
+      executeJumpToTurn(activeJumpTurnKey);
+    });
+
+    return () => cancelAnimationFrame(raf);
+  }, [activeJumpTurnKey, jumpNonce, messages.length, visibleStartIndex, ensureTurnMountedInWindow, executeJumpToTurn]);
 
   useEffect(() => {
-    scrollToLatestSmooth();
-  }, [liveTranscript, liveOutputText]);
+    if (isSearchOpen || viewingHistoricalWindow) return;
+    scheduleInstantScrollToBottom();
+  }, [liveTranscript, liveOutputText, scheduleInstantScrollToBottom, isSearchOpen, viewingHistoricalWindow]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     userScrolledUpRef.current = distFromBottom > 95;
+    const shouldShowBtn = distFromBottom > 180;
+    setShowScrollToBottom((prev) => (prev === shouldShowBtn ? prev : shouldShowBtn));
+
+    // Automatically prepend earlier turns when approaching the top of the mounted window
+    if (visibleStartIndex > 0 && el.scrollTop < 260 && !prependAnchorRef.current) {
+      prependAnchorRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+      setVisibleCount((prev) => Math.min(messages.length, prev + 60));
+    }
   };
+
+  const handleJumpToLatest = useCallback(() => {
+    userScrolledUpRef.current = false;
+    setShowScrollToBottom(false);
+    if (viewingHistoricalWindow && onReturnToLatest) {
+      onReturnToLatest();
+      requestAnimationFrame(() => {
+        const el = scrollRef.current;
+        if (el) {
+          activeScrollAnimRef.current = scrollContainerToTop(el, el.scrollHeight, {
+            previousHandle: activeScrollAnimRef.current,
+            forceInstant: true,
+          });
+        }
+      });
+      return;
+    }
+    const el = scrollRef.current;
+    if (el) {
+      activeScrollAnimRef.current = scrollContainerToTop(el, el.scrollHeight, {
+        previousHandle: activeScrollAnimRef.current,
+        maxDurationMs: 160,
+      });
+    }
+  }, [viewingHistoricalWindow, onReturnToLatest]);
 
   const cleanAgentLabel = (agentDisplayName || 'iWallet AI').replace(/^@+/, '').toUpperCase();
   const liveClockLabel = formatTurnClockTime();
@@ -247,22 +817,6 @@ export default function SpatialConversationStage({
   const hasActiveProgress = Boolean(liveProgressRun && liveProgressRun.steps.length > 0);
   // NEVER suppress active thinking/worker telemetry when a spoken preamble exists
   const showThinkingTurn = aiState === 'thinking' || hasActiveProgress;
-
-  const [elapsedTenths, setElapsedTenths] = useState(0);
-  const thinkingStartedAtMs = liveProgressRun?.startedAtMs;
-  useEffect(() => {
-    if (!showThinkingTurn) {
-      setElapsedTenths(0);
-      return;
-    }
-    const baseMs = thinkingStartedAtMs || Date.now();
-    const update = () => {
-      setElapsedTenths(Math.max(0, Math.floor((Date.now() - baseMs) / 100)));
-    };
-    update();
-    const id = setInterval(update, 100);
-    return () => clearInterval(id);
-  }, [showThinkingTurn, thinkingStartedAtMs]);
 
   return (
     <div
@@ -295,6 +849,17 @@ export default function SpatialConversationStage({
         @keyframes spatialPulseDot {
           0%, 100% { transform: scale(1); opacity: 0.95; }
           50% { transform: scale(1.32); opacity: 0.48; }
+        }
+        @keyframes spatialSearchFocusPulse {
+          0% {
+            box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55), 0 0 28px rgba(255, 138, 43, 0.35);
+          }
+          55% {
+            box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.14), 0 0 34px rgba(255, 138, 43, 0.25);
+          }
+          100% {
+            box-shadow: 0 0 0 0 rgba(251, 191, 36, 0), 0 0 18px rgba(255, 138, 43, 0.14);
+          }
         }
         .spatial-scroll-stream::-webkit-scrollbar {
           width: 4px;
@@ -344,7 +909,7 @@ export default function SpatialConversationStage({
 
       {/* =========================================================================
           STAGGERED SPATIAL CONVERSATION STREAM (Right = User, Left = AI)
-          Full-height uncluttered canvas — 3D orb now lives in the Header Profile Pill
+          Full-height uncluttered canvas — hardware-accelerated scroll on mobile
          ========================================================================= */}
       <div
         ref={scrollRef}
@@ -356,6 +921,8 @@ export default function SpatialConversationStage({
           minHeight: 0,
           overflowY: isStageActive ? 'auto' : 'hidden',
           overflowX: 'hidden',
+          WebkitOverflowScrolling: 'touch',
+          overscrollBehaviorY: 'contain',
           display: 'flex',
           flexDirection: 'column',
           padding: isMobile ? '12px 6px 14px' : '24px 14px 18px',
@@ -364,18 +931,12 @@ export default function SpatialConversationStage({
           opacity: isStageActive ? 1 : 0,
           pointerEvents: isStageActive ? 'auto' : 'none',
           transition: 'opacity 0.35s ease',
-          maskImage:
-            isMobile && hasOverlayCards
-              ? 'none'
-              : isMobile
-                ? 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.75) 10px, #000 20px, #000 100%)'
-                : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
-          WebkitMaskImage:
-            isMobile && hasOverlayCards
-              ? 'none'
-              : isMobile
-                ? 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.75) 10px, #000 20px, #000 100%)'
-                : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
+          maskImage: isMobile
+            ? 'none'
+            : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
+          WebkitMaskImage: isMobile
+            ? 'none'
+            : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
         }}
       >
         <div
@@ -387,189 +948,63 @@ export default function SpatialConversationStage({
             gap: isMobile ? 22 : 28,
           }}
         >
-          {messages.map((msg, idx) => {
-            const isUser = msg.role === 'user';
+          {visibleStartIndex > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const el = scrollRef.current;
+                  if (el) {
+                    prependAnchorRef.current = {
+                      prevScrollHeight: el.scrollHeight,
+                      prevScrollTop: el.scrollTop,
+                    };
+                  }
+                  setVisibleCount((prev) => Math.min(messages.length, prev + 80));
+                }}
+                style={{
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  background: 'rgba(255, 247, 237, 0.06)',
+                  border: '1px solid rgba(255, 247, 237, 0.16)',
+                  color: 'rgba(255, 247, 237, 0.72)',
+                  fontSize: 11,
+                  fontFamily: 'monospace',
+                  cursor: 'pointer',
+                }}
+              >
+                ↑ Load earlier messages ({visibleStartIndex} older)
+              </button>
+            </div>
+          )}
+
+          {visibleMessages.map((msg, localIdx) => {
+            const idx = visibleStartIndex + localIdx;
             const turnKey = msg.id || `${msg.role}-${idx}`;
-            const timeLabel = msg.timestamp || 'EARLIER';
-            const isTimestampVisible =
-              hoveredTurnKey === turnKey || tappedTurnKey === turnKey;
+            const isActiveSearchTurn = Boolean(activeJumpTurnKey && activeJumpTurnKey === turnKey);
+            const isSearchMatchTurn = Boolean(matchedTurnKeys && matchedTurnKeys.has(turnKey));
             const isLatestAgentMsg =
-              !isUser &&
+              msg.role !== 'user' &&
               idx === messages.length - 1 &&
               !showStreamingAgentTurn &&
               Boolean(msg.animateReveal);
 
-            const renderedReceipts =
-              !isUser && Array.isArray(msg.receipts) && msg.receipts.length > 0 && renderTurnReceipts
-                ? renderTurnReceipts(msg.receipts)
-                : null;
-
-            const turnCharts =
-              !isUser && Array.isArray(msg.charts) && msg.charts.length > 0 ? msg.charts : null;
-
             return (
-              <div
+              <SpatialTurnRow
                 key={turnKey}
-                onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') setHoveredTurnKey(turnKey);
-                }}
-                onPointerLeave={(e) => {
-                  if (e.pointerType === 'mouse') {
-                    setHoveredTurnKey((prev) => (prev === turnKey ? null : prev));
-                  }
-                }}
-                onClick={(e) => handleTurnTapToggle(turnKey, e)}
-                style={{
-                  alignSelf: isUser ? 'flex-end' : 'flex-start',
-                  maxWidth: turnCharts
-                    ? isMobile
-                      ? '98%'
-                      : '84%'
-                    : isMobile
-                      ? '88%'
-                      : isUser
-                        ? '50%'
-                        : '56%',
-                  width: turnCharts ? '100%' : undefined,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: isUser ? 'flex-end' : 'flex-start',
-                  textAlign: isUser ? 'right' : 'left',
-                  gap: 6,
-                  cursor: 'pointer',
-                  animation: 'spatialTurnSlideUp 0.52s cubic-bezier(0.22, 1, 0.36, 1) both',
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.12em',
-                    color: isUser
-                      ? 'rgba(255, 247, 237, 0.52)'
-                      : 'rgba(253, 186, 116, 0.78)',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  {isUser ? 'YOU' : cleanAgentLabel}
-                </div>
-
-                <div
-                  style={{
-                    fontSize: isMobile ? 16 : 19,
-                    fontWeight: isUser ? 440 : 420,
-                    lineHeight: 1.48,
-                    letterSpacing: '-0.012em',
-                    color: isUser ? 'rgba(255, 247, 237, 0.96)' : '#fff7ed',
-                    wordBreak: 'break-word',
-                    overflowWrap: 'anywhere',
-                    whiteSpace: 'pre-line',
-                    textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
-                    userSelect: 'text',
-                  }}
-                >
-                  {isUser ? (
-                    cleanSpatialProse(msg.text)
-                  ) : (
-                    <ProgressiveSpelledText
-                      text={msg.text}
-                      animate={isLatestAgentMsg}
-                      onTick={scrollToLatestSmooth}
-                    />
-                  )}
-                </div>
-
-                {turnCharts && (
-                  <div
-                    data-interactive-chart="true"
-                    style={{
-                      width: '100%',
-                      maxWidth: 740,
-                      marginTop: 6,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                      cursor: 'default',
-                    }}
-                  >
-                    {turnCharts.map((chartSpec, cIdx) => (
-                      <OnChainEChartsLineCard
-                        key={chartSpec.chartId || `${turnKey}-chart-${cIdx}`}
-                        spec={chartSpec}
-                        isMobile={isMobile}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {renderedReceipts && (
-                  <div
-                    style={{
-                      width: '100%',
-                      maxWidth: 560,
-                      marginTop: 4,
-                    }}
-                  >
-                    {renderedReceipts}
-                  </div>
-                )}
-
-                {!isUser && msg.workerTrace && msg.workerTrace.stages.length > 0 && (
-                  <div
-                    title={
-                      msg.workerTrace.memoryLineage && msg.workerTrace.memoryLineage.length > 0
-                        ? `Immutable Memory Stack: ${msg.workerTrace.memoryLineage.join(' → ')}`
-                        : undefined
-                    }
-                    style={{
-                      display: 'inline-flex',
-                      flexWrap: 'wrap',
-                      alignItems: 'center',
-                      gap: 6,
-                      marginTop: 2,
-                      padding: '4px 10px',
-                      borderRadius: 999,
-                      background: 'rgba(255, 247, 237, 0.05)',
-                      border: '1px solid rgba(253, 186, 116, 0.16)',
-                      fontSize: 10.5,
-                      fontFamily: 'monospace',
-                      color: 'rgba(253, 186, 116, 0.8)',
-                      letterSpacing: '0.02em',
-                    }}
-                  >
-                    <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
-                    <span>
-                      {msg.workerTrace.workerLabel}
-                      {msg.workerTrace.memoryVersion ? ` • ${msg.workerTrace.memoryVersion}` : ''} •{' '}
-                      {msg.workerTrace.stages.length} stages •{' '}
-                      {(msg.workerTrace.elapsedMs / 1000).toFixed(1)}s
-                    </span>
-                  </div>
-                )}
-
-                <div
-                  aria-hidden={!isTimestampVisible}
-                  style={{
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.1em',
-                    color: isUser
-                      ? 'rgba(255, 247, 237, 0.48)'
-                      : 'rgba(253, 186, 116, 0.68)',
-                    textTransform: 'uppercase',
-                    opacity: isTimestampVisible ? 1 : 0,
-                    maxHeight: isTimestampVisible ? 18 : 0,
-                    marginTop: isTimestampVisible ? 1 : -4,
-                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
-                    overflow: 'hidden',
-                    transition:
-                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  {timeLabel}
-                </div>
-              </div>
+                msg={msg}
+                turnKey={turnKey}
+                isMobile={isMobile}
+                cleanAgentLabel={cleanAgentLabel}
+                isLatestAgentMsg={isLatestAgentMsg}
+                isActiveSearchTurn={isActiveSearchTurn}
+                isSearchMatchTurn={isSearchMatchTurn}
+                isPulsingTurn={pulsingTurnKey === turnKey}
+                highlightQuery={isSearchMatchTurn || isActiveSearchTurn ? searchQuery : ''}
+                registerNode={registerTurnNode}
+                onTickScroll={scheduleInstantScrollToBottom}
+                renderTurnReceipts={renderTurnReceipts}
+              />
             );
           })}
 
@@ -660,7 +1095,6 @@ export default function SpatialConversationStage({
             const activeWorkerTitle = liveProgressRun?.workerLabel
               ? `ORCHESTRATOR → ${liveProgressRun.workerLabel.toUpperCase()}`
               : cleanAgentLabel;
-            const elapsedLabel = `${(elapsedTenths / 10).toFixed(1)}s`;
             return (
               <div
                 onPointerEnter={(e) => {
@@ -721,7 +1155,7 @@ export default function SpatialConversationStage({
                       opacity: 0.92,
                     }}
                   >
-                    {elapsedLabel}
+                    <LiveElapsedClock startedAtMs={liveProgressRun?.startedAtMs} />
                   </span>
                 </div>
                 <div
@@ -732,11 +1166,9 @@ export default function SpatialConversationStage({
                     gap: 7,
                     padding: '10px 13px',
                     borderRadius: 14,
-                    background: 'rgba(18, 12, 8, 0.72)',
+                    background: 'rgba(18, 12, 8, 0.86)',
                     border: '1px solid rgba(251, 191, 36, 0.24)',
-                    backdropFilter: 'blur(12px)',
-                    WebkitBackdropFilter: 'blur(12px)',
-                    boxShadow: '0 8px 28px rgba(0, 0, 0, 0.38)',
+                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.36)',
                   }}
                 >
                   {liveProgressRun && liveProgressRun.steps.length > 0 ? (
@@ -897,7 +1329,8 @@ export default function SpatialConversationStage({
                     text={liveOutputText}
                     animate={true}
                     isStreaming={true}
-                    onTick={scrollToLatestSmooth}
+                    isMobile={isMobile}
+                    onTick={scheduleInstantScrollToBottom}
                   />
                 </div>
                 <div
@@ -959,6 +1392,45 @@ export default function SpatialConversationStage({
           )}
         </div>
       </div>
+
+      {/* Floating Return-to-Latest Pill when scrolled up or inspecting an archive DAG window */}
+      {(showScrollToBottom || viewingHistoricalWindow) && isStageActive && (
+        <button
+          type="button"
+          onClick={handleJumpToLatest}
+          title={viewingHistoricalWindow ? 'Return to live conversation' : 'Jump to latest messages'}
+          style={{
+            position: 'absolute',
+            bottom: isMobile ? 10 : 14,
+            right: isMobile ? 10 : 18,
+            zIndex: 18,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '6px 13px',
+            borderRadius: 999,
+            background: isMobile ? 'rgba(16, 8, 4, 0.96)' : 'rgba(18, 9, 4, 0.88)',
+            border: '1px solid rgba(255, 148, 41, 0.44)',
+            color: '#fed7aa',
+            fontSize: 11.5,
+            fontWeight: 600,
+            letterSpacing: '0.01em',
+            cursor: 'pointer',
+            backdropFilter: isMobile ? 'none' : 'blur(14px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
+            boxShadow: isMobile
+              ? '0 6px 18px rgba(0, 0, 0, 0.5)'
+              : '0 10px 28px rgba(0, 0, 0, 0.55)',
+          }}
+        >
+          <span>↓</span>
+          <span>{viewingHistoricalWindow ? 'Return to latest' : 'Latest'}</span>
+        </button>
+      )}
     </div>
   );
-}
+    }
+  )
+);
+
+export default SpatialConversationStage;
