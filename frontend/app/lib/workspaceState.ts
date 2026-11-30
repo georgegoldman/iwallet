@@ -52,6 +52,8 @@ export interface SettingsWorkspaceSnapshot {
   budgetDraftSui?: number | null;
   lumaVolume?: number;
   ttsEnabled?: boolean;
+  echoProtectionEnabled?: boolean;
+  keepScreenAwake?: boolean;
   autoProveInBrowser?: boolean;
   scrollTop?: number;
   cachedHoldings?: Array<Record<string, any>>;

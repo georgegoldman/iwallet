@@ -79,7 +79,13 @@ export default function VoiceBarcodeWave({
       navigator.mediaDevices?.getUserMedia
     ) {
       navigator.mediaDevices
-        .getUserMedia({ audio: true })
+        .getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        })
         .then((stream) => {
           if (cancelled) {
             stream.getTracks().forEach((t) => t.stop());

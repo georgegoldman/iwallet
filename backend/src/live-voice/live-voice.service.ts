@@ -7,6 +7,7 @@ import {
   FunctionResponseScheduling,
   GoogleGenAI,
   Modality,
+  StartSensitivity,
   Type,
   type FunctionCall,
   type FunctionDeclaration,
@@ -17,6 +18,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { AuthService, extractRequestSessionToken } from '../auth/auth.service.js';
 import {
   createExecutionContext,
+  getAuthPrincipalKey,
   runAsUser,
   runWithExecutionContext,
   sanitizeSessionSegment,
@@ -223,6 +225,86 @@ export function sanitizeEnglishTranscript(raw: string): string {
   return out;
 }
 
+function normalizeEchoCompareText(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function echoTokensMatch(candTok: string, outTok: string): boolean {
+  if (candTok === outTok) return true;
+  if (candTok.length >= 5 && outTok.length >= 5) {
+    return outTok.includes(candTok) || candTok.includes(outTok);
+  }
+  return false;
+}
+
+function longestOrderedTokenMatch(candTokens: string[], outTokens: string[]): number {
+  const m = candTokens.length;
+  const n = outTokens.length;
+  if (m === 0 || n === 0) return 0;
+  // Cap comparison window for tiny O(m*n) cost even on long replies
+  const cappedCand = m > 48 ? candTokens.slice(-48) : candTokens;
+  const cappedOut = n > 120 ? outTokens.slice(-120) : outTokens;
+  const prev = new Uint16Array(cappedOut.length + 1);
+  const curr = new Uint16Array(cappedOut.length + 1);
+  for (let i = 1; i <= cappedCand.length; i++) {
+    const cTok = cappedCand[i - 1]!;
+    for (let j = 1; j <= cappedOut.length; j++) {
+      if (echoTokensMatch(cTok, cappedOut[j - 1]!)) {
+        curr[j] = prev[j - 1]! + 1;
+      } else {
+        curr[j] = prev[j]! >= curr[j - 1]! ? prev[j]! : curr[j - 1]!;
+      }
+    }
+    prev.set(curr);
+    curr.fill(0);
+  }
+  return prev[cappedOut.length]!;
+}
+
+/**
+ * Detects when an incoming Gemini Live `inputTranscription` / `interimInputTranscription`
+ * is an acoustic echo of the AI's own current or recently spoken `outputTranscription`.
+ * Uses exact phrase containment plus order-preserving LCS matching (since acoustic echo
+ * strictly preserves spoken word order) while preserving short confirmations ("yes", "no")
+ * and paraphrased user/AI replies.
+ */
+export function isLikelySelfEchoTranscript(
+  candidate: string,
+  recentAiOutputs: ReadonlyArray<string>
+): boolean {
+  const normCand = normalizeEchoCompareText(candidate);
+  if (!normCand || normCand.length < 14) return false;
+  const candTokens = normCand.split(' ').filter(Boolean);
+  if (candTokens.length < 3) return false;
+
+  for (const rawOut of recentAiOutputs) {
+    const normOut = normalizeEchoCompareText(rawOut);
+    if (!normOut) continue;
+    const outTokens = normOut.split(' ').filter(Boolean);
+    if (outTokens.length < 3) continue;
+
+    // 1. Exact contiguous phrase containment (>= 3 words and >= 14 chars)
+    if (normOut.includes(normCand)) {
+      return true;
+    }
+
+    // 2. Order-preserving LCS token overlap (>= 4 words, >= 78% tokens in matching order)
+    if (candTokens.length >= 4) {
+      const lcsLen = longestOrderedTokenMatch(candTokens, outTokens);
+      if (lcsLen / Math.min(candTokens.length, 48) >= 0.78) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 const STALLED_PROCESSING_PROMISE_RE =
   /\b(?:please\s+be\s+patient(?:\s+as\s+i\s+process(?:\s+the\s+data)?)?|processing\s+(?:the|your)\s+(?:data|request)|one\s+moment(?:\s+please)?|hold\s+on(?:\s+a\s+moment)?|give\s+me\s+a\s+(?:second|moment)|let\s+me\s+(?:look\s+into|check|analyze|process|pull\s+up)|i(?:'ll|\s+will)\s+(?:check|analyze|look|process|gather)|working\s+on\s+(?:that|it|your\s+request))\b/i;
 
@@ -340,6 +422,97 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
   ];
 }
 
+export const LIVE_VOICE_RECOVERY_TTL_MS = 5 * 60 * 1000;
+const MAX_RECOVERY_SNAPSHOTS = 64;
+const MAX_BUFFERED_ARTIFACTS_PER_SESSION = 6;
+
+export interface LiveVoiceRecoverySnapshot {
+  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
+  sharedMemory: ImmutableSharedMemoryState;
+  pendingConfirmation: PendingConfirmationState | null;
+  activeHistoryContext: ActiveHistoryContextPayload | null;
+  missedArtifacts: Array<Record<string, unknown>>;
+  updatedAtMs: number;
+}
+
+/**
+ * Short-lived, strictly principal-scoped session recovery store so in-flight specialist
+ * worker turns (`MarketResearchAgentService` / `AgentService`) survive brief mobile
+ * screen locks and replay seamlessly when the client WebSocket reconnects.
+ */
+export class LiveVoiceRecoveryStore {
+  private readonly entries = new Map<string, LiveVoiceRecoverySnapshot>();
+
+  constructor(private readonly ttlMs: number = LIVE_VOICE_RECOVERY_TTL_MS) {}
+
+  private buildKey(user: AuthUser, sessionId?: string | null): string | null {
+    const principal = getAuthPrincipalKey(user);
+    const cleanSession = sanitizeSessionSegment(sessionId);
+    if (!principal || !cleanSession) return null;
+    return `${principal}::${cleanSession}`;
+  }
+
+  prune(nowMs: number = Date.now()): void {
+    const cutoff = nowMs - this.ttlMs;
+    for (const [k, snap] of this.entries.entries()) {
+      if (snap.updatedAtMs < cutoff) {
+        this.entries.delete(k);
+      }
+    }
+    while (this.entries.size > MAX_RECOVERY_SNAPSHOTS) {
+      const oldestKey = this.entries.keys().next().value;
+      if (!oldestKey) break;
+      this.entries.delete(oldestKey);
+    }
+  }
+
+  saveSnapshot(
+    user: AuthUser,
+    sessionId: string | null | undefined,
+    patch: Omit<LiveVoiceRecoverySnapshot, 'missedArtifacts' | 'updatedAtMs'>,
+    extraMissedArtifact?: Record<string, unknown>,
+    nowMs: number = Date.now()
+  ): void {
+    const key = this.buildKey(user, sessionId);
+    if (!key) return;
+    this.prune(nowMs);
+    const existing = this.entries.get(key);
+    const missedArtifacts = [...(existing?.missedArtifacts || [])];
+    if (extraMissedArtifact) {
+      missedArtifacts.push(extraMissedArtifact);
+    }
+    const next: LiveVoiceRecoverySnapshot = {
+      conversationHistory: patch.conversationHistory.slice(-36),
+      sharedMemory: patch.sharedMemory,
+      pendingConfirmation: patch.pendingConfirmation,
+      activeHistoryContext: patch.activeHistoryContext,
+      missedArtifacts: missedArtifacts.slice(-MAX_BUFFERED_ARTIFACTS_PER_SESSION),
+      updatedAtMs: nowMs,
+    };
+    this.entries.delete(key);
+    this.entries.set(key, next);
+  }
+
+  consumeSnapshot(
+    user: AuthUser,
+    sessionId: string | null | undefined,
+    nowMs: number = Date.now()
+  ): LiveVoiceRecoverySnapshot | null {
+    const key = this.buildKey(user, sessionId);
+    if (!key) return null;
+    this.prune(nowMs);
+    const found = this.entries.get(key) || null;
+    if (found) {
+      this.entries.delete(key);
+    }
+    return found;
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
 /**
  * Stateful per-connection Voice Orchestrator bridge linking an authenticated browser WebSocket
  * to an upstream Gemini Live audio session (`@google/genai`) and routing tool calls across
@@ -357,6 +530,11 @@ export class LiveVoiceSessionBridge {
   private pendingConfirmation: PendingConfirmationState | null = null;
   private pendingInputTranscript = '';
   private pendingOutputTranscript = '';
+  private clientPlaybackSpeaking = false;
+  private clientPlaybackEndedAtMs = 0;
+  private lastModelAudioSentAtMs = 0;
+  private recentModelOutputs: Array<{ text: string; atMs: number }> = [];
+  private pendingReplayArtifacts: Array<Record<string, unknown>> = [];
   private readonly sessionCtx: Readonly<AgentExecutionContext>;
   private sharedMemory: ImmutableSharedMemoryState;
 
@@ -366,7 +544,8 @@ export class LiveVoiceSessionBridge {
     private readonly agentService: Pick<AgentService, 'runAgentTurn'> &
       Partial<Pick<AgentService, 'runTurn' | 'ingestLiveVoiceTurn'>>,
     sessionId?: string | null,
-    private readonly marketResearch?: Pick<MarketResearchAgentService, 'predictMarketOutlook'>
+    private readonly marketResearch?: Pick<MarketResearchAgentService, 'predictMarketOutlook'>,
+    private readonly recoveryStore?: LiveVoiceRecoveryStore
   ) {
     this.sessionCtx = createExecutionContext({
       user,
@@ -383,6 +562,40 @@ export class LiveVoiceSessionBridge {
     this.useNonBlockingTools = enabled;
   }
 
+  hydrateFromRecoverySnapshot(snapshot: LiveVoiceRecoverySnapshot): void {
+    this.sharedMemory = snapshot.sharedMemory;
+    this.pendingConfirmation = snapshot.pendingConfirmation;
+    this.activeHistoryContext = snapshot.activeHistoryContext;
+    if (Array.isArray(snapshot.missedArtifacts) && snapshot.missedArtifacts.length > 0) {
+      this.pendingReplayArtifacts = [...snapshot.missedArtifacts];
+    }
+    if (Array.isArray(snapshot.conversationHistory) && snapshot.conversationHistory.length > 0) {
+      for (const turn of snapshot.conversationHistory.slice(-30)) {
+        const content = String(turn?.content || '').trim();
+        if (!content) continue;
+        const role: 'user' | 'assistant' = turn.role === 'user' ? 'user' : 'assistant';
+        const last = this.conversationHistory[this.conversationHistory.length - 1];
+        if (last && last.role === role && last.content === content) continue;
+        this.pushHistory(role, content);
+      }
+    }
+  }
+
+  private persistRecoverySnapshot(extraMissedArtifact?: Record<string, unknown>): void {
+    if (!this.recoveryStore) return;
+    this.recoveryStore.saveSnapshot(
+      this.user,
+      this.sessionCtx.sessionId,
+      {
+        conversationHistory: [...this.conversationHistory],
+        sharedMemory: this.sharedMemory,
+        pendingConfirmation: this.pendingConfirmation,
+        activeHistoryContext: this.activeHistoryContext,
+      },
+      extraMissedArtifact
+    );
+  }
+
   seedConversationHistory(
     turns: Array<{ role: 'user' | 'assistant'; content: string }>
   ): void {
@@ -391,6 +604,8 @@ export class LiveVoiceSessionBridge {
       const content = String(t?.content || '').trim();
       if (!content) continue;
       const role: 'user' | 'assistant' = t.role === 'user' ? 'user' : 'assistant';
+      const last = this.conversationHistory[this.conversationHistory.length - 1];
+      if (last && last.role === role && last.content === content) continue;
       this.pushHistory(role, content);
     }
   }
@@ -415,6 +630,14 @@ export class LiveVoiceSessionBridge {
       model: modelUsed,
       voiceName,
     });
+    if (this.pendingReplayArtifacts.length > 0) {
+      const replay = [...this.pendingReplayArtifacts];
+      this.pendingReplayArtifacts = [];
+      this.sendToClient({
+        type: 'session_resumed',
+        missedArtifacts: replay,
+      });
+    }
   }
 
   get toolCallInFlight(): boolean {
@@ -452,6 +675,12 @@ export class LiveVoiceSessionBridge {
       return;
     }
 
+    if (msg.type === 'client_backgrounded') {
+      this.clientPlaybackSpeaking = false;
+      this.persistRecoverySnapshot();
+      return;
+    }
+
     if (msg.type === 'client_context') {
       if ('activeHistoryContext' in msg) {
         this.activeHistoryContext = msg.activeHistoryContext || null;
@@ -462,9 +691,19 @@ export class LiveVoiceSessionBridge {
       return;
     }
 
+    if (msg.type === 'playback_state') {
+      const speaking = Boolean(msg.speaking);
+      if (this.clientPlaybackSpeaking && !speaking) {
+        this.clientPlaybackEndedAtMs = Date.now();
+      }
+      this.clientPlaybackSpeaking = speaking;
+      return;
+    }
+
     if (msg.type === 'audio_chunk') {
-      // CRITICAL: Gate realtime mic packets while a toolCall is executing to prevent WS 1008 errors
-      if (!this.geminiSession || this.activeWorkerCount > 0) return;
+      // CRITICAL: Gate realtime mic packets while a toolCall is executing (1008 prevention)
+      // or while client speakers are actively playing AI speech (acoustic echo protection).
+      if (!this.geminiSession || this.activeWorkerCount > 0 || this.clientPlaybackSpeaking) return;
       const base64 = typeof msg.data === 'string' ? msg.data : '';
       if (!base64) return;
       try {
@@ -501,6 +740,39 @@ export class LiveVoiceSessionBridge {
     }
   }
 
+  private recordModelOutputForEchoFilter(text: string, nowMs = Date.now()): void {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    this.recentModelOutputs.push({ text: clean, atMs: nowMs });
+    const cutoff = nowMs - 12_000;
+    this.recentModelOutputs = this.recentModelOutputs
+      .filter((entry) => entry.atMs >= cutoff)
+      .slice(-4);
+  }
+
+  private getActiveRecentAiOutputs(nowMs = Date.now()): string[] {
+    const cutoff = nowMs - 12_000;
+    const out: string[] = [];
+    if (this.pendingOutputTranscript.trim()) {
+      out.push(this.pendingOutputTranscript.trim());
+    }
+    for (const entry of this.recentModelOutputs) {
+      if (entry.atMs >= cutoff && entry.text) {
+        out.push(entry.text);
+      }
+    }
+    return out;
+  }
+
+  private isWithinEchoFilterWindow(nowMs = Date.now()): boolean {
+    return (
+      this.clientPlaybackSpeaking ||
+      Boolean(this.pendingOutputTranscript.trim()) ||
+      (this.clientPlaybackEndedAtMs > 0 && nowMs - this.clientPlaybackEndedAtMs <= 4500) ||
+      (this.lastModelAudioSentAtMs > 0 && nowMs - this.lastModelAudioSentAtMs <= 6000)
+    );
+  }
+
   /**
    * Processes upstream `LiveServerMessage` frames from Gemini Live:
    * - Streams 24kHz PCM audio chunks & input/output transcriptions down to the browser
@@ -512,37 +784,63 @@ export class LiveVoiceSessionBridge {
 
     const sc = message.serverContent;
     if (sc) {
+      const nowMs = Date.now();
       if (sc.interrupted) {
+        if (this.pendingOutputTranscript.trim()) {
+          this.recordModelOutputForEchoFilter(this.pendingOutputTranscript, nowMs);
+        }
         this.pendingOutputTranscript = '';
         this.sendToClient({ type: 'interrupted' });
       }
 
       const interimIn = sanitizeEnglishTranscript(sc.interimInputTranscription?.text || '');
       if (interimIn.trim()) {
-        this.sendToClient({
-          type: 'input_transcript',
-          text: interimIn.trim(),
-          final: false,
-        });
+        const echoOutputs = this.isWithinEchoFilterWindow(nowMs)
+          ? this.getActiveRecentAiOutputs(nowMs)
+          : [];
+        if (!isLikelySelfEchoTranscript(interimIn, echoOutputs)) {
+          this.sendToClient({
+            type: 'input_transcript',
+            text: interimIn.trim(),
+            final: false,
+          });
+        }
       }
 
       const finalIn = sanitizeEnglishTranscript(sc.inputTranscription?.text || '');
       if (finalIn) {
-        this.awaitingClientZkProof = false;
-        if (
+        const nextPending =
           this.pendingInputTranscript &&
           !/\s$/.test(this.pendingInputTranscript) &&
           !/^\s/.test(finalIn)
-        ) {
-          this.pendingInputTranscript += ` ${finalIn}`;
+            ? `${this.pendingInputTranscript} ${finalIn}`
+            : `${this.pendingInputTranscript}${finalIn}`;
+        const echoOutputs = this.isWithinEchoFilterWindow(nowMs)
+          ? this.getActiveRecentAiOutputs(nowMs)
+          : [];
+        const isEcho =
+          echoOutputs.length > 0 &&
+          (isLikelySelfEchoTranscript(finalIn, echoOutputs) ||
+            isLikelySelfEchoTranscript(nextPending, echoOutputs));
+
+        if (isEcho) {
+          if (this.pendingInputTranscript) {
+            this.pendingInputTranscript = '';
+            this.sendToClient({
+              type: 'input_transcript',
+              text: '',
+              final: false,
+            });
+          }
         } else {
-          this.pendingInputTranscript += finalIn;
+          this.awaitingClientZkProof = false;
+          this.pendingInputTranscript = nextPending;
+          this.sendToClient({
+            type: 'input_transcript',
+            text: this.pendingInputTranscript.trim(),
+            final: false,
+          });
         }
-        this.sendToClient({
-          type: 'input_transcript',
-          text: this.pendingInputTranscript.trim(),
-          final: false,
-        });
       }
 
       const outText = sanitizeEnglishTranscript(sc.outputTranscription?.text || '');
@@ -572,6 +870,7 @@ export class LiveVoiceSessionBridge {
       if (sc.modelTurn?.parts) {
         for (const part of sc.modelTurn.parts) {
           if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/pcm')) {
+            this.lastModelAudioSentAtMs = nowMs;
             this.sendToClient({
               type: 'audio_chunk',
               data: part.inlineData.data,
@@ -582,13 +881,27 @@ export class LiveVoiceSessionBridge {
       }
 
       if (sc.turnComplete) {
-        const cleanUser = this.pendingInputTranscript.trim();
+        // Only check against PRIOR completed/interrupted model outputs here (never retroactively
+        // against `pendingOutputTranscript`, which is the AI's reply to this very user turn).
+        const rawUser = this.pendingInputTranscript.trim();
+        const priorOutputsAtComplete = this.recentModelOutputs
+          .filter((entry) => entry.atMs >= nowMs - 12_000 && entry.text)
+          .map((entry) => entry.text);
+        const cleanUser =
+          rawUser &&
+          this.isWithinEchoFilterWindow(nowMs) &&
+          isLikelySelfEchoTranscript(rawUser, priorOutputsAtComplete)
+            ? ''
+            : rawUser;
         const workerPending = this.activeWorkerCount > 0;
         const rawCleanAgent = this.pendingOutputTranscript.trim();
         const cleanAgent =
           workerPending || this.awaitingClientZkProof
             ? stripPrematureCompletionClaims(rawCleanAgent)
             : rawCleanAgent;
+        if (rawCleanAgent) {
+          this.recordModelOutputForEchoFilter(rawCleanAgent, nowMs);
+        }
         const stalledUserPrompt =
           !this.turnHandledToolCall &&
           !workerPending &&
@@ -795,7 +1108,7 @@ export class LiveVoiceSessionBridge {
 
       this.pushHistory('assistant', replyText);
       const workerTrace = this.buildWorkerTraceSummary(traceCollector);
-      this.sendToClient({
+      const stalledArtifactPayload: Record<string, unknown> = {
         type: 'turn_artifacts',
         userText: userPrompt,
         reply: replyText,
@@ -808,7 +1121,21 @@ export class LiveVoiceSessionBridge {
         pendingConfirmation: this.pendingConfirmation,
         pendingZkIntents: [],
         updatedVoicePersona: null,
-      });
+      };
+      if (!this.closed && this.clientWs.readyState === WS_OPEN) {
+        this.sendToClient(stalledArtifactPayload);
+      } else {
+        this.persistRecoverySnapshot(stalledArtifactPayload);
+        if (!useMarketWorker) {
+          this.agentService.ingestLiveVoiceTurn?.(
+            this.user,
+            userPrompt,
+            replyText,
+            this.sessionCtx.sessionId,
+            { steps, receipts, charts }
+          );
+        }
+      }
       this.sendToClient({ type: 'agent_progress_clear' });
 
       if (this.geminiSession && typeof this.geminiSession.sendClientContent === 'function') {
@@ -1193,7 +1520,7 @@ export class LiveVoiceSessionBridge {
 
       if (emitArtifacts) {
         const workerTrace = this.buildWorkerTraceSummary(traceCollector);
-        this.sendToClient({
+        const artifactPayload: Record<string, unknown> = {
           type: 'turn_artifacts',
           userText: batchUserTexts.join(' • '),
           reply: batchReplies.join(' '),
@@ -1210,7 +1537,27 @@ export class LiveVoiceSessionBridge {
           ...(batchSelectedHistoryRow !== undefined
             ? { selectedHistoryRow: batchSelectedHistoryRow }
             : {}),
-        });
+        };
+        if (!this.closed && this.clientWs.readyState === WS_OPEN) {
+          this.sendToClient(artifactPayload);
+        } else {
+          // Client phone locked/disconnected while specialist worker was still running:
+          // buffer the completed turn artifacts for immediate replay upon reconnect & persist to history.
+          this.persistRecoverySnapshot(artifactPayload);
+          if (hasActionCall && batchUserTexts.length > 0 && batchReplies.length > 0) {
+            this.agentService.ingestLiveVoiceTurn?.(
+              this.user,
+              batchUserTexts.join(' • '),
+              batchReplies.join(' '),
+              this.sessionCtx.sessionId,
+              {
+                steps: batchSteps,
+                receipts: batchReceipts,
+                charts: batchCharts,
+              }
+            );
+          }
+        }
       }
       this.sendToClient({ type: 'agent_progress_clear' });
     } finally {
@@ -1306,7 +1653,16 @@ export class LiveVoiceSessionBridge {
     const cleanUser = this.pendingInputTranscript.trim();
     const cleanAgent = this.pendingOutputTranscript.trim();
     if (!this.turnHandledToolCall && cleanUser && cleanAgent) {
+      this.pushHistory('user', cleanUser);
+      this.pushHistory('assistant', cleanAgent);
       this.agentService.ingestLiveVoiceTurn?.(this.user, cleanUser, cleanAgent);
+    }
+    if (
+      this.conversationHistory.length > 0 ||
+      this.activeWorkerCount > 0 ||
+      Boolean(this.pendingConfirmation)
+    ) {
+      this.persistRecoverySnapshot();
     }
     this.pendingInputTranscript = '';
     this.pendingOutputTranscript = '';
@@ -1325,6 +1681,7 @@ export class LiveVoiceSessionBridge {
 export class LiveVoiceService implements OnModuleDestroy {
   private wss: WebSocketServer | null = null;
   private readonly activeBridges = new Set<LiveVoiceSessionBridge>();
+  private readonly recoveryStore = new LiveVoiceRecoveryStore();
   private cachedModels: { expiresAt: number; models: string[] } | null = null;
 
   constructor(
@@ -1524,9 +1881,17 @@ export class LiveVoiceService implements OnModuleDestroy {
       ws,
       this.agent,
       clientSessionId,
-      this.marketResearch
+      this.marketResearch,
+      this.recoveryStore
     );
     this.activeBridges.add(bridge);
+
+    const recoveredSnapshot = clientSessionId
+      ? this.recoveryStore.consumeSnapshot(user, clientSessionId)
+      : null;
+    if (recoveredSnapshot) {
+      bridge.hydrateFromRecoverySnapshot(recoveredSnapshot);
+    }
 
     ws.on('message', (data) => {
       const text = typeof data === 'string' ? data : data.toString('utf8');
@@ -1548,6 +1913,9 @@ export class LiveVoiceService implements OnModuleDestroy {
         this.resolveCandidateLiveModels(apiKey),
       ]);
       bridge.seedConversationHistory(persona.recentHistory || []);
+      if (recoveredSnapshot?.conversationHistory?.length) {
+        bridge.seedConversationHistory(recoveredSnapshot.conversationHistory);
+      }
 
       const voiceName = persona.voiceName || getConfiguredGeminiVoiceName();
       const speechLang = persona.speechLanguageCode || 'en-US';
@@ -1578,7 +1946,8 @@ export class LiveVoiceService implements OnModuleDestroy {
       const buildLiveConfig = (
         affective: boolean,
         withTranscriptionHints: boolean,
-        nonBlocking: boolean
+        nonBlocking: boolean,
+        tunedVad: boolean
       ) => ({
         responseModalities: [Modality.AUDIO],
         ...(affective ? { enableAffectiveDialog: true } : {}),
@@ -1601,7 +1970,13 @@ export class LiveVoiceService implements OnModuleDestroy {
         realtimeInputConfig: {
           automaticActivityDetection: {
             disabled: false,
-            silenceDurationMs: 550,
+            ...(tunedVad
+              ? {
+                  startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+                  prefixPaddingMs: 200,
+                }
+              : {}),
+            silenceDurationMs: 600,
           },
         },
         contextWindowCompression: {
@@ -1648,17 +2023,23 @@ export class LiveVoiceService implements OnModuleDestroy {
           affective: boolean;
           hints: boolean;
           nonBlocking: boolean;
+          tunedVad: boolean;
         }> = [
-          { client: aiAlpha, affective: true, hints: true, nonBlocking: true },
-          { client: aiAlpha, affective: true, hints: false, nonBlocking: true },
-          { client: aiBeta, affective: false, hints: false, nonBlocking: true },
-          { client: aiBeta, affective: false, hints: false, nonBlocking: false },
+          { client: aiAlpha, affective: true, hints: true, nonBlocking: true, tunedVad: true },
+          { client: aiAlpha, affective: true, hints: false, nonBlocking: true, tunedVad: true },
+          { client: aiBeta, affective: false, hints: false, nonBlocking: true, tunedVad: true },
+          { client: aiBeta, affective: false, hints: false, nonBlocking: false, tunedVad: false },
         ];
         for (const attempt of attempts) {
           try {
             connectedSession = await attempt.client.live.connect({
               model: candidateModel,
-              config: buildLiveConfig(attempt.affective, attempt.hints, attempt.nonBlocking),
+              config: buildLiveConfig(
+                attempt.affective,
+                attempt.hints,
+                attempt.nonBlocking,
+                attempt.tunedVad
+              ),
               callbacks: liveCallbacks,
             });
             connectedModel = candidateModel;
@@ -1715,6 +2096,7 @@ export class LiveVoiceService implements OnModuleDestroy {
       b.close();
     }
     this.activeBridges.clear();
+    this.recoveryStore.clear();
     if (this.wss) {
       try {
         this.wss.close();

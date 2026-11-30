@@ -62,6 +62,8 @@ export interface SettingsSliceState {
   selectedPolicyCoinType: string;
   lumaVolume: number;
   ttsEnabled: boolean;
+  echoProtectionEnabled: boolean;
+  keepScreenAwake: boolean;
   autoProveInBrowser: boolean;
   scrollTop: number;
   memoryPanel: PersistedMemoryPanelState;
@@ -92,6 +94,8 @@ const DEFAULT_SETTINGS_SLICE: SettingsSliceState = {
   selectedPolicyCoinType: '0x2::sui::SUI',
   lumaVolume: 54,
   ttsEnabled: true,
+  echoProtectionEnabled: true,
+  keepScreenAwake: true,
   autoProveInBrowser: true,
   scrollTop: 0,
   memoryPanel: {},

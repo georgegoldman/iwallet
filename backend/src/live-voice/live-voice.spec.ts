@@ -11,7 +11,9 @@ import {
   buildLiveVoiceFunctionDeclarations,
   buildLiveVoiceStatusPayload,
   inspectGeminiEnvVars,
+  isLikelySelfEchoTranscript,
   isStalledProcessingPromise,
+  LiveVoiceRecoveryStore,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
   stripPrematureCompletionClaims,
@@ -1059,5 +1061,237 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.equal(fnResp.completedOnChain, false);
     assert.doesNotMatch(String(fnResp.spokenReply || ''), /\bcomplete\b/i);
     assert.match(String(fnResp.spokenReply || ''), /ZK proof|submitting/i);
+  });
+
+  it('gates audio_chunk during client playback_state speaking=true and filters self-echo transcripts without blocking real user follow-ups', async () => {
+    const aiReply = 'You currently hold 12.5 SUI and 40 USDC in your iWallet.';
+
+    // Direct helper checks: catch verbatim & ASR-drifted AI echoes
+    assert.equal(
+      isLikelySelfEchoTranscript('currently hold 12.5 SUI and 40 USDC', [aiReply]),
+      true
+    );
+    assert.equal(
+      isLikelySelfEchoTranscript('you currently hold 12 5 sui and 40 usdc in your wallet', [aiReply]),
+      true
+    );
+    // Preserve short confirmations and legitimate user follow-ups
+    assert.equal(isLikelySelfEchoTranscript('yes', [aiReply]), false);
+    assert.equal(isLikelySelfEchoTranscript('no stop', [aiReply]), false);
+    assert.equal(
+      isLikelySelfEchoTranscript('Send 5 USDC from my iWallet to David', [aiReply]),
+      false
+    );
+    assert.equal(
+      isLikelySelfEchoTranscript('Swap 10 SUI for USDC in my iWallet', [aiReply]),
+      false
+    );
+    // Order-preserving LCS ensures paraphrased AI confirmations never trigger false positives
+    assert.equal(
+      isLikelySelfEchoTranscript('My brother is @david', [
+        "Got it, I'll remember David is your brother!",
+      ]),
+      false
+    );
+
+    const { socket, sent } = createMockClientSocket();
+    const { session, realtimeInputs } = createMockGeminiSession();
+    const ingested: Array<{ u: string; a: string }> = [];
+
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+      async runAgentTurn() {
+        throw new Error('unexpected tool call');
+      },
+      ingestLiveVoiceTurn(_user, u, a) {
+        ingested.push({ u, a });
+      },
+    });
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Before playback starts, mic PCM forwards normally
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_chunk', data: 'BEFORE==' }));
+    assert.equal(realtimeInputs.length, 1);
+
+    // Client signals speakers are actively playing AI speech -> drop in-flight mic PCM
+    bridge.handleClientMessage(JSON.stringify({ type: 'playback_state', speaking: true }));
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_chunk', data: 'DURING_ECHO==' }));
+    assert.equal(realtimeInputs.length, 1);
+
+    // AI speaks output while a genuine delayed user prompt arrives -> must NOT be dropped
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'Check my current balance' },
+        outputTranscription: { text: aiReply },
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'OUTPCM==' } }],
+        },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.ok(
+      sent.some((m) => m.type === 'input_transcript' && m.final === true && m.text === 'Check my current balance')
+    );
+    assert.equal(ingested.length, 1);
+
+    // Now simulate residual AI voice leaking into interim + chunked inputTranscription
+    const beforeEchoCount = sent.length;
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        interimInputTranscription: { text: 'currently hold 12.5 SUI and 40 USDC' },
+      },
+    } as unknown as LiveServerMessage);
+    assert.equal(
+      sent.slice(beforeEchoCount).filter((m) => m.type === 'input_transcript' && m.text).length,
+      0
+    );
+
+    // Chunked echo builds up past 3 words -> partial prefix gets cleared and is never finalized or ingested
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'You currently' },
+      },
+    } as unknown as LiveServerMessage);
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'hold 12.5 SUI and 40 USDC in your wallet' },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(
+      sent
+        .slice(beforeEchoCount)
+        .filter((m) => m.type === 'input_transcript' && m.final === true).length,
+      0
+    );
+    assert.equal(ingested.length, 1);
+
+    // Client signals playback + reverb cooldown ended -> mic PCM forwarding resumes immediately
+    bridge.handleClientMessage(JSON.stringify({ type: 'playback_state', speaking: false }));
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_chunk', data: 'AFTER==' }));
+    assert.equal(realtimeInputs.length, 2);
+  });
+
+  it('preserves in-flight worker turn_artifacts across mobile lock disconnect and replays them on reconnect with strict tenant isolation', async () => {
+    const recoveryStore = new LiveVoiceRecoveryStore(60_000);
+    const { socket: sock1 } = createMockClientSocket();
+    const { session: gem1 } = createMockGeminiSession();
+    const ingested: Array<{ u: string; a: string }> = [];
+
+    let resolveWorker!: (val: any) => void;
+    const workerPromise = new Promise<any>((res) => {
+      resolveWorker = res;
+    });
+
+    const bridge1 = new LiveVoiceSessionBridge(
+      TEST_USER,
+      sock1,
+      {
+        async runAgentTurn() {
+          return workerPromise;
+        },
+        ingestLiveVoiceTurn(_user, u, a) {
+          ingested.push({ u, a });
+        },
+      },
+      'mobile-tab-1',
+      undefined,
+      recoveryStore
+    );
+    bridge1.attachGeminiSession(gem1, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Start an async wallet action worker
+    const turnHandling = bridge1.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-lock-1',
+            name: 'execute_iwallet_action',
+            args: { request: 'Send 5 USDC to @david' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    // User manually locks phone mid-worker -> client signals backgrounded & WS closes
+    bridge1.handleClientMessage(JSON.stringify({ type: 'client_backgrounded' }));
+    bridge1.close();
+
+    // Specialist worker finishes while phone is locked
+    resolveWorker({
+      reply: 'Ready to send 5 USDC to @david. Say yes to confirm.',
+      steps: [{ tool: 'send_asset', args: { amount: 5 }, result: '{"requiresConfirmation":true}' }],
+      receipts: [],
+      pendingConfirmation: {
+        domain: 'transfer',
+        summary: 'Send 5 USDC to @david',
+      },
+      pendingZkIntents: [],
+    });
+    await turnHandling;
+
+    // Persisted to cross-device history even while socket was closed
+    assert.equal(ingested.length, 1);
+    assert.equal(ingested[0]?.u, 'Send 5 USDC to @david');
+
+    // Strict tenant isolation: another principal MUST NOT consume TEST_USER's snapshot
+    const otherUser: AuthUser = {
+      ...TEST_USER,
+      gmail: 'other@example.com',
+      sub: 'sub-999',
+      address: '0x9999999999999999999999999999999999999999999999999999999999999999',
+    };
+    assert.equal(recoveryStore.consumeSnapshot(otherUser, 'mobile-tab-1'), null);
+
+    // Phone unlocks and reconnects with same user + sessionId
+    const recovered = recoveryStore.consumeSnapshot(TEST_USER, 'mobile-tab-1');
+    assert.ok(recovered, 'Expected recovery snapshot for same user + sessionId');
+    assert.equal(recovered.missedArtifacts.length, 1);
+    assert.equal(recovered.missedArtifacts[0]?.reply, 'Ready to send 5 USDC to @david. Say yes to confirm.');
+    assert.equal((recovered.pendingConfirmation as any)?.domain, 'transfer');
+
+    // Consuming is one-shot so subsequent reconnects never duplicate artifacts
+    assert.equal(recoveryStore.consumeSnapshot(TEST_USER, 'mobile-tab-1'), null);
+
+    const { socket: sock2, sent: sent2 } = createMockClientSocket();
+    const { session: gem2, clientContents: seeded2 } = createMockGeminiSession();
+    const bridge2 = new LiveVoiceSessionBridge(
+      TEST_USER,
+      sock2,
+      {
+        async runAgentTurn() {
+          throw new Error('unexpected');
+        },
+      },
+      'mobile-tab-1',
+      undefined,
+      recoveryStore
+    );
+    bridge2.hydrateFromRecoverySnapshot(recovered);
+    bridge2.attachGeminiSession(gem2, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Gemini Live gets seeded with recovered conversation turn AND browser receives session_resumed replay
+    assert.ok(seeded2.length > 0);
+    const resumedMsg = sent2.find((m) => m.type === 'session_resumed');
+    assert.ok(resumedMsg, 'Expected session_resumed replay frame');
+    assert.equal(resumedMsg.missedArtifacts.length, 1);
+    assert.equal(resumedMsg.missedArtifacts[0].userText, 'Send 5 USDC to @david');
+
+    // TTL pruning drops expired snapshots cleanly
+    const shortStore = new LiveVoiceRecoveryStore(1000);
+    shortStore.saveSnapshot(
+      TEST_USER,
+      'mobile-tab-exp',
+      {
+        conversationHistory: [],
+        sharedMemory: bridge2.currentSharedMemory,
+        pendingConfirmation: null,
+        activeHistoryContext: null,
+      },
+      { type: 'turn_artifacts', reply: 'expired' },
+      10_000
+    );
+    assert.equal(shortStore.consumeSnapshot(TEST_USER, 'mobile-tab-exp', 12_000), null);
   });
 });

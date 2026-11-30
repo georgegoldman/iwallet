@@ -138,6 +138,7 @@ import {
   type LiveWorkerTraceSummary,
 } from '../lib/liveVoiceDiagnostics';
 import { useGeminiLiveVoice } from '../lib/useGeminiLiveVoice';
+import { useScreenWakeLock, type WakeLockStatus } from '../lib/mobileWakeLock';
 import {
   useVaultEventsSocket,
   type VaultBalanceSnapshotPayload,
@@ -762,6 +763,9 @@ const ComposerBar = React.memo(function ComposerBar({
   requestingAudio,
   onRequestAudio,
   onStartVoice,
+  onInterruptSpeaking,
+  onResumeVoice,
+  onRetryWakeLock,
   onSendPrompt,
   isAuthenticated,
   isMobile = false,
@@ -770,6 +774,9 @@ const ComposerBar = React.memo(function ComposerBar({
   isStartingMic,
   isStandbyWake,
   isLiveConnecting,
+  isLiveRecovering = false,
+  needsTapToResume = false,
+  wakeLockStatus = 'idle',
   liveError = null,
   aiState = 'idle',
   interactionLevel = 0,
@@ -782,6 +789,9 @@ const ComposerBar = React.memo(function ComposerBar({
   requestingAudio: boolean;
   onRequestAudio: () => Promise<boolean>;
   onStartVoice: () => void;
+  onInterruptSpeaking?: () => void;
+  onResumeVoice?: () => void;
+  onRetryWakeLock?: () => void;
   onSendPrompt: (text: string) => void;
   isAuthenticated: boolean;
   isMobile?: boolean;
@@ -790,6 +800,9 @@ const ComposerBar = React.memo(function ComposerBar({
   isStartingMic?: boolean;
   isStandbyWake?: boolean;
   isLiveConnecting?: boolean;
+  isLiveRecovering?: boolean;
+  needsTapToResume?: boolean;
+  wakeLockStatus?: WakeLockStatus;
   liveError?: string | null;
   aiState?: 'idle' | 'listening' | 'thinking' | 'speaking';
   interactionLevel?: number;
@@ -1240,6 +1253,47 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
       )}
 
+      {isLiveActive && wakeLockStatus === 'denied' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: 'rgba(251, 191, 36, 0.1)',
+            border: '1px solid rgba(251, 191, 36, 0.32)',
+            borderRadius: 14,
+            padding: '7px 11px',
+            fontSize: 11.5,
+            color: '#fde68a',
+          }}
+        >
+          <span style={{ lineHeight: 1.35 }}>
+            Screen Wake Lock was blocked by the device (e.g. Low Power Mode). Keep screen lit to prevent OS sleep.
+          </span>
+          {onRetryWakeLock && (
+            <button
+              type="button"
+              onClick={onRetryWakeLock}
+              style={{
+                background: 'rgba(251, 191, 36, 0.18)',
+                border: '1px solid rgba(251, 191, 36, 0.45)',
+                color: '#fef3c7',
+                borderRadius: 999,
+                padding: '4px 10px',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       <input
         ref={inputRef}
         value={chatInput}
@@ -1439,10 +1493,13 @@ const ComposerBar = React.memo(function ComposerBar({
           {(() => {
             const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
             const showDuplexOrb = Boolean(isLiveActive || isStartingMic);
+            const canTapInterrupt = Boolean(showDuplexOrb && aiState === 'speaking' && onInterruptSpeaking);
             const livePillLabel = isStartingMic
               ? 'Starting Live Duplex…'
               : aiState === 'speaking'
-                ? 'Live Duplex • Speaking'
+                ? canTapInterrupt
+                  ? 'Speaking · Tap to interrupt'
+                  : 'Live Duplex • Speaking'
                 : aiState === 'thinking'
                   ? 'Live Duplex • Thinking'
                   : 'Live Duplex • Listening';
@@ -1452,24 +1509,39 @@ const ComposerBar = React.memo(function ComposerBar({
                 {showDuplexOrb ? (
                   <button
                     type="button"
-                    onClick={onStartVoice}
-                    title="Click to turn off Live Duplex microphone"
+                    onClick={() => {
+                      if (canTapInterrupt && onInterruptSpeaking) {
+                        onInterruptSpeaking();
+                        return;
+                      }
+                      onStartVoice();
+                    }}
+                    title={
+                      canTapInterrupt
+                        ? 'Click to interrupt AI and speak now (click Orb to turn off mic)'
+                        : 'Click to turn off Live Duplex microphone'
+                    }
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 7,
                       padding: isMobile ? '5px 9px' : '5px 12px',
                       borderRadius: 999,
-                      background:
-                        'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(255, 148, 41, 0.18) 100%)',
-                      border: '1px solid rgba(52, 211, 153, 0.42)',
+                      background: canTapInterrupt
+                        ? 'linear-gradient(135deg, rgba(251, 146, 60, 0.22) 0%, rgba(234, 88, 12, 0.2) 100%)'
+                        : 'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(255, 148, 41, 0.18) 100%)',
+                      border: canTapInterrupt
+                        ? '1px solid rgba(251, 146, 60, 0.52)'
+                        : '1px solid rgba(52, 211, 153, 0.42)',
                       color: '#ecfdf5',
                       fontSize: isMobile ? 10.5 : 11,
                       fontWeight: 600,
                       letterSpacing: '0.02em',
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
-                      boxShadow: '0 0 18px rgba(16, 185, 129, 0.22)',
+                      boxShadow: canTapInterrupt
+                        ? '0 0 18px rgba(251, 146, 60, 0.26)'
+                        : '0 0 18px rgba(16, 185, 129, 0.22)',
                     }}
                   >
                     <span
@@ -1486,8 +1558,62 @@ const ComposerBar = React.memo(function ComposerBar({
                         animation: 'spatialPulseDot 1.2s ease-in-out infinite',
                       }}
                     />
-                    <span>{isMobile ? 'Live Duplex' : livePillLabel}</span>
+                    <span>{isMobile ? (canTapInterrupt ? 'Interrupt' : 'Live Duplex') : livePillLabel}</span>
                   </button>
+                ) : needsTapToResume && onResumeVoice ? (
+                  <button
+                    type="button"
+                    onClick={onResumeVoice}
+                    title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      padding: isMobile ? '5px 10px' : '5px 13px',
+                      borderRadius: 999,
+                      background:
+                        'linear-gradient(135deg, rgba(251, 146, 60, 0.28) 0%, rgba(234, 88, 12, 0.26) 100%)',
+                      border: '1px solid rgba(251, 146, 60, 0.62)',
+                      color: '#fff7ed',
+                      fontSize: isMobile ? 10.5 : 11,
+                      fontWeight: 700,
+                      letterSpacing: '0.02em',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      boxShadow: '0 0 20px rgba(251, 146, 60, 0.3)',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        background: '#fbbf24',
+                        boxShadow: '0 0 10px rgba(251, 191, 36, 0.95)',
+                        animation: 'spatialPulseDot 1.1s ease-in-out infinite',
+                      }}
+                    />
+                    <span>{isMobile ? 'Tap to resume' : 'Voice paused · Tap to resume'}</span>
+                  </button>
+                ) : isLiveRecovering ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: isMobile ? '5px 9px' : '5px 12px',
+                      borderRadius: 999,
+                      background: 'rgba(251, 191, 36, 0.14)',
+                      border: '1px solid rgba(251, 191, 36, 0.38)',
+                      color: '#fde68a',
+                      fontSize: isMobile ? 10.5 : 11,
+                      fontWeight: 600,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Reconnecting voice…
+                  </span>
                 ) : null}
 
                 <button
@@ -2271,6 +2397,12 @@ export default function TransactStudio({
   const [voiceStatus, setVoiceStatus] = useState('Tap the mic button below to speak');
   const [liveTranscript, setLiveTranscript] = useState('');
   const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [echoProtectionEnabled, setEchoProtectionEnabled] = useState<boolean>(
+    () => initialSettingsSnap?.echoProtectionEnabled !== false
+  );
+  const [keepScreenAwake, setKeepScreenAwake] = useState<boolean>(
+    () => initialSettingsSnap?.keepScreenAwake !== false
+  );
   const [audioPermission, setAudioPermission] = useState<
     'checking' | 'granted' | 'prompt' | 'denied'
   >('checking');
@@ -2723,6 +2855,8 @@ export default function TransactStudio({
       budgetDraftSui,
       lumaVolume,
       ttsEnabled,
+      echoProtectionEnabled,
+      keepScreenAwake,
       autoProveInBrowser: true,
       scrollTop: settingsMainRef.current?.scrollTop ?? 0,
       cachedHoldings: profileHoldings as unknown as Array<Record<string, any>>,
@@ -2755,6 +2889,8 @@ export default function TransactStudio({
     budgetDraftSui,
     lumaVolume,
     ttsEnabled,
+    echoProtectionEnabled,
+    keepScreenAwake,
     profileHoldings,
     coinPolicies,
   ]);
@@ -2798,6 +2934,12 @@ export default function TransactStudio({
       }
       if (typeof savedSettings.lumaVolume === 'number') setLumaVolume(savedSettings.lumaVolume);
       if (typeof savedSettings.ttsEnabled === 'boolean') setTtsEnabled(savedSettings.ttsEnabled);
+      if (typeof savedSettings.echoProtectionEnabled === 'boolean') {
+        setEchoProtectionEnabled(savedSettings.echoProtectionEnabled);
+      }
+      if (typeof savedSettings.keepScreenAwake === 'boolean') {
+        setKeepScreenAwake(savedSettings.keepScreenAwake);
+      }
       if (Array.isArray(savedSettings.cachedHoldings) && savedSettings.cachedHoldings.length > 0) {
         setProfileHoldings((prev) =>
           prev.length > 0 ? prev : (savedSettings.cachedHoldings as VaultHoldingSummary[])
@@ -2950,6 +3092,8 @@ export default function TransactStudio({
       selectedPolicyCoinType,
       lumaVolume,
       ttsEnabled,
+      echoProtectionEnabled,
+      keepScreenAwake,
       autoProveInBrowser: true,
     });
     if (sessionStorageHydratedRef.current) return;
@@ -2998,6 +3142,8 @@ export default function TransactStudio({
     selectedPolicyCoinType,
     lumaVolume,
     ttsEnabled,
+    echoProtectionEnabled,
+    keepScreenAwake,
     patchStudioStore,
     patchSettingsStore,
   ]);
@@ -3747,6 +3893,9 @@ export default function TransactStudio({
     };
     rec.onerror = () => setRecordingPronunciation(false);
     rec.onend = () => setRecordingPronunciation(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     rec.start();
   }
 
@@ -6315,16 +6464,22 @@ export default function TransactStudio({
     isStartingMic,
     isStandbyWake,
     isConnecting: isLiveConnecting,
+    isRecovering: isLiveRecovering,
+    needsTapToResume,
     isMuted: isLiveMuted,
     interactionLevelRef,
     liveError,
     startLiveSession,
     stopLiveSession,
+    resumeAfterInterruption,
+    interruptPlayback,
     reconnectWithUpdatedPersona,
     toggleMute: toggleLiveMute,
   } = useGeminiLiveVoice({
     volumePct: lumaVolume,
     ttsEnabled,
+    echoProtectionEnabled,
+    agentName: authSession?.agentCallName || wakeSubdomainLabel || 'iWallet AI',
     handsFreeEnabled: handsFreeReady,
     idleTimeoutMs: 120_000,
     wakeIdentity: wakeIdentityMemo,
@@ -6358,6 +6513,13 @@ export default function TransactStudio({
             timestamp: formatTurnClockTime(),
           },
         ]);
+      } else if (!txt) {
+        if (inputTranscriptTimerRef.current) {
+          clearTimeout(inputTranscriptTimerRef.current);
+          inputTranscriptTimerRef.current = null;
+        }
+        pendingInputTranscriptRef.current = null;
+        setLiveTranscript('');
       } else {
         pendingInputTranscriptRef.current = txt;
         if (!inputTranscriptTimerRef.current) {
@@ -6558,6 +6720,20 @@ export default function TransactStudio({
   const stopLiveSessionRef = useRef<(() => void) | null>(null);
   stopLiveSessionRef.current = () => stopLiveSession({ closeSocket: true });
 
+  const shouldHoldScreenWakeLock = Boolean(
+    isLiveActive ||
+      isStartingMic ||
+      isLiveRecovering ||
+      aiState === 'thinking' ||
+      aiState === 'speaking' ||
+      Boolean(liveProgressRun) ||
+      pendingZkIntents.length > 0
+  );
+  const { status: wakeLockStatus, retryAcquire: retryWakeLock } = useScreenWakeLock({
+    enabled: keepScreenAwake,
+    active: shouldHoldScreenWakeLock,
+  });
+
   async function handleSaveVoicePersona(previewLiveAfterSave = true) {
     setSavingVoicePersona(true);
     setVoicePersonaStatus(null);
@@ -6629,6 +6805,12 @@ export default function TransactStudio({
   sendPromptRef.current = sendVoiceOrChatPrompt;
   const startVoiceRef = useRef(handleVoiceTrigger);
   startVoiceRef.current = handleVoiceTrigger;
+  const interruptVoiceRef = useRef(interruptPlayback);
+  interruptVoiceRef.current = interruptPlayback;
+  const resumeVoiceRef = useRef(resumeAfterInterruption);
+  resumeVoiceRef.current = resumeAfterInterruption;
+  const retryWakeLockRef = useRef(retryWakeLock);
+  retryWakeLockRef.current = retryWakeLock;
   const requestAudioRef = useRef(requestAudioPermission);
   requestAudioRef.current = requestAudioPermission;
 
@@ -6638,6 +6820,16 @@ export default function TransactStudio({
   }, []);
   const stableStartVoice = useCallback(() => {
     void startVoiceRef.current();
+  }, []);
+  const stableInterruptVoice = useCallback(() => {
+    interruptVoiceRef.current();
+  }, []);
+  const stableResumeVoice = useCallback(() => {
+    void retryWakeLockRef.current();
+    void resumeVoiceRef.current();
+  }, []);
+  const stableRetryWakeLock = useCallback(() => {
+    void retryWakeLockRef.current();
   }, []);
   const stableRequestAudio = useCallback(() => requestAudioRef.current(), []);
   const handleOpenMarketDrawer = useCallback(() => setActiveDrawer('market'), []);
@@ -9223,6 +9415,136 @@ export default function TransactStudio({
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
+                        gap: 12,
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: echoProtectionEnabled
+                          ? 'rgba(16, 185, 129, 0.08)'
+                          : 'rgba(255, 255, 255, 0.04)',
+                        border: echoProtectionEnabled
+                          ? '1px solid rgba(52, 211, 153, 0.32)'
+                          : '1px solid rgba(255, 214, 165, 0.16)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: '#fff7ed' }}>
+                          Speaker Echo Shield
+                        </span>
+                        <span style={{ fontSize: 11, color: 'rgba(254, 215, 170, 0.72)', lineHeight: 1.4 }}>
+                          Pauses microphone upload while the AI speaks so speaker audio never echoes back into the voice field. Turn off only if wearing headphones for voice barge-in.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={echoProtectionEnabled}
+                        onClick={() => setEchoProtectionEnabled((prev) => !prev)}
+                        style={{
+                          width: 44,
+                          height: 24,
+                          borderRadius: 999,
+                          padding: 2,
+                          border: echoProtectionEnabled
+                            ? '1px solid rgba(52, 211, 153, 0.65)'
+                            : '1px solid rgba(255, 255, 255, 0.24)',
+                          background: echoProtectionEnabled
+                            ? 'rgba(16, 185, 129, 0.42)'
+                            : 'rgba(255, 255, 255, 0.12)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: echoProtectionEnabled ? 'flex-end' : 'flex-start',
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                          transition: 'background 0.18s ease, border-color 0.18s ease',
+                        }}
+                        title={
+                          echoProtectionEnabled
+                            ? 'Speaker Echo Shield is ON (recommended for speakers)'
+                            : 'Speaker Echo Shield is OFF (full-duplex headphones mode)'
+                        }
+                      >
+                        <span
+                          style={{
+                            width: 18,
+                            height: 18,
+                            borderRadius: '50%',
+                            background: echoProtectionEnabled ? '#6ee7b7' : '#cbd5e1',
+                            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
+                          }}
+                        />
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: keepScreenAwake
+                          ? 'rgba(16, 185, 129, 0.08)'
+                          : 'rgba(255, 255, 255, 0.04)',
+                        border: keepScreenAwake
+                          ? '1px solid rgba(52, 211, 153, 0.32)'
+                          : '1px solid rgba(255, 214, 165, 0.16)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: '#fff7ed' }}>
+                          Keep Screen Awake During Voice &amp; Agent Tasks
+                        </span>
+                        <span style={{ fontSize: 11, color: 'rgba(254, 215, 170, 0.72)', lineHeight: 1.4 }}>
+                          Uses Screen Wake Lock to prevent mobile OS sleep from killing active two-way voice sessions or ongoing tasks. Auto-releases when idle.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={keepScreenAwake}
+                        onClick={() => setKeepScreenAwake((prev) => !prev)}
+                        style={{
+                          width: 44,
+                          height: 24,
+                          borderRadius: 999,
+                          padding: 2,
+                          border: keepScreenAwake
+                            ? '1px solid rgba(52, 211, 153, 0.65)'
+                            : '1px solid rgba(255, 255, 255, 0.24)',
+                          background: keepScreenAwake
+                            ? 'rgba(16, 185, 129, 0.42)'
+                            : 'rgba(255, 255, 255, 0.12)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: keepScreenAwake ? 'flex-end' : 'flex-start',
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                          transition: 'background 0.18s ease, border-color 0.18s ease',
+                        }}
+                        title={
+                          keepScreenAwake
+                            ? 'Screen Wake Lock enabled during active voice and agent tasks'
+                            : 'Screen Wake Lock disabled'
+                        }
+                      >
+                        <span
+                          style={{
+                            width: 18,
+                            height: 18,
+                            borderRadius: '50%',
+                            background: keepScreenAwake ? '#6ee7b7' : '#cbd5e1',
+                            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
+                          }}
+                        />
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
                         gap: 10,
                         flexWrap: 'wrap',
                         paddingTop: 4,
@@ -11005,6 +11327,9 @@ export default function TransactStudio({
             requestingAudio={requestingAudio}
             onRequestAudio={stableRequestAudio}
             onStartVoice={stableStartVoice}
+            onInterruptSpeaking={stableInterruptVoice}
+            onResumeVoice={stableResumeVoice}
+            onRetryWakeLock={stableRetryWakeLock}
             onSendPrompt={stableSendPrompt}
             isAuthenticated={Boolean(authSession)}
             isMobile={isMobile}
@@ -11013,6 +11338,9 @@ export default function TransactStudio({
             isStartingMic={isStartingMic}
             isStandbyWake={isStandbyWake}
             isLiveConnecting={isLiveConnecting}
+            isLiveRecovering={isLiveRecovering}
+            needsTapToResume={needsTapToResume}
+            wakeLockStatus={wakeLockStatus}
             liveError={liveError}
             aiState={aiState}
             interactionLevelRef={interactionLevelRef}
