@@ -1,118 +1,57 @@
 import dns from 'node:dns';
-import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 dns.setDefaultResultOrder('ipv4first');
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { z } from 'zod';
-import {
-  createExecutionContext,
-  getAuthPrincipalKey,
-  getAuthSessionPrefix,
-  requireUser,
-  runWithExecutionContext,
-  type AuthUser,
-} from '../auth/user-context.js';
+import { getAuthPrincipalKey, type AuthUser } from '../auth/user-context.js';
 import { MCP_TOOLS } from './tools/index.js';
-import { runToolInIsolatedSessionSubprocess } from './worker/session-runner.js';
+import { assertTaxonomyIntegrity } from '../agents/taxonomy.js';
+import { createDomainMcpServer } from './servers/create-domain-mcp-server.js';
+import { createSpotPerpsMcpServer } from './servers/spot-perps.mcp-server.js';
+import { createYieldLpMcpServer } from './servers/yield-lp.mcp-server.js';
+import { createPredictionMcpServer } from './servers/prediction.mcp-server.js';
+import { createWalletKioskLaunchMcpServer } from './servers/wallet-kiosk-launch.mcp-server.js';
+import type { McpServerDomain } from './tools/types.js';
 
-function resolveSessionMeta(
-  extra: any,
+export {
+  createSpotPerpsMcpServer,
+  createYieldLpMcpServer,
+  createPredictionMcpServer,
+  createWalletKioskLaunchMcpServer,
+};
+
+/**
+ * Returns all 4 Layer 4 Domain-Grouped Modular MCP Servers for in-process federation:
+ *   1. `spot-perps` (`iwallet-spot-perps-mcp`)
+ *   2. `yield-lp` (`iwallet-yield-lp-mcp`)
+ *   3. `prediction` (`iwallet-prediction-mcp`)
+ *   4. `wallet-kiosk-launch` (`iwallet-wallet-kiosk-launch-mcp`)
+ */
+export function createFederatedDomainMcpServers(
   boundUser?: AuthUser
-): {
-  user: AuthUser;
-  sessionId: string;
-  explicitSession: boolean;
-} {
-  const m = extra?._meta?.['iwallet/user'];
-  const address = typeof m?.address === 'string' ? m.address.trim().toLowerCase() : '';
-  const gmail = typeof m?.gmail === 'string' ? m.gmail.trim().toLowerCase() : '';
-  const agentId = typeof m?.agentId === 'string' ? m.agentId.trim().toLowerCase() : '';
-  let metaUser: AuthUser | undefined;
-  const candidateMetaUser: AuthUser = {
-    address: address.startsWith('0x') ? address : '',
-    gmail,
-    sub: String(m?.sub || gmail || agentId || ''),
-    kind: m?.kind === 'agent' ? 'agent' : 'user',
-    method: m?.method,
-    agentId: agentId.startsWith('0x') ? agentId : undefined,
-    agentName: m?.agentName,
-  };
-  if (getAuthPrincipalKey(candidateMetaUser)) {
-    metaUser = candidateMetaUser;
-  }
-
-  if (
-    boundUser &&
-    metaUser &&
-    getAuthPrincipalKey(metaUser) !== getAuthPrincipalKey(boundUser)
-  ) {
-    throw new Error(
-      `Principal mismatch in MCP session: bound to ${getAuthPrincipalKey(boundUser)}, got ${getAuthPrincipalKey(metaUser)}`
-    );
-  }
-
-  const effectiveUser = boundUser || metaUser || requireUser();
-  const explicitSessionId = typeof m?.sessionId === 'string' ? m.sessionId.trim() : '';
-  const sessionId =
-    explicitSessionId ||
-    `${getAuthSessionPrefix(effectiveUser)}-${crypto.randomUUID().slice(0, 8)}`;
-
+): Record<McpServerDomain, McpServer> {
+  assertTaxonomyIntegrity(MCP_TOOLS);
   return {
-    user: effectiveUser,
-    sessionId,
-    explicitSession: Boolean(explicitSessionId && m?.explicitSession),
+    'spot-perps': createSpotPerpsMcpServer(boundUser),
+    'yield-lp': createYieldLpMcpServer(boundUser),
+    prediction: createPredictionMcpServer(boundUser),
+    'wallet-kiosk-launch': createWalletKioskLaunchMcpServer(boundUser),
   };
 }
 
 /**
- * Creates the iWallet `McpServer` (`src/mcp/mcp.server.ts`).
- * Whenever a tool is invoked on this MCP Server, the MCP Server executes the tool
- * asynchronously inside an isolated child OS subprocess (`src/mcp/worker/tool-worker.ts`)
- * dedicated to that user session (`sessionId` + `user`).
+ * Unified backwards-compatible `McpServer` exposing all registered iWallet tools
+ * (used by unified `pnpm run mcp` stdio entrypoint and legacy single-server tests).
  */
 export function createIWalletMcpServer(boundUser?: AuthUser): McpServer {
-  const server = new McpServer({
+  assertTaxonomyIntegrity(MCP_TOOLS);
+  return createDomainMcpServer({
+    domain: 'unified',
     name: 'iwallet-agentic-commerce-mcp',
-    version: '1.0.0',
+    version: '2.0.0',
+    tools: MCP_TOOLS,
+    boundUser,
   });
-
-  for (const tool of MCP_TOOLS) {
-    server.tool(tool.name, tool.description, tool.schema, async (args: any, extra: any) => {
-      const { user, sessionId, explicitSession } = resolveSessionMeta(extra, boundUser);
-      if (tool.readOnly) {
-        const parsedArgs = z.object(tool.schema).parse(args ?? {});
-        const execCtx = createExecutionContext({ user, sessionId });
-        const result = await runWithExecutionContext(execCtx, () =>
-          tool.handler(parsedArgs, execCtx.user)
-        );
-        return {
-          ...result,
-          _meta: {
-            sessionId,
-            workerPid: null,
-            inProcessRead: true,
-          },
-        };
-      }
-      const { result, pid } = await runToolInIsolatedSessionSubprocess({
-        sessionId,
-        user,
-        toolName: tool.name,
-        args: args ?? {},
-        autoSpinDown: !explicitSession,
-      });
-      return {
-        ...result,
-        _meta: {
-          sessionId,
-          workerPid: pid,
-        },
-      };
-    });
-  }
-
-  return server;
 }
 
 export async function runStdioMcpServer() {

@@ -3,6 +3,14 @@ dns.setDefaultResultOrder('ipv4first');
 import { NextResponse } from 'next/server';
 import { normalizeBackendOrigin } from '../../lib/backendUrl';
 
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+  Pragma: 'no-cache',
+};
+
 const SUI_TESTNET_GRAPHQL = 'https://graphql.testnet.sui.io/graphql';
 const BACKEND_URL =
   normalizeBackendOrigin(process.env.INTERNAL_BACKEND_URL) ||
@@ -45,13 +53,8 @@ interface ParsedActivePolicy {
   isExpired: boolean;
 }
 
-const BALANCE_CACHE_TTL_MS = 4_000;
 const GRAPHQL_TIMEOUT_MS = 5_500;
 const inFlightBalanceByAddress = new Map<string, Promise<Record<string, unknown>>>();
-const cachedBalanceByAddress = new Map<
-  string,
-  { expiresAt: number; payload: Record<string, unknown> }
->();
 
 async function resolveOnChainBalancePayload(address: string): Promise<Record<string, unknown>> {
   let moveObj: any = null;
@@ -231,7 +234,7 @@ async function resolveOnChainBalancePayload(address: string): Promise<Record<str
   const suiBalance = Number(totalMist) / 1_000_000_000;
   const formattedSui = suiBalance.toLocaleString('en-US', {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 4,
+    maximumFractionDigits: 6,
   });
 
   return {
@@ -257,25 +260,24 @@ export async function GET(request: Request) {
   const force = searchParams.get('force') === '1';
 
   if (!address) {
-    return NextResponse.json({ error: 'Missing wallet address' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Missing wallet address' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const normalizedKey = address.toLowerCase();
-  const now = Date.now();
 
+  // Zero balance caching: every request reads live Sui chain state (only coalescing simultaneous in-flight requests unless force=1)
   if (!force) {
-    const cached = cachedBalanceByAddress.get(normalizedKey);
-    if (cached && cached.expiresAt > now) {
-      return NextResponse.json(cached.payload);
-    }
     const inFlight = inFlightBalanceByAddress.get(normalizedKey);
     if (inFlight) {
       try {
         const sharedPayload = await inFlight;
-        return NextResponse.json(sharedPayload);
+        return NextResponse.json(sharedPayload, { headers: NO_STORE_HEADERS });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        return NextResponse.json({ error: msg }, { status: 500 });
+        return NextResponse.json({ error: msg }, { status: 500, headers: NO_STORE_HEADERS });
       }
     }
   }
@@ -285,14 +287,10 @@ export async function GET(request: Request) {
 
   try {
     const payload = await workPromise;
-    cachedBalanceByAddress.set(normalizedKey, {
-      expiresAt: Date.now() + BALANCE_CACHE_TTL_MS,
-      payload,
-    });
-    return NextResponse.json(payload);
+    return NextResponse.json(payload, { headers: NO_STORE_HEADERS });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: msg }, { status: 500, headers: NO_STORE_HEADERS });
   } finally {
     inFlightBalanceByAddress.delete(normalizedKey);
   }

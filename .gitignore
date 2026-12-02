@@ -77,3 +77,6 @@ tsconfig.tsbuildinfo
 seal_policy/build/
 iwallet-protocol/build/
 memcoin-protocol/build/
+nft-protocol/build/
+prediction-protocol/build/
+.local-nft-art/

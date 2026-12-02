@@ -1,0 +1,8 @@
+[package]
+name = "nft_seed"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+nft_seed = "0x0"

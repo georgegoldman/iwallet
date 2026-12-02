@@ -6,6 +6,7 @@ export interface LiveAgentProgressEvent {
   label: string;
   detail?: string;
   status: 'running' | 'done' | 'error';
+  cancellable?: boolean;
   memoryVersion?: string;
   startedAtMs: number;
   elapsedMs: number;

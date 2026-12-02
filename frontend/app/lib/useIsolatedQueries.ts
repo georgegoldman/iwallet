@@ -36,10 +36,13 @@ export function useIsolatedWalletBalanceQuery(
   return useQuery({
     queryKey: isolatedQueryKeys.walletBalance(userId, sessionId, vaultId),
     enabled: Boolean(userId && sessionId && vaultId && vaultId.startsWith('0x')),
-    staleTime: 12_000,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!vaultId) return null;
-      return verifyIIdentityOnChain(vaultId);
+      return verifyIIdentityOnChain(vaultId, { force: true });
     },
   });
 }
@@ -52,7 +55,10 @@ export function useIsolatedAgentPortfolioQuery(
   return useQuery({
     queryKey: isolatedQueryKeys.agentPortfolio(userId, sessionId, vaultId),
     enabled: Boolean(userId && sessionId && vaultId && vaultId.startsWith('0x')),
-    staleTime: 12_000,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const qs = vaultId ? `?address=${encodeURIComponent(vaultId)}` : '';
       const res = await backendFetch(`${getBackendBaseUrl()}/api/agent-portfolio${qs}`, {
@@ -74,7 +80,10 @@ export function useIsolatedVaultPoliciesQuery(
   return useQuery({
     queryKey: isolatedQueryKeys.vaultPolicies(userId, sessionId, vaultId),
     enabled: Boolean(userId && sessionId && vaultId && enabledExtra),
-    staleTime: 15_000,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
     queryFn: async () => fetchAccountHoldings(),
   });
 }

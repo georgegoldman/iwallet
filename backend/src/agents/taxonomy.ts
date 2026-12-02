@@ -1,0 +1,727 @@
+import { MCP_TOOLS, MCP_TOOLS_BY_NAME } from '../mcp/tools/index.js';
+import {
+  REGISTERED_AGENT_IDS,
+  type AgentId,
+  type McpToolDefinition,
+  type ToolRiskClass,
+} from '../mcp/tools/types.js';
+import { resolveDeepBookSwapRoute, DEEPBOOK_TESTNET_COINS } from '../deepbook/deepbook.service.js';
+import type { SwapPair, VenueDescriptor } from './venues/types.js';
+
+export type AgentKind = 'core' | 'venue' | 'hybrid';
+
+export interface AgentCapabilityCard {
+  id: AgentId;
+  kind: AgentKind;
+  name: string;
+  summary: string;
+  specialization: string;
+  capabilities: readonly string[];
+  compoundCapabilities?: readonly string[];
+  movesFunds: boolean;
+  ownedTools: readonly string[];
+  canonicalTools: readonly string[];
+  readGrants: readonly string[];
+  allowedTools: readonly string[];
+}
+
+export interface ReadGrantSpec {
+  tool: string;
+  owner: AgentId;
+  grantedTo: readonly AgentId[];
+  reason: string;
+}
+
+/**
+ * Explicit, auditable read-only grants that avoid cross-agent hops on latency-sensitive hot paths.
+ * Security invariant: ONLY risk === 'R' tools may ever appear here. F / C / S tools are strictly owner-only.
+ */
+export const READ_GRANTS: readonly ReadGrantSpec[] = [
+  {
+    tool: 'resolve_transfer_recipient',
+    owner: 'identity',
+    grantedTo: ['wallet', 'nft'],
+    reason: 'resolves @username / .iwallet.sui / external recipients in one run for transfers, NFT gifts, and exclusive Kiosk offers',
+  },
+  {
+    tool: 'get_agent_wallet_assets',
+    owner: 'wallet',
+    grantedTo: ['deepbook', 'perps', 'yield', 'prediction', 'nft'],
+    reason: 'read-only vault balance check before DeFi trades, perps margin, LP/yield deposits, prediction bets, or Kiosk purchases',
+  },
+  {
+    tool: 'resolve_token_metadata',
+    owner: 'wallet',
+    grantedTo: ['deepbook', 'yield', 'prediction'],
+    reason: 'resolves arbitrary Sui Coin<T> tickers and Move type tags before composing spot, yield, or prediction PTBs',
+  },
+  {
+    tool: 'get_sui_price',
+    owner: 'market',
+    grantedTo: ['deepbook', 'perps', 'prediction'],
+    reason: 'USD quote context while evaluating spot prices, perp notional/margin, or prediction stakes',
+  },
+];
+
+export interface AgentDescriptorMeta {
+  id: AgentId;
+  kind: AgentKind;
+  name: string;
+  summary: string;
+  specialization: string;
+  capabilities: readonly string[];
+  compoundCapabilities?: readonly string[];
+}
+
+export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
+  wallet: {
+    id: 'wallet',
+    kind: 'core',
+    name: 'Wallet Agent',
+    summary:
+      'Owns balances, on-chain activity, receiving/staging deposits, sending/transferring funds, and compound swaps (autonomous best-route execution across registered DEX venues).',
+    specialization: 'Holdings, activity, receive (staging), transfer, compound swap',
+    capabilities: [
+      'check_balance',
+      'resolve_token_metadata',
+      'view_history',
+      'request_deposit',
+      'stage_received_assets',
+      'send_asset',
+      'passkey_direct_send',
+      'swap',
+    ],
+    compoundCapabilities: ['swap'],
+  },
+  deepbook: {
+    id: 'deepbook',
+    kind: 'venue',
+    name: 'Spot & CLOB DEX Worker',
+    summary:
+      'Unified Spot Aggregator & DeepBook V3 CLOB worker: races quotes across Cetus Aggregator, Aftermath, FlowX, and DeepBook V3, executes atomic swaps, and manages CLOB limit orders & BalanceManager.',
+    specialization: 'Spot aggregator swaps (Cetus/Aftermath/FlowX/DeepBook) and DeepBook V3 CLOB',
+    capabilities: [
+      'spot_quote',
+      'spot_swap',
+      'place_limit_order',
+      'deepbook_pools',
+      'deepbook_quote',
+      'deepbook_orderbook',
+      'deepbook_orders',
+      'deepbook_swap',
+      'deepbook_limit_order',
+      'deepbook_cancel_orders',
+      'deepbook_withdraw_manager',
+    ],
+  },
+  perps: {
+    id: 'perps',
+    kind: 'venue',
+    name: 'Perps & Leverage Worker',
+    summary:
+      'Dedicated Sui perpetual futures worker routing Bluefin Perps & Aftermath Perps with deterministic leverage caps (max 5x default / 10x hard) and liquidation margin-health checks.',
+    specialization: 'Bluefin & Aftermath perpetual futures, funding rates, margin management',
+    capabilities: [
+      'get_funding_rates',
+      'get_perp_positions',
+      'open_perp_position',
+      'close_perp_position',
+      'manage_margin',
+    ],
+  },
+  yield: {
+    id: 'yield',
+    kind: 'venue',
+    name: 'Yield & LP Worker',
+    summary:
+      'Capital deployment worker routing STEAMM (Suilend), Turbos CLMM, Momentum, Kriya, FlowX LP, Magma/Ferra DLMM, and Aftermath Liquid Staking (afSUI) into/out of IIdentityV2 Bag.',
+    specialization: 'Liquidity pools, yield vaults, LST staking (afSUI), and reward claims',
+    capabilities: [
+      'list_yield_opportunities',
+      'provide_liquidity',
+      'enter_yield_vault',
+      'stake_lst',
+      'claim_rewards',
+    ],
+  },
+  prediction: {
+    id: 'prediction',
+    kind: 'core',
+    name: 'Prediction Markets Worker (A2A Sub-Agent)',
+    summary:
+      'Specialized A2A prediction agent analyzing implied odds, liquidity depth, and risk bounds on Sui Move prediction-protocol markets; buys outcome shares atomically from IIdentityV2 via ZK proof and redeems winnings into Bag.',
+    specialization: 'On-chain Sui prediction markets, odds analysis, outcome shares, winnings redemption',
+    capabilities: [
+      'list_prediction_markets',
+      'get_market_odds',
+      'get_my_prediction_positions',
+      'create_prediction_market',
+      'buy_outcome_shares',
+      'redeem_winnings',
+    ],
+  },
+  identity: {
+    id: 'identity',
+    kind: 'core',
+    name: 'Identity Agent',
+    summary:
+      'Manages user profile, iWallet provisioning, SuiNS .iwallet.sui registration, agent call names, and recipient resolution.',
+    specialization: 'Account, names, recipient resolution',
+    capabilities: [
+      'get_profile',
+      'resolve_suins',
+      'find_platform_names',
+      'resolve_recipient',
+      'check_call_name',
+      'set_call_name',
+      'register_suins',
+      'create_iwallet',
+    ],
+  },
+  market: {
+    id: 'market',
+    kind: 'core',
+    name: 'Market Analyst Agent',
+    summary:
+      'Quantitative Sui market intelligence, live SUI pricing, DEX pool monitoring, trade inspection, line charts, and probabilistic market forecasts.',
+    specialization: 'Prices, intel, forecasts, charts',
+    capabilities: [
+      'get_sui_price',
+      'monitor_market',
+      'analyze_market',
+      'inspect_trades',
+      'render_chart',
+      'predict_market_outlook',
+    ],
+  },
+  launchpad: {
+    id: 'launchpad',
+    kind: 'hybrid',
+    name: 'Launchpad Agent',
+    summary:
+      'Token compilation, launch-and-tunnel deployment, bonding-curve venue trading ($TOKEN <-> SUI), Cetus graduation lifecycle, and saved Sui object registry.',
+    specialization: 'Token launch, bonding curve venue, Cetus graduation, object registry',
+    capabilities: [
+      'compile_token',
+      'launch_token',
+      'close_tunnel',
+      'buy_from_curve',
+      'sell_to_curve',
+      'token_market_feed',
+      'graduate_to_cetus',
+      'manage_saved_objects',
+    ],
+  },
+  nft: {
+    id: 'nft',
+    kind: 'core',
+    name: 'NFT Studio & Kiosk Agent',
+    summary:
+      'Launches Sui NFT collections, mints and manipulates on-chain NFTs (metadata, traits, accessories, freeze), locks/places/lists/delists/buys NFTs in Sui Kiosks with enforced royalties, withdraws Kiosk & royalty profits, transfers/burns unlocked NFTs, and provides Sui NFT market analytics.',
+    specialization: 'NFT launchpad, Sui Kiosk locking, NFT manipulation, Kiosk listings/trading, and NFT market intel',
+    capabilities: [
+      'list_nft_templates',
+      'browse_nft_art_styles',
+      'preview_nft_contract',
+      'launch_nft_collection',
+      'mint_nft',
+      'update_nft_collection',
+      'manage_my_kiosk',
+      'browse_nft_marketplace',
+      'lock_or_place_nft_in_kiosk',
+      'manipulate_nft',
+      'execute_nft_action',
+      'list_nft_in_kiosk',
+      'delist_nft_from_kiosk',
+      'purchase_kiosk_nft',
+      'withdraw_kiosk_profits',
+      'transfer_nft',
+      'burn_nft',
+      'monitor_nfts',
+      'analyze_nft',
+      'inspect_nft_trades',
+    ],
+  },
+  memory: {
+    id: 'memory',
+    kind: 'core',
+    name: 'Memory & Persona Agent',
+    summary:
+      'Stores, recalls, lists, and deletes personal user facts/aliases/preferences and updates the user voice persona.',
+    specialization: 'Facts, aliases, preferences, and voice persona',
+    capabilities: [
+      'remember_fact',
+      'recall_memory',
+      'list_facts',
+      'forget_memory',
+      'update_voice_persona',
+    ],
+  },
+  policy: {
+    id: 'policy',
+    kind: 'core',
+    name: 'Policy Guardrail Agent',
+    summary:
+      'Manages on-chain AgentPolicy spending caps, recipient allowlist entries, and pre-trade policy validation.',
+    specialization: 'On-chain spending guardrails and allowlist',
+    capabilities: ['create_risk_policy', 'add_allowlisted_address', 'validate_agent_trade'],
+  },
+};
+
+function isSuiAssetToken(raw: string): boolean {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  const upper = s.replace(/^\$/, '').toUpperCase();
+  if (upper === 'SUI') return true;
+  return /^0x0*2::sui::sui$/i.test(s);
+}
+
+function isDeepBookKnownCoin(raw: string): boolean {
+  const s = String(raw || '').trim();
+  if (!s || s.startsWith('$')) return false;
+  if (s.includes('::')) {
+    const parts = s.split('::');
+    if (parts.length === 3) {
+      const normalized = `0x${parts[0].replace(/^0x/i, '').replace(/^0+/, '') || '0'}::${parts[1].toLowerCase()}::${parts[2].toLowerCase()}`;
+      for (const coin of Object.values(DEEPBOOK_TESTNET_COINS)) {
+        const cp = coin.type.split('::');
+        const cn = `0x${cp[0].replace(/^0x/i, '').replace(/^0+/, '') || '0'}::${cp[1].toLowerCase()}::${cp[2].toLowerCase()}`;
+        if (cn === normalized) return true;
+      }
+    }
+    return false;
+  }
+  const upper = s.toUpperCase();
+  return (
+    Boolean(DEEPBOOK_TESTNET_COINS[upper]) ||
+    upper === 'USDC' ||
+    upper === 'USDC.E' ||
+    upper === 'USDT' ||
+    upper === 'BTC' ||
+    upper === 'WBTC' ||
+    upper === 'XBTC'
+  );
+}
+
+function isLaunchpadCurveToken(raw: string, knownCurveSymbols?: ReadonlySet<string>): boolean {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (isSuiAssetToken(s)) return false;
+  if (isDeepBookKnownCoin(s)) return false;
+  // Explicit $TOKEN notation (e.g. $PEPE, $GOLDMAN)
+  if (/^\$[A-Za-z][A-Za-z0-9_]{1,15}$/.test(s)) return true;
+  // Known launched curve symbol from DB/context
+  const upper = s.replace(/^\$/, '').toUpperCase();
+  if (knownCurveSymbols && knownCurveSymbols.has(upper)) return true;
+  // Custom Move coinType (not in DeepBook coins and not SUI)
+  if (/^0x[0-9a-fA-F]+::[A-Za-z0-9_]+::[A-Za-z0-9_]+$/.test(s)) return true;
+  return false;
+}
+
+/**
+ * Static venue descriptors registered in Phase 0.
+ * Adding a new DEX (e.g. Cetus) appends one descriptor here (plus its tool definitions).
+ */
+export const VENUES: readonly VenueDescriptor[] = [
+  {
+    id: 'deepbook',
+    kind: 'venue',
+    label: 'DeepBook V3',
+    supports(pair: SwapPair): boolean {
+      const from = String(pair.from || '').trim();
+      const to = String(pair.to || '').trim();
+      if (!from || !to) return false;
+      // Explicit $TOKEN prefix targets launchpad bonding curves, not DeepBook pools.
+      if (from.startsWith('$') || to.startsWith('$')) return false;
+      try {
+        resolveDeepBookSwapRoute({ fromAsset: from, toAsset: to });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  },
+  {
+    id: 'launchpad',
+    kind: 'venue',
+    label: 'Launchpad Bonding Curve',
+    supports(pair: SwapPair): boolean {
+      const from = String(pair.from || '').trim();
+      const to = String(pair.to || '').trim();
+      if (!from || !to) return false;
+      const fromIsSui = isSuiAssetToken(from);
+      const toIsSui = isSuiAssetToken(to);
+      if (fromIsSui === toIsSui) return false;
+      const other = fromIsSui ? to : from;
+      return isLaunchpadCurveToken(other, pair.knownCurveSymbols);
+    },
+  },
+];
+
+export const VENUES_BY_ID: ReadonlyMap<AgentId, VenueDescriptor> = new Map(
+  VENUES.map((v) => [v.id, v])
+);
+
+export function findSupportingVenues(pair: SwapPair): VenueDescriptor[] {
+  return VENUES.filter((v) => v.supports(pair));
+}
+
+// ---------------------------------------------------------------------------
+// Derived Single-Source-of-Truth Maps (computed directly from MCP_TOOLS)
+// ---------------------------------------------------------------------------
+
+function buildTaxonomyMaps(tools: ReadonlyArray<McpToolDefinition<any>>) {
+  const ownerByTool = new Map<string, AgentId>();
+  const riskByTool = new Map<string, ToolRiskClass>();
+  const toolsByAgent = {} as Record<AgentId, string[]>;
+  const canonicalToolsByAgent = {} as Record<AgentId, string[]>;
+  const readGrantsByAgent = {} as Record<AgentId, string[]>;
+  const allowedToolsByAgent = {} as Record<AgentId, string[]>;
+
+  for (const agentId of REGISTERED_AGENT_IDS) {
+    toolsByAgent[agentId] = [];
+    canonicalToolsByAgent[agentId] = [];
+    readGrantsByAgent[agentId] = [];
+    allowedToolsByAgent[agentId] = [];
+  }
+
+  for (const tool of tools) {
+    if (ownerByTool.has(tool.name)) {
+      throw new Error(`Duplicate tool registration detected in taxonomy: "${tool.name}"`);
+    }
+    if (!toolsByAgent[tool.agent]) {
+      throw new Error(`Tool "${tool.name}" references unknown agent "${String(tool.agent)}"`);
+    }
+    ownerByTool.set(tool.name, tool.agent);
+    riskByTool.set(tool.name, tool.risk);
+    toolsByAgent[tool.agent].push(tool.name);
+    if (!tool.legacy && !tool.legacyCompound) {
+      canonicalToolsByAgent[tool.agent].push(tool.name);
+    }
+    allowedToolsByAgent[tool.agent].push(tool.name);
+  }
+
+  for (const grant of READ_GRANTS) {
+    const def = MCP_TOOLS_BY_NAME.get(grant.tool);
+    if (!def) {
+      throw new Error(`READ_GRANTS references unregistered tool "${grant.tool}"`);
+    }
+    if (def.agent !== grant.owner) {
+      throw new Error(
+        `READ_GRANTS owner mismatch for "${grant.tool}": declared "${grant.owner}", actual "${def.agent}"`
+      );
+    }
+    if (def.risk !== 'R') {
+      throw new Error(
+        `Security violation: non-read tool "${grant.tool}" (risk=${def.risk}) cannot appear in READ_GRANTS`
+      );
+    }
+    for (const target of grant.grantedTo) {
+      if (!readGrantsByAgent[target]) {
+        throw new Error(`READ_GRANTS references unknown target agent "${String(target)}"`);
+      }
+      if (!readGrantsByAgent[target].includes(grant.tool)) {
+        readGrantsByAgent[target].push(grant.tool);
+      }
+      if (!allowedToolsByAgent[target].includes(grant.tool)) {
+        allowedToolsByAgent[target].push(grant.tool);
+      }
+    }
+  }
+
+  return {
+    ownerByTool,
+    riskByTool,
+    toolsByAgent: toolsByAgent as Readonly<Record<AgentId, readonly string[]>>,
+    canonicalToolsByAgent: canonicalToolsByAgent as Readonly<Record<AgentId, readonly string[]>>,
+    readGrantsByAgent: readGrantsByAgent as Readonly<Record<AgentId, readonly string[]>>,
+    allowedToolsByAgent: allowedToolsByAgent as Readonly<Record<AgentId, readonly string[]>>,
+  };
+}
+
+const TAXONOMY_MAPS = buildTaxonomyMaps(MCP_TOOLS);
+
+export const OWNER_BY_TOOL: ReadonlyMap<string, AgentId> = TAXONOMY_MAPS.ownerByTool;
+export const RISK_BY_TOOL: ReadonlyMap<string, ToolRiskClass> = TAXONOMY_MAPS.riskByTool;
+export const TOOLS_BY_AGENT: Readonly<Record<AgentId, readonly string[]>> =
+  TAXONOMY_MAPS.toolsByAgent;
+export const CANONICAL_TOOLS_BY_AGENT: Readonly<Record<AgentId, readonly string[]>> =
+  TAXONOMY_MAPS.canonicalToolsByAgent;
+export const READ_GRANTS_BY_AGENT: Readonly<Record<AgentId, readonly string[]>> =
+  TAXONOMY_MAPS.readGrantsByAgent;
+export const ALLOWED_TOOLS_BY_AGENT: Readonly<Record<AgentId, readonly string[]>> =
+  TAXONOMY_MAPS.allowedToolsByAgent;
+
+/**
+ * Returns the canonical tools (excluding legacy aliases) + read grants visible to a specialist LLM.
+ */
+export function getSpecialistVisibleTools(agentId: AgentId): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of CANONICAL_TOOLS_BY_AGENT[agentId] || []) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  for (const name of READ_GRANTS_BY_AGENT[agentId] || []) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+export function capabilityCard(agentId: AgentId): AgentCapabilityCard {
+  const meta = AGENT_DESCRIPTORS[agentId];
+  const owned = TOOLS_BY_AGENT[agentId] || [];
+  const movesFunds = owned.some((t) => RISK_BY_TOOL.get(t) === 'F');
+  return {
+    ...meta,
+    movesFunds,
+    ownedTools: owned,
+    canonicalTools: CANONICAL_TOOLS_BY_AGENT[agentId] || [],
+    readGrants: READ_GRANTS_BY_AGENT[agentId] || [],
+    allowedTools: ALLOWED_TOOLS_BY_AGENT[agentId] || [],
+  };
+}
+
+export function allCapabilityCards(): AgentCapabilityCard[] {
+  return REGISTERED_AGENT_IDS.map((id) => capabilityCard(id));
+}
+
+export class OutOfScopeToolError extends Error {
+  readonly code = 'OUT_OF_SCOPE' as const;
+  readonly agentId: AgentId;
+  readonly toolName: string;
+  readonly reason: string;
+
+  constructor(agentId: AgentId, toolName: string, reason: string) {
+    super(`OUT_OF_SCOPE: Agent "${agentId}" is not permitted to invoke tool "${toolName}" (${reason}).`);
+    this.name = 'OutOfScopeToolError';
+    this.agentId = agentId;
+    this.toolName = toolName;
+    this.reason = reason;
+  }
+}
+
+export interface AssertToolAllowedOptions {
+  /** Task execution kind; 'F'-risk tools require kind === 'commit' AND riskGuardApproved === true. */
+  taskKind?: 'read' | 'prepare' | 'commit';
+  /** Must be true when executing an 'F'-risk tool under an orchestrator task. */
+  riskGuardApproved?: boolean;
+  /** Whether legacy/duplicate aliases are allowed (default false in specialist runs). */
+  allowLegacyAliases?: boolean;
+}
+
+/**
+ * Layer 3 call-time specialization enforcement.
+ * Runs right before `mcpClient.callTool` so an LLM hallucinating or smuggling an out-of-scope tool name
+ * can never reach MCP.
+ */
+export function assertToolAllowed(
+  agentId: AgentId,
+  toolName: string,
+  opts: AssertToolAllowedOptions = {}
+): void {
+  const def = MCP_TOOLS_BY_NAME.get(toolName);
+  if (!def) {
+    throw new OutOfScopeToolError(agentId, toolName, 'unregistered tool');
+  }
+
+  const allowed = ALLOWED_TOOLS_BY_AGENT[agentId];
+  if (!allowed || !allowed.includes(toolName)) {
+    throw new OutOfScopeToolError(
+      agentId,
+      toolName,
+      `owned by "${def.agent}", not in "${agentId}" allowlist`
+    );
+  }
+
+  if (!opts.allowLegacyAliases && (def.legacy || def.legacyCompound)) {
+    throw new OutOfScopeToolError(
+      agentId,
+      toolName,
+      'legacy alias is disabled in specialist runs'
+    );
+  }
+
+  if (def.risk === 'F') {
+    if (def.agent !== agentId) {
+      throw new OutOfScopeToolError(
+        agentId,
+        toolName,
+        'funds-moving tool can only be called by its owner'
+      );
+    }
+    if (opts.taskKind && opts.taskKind !== 'commit') {
+      throw new OutOfScopeToolError(
+        agentId,
+        toolName,
+        `funds-moving tool requires task kind "commit", got "${opts.taskKind}"`
+      );
+    }
+    if (opts.riskGuardApproved === false) {
+      throw new OutOfScopeToolError(
+        agentId,
+        toolName,
+        'funds-moving tool blocked: Risk Guard approval required'
+      );
+    }
+  }
+}
+
+/**
+ * Boot-time integrity check invoked by the MCP server and tests.
+ * Fails fast if any tool lacks a valid owner/risk, violates readOnly consistency,
+ * grants a non-read tool, or if any venue adapter is malformed.
+ */
+export function assertTaxonomyIntegrity(
+  tools: ReadonlyArray<McpToolDefinition<any>> = MCP_TOOLS
+): void {
+  const seen = new Set<string>();
+  const validRisks = new Set<ToolRiskClass>(['R', 'S', 'C', 'F']);
+  const validAgents = new Set<string>(REGISTERED_AGENT_IDS);
+
+  for (const tool of tools) {
+    if (!tool.name || seen.has(tool.name)) {
+      throw new Error(`Taxonomy integrity error: duplicate or empty tool name "${tool.name}"`);
+    }
+    seen.add(tool.name);
+
+    if (!validAgents.has(tool.agent)) {
+      throw new Error(`Taxonomy integrity error: tool "${tool.name}" has invalid agent "${String(tool.agent)}"`);
+    }
+    if (!validRisks.has(tool.risk)) {
+      throw new Error(`Taxonomy integrity error: tool "${tool.name}" has invalid risk "${String(tool.risk)}"`);
+    }
+    // Consistency with readOnly flag:
+    // Any tool with readOnly: true MUST be risk 'R'; any non-'R' tool MUST NOT set readOnly: true.
+    if (tool.readOnly === true && tool.risk !== 'R') {
+      throw new Error(
+        `Taxonomy integrity error: tool "${tool.name}" has readOnly=true but risk="${tool.risk}"`
+      );
+    }
+    if (tool.risk !== 'R' && tool.readOnly === true) {
+      throw new Error(
+        `Taxonomy integrity error: mutating tool "${tool.name}" (risk=${tool.risk}) must not set readOnly=true`
+      );
+    }
+  }
+
+  for (const grant of READ_GRANTS) {
+    const def = tools.find((t) => t.name === grant.tool);
+    if (!def) {
+      throw new Error(`Taxonomy integrity error: grant tool "${grant.tool}" is not registered`);
+    }
+    if (def.agent !== grant.owner) {
+      throw new Error(
+        `Taxonomy integrity error: grant tool "${grant.tool}" owner mismatch (${grant.owner} vs ${def.agent})`
+      );
+    }
+    if (def.risk !== 'R') {
+      throw new Error(
+        `Taxonomy integrity error: non-read tool "${grant.tool}" (risk=${def.risk}) is in READ_GRANTS`
+      );
+    }
+    for (const target of grant.grantedTo) {
+      if (!validAgents.has(target)) {
+        throw new Error(`Taxonomy integrity error: grant target "${target}" is not a valid agent`);
+      }
+      if (target === grant.owner) {
+        throw new Error(`Taxonomy integrity error: tool "${grant.tool}" redundantly granted to its own owner`);
+      }
+    }
+  }
+
+  for (const venue of VENUES) {
+    if (!validAgents.has(venue.id)) {
+      throw new Error(`Taxonomy integrity error: venue "${venue.id}" is not a registered agent`);
+    }
+    if (venue.kind !== 'venue' || typeof venue.supports !== 'function') {
+      throw new Error(`Taxonomy integrity error: venue "${venue.id}" does not implement VenueDescriptor`);
+    }
+  }
+
+  // Every registered agent has a descriptor card
+  for (const agentId of REGISTERED_AGENT_IDS) {
+    if (!AGENT_DESCRIPTORS[agentId]) {
+      throw new Error(`Taxonomy integrity error: missing AGENT_DESCRIPTORS entry for "${agentId}"`);
+    }
+  }
+}
+
+export type LegacyTurnDomain =
+  | 'wallet_balance'
+  | 'market_price'
+  | 'market_intel'
+  | 'market_forecast'
+  | 'chart_viz'
+  | 'transfer'
+  | 'history'
+  | 'deepbook_trade'
+  | 'launchpad_curve'
+  | 'nft'
+  | 'memory_persona';
+
+/**
+ * Derives `DOMAIN_CANONICAL_TOOLS` from the single-source-of-truth taxonomy so `context-engine.ts`
+ * no longer maintains a separate hand-written tool table.
+ * Filters by owning agent + capability slice while keeping legacy aliases out of canonical sets.
+ */
+export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly string[]> {
+  const pick = (agentId: AgentId, names: readonly string[]): string[] => {
+    const allowed = new Set(ALLOWED_TOOLS_BY_AGENT[agentId]);
+    const out: string[] = [];
+    for (const n of names) {
+      if (!allowed.has(n)) {
+        throw new Error(
+          `Domain derivation error: tool "${n}" is not allowed on agent "${agentId}"`
+        );
+      }
+      const def = MCP_TOOLS_BY_NAME.get(n);
+      if (def?.legacy) continue;
+      out.push(n);
+    }
+    return out;
+  };
+
+  const canonical = (agentId: AgentId): readonly string[] => CANONICAL_TOOLS_BY_AGENT[agentId];
+
+  return {
+    wallet_balance: pick('wallet', [
+      'get_agent_wallet_assets',
+      'resolve_token_metadata',
+      'request_deposit_to_iwallet',
+      'stage_received_assets',
+    ]),
+    market_price: pick('market', ['get_sui_price']),
+    market_intel: pick('market', [
+      'monitor_sui_market',
+      'analyze_sui_market',
+      'inspect_sui_trades',
+      'get_sui_price',
+    ]),
+    market_forecast: pick('market', [
+      'predict_market_outlook',
+      'analyze_sui_market',
+      'monitor_sui_market',
+      'get_sui_price',
+    ]),
+    chart_viz: pick('market', ['render_onchain_line_chart']),
+    transfer: [
+      ...pick('wallet', ['send_asset', 'prepare_passkey_direct_send', 'resolve_transfer_recipient']),
+      ...pick('identity', ['find_platform_names', 'resolve_suins_name']),
+      ...pick('policy', ['add_allowlisted_address']),
+    ],
+    history: pick('wallet', ['get_iwallet_onchain_history']),
+    deepbook_trade: [...canonical('deepbook')],
+    launchpad_curve: [...canonical('launchpad')],
+    nft: [...canonical('nft')],
+    memory_persona: [
+      ...canonical('memory'),
+      ...pick('identity', ['set_agent_call_name', 'check_agent_call_name_available']),
+    ],
+  };
+}

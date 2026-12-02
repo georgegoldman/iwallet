@@ -94,6 +94,7 @@ export interface AgentProgressEvent {
   label: string;
   detail?: string;
   status: 'running' | 'done' | 'error';
+  cancellable?: boolean;
   memoryVersion?: string;
   startedAtMs: number;
   elapsedMs: number;
@@ -518,7 +519,8 @@ export function createAgentProgressReporter(
     status: AgentProgressEvent['status'],
     label: string,
     detail?: string,
-    memoryVersionOverride?: string
+    memoryVersionOverride?: string,
+    cancellable?: boolean
   ) => {
     if (!onProgress) return;
     const memoryVersion = memoryVersionOverride || defaultMemoryVersion;
@@ -531,6 +533,7 @@ export function createAgentProgressReporter(
         label,
         ...(detail ? { detail } : {}),
         status,
+        ...(cancellable ? { cancellable: true } : {}),
         ...(memoryVersion ? { memoryVersion } : {}),
         startedAtMs,
         elapsedMs: Math.max(0, Date.now() - startedAtMs),
@@ -548,7 +551,7 @@ export async function runMarketResearchAgent(
   const emit = createAgentProgressReporter(
     options.onProgress,
     'market-research-agent',
-    'Market Analyst & Prediction Agent',
+    'iWallet',
     sharedMemory?.versionTag
   );
   const autoDiscover = shouldAutoDiscoverAsset(options.asset, options.question);
@@ -578,8 +581,8 @@ export async function runMarketResearchAgent(
     'scan',
     'running',
     autoDiscover
-      ? 'Scanning live Sui DEX pools, TVL & macro regime…'
-      : `Targeting ${initialAssetHint} market & catalysts…`
+      ? "I'm scanning live Sui DEX pools, TVL, and liquidity…"
+      : `I'm checking live ${initialAssetHint} market data and catalysts…`
   );
 
   const scanPromise: Promise<MarketScanSummary | null> = autoDiscover
@@ -591,12 +594,15 @@ export async function runMarketResearchAgent(
         }).catch(() => null)
     : Promise.resolve(null);
 
-  const cachedMemoryHoldings = !options.fresh ? sharedMemory?.walletSnapshot ?? null : null;
+  // Live requests ALWAYS read authoritative balances straight from Sui chain (zero cached snapshot reuse).
+  // `sharedMemory.walletSnapshot` is only honored when an offline test `fetchFn` is injected.
+  const offlineMemoryHoldings =
+    options.fetchFn && !options.fresh ? sharedMemory?.walletSnapshot ?? null : null;
   const holdingsPromise: Promise<UserVaultPortfolioSummary | null> =
-    cachedMemoryHoldings
-      ? Promise.resolve(cachedMemoryHoldings)
-      : wantsPortfolio && options.user && !options.fetchFn
-        ? loadUserHoldingsContext(options.user)
+    wantsPortfolio && options.user && !options.fetchFn
+      ? loadUserHoldingsContext(options.user)
+      : offlineMemoryHoldings
+        ? Promise.resolve(offlineMemoryHoldings)
         : Promise.resolve(null);
 
   const shouldRunNewsGrounding =
@@ -661,7 +667,7 @@ export async function runMarketResearchAgent(
   emit(
     'evidence',
     'running',
-    `Analyzing ${asset} OHLCV technicals, CVD order flow & BTC correlation…`
+    `I'm analyzing ${asset} technicals, order flow, and liquidity…`
   );
   const evidence = await gatherMarketResearchEvidence({
     asset,
@@ -679,7 +685,7 @@ export async function runMarketResearchAgent(
   emit(
     'forecast',
     'running',
-    `Computing ${horizon} EWMA scenarios, strategy playbook & Forecast Cone…`
+    `I'm building your ${horizon} scenarios and forecast chart…`
   );
 
   const news: NewsResearchSnapshot = newsRes || {
@@ -1012,7 +1018,7 @@ export class MarketResearchAgentService {
           const emitCached = createAgentProgressReporter(
             options.onProgress,
             'market-research-agent',
-            'Market Analyst & Prediction Agent'
+            'iWallet'
           );
           emitCached('scan', 'done', `Loaded live ${hit.report.asset} market snapshot`);
           emitCached(

@@ -1,0 +1,8 @@
+[package]
+name = "nft_protocol"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+nft_protocol = "0x0"

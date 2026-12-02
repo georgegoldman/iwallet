@@ -8,6 +8,7 @@ import {
   type HistoryPanelData,
   type HistoryRowEntry,
 } from '../lib/historyVoiceCommands';
+import { formatRelativeDateTime } from '../lib/chatTimestamps';
 
 export interface HistoryRowsPanelProps {
   panel: HistoryPanelData | null;
@@ -47,12 +48,7 @@ function formatRowTime(iso?: string | null): string {
   if (!iso) return 'Pending timestamp';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  return new Date(ms).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  return formatRelativeDateTime(ms, iso);
 }
 
 function formatFullTime(iso?: string | null): string {

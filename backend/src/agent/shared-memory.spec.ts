@@ -109,4 +109,23 @@ test('shared memory forms an immutable v1 -> v2 -> v3 snapshot chain with frozen
   assert.ok(projected);
   assert.equal('previousState' in projected, false);
   assert.equal(projected.versionTag, 'v3');
+
+  // Chain-only LLM projection strips cached walletSnapshot and wallet observations while keeping lineage & forecast
+  const chainOnlyProjection = projectSharedMemoryContextSlice(v3, { includeWalletSnapshot: false });
+  assert.ok(chainOnlyProjection);
+  assert.equal('walletSnapshot' in chainOnlyProjection, false);
+  assert.equal(chainOnlyProjection.versionTag, 'v3');
+  assert.ok(chainOnlyProjection.latestForecast);
+  const obsList = (chainOnlyProjection.recentObservations || []) as Array<{ kind: string }>;
+  assert.equal(obsList.some((o) => o.kind === 'wallet'), false);
+  assert.equal(obsList.some((o) => o.kind === 'forecast'), true);
+
+  // Explicitly invalidating walletSnapshot via `null` clears cached balances on subsequent version
+  const v4 = advanceSharedMemory(v3, {
+    authorAgent: 'wallet-execution-agent',
+    summary: 'Executed send_asset',
+    walletSnapshot: null,
+  });
+  assert.equal(v4.walletSnapshot, null);
+  assert.equal(v3.walletSnapshot?.suiBalance, '12.5');
 });

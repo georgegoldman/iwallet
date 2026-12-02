@@ -917,3 +917,254 @@ begin
   limit v_limit;
 end;
 $$;
+
+
+-- =============================================================================
+-- Unified Per-User / Per-Vault Transaction Ledger (`vault_transactions`)
+-- =============================================================================
+
+create table if not exists vault_transactions (
+  id bigint generated always as identity primary key,
+  tx_digest text not null,
+  identity_id text not null,
+  user_address text,
+  user_gmail text,
+  protocol text not null,
+  action text not null,
+  category text not null default 'other',
+  direction text not null default 'SELF',
+  status text not null default 'SUCCESS',
+  asset_symbol text,
+  coin_type text,
+  amount_raw text,
+  amount_formatted text,
+  secondary_asset_symbol text,
+  secondary_coin_type text,
+  secondary_amount_raw text,
+  secondary_amount_formatted text,
+  counterparty_address text,
+  counterparty_handle text,
+  summary text not null,
+  suiscan_url text,
+  metadata_json jsonb not null default '{}'::jsonb,
+  executed_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  constraint vault_transactions_digest_identity_action_uniq unique (tx_digest, identity_id, action)
+);
+
+create index if not exists idx_vault_transactions_identity_executed
+  on vault_transactions (identity_id, executed_at desc);
+
+create index if not exists idx_vault_transactions_user_executed
+  on vault_transactions (user_address, executed_at desc);
+
+create index if not exists idx_vault_transactions_digest
+  on vault_transactions (tx_digest);
+
+create index if not exists idx_vault_transactions_identity_protocol_action
+  on vault_transactions (identity_id, protocol, action);
+
+alter table vault_transactions enable row level security;
+
+
+-- =============================================================================
+-- NFT Studio, Personal Sui Kiosks, Collections & Platform Marketplace
+-- =============================================================================
+
+create table if not exists user_kiosks (
+  identity_id text primary key,
+  owner_address text not null,
+  user_gmail text,
+  kiosk_id text not null unique,
+  kiosk_cap_id text not null unique,
+  tx_digest text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_user_kiosks_owner
+  on user_kiosks (owner_address);
+
+create table if not exists nft_collections (
+  collection_id text primary key,
+  admin_cap_id text not null,
+  package_id text not null,
+  nft_type text not null,
+  transfer_policy_id text not null,
+  creator_identity_id text not null,
+  creator_address text not null,
+  creator_gmail text,
+  name text not null,
+  symbol text not null,
+  description text not null default '',
+  image_url text not null default '',
+  banner_url text not null default '',
+  max_supply bigint not null default 0,
+  minted_count bigint not null default 0,
+  mint_price_mist text not null default '0',
+  royalty_bps integer not null default 500,
+  lock_in_kiosk_default boolean not null default true,
+  mutable_metadata boolean not null default true,
+  mint_paused boolean not null default false,
+  tx_digest text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_nft_collections_creator
+  on nft_collections (creator_identity_id, created_at desc);
+
+create index if not exists idx_nft_collections_symbol
+  on nft_collections (symbol);
+
+create table if not exists platform_nfts (
+  nft_id text primary key,
+  collection_id text,
+  nft_type text not null,
+  owner_identity_id text not null,
+  owner_address text not null,
+  owner_gmail text,
+  kiosk_id text,
+  custody_state text not null default 'WALLET',
+  name text not null,
+  description text not null default '',
+  image_url text not null default '',
+  project_url text not null default '',
+  tier text not null default 'Standard',
+  edition bigint not null default 1,
+  attributes_json jsonb not null default '{}'::jsonb,
+  accessories_json jsonb not null default '[]'::jsonb,
+  metadata_frozen boolean not null default false,
+  listed_price_mist text,
+  purchase_cap_id text,
+  reserved_buyer_address text,
+  last_tx_digest text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_platform_nfts_owner
+  on platform_nfts (owner_identity_id, updated_at desc);
+
+create index if not exists idx_platform_nfts_collection
+  on platform_nfts (collection_id, edition asc);
+
+create index if not exists idx_platform_nfts_custody
+  on platform_nfts (custody_state, updated_at desc);
+
+create table if not exists nft_marketplace_activity (
+  id bigint generated always as identity primary key,
+  event_kind text not null,
+  nft_id text,
+  collection_id text,
+  kiosk_id text,
+  actor_identity_id text not null,
+  counterparty_identity_id text,
+  price_mist text,
+  royalty_mist text,
+  summary text not null,
+  tx_digest text,
+  metadata_json jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_nft_marketplace_activity_created
+  on nft_marketplace_activity (created_at desc);
+
+create index if not exists idx_nft_marketplace_activity_nft
+  on nft_marketplace_activity (nft_id, created_at desc);
+
+alter table user_kiosks enable row level security;
+alter table nft_collections enable row level security;
+alter table platform_nfts enable row level security;
+alter table nft_marketplace_activity enable row level security;
+
+-- =============================================================================
+-- Orchestrator Append-Only CAS State Store, Generic NFT Templates,
+-- MCP Idempotency, and On-Chain Prediction Markets
+-- =============================================================================
+
+create table if not exists orchestrator_state_versions (
+  id bigint generated always as identity primary key,
+  scope_key text not null,
+  identity_id text,
+  mem_version integer not null,
+  sui_identity_version text,
+  state_hash text not null,
+  previous_hash text,
+  author_agent text not null default 'orchestrator',
+  summary text not null default '',
+  tx_digest text,
+  state_json jsonb not null default '{}'::jsonb,
+  pending_action_json jsonb,
+  created_at timestamptz not null default now(),
+  unique (scope_key, mem_version)
+);
+
+create index if not exists idx_orch_state_scope_ver
+  on orchestrator_state_versions (scope_key, mem_version desc);
+
+alter table if exists nft_collections
+  add column if not exists template_kind text not null default 'collectible_pfp',
+  add column if not exists deployment_mode text not null default 'dedicated_contract',
+  add column if not exists module_name text not null default 'collection',
+  add column if not exists struct_name text not null default 'IWalletNft',
+  add column if not exists publisher_id text,
+  add column if not exists policy_cap_id text,
+  add column if not exists upgrade_cap_id text,
+  add column if not exists transferable boolean not null default true,
+  add column if not exists contract_manifest_json jsonb not null default '{}'::jsonb;
+
+alter table if exists platform_nfts
+  add column if not exists template_kind text not null default 'collectible_pfp',
+  add column if not exists custom_state_json jsonb not null default '{}'::jsonb;
+
+create table if not exists nft_mcp_idempotency (
+  idempotency_key text primary key,
+  principal_key text not null,
+  tool_name text not null,
+  result_json jsonb not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists prediction_markets (
+  market_id text primary key,
+  package_id text not null,
+  question text not null,
+  category text not null default 'crypto',
+  collateral_coin_type text not null default '0x2::sui::SUI',
+  outcomes_json jsonb not null default '["YES","NO"]'::jsonb,
+  reserves_json jsonb not null default '[]'::jsonb,
+  total_volume_mist text not null default '0',
+  fee_bps integer not null default 100,
+  close_time_ms bigint not null default 0,
+  resolved boolean not null default false,
+  winning_outcome integer,
+  creator_identity_id text not null,
+  resolver_address text not null,
+  tx_digest text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists prediction_positions (
+  position_id text primary key,
+  market_id text not null,
+  owner_identity_id text not null,
+  owner_address text not null,
+  owner_gmail text,
+  outcome_index integer not null,
+  outcome_label text not null,
+  shares_mist text not null default '0',
+  cost_mist text not null default '0',
+  redeemed boolean not null default false,
+  payout_mist text,
+  tx_digest text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table orchestrator_state_versions enable row level security;
+alter table nft_mcp_idempotency enable row level security;
+alter table prediction_markets enable row level security;
+alter table prediction_positions enable row level security;

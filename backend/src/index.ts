@@ -11,6 +11,7 @@ import {
     getProtocolObjectId,
     saveProtocolObjectId,
     savePolicyToDb,
+    recordVaultTransaction,
     updateTokenTunnelClosed,
     updateTokenGraduationVault,
     updateTokenCetusLive,
@@ -35,6 +36,9 @@ import {
     registerSuiNSForIWallet,
     onboardGooglePasskeyUser,
     resolveSuiNSName,
+    resolveExternalSuiNSName,
+    normalizeAndValidateSuiAddress,
+    inspectSuiAddressOnChain,
     ensurePlatformParentSuiNS,
     PLATFORM_SUINS_PARENT_DOMAIN,
     IWALLET_PACKAGE_ID,
@@ -87,6 +91,9 @@ export {
     registerSuiNSForIWallet,
     onboardGooglePasskeyUser,
     resolveSuiNSName,
+    resolveExternalSuiNSName,
+    normalizeAndValidateSuiAddress,
+    inspectSuiAddressOnChain,
     ensurePlatformParentSuiNS,
     PLATFORM_SUINS_PARENT_DOMAIN,
     IWALLET_PACKAGE_ID,
@@ -236,6 +243,21 @@ export async function closeTunnel(tunnelObjectId: string, coinType: string) {
         await stageIWalletReceivedCoins({ agentName: portfolio.agentName }).catch(() => null);
     }
     await updateTokenTunnelClosed(tunnelObjectId);
+    await recordVaultTransaction({
+        txDigest: closeResult.Transaction.digest,
+        identityId: settlementAddress,
+        userAddress: currentUser()?.address || null,
+        userGmail: currentUser()?.gmail || null,
+        protocol: 'memcoin',
+        action: 'close_tunnel',
+        category: 'launchpad',
+        direction: 'IN',
+        assetSymbol: (coinType.split('::').pop() || 'TOKEN').toUpperCase(),
+        coinType,
+        counterpartyAddress: tunnelObjectId,
+        summary: `Closed bonding curve tunnel ${tunnelObjectId.slice(0, 10)}... and settled into vault`,
+        metadata: { tunnelObjectId },
+    });
     console.error(`✅ Tunnel Deleted & Settled into IIdentityV2 (${settlementAddress})! Digest: ${closeResult.Transaction.digest}`);
 
     return {
@@ -548,6 +570,23 @@ export async function initiateGraduation(
     }
 
     await updateTokenGraduationVault({ coinType, graduationVaultId, cetusPoolId });
+    if (portfolio?.identityId) {
+        await recordVaultTransaction({
+            txDigest: result.Transaction.digest,
+            identityId: portfolio.identityId,
+            userAddress: currentUser()?.address || null,
+            userGmail: currentUser()?.gmail || null,
+            protocol: 'memcoin',
+            action: 'initiate_graduation',
+            category: 'launchpad',
+            direction: 'SELF',
+            assetSymbol: (coinType.split('::').pop() || 'TOKEN').toUpperCase(),
+            coinType,
+            counterpartyAddress: cetusPoolId || graduationVaultId,
+            summary: `Initiated Cetus graduation for ${coinType.split('::').pop() || coinType}`,
+            metadata: { graduationVaultId, cetusPoolId },
+        });
+    }
     console.error(`✅ Cetus Pool spawned & reserves locked in GraduationVault (saved to DB): ${graduationVaultId}`);
     return {
         digest: result.Transaction.digest,
@@ -595,6 +634,23 @@ export async function executeGraduation(
 
     await client.waitForTransaction({ result });
     await updateTokenCetusLive({ coinType, cetusPoolId, positionNftId });
+    if (portfolio?.identityId) {
+        await recordVaultTransaction({
+            txDigest: result.Transaction.digest,
+            identityId: portfolio.identityId,
+            userAddress: currentUser()?.address || null,
+            userGmail: currentUser()?.gmail || null,
+            protocol: 'memcoin',
+            action: 'execute_graduation',
+            category: 'launchpad',
+            direction: 'SELF',
+            assetSymbol: (coinType.split('::').pop() || 'TOKEN').toUpperCase(),
+            coinType,
+            counterpartyAddress: cetusPoolId,
+            summary: `Executed Cetus graduation liquidity lock for ${coinType.split('::').pop() || coinType}`,
+            metadata: { graduationVaultId, cetusPoolId, positionNftId },
+        });
+    }
     console.error(`✅ Liquidity permanently locked in Cetus & Position NFT frozen (saved to DB)! Digest: ${result.Transaction.digest}`);
 
     return {
@@ -704,6 +760,23 @@ export async function graduateTunnelToVault(
     }
 
     await updateTokenGraduationVault({ coinType, graduationVaultId, cetusPoolId });
+    if (portfolio?.identityId) {
+        await recordVaultTransaction({
+            txDigest: result.Transaction.digest,
+            identityId: portfolio.identityId,
+            userAddress: currentUser()?.address || null,
+            userGmail: currentUser()?.gmail || null,
+            protocol: 'memcoin',
+            action: 'graduate_tunnel',
+            category: 'launchpad',
+            direction: 'SELF',
+            assetSymbol: (coinType.split('::').pop() || 'TOKEN').toUpperCase(),
+            coinType,
+            counterpartyAddress: cetusPoolId || graduationVaultId,
+            summary: `Graduated bonding curve tunnel to Cetus pool for ${coinType.split('::').pop() || coinType}`,
+            metadata: { tunnelObjectId, graduationVaultId, cetusPoolId },
+        });
+    }
     console.error(`✅ Tunnel graduated to GraduationVault (saved to DB): ${graduationVaultId}`);
     return {
         digest: result.Transaction.digest,

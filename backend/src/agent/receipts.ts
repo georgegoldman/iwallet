@@ -18,6 +18,7 @@ export interface ExecutionReceipt {
     | 'VALIDATION'
     | 'TRANSFER'
     | 'RECEIVE'
+    | 'NFT'
     | 'OTHER';
   title: string;
   subtitle: string;
@@ -27,6 +28,7 @@ export interface ExecutionReceipt {
   metrics: Array<{ label: string; value: string }>;
   transactions: Array<{ label: string; digest: string; suiscanUrl: string }>;
   objects: Array<{ label: string; id: string; suiscanUrl?: string }>;
+  previewImageUrls?: string[];
 }
 
 /**
@@ -75,12 +77,47 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   }
   if (!parsed || typeof parsed !== 'object') return null;
 
-  const now = new Date().toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  const now = new Date().toISOString();
   const args = step.args || {};
+
+  if (step.tool === 'atomic_ptb_bundle' && parsed.digest) {
+    const legsSummary: string[] = Array.isArray(parsed.legsSummary)
+      ? parsed.legsSummary.map((s: unknown) => String(s))
+      : Array.isArray(args.legsSummary)
+        ? args.legsSummary.map((s: unknown) => String(s))
+        : [];
+    const legCount = legsSummary.length || (Array.isArray(parsed.legs) ? parsed.legs.length : 2);
+    return {
+      type: 'SWAP',
+      title: `Atomic Cross-Agent PTB Receipt (${legCount} Steps)`,
+      subtitle:
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary
+          : `Executed ${legCount} actions atomically in 1 Sui transaction`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps:
+        legsSummary.length > 0
+          ? legsSummary
+          : [`Executed ${legCount} actions atomically via Groth16 ZK proofs in 1 Sui PTB`],
+      metrics: [
+        { label: 'Atomic Legs', value: String(legCount) },
+        { label: 'Settlement', value: '1 Sui PTB (Atomic ✓)' },
+        ...(parsed.dryRunChecked ? [{ label: 'Pre-flight', value: 'Dry-run verified ✓' }] : []),
+      ],
+      transactions: [
+        {
+          label: 'Atomic Sui PTB',
+          digest: String(parsed.digest),
+          suiscanUrl:
+            typeof parsed.suiscanUrl === 'string'
+              ? parsed.suiscanUrl
+              : `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+        },
+      ],
+      objects: [],
+    };
+  }
 
   if (step.tool === 'launch_and_tunnel' && (parsed.publishDigest || parsed.tunnelDigest)) {
     const symbol = String(
@@ -591,14 +628,32 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     };
   }
 
-  if (step.tool === 'send_asset' && parsed.digest) {
+  if ((step.tool === 'send_asset' || step.tool === 'transfer_coin') && parsed.digest) {
     const assetSym = String(parsed.assetSymbol || args.asset || 'SUI').toUpperCase();
     const amtFmt = String(parsed.amountFormatted || `${args.amount || ''} ${assetSym}`);
     const recip = String(parsed.recipientAddress || args.recipientAddress || '');
     const recipSuins = String(
       parsed.recipientSuinsName || args.recipientSuinsName || ''
     ).trim();
-    const recipLabel = recipSuins ? `@${recipSuins.split('.')[0]} (${recipSuins})` : '';
+    const isPlatformDomain = Boolean(
+      recipSuins && recipSuins.toLowerCase().endsWith('.iwallet.sui')
+    );
+    const isExternal =
+      typeof parsed.isExternal === 'boolean'
+        ? parsed.isExternal
+        : Boolean(recipSuins ? !isPlatformDomain : true);
+    const destTypeLabel = recipSuins
+      ? isPlatformDomain
+        ? 'On-Platform iWallet'
+        : 'External SuiNS Wallet'
+      : isExternal
+        ? 'External Sui Wallet'
+        : 'On-Platform iWallet';
+    const recipLabel = recipSuins
+      ? isPlatformDomain
+        ? `@${recipSuins.split('.')[0]} (${recipSuins})`
+        : recipSuins
+      : '';
     const identityId = String(parsed.identityId || parsed.senderAddress || '');
     return {
       type: 'TRANSFER',
@@ -612,13 +667,18 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         `Computed Poseidon identity witness & Keccak256 intent commitment (nonce #${parsed.nonceUsed ?? 0})`,
         `Generated 128-byte BN254 Groth16 Zero-Knowledge Proof over iwallet.wasm & iwallet_final.zkey`,
         `Verified ZK proof & active_policy allowlist on-chain via prototype::withdraw_with_proof_v2<${assetSym}>`,
-        `Delivered ${amtFmt} from IIdentityV2 Vault to ${recipSuins || recip} & logged transfer`,
+        `Delivered ${amtFmt} from IIdentityV2 Vault to ${recipSuins || recip} (${destTypeLabel}) & logged transfer`,
       ],
       metrics: [
-        { label: 'Direction', value: 'ZK WITHDRAW ↗' },
+        { label: 'Direction', value: isExternal ? 'EXTERNAL SEND ↗' : 'ZK WITHDRAW ↗' },
+        { label: 'Destination Type', value: destTypeLabel },
         { label: 'Asset', value: `$${assetSym}` },
         { label: 'Amount', value: amtFmt },
-        ...(recipSuins ? [{ label: 'Recipient', value: recipSuins }] : []),
+        ...(recipSuins
+          ? [{ label: 'Recipient', value: recipSuins }]
+          : recip
+            ? [{ label: 'Recipient', value: `${recip.slice(0, 6)}…${recip.slice(-4)}` }]
+            : []),
         { label: 'ZK Proof', value: 'BN254 Groth16 ✓' },
       ],
       transactions: [
@@ -887,6 +947,252 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
             ]
           : []),
       ],
+    };
+  }
+
+  if (
+    (step.tool === 'launch_nft_collection' ||
+      step.tool === 'mint_nft' ||
+      step.tool === 'update_nft_collection' ||
+      step.tool === 'lock_or_place_nft_in_kiosk' ||
+      step.tool === 'manipulate_nft' ||
+      step.tool === 'execute_nft_action' ||
+      step.tool === 'list_nft_in_kiosk' ||
+      step.tool === 'delist_nft_from_kiosk' ||
+      step.tool === 'purchase_kiosk_nft' ||
+      step.tool === 'withdraw_kiosk_profits' ||
+      step.tool === 'transfer_nft' ||
+      step.tool === 'burn_nft') &&
+    parsed.digest
+  ) {
+    const digest = String(parsed.digest);
+    const txUrl = String(parsed.suiscanUrl || `https://suiscan.xyz/testnet/tx/${digest}`);
+    const nftObj = parsed.nft || (Array.isArray(parsed.nfts) ? parsed.nfts[0] : null);
+    const collObj = parsed.collection || null;
+    const nftId = String(parsed.nftId || nftObj?.nft_id || '');
+    const collId = String(collObj?.collection_id || collObj?.collectionId || nftObj?.collection_id || '');
+    const kioskId = String(parsed.kioskId || parsed.buyerKioskId || nftObj?.kiosk_id || '');
+    const nftName = String(nftObj?.name || args.name || args.nftRef || 'Sui NFT');
+    const collName = String(collObj?.name || args.name || args.collectionRef || 'NFT Collection');
+
+    const objects: Array<{ label: string; id: string; suiscanUrl?: string }> = [];
+    if (collId) {
+      objects.push({
+        label: 'NftCollection Object',
+        id: collId,
+        suiscanUrl: `https://suiscan.xyz/testnet/object/${collId}`,
+      });
+    }
+    if (nftId) {
+      objects.push({
+        label: 'IWalletNft Object',
+        id: nftId,
+        suiscanUrl: `https://suiscan.xyz/testnet/object/${nftId}`,
+      });
+    }
+    if (kioskId) {
+      objects.push({
+        label: 'Sui Kiosk',
+        id: kioskId,
+        suiscanUrl: `https://suiscan.xyz/testnet/object/${kioskId}`,
+      });
+    }
+    if (parsed.purchaseCapId) {
+      objects.push({
+        label: 'Exclusive PurchaseCap',
+        id: String(parsed.purchaseCapId),
+        suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.purchaseCapId}`,
+      });
+    }
+
+    const receiptTitleMap: Record<string, { title: string; subtitle: string; type: ExecutionReceipt['type'] }> = {
+      launch_nft_collection: {
+        title: `NFT Collection Launched — ${collName}`,
+        subtitle: `Display V2 + TransferPolicy Royalty & Kiosk Lock active on Sui Testnet`,
+        type: 'LAUNCH',
+      },
+      mint_nft: {
+        title: `NFT Minted — ${nftName}${parsed.mintedCount > 1 ? ` (×${parsed.mintedCount})` : ''}`,
+        subtitle: `Minted on Sui Testnet (${String(parsed.custodyState || 'KIOSK_LOCKED')})`,
+        type: 'NFT',
+      },
+      update_nft_collection: {
+        title: `Collection Updated — ${collName}`,
+        subtitle: `Updated on-chain collection settings on Sui Testnet`,
+        type: 'NFT',
+      },
+      lock_or_place_nft_in_kiosk: {
+        title: `Sui Kiosk Custody — ${nftName}`,
+        subtitle: `Status: ${String(parsed.status || 'updated').toUpperCase()} in personal Sui Kiosk`,
+        type: 'NFT',
+      },
+      manipulate_nft: {
+        title: `NFT Manipulated — ${nftName}`,
+        subtitle: parsed.inKiosk
+          ? `Mutated in-place inside Sui Kiosk via kiosk::borrow_mut`
+          : `Updated on-chain NFT metadata / traits`,
+        type: 'NFT',
+      },
+      execute_nft_action: {
+        title: `NFT Contract Action — ${String(parsed.action || args.action || 'action')}`,
+        subtitle: `${nftName}: ${String(parsed.summary || 'Executed on-chain')}`,
+        type: 'NFT',
+      },
+      list_nft_in_kiosk: {
+        title: `NFT Listed in Kiosk — ${nftName}`,
+        subtitle: parsed.exclusiveBuyer
+          ? `Exclusive PurchaseCap offer for ${parsed.exclusiveBuyer} at ${parsed.priceSui} SUI`
+          : `Live on platform Kiosk marketplace at ${parsed.priceSui} SUI`,
+        type: 'NFT',
+      },
+      delist_nft_from_kiosk: {
+        title: `NFT Delisted — ${nftName}`,
+        subtitle: `Removed listing from personal Sui Kiosk`,
+        type: 'NFT',
+      },
+      purchase_kiosk_nft: {
+        title: `Kiosk NFT Purchased — ${nftName}`,
+        subtitle: `Paid ${parsed.priceSui} SUI + ${parsed.royaltySui ?? 0} SUI creator royalty via Groth16 ZK`,
+        type: 'BUY',
+      },
+      withdraw_kiosk_profits: {
+        title: `Kiosk & Royalty Profits Withdrawn`,
+        subtitle: `Deposited ${parsed.withdrawnSui} SUI directly into your IIdentityV2 vault`,
+        type: 'RECEIVE',
+      },
+      transfer_nft: {
+        title: `NFT Transferred — ${nftName}`,
+        subtitle: `Sent to ${parsed.recipientLabel || parsed.recipientAddress}`,
+        type: 'TRANSFER',
+      },
+      burn_nft: {
+        title: `NFT Burned — ${nftName}`,
+        subtitle: `Permanently destroyed on-chain & storage rebate reclaimed`,
+        type: 'NFT',
+      },
+    };
+
+    const meta = receiptTitleMap[step.tool] || {
+      title: `NFT Kiosk Receipt — ${nftName}`,
+      subtitle: 'Confirmed on Sui Testnet',
+      type: 'NFT' as const,
+    };
+
+    const metrics: Array<{ label: string; value: string }> = [];
+    if (collObj?.symbol) metrics.push({ label: 'Collection', value: `${collName} ($${collObj.symbol})` });
+    if (parsed.custodyState || nftObj?.custody_state) {
+      metrics.push({ label: 'Custody', value: String(parsed.custodyState || nftObj?.custody_state) });
+    }
+    if (parsed.priceSui !== undefined) metrics.push({ label: 'Price', value: `${parsed.priceSui} SUI` });
+    if (parsed.royaltySui !== undefined && Number(parsed.royaltySui) > 0) {
+      metrics.push({ label: 'Royalty', value: `${parsed.royaltySui} SUI` });
+    }
+    if (parsed.withdrawnSui !== undefined) {
+      metrics.push({ label: 'Withdrawn', value: `${parsed.withdrawnSui} SUI` });
+    }
+    if (collObj?.royalty_bps !== undefined) {
+      metrics.push({ label: 'Royalty Rate', value: `${(Number(collObj.royalty_bps) / 100).toFixed(2)}%` });
+    }
+    if (Array.isArray(parsed.changes) && parsed.changes.length > 0) {
+      metrics.push({ label: 'Changes', value: `${parsed.changes.length} on-chain op(s)` });
+    }
+    if (parsed.vaultGasShareSui !== undefined && Number(parsed.vaultGasShareSui) > 0) {
+      metrics.push({
+        label: 'Network fee from your iWallet',
+        value: `${Number(parsed.vaultGasShareSui).toFixed(3)} SUI`,
+      });
+      if (parsed.sponsoredGasSui !== undefined && Number(parsed.sponsoredGasSui) > 0) {
+        metrics.push({
+          label: 'Sponsored by iWallet',
+          value: `${Number(parsed.sponsoredGasSui).toFixed(2)} SUI`,
+        });
+      }
+    }
+
+    const summarySteps: string[] =
+      Array.isArray(parsed.changes) && parsed.changes.length > 0
+        ? parsed.changes.map((c: unknown) => `On-chain: ${String(c)}`)
+        : Array.isArray(parsed.sources) && parsed.sources.length > 0
+          ? parsed.sources.map((s: unknown) => `Withdrew ${String(s)} -> IIdentityV2 vault`)
+          : [meta.subtitle];
+
+    const previewImageUrls: string[] = [];
+    if (Array.isArray(parsed.nfts)) {
+      for (const item of parsed.nfts) {
+        const u = String(item?.image_url || item?.imageUrl || '').trim();
+        if (u && /^https?:\/\//i.test(u) && !previewImageUrls.includes(u)) {
+          previewImageUrls.push(u);
+        }
+      }
+    }
+    const singlePreview = String(
+      nftObj?.image_url || nftObj?.imageUrl || collObj?.image_url || collObj?.imageUrl || ''
+    ).trim();
+    if (singlePreview && /^https?:\/\//i.test(singlePreview) && !previewImageUrls.includes(singlePreview)) {
+      previewImageUrls.push(singlePreview);
+    }
+
+    return {
+      type: meta.type,
+      title: meta.title,
+      subtitle: meta.subtitle,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps,
+      metrics,
+      transactions: [{ label: `${step.tool.replace(/_/g, ' ')} Tx`, digest, suiscanUrl: txUrl }],
+      objects,
+      ...(previewImageUrls.length > 0 ? { previewImageUrls: previewImageUrls.slice(0, 6) } : {}),
+    };
+  }
+
+  if (
+    (step.tool === 'create_prediction_market' ||
+      step.tool === 'buy_outcome_shares' ||
+      step.tool === 'redeem_winnings') &&
+    parsed.digest
+  ) {
+    const digest = String(parsed.digest);
+    const txUrl = String(parsed.suiscanUrl || `https://suiscan.xyz/testnet/tx/${digest}`);
+    const title =
+      step.tool === 'create_prediction_market'
+        ? `Prediction Market Created`
+        : step.tool === 'buy_outcome_shares'
+          ? `Prediction Shares Bought — ${String(parsed.outcomeLabel || args.outcome || '')}`
+          : `Prediction Winnings Redeemed`;
+    const subtitle =
+      step.tool === 'buy_outcome_shares'
+        ? `Staked ${parsed.stakeSui} SUI on "${String(parsed.question || args.marketRef || 'Sui Market')}"`
+        : String(parsed.market?.question || parsed.question || 'Settled on Sui Testnet');
+    const objects: Array<{ label: string; id: string; suiscanUrl?: string }> = [];
+    if (parsed.marketId || parsed.market?.marketId) {
+      const mid = String(parsed.marketId || parsed.market.marketId);
+      objects.push({ label: 'PredictionMarket', id: mid, suiscanUrl: `https://suiscan.xyz/testnet/object/${mid}` });
+    }
+    if (parsed.positionId || parsed.position?.position_id) {
+      const pid = String(parsed.positionId || parsed.position.position_id);
+      objects.push({ label: 'OutcomePosition', id: pid, suiscanUrl: `https://suiscan.xyz/testnet/object/${pid}` });
+    }
+    return {
+      type:
+        step.tool === 'create_prediction_market'
+          ? 'LAUNCH'
+          : step.tool === 'redeem_winnings'
+            ? 'RECEIVE'
+            : 'BUY',
+      title,
+      subtitle,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [subtitle],
+      metrics: [
+        ...(parsed.stakeSui !== undefined ? [{ label: 'Stake', value: `${parsed.stakeSui} SUI` }] : []),
+        ...(parsed.estimatedShares !== undefined
+          ? [{ label: 'Shares', value: String(parsed.estimatedShares) }]
+          : []),
+      ],
+      transactions: [{ label: `${step.tool.replace(/_/g, ' ')} Tx`, digest, suiscanUrl: txUrl }],
+      objects,
     };
   }
 

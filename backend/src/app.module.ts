@@ -8,6 +8,8 @@ import { LiveVoiceModule } from './live-voice/live-voice.module.js';
 import { MarketResearchModule } from './market-research/market-research.module.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { MemoryModule } from './memory/memory.module.js';
+import { NftModule } from './nft/nft.module.js';
+import { OrchestratorModule } from './orchestrator/orchestrator.module.js';
 import { PolicyModule } from './policy/policy.module.js';
 import { StatusModule } from './status/status.module.js';
 import { UiModule } from './ui/ui.module.js';
@@ -20,7 +22,9 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     AccountModule,
     McpModule,
     MemoryModule,
+    NftModule,
     AgentModule,
+    OrchestratorModule,
     LiveVoiceModule,
     MarketResearchModule,
     VaultWorkerModule,

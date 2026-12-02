@@ -7,12 +7,17 @@ import {
 } from '@google/genai';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import {
+  buildFriendlyWorkerStatus,
+  buildGeminiLiveConnectConfig,
   buildGeminiLiveSeedTurns,
   buildLiveVoiceFunctionDeclarations,
   buildLiveVoiceStatusPayload,
+  buildWorkerIntentKey,
+  classifyInterjection,
   inspectGeminiEnvVars,
   isLikelySelfEchoTranscript,
   isStalledProcessingPromise,
+  isUnverifiedBalanceVoiceTurn,
   LiveVoiceRecoveryStore,
   LiveVoiceSessionBridge,
   sanitizeEnglishTranscript,
@@ -92,6 +97,7 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     };
 
     const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, mockAgentService as any);
+    bridge.setNonBlockingToolsEnabled(false); // Blocking-tool fallback exercises WS 1008 gating
     bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
 
     // Before tool call: audio chunk forwards normally
@@ -722,7 +728,8 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.ok(sent.some((m) => m.type === 'agent_progress' && m.event?.stageId === 'scan'));
     assert.ok(sent.some((m) => m.type === 'agent_progress_clear'));
     assert.equal(toolResponses.length, 1);
-    assert.equal(toolResponses[0].functionResponses[0].response.agent, 'Market Analyst & Prediction Agent');
+    assert.equal(toolResponses[0].functionResponses[0].response.agent, undefined);
+    assert.equal(toolResponses[0].functionResponses[0].response.asset, 'DEEP');
     assert.match(toolResponses[0].functionResponses[0].response.spokenReply, /DEEP leads Sui DEX momentum/);
 
     // 4. Stalled spoken filler ("Please be patient as I process the data.") without a toolCall auto-recovers!
@@ -1120,7 +1127,7 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     // AI speaks output while a genuine delayed user prompt arrives -> must NOT be dropped
     await bridge.handleGeminiServerMessage({
       serverContent: {
-        inputTranscription: { text: 'Check my current balance' },
+        inputTranscription: { text: 'Tell me about my wallet setup' },
         outputTranscription: { text: aiReply },
         modelTurn: {
           parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'OUTPCM==' } }],
@@ -1130,7 +1137,7 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     } as unknown as LiveServerMessage);
 
     assert.ok(
-      sent.some((m) => m.type === 'input_transcript' && m.final === true && m.text === 'Check my current balance')
+      sent.some((m) => m.type === 'input_transcript' && m.final === true && m.text === 'Tell me about my wallet setup')
     );
     assert.equal(ingested.length, 1);
 
@@ -1293,5 +1300,923 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
       10_000
     );
     assert.equal(shortStore.consumeSnapshot(TEST_USER, 'mobile-tab-exp', 12_000), null);
+  });
+
+  it('neutralizes historical balance quotes in seed turns and auto-recovers unverified voice balance replies via live chain tool', async () => {
+    // 1. Seed turns neutralize historical balance snapshots so Gemini Live cannot echo stale numbers
+    const seeded = buildGeminiLiveSeedTurns([
+      { role: 'user', content: 'What is my balance?' },
+      { role: 'assistant', content: 'You currently have 15.00 SUI and 0.00 USDC.' },
+      { role: 'user', content: 'Send 1 SUI to @david' },
+      { role: 'assistant', content: 'Sent 1.00 SUI to david.iwallet.sui.' },
+    ]);
+    assert.equal(seeded.length, 4);
+    assert.equal(seeded[1]?.parts[0]?.text.includes('15.00'), false);
+    assert.match(seeded[1]?.parts[0]?.text || '', /historical balance snapshot/i);
+    // Actual transaction confirmation turns remain intact
+    assert.match(seeded[3]?.parts[0]?.text || '', /Sent 1\.00 SUI/);
+
+    assert.equal(isUnverifiedBalanceVoiceTurn('What is my balance?', 'You currently have 15.00 SUI.'), true);
+    assert.equal(isUnverifiedBalanceVoiceTurn('Remember @david is my brother', 'Saved!'), false);
+
+    // 2. When Gemini Live answers a balance question WITHOUT calling execute_iwallet_action,
+    // LiveVoiceSessionBridge refuses to persist stale text and immediately fetches live chain balances
+    const { socket, sent } = createMockClientSocket();
+    const { session, clientContents } = createMockGeminiSession();
+    const ingested: Array<{ u: string; a: string }> = [];
+    let liveToolCalls = 0;
+
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+      async runAgentTurn(req) {
+        liveToolCalls += 1;
+        assert.equal(req, 'What is my balance?');
+        return {
+          reply: 'You currently have 12.39675 SUI, 0.00 USDC, 4.473872 DBUSDC, and 250,000.00 PEPE.',
+          steps: [
+            {
+              tool: 'get_agent_wallet_assets',
+              args: {},
+              result: JSON.stringify({
+                hasIWallet: true,
+                sui: { formattedBalance: '12.39675 SUI' },
+                usdc: { formattedBalance: '0.00 USDC' },
+                tokens: [
+                  { symbol: 'DBUSDC', balanceRaw: '4473872', balanceFormatted: '4.473872 DBUSDC' },
+                  { symbol: 'PEPE', balanceRaw: '250000000000000', balanceFormatted: '250,000.00 PEPE' },
+                ],
+              }),
+            },
+          ],
+          receipts: [],
+          policyId: '',
+        };
+      },
+      ingestLiveVoiceTurn(_user, u, a) {
+        ingested.push({ u, a });
+      },
+    });
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'What is my balance?' },
+        outputTranscription: { text: 'You currently have 15.00 SUI and 0.00 USDC.' },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(liveToolCalls, 1, 'Expected automatic live on-chain balance recovery');
+    // Stale 15.00 SUI reply must NEVER be persisted to memory/DB!
+    assert.equal(
+      ingested.some((t) => t.a.includes('15.00')),
+      false,
+      'Stale unverified balance text must not be persisted'
+    );
+    const artifact = sent.find((m) => m.type === 'turn_artifacts');
+    assert.ok(artifact, 'Expected authoritative live turn_artifacts pushed to browser');
+    assert.match(artifact.reply, /12\.39675 SUI/);
+    assert.match(artifact.reply, /4\.473872 DBUSDC/);
+    assert.match(artifact.reply, /250,000\.00 PEPE/);
+    assert.equal(clientContents.length, 1);
+    assert.match(clientContents[0].turns[0].parts[0].text, /12\.39675 SUI/);
+    assert.match(clientContents[0].turns[0].parts[0].text, /4\.473872 DBUSDC/);
+    assert.match(clientContents[0].turns[0].parts[0].text, /250,000\.00 PEPE/);
+    assert.match(clientContents[0].turns[0].parts[0].text, /Do NOT call execute_iwallet_action/i);
+  });
+
+  it('coalesces overlapping turnComplete recovery + toolCall and duplicate balance toolCalls into a single worker run and single turn_artifacts bubble', async () => {
+    assert.deepEqual(buildWorkerIntentKey('wallet', 'What is my live balance?'), {
+      key: 'wallet:live_balance',
+      isReadOnlyCacheable: true,
+    });
+    assert.deepEqual(buildWorkerIntentKey('wallet', 'check my current balances'), {
+      key: 'wallet:live_balance',
+      isReadOnlyCacheable: true,
+    });
+    assert.equal(buildWorkerIntentKey('wallet', 'send 1 SUI to @david').isReadOnlyCacheable, false);
+
+    // Scenario A: turnComplete (unverified balance recovery) fires at t=0, followed 25ms later by
+    // Gemini Live's async toolCall execute_iwallet_action for the same balance check
+    const { socket, sent } = createMockClientSocket();
+    const { session, toolResponses, clientContents } = createMockGeminiSession();
+    let runCount = 0;
+    let resolveBalance!: (val: any) => void;
+
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+      async runAgentTurn() {
+        runCount += 1;
+        return new Promise((resolve) => {
+          resolveBalance = resolve;
+        });
+      },
+    });
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    const recoveryPromise = bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'What is my balance?' },
+        outputTranscription: { text: 'Let me check.' },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    // Overlapping toolCall arrives while recovery run is still in flight
+    const overlappingToolCallPromise = bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-overlap-1',
+            name: 'execute_iwallet_action',
+            args: { request: 'check my live balances' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    // Duplicate replay of the exact same fc.id must be ignored completely
+    await bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-overlap-1',
+            name: 'execute_iwallet_action',
+            args: { request: 'check my live balances' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(runCount, 1, 'Overlapping recovery + toolCall must coalesce into exactly 1 worker run');
+
+    resolveBalance({
+      reply: 'You currently have 12.39675 SUI, 0.00 USDC, and 4.473872 DBUSDC.',
+      steps: [{ tool: 'get_agent_wallet_assets', args: {}, result: '{}' }],
+      receipts: [],
+      policyId: '',
+    });
+
+    await Promise.all([recoveryPromise, overlappingToolCallPromise]);
+
+    const artifacts = sent.filter((m) => m.type === 'turn_artifacts');
+    assert.equal(artifacts.length, 1, 'Expected exactly ONE turn_artifacts bubble sent to UI');
+    assert.ok(typeof artifacts[0]?.artifactId === 'string' && artifacts[0].artifactId.startsWith('art_'));
+    assert.equal(bridge.currentSharedMemory.version, 2, 'Memory must advance cleanly once (v1 -> v2)');
+    assert.equal(clientContents.length, 1);
+    // Gemini MUST still receive a valid sendToolResponse for fc-overlap-1 (no 1008 protocol hang)
+    assert.equal(toolResponses.length, 1);
+    assert.equal(toolResponses[0].functionResponses[0].id, 'fc-overlap-1');
+    assert.equal(toolResponses[0].functionResponses[0].response.deduplicated, true);
+    assert.match(toolResponses[0].functionResponses[0].response.spokenReply, /12\.39675 SUI/);
+
+    // Scenario B: Re-entrant balance toolCall immediately after completion (within 8s cooldown)
+    // is served from read-only cache without re-running agent or emitting a second bubble
+    await bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-reentrant-2',
+            name: 'execute_iwallet_action',
+            args: { request: 'get current wallet balances' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(runCount, 1, 'Re-entrant balance call within cooldown must reuse cached live result');
+    assert.equal(sent.filter((m) => m.type === 'turn_artifacts').length, 1);
+    assert.equal(toolResponses.length, 2);
+    assert.equal(toolResponses[1].functionResponses[0].id, 'fc-reentrant-2');
+    assert.equal(toolResponses[1].functionResponses[0].response.deduplicated, true);
+  });
+
+  it('lets the live browser own a tool turn (zero server writes) and persists once with stable ids only when the socket is closed', async () => {
+    const turnReply = {
+      reply: 'You currently have 12.39675 SUI, 0.00 USDC, and 4.473872 DBUSDC.',
+      steps: [{ tool: 'get_agent_wallet_assets', args: {}, result: '{}' }],
+      receipts: [],
+      policyId: '',
+    };
+
+    // Case 1: client socket stays open -> browser is the single writer
+    {
+      const { socket, sent } = createMockClientSocket();
+      const { session } = createMockGeminiSession();
+      const seenOpts: any[] = [];
+      const ingested: any[] = [];
+      const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+        async runAgentTurn(_msg: string, _tts: boolean, opts: any) {
+          seenOpts.push(opts);
+          return turnReply as any;
+        },
+        ingestLiveVoiceTurn(...args: any[]) {
+          ingested.push(args);
+        },
+      } as any);
+      bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+      await bridge.handleGeminiServerMessage({
+        toolCall: {
+          functionCalls: [{ id: 'fc-own-1', name: 'execute_iwallet_action', args: { request: 'check my balance' } }],
+        },
+      } as unknown as LiveServerMessage);
+
+      const artifact = sent.find((m) => m.type === 'turn_artifacts');
+      assert.ok(artifact?.artifactId);
+      assert.equal(seenOpts[0]?.persistence, 'client-owned');
+      assert.equal(seenOpts[0]?.turnId, artifact!.artifactId, 'server turn id must equal the artifact id the browser stamps on its bubbles');
+      assert.equal(ingested.length, 0, 'open socket => server must not persist a second copy');
+    }
+
+    // Case 2: client socket is gone when the worker finishes -> server persists exactly once with stable ids
+    {
+      const { socket } = createMockClientSocket();
+      const { session } = createMockGeminiSession();
+      const ingested: any[] = [];
+      const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+        async runAgentTurn() {
+          (socket as { readyState: number }).readyState = 3; // phone locked / tab closed mid-turn
+          return turnReply as any;
+        },
+        ingestLiveVoiceTurn(...args: any[]) {
+          ingested.push(args);
+        },
+      } as any);
+      bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+      await bridge.handleGeminiServerMessage({
+        toolCall: {
+          functionCalls: [{ id: 'fc-own-2', name: 'execute_iwallet_action', args: { request: 'check my balance' } }],
+        },
+      } as unknown as LiveServerMessage);
+
+      assert.equal(ingested.length, 1, 'closed socket => exactly one server-side persist');
+      assert.match(String(ingested[0][4]?.turnId || ''), /^art_/);
+    }
+  });
+
+  it('commits interim-only user transcripts on turnComplete and emits user bubble before toolCall without duplicates', async () => {
+    // 1. interimInputTranscription without inputTranscription -> emits final user bubble on turnComplete
+    {
+      const { socket, sent } = createMockClientSocket();
+      const { session } = createMockGeminiSession();
+      const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+        async runAgentTurn() {
+          return { reply: 'ok', steps: [], receipts: [], policyId: '' };
+        },
+      } as any);
+      bridge.attachGeminiSession(session, 'gemini-live', 'Charon');
+
+      await bridge.handleGeminiServerMessage({
+        serverContent: {
+          interimInputTranscription: { text: 'Hello how are you doing' },
+        },
+      } as unknown as LiveServerMessage);
+      await bridge.handleGeminiServerMessage({
+        serverContent: {
+          outputTranscription: { text: 'Doing well!' },
+          turnComplete: true,
+        },
+      } as unknown as LiveServerMessage);
+
+      const finalInputs = sent.filter((m) => m.type === 'input_transcript' && m.final === true);
+      assert.equal(finalInputs.length, 1);
+      assert.equal(finalInputs[0]?.text, 'Hello how are you doing');
+    }
+
+    // 2. toolCall fires before inputTranscription -> emits user bubble once from requestText, deduplicates late inputTranscription
+    {
+      const { socket, sent } = createMockClientSocket();
+      const { session } = createMockGeminiSession();
+      const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, {
+        async runAgentTurn() {
+          return { reply: 'You have 12 SUI.', steps: [], receipts: [], policyId: '' };
+        },
+      } as any);
+      bridge.attachGeminiSession(session, 'gemini-live', 'Charon');
+
+      await bridge.handleGeminiServerMessage({
+        toolCall: {
+          functionCalls: [
+            { id: 'fc-ut-1', name: 'execute_iwallet_action', args: { request: 'check my balance' } },
+          ],
+        },
+      } as unknown as LiveServerMessage);
+
+      // Late inputTranscription arrives right after with the same text
+      await bridge.handleGeminiServerMessage({
+        serverContent: {
+          inputTranscription: { text: 'check my balance' },
+          turnComplete: true,
+        },
+      } as unknown as LiveServerMessage);
+
+      const finalInputs = sent.filter((m) => m.type === 'input_transcript' && m.final === true);
+      assert.equal(finalInputs.length, 1, 'Late matching inputTranscription must not duplicate user bubble');
+      assert.equal(finalInputs[0]?.text, 'check my balance');
+    }
+  });
+
+  it('forwards audio_chunk & audio_stream_end during non-blocking workers, honors barge_in, toolCallCancellation, supersede, and classifyInterjection', async () => {
+    // classifyInterjection table
+    assert.equal(classifyInterjection('no'), 'cancel');
+    assert.equal(classifyInterjection('wait a second'), 'cancel');
+    assert.equal(classifyInterjection('actually make it one'), 'cancel');
+    assert.equal(classifyInterjection('stop'), 'cancel');
+    assert.equal(classifyInterjection('yes go ahead'), 'confirm');
+    assert.equal(classifyInterjection('go ahead'), 'confirm');
+    assert.equal(classifyInterjection("what's my balance"), 'other');
+
+    // Non-blocking worker allows mic audio + audio_stream_end + barge_in overrides playback_state
+    const { socket, sent } = createMockClientSocket();
+    const { session, realtimeInputs, toolResponses } = createMockGeminiSession();
+
+    const capturedSignals: Array<{ req: string; signal?: AbortSignal }> = [];
+    const executedSubmissions: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+
+    const mockAgent = {
+      async runTurn(_ctx: any, userInput: string, opts: any) {
+        capturedSignals.push({ req: userInput, signal: opts?.signal });
+        if (userInput.includes('2 SUI')) {
+          await new Promise<void>((resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => {
+              const err = new Error('cancelled');
+              err.name = 'AbortError';
+              reject(err);
+            });
+            void firstGate.then(resolve);
+          });
+        }
+        if (opts?.signal?.aborted) {
+          const err = new Error('cancelled');
+          err.name = 'AbortError';
+          throw err;
+        }
+        executedSubmissions.push(userInput);
+        return { reply: `Done: ${userInput}`, steps: [], receipts: [], policyId: '' };
+      },
+      async runAgentTurn() {
+        return { reply: 'ok', steps: [], receipts: [], policyId: '' };
+      },
+    };
+
+    const bridge = new LiveVoiceSessionBridge(TEST_USER, socket, mockAgent as any);
+    bridge.setNonBlockingToolsEnabled(true);
+    bridge.setCancelWindowMs(0);
+    bridge.attachGeminiSession(session, 'gemini-live', 'Charon');
+
+    // Start first mutating worker ("send 2 SUI to @david")
+    const firstPromise = bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-send-2', name: 'execute_iwallet_action', args: { request: 'send 2 SUI to @david' } },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Under NON_BLOCKING, audio_chunk & audio_stream_end MUST flow while worker runs!
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_chunk', data: 'NB1=' }));
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_stream_end' }));
+    assert.equal(realtimeInputs.length, 2);
+    assert.equal(realtimeInputs[1]?.audioStreamEnd, true);
+
+    // playback_state=true gates audio until barge_in opens it immediately
+    bridge.handleClientMessage(JSON.stringify({ type: 'playback_state', speaking: true }));
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_chunk', data: 'BLOCKED=' }));
+    assert.equal(realtimeInputs.length, 2);
+
+    bridge.handleClientMessage(JSON.stringify({ type: 'barge_in' }));
+    bridge.handleClientMessage(JSON.stringify({ type: 'audio_chunk', data: 'BARGE1=' }));
+    assert.equal(realtimeInputs.length, 3);
+
+    // Supersede: new mutating call ("send 1 SUI to @david") aborts the in-flight 2 SUI send!
+    const secondPromise = bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-send-1', name: 'execute_iwallet_action', args: { request: 'send 1 SUI to @david' } },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    await Promise.all([firstPromise, secondPromise]);
+    releaseFirst();
+
+    assert.equal(capturedSignals[0]?.signal?.aborted, true, 'First mutating send must be aborted on supersede');
+    assert.deepEqual(executedSubmissions, ['send 1 SUI to @david']);
+    assert.ok(sent.some((m) => m.type === 'turn_cancelled'));
+    assert.equal(
+      toolResponses.some((r) => r.functionResponses?.some((f: any) => f.id === 'fc-send-2')),
+      false,
+      'Cancelled toolCall must not emit sendToolResponse'
+    );
+    assert.equal(
+      toolResponses.some((r) => r.functionResponses?.some((f: any) => f.id === 'fc-send-1')),
+      true
+    );
+
+    // toolCallCancellation aborts a pending call cleanly
+    const { socket: sock2, sent: sent2 } = createMockClientSocket();
+    const { session: sess2, toolResponses: resps2 } = createMockGeminiSession();
+    const pendingMockAgent = {
+      async runTurn(_ctx: any, _userInput: string, opts: any) {
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            const err = new Error('cancelled');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+      async runAgentTurn() {
+        return { reply: 'ok', steps: [], receipts: [], policyId: '' };
+      },
+    };
+    const bridge2 = new LiveVoiceSessionBridge(TEST_USER, sock2, pendingMockAgent as any);
+    bridge2.attachGeminiSession(sess2, 'gemini-live', 'Charon');
+
+    const pCancel = bridge2.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-tcc-1', name: 'execute_iwallet_action', args: { request: 'send 2 SUI to @david' } },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+    await new Promise((r) => setTimeout(r, 10));
+    await bridge2.handleGeminiServerMessage({
+      toolCallCancellation: { ids: ['fc-tcc-1'] },
+    } as unknown as LiveServerMessage);
+    await pCancel;
+
+    assert.ok(sent2.some((m) => m.type === 'turn_cancelled' && m.reason === 'user_interrupt'));
+    assert.equal(sent2.some((m) => m.type === 'turn_artifacts'), false);
+    assert.equal(resps2.length, 0);
+  });
+
+  it('enforces 3s voice cancel window in AgentService (stop aborts, yes releases early, external skips window)', async () => {
+    const { AgentService, TurnCancelledError, willExecuteWithoutPreview } = await import(
+      '../agent/agent.service.js'
+    );
+    const { createExecutionContext } = await import('../auth/user-context.js');
+
+    assert.equal(willExecuteWithoutPreview('send_asset', { recipientAddress: '@david', amount: 1 }), true);
+    assert.equal(willExecuteWithoutPreview('swap_on_deepbook', { fromAsset: 'SUI', toAsset: 'USDC', amount: 1 }), true);
+    assert.equal(
+      willExecuteWithoutPreview('send_asset', {
+        recipientAddress: '0x8ccf6fecdb03b838efb46d586940f426ad974d82a5e84a357a79bea4f04c1c1b',
+        amount: 1,
+      }),
+      false
+    );
+    assert.equal(willExecuteWithoutPreview('send_asset', { recipientAddress: 'alice.sui', amount: 1 }), false);
+    assert.equal(willExecuteWithoutPreview('get_agent_wallet_assets', {}), false);
+
+    let mcpCalls = 0;
+    const fakeMcp = {
+      getOpenAITools: () => [
+        {
+          type: 'function' as const,
+          function: { name: 'send_asset', description: 'send', parameters: { type: 'object', properties: {} } },
+        },
+      ],
+      withExecutionContext: async (ctx: any, fn: any) =>
+        fn({
+          ...ctx,
+          mcpClient: {
+            callTool: async () => {
+              mcpCalls += 1;
+              return { rawText: JSON.stringify({ status: 'success', digest: 'D1' }), isError: false };
+            },
+          },
+        }),
+    };
+
+    const service = new AgentService(fakeMcp as any);
+    let round = 0;
+    (service as any).openai = {
+      chat: {
+        completions: {
+          create: async () => {
+            round += 1;
+            if (round % 2 === 1) {
+              return {
+                choices: [
+                  {
+                    message: {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: `tc-${round}`,
+                          type: 'function',
+                          function: {
+                            name: 'send_asset',
+                            arguments: JSON.stringify({ recipientAddress: '@david', amount: 1, asset: 'SUI' }),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              };
+            }
+            return { choices: [{ message: { role: 'assistant', content: 'Sent 1 SUI to @david.' } }] };
+          },
+        },
+      },
+    };
+
+    // 1. Abort during cancel window -> throws TurnCancelledError, MCP NEVER called
+    const abortCtrl = new AbortController();
+    const progressEvents: any[] = [];
+    const ctx1 = createExecutionContext({ user: TEST_USER, sessionId: 'sess-cw-1' });
+    await assert.rejects(
+      () =>
+        service.runTurn(ctx1, 'Send 1 SUI to @david', {
+          signal: abortCtrl.signal,
+          cancelWindow: { ms: 2000 },
+          onProgress: (ev) => {
+            progressEvents.push(ev);
+            if (ev.cancellable) {
+              setTimeout(() => abortCtrl.abort(), 5);
+            }
+          },
+          persistence: 'client-owned',
+        }),
+      (err: unknown) => err instanceof TurnCancelledError
+    );
+    assert.equal(mcpCalls, 0);
+    assert.ok(progressEvents.some((e) => e.cancellable === true));
+
+    // 2. Early release via releaseSignal ("yes") -> executes immediately without waiting 2000ms
+    round = 0;
+    const releaseCtrl = new AbortController();
+    let windowEnteredAt = 0;
+    const ctx2 = createExecutionContext({ user: TEST_USER, sessionId: 'sess-cw-2' });
+    const res = await service.runTurn(ctx2, 'Send 1 SUI to @david', {
+      cancelWindow: { ms: 2000, releaseSignal: releaseCtrl.signal },
+      onProgress: (ev) => {
+        if (ev.cancellable) {
+          windowEnteredAt = Date.now();
+          setTimeout(() => releaseCtrl.abort(), 10);
+        }
+      },
+      persistence: 'client-owned',
+    });
+    assert.ok(windowEnteredAt > 0, 'Expected cancel window progress event');
+    assert.ok(Date.now() - windowEnteredAt < 1000, 'releaseSignal must release cancel window early');
+    assert.equal(mcpCalls, 1);
+    assert.match(res.reply, /Sent 1 SUI/);
+  });
+
+  it('builds low-latency Gemini Live connect config (thinkingBudget=0, silence=450ms) and keeps tool declarations & friendly statuses free of "agent" wording', () => {
+    const primaryCfg = buildGeminiLiveConnectConfig({
+      speechLang: 'en-US',
+      voiceName: 'Aoede',
+      systemInstruction: 'Test system prompt',
+      customVocabulary: ['iWallet', 'SUI'],
+      affective: true,
+      withTranscriptionHints: true,
+      nonBlocking: true,
+      tunedVad: true,
+      lowLatencyThinking: true,
+      includeOrchestratorTools: true,
+    });
+    assert.deepEqual(primaryCfg.thinkingConfig, { thinkingBudget: 0 });
+    assert.equal(primaryCfg.realtimeInputConfig.automaticActivityDetection.silenceDurationMs, 450);
+
+    const fallbackCfg = buildGeminiLiveConnectConfig({
+      speechLang: 'en-US',
+      voiceName: 'Aoede',
+      systemInstruction: 'Test system prompt',
+      customVocabulary: [],
+      affective: false,
+      withTranscriptionHints: false,
+      nonBlocking: true,
+      tunedVad: false,
+      lowLatencyThinking: false,
+      includeOrchestratorTools: true,
+    });
+    assert.equal('thinkingConfig' in fallbackCfg, false);
+    assert.equal(fallbackCfg.realtimeInputConfig.automaticActivityDetection.silenceDurationMs, 600);
+
+    const decls = buildLiveVoiceFunctionDeclarations({
+      nonBlocking: true,
+      includeOrchestratorTools: true,
+    });
+    for (const d of decls) {
+      assert.doesNotMatch(
+        String(d.description || ''),
+        /\b(?:agent|orchestrator|specialist|worker)\b/i,
+        `Tool description "${d.name}" must not expose internal agent terminology`
+      );
+    }
+
+    const balStatus = buildFriendlyWorkerStatus([
+      { id: '1', name: 'execute_iwallet_action', args: { request: "What's my current balance?" } },
+    ]);
+    assert.match(balStatus, /^I'm checking your live Sui vault balances/i);
+    assert.doesNotMatch(balStatus, /\b(?:agent|orchestrator|specialist|worker|OpenAI|MCP)\b/i);
+  });
+
+  it('speculatively pre-fetches pure live balance during inputTranscription for near-zero tool wait and invalidates on mutations', async () => {
+    const { socket, sent } = createMockClientSocket();
+    const { session, toolResponses } = createMockGeminiSession();
+    let fastBalanceCalls = 0;
+    let legacyCalls = 0;
+
+    const bridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      socket,
+      {
+        async runAgentTurn() {
+          legacyCalls += 1;
+          return {
+            reply: 'Sent 1 SUI to @david.',
+            steps: [{ tool: 'send_asset', args: {}, result: '{"digest":"TX1"}' }],
+            receipts: [],
+            policyId: '',
+          };
+        },
+        async readLiveBalanceFast() {
+          fastBalanceCalls += 1;
+          return {
+            reply: 'You currently have 9.50 SUI and 4.00 USDC.',
+            steps: [
+              {
+                tool: 'get_agent_wallet_assets',
+                args: {},
+                result: JSON.stringify({
+                  hasIWallet: true,
+                  sui: { formattedBalance: '9.50 SUI' },
+                  usdc: { formattedBalance: '4.00 USDC' },
+                  tokens: [],
+                }),
+              },
+            ],
+            receipts: [],
+            policyId: '',
+          };
+        },
+      },
+      'sess-spec-bal'
+    );
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // 1. Live transcription arrives while user finishes asking for balance -> triggers 1 speculative read
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: "What's my current balance?" },
+      },
+    } as unknown as LiveServerMessage);
+    assert.equal(fastBalanceCalls, 1, 'Expected speculative balance read to kick off immediately');
+
+    // 2. Gemini's toolCall arrives shortly after -> reuses fresh speculative read (0 extra calls!)
+    await bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-spec-1',
+            name: 'execute_iwallet_action',
+            args: { request: "What's my current balance?" },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+    assert.equal(fastBalanceCalls, 1, 'Expected toolCall to consume in-flight speculative balance without re-running');
+    assert.equal(legacyCalls, 0);
+    assert.equal(toolResponses.length, 1);
+    assert.match(toolResponses[0].functionResponses[0].response.spokenReply, /9\.50 SUI and 4\.00 USDC/);
+    assert.equal(toolResponses[0].functionResponses[0].willContinue, undefined);
+    assert.ok(sent.some((m) => m.type === 'turn_artifacts'));
+
+    // 3. Mutating request never triggers speculative balance fetch
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'Send 1 SUI to @david' },
+      },
+    } as unknown as LiveServerMessage);
+    assert.equal(fastBalanceCalls, 1);
+  });
+
+  it('streams natural first-person orchestration updates via willContinue: true on silent toolCall & high-priority pushes, closing with willContinue: false', async () => {
+    const { OrchestratorService } = await import('../orchestrator/orchestrator.service.js');
+    const { OrchestratorPlanner } = await import('../orchestrator/planner.js');
+
+    const { socket, sent } = createMockClientSocket();
+    const { session, toolResponses } = createMockGeminiSession();
+
+    let finishSpecialist!: (val: any) => void;
+    const orch = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: new OrchestratorPlanner({
+        completeFn: async () =>
+          JSON.stringify({
+            status: 'planned',
+            summary: 'swap 5 SUI to USDC then send 3 USDC to @david',
+            tasks: [
+              {
+                id: 't1',
+                specialist: 'wallet',
+                capability: 'send_asset',
+                goal: 'Send 3 USDC to @david',
+                inputs: { recipientAddress: '@david', amount: 3, asset: 'USDC' },
+                dependsOn: [],
+                kind: 'commit',
+              },
+              {
+                id: 't2',
+                specialist: 'wallet',
+                capability: 'view_history',
+                goal: 'Show history',
+                inputs: {},
+                dependsOn: ['t1'],
+                kind: 'read',
+              },
+            ],
+          }),
+      }),
+      agentServiceLike: {
+        async runAgentTurn() {
+          return new Promise((resolve) => {
+            finishSpecialist = resolve;
+          });
+        },
+        async runSpecialistTurn(_ctx, _id, _goal, opts) {
+          opts.onProgress?.({
+            runId: 'r1',
+            worker: 'wallet-execution-agent',
+            workerLabel: 'iWallet',
+            stageId: 'cancel_window:send_asset:1',
+            label: 'Sending 3 USDC to @david in 3s — say "stop" to cancel',
+            status: 'running',
+            cancellable: true,
+            startedAtMs: Date.now(),
+            elapsedMs: 10,
+          });
+          return new Promise((resolve) => {
+            finishSpecialist = resolve;
+          });
+        },
+      },
+    });
+
+    const bridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      socket,
+      {
+        async runAgentTurn() {
+          throw new Error('Should route through OrchestratorService');
+        },
+      },
+      'sess-stream-orch',
+      undefined,
+      undefined,
+      orch
+    );
+    bridge.setNarrationTimings({ silentWatchdogMs: 30, pacedCheckinMs: 5000, streamingEnabled: true });
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    // Gemini emits a SILENT toolCall (0 audio chunks)
+    const callPromise = bridge.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-orch-stream-1',
+            name: 'execute_iwallet_action',
+            args: { request: 'Swap 5 SUI to USDC then send 3 USDC to @david' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Must have streamed immediate first-person updates (plan_ready / cancel_window) with willContinue: true
+    const interimResponses = toolResponses.filter(
+      (r) => r.functionResponses?.[0]?.willContinue === true
+    );
+    assert.ok(interimResponses.length >= 1, 'Expected at least one willContinue: true orchestration update');
+    for (const r of interimResponses) {
+      const fn = r.functionResponses[0];
+      assert.equal(fn.id, 'fc-orch-stream-1');
+      assert.equal(fn.scheduling, FunctionResponseScheduling.WHEN_IDLE);
+      assert.equal(fn.response.status, 'in_progress');
+      assert.match(String(fn.response.statusUpdate || ''), /^I'm\b/i);
+      assert.doesNotMatch(
+        String(fn.response.statusUpdate || ''),
+        /\b(?:agent|orchestrator|specialist|worker|delegat(?:e|ing|ed))\b/i
+      );
+    }
+
+    // Complete both sequential steps
+    finishSpecialist({
+      reply: 'Sent 3 USDC to @david.',
+      steps: [],
+      receipts: [],
+      policyId: '',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    finishSpecialist({
+      reply: 'Opened history.',
+      steps: [],
+      receipts: [],
+      policyId: '',
+    });
+    await callPromise;
+
+    // Final toolResponse must close the generator with willContinue: false
+    const finalResp = toolResponses[toolResponses.length - 1]?.functionResponses?.[0];
+    assert.equal(finalResp?.id, 'fc-orch-stream-1');
+    assert.equal(finalResp?.willContinue, false);
+    assert.equal(finalResp?.response?.status, 'ok');
+    assert.ok(sent.some((m) => m.type === 'task_update' && typeof m.task?.narrationText === 'string'));
+    bridge.close();
+  });
+
+  it('triggers silent-tool watchdog when Gemini stays silent and skips it when Gemini already spoke audio', async () => {
+    // Case A: Gemini stays silent -> 25ms watchdog nudges Gemini via willContinue: true
+    const mockA = createMockClientSocket();
+    const gemA = createMockGeminiSession();
+    let resolveA!: (val: any) => void;
+    const bridgeA = new LiveVoiceSessionBridge(
+      TEST_USER,
+      mockA.socket,
+      {
+        async runAgentTurn() {
+          return new Promise((res) => {
+            resolveA = res;
+          });
+        },
+      },
+      'sess-watchdog-silent'
+    );
+    bridgeA.setNarrationTimings({ silentWatchdogMs: 25, pacedCheckinMs: 5000, streamingEnabled: true });
+    bridgeA.attachGeminiSession(gemA.session, 'gemini-live-test', 'Aoede');
+
+    const pA = bridgeA.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-wd-1', name: 'execute_iwallet_action', args: { request: 'Show my history' } },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    await new Promise((r) => setTimeout(r, 55));
+    assert.equal(gemA.toolResponses.length, 1, 'Expected silent-tool watchdog to fire');
+    assert.equal(gemA.toolResponses[0].functionResponses[0].willContinue, true);
+    assert.match(gemA.toolResponses[0].functionResponses[0].response.statusUpdate, /I'm pulling up your recent on-chain Sui history/i);
+
+    resolveA({ reply: 'Loaded your recent history.', steps: [], receipts: [], policyId: '' });
+    await pA;
+    assert.equal(gemA.toolResponses[gemA.toolResponses.length - 1].functionResponses[0].willContinue, false);
+    bridgeA.close();
+
+    // Case B: Gemini already spoke an audio acknowledgement -> watchdog does NOT fire!
+    const mockB = createMockClientSocket();
+    const gemB = createMockGeminiSession();
+    let resolveB!: (val: any) => void;
+    const bridgeB = new LiveVoiceSessionBridge(
+      TEST_USER,
+      mockB.socket,
+      {
+        async runAgentTurn() {
+          return new Promise((res) => {
+            resolveB = res;
+          });
+        },
+      },
+      'sess-watchdog-spoken'
+    );
+    bridgeB.setNarrationTimings({ silentWatchdogMs: 25, pacedCheckinMs: 5000, streamingEnabled: true });
+    bridgeB.attachGeminiSession(gemB.session, 'gemini-live-test', 'Aoede');
+
+    // Gemini speaks audio ack right as it calls the tool
+    await bridgeB.handleGeminiServerMessage({
+      serverContent: {
+        modelTurn: {
+          parts: [{ inlineData: { data: 'AQID', mimeType: 'audio/pcm;rate=24000' } }],
+        },
+      },
+    } as unknown as LiveServerMessage);
+
+    const pB = bridgeB.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-wd-2', name: 'execute_iwallet_action', args: { request: 'Show my history' } },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    await new Promise((r) => setTimeout(r, 55));
+    assert.equal(gemB.toolResponses.length, 0, 'Watchdog must stay quiet when Gemini already spoke');
+
+    resolveB({ reply: 'Loaded your recent history.', steps: [], receipts: [], policyId: '' });
+    await pB;
+    assert.equal(gemB.toolResponses.length, 1);
+    assert.equal(gemB.toolResponses[0].functionResponses[0].willContinue, undefined);
+    bridgeB.close();
   });
 });

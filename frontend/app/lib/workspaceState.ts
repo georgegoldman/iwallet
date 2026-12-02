@@ -34,8 +34,6 @@ export interface StudioWorkspaceSnapshot {
   logoUrl?: string;
   fundingAmountSui?: string;
   pendingConfirmation?: Record<string, any> | null;
-  cachedWalletSuiBalance?: string | null;
-  cachedPortfolio?: Record<string, any> | null;
   updatedAt?: number;
 }
 
@@ -53,10 +51,10 @@ export interface SettingsWorkspaceSnapshot {
   lumaVolume?: number;
   ttsEnabled?: boolean;
   echoProtectionEnabled?: boolean;
+  bargeInEnabled?: boolean;
   keepScreenAwake?: boolean;
   autoProveInBrowser?: boolean;
   scrollTop?: number;
-  cachedHoldings?: Array<Record<string, any>>;
   cachedCoinPolicies?: Array<Record<string, any>>;
   memoryPanel?: PersistedMemoryPanelState;
   updatedAt?: number;
@@ -374,17 +372,31 @@ export function clearPendingZkIntentsSession(
   }
 }
 
-export function loadStudioWorkspace(userKey?: string | null): StudioWorkspaceSnapshot | null {
-  if (typeof window === 'undefined') return null;
+function stripCachedStudioBalances(raw: Record<string, any>): StudioWorkspaceSnapshot {
+  const { cachedWalletSuiBalance: _b, cachedPortfolio: _p, ...rest } = raw;
+  return rest as StudioWorkspaceSnapshot;
+}
+
+function stripCachedSettingsBalances(raw: Record<string, any>): SettingsWorkspaceSnapshot {
+  const { cachedHoldings: _h, ...rest } = raw;
+  return rest as SettingsWorkspaceSnapshot;
+}
+
+export function loadStudioWorkspace(
+  userKey?: string | null,
+  storageOverride?: Pick<Storage, 'getItem'> | null
+): StudioWorkspaceSnapshot | null {
+  const store = storageOverride ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!store) return null;
   const userId = sanitizeUserId(userKey);
   if (!userId) return null;
   try {
     const raw =
-      window.localStorage.getItem(buildStudioKey(userId)) ||
-      window.localStorage.getItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
+      store.getItem(buildStudioKey(userId)) ||
+      store.getItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as StudioWorkspaceSnapshot) : null;
+    return parsed && typeof parsed === 'object' ? stripCachedStudioBalances(parsed) : null;
   } catch {
     return null;
   }
@@ -392,28 +404,42 @@ export function loadStudioWorkspace(userKey?: string | null): StudioWorkspaceSna
 
 export function saveStudioWorkspace(
   userKey: string | null | undefined,
-  patch: Partial<StudioWorkspaceSnapshot>
+  patch: Partial<StudioWorkspaceSnapshot>,
+  options?: {
+    allowClearMessages?: boolean;
+    storageOverride?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  }
 ): void {
-  if (typeof window === 'undefined') return;
+  const store =
+    options?.storageOverride ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!store) return;
   const userId = sanitizeUserId(userKey);
   if (!userId) return;
   try {
-    const existing = loadStudioWorkspace(userId) || {};
+    const existing = loadStudioWorkspace(userId, store) || {};
     const safeDraft =
       patch.composerDraft !== undefined && SENSITIVE_VALUE_RE.test(patch.composerDraft)
         ? ''
         : patch.composerDraft;
-    const next: StudioWorkspaceSnapshot = {
+    // Never clobber non-empty cached messages with an empty pre-hydration [] unless explicitly cleared
+    const preserveExistingMessages =
+      Array.isArray(patch.messages) &&
+      patch.messages.length === 0 &&
+      !options?.allowClearMessages &&
+      Array.isArray(existing.messages) &&
+      existing.messages.length > 0;
+    const next: StudioWorkspaceSnapshot = stripCachedStudioBalances({
       ...existing,
       ...patch,
+      ...(preserveExistingMessages ? { messages: existing.messages } : {}),
       ...(safeDraft !== undefined ? { composerDraft: safeDraft } : {}),
       updatedAt: Date.now(),
-    };
-    if (Array.isArray(next.messages) && next.messages.length > 80) {
-      next.messages = next.messages.slice(-80);
+    });
+    if (Array.isArray(next.messages) && next.messages.length > 250) {
+      next.messages = next.messages.slice(-250);
     }
-    window.localStorage.setItem(buildStudioKey(userId), JSON.stringify(next));
-    window.localStorage.removeItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
+    store.setItem(buildStudioKey(userId), JSON.stringify(next));
+    store.removeItem(`${LEGACY_STUDIO_PREFIX}${userId}`);
   } catch {
     // ignore quota errors
   }
@@ -429,7 +455,7 @@ export function loadSettingsWorkspace(userKey?: string | null): SettingsWorkspac
       window.localStorage.getItem(`${LEGACY_SETTINGS_PREFIX}${userId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as SettingsWorkspaceSnapshot) : null;
+    return parsed && typeof parsed === 'object' ? stripCachedSettingsBalances(parsed) : null;
   } catch {
     return null;
   }
@@ -451,12 +477,12 @@ export function saveSettingsWorkspace(
             ...patch.memoryPanel,
           }
         : existing.memoryPanel;
-    const next: SettingsWorkspaceSnapshot = {
+    const next: SettingsWorkspaceSnapshot = stripCachedSettingsBalances({
       ...existing,
       ...patch,
       ...(mergedMemoryPanel ? { memoryPanel: mergedMemoryPanel } : {}),
       updatedAt: Date.now(),
-    };
+    });
     window.localStorage.setItem(buildSettingsKey(userId), JSON.stringify(next));
     window.localStorage.removeItem(`${LEGACY_SETTINGS_PREFIX}${userId}`);
   } catch {

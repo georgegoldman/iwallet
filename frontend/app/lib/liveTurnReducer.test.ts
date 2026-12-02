@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  applyFinalInputTranscript,
+  applyFinalOutputTranscript,
+  applyTurnArtifacts,
+  liveTurnAgentId,
+  liveTurnUserId,
+  type LiveChatMessage,
+} from './liveTurnReducer';
+import { sanitizeAgentDisplayText } from './sanitizeDisplayText';
+
+const ART = 'art_abc123def456';
+const T0 = 1_796_140_000_000;
+
+const payload = (over: Record<string, any> = {}) => ({
+  artifactId: ART,
+  userText: 'check wallet balance',
+  reply: 'Your live balances are as follows: 12.39675 SUI, 0.00 USDC.',
+  steps: [{ tool: 'get_agent_wallet_assets', args: {}, result: '{}' }],
+  receipts: [],
+  ...over,
+});
+
+const counts = (msgs: LiveChatMessage[]) => ({
+  user: msgs.filter((m) => m.role === 'user').length,
+  agent: msgs.filter((m) => m.role === 'agent').length,
+});
+
+test('input_final -> artifacts -> output_final yields exactly 1 user + 1 agent', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'what is my balance?', T0);
+  m = applyTurnArtifacts(m, payload(), T0 + 1000);
+  m = applyFinalOutputTranscript(m, 'You currently have 12.39675 SUI.', T0 + 2000);
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  assert.equal(m.find((x) => x.role === 'agent')!.id, `${ART}:a`);
+  assert.equal(m.find((x) => x.role === 'user')!.id, `${ART}:u`);
+});
+
+test('artifacts -> output_final -> input_final still yields 1 user + 1 agent', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyTurnArtifacts(m, payload(), T0);
+  m = applyFinalOutputTranscript(m, 'You currently have 12.39675 SUI.', T0 + 500);
+  m = applyFinalInputTranscript(m, 'what is my balance?', T0 + 800);
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+});
+
+test('output_final before artifacts does not create a second agent bubble', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'what is my balance?', T0);
+  m = applyFinalOutputTranscript(m, 'You currently have 12.39675 SUI.', T0 + 300);
+  m = applyTurnArtifacts(m, payload(), T0 + 900);
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  assert.equal(m.find((x) => x.role === 'agent')!.steps?.length, 1, 'artifact steps must land on the single bubble');
+});
+
+test('artifacts replayed twice (session resume) never add a second bubble', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'what is my balance?', T0);
+  m = applyTurnArtifacts(m, payload(), T0 + 1000);
+  m = applyTurnArtifacts(m, payload(), T0 + 5000);
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+});
+
+test('artifacts replayed after a page refresh (id already in state) update in place', () => {
+  const hydrated: LiveChatMessage[] = [
+    { id: `${ART}:u`, role: 'user', text: 'what is my balance?', createdAtMs: T0 },
+    { id: `${ART}:a`, role: 'agent', text: 'Your live balances are as follows: 12.39675 SUI.', createdAtMs: T0 + 1 },
+  ];
+  const m = applyTurnArtifacts(hydrated, payload(), T0 + 60_000);
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+});
+
+test('server row that arrived first via chat_updated is reused instead of duplicated', () => {
+  const serverFirst: LiveChatMessage[] = [
+    { id: `${ART}:u`, role: 'user', text: 'check wallet balance', createdAtMs: T0 },
+    { id: `${ART}:a`, role: 'agent', text: 'Your live balances are as follows: 12.39675 SUI.', createdAtMs: T0 + 1 },
+  ];
+  let m = applyFinalInputTranscript(serverFirst, 'what is my balance?', T0 + 100);
+  m = applyTurnArtifacts(m, payload(), T0 + 900);
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+});
+
+test('two different voice commands still produce two turns', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'what is my balance?', T0);
+  m = applyTurnArtifacts(m, payload(), T0 + 1000);
+  m = applyFinalInputTranscript(m, 'send one sui to alice', T0 + 120_000);
+  m = applyTurnArtifacts(
+    m,
+    payload({
+      artifactId: 'art_zzz999',
+      userText: 'send one sui to alice',
+      reply: 'Who is alice?',
+      steps: [{ tool: 'send_asset', args: {}, result: '{}' }],
+    }),
+    T0 + 121_000
+  );
+  assert.deepEqual(counts(m), { user: 2, agent: 2 });
+});
+
+test('multiple workerPending spoken confirmations & orchestration updates coalesce into ONE bubble before turn_artifacts upgrades it', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'Analyze the Sui market for 7 days', T0, { ts: '2:49 PM' });
+  // Beat 1: Immediate spoken confirmation while worker is still running
+  m = applyFinalOutputTranscript(m, "Got it — I'm scanning live Sui DEX liquidity now.", T0 + 400, {
+    ts: '2:49 PM',
+    workerPending: true,
+  });
+  // Beat 2: Mid-flight orchestration update a few seconds later (even if clock minute rolled over)
+  m = applyFinalOutputTranscript(m, "I'm putting your 7-day scenario outlook together now.", T0 + 4000, {
+    ts: '2:50 PM',
+    workerPending: true,
+  });
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  assert.equal(m[1]?.text, "I'm putting your 7-day scenario outlook together now.");
+
+  // Beat 3: Worker finishes and upgrades the single bubble to `${artifactId}:a`
+  m = applyTurnArtifacts(
+    m,
+    {
+      artifactId: 'art_mkt_1',
+      userText: 'Analyze the Sui market for 7 days',
+      reply: 'Based on live market observations, SUI trades near $3.42 with balanced accumulation.',
+      steps: [{ tool: 'predict_market_outlook', args: {}, result: '{}' }],
+    },
+    T0 + 6000,
+    { ts: '2:50 PM' }
+  );
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  assert.equal(m[0]?.id, liveTurnUserId('art_mkt_1'));
+  assert.equal(m[1]?.id, liveTurnAgentId('art_mkt_1'));
+});
+
+test('sanitizeAgentDisplayText converts leaked raw MCP JSON & Sui gas errors into clean user messages', () => {
+  const leakedJson = JSON.stringify(
+    {
+      ok: false,
+      errorCode: 'INSUFFICIENT_IWALLET_BALANCE',
+      retryable: false,
+      error: 'Error launching NFT collection: Transaction resolution failed: InsufficientGas',
+      _mcp: {
+        server: 'iwallet-wallet-kiosk-launch-mcp',
+        tool: 'launch_nft_collection',
+        durationMs: 24441,
+      },
+    },
+    null,
+    2
+  );
+  const cleaned = sanitizeAgentDisplayText(leakedJson);
+  assert.equal(
+    cleaned,
+    'There was a problem trying to create your NFT collection. Please try again in a moment.'
+  );
+  assert.doesNotMatch(cleaned, /_mcp|InsufficientGas|errorCode|\{/);
+
+  // Normal natural prose passes through untouched
+  const normal = 'Your NFT collection "Car Racing Lagos" is live on Sui.';
+  assert.equal(sanitizeAgentDisplayText(normal), normal);
+});

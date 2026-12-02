@@ -25,6 +25,10 @@ const DEEPBOOK_KNOWN_SYMBOLS = new Set([
 export const SWAP_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'swap_coin',
+    agent: 'wallet',
+    risk: 'F',
+    legacy: true,
+    legacyCompound: true,
     description:
       'Swaps coins on DeepBook V3 (SUI, DEEP, DBUSDC/USDC, WAL, DBUSDT, DBTC) OR BondingCurveTunnel tokens using the user Agent iWallet (IIdentityV2) and a BN254 Groth16 ZK Proof.',
     schema: {
@@ -169,6 +173,8 @@ export const SWAP_COIN_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'buy_from_curve',
+    agent: 'launchpad',
+    risk: 'F',
     description:
       'Phase 1 (Reserve < 500 SUI): Buys tokens from a BondingCurveTunnel using constant-product pricing (x * y = k), withdrawing SUI directly from the user iWallet IIdentityV2 shared object via BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2<0x2::sui::SUI>`) and staging the bought tokens into `IIdentityV2.staged_balances: bag::Bag`. Automatically pulls tunnelObjectId and coinType from the database if omitted.',
     schema: {
@@ -228,6 +234,8 @@ export const SWAP_COIN_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'sell_to_curve',
+    agent: 'launchpad',
+    risk: 'F',
     description:
       'Phase 1 (Reserve < 500 SUI): Sells tokens back to a BondingCurveTunnel for SUI using constant-product pricing (x * y = k), withdrawing the tokens directly from the user iWallet IIdentityV2 `staged_balances: bag::Bag` via BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2<T>`) and staging the SUI payout back into `IIdentityV2.staged_balances: bag::Bag`. Automatically pulls tunnelObjectId and coinType from the database if omitted.',
     schema: {

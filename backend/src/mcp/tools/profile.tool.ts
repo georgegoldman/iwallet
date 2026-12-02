@@ -26,6 +26,8 @@ import { defineTool, asText, asError, type McpToolDefinition } from './types.js'
 export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_saved_objects',
+    agent: 'launchpad',
+    risk: 'R',
     readOnly: true,
     description:
       'Queries the database for all saved Object IDs (active AgentPolicy Seal, Launchpad Package ID, Cetus Config IDs, and all launched tokens with their BondingCurveTunnel IDs, CoinTypes, TreasuryCaps, and GraduationVault IDs).',
@@ -56,6 +58,8 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_token_market_feed',
+    agent: 'launchpad',
+    risk: 'R',
     readOnly: true,
     description:
       'Returns the live multi-agent bonding curve market feed for all launched tokens (or a specific tokenSymbol), including real-time SUI reserves, token supply reserves, spot price, 500 SUI Cetus graduation progress %, trade history, and copy-ready MCP call payloads.',
@@ -155,6 +159,8 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'save_object_id',
+    agent: 'launchpad',
+    risk: 'S',
     description:
       'Saves or updates an important Sui Object ID in the database (e.g., policy_object_id) so the agent can pull it automatically when needed.',
     schema: {
@@ -197,6 +203,9 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_wallet_balance',
+    agent: 'wallet',
+    risk: 'R',
+    legacy: true,
     readOnly: true,
     description:
       'Fetches the live on-chain balance of the connected user Agent iWallet (`IIdentityV2`) directly from the Sui blockchain.',
@@ -228,6 +237,8 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_my_profile',
+    agent: 'identity',
+    risk: 'R',
     readOnly: true,
     description:
       'Returns everything the platform knows about the connected user: Gmail owner identity, Agent iWallet (`IIdentityV2`), `.iwallet.sui` SuiNS subdomain, agent call name and pronunciation, active policy, live on-chain balances and recent transfers.',
@@ -281,6 +292,9 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_recent_transfers',
+    agent: 'wallet',
+    risk: 'R',
+    legacy: true,
     readOnly: true,
     description:
       'Lists the most recent SUI/USDC/token transfers sent or received by the agent iWallet, optionally filtered by an address or SuiNS identity.',
@@ -309,6 +323,8 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'set_agent_call_name',
+    agent: 'identity',
+    risk: 'S',
     description:
       'Updates how the user pronounces their unified agent & iWallet name (or claims one if not yet set). Unified names map 1-to-1 with <name>.iwallet.sui.',
     schema: {
@@ -341,6 +357,8 @@ export const PROFILE_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'check_agent_call_name_available',
+    agent: 'identity',
+    risk: 'R',
     readOnly: true,
     description:
       'Checks whether a unified Agent & iWallet name (<name>.iwallet.sui) is free both in database records and on-chain SuiNS Testnet.',

@@ -171,9 +171,7 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
 
     if (event.type === 'AGENT_TURN_CREATED') {
       const baseMs = event.createdAtMs || Date.now();
-      const displayTs =
-        event.displayTimestamp ||
-        new Date(baseMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const displayTs = event.displayTimestamp || new Date(baseMs).toISOString();
       const txOnlyReceipts = filterTxReceipts(event.receipts);
 
       let userNodeId: string | undefined;
@@ -252,9 +250,7 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
       }
     } else if (event.type === 'ZK_RECEIPT_CONFIRMED') {
       const nowMs = event.createdAtMs || Date.now();
-      const displayTs =
-        event.displayTimestamp ||
-        new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const displayTs = event.displayTimestamp || new Date(nowMs).toISOString();
       const receipts = filterTxReceipts([event.receipt]);
       const digests = extractReceiptDigests(receipts);
 

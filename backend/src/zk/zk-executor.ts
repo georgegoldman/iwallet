@@ -22,17 +22,34 @@ import {
   withdrawWithIWalletZkProof,
 } from '../iwallet_zk.js';
 import {
+  getNftCollectionByIdOrName,
+  getPlatformNftByIdOrName,
+  getPredictionMarketByIdOrQuery,
   getProtocolObjectId,
   recordTokenTrade,
+  recordVaultTransaction,
   saveLaunchedTokenToDb,
   updateTokenLastBoughtCoin,
 } from '../db.js';
+import { nftKioskServiceSingleton } from '../nft/nft-kiosk.service.js';
+import { predictionMarketServiceSingleton } from '../prediction/prediction.service.js';
 import { compileDynamicToken, resolveMemcoinPackageForObject } from '../index.js';
 import {
   prepareOrExecuteDeepBookLimitOrder,
   prepareOrExecuteDeepBookSwap,
 } from '../deepbook/deepbook.service.js';
-import { markZkIntentRedeemed, verifySignedZkIntentToken } from './zk-intent.js';
+import {
+  markZkBundleRedeemed,
+  markZkIntentRedeemed,
+  verifySignedZkBundleToken,
+  verifySignedZkIntentToken,
+} from './zk-intent.js';
+import {
+  prepareOrExecuteAtomicPtbBundle,
+  type AtomicPtbDeps,
+  type PtbClientLegProof,
+  type PtbLegSpec,
+} from '../orchestrator/ptb-assembler.js';
 
 export interface ClientProofSubmission {
   nonceHex: string;
@@ -160,6 +177,30 @@ export async function finalizeLaunchAndTunnelTx(params: {
       });
     }
 
+    const fundingSuiHuman = (Number(fundingAmount) / 1e9).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 6,
+    });
+    await recordVaultTransaction({
+      txDigest: tunnelResult.Transaction.digest,
+      identityId: effectiveIdentityId,
+      userAddress: currentUser()?.address || null,
+      userGmail: currentUser()?.gmail || null,
+      protocol: 'memcoin',
+      action: 'open_tunnel',
+      category: 'launchpad',
+      direction: 'OUT',
+      assetSymbol: 'SUI',
+      coinType: '0x2::sui::SUI',
+      amountRaw: fundingAmount,
+      amountFormatted: `${fundingSuiHuman} SUI`,
+      secondaryAssetSymbol: tokenSymbol,
+      secondaryCoinType: coinType,
+      counterpartyAddress: tunnelObjectId,
+      summary: `Opened ${tokenSymbol} (${tokenName}) bonding curve tunnel with ${fundingSuiHuman} SUI`,
+      metadata: { tunnelObjectId, treasuryCapId, publishDigest },
+    });
+
     return {
       publishDigest,
       tunnelDigest: tunnelResult.Transaction.digest,
@@ -224,6 +265,21 @@ export async function prepareOrExecuteLaunchAndTunnel(
     }
   }
   if (!treasuryCapId || !coinType) throw new Error('Failed to extract TreasuryCap');
+
+  await recordVaultTransaction({
+    txDigest: publishResult.Transaction.digest,
+    identityId: preflightPortfolio.identityId || policyObjectId,
+    userAddress: currentUser()?.address || null,
+    userGmail: currentUser()?.gmail || null,
+    protocol: 'memcoin',
+    action: 'publish_token',
+    category: 'launchpad',
+    direction: 'SELF',
+    assetSymbol: tokenSymbol,
+    coinType,
+    summary: `Published Move token package for ${tokenSymbol} (${tokenName})`,
+    metadata: { treasuryCapId, tokenName, tokenSymbol },
+  });
 
   const effectiveIdentityId = preflightPortfolio.identityId || policyObjectId;
   let effectiveClientProof = clientProof;
@@ -393,6 +449,30 @@ export async function prepareOrExecuteBuyFromCurve(
       // ignore telemetry error
     }
 
+    const buySuiHuman = (Number(amountMist) / 1e9).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 6,
+    });
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId,
+      userAddress: zkRes.agent.owner_address || currentUser()?.address || null,
+      userGmail: zkRes.agent.authorized_gmail || currentUser()?.gmail || null,
+      protocol: 'memcoin',
+      action: 'buy_curve',
+      category: 'launchpad',
+      direction: 'SWAP',
+      assetSymbol: 'SUI',
+      coinType: '0x2::sui::SUI',
+      amountRaw: amountMist,
+      amountFormatted: `${buySuiHuman} SUI`,
+      secondaryAssetSymbol: canonicalTokenMeta.symbol,
+      secondaryCoinType: canonicalCoinKey,
+      counterpartyAddress: tunnelObjectId,
+      summary: `Bought ${canonicalTokenMeta.symbol} from bonding curve for ${buySuiHuman} SUI`,
+      metadata: { tunnelObjectId, boughtTokenCoinId, agentName },
+    });
+
     return {
       digest: result.Transaction.digest,
       tunnelObjectId,
@@ -504,6 +584,35 @@ export async function prepareOrExecuteSellToCurve(
       // ignore telemetry error
     }
 
+    const sellMeta = await resolveIWalletCoinType(coinType).catch(() => ({
+      symbol: (coinType.split('::').pop() || 'TOKEN').toUpperCase(),
+      decimals: 9,
+      coinType,
+    }));
+    const sellHuman = (Number(zkRes.amountBase) / Math.pow(10, sellMeta.decimals)).toLocaleString(
+      'en-US',
+      { minimumFractionDigits: 2, maximumFractionDigits: 6 }
+    );
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId,
+      userAddress: zkRes.agent.owner_address || currentUser()?.address || null,
+      userGmail: zkRes.agent.authorized_gmail || currentUser()?.gmail || null,
+      protocol: 'memcoin',
+      action: 'sell_curve',
+      category: 'launchpad',
+      direction: 'SWAP',
+      assetSymbol: sellMeta.symbol,
+      coinType: sellMeta.coinType,
+      amountRaw: zkRes.amountBase,
+      amountFormatted: `${sellHuman} ${sellMeta.symbol}`,
+      secondaryAssetSymbol: 'SUI',
+      secondaryCoinType: '0x2::sui::SUI',
+      counterpartyAddress: tunnelObjectId,
+      summary: `Sold ${sellHuman} ${sellMeta.symbol} back to bonding curve for SUI`,
+      metadata: { tunnelObjectId, agentName },
+    });
+
     return {
       digest: result.Transaction.digest,
       tunnelObjectId,
@@ -516,16 +625,122 @@ export async function prepareOrExecuteSellToCurve(
   });
 }
 
+export interface BundleProofSubmissionItem extends ClientProofSubmission {
+  legIndex: number;
+}
+
 /**
- * Verifies a client-supplied Groth16 proof generated on the user's machine against its signed PendingZkIntent,
- * submits the sponsored Move transaction on Sui Testnet, and marks the intent redeemed.
+ * Verifies a client-supplied list of Groth16 proofs against a signed `SignedPendingZkBundle`,
+ * assembles and dry-runs ONE atomic cross-agent Sui PTB, submits it via Gas Station, and marks
+ * the bundle redeemed (single-use).
  */
-export async function executePendingZkIntentOnServer(params: {
-  intentToken: string;
-  nonceHex: string;
-  proofBytesHex: string;
-  publicInputsBytesHex: string;
+export async function executePendingZkBundleOnServer(params: {
+  bundleToken: string;
+  proofs: BundleProofSubmissionItem[];
+  dryRunBeforeExecute?: boolean;
+  deps?: AtomicPtbDeps;
 }) {
+  const caller = currentUser();
+  const expectedKeys = [caller?.gmail || '', caller?.address || '', caller?.agentId || ''].filter(
+    Boolean
+  );
+  const bundle = await verifySignedZkBundleToken(params.bundleToken, expectedKeys);
+
+  if (!Array.isArray(params.proofs)) {
+    throw new Error('Missing required client Groth16 proofs array for atomic PTB bundle.');
+  }
+  if (params.proofs.length !== bundle.proofRequests.length) {
+    throw new Error(
+      `Proof count mismatch for atomic PTB bundle: expected ${bundle.proofRequests.length}, received ${params.proofs.length}.`
+    );
+  }
+
+  const submittedByLeg = new Map<number, BundleProofSubmissionItem>();
+  for (const proof of params.proofs) {
+    if (
+      typeof proof?.legIndex !== 'number' ||
+      !proof?.nonceHex ||
+      !proof?.proofBytesHex ||
+      !proof?.publicInputsBytesHex
+    ) {
+      throw new Error(
+        'Each bundle proof item requires legIndex, nonceHex, proofBytesHex, and publicInputsBytesHex.'
+      );
+    }
+    if (submittedByLeg.has(proof.legIndex)) {
+      throw new Error(`Duplicate proof submitted for legIndex ${proof.legIndex}.`);
+    }
+    submittedByLeg.set(proof.legIndex, proof);
+  }
+
+  const mappedProofs: PtbClientLegProof[] = [];
+  for (const req of bundle.proofRequests) {
+    const match = submittedByLeg.get(req.legIndex);
+    if (!match) {
+      throw new Error(`Missing Groth16 proof for atomic PTB leg ${req.legIndex} (${req.description}).`);
+    }
+    if (match.nonceHex.trim().toLowerCase() !== req.nonceHex.trim().toLowerCase()) {
+      throw new Error(
+        `Nonce mismatch for atomic PTB leg ${req.legIndex} between signed bundle and submitted Groth16 proof.`
+      );
+    }
+    mappedProofs.push({
+      legIndex: req.legIndex,
+      nonceHex: match.nonceHex,
+      proofBytesHex: match.proofBytesHex,
+      publicInputsBytesHex: match.publicInputsBytesHex,
+    });
+  }
+
+  const execRes = await prepareOrExecuteAtomicPtbBundle({
+    legs: bundle.legs as unknown as PtbLegSpec[],
+    clientProofs: mappedProofs,
+    dryRunBeforeExecute: params.dryRunBeforeExecute ?? true,
+    deps: params.deps,
+  });
+
+  if (execRes.status !== 'CONFIRMED') {
+    throw new Error('Atomic PTB bundle unexpectedly requested proofs again after submission.');
+  }
+
+  markZkBundleRedeemed(bundle.bundleId, bundle.expiresAt);
+  return {
+    ok: true,
+    intentId: bundle.bundleId,
+    bundleId: bundle.bundleId,
+    action: 'atomic_ptb_bundle' as const,
+    toolName: 'atomic_ptb_bundle',
+    toolArgs: {
+      legs: bundle.legs,
+      legsSummary: bundle.legsSummary,
+    },
+    result: execRes,
+  };
+}
+
+/**
+ * Verifies a client-supplied Groth16 proof (or a multi-proof atomic PTB bundle) generated on the
+ * user's machine against its signed PendingZkIntent/PendingZkBundle, submits the sponsored Move
+ * transaction on Sui Testnet, and marks it redeemed.
+ */
+export async function executePendingZkIntentOnServer(
+  params:
+    | {
+        intentToken: string;
+        nonceHex: string;
+        proofBytesHex: string;
+        publicInputsBytesHex: string;
+      }
+    | {
+        bundleToken: string;
+        proofs: BundleProofSubmissionItem[];
+        dryRunBeforeExecute?: boolean;
+        deps?: AtomicPtbDeps;
+      }
+) {
+  if ('bundleToken' in params) {
+    return executePendingZkBundleOnServer(params);
+  }
   const caller = currentUser();
   const expectedKeys = [caller?.gmail || '', caller?.address || '', caller?.agentId || ''].filter(
     Boolean
@@ -663,17 +878,206 @@ export async function executePendingZkIntentOnServer(params: {
       })) as Record<string, any>;
       break;
     }
+    case 'purchase_kiosk_nft': {
+      if (!caller) {
+        throw new Error('Authenticated user context required to execute NFT Kiosk purchase.');
+      }
+      const p = intent.actionPayload || {};
+      const nftId = String(p.nftId || '').trim();
+      const nft = await getPlatformNftByIdOrName(nftId);
+      if (!nft) {
+        throw new Error(`Listed NFT "${nftId}" is no longer available.`);
+      }
+      const coll = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
+      const priceMist = BigInt(p.priceMist || nft.listed_price_mist || '0');
+      const royaltyMist = BigInt(p.royaltyMist || '0');
+      toolArgs = {
+        nftRef: nft.nft_id,
+        name: nft.name,
+        priceSui: Number(priceMist) / 1e9,
+      };
+      result = (await nftKioskServiceSingleton.finalizeKioskPurchase(
+        caller,
+        nft,
+        coll,
+        priceMist,
+        royaltyMist,
+        clientProof
+      )) as Record<string, any>;
+      break;
+    }
+    case 'mint_paid_nft': {
+      if (!caller) {
+        throw new Error('Authenticated user context required to execute paid NFT mint.');
+      }
+      const p = intent.actionPayload || {};
+      const mintInput = (p.input && typeof p.input === 'object' ? p.input : {}) as Record<string, any>;
+      toolArgs = {
+        collectionRef: p.collectionId || mintInput.collectionRef,
+        name: mintInput.name,
+        quantity: mintInput.quantity || 1,
+      };
+      result = (await nftKioskServiceSingleton.mintNft(
+        caller,
+        {
+          collectionRef: String(p.collectionId || mintInput.collectionRef || ''),
+          name: mintInput.name,
+          description: mintInput.description,
+          imageUrl: mintInput.imageUrl,
+          projectUrl: mintInput.projectUrl,
+          tier: mintInput.tier,
+          attributes: mintInput.attributes,
+          quantity: mintInput.quantity,
+          lockInKiosk: mintInput.lockInKiosk,
+          placeInKiosk: mintInput.placeInKiosk,
+          recipientAddress: mintInput.recipientAddress,
+        },
+        clientProof
+      )) as Record<string, any>;
+      break;
+    }
+    case 'nft_gas_share': {
+      if (!caller) {
+        throw new Error('Authenticated user context required to execute NFT action.');
+      }
+      const p = intent.actionPayload || {};
+      const method = String(p.method || '').trim();
+      const methodInput = (p.input && typeof p.input === 'object' ? p.input : {}) as Record<string, any>;
+      const lockedMist = BigInt(String(p.vaultGasShareMist || intent.amountBase || '0'));
+      const gasProofCtx = {
+        proof: clientProof,
+        ...(lockedMist > 0n ? { lockedVaultGasShareMist: lockedMist } : {}),
+      };
+      toolArgs = methodInput;
+      if (method === 'launchCollection') {
+        result = (await nftKioskServiceSingleton.launchCollection(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'updateCollection') {
+        result = (await nftKioskServiceSingleton.updateCollection(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'mintNft') {
+        result = (await nftKioskServiceSingleton.mintNft(
+          caller,
+          methodInput as any,
+          undefined,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'manageKioskCustody') {
+        result = (await nftKioskServiceSingleton.manageKioskCustody(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'manipulateNft') {
+        result = (await nftKioskServiceSingleton.manipulateNft(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'executeNftAction') {
+        result = (await nftKioskServiceSingleton.executeNftAction(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'listNftInKiosk') {
+        result = (await nftKioskServiceSingleton.listNftInKiosk(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'delistNftFromKiosk') {
+        result = (await nftKioskServiceSingleton.delistNftFromKiosk(
+          caller,
+          String(methodInput.nftRef || ''),
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'withdrawProfits') {
+        result = (await nftKioskServiceSingleton.withdrawProfits(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'transferNft') {
+        result = (await nftKioskServiceSingleton.transferNft(
+          caller,
+          String(methodInput.nftRef || ''),
+          String(methodInput.recipientAddress || ''),
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'burnNft') {
+        result = (await nftKioskServiceSingleton.burnNft(
+          caller,
+          String(methodInput.nftRef || ''),
+          gasProofCtx
+        )) as Record<string, any>;
+      } else {
+        throw new Error(`Unsupported nft_gas_share resume method: ${method || 'unknown'}`);
+      }
+      break;
+    }
+    case 'prediction_buy_shares': {
+      if (!caller) {
+        throw new Error('Authenticated user context required to execute prediction market bet.');
+      }
+      const p = intent.actionPayload || {};
+      const marketId = String(p.marketId || '').trim();
+      const market = await getPredictionMarketByIdOrQuery(marketId);
+      if (!market) {
+        throw new Error(`Prediction market "${marketId}" was not found.`);
+      }
+      const outcomeIndex = Number(p.outcomeIndex ?? 0);
+      const stakeMist = BigInt(String(p.stakeMist || intent.amountBase || '0'));
+      const minSharesOut = BigInt(String(p.minSharesOut || '1'));
+      toolArgs = {
+        marketRef: marketId,
+        outcome: outcomeIndex,
+        amountSui: Number(stakeMist) / 1e9,
+      };
+      result = (await predictionMarketServiceSingleton.finalizeBuyShares(
+        caller,
+        market,
+        outcomeIndex,
+        stakeMist,
+        minSharesOut,
+        clientProof
+      )) as Record<string, any>;
+      break;
+    }
     default:
       throw new Error(`Unsupported ZK intent action: ${String(intent.action)}`);
   }
 
   markZkIntentRedeemed(intent.intentId, intent.expiresAt);
+  const nftGasMethodToTool: Record<string, string> = {
+    launchCollection: 'launch_nft_collection',
+    updateCollection: 'update_nft_collection',
+    mintNft: 'mint_nft',
+    manageKioskCustody: 'lock_or_place_nft_in_kiosk',
+    manipulateNft: 'manipulate_nft',
+    executeNftAction: 'execute_nft_action',
+    listNftInKiosk: 'list_nft_in_kiosk',
+    delistNftFromKiosk: 'delist_nft_from_kiosk',
+    withdrawProfits: 'withdraw_kiosk_profits',
+    transferNft: 'transfer_nft',
+    burnNft: 'burn_nft',
+  };
   const canonicalToolName =
     intent.action === 'deepbook_swap'
       ? 'swap_on_deepbook'
       : intent.action === 'deepbook_limit_order'
         ? 'place_deepbook_limit_order'
-        : intent.action;
+        : intent.action === 'mint_paid_nft'
+          ? 'mint_nft'
+          : intent.action === 'nft_gas_share'
+            ? nftGasMethodToTool[String(intent.actionPayload?.method || '')] || 'launch_nft_collection'
+            : intent.action;
   return {
     ok: true,
     intentId: intent.intentId,

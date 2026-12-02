@@ -16,6 +16,7 @@ import {
 import {
   listAllActiveVaultIdentities,
   recordAssetTransferIfMissing,
+  recordVaultTransaction,
   type ActiveVaultIdentityDescriptor,
 } from '../db.js';
 import { fetchRealtimeSuiPrice } from '../price/sui-price.js';
@@ -372,6 +373,7 @@ export interface VaultEventListenerDeps {
   resolveCoinMetaFn?: typeof resolveIWalletCoinType;
   readSnapshotFn?: (identityId: string) => Promise<PublicVaultBalanceSnapshot | null>;
   recordTransferFn?: typeof recordAssetTransferIfMissing;
+  recordVaultTxFn?: typeof recordVaultTransaction;
   stageIncomingFn?: typeof stageVaultIncomingAssetsByIdentityId;
   listIncomingBalancesFn?: typeof listAllOwnerIncomingBalances;
   listActiveVaultsFn?: typeof listAllActiveVaultIdentities;
@@ -646,7 +648,7 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
         const div = Math.pow(10, meta.decimals || (meta.symbol === 'USDC' ? 6 : 9));
         amountFormatted = `${(Number(rawBig) / div).toLocaleString('en-US', {
           minimumFractionDigits: 2,
-          maximumFractionDigits: 4,
+          maximumFractionDigits: 6,
         })} ${meta.symbol}`;
       }
     }
@@ -700,6 +702,75 @@ export class VaultEventListenerService implements OnModuleInit, OnModuleDestroy 
       ) {
         this.nudgeVaultStaging(parsed.counterparty, 'cross_vault_transfer');
       }
+    }
+
+    // Adjustment 2B: Idempotently upsert observed on-chain Move events into `vault_transactions`
+    const vaultTxFn =
+      this.deps.recordVaultTxFn ?? (!this.deps.recordTransferFn ? recordVaultTransaction : null);
+    if (vaultTxFn && parsed.txDigest) {
+      const known = this.knownVaults.get(parsed.identityId.toLowerCase());
+      const mapped =
+        parsed.moveEventName === 'VaultDepositEvent'
+          ? {
+              protocol: 'iwallet' as const,
+              action: 'receive',
+              category: 'transfer' as const,
+              direction: 'IN' as const,
+              summary: `On-chain deposit of ${amountFormatted || parsed.amountRaw || 'assets'}`,
+            }
+          : parsed.moveEventName === 'AgentExecutionEvent'
+            ? {
+                protocol: 'iwallet' as const,
+                action: 'send',
+                category: 'transfer' as const,
+                direction: 'OUT' as const,
+                summary: `On-chain ZK agent transfer of ${amountFormatted || parsed.amountRaw || 'assets'}`,
+              }
+            : parsed.moveEventName === 'OwnerWithdrawEvent'
+              ? {
+                  protocol: 'iwallet' as const,
+                  action: 'owner_sweep',
+                  category: 'transfer' as const,
+                  direction: 'OUT' as const,
+                  summary: `On-chain Passkey owner withdrawal of ${amountFormatted || parsed.amountRaw || 'assets'}`,
+                }
+              : parsed.moveEventName === 'PolicyUpdatedEvent' ||
+                  parsed.moveEventName === 'CoinPolicyUpdatedEvent'
+                ? {
+                    protocol: 'policy' as const,
+                    action: 'update_policy',
+                    category: 'policy' as const,
+                    direction: 'SELF' as const,
+                    summary: `On-chain ${symbol || 'SUI'} policy budget updated`,
+                  }
+                : {
+                    protocol: 'iwallet' as const,
+                    action: 'create_vault',
+                    category: 'account' as const,
+                    direction: 'SELF' as const,
+                    summary: `Created IIdentityV2 vault ${parsed.identityId.slice(0, 10)}...`,
+                  };
+      await vaultTxFn({
+        txDigest: parsed.txDigest,
+        identityId: parsed.identityId,
+        userAddress: known?.userAddress || parsed.sender || null,
+        userGmail: known?.authorizedGmail || null,
+        protocol: mapped.protocol,
+        action: mapped.action,
+        category: mapped.category,
+        direction: mapped.direction,
+        assetSymbol: symbol,
+        coinType: resolvedCoinType,
+        amountRaw: parsed.amountRaw || parsed.budgetCapRaw || null,
+        amountFormatted,
+        counterpartyAddress: parsed.counterparty || parsed.sender || null,
+        summary: mapped.summary,
+        metadata: {
+          moveEventName: parsed.moveEventName,
+          checkpoint: parsed.checkpoint,
+          source: 'vault_event_listener',
+        },
+      }).catch(() => {});
     }
 
     // Adjustment 3: Read fresh canonical on-chain bag & incoming snapshot + live SUI USD price

@@ -1,7 +1,12 @@
 import { TRANSFER_COIN_TOOLS } from './transfer-coin.tool.js';
 import { SWAP_COIN_TOOLS } from './swap-coin.tool.js';
 import { DEEPBOOK_TOOLS } from './deepbook.tool.js';
-import { MINT_NFT_TOOLS } from './mint-nft.tool.js';
+import { SPOT_AGGREGATOR_TOOLS } from './spot-aggregator.tool.js';
+import { PERPS_TOOLS } from './perps.tool.js';
+import { YIELD_LP_TOOLS } from './yield.tool.js';
+import { PREDICTION_TOOLS } from './prediction.tool.js';
+import { TOKEN_REGISTRY_TOOLS } from './token-registry.tool.js';
+import { MINT_NFT_TOOLS, NFT_KIOSK_TOOLS } from './mint-nft.tool.js';
 import { IWALLET_TOOLS } from './iwallet.tool.js';
 import { LAUNCHPAD_TOOLS } from './launchpad.tool.js';
 import { MEMORY_TOOLS } from './memory.tool.js';
@@ -16,7 +21,13 @@ export {
   TRANSFER_COIN_TOOLS,
   SWAP_COIN_TOOLS,
   DEEPBOOK_TOOLS,
+  SPOT_AGGREGATOR_TOOLS,
+  PERPS_TOOLS,
+  YIELD_LP_TOOLS,
+  PREDICTION_TOOLS,
+  TOKEN_REGISTRY_TOOLS,
   MINT_NFT_TOOLS,
+  NFT_KIOSK_TOOLS,
   IWALLET_TOOLS,
   LAUNCHPAD_TOOLS,
   MEMORY_TOOLS,
@@ -27,14 +38,21 @@ export {
 };
 
 /**
- * Complete registry of tools exposed by the iWallet MCP Server.
- * Matches the architecture diagram:
- *   voice -> mcp -> tools [ transfer coin, swap coin, mint nft, iwallet, launchpad, memory, profile, price, market-intel, market-research ]
+ * Complete canonical tool registry federated across Layer 4's 4 Domain-Grouped MCP Servers:
+ *   1. `spot-perps` (`iwallet-spot-perps-mcp`): Spot Aggregator + DeepBook CLOB + Perps/Leverage
+ *   2. `yield-lp` (`iwallet-yield-lp-mcp`): STEAMM, Turbos, Momentum, Kriya, FlowX, Magma/Ferra, afSUI
+ *   3. `prediction` (`iwallet-prediction-mcp`): Sui Move prediction-protocol markets & ZK settlement
+ *   4. `wallet-kiosk-launch` (`iwallet-wallet-kiosk-launch-mcp`): Wallet, Coin<T> Registry, SuiNS, Policy, Memory, Launchpad & Generic Move 2024 NFTs/Kiosk
  */
 export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...TRANSFER_COIN_TOOLS,
   ...SWAP_COIN_TOOLS,
   ...DEEPBOOK_TOOLS,
+  ...SPOT_AGGREGATOR_TOOLS,
+  ...PERPS_TOOLS,
+  ...YIELD_LP_TOOLS,
+  ...PREDICTION_TOOLS,
+  ...TOKEN_REGISTRY_TOOLS,
   ...MINT_NFT_TOOLS,
   ...IWALLET_TOOLS,
   ...LAUNCHPAD_TOOLS,

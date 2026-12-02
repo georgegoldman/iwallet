@@ -15,12 +15,22 @@ import type {
 import OnChainEChartsLineCard, {
   type EChartsLineChartSpecClient,
 } from './OnChainEChartsLineCard';
+import NftArtStudioCard from './NftArtStudioCard';
+import type { NftArtStudioPayloadClient } from '../lib/dicebearCatalog';
 import { splitTextWithHighlights } from '../lib/chatSearch';
+import { sanitizeAgentDisplayText } from '../lib/sanitizeDisplayText';
 import {
   computeCenteredScrollTop,
   scrollContainerToTop,
   type AdaptiveScrollHandle,
 } from '../lib/chatScroll';
+import {
+  formatDayDivider,
+  formatMessageDateTime,
+  formatTooltipFullDateTime,
+  msUntilNextLocalMidnight,
+  type DayDividerDescriptor,
+} from '../lib/chatTimestamps';
 
 export interface SpatialConversationStageHandle {
   jumpToTurn: (turnKey: string) => boolean;
@@ -28,11 +38,13 @@ export interface SpatialConversationStageHandle {
 
 export interface SpatialTurnMessage {
   id?: string;
+  createdAtMs?: number;
   role: 'user' | 'agent';
   text: string;
   timestamp?: string;
   receipts?: any[];
   charts?: EChartsLineChartSpecClient[];
+  nftArtStudio?: NftArtStudioPayloadClient;
   workerTrace?: LiveWorkerTraceSummary;
   animateReveal?: boolean;
 }
@@ -61,10 +73,13 @@ export interface SpatialConversationStageProps {
   isSearchOpen?: boolean;
   viewingHistoricalWindow?: boolean;
   onReturnToLatest?: () => void;
+  onCancelLiveTurn?: () => void;
+  onDispatchPrompt?: (prompt: string) => void;
   renderTurnReceipts?: (
     receipts: any[],
     turnKey?: string,
-    isSearchFocused?: boolean
+    isSearchFocused?: boolean,
+    turnCreatedAtMs?: number
   ) => React.ReactNode;
   renderActiveOverlayCards?: () => React.ReactNode;
 }
@@ -88,15 +103,15 @@ const LiveElapsedClock = React.memo(function LiveElapsedClock({
 });
 
 export function formatTurnClockTime(date: Date = new Date()): string {
-  return date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatMessageDateTime(date.getTime());
 }
+
+export { sanitizeAgentDisplayText };
 
 export function cleanSpatialProse(raw: string): string {
   if (!raw) return '';
-  return raw
+  const safe = sanitizeAgentDisplayText(raw);
+  return safe
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^[ \t]*[-*]\s+/gm, '• ')
@@ -245,6 +260,96 @@ function ProgressiveSpelledText({
   );
 }
 
+const SpatialDayDivider = React.memo(function SpatialDayDivider({
+  divider,
+  isMobile,
+  registerDivider,
+}: {
+  divider: DayDividerDescriptor;
+  isMobile: boolean;
+  registerDivider?: (key: string, el: HTMLDivElement | null, desc: DayDividerDescriptor) => void;
+}) {
+  return (
+    <div
+      ref={(el) => registerDivider?.(divider.key, el, divider)}
+      role="separator"
+      aria-label={divider.label}
+      data-day-divider="true"
+      data-day-key={divider.key}
+      style={{
+        width: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: isMobile ? 10 : 14,
+        margin: isMobile ? '4px 0 2px' : '6px 0 4px',
+        userSelect: 'none',
+      }}
+    >
+      <div
+        style={{
+          flex: 1,
+          height: 1,
+          background: divider.isToday
+            ? 'linear-gradient(90deg, transparent 0%, rgba(253, 186, 116, 0.34) 100%)'
+            : 'linear-gradient(90deg, transparent 0%, rgba(255, 247, 237, 0.16) 100%)',
+        }}
+      />
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: isMobile ? '3px 10px' : '4px 12px',
+          borderRadius: 999,
+          fontSize: isMobile ? 10 : 10.5,
+          fontFamily: 'monospace',
+          fontWeight: divider.isToday ? 600 : 500,
+          letterSpacing: '0.09em',
+          textTransform: 'uppercase',
+          whiteSpace: 'nowrap',
+          background: divider.isToday
+            ? 'rgba(255, 148, 41, 0.16)'
+            : 'rgba(18, 9, 4, 0.42)',
+          border: divider.isToday
+            ? '1px solid rgba(253, 186, 116, 0.42)'
+            : '1px solid rgba(255, 247, 237, 0.14)',
+          color: divider.isToday
+            ? '#fed7aa'
+            : divider.isYesterday
+              ? 'rgba(255, 247, 237, 0.8)'
+              : 'rgba(255, 247, 237, 0.66)',
+          boxShadow: divider.isToday ? '0 2px 14px rgba(255, 138, 43, 0.16)' : undefined,
+        }}
+      >
+        {divider.isToday && (
+          <span
+            aria-hidden="true"
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              background: '#fbbf24',
+              boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+              flexShrink: 0,
+            }}
+          />
+        )}
+        <span>{divider.label}</span>
+      </span>
+      <div
+        style={{
+          flex: 1,
+          height: 1,
+          background: divider.isToday
+            ? 'linear-gradient(90deg, rgba(253, 186, 116, 0.34) 0%, transparent 100%)'
+            : 'linear-gradient(90deg, rgba(255, 247, 237, 0.16) 0%, transparent 100%)',
+        }}
+      />
+    </div>
+  );
+});
+
 interface SpatialTurnRowProps {
   msg: SpatialTurnMessage;
   turnKey: string;
@@ -257,10 +362,12 @@ interface SpatialTurnRowProps {
   highlightQuery: string;
   registerNode: (turnKey: string, el: HTMLDivElement | null) => void;
   onTickScroll: () => void;
+  onDispatchPrompt?: (prompt: string) => void;
   renderTurnReceipts?: (
     receipts: any[],
     turnKey?: string,
-    isSearchFocused?: boolean
+    isSearchFocused?: boolean,
+    turnCreatedAtMs?: number
   ) => React.ReactNode;
 }
 
@@ -276,22 +383,30 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   highlightQuery,
   registerNode,
   onTickScroll,
+  onDispatchPrompt,
   renderTurnReceipts,
 }: SpatialTurnRowProps) {
   const [isHovered, setIsHovered] = useState(false);
   const [isTapped, setIsTapped] = useState(false);
 
   const isUser = msg.role === 'user';
-  const timeLabel = msg.timestamp || 'EARLIER';
+  const timeLabel = formatMessageDateTime(msg.createdAtMs, msg.timestamp);
+  const fullTimeTooltip = formatTooltipFullDateTime(msg.createdAtMs, msg.timestamp);
   const isTimestampVisible = isHovered || isTapped || isActiveSearchTurn;
 
   const renderedReceipts =
     !isUser && Array.isArray(msg.receipts) && msg.receipts.length > 0 && renderTurnReceipts
-      ? renderTurnReceipts(msg.receipts, turnKey, isActiveSearchTurn)
+      ? renderTurnReceipts(msg.receipts, turnKey, isActiveSearchTurn, msg.createdAtMs)
       : null;
 
   const turnCharts =
     !isUser && Array.isArray(msg.charts) && msg.charts.length > 0 ? msg.charts : null;
+
+  const turnArtStudio =
+    !isUser && msg.nftArtStudio && msg.nftArtStudio.kind === 'nft_art_studio'
+      ? msg.nftArtStudio
+      : null;
+  const hasWideWidget = Boolean(turnCharts || turnArtStudio);
 
   const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -314,24 +429,24 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
       data-turn-key={turnKey}
       ref={(el) => registerNode(turnKey, el)}
       onPointerEnter={(e) => {
-        if (e.pointerType === 'mouse') setIsHovered(true);
+        if (e.pointerType !== 'touch') setIsHovered(true);
       }}
       onPointerLeave={(e) => {
-        if (e.pointerType === 'mouse') setIsHovered(false);
+        if (e.pointerType !== 'touch') setIsHovered(false);
       }}
       onClick={handleTap}
       style={{
         alignSelf: isUser ? 'flex-end' : 'flex-start',
-        maxWidth: turnCharts
+        maxWidth: hasWideWidget
           ? isMobile
             ? '98%'
-            : '84%'
+            : '86%'
           : isMobile
             ? '88%'
             : isUser
               ? '50%'
               : '56%',
-        width: turnCharts ? '100%' : undefined,
+        width: hasWideWidget ? '100%' : undefined,
         display: 'flex',
         flexDirection: 'column',
         alignItems: isUser ? 'flex-end' : 'flex-start',
@@ -403,6 +518,25 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         )}
       </div>
 
+      {turnArtStudio && (
+        <div
+          data-interactive-chart="true"
+          style={{
+            width: '100%',
+            maxWidth: 780,
+            marginTop: 8,
+            cursor: 'default',
+          }}
+        >
+          <NftArtStudioCard
+            variant="inline"
+            initialPayload={turnArtStudio}
+            isMobile={isMobile}
+            onDispatchPrompt={onDispatchPrompt}
+          />
+        </div>
+      )}
+
       {turnCharts && (
         <div
           data-interactive-chart="true"
@@ -472,20 +606,23 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
 
       <div
         aria-hidden={!isTimestampVisible}
+        title={fullTimeTooltip}
         style={{
           fontSize: 10,
           fontFamily: 'monospace',
-          letterSpacing: '0.1em',
-          color: isUser ? 'rgba(255, 247, 237, 0.48)' : 'rgba(253, 186, 116, 0.68)',
+          letterSpacing: '0.08em',
+          color: isUser ? 'rgba(255, 247, 237, 0.72)' : 'rgba(253, 186, 116, 0.88)',
           textTransform: 'uppercase',
           opacity: isTimestampVisible ? 1 : 0,
-          maxHeight: isTimestampVisible ? 18 : 0,
+          maxHeight: isTimestampVisible ? 22 : 0,
           marginTop: isTimestampVisible ? 1 : -4,
           transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
           overflow: 'hidden',
+          lineHeight: 1.35,
           transition:
             'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
-          pointerEvents: 'none',
+          pointerEvents: isTimestampVisible ? 'auto' : 'none',
+          userSelect: 'none',
         }}
       >
         {timeLabel}
@@ -521,6 +658,8 @@ const SpatialConversationStage = React.memo(
         isSearchOpen = false,
         viewingHistoricalWindow = false,
         onReturnToLatest,
+        onCancelLiveTurn,
+        onDispatchPrompt,
         renderTurnReceipts,
         renderActiveOverlayCards,
       },
@@ -529,6 +668,8 @@ const SpatialConversationStage = React.memo(
       const scrollRef = useRef<HTMLDivElement | null>(null);
       const overlayAnchorRef = useRef<HTMLDivElement | null>(null);
       const turnNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+      const dayDividersRef = useRef<Map<string, DayDividerDescriptor>>(new Map());
+      const stickySyncRafRef = useRef<number | null>(null);
       const activeScrollAnimRef = useRef<AdaptiveScrollHandle | null>(null);
       const lastImmediateJumpRef = useRef<{ turnKey: string; atMs: number } | null>(null);
       const userScrolledUpRef = useRef(false);
@@ -540,6 +681,31 @@ const SpatialConversationStage = React.memo(
       const [tappedTurnKey, setTappedTurnKey] = useState<string | null>(null);
       const [pulsingTurnKey, setPulsingTurnKey] = useState<string | null>(null);
       const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+      const [stickyDivider, setStickyDivider] = useState<DayDividerDescriptor | null>(null);
+      // Track client local "now" and roll over automatically at local midnight
+      // (and on wake/tab focus) so "Today" / "Yesterday" dividers stay accurate.
+      const [nowMs, setNowMs] = useState<number | null>(null);
+
+      useEffect(() => {
+        let midnightTimer: ReturnType<typeof setTimeout> | null = null;
+        const syncNowAndSchedule = () => {
+          const current = Date.now();
+          setNowMs(current);
+          if (midnightTimer) clearTimeout(midnightTimer);
+          midnightTimer = setTimeout(syncNowAndSchedule, msUntilNextLocalMidnight(current));
+        };
+        syncNowAndSchedule();
+        const handleVisibilityChange = () => {
+          if (document.visibilityState === 'visible') {
+            syncNowAndSchedule();
+          }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+          if (midnightTimer) clearTimeout(midnightTimer);
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+      }, []);
 
       // Progressive chat history windowing: mount latest 60 turns initially on mobile (120 desktop)
       // and transparently expand upward as the user scrolls or jumps to an older search match.
@@ -585,6 +751,56 @@ const SpatialConversationStage = React.memo(
           turnNodesRef.current.delete(turnKey);
         }
       }, []);
+
+      const registerDayDivider = useCallback(
+        (key: string, el: HTMLDivElement | null, desc: DayDividerDescriptor) => {
+          if (el) {
+            dayDividersRef.current.set(key, desc);
+          } else {
+            dayDividersRef.current.delete(key);
+          }
+        },
+        []
+      );
+
+      const syncStickyDivider = useCallback(() => {
+        const container = scrollRef.current;
+        if (!container) {
+          setStickyDivider((prev) => (prev === null ? prev : null));
+          return;
+        }
+        const containerRect = container.getBoundingClientRect();
+        // Desktop top mask fades the top 42px; hand off to floating pill once inline divider enters fade zone
+        const threshold = containerRect.top + (isMobile ? 10 : 30);
+        const nodes = container.querySelectorAll<HTMLDivElement>('[data-day-divider="true"]');
+        let activeDesc: DayDividerDescriptor | null = null;
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i]!;
+          const top = el.getBoundingClientRect().top;
+          if (top < threshold) {
+            const key = el.dataset.dayKey || '';
+            const desc = key ? dayDividersRef.current.get(key) || null : null;
+            if (desc) activeDesc = desc;
+          } else {
+            break;
+          }
+        }
+        setStickyDivider((prev) => {
+          if (prev === null && activeDesc === null) return prev;
+          if (prev && activeDesc && prev.key === activeDesc.key && prev.label === activeDesc.label) {
+            return prev;
+          }
+          return activeDesc;
+        });
+      }, [isMobile]);
+
+      const scheduleStickyDividerSync = useCallback(() => {
+        if (stickySyncRafRef.current !== null) return;
+        stickySyncRafRef.current = requestAnimationFrame(() => {
+          stickySyncRafRef.current = null;
+          syncStickyDivider();
+        });
+      }, [syncStickyDivider]);
 
       const executeJumpToTurn = useCallback((turnKey: string): boolean => {
         const container = scrollRef.current;
@@ -687,6 +903,10 @@ const SpatialConversationStage = React.memo(
         cancelAnimationFrame(pendingScrollRafRef.current);
         pendingScrollRafRef.current = null;
       }
+      if (stickySyncRafRef.current !== null) {
+        cancelAnimationFrame(stickySyncRafRef.current);
+        stickySyncRafRef.current = null;
+      }
       if (pulseTimerRef.current) {
         clearTimeout(pulseTimerRef.current);
         pulseTimerRef.current = null;
@@ -735,9 +955,18 @@ const SpatialConversationStage = React.memo(
         return;
       }
       el.scrollTo({ top: el.scrollHeight, behavior: initialHydration ? 'auto' : 'smooth' });
+      scheduleStickyDividerSync();
     });
     return () => cancelAnimationFrame(raf);
-  }, [messages.length, hasOverlayCards, isMobile, isSearchOpen, viewingHistoricalWindow, messages]);
+  }, [
+    messages.length,
+    hasOverlayCards,
+    isMobile,
+    isSearchOpen,
+    viewingHistoricalWindow,
+    messages,
+    scheduleStickyDividerSync,
+  ]);
 
   // Fallback jump-to-turn when a target mounts asynchronously (e.g. expanded progressive window or archive DAG window)
   useEffect(() => {
@@ -768,6 +997,7 @@ const SpatialConversationStage = React.memo(
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    scheduleStickyDividerSync();
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     userScrolledUpRef.current = distFromBottom > 95;
     const shouldShowBtn = distFromBottom > 180;
@@ -782,6 +1012,27 @@ const SpatialConversationStage = React.memo(
       setVisibleCount((prev) => Math.min(messages.length, prev + 60));
     }
   };
+
+  useEffect(() => {
+    if (!isStageActive) {
+      setStickyDivider(null);
+      return;
+    }
+    scheduleStickyDividerSync();
+    const timer = setTimeout(scheduleStickyDividerSync, 220);
+    window.addEventListener('resize', scheduleStickyDividerSync);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', scheduleStickyDividerSync);
+    };
+  }, [
+    isStageActive,
+    messages.length,
+    visibleStartIndex,
+    nowMs,
+    isMobile,
+    scheduleStickyDividerSync,
+  ]);
 
   const handleJumpToLatest = useCallback(() => {
     userScrolledUpRef.current = false;
@@ -809,7 +1060,9 @@ const SpatialConversationStage = React.memo(
   }, [viewingHistoricalWindow, onReturnToLatest]);
 
   const cleanAgentLabel = (agentDisplayName || 'iWallet AI').replace(/^@+/, '').toUpperCase();
-  const liveClockLabel = formatTurnClockTime();
+  const effectiveNowMs = nowMs ?? Date.now();
+  const todayDivider = nowMs !== null ? formatDayDivider(nowMs, null, nowMs) : null;
+  const liveClockLabel = nowMs !== null ? formatTurnClockTime() : '';
 
   const showLiveUserTurn = Boolean(liveTranscript.trim());
 
@@ -817,6 +1070,15 @@ const SpatialConversationStage = React.memo(
   const hasActiveProgress = Boolean(liveProgressRun && liveProgressRun.steps.length > 0);
   // NEVER suppress active thinking/worker telemetry when a spoken preamble exists
   const showThinkingTurn = aiState === 'thinking' || hasActiveProgress;
+  const hasLiveTurn = showLiveUserTurn || showThinkingTurn || showStreamingAgentTurn;
+  const lastPersistedDividerKey =
+    visibleMessages.length > 0 && nowMs !== null
+      ? formatDayDivider(
+          visibleMessages[visibleMessages.length - 1]?.createdAtMs,
+          visibleMessages[visibleMessages.length - 1]?.timestamp,
+          effectiveNowMs
+        ).key
+      : null;
 
   return (
     <div
@@ -888,8 +1150,42 @@ const SpatialConversationStage = React.memo(
             boxSizing: 'border-box',
             pointerEvents: 'none',
             zIndex: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 10,
           }}
         >
+          {todayDivider && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 12px',
+                borderRadius: 999,
+                background: 'rgba(255, 148, 41, 0.14)',
+                border: '1px solid rgba(253, 186, 116, 0.34)',
+                color: '#fed7aa',
+                fontSize: 10.5,
+                fontFamily: 'monospace',
+                letterSpacing: '0.09em',
+                textTransform: 'uppercase',
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#fbbf24',
+                  boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+                }}
+              />
+              <span>{todayDivider.label}</span>
+            </span>
+          )}
           <div
             style={{
               fontSize: 13,
@@ -904,6 +1200,71 @@ const SpatialConversationStage = React.memo(
                 ? 'Voice mode is temporarily unavailable — type below anytime'
                 : "Tap the mic or type below whenever you're ready"}
           </div>
+        </div>
+      )}
+
+      {/* Floating Sticky Date Pill (sits above desktop top-fade mask when active day divider scrolls off-screen) */}
+      {isStageActive && stickyDivider && (
+        <div
+          aria-live="polite"
+          data-sticky-day-pill="true"
+          data-day-key={stickyDivider.key}
+          style={{
+            position: 'absolute',
+            top: isMobile ? 6 : 10,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 14,
+            pointerEvents: 'none',
+            userSelect: 'none',
+          }}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: isMobile ? '3.5px 11px' : '4px 13px',
+              borderRadius: 999,
+              fontSize: isMobile ? 10 : 10.5,
+              fontFamily: 'monospace',
+              fontWeight: stickyDivider.isToday ? 600 : 500,
+              letterSpacing: '0.09em',
+              textTransform: 'uppercase',
+              whiteSpace: 'nowrap',
+              background: stickyDivider.isToday
+                ? 'rgba(26, 12, 4, 0.88)'
+                : 'rgba(18, 9, 4, 0.84)',
+              border: stickyDivider.isToday
+                ? '1px solid rgba(253, 186, 116, 0.48)'
+                : '1px solid rgba(255, 247, 237, 0.2)',
+              color: stickyDivider.isToday
+                ? '#fed7aa'
+                : stickyDivider.isYesterday
+                  ? 'rgba(255, 247, 237, 0.88)'
+                  : 'rgba(255, 247, 237, 0.78)',
+              backdropFilter: isMobile ? 'none' : 'blur(14px)',
+              WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
+              boxShadow: stickyDivider.isToday
+                ? '0 4px 18px rgba(0, 0, 0, 0.36), 0 0 14px rgba(255, 138, 43, 0.18)'
+                : '0 4px 16px rgba(0, 0, 0, 0.34)',
+            }}
+          >
+            {stickyDivider.isToday && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#fbbf24',
+                  boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+                  flexShrink: 0,
+                }}
+              />
+            )}
+            <span>{stickyDivider.label}</span>
+          </span>
         </div>
       )}
 
@@ -978,35 +1339,62 @@ const SpatialConversationStage = React.memo(
             </div>
           )}
 
-          {visibleMessages.map((msg, localIdx) => {
-            const idx = visibleStartIndex + localIdx;
-            const turnKey = msg.id || `${msg.role}-${idx}`;
-            const isActiveSearchTurn = Boolean(activeJumpTurnKey && activeJumpTurnKey === turnKey);
-            const isSearchMatchTurn = Boolean(matchedTurnKeys && matchedTurnKeys.has(turnKey));
-            const isLatestAgentMsg =
-              msg.role !== 'user' &&
-              idx === messages.length - 1 &&
-              !showStreamingAgentTurn &&
-              Boolean(msg.animateReveal);
+          {(() => {
+            let previousDividerKey: string | null = null;
+            return visibleMessages.map((msg, localIdx) => {
+              const idx = visibleStartIndex + localIdx;
+              const turnKey = msg.id || `${msg.role}-${idx}`;
+              const isActiveSearchTurn = Boolean(activeJumpTurnKey && activeJumpTurnKey === turnKey);
+              const isSearchMatchTurn = Boolean(matchedTurnKeys && matchedTurnKeys.has(turnKey));
+              const isLatestAgentMsg =
+                msg.role !== 'user' &&
+                idx === messages.length - 1 &&
+                !showStreamingAgentTurn &&
+                Boolean(msg.animateReveal);
 
-            return (
-              <SpatialTurnRow
-                key={turnKey}
-                msg={msg}
-                turnKey={turnKey}
-                isMobile={isMobile}
-                cleanAgentLabel={cleanAgentLabel}
-                isLatestAgentMsg={isLatestAgentMsg}
-                isActiveSearchTurn={isActiveSearchTurn}
-                isSearchMatchTurn={isSearchMatchTurn}
-                isPulsingTurn={pulsingTurnKey === turnKey}
-                highlightQuery={isSearchMatchTurn || isActiveSearchTurn ? searchQuery : ''}
-                registerNode={registerTurnNode}
-                onTickScroll={scheduleInstantScrollToBottom}
-                renderTurnReceipts={renderTurnReceipts}
-              />
-            );
-          })}
+              const divider =
+                nowMs !== null
+                  ? formatDayDivider(msg.createdAtMs, msg.timestamp, effectiveNowMs)
+                  : null;
+              const showDivider = Boolean(divider && divider.key !== previousDividerKey);
+              if (divider) previousDividerKey = divider.key;
+
+              return (
+                <React.Fragment key={turnKey}>
+                  {showDivider && divider && (
+                    <SpatialDayDivider
+                      divider={divider}
+                      isMobile={isMobile}
+                      registerDivider={registerDayDivider}
+                    />
+                  )}
+                  <SpatialTurnRow
+                    msg={msg}
+                    turnKey={turnKey}
+                    isMobile={isMobile}
+                    cleanAgentLabel={cleanAgentLabel}
+                    isLatestAgentMsg={isLatestAgentMsg}
+                    isActiveSearchTurn={isActiveSearchTurn}
+                    isSearchMatchTurn={isSearchMatchTurn}
+                    isPulsingTurn={pulsingTurnKey === turnKey}
+                    highlightQuery={isSearchMatchTurn || isActiveSearchTurn ? searchQuery : ''}
+                    registerNode={registerTurnNode}
+                    onTickScroll={scheduleInstantScrollToBottom}
+                    onDispatchPrompt={onDispatchPrompt}
+                    renderTurnReceipts={renderTurnReceipts}
+                  />
+                </React.Fragment>
+              );
+            });
+          })()}
+
+          {hasLiveTurn && todayDivider && lastPersistedDividerKey !== todayDivider.key && (
+            <SpatialDayDivider
+              divider={todayDivider}
+              isMobile={isMobile}
+              registerDivider={registerDayDivider}
+            />
+          )}
 
           {/* LIVE USER SPOKEN WORDS ON THE RIGHT END (Shown only once actual words are spoken) */}
           {showLiveUserTurn && (() => {
@@ -1016,10 +1404,10 @@ const SpatialConversationStage = React.memo(
             return (
               <div
                 onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') setHoveredTurnKey(liveUserKey);
+                  if (e.pointerType !== 'touch') setHoveredTurnKey(liveUserKey);
                 }}
                 onPointerLeave={(e) => {
-                  if (e.pointerType === 'mouse') {
+                  if (e.pointerType !== 'touch') {
                     setHoveredTurnKey((prev) => (prev === liveUserKey ? null : prev));
                   }
                 }}
@@ -1063,26 +1451,30 @@ const SpatialConversationStage = React.memo(
                   {cleanSpatialProse(liveTranscript)}
                 </div>
 
-                <div
-                  aria-hidden={!isTimestampVisible}
-                  style={{
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.1em',
-                    color: 'rgba(255, 247, 237, 0.5)',
-                    textTransform: 'uppercase',
-                    opacity: isTimestampVisible ? 1 : 0,
-                    maxHeight: isTimestampVisible ? 18 : 0,
-                    marginTop: isTimestampVisible ? 1 : -4,
-                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
-                    overflow: 'hidden',
-                    transition:
-                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  {liveClockLabel}
-                </div>
+                {liveClockLabel && (
+                  <div
+                    aria-hidden={!isTimestampVisible}
+                    style={{
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      letterSpacing: '0.08em',
+                      color: 'rgba(255, 247, 237, 0.72)',
+                      textTransform: 'uppercase',
+                      opacity: isTimestampVisible ? 1 : 0,
+                      maxHeight: isTimestampVisible ? 22 : 0,
+                      marginTop: isTimestampVisible ? 1 : -4,
+                      transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                      overflow: 'hidden',
+                      lineHeight: 1.35,
+                      transition:
+                        'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                      pointerEvents: 'none',
+                      userSelect: 'none',
+                    }}
+                  >
+                    {liveClockLabel}
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -1092,16 +1484,14 @@ const SpatialConversationStage = React.memo(
             const thinkingKey = '__live_thinking__';
             const isTimestampVisible =
               hoveredTurnKey === thinkingKey || tappedTurnKey === thinkingKey;
-            const activeWorkerTitle = liveProgressRun?.workerLabel
-              ? `ORCHESTRATOR → ${liveProgressRun.workerLabel.toUpperCase()}`
-              : cleanAgentLabel;
+            const activeWorkerTitle = cleanAgentLabel;
             return (
               <div
                 onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') setHoveredTurnKey(thinkingKey);
+                  if (e.pointerType !== 'touch') setHoveredTurnKey(thinkingKey);
                 }}
                 onPointerLeave={(e) => {
-                  if (e.pointerType === 'mouse') {
+                  if (e.pointerType !== 'touch') {
                     setHoveredTurnKey((prev) => (prev === thinkingKey ? null : prev));
                   }
                 }}
@@ -1157,6 +1547,26 @@ const SpatialConversationStage = React.memo(
                   >
                     <LiveElapsedClock startedAtMs={liveProgressRun?.startedAtMs} />
                   </span>
+                  {onCancelLiveTurn &&
+                    liveProgressRun?.steps.some((s) => s.cancellable && s.status === 'running') && (
+                      <button
+                        type="button"
+                        onClick={onCancelLiveTurn}
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          border: '1px solid rgba(251, 113, 133, 0.55)',
+                          background: 'rgba(225, 29, 72, 0.22)',
+                          color: '#ffe4e6',
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          letterSpacing: '0.04em',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ✕ Cancel
+                      </button>
+                    )}
                 </div>
                 <div
                   style={{
@@ -1249,26 +1659,30 @@ const SpatialConversationStage = React.memo(
                     </div>
                   )}
                 </div>
-                <div
-                  aria-hidden={!isTimestampVisible}
-                  style={{
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.1em',
-                    color: 'rgba(253, 186, 116, 0.68)',
-                    textTransform: 'uppercase',
-                    opacity: isTimestampVisible ? 1 : 0,
-                    maxHeight: isTimestampVisible ? 18 : 0,
-                    marginTop: isTimestampVisible ? 1 : -4,
-                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
-                    overflow: 'hidden',
-                    transition:
-                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  {liveClockLabel}
-                </div>
+                {liveClockLabel && (
+                  <div
+                    aria-hidden={!isTimestampVisible}
+                    style={{
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      letterSpacing: '0.08em',
+                      color: 'rgba(253, 186, 116, 0.88)',
+                      textTransform: 'uppercase',
+                      opacity: isTimestampVisible ? 1 : 0,
+                      maxHeight: isTimestampVisible ? 22 : 0,
+                      marginTop: isTimestampVisible ? 1 : -4,
+                      transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                      overflow: 'hidden',
+                      lineHeight: 1.35,
+                      transition:
+                        'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                      pointerEvents: 'none',
+                      userSelect: 'none',
+                    }}
+                  >
+                    {liveClockLabel}
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -1281,10 +1695,10 @@ const SpatialConversationStage = React.memo(
             return (
               <div
                 onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') setHoveredTurnKey(streamingKey);
+                  if (e.pointerType !== 'touch') setHoveredTurnKey(streamingKey);
                 }}
                 onPointerLeave={(e) => {
-                  if (e.pointerType === 'mouse') {
+                  if (e.pointerType !== 'touch') {
                     setHoveredTurnKey((prev) => (prev === streamingKey ? null : prev));
                   }
                 }}
@@ -1333,26 +1747,30 @@ const SpatialConversationStage = React.memo(
                     onTick={scheduleInstantScrollToBottom}
                   />
                 </div>
-                <div
-                  aria-hidden={!isTimestampVisible}
-                  style={{
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.1em',
-                    color: 'rgba(253, 186, 116, 0.68)',
-                    textTransform: 'uppercase',
-                    opacity: isTimestampVisible ? 1 : 0,
-                    maxHeight: isTimestampVisible ? 18 : 0,
-                    marginTop: isTimestampVisible ? 1 : -4,
-                    transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
-                    overflow: 'hidden',
-                    transition:
-                      'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  {liveClockLabel}
-                </div>
+                {liveClockLabel && (
+                  <div
+                    aria-hidden={!isTimestampVisible}
+                    style={{
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      letterSpacing: '0.08em',
+                      color: 'rgba(253, 186, 116, 0.88)',
+                      textTransform: 'uppercase',
+                      opacity: isTimestampVisible ? 1 : 0,
+                      maxHeight: isTimestampVisible ? 22 : 0,
+                      marginTop: isTimestampVisible ? 1 : -4,
+                      transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
+                      overflow: 'hidden',
+                      lineHeight: 1.35,
+                      transition:
+                        'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
+                      pointerEvents: 'none',
+                      userSelect: 'none',
+                    }}
+                  >
+                    {liveClockLabel}
+                  </div>
+                )}
               </div>
             );
           })()}

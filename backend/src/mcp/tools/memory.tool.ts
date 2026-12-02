@@ -20,6 +20,8 @@ import { defineTool, asText, asError, type McpToolDefinition } from './types.js'
 export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'remember_user_fact',
+    agent: 'memory',
+    risk: 'S',
     description:
       'Saves a personalized fact (contact alias, preference, trading rule, profile detail, goal, or Sui object bookmark) strictly into this Agent -> User SQL fact store, and optionally embeds a semantic understanding note into pgvector.',
     schema: {
@@ -93,6 +95,8 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'recall_agent_memory',
+    agent: 'memory',
+    risk: 'R',
     readOnly: true,
     description:
       'Searches this Agent -> User personal memory across BOTH the pgvector semantic understanding store (embedding similarity) AND the relational SQL fact store.',
@@ -151,6 +155,8 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'list_user_facts',
+    agent: 'memory',
+    risk: 'R',
     readOnly: true,
     description:
       'Lists all structured SQL facts currently stored exclusively for this Agent -> User pair (contacts, preferences, trading rules, goals, bookmarks).',
@@ -199,6 +205,8 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'forget_user_memory',
+    agent: 'memory',
+    risk: 'S',
     description:
       'Deletes a specific SQL fact (by factKey or factId) and/or semantic vector memory (by semanticId) from this Agent -> User memory when the user asks to forget or remove outdated info.',
     schema: {
@@ -242,6 +250,8 @@ export const MEMORY_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'update_voice_persona',
+    agent: 'memory',
+    risk: 'S',
     description:
       'Updates this user\'s personal Gemini Live voice timbre (masculine or feminine voice), diction/delivery style, English accent, or custom speaking persona instructions.',
     schema: {

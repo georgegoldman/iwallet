@@ -1,7 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import {
+  isExplicitExternalSuiDomain,
   resolvePlatformRecipient,
+  resolveTransferRecipient,
+  shortSuiAddress,
   type PlatformRecipientResolution,
+  type SuiNSResolveResultLike,
 } from '../../suins_match.js';
 import { type AuthUser } from '../../auth/user-context.js';
 import {
@@ -10,10 +15,11 @@ import {
   allowlistIWalletRecipient,
   findIWalletAgentStrict,
 } from '../../index.js';
+import { prepareIWalletOwnerDirectSend } from '../../account/account-lifecycle.js';
 import { getLatestPolicyFromDb } from '../../db.js';
 import { resolveAgentMemoryScope } from '../../memory/memory.scope.js';
 import { listAgentFactsFromDb } from '../../memory/memory.store.js';
-import { extractTargetFromFactValue } from '../../agent/context-engine.js';
+import { extractTargetFromFactValue } from '../../agent/entity-extract.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
 export const transferCoinSchema = {
@@ -21,13 +27,13 @@ export const transferCoinSchema = {
     .string()
     .optional()
     .describe(
-      'Recipient `@username` (e.g. "@david"), bare platform username (e.g. "david"), `.iwallet.sui` / `.sui` SuiNS domain (e.g. "david.iwallet.sui"), `0x...` Sui address, or "MY_WALLET"'
+      'Recipient `@username` (e.g. "@david"), bare platform username (e.g. "david"), `.iwallet.sui` domain, explicit external `.sui` SuiNS domain (e.g. "alice.sui"), external or on-platform `0x...` Sui address, or saved contact alias (e.g. "my brother", "my slush wallet")'
     ),
   asset: z
     .string()
     .default('SUI')
     .describe(
-      'Asset to send: "SUI", "USDC", a launched token symbol (e.g. "GOLDMAN", "PEPE"), or a full Move coinType string'
+      'Asset to send: "SUI", "USDC", "DBUSDC", "DEEP", a launched token symbol (e.g. "GOLDMAN", "PEPE"), or a full Move coinType string'
     ),
   amount: z
     .union([z.number(), z.string()])
@@ -43,7 +49,7 @@ export const transferCoinSchema = {
     .boolean()
     .default(false)
     .describe(
-      'Required only when a recipient label is ambiguous / fuzzy-matched ("Did you mean D-A-V-I-D?"). Exact on-chain matches (@david / david.iwallet.sui / 0x...) execute autonomously inside the user Passkey guardrails.'
+      'Set true after the user confirms a fuzzy platform match OR confirms an external off-platform `0x...` / `.sui` transfer preview. Exact on-platform `@username` / `.iwallet.sui` matches execute autonomously inside Passkey guardrails.'
     ),
   agentName: z
     .string()
@@ -58,15 +64,88 @@ export const transferCoinSchema = {
     ),
 };
 
+export const passkeyDirectSendSchema = {
+  recipientAddress: z
+    .string()
+    .describe(
+      'Destination `@username`, `.iwallet.sui`, explicit external `.sui` domain, external/on-platform `0x...` Sui address, or saved contact alias'
+    ),
+  asset: z
+    .string()
+    .default('SUI')
+    .describe('Asset to send: "SUI", "USDC", "DBUSDC", "DEEP", launched token symbol, or Move coinType'),
+  amount: z
+    .union([z.number(), z.string()])
+    .optional()
+    .describe('Human-readable amount (e.g. 5 for 5 SUI, or "ALL" / "MAX")'),
+  amountRaw: z.string().optional().describe('Optional exact raw base units'),
+  sendAll: z.boolean().optional().describe('Set true to send 100% of the held balance of this asset'),
+};
+
+const serverConfirmedTransferAls = new AsyncLocalStorage<boolean>();
+
+/**
+ * Marks the current async execution as having received an explicit server-verified user confirmation
+ * (deterministic "yes" / Confirm card / Orchestrator `user_decision(confirm)`). Never exposed to any LLM tool schema.
+ */
+export function runWithServerConfirmedTransfer<T>(fn: () => T): T {
+  return serverConfirmedTransferAls.run(true, fn);
+}
+
+export function isServerConfirmedTransferActive(): boolean {
+  return serverConfirmedTransferAls.getStore() === true;
+}
+
 export interface TransferToolDeps {
   resolveRecipient?: (raw: string) => Promise<PlatformRecipientResolution>;
+  resolveExternalSuiNS?: (domain: string) => Promise<SuiNSResolveResultLike | null>;
+  inspectAddressFn?: (address: string) => Promise<{
+    address: string;
+    isIWalletVault: boolean;
+    agentName: string | null;
+  }>;
   lookupContactAlias?: (raw: string, user: AuthUser) => Promise<string | null>;
   sendAssetFn?: typeof sendAgentAsset;
   findAgentFn?: typeof findIWalletAgentStrict;
   getLatestPolicyFn?: typeof getLatestPolicyFromDb;
+  /**
+   * Internal server-only authorization flag for external off-platform transfers.
+   * NEVER exposed in the MCP/Zod tool schema so an LLM cannot bypass external confirmation.
+   */
+  serverAuthorizedExternal?: boolean;
+  prepareOwnerDirectSendFn?: typeof prepareIWalletOwnerDirectSend;
 }
 
-async function resolveContactAliasFromMemoryDb(
+const PERSONAL_WALLET_ALIAS_SLUGS = [
+  'my_wallet',
+  'slush_wallet',
+  'slush',
+  'personal_wallet',
+  'external_wallet',
+  'traditional_wallet',
+  'my_slush',
+  'my_slush_wallet',
+  'my_personal_wallet',
+  'my_external_wallet',
+];
+
+function isSelfWalletPlaceholder(raw: string): boolean {
+  const clean = raw.trim().toLowerCase().replace(/^@+/, '');
+  return (
+    !clean ||
+    clean === 'my_wallet' ||
+    clean === 'my wallet' ||
+    clean === 'user' ||
+    clean === 'me' ||
+    clean === 'myself' ||
+    clean === 'my personal wallet' ||
+    clean === 'my external wallet' ||
+    clean === 'my traditional wallet' ||
+    clean === 'my slush wallet'
+  );
+}
+
+export async function resolveContactAliasFromMemoryDb(
   rawRecipient: string,
   user: AuthUser
 ): Promise<string | null> {
@@ -82,18 +161,35 @@ async function resolveContactAliasFromMemoryDb(
 
   try {
     const scope = await resolveAgentMemoryScope(user);
-    const contacts = await listAgentFactsFromDb(scope, { category: 'contact', limit: 40 });
-    for (const f of contacts) {
+    const [contacts, prefs] = await Promise.all([
+      listAgentFactsFromDb(scope, { category: 'contact', limit: 40 }),
+      listAgentFactsFromDb(scope, { category: 'preference', limit: 20 }),
+    ]);
+    const allFacts = [...contacts, ...prefs];
+    for (const f of allFacts) {
       const keySlug = (f.factKey.includes(':') ? f.factKey.split(':').slice(1).join(':') : f.factKey)
         .toLowerCase()
         .replace(/^my_/, '')
         .trim();
-      if (keySlug === normalized) {
-        return extractTargetFromFactValue(f.factValue);
+      if (keySlug === normalized || keySlug === `${normalized}_wallet`) {
+        const extracted = extractTargetFromFactValue(f.factValue);
+        if (extracted) return extracted;
       }
     }
   } catch {
     // Ignore DB/schema lookup errors and fall back to standard on-chain resolution
+  }
+  return null;
+}
+
+async function resolveSavedPersonalWalletAlias(
+  user: AuthUser,
+  lookupAlias?: (raw: string, user: AuthUser) => Promise<string | null>
+): Promise<string | null> {
+  const fn = lookupAlias ?? resolveContactAliasFromMemoryDb;
+  for (const slug of PERSONAL_WALLET_ALIAS_SLUGS) {
+    const hit = await fn(slug, user).catch(() => null);
+    if (hit) return hit;
   }
   return null;
 }
@@ -114,86 +210,160 @@ export async function executeTransferCoin(
     const findAgent = deps?.findAgentFn ?? findIWalletAgentStrict;
     const activeIWallet = await findAgent(user.address || user.agentId || user.gmail);
     const resolvedAgentName = activeIWallet?.name || undefined;
+    const selfVaultId = activeIWallet?.identity_id || user.agentId || null;
 
-    let resolvedRecipient = recipientAddress ? recipientAddress.trim() : '';
-    let resolvedSuinsName: string | undefined;
+    let rawInput = recipientAddress ? recipientAddress.trim() : '';
+    if (!rawInput) {
+      throw new Error(
+        'RECIPIENT_REQUIRED: Specify the destination @username, .iwallet.sui name, external .sui domain, or 0x... Sui address before sending.'
+      );
+    }
+    const aliasLookup =
+      deps?.lookupContactAlias ??
+      (deps?.resolveRecipient ? undefined : resolveContactAliasFromMemoryDb);
 
+    // Never silently send "MY_WALLET" to the domain-bound browser passkeyAddress;
+    // look up a saved external/personal wallet alias in memory or ask for an address.
+    if (isSelfWalletPlaceholder(rawInput)) {
+      const savedPersonal = await resolveSavedPersonalWalletAlias(user, aliasLookup);
+      if (!savedPersonal) {
+        throw new Error(
+          'RECIPIENT_REQUIRED: Specify the destination 0x... Sui address, external .sui domain, or @username you want to send to — or save your external wallet once (e.g. "Remember my Slush wallet is 0x...") or use Settings -> Vault -> Send Assets.'
+        );
+      }
+      rawInput = savedPersonal;
+    }
+
+    const amountDisplay =
+      amount !== undefined && String(amount).trim() !== ''
+        ? String(amount).trim()
+        : amountRaw
+        ? `${amountRaw} base units`
+        : '';
+    const assetDisplay = String(asset || 'SUI').toUpperCase();
+    const amountPhrase = amountDisplay ? `${amountDisplay} ${assetDisplay}` : assetDisplay;
+
+    const resolveUnified = (candidate: string) =>
+      resolveTransferRecipient(candidate, {
+        selfVaultId,
+        resolvePlatformFn: deps?.resolveRecipient,
+        resolveExternalSuiNSFn: deps?.resolveExternalSuiNS,
+        inspectAddressFn: deps?.inspectAddressFn,
+      });
+
+    let resolution = await resolveUnified(rawInput);
+
+    // If not an exact match and not an explicit hex/external domain, try resolving a saved contact alias
     if (
-      !resolvedRecipient ||
-      resolvedRecipient.toUpperCase() === 'MY_WALLET' ||
-      resolvedRecipient.toUpperCase() === 'USER' ||
-      resolvedRecipient.toUpperCase() === 'ME'
+      resolution.status !== 'platform_exact' &&
+      resolution.status !== 'address' &&
+      resolution.status !== 'external_suins' &&
+      !rawInput.startsWith('0x') &&
+      !isExplicitExternalSuiDomain(rawInput) &&
+      aliasLookup
     ) {
-      resolvedRecipient = user.address || activeIWallet?.owner_address || '';
-    }
-    if (!resolvedRecipient) {
-      throw new Error('Missing recipient @username, .iwallet.sui domain, or 0x... Sui address.');
-    }
-
-    if (!resolvedRecipient.startsWith('0x')) {
-      const resolveRecip = deps?.resolveRecipient ?? ((raw: string) => resolvePlatformRecipient(raw));
-      const aliasLookup =
-        deps?.lookupContactAlias ??
-        (deps?.resolveRecipient ? undefined : resolveContactAliasFromMemoryDb);
-
-      let resolution = await resolveRecip(resolvedRecipient);
-      if (resolution.status !== 'exact_onchain' && aliasLookup) {
-        const aliasTarget = await aliasLookup(resolvedRecipient, user);
-        if (aliasTarget) {
-          if (aliasTarget.startsWith('0x')) {
-            resolvedRecipient = aliasTarget;
-          } else {
-            resolution = await resolveRecip(aliasTarget);
-          }
-        }
-      }
-
-      if (!resolvedRecipient.startsWith('0x')) {
-        const amountDisplay =
-          amount !== undefined && String(amount).trim() !== ''
-            ? String(amount).trim()
-            : amountRaw
-            ? `${amountRaw} base units`
-            : '';
-        const assetDisplay = String(asset || 'SUI').toUpperCase();
-        const amountPhrase = amountDisplay ? `${amountDisplay} ${assetDisplay}` : assetDisplay;
-
-        if (resolution.status === 'not_found') {
-          throw new Error(
-            `SUBDOMAIN_NOT_FOUND: Platform user "@${resolution.label || resolvedRecipient}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Nothing was sent and no transaction or ZK proof was prepared. Type @ in the chat composer to view available on-chain users.`
-          );
-        }
-
-        if (resolution.status === 'fuzzy_onchain') {
-          const best = resolution.suggestions[0];
-          const spelled = best.spelled;
-          return asText({
-            status: 'NEEDS_CONFIRMATION',
-            sent: false,
-            exactMatch: false,
-            heard: resolvedRecipient,
-            handle: `@${best.label}`,
-            domain: best.name,
-            targetAddress: best.address,
-            spelledLetters: spelled.spelledDash,
-            spelledSpeech: spelled.spelledSpeech,
-            asset: assetDisplay,
-            amount: amountDisplay || undefined,
-            suggestions: resolution.suggestions.map((m) => ({
-              handle: `@${m.label}`,
-              name: m.name,
-              spelled: m.spelled.spelledDash,
-              address: m.address,
-              score: m.score,
-            })),
-            instruction: `Nothing was sent. "${resolution.candidateDomain}" is not registered on-chain, but the closest on-chain user is "@${best.label}" (${best.name}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask: "I couldn't find ${resolution.candidateDomain} on-chain. Did you mean ${spelled.spelledDash} (@${best.label} — ${best.name}) to send ${amountPhrase}?" Wait for explicit confirmation, then call send_asset with recipientAddress="${best.name}" and confirmed=true.`,
-          });
-        }
-
-        resolvedRecipient = resolution.targetAddress;
-        resolvedSuinsName = resolution.domain;
+      const aliasTarget = await aliasLookup(rawInput, user);
+      if (aliasTarget) {
+        resolution = await resolveUnified(aliasTarget);
       }
     }
+
+    if (resolution.status === 'invalid_address') {
+      throw new Error(`INVALID_RECIPIENT_ADDRESS: ${resolution.message}`);
+    }
+
+    if (resolution.status === 'not_found') {
+      if (resolution.reason === 'external_suins_not_found') {
+        throw new Error(
+          `EXTERNAL_SUINS_NOT_FOUND: External SuiNS domain "${resolution.candidateDomain}" is not registered on Sui Testnet. Double-check the spelling or paste the recipient's 0x... Sui address.`
+        );
+      }
+      throw new Error(
+        `SUBDOMAIN_NOT_FOUND: Platform user "@${resolution.label || rawInput}" (${resolution.candidateDomain}) is not registered on-chain on iWallet yet. Nothing was sent and no transaction or ZK proof was prepared. Type @ in the chat composer to view available on-chain users, or paste an external 0x... Sui address or explicit .sui domain.`
+      );
+    }
+
+    if (resolution.status === 'platform_fuzzy') {
+      const best = resolution.suggestions[0];
+      const spelled = best.spelled;
+      return asText({
+        status: 'NEEDS_CONFIRMATION',
+        sent: false,
+        exactMatch: false,
+        isExternal: false,
+        recipientType: 'platform_fuzzy',
+        heard: rawInput,
+        handle: `@${best.label}`,
+        domain: best.name,
+        targetAddress: best.address,
+        shortAddress: best.address ? shortSuiAddress(best.address) : undefined,
+        spelledLetters: spelled.spelledDash,
+        spelledSpeech: spelled.spelledSpeech,
+        asset: assetDisplay,
+        amount: amountDisplay || undefined,
+        suggestions: resolution.suggestions.map((m) => ({
+          handle: `@${m.label}`,
+          name: m.name,
+          spelled: m.spelled.spelledDash,
+          address: m.address,
+          score: m.score,
+        })),
+        instruction: `Nothing was sent. "${resolution.candidateDomain}" is not registered on-chain, but the closest on-chain user is "@${best.label}" (${best.name}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask: "I couldn't find ${resolution.candidateDomain} on-chain. Did you mean ${spelled.spelledDash} (@${best.label} — ${best.name}) to send ${amountPhrase}?" Wait for explicit confirmation, then call send_asset with recipientAddress="${best.name}" and confirmed=true.`,
+      });
+    }
+
+    // External off-platform addresses & external .sui domains require BOTH `confirmed` AND
+    // server-side authorization (`serverAuthorizedExternal` or `runWithServerConfirmedTransfer`)
+    // so an LLM hallucinating `confirmed: true` can NEVER bypass the confirmation card.
+    const externalServerAuthorized = Boolean(
+      confirmed && (deps?.serverAuthorizedExternal === true || isServerConfirmedTransferActive())
+    );
+
+    if (resolution.status === 'address' && resolution.isExternal && !externalServerAuthorized) {
+      return asText({
+        status: 'NEEDS_CONFIRMATION',
+        sent: false,
+        exactMatch: true,
+        isExternal: true,
+        recipientType: 'external_address',
+        heard: rawInput,
+        handle: 'External Sui Wallet',
+        domain: resolution.targetAddress,
+        targetAddress: resolution.targetAddress,
+        shortAddress: resolution.shortAddress,
+        spelledLetters: '',
+        spelledSpeech: '',
+        asset: assetDisplay,
+        amount: amountDisplay || undefined,
+        instruction: `Nothing was sent yet. Ask the user to confirm sending ${amountPhrase} to external Sui address ${resolution.shortAddress} by tapping Confirm on screen or replying "yes".`,
+      });
+    }
+
+    if (resolution.status === 'external_suins' && resolution.isExternal && !externalServerAuthorized) {
+      return asText({
+        status: 'NEEDS_CONFIRMATION',
+        sent: false,
+        exactMatch: true,
+        isExternal: true,
+        recipientType: 'external_suins',
+        heard: rawInput,
+        handle: resolution.domain,
+        domain: resolution.domain,
+        targetAddress: resolution.targetAddress,
+        shortAddress: resolution.shortAddress,
+        spelledLetters: '',
+        spelledSpeech: '',
+        asset: assetDisplay,
+        amount: amountDisplay || undefined,
+        instruction: `Nothing was sent yet. "${resolution.domain}" resolves on public SuiNS to external Sui wallet ${resolution.shortAddress}. Ask the user to confirm sending ${amountPhrase} to ${resolution.domain} (${resolution.shortAddress}) by tapping Confirm on screen or replying "yes".`,
+      });
+    }
+
+    const resolvedRecipient = resolution.targetAddress;
+    const resolvedSuinsName =
+      resolution.status === 'platform_exact' || resolution.status === 'external_suins'
+        ? resolution.domain
+        : undefined;
 
     const getPolicy = deps?.getLatestPolicyFn ?? getLatestPolicyFromDb;
     const resolvedPolicyId =
@@ -210,31 +380,161 @@ export async function executeTransferCoin(
       policyObjectId: resolvedPolicyId,
       enforcePolicy,
     });
-    return asText(result);
+    return asText({
+      ...(result && typeof result === 'object' ? result : { result }),
+      isExternal: resolution.isExternal,
+      recipientType: resolution.recipientType,
+      recipientDisplay: resolution.displayLabel,
+    });
   } catch (error) {
     return asError('Error sending asset with iWallet ZK proof', error);
+  }
+}
+
+export async function executePreparePasskeyDirectSend(
+  {
+    recipientAddress,
+    asset,
+    amount,
+    amountRaw,
+    sendAll,
+  }: z.infer<z.ZodObject<typeof passkeyDirectSendSchema>>,
+  user: AuthUser,
+  deps?: TransferToolDeps
+) {
+  try {
+    let target = String(recipientAddress || '').trim();
+    const aliasLookup = deps?.lookupContactAlias ?? resolveContactAliasFromMemoryDb;
+    if (isSelfWalletPlaceholder(target)) {
+      const savedPersonal = await resolveSavedPersonalWalletAlias(user, aliasLookup);
+      if (!savedPersonal) {
+        throw new Error(
+          'RECIPIENT_REQUIRED: Specify the destination 0x... Sui address, external .sui domain, or @username for the Passkey direct transfer.'
+        );
+      }
+      target = savedPersonal;
+    } else if (
+      !/^0x/i.test(target) &&
+      !target.toLowerCase().endsWith('.sui') &&
+      !target.startsWith('@')
+    ) {
+      const aliasHit = await aliasLookup(target, user).catch(() => null);
+      if (aliasHit) target = aliasHit;
+    }
+
+    const prepareFn = deps?.prepareOwnerDirectSendFn ?? prepareIWalletOwnerDirectSend;
+    const prepared = await prepareFn({
+      recipientAddress: target,
+      asset: asset || 'SUI',
+      amount,
+      amountRaw,
+      sendAll,
+    });
+
+    const destText = prepared.recipientDomain
+      ? `${prepared.recipientDomain} (${prepared.shortAddress})`
+      : prepared.shortAddress;
+
+    return asText({
+      status: 'REQUIRES_PASSKEY_DIRECT_SEND',
+      sent: false,
+      pendingOwnerSend: prepared,
+      instruction: `Do NOT claim the transfer is complete. Tell the user you prepared a Passkey-signed direct transfer of ${prepared.amountFormatted} to ${destText} (bypassing the agent spending cap) and ask them to tap "Authorize with Passkey" on screen.`,
+    });
+  } catch (error) {
+    return asError('Error preparing Passkey direct send', error);
+  }
+}
+
+export async function executeResolveTransferRecipientTool(
+  { recipient }: { recipient: string },
+  user: AuthUser,
+  deps?: TransferToolDeps
+) {
+  try {
+    const findAgent = deps?.findAgentFn ?? findIWalletAgentStrict;
+    const activeIWallet = await findAgent(user.address || user.agentId || user.gmail).catch(
+      () => null
+    );
+    const selfVaultId = activeIWallet?.identity_id || user.agentId || null;
+
+    let query = String(recipient || '').trim();
+    let matchedAlias: string | null = null;
+    const aliasLookup = deps?.lookupContactAlias ?? resolveContactAliasFromMemoryDb;
+    if (query && !/^0x/i.test(query) && !query.toLowerCase().endsWith('.sui') && !query.startsWith('@')) {
+      const hit = await aliasLookup(query, user).catch(() => null);
+      if (hit) {
+        matchedAlias = query;
+        query = hit;
+      }
+    }
+
+    const res = await resolveTransferRecipient(query, {
+      selfVaultId,
+      resolvePlatformFn: deps?.resolveRecipient,
+      resolveExternalSuiNSFn: deps?.resolveExternalSuiNS,
+      inspectAddressFn: deps?.inspectAddressFn,
+    });
+    return asText({
+      query: recipient,
+      matchedAlias,
+      ...res,
+    });
+  } catch (error) {
+    return asError('Error resolving transfer recipient', error);
   }
 }
 
 export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'transfer_coin',
+    agent: 'wallet',
+    risk: 'F',
+    legacy: true,
     description:
-      'Transfers SUI, USDC, or any custom coin from the user Agent iWallet (`IIdentityV2`) vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, `<name>.iwallet.sui` SuiNS subdomain, or `0x...` Sui address autonomously within the owner Passkey guardrails.',
+      'Transfers SUI, USDC, or any custom coin from the user Agent iWallet (`IIdentityV2`) vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to any on-platform `@username` / `<name>.iwallet.sui` OR off-platform external `.sui` domain / `0x...` Sui address within Passkey spending limits.',
     schema: transferCoinSchema,
     handler: (args, user) => executeTransferCoin(args, user),
   }),
 
   defineTool({
     name: 'send_asset',
+    agent: 'wallet',
+    risk: 'F',
     description:
-      'Sends SUI, USDC, or any launched/held custom token (e.g., GOLDMAN, PEPE) from the AI agent iWallet IIdentityV2 vault using a BN254 Groth16 Zero-Knowledge Proof (`prototype::withdraw_with_proof_v2`) to an on-chain `@username`, bare username (e.g. "david" -> "david.iwallet.sui"), `.sui` / `.iwallet.sui` domain, or `0x...` address autonomously within Passkey spending limits (only pauses on fuzzy typos).',
+      'Sends SUI, USDC, DBUSDC, DEEP, or any held/launched token from the user iWallet `IIdentityV2` vault via BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2`) to any on-platform `@username` / `<name>.iwallet.sui`, saved contact alias, OR off-platform external `.sui` domain / `0x...` Sui address within Passkey spending limits (pauses once for confirmation preview on external off-platform addresses/domains or fuzzy typos).',
     schema: transferCoinSchema,
     handler: (args, user) => executeTransferCoin(args, user),
   }),
 
   defineTool({
+    name: 'prepare_passkey_direct_send',
+    agent: 'wallet',
+    risk: 'F',
+    description:
+      'Prepares a Gas-Station-sponsored Passkey Owner Direct Send (`prototype::owner_withdraw_v2`) to transfer ANY amount (including amounts above the AI agent spending limit or "ALL"/"MAX") of SUI, USDC, or any custom token to any on-platform (`@username`, `.iwallet.sui`) or off-platform (external `.sui`, `0x...`) address. Keeps the user agent and `.iwallet.sui` active and presents a 1-tap "Authorize with Passkey" card on screen.',
+    schema: passkeyDirectSendSchema,
+    handler: (args, user) => executePreparePasskeyDirectSend(args, user),
+  }),
+
+  defineTool({
+    name: 'resolve_transfer_recipient',
+    agent: 'identity',
+    risk: 'R',
+    description:
+      'Verifies an on-platform (`@username`, `.iwallet.sui`), off-platform (external `.sui`, `0x...` Sui address), or saved contact recipient on Sui Testnet before sending, reporting whether it is an iWallet vault or external Sui wallet.',
+    schema: {
+      recipient: z
+        .string()
+        .describe('Recipient @username, .iwallet.sui, external .sui domain, 0x... Sui address, or contact alias'),
+    },
+    handler: (args, user) => executeResolveTransferRecipientTool(args, user),
+  }),
+
+  defineTool({
     name: 'stage_received_assets',
+    agent: 'wallet',
+    risk: 'C',
     description:
       'Claims and absorbs both incoming Transfer-to-Object `Receiving<Coin<T>>` assets (`prototype::receive_coin_v2<T>`) AND Sui Address Balances / `send_funds` (`prototype::receive_funds_v2<T>`) sent to the iWallet `IIdentityV2` vault or its `.iwallet.sui` SuiNS domain into `staged_balances` on-chain. Supports SUI, USDC, and launched tokens.',
     schema: {
@@ -267,6 +567,8 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'add_allowlisted_address',
+    agent: 'policy',
+    risk: 'C',
     description:
       'Adds a recipient Sui address to the iWallet `IIdentityV2` on-chain policy `allow_list` via `prototype::update_policy_allow_list_v2`.',
     schema: {

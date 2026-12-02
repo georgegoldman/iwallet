@@ -1,0 +1,8 @@
+[package]
+name = "prediction_protocol"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+prediction_protocol = "0x0"

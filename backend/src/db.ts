@@ -49,6 +49,25 @@ const DEFAULT_PROTOCOL_OBJECTS: Array<{ key: string; object_id: string; descript
       '0x50eb61dd5928cec5ea04711a2e9b72e5237e79e9fbcd2ce3d5469dc8708e0ee2',
     description: 'Cetus CLMM Pools Factory Shared Object ID on Sui Testnet',
   },
+  ...(process.env.NFT_PROTOCOL_PACKAGE_ID
+    ? [
+        {
+          key: 'nft_protocol_package_id',
+          object_id: process.env.NFT_PROTOCOL_PACKAGE_ID.trim(),
+          description:
+            'Published nft_protocol Move Package ID (collection, royalty_rule, kiosk_lock_rule) on Sui Testnet',
+        },
+      ]
+    : []),
+  ...(process.env.NFT_TRANSFER_POLICY_ID
+    ? [
+        {
+          key: 'nft_transfer_policy_id',
+          object_id: process.env.NFT_TRANSFER_POLICY_ID.trim(),
+          description: 'Shared TransferPolicy<IWalletNft> on Sui Testnet',
+        },
+      ]
+    : []),
 ];
 
 try {
@@ -493,6 +512,448 @@ export async function getRecentAssetTransfers(
 }
 
 // =========================================================
+// UNIFIED PER-USER / PER-VAULT TRANSACTION LOG (`vault_transactions`)
+// Chain is the single source of truth for balances; every confirmed tx
+// across all protocols is logged here idempotently for fast lookup.
+// =========================================================
+
+export type VaultTransactionProtocol =
+  | 'iwallet'
+  | 'deepbook'
+  | 'memcoin'
+  | 'suins'
+  | 'nft'
+  | 'policy'
+  | 'external';
+
+export type VaultTransactionCategory =
+  | 'send'
+  | 'receive'
+  | 'transfer'
+  | 'swap'
+  | 'trade'
+  | 'launchpad'
+  | 'nft'
+  | 'policy'
+  | 'identity'
+  | 'account'
+  | 'other';
+
+export type VaultTransactionDirection = 'IN' | 'OUT' | 'SWAP' | 'SELF' | 'INFO';
+
+export interface VaultTransactionRecord {
+  id: number;
+  tx_digest: string;
+  identity_id: string;
+  user_address: string | null;
+  user_gmail: string | null;
+  protocol: string;
+  action: string;
+  category: string;
+  direction: string;
+  status: string;
+  asset_symbol: string | null;
+  coin_type: string | null;
+  amount_raw: string | null;
+  amount_formatted: string | null;
+  secondary_asset_symbol: string | null;
+  secondary_coin_type: string | null;
+  secondary_amount_raw: string | null;
+  secondary_amount_formatted: string | null;
+  counterparty_address: string | null;
+  counterparty_handle: string | null;
+  summary: string;
+  suiscan_url: string | null;
+  metadata_json: Record<string, any>;
+  executed_at: string;
+  created_at: string;
+}
+
+export interface RecordVaultTransactionInput {
+  txDigest: string;
+  identityId: string;
+  userAddress?: string | null;
+  userGmail?: string | null;
+  protocol: VaultTransactionProtocol | string;
+  action: string;
+  category?: VaultTransactionCategory | string;
+  direction?: VaultTransactionDirection | string;
+  status?: 'SUCCESS' | 'FAILED' | string;
+  assetSymbol?: string | null;
+  coinType?: string | null;
+  amountRaw?: string | bigint | number | null;
+  amountFormatted?: string | null;
+  secondaryAssetSymbol?: string | null;
+  secondaryCoinType?: string | null;
+  secondaryAmountRaw?: string | bigint | number | null;
+  secondaryAmountFormatted?: string | null;
+  counterpartyAddress?: string | null;
+  counterpartyHandle?: string | null;
+  summary?: string | null;
+  suiscanUrl?: string | null;
+  metadata?: Record<string, any> | null;
+  executedAt?: string | null;
+}
+
+export interface ListVaultTransactionsFilter {
+  identityId?: string | null;
+  userAddress?: string | null;
+  userGmail?: string | null;
+  protocol?: string | null;
+  action?: string | null;
+  category?: string | null;
+  assetSymbol?: string | null;
+  digest?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export function isMissingVaultTransactionsTableError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  const code = String((err as any)?.code || '').toUpperCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    (msg.includes('vault_transactions') &&
+      (msg.includes('does not exist') ||
+        msg.includes('could not find the table') ||
+        msg.includes('schema cache')))
+  );
+}
+
+export function normalizeVaultTransactionRow(
+  input: RecordVaultTransactionInput
+): Omit<VaultTransactionRecord, 'id' | 'created_at'> | null {
+  const tx_digest = String(input.txDigest || '').trim();
+  const identity_id = String(input.identityId || '').trim().toLowerCase();
+  const action = String(input.action || '').trim().toLowerCase().slice(0, 64);
+  if (!tx_digest || !identity_id || !action) {
+    return null;
+  }
+
+  const protocol = String(input.protocol || 'iwallet').trim().toLowerCase().slice(0, 32) || 'iwallet';
+  const category = String(input.category || 'other').trim().toLowerCase().slice(0, 32) || 'other';
+  const direction = String(input.direction || 'SELF').trim().toUpperCase().slice(0, 16) || 'SELF';
+  const status = String(input.status || 'SUCCESS').trim().toUpperCase().slice(0, 16) || 'SUCCESS';
+  const user_address = input.userAddress ? String(input.userAddress).trim().toLowerCase() : null;
+  const user_gmail = input.userGmail ? String(input.userGmail).trim().toLowerCase() : null;
+  const asset_symbol = input.assetSymbol ? String(input.assetSymbol).trim().toUpperCase().slice(0, 32) : null;
+  const coin_type = input.coinType ? String(input.coinType).trim() : null;
+  const amount_raw =
+    input.amountRaw !== undefined && input.amountRaw !== null && String(input.amountRaw).trim() !== ''
+      ? String(input.amountRaw).trim()
+      : null;
+  const amount_formatted = input.amountFormatted ? String(input.amountFormatted).trim() : null;
+  const secondary_asset_symbol = input.secondaryAssetSymbol
+    ? String(input.secondaryAssetSymbol).trim().toUpperCase().slice(0, 32)
+    : null;
+  const secondary_coin_type = input.secondaryCoinType ? String(input.secondaryCoinType).trim() : null;
+  const secondary_amount_raw =
+    input.secondaryAmountRaw !== undefined &&
+    input.secondaryAmountRaw !== null &&
+    String(input.secondaryAmountRaw).trim() !== ''
+      ? String(input.secondaryAmountRaw).trim()
+      : null;
+  const secondary_amount_formatted = input.secondaryAmountFormatted
+    ? String(input.secondaryAmountFormatted).trim()
+    : null;
+  const counterparty_address = input.counterpartyAddress
+    ? String(input.counterpartyAddress).trim().toLowerCase()
+    : null;
+  const counterparty_handle = input.counterpartyHandle
+    ? String(input.counterpartyHandle).trim()
+    : null;
+  const summary =
+    String(input.summary || `${protocol}:${action}`).trim().slice(0, 400) || `${protocol}:${action}`;
+  const suiscan_url = input.suiscanUrl
+    ? String(input.suiscanUrl).trim()
+    : `https://suiscan.xyz/testnet/tx/${tx_digest}`;
+  const metadata_json =
+    input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? input.metadata
+      : {};
+  const executed_at =
+    input.executedAt && !Number.isNaN(Date.parse(input.executedAt))
+      ? new Date(input.executedAt).toISOString()
+      : nowIso();
+
+  return {
+    tx_digest,
+    identity_id,
+    user_address,
+    user_gmail,
+    protocol,
+    action,
+    category,
+    direction,
+    status,
+    asset_symbol,
+    coin_type,
+    amount_raw,
+    amount_formatted,
+    secondary_asset_symbol,
+    secondary_coin_type,
+    secondary_amount_raw,
+    secondary_amount_formatted,
+    counterparty_address,
+    counterparty_handle,
+    summary,
+    suiscan_url,
+    metadata_json,
+    executed_at,
+  };
+}
+
+let vaultTransactionsSchemaMissingWarned = false;
+
+/**
+ * Idempotently logs any executed on-chain transaction into `vault_transactions`
+ * deduplicated by `(tx_digest, identity_id, action)`. Strictly non-fatal so on-chain
+ * settlement never fails if DB logging experiences a transient error or pending migration.
+ */
+export async function recordVaultTransaction(
+  input: RecordVaultTransactionInput,
+  deps?: {
+    upsertFn?: (row: Omit<VaultTransactionRecord, 'id' | 'created_at'>) => Promise<{ error?: any }>;
+  }
+): Promise<boolean> {
+  const row = normalizeVaultTransactionRow(input);
+  if (!row) return false;
+
+  try {
+    const res = deps?.upsertFn
+      ? await deps.upsertFn(row)
+      : await sb
+          .from('vault_transactions')
+          .upsert(row, { onConflict: 'tx_digest,identity_id,action' });
+    if (res?.error) {
+      if (isMissingVaultTransactionsTableError(res.error)) {
+        if (!vaultTransactionsSchemaMissingWarned) {
+          vaultTransactionsSchemaMissingWarned = true;
+          console.warn(
+            '[DB] vault_transactions table not found yet (run backend/supabase/migrations/20261130_vault_transactions_log.sql); falling back to asset_transfers.'
+          );
+        }
+        return false;
+      }
+      console.warn('[DB] recordVaultTransaction warning:', res.error.message || res.error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    if (!isMissingVaultTransactionsTableError(err)) {
+      console.warn(
+        '[DB] recordVaultTransaction warning:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+    return false;
+  }
+}
+
+export function mapAssetTransferToVaultTransaction(
+  t: AssetTransferRecord
+): VaultTransactionRecord {
+  const isSend = String(t.direction || '').toUpperCase() === 'SEND';
+  const identityId = (t.policy_object_id || (isSend ? t.sender_address : t.recipient_address) || '')
+    .trim()
+    .toLowerCase();
+  const counterparty = (isSend ? t.recipient_address : t.sender_address) || null;
+  const digest = t.tx_digest || '';
+  return {
+    id: t.id,
+    tx_digest: digest,
+    identity_id: identityId,
+    user_address: null,
+    user_gmail: null,
+    protocol: 'iwallet',
+    action: isSend ? 'send' : 'receive',
+    category: isSend ? 'send' : 'receive',
+    direction: isSend ? 'OUT' : 'IN',
+    status: 'SUCCESS',
+    asset_symbol: t.asset_symbol || null,
+    coin_type: t.coin_type || null,
+    amount_raw: t.amount_raw || null,
+    amount_formatted: t.amount_formatted || null,
+    secondary_asset_symbol: null,
+    secondary_coin_type: null,
+    secondary_amount_raw: null,
+    secondary_amount_formatted: null,
+    counterparty_address: counterparty ? counterparty.toLowerCase() : null,
+    counterparty_handle: null,
+    summary: isSend
+      ? `Sent ${t.amount_formatted}${counterparty ? ` to ${counterparty}` : ''}`
+      : `Received ${t.amount_formatted}${counterparty ? ` from ${counterparty}` : ''}`,
+    suiscan_url: digest ? `https://suiscan.xyz/testnet/tx/${digest}` : null,
+    metadata_json: { source: 'asset_transfers_fallback' },
+    executed_at: t.created_at,
+    created_at: t.created_at,
+  };
+}
+
+/**
+ * Queries the authenticated user's indexed transaction log from `vault_transactions`
+ * (strictly refusing unscoped lookups so foreign rows can never leak). Falls back
+ * transparently to `asset_transfers` if the migration has not been applied yet.
+ */
+export async function listVaultTransactionsFromDb(
+  filter: ListVaultTransactionsFilter
+): Promise<{
+  transactions: VaultTransactionRecord[];
+  source: 'vault_transactions' | 'asset_transfers_fallback';
+}> {
+  const cleanIdentity = (filter.identityId || '').trim().toLowerCase();
+  const cleanUserAddr = (filter.userAddress || '').trim().toLowerCase();
+  const cleanGmail = (filter.userGmail || '').trim().toLowerCase();
+
+  // Strict multi-tenant isolation: never execute an unscoped query
+  if (!cleanIdentity && !cleanUserAddr && !cleanGmail) {
+    return { transactions: [], source: 'vault_transactions' };
+  }
+
+  const limit = Math.min(200, Math.max(1, Number(filter.limit) || 50));
+  const offset = Math.max(0, Number(filter.offset) || 0);
+
+  const scopeClauses: string[] = [];
+  if (cleanIdentity) scopeClauses.push(ciEq('identity_id', cleanIdentity));
+  if (cleanUserAddr) scopeClauses.push(ciEq('user_address', cleanUserAddr));
+  if (cleanGmail) scopeClauses.push(ciEq('user_gmail', cleanGmail));
+
+  let q = sb.from('vault_transactions').select('*').or(scopeClauses.join(','));
+
+  if (filter.protocol && filter.protocol.trim()) {
+    q = q.ilike('protocol', likeEscape(filter.protocol.trim().toLowerCase()));
+  }
+  if (filter.action && filter.action.trim()) {
+    q = q.ilike('action', `%${likeEscape(filter.action.trim().toLowerCase())}%`);
+  }
+  if (filter.category && filter.category.trim()) {
+    q = q.ilike('category', likeEscape(filter.category.trim().toLowerCase()));
+  }
+  if (filter.assetSymbol && filter.assetSymbol.trim()) {
+    const sym = likeEscape(filter.assetSymbol.trim().toUpperCase());
+    q = q.or(`asset_symbol.ilike.${sym},secondary_asset_symbol.ilike.${sym}`);
+  }
+  if (filter.digest && filter.digest.trim()) {
+    q = q.eq('tx_digest', filter.digest.trim());
+  }
+
+  const res = await q
+    .order('executed_at', { ascending: false })
+    .order('id', { ascending: false })
+    .range(offset, offset + limit - 1);
+
+  if (res.error) {
+    if (isMissingVaultTransactionsTableError(res.error)) {
+      const lookupKey = cleanIdentity || cleanUserAddr;
+      if (!lookupKey) {
+        return { transactions: [], source: 'asset_transfers_fallback' };
+      }
+      const fallbackRows = (await getRecentAssetTransfers(limit + offset, lookupKey).catch(
+        () => []
+      ))
+        .map(mapAssetTransferToVaultTransaction)
+        .filter((r) => {
+          if (filter.digest && r.tx_digest !== filter.digest.trim()) return false;
+          if (
+            filter.assetSymbol &&
+            (r.asset_symbol || '').toUpperCase() !== filter.assetSymbol.trim().toUpperCase()
+          ) {
+            return false;
+          }
+          if (
+            filter.category &&
+            r.category.toLowerCase() !== filter.category.trim().toLowerCase()
+          ) {
+            return false;
+          }
+          if (
+            filter.action &&
+            !r.action.toLowerCase().includes(filter.action.trim().toLowerCase())
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .slice(offset, offset + limit);
+      return { transactions: fallbackRows, source: 'asset_transfers_fallback' };
+    }
+    throw new Error(`listVaultTransactionsFromDb failed: ${res.error.message}`);
+  }
+
+  return {
+    transactions: (res.data || []) as VaultTransactionRecord[],
+    source: 'vault_transactions',
+  };
+}
+
+export async function getVaultTransactionByDigest(
+  digest: string,
+  scope: { identityId?: string | null; userAddress?: string | null; userGmail?: string | null }
+): Promise<VaultTransactionRecord | null> {
+  const cleanDigest = String(digest || '').trim();
+  if (!cleanDigest) return null;
+  const { transactions } = await listVaultTransactionsFromDb({
+    ...scope,
+    digest: cleanDigest,
+    limit: 1,
+  });
+  return transactions[0] || null;
+}
+
+/**
+ * Batch-resolves authoritative execution timestamps (epoch ms) for a list of Sui
+ * transaction digests across `vault_transactions` and `asset_transfers`.
+ */
+export async function getTransactionTimestampsByDigests(
+  digests: ReadonlyArray<string>
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  const unique = Array.from(
+    new Set(digests.map((d) => String(d || '').trim()).filter(Boolean))
+  ).slice(0, 200);
+  if (unique.length === 0) return result;
+
+  const [vaultRes, transferRes] = await Promise.all([
+    sb
+      .from('vault_transactions')
+      .select('tx_digest, executed_at, created_at')
+      .in('tx_digest', unique),
+    sb
+      .from('asset_transfers')
+      .select('tx_digest, created_at')
+      .in('tx_digest', unique),
+  ]);
+
+  if (!vaultRes.error && Array.isArray(vaultRes.data)) {
+    for (const row of vaultRes.data) {
+      const digest = String((row as any)?.tx_digest || '').trim();
+      const rawIso = (row as any)?.executed_at || (row as any)?.created_at;
+      const ms = rawIso ? Date.parse(String(rawIso)) : NaN;
+      if (digest && Number.isFinite(ms) && ms > 0) {
+        const prev = result.get(digest);
+        result.set(digest, prev !== undefined ? Math.min(prev, ms) : ms);
+      }
+    }
+  } else if (vaultRes.error && !isMissingVaultTransactionsTableError(vaultRes.error)) {
+    console.warn('[db] vault_transactions digest lookup warning:', vaultRes.error.message);
+  }
+
+  if (!transferRes.error && Array.isArray(transferRes.data)) {
+    for (const row of transferRes.data) {
+      const digest = String((row as any)?.tx_digest || '').trim();
+      const rawIso = (row as any)?.created_at;
+      const ms = rawIso ? Date.parse(String(rawIso)) : NaN;
+      if (digest && Number.isFinite(ms) && ms > 0 && !result.has(digest)) {
+        result.set(digest, ms);
+      }
+    }
+  }
+
+  return result;
+}
+
+// =========================================================
 // PER-USER / PER-BOT UNIQUE iWALLET IIdentityV2 ACCOUNTS REGISTRY
 // =========================================================
 
@@ -814,5 +1275,1137 @@ export async function unlinkDeletedIWalletAgentInDb(params: {
       await sb.from('user_policies').delete().ilike('user_address', likeEscape(addr)),
       'unlinkDeletedIWalletAgentInDb user_policies by user'
     );
+  }
+}
+
+// =========================================================
+// NFT STUDIO, KIOSK, COLLECTIONS & PLATFORM MARKETPLACE
+// =========================================================
+
+export type NftCustodyState =
+  | 'WALLET'
+  | 'KIOSK_PLACED'
+  | 'KIOSK_LOCKED'
+  | 'LISTED'
+  | 'EXCLUSIVE_LISTED'
+  | 'BURNED';
+
+export interface UserKioskRecord {
+  identity_id: string;
+  owner_address: string;
+  user_gmail: string | null;
+  kiosk_id: string;
+  kiosk_cap_id: string;
+  tx_digest: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NftCollectionRecord {
+  collection_id: string;
+  admin_cap_id: string;
+  package_id: string;
+  nft_type: string;
+  transfer_policy_id: string;
+  creator_identity_id: string;
+  creator_address: string;
+  creator_gmail: string | null;
+  name: string;
+  symbol: string;
+  description: string;
+  image_url: string;
+  banner_url: string;
+  max_supply: number;
+  minted_count: number;
+  mint_price_mist: string;
+  royalty_bps: number;
+  lock_in_kiosk_default: boolean;
+  mutable_metadata: boolean;
+  mint_paused: boolean;
+  template_kind?: string;
+  deployment_mode?: string;
+  module_name?: string;
+  struct_name?: string;
+  publisher_id?: string | null;
+  policy_cap_id?: string | null;
+  upgrade_cap_id?: string | null;
+  transferable?: boolean;
+  contract_manifest_json?: Record<string, any>;
+  tx_digest: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NftAccessoryMeta {
+  slot: string;
+  name: string;
+  imageUrl?: string;
+  bonus?: string;
+  attachedAt?: string;
+}
+
+export interface PlatformNftRecord {
+  nft_id: string;
+  collection_id: string | null;
+  nft_type: string;
+  owner_identity_id: string;
+  owner_address: string;
+  owner_gmail: string | null;
+  kiosk_id: string | null;
+  custody_state: NftCustodyState;
+  name: string;
+  description: string;
+  image_url: string;
+  project_url: string;
+  tier: string;
+  edition: number;
+  attributes_json: Record<string, string>;
+  accessories_json: NftAccessoryMeta[];
+  metadata_frozen: boolean;
+  template_kind?: string;
+  custom_state_json?: Record<string, any>;
+  listed_price_mist: string | null;
+  purchase_cap_id: string | null;
+  reserved_buyer_address: string | null;
+  last_tx_digest: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NftMarketplaceActivityRecord {
+  id: number;
+  event_kind: string;
+  nft_id: string | null;
+  collection_id: string | null;
+  kiosk_id: string | null;
+  actor_identity_id: string;
+  counterparty_identity_id: string | null;
+  price_mist: string | null;
+  royalty_mist: string | null;
+  summary: string;
+  tx_digest: string | null;
+  metadata_json: Record<string, any>;
+  created_at: string;
+}
+
+export const NFT_STUDIO_FALLBACK_USER_KEY = '__iwallet_nft_studio_store__';
+
+export interface NftStudioFallbackStoreData {
+  kiosks: UserKioskRecord[];
+  collections: NftCollectionRecord[];
+  nfts: PlatformNftRecord[];
+  activity: NftMarketplaceActivityRecord[];
+}
+
+export function isMissingSupabaseTableError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as any).code || '') : '';
+  const msg =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as any).message || '')
+        : String(err || '');
+  return (
+    /^(?:PGRST205|42P01)$/i.test(code.trim()) ||
+    /PGRST205/i.test(msg) ||
+    /Could not find the table\s+'[^']+'\s+in the schema cache/i.test(msg) ||
+    /relation\s+"[^"]+"\s+does not exist/i.test(msg)
+  );
+}
+
+const strEqCi = (a?: string | null, b?: string | null): boolean =>
+  String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+let loggedNftFallbackWarning = false;
+function logMissingTableFallbackOnce(context: string): void {
+  if (loggedNftFallbackWarning) return;
+  loggedNftFallbackWarning = true;
+  console.warn(
+    `[db] NFT Supabase tables not migrated yet (${context}) — using durable user_records fallback until SQL migrations are applied.`
+  );
+}
+
+let fallbackStoreMutex: Promise<unknown> = Promise.resolve();
+function withFallbackStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = fallbackStoreMutex.then(fn, fn);
+  fallbackStoreMutex = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+async function readNftFallbackStore(): Promise<{
+  prefsObj: Record<string, any>;
+  store: NftStudioFallbackStoreData;
+}> {
+  const { data } = await sb
+    .from('user_records')
+    .select('preferences_json')
+    .eq('user_address', NFT_STUDIO_FALLBACK_USER_KEY)
+    .maybeSingle();
+
+  let prefsObj: Record<string, any> = {};
+  if (data?.preferences_json) {
+    try {
+      const parsed =
+        typeof data.preferences_json === 'string'
+          ? JSON.parse(data.preferences_json)
+          : data.preferences_json;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        prefsObj = parsed;
+      }
+    } catch {
+      prefsObj = {};
+    }
+  }
+  const raw = prefsObj.nftStudioFallback || {};
+  return {
+    prefsObj,
+    store: {
+      kiosks: Array.isArray(raw.kiosks) ? raw.kiosks : [],
+      collections: Array.isArray(raw.collections) ? raw.collections : [],
+      nfts: Array.isArray(raw.nfts) ? raw.nfts : [],
+      activity: Array.isArray(raw.activity) ? raw.activity : [],
+    },
+  };
+}
+
+async function writeNftFallbackStore(
+  prefsObj: Record<string, any>,
+  store: NftStudioFallbackStoreData
+): Promise<void> {
+  const nextPrefs = {
+    ...prefsObj,
+    nftStudioFallback: store,
+  };
+  const { error } = await sb.from('user_records').upsert(
+    {
+      user_address: NFT_STUDIO_FALLBACK_USER_KEY,
+      preferences_json: JSON.stringify(nextPrefs),
+      updated_at: nowIso(),
+    },
+    { onConflict: 'user_address' }
+  );
+  if (error) {
+    throw new Error(`writeNftFallbackStore: ${error.message}`);
+  }
+}
+
+export async function getUserKioskFromDb(identityId: string): Promise<UserKioskRecord | null> {
+  const clean = identityId.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const row = must(
+      await sb.from('user_kiosks').select('*').ilike('identity_id', likeEscape(clean)).maybeSingle(),
+      'getUserKioskFromDb'
+    ) as UserKioskRecord | null;
+    return row;
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('user_kiosks');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { kiosks: [] as UserKioskRecord[] },
+      }));
+      return store.kiosks.find((k) => strEqCi(k.identity_id, clean)) || null;
+    }
+    return null;
+  }
+}
+
+export async function getUserKioskByKioskIdFromDb(kioskId: string): Promise<UserKioskRecord | null> {
+  const clean = kioskId.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const row = must(
+      await sb.from('user_kiosks').select('*').ilike('kiosk_id', likeEscape(clean)).maybeSingle(),
+      'getUserKioskByKioskIdFromDb'
+    ) as UserKioskRecord | null;
+    return row;
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('user_kiosks');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { kiosks: [] as UserKioskRecord[] },
+      }));
+      return store.kiosks.find((k) => strEqCi(k.kiosk_id, clean)) || null;
+    }
+    return null;
+  }
+}
+
+export async function saveUserKioskToDb(params: {
+  identityId: string;
+  ownerAddress: string;
+  userGmail?: string | null;
+  kioskId: string;
+  kioskCapId: string;
+  txDigest?: string | null;
+}): Promise<UserKioskRecord> {
+  const now = nowIso();
+  const row = {
+    identity_id: params.identityId.trim().toLowerCase(),
+    owner_address: params.ownerAddress.trim().toLowerCase(),
+    user_gmail: params.userGmail?.trim().toLowerCase() || null,
+    kiosk_id: params.kioskId.trim().toLowerCase(),
+    kiosk_cap_id: params.kioskCapId.trim().toLowerCase(),
+    tx_digest: params.txDigest || null,
+    updated_at: now,
+  };
+  try {
+    const saved = must(
+      await sb.from('user_kiosks').upsert(row, { onConflict: 'identity_id' }).select('*').single(),
+      'saveUserKioskToDb'
+    ) as UserKioskRecord;
+    return saved;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('user_kiosks');
+    return withFallbackStoreLock(async () => {
+      const { prefsObj, store } = await readNftFallbackStore();
+      const idx = store.kiosks.findIndex((k) => strEqCi(k.identity_id, row.identity_id));
+      const record: UserKioskRecord = {
+        ...row,
+        created_at: idx >= 0 ? store.kiosks[idx]!.created_at : now,
+      };
+      if (idx >= 0) store.kiosks[idx] = record;
+      else store.kiosks.unshift(record);
+      await writeNftFallbackStore(prefsObj, store);
+      return record;
+    });
+  }
+}
+
+export async function saveNftCollectionToDb(params: {
+  collectionId: string;
+  adminCapId: string;
+  packageId: string;
+  nftType: string;
+  transferPolicyId: string;
+  creatorIdentityId: string;
+  creatorAddress: string;
+  creatorGmail?: string | null;
+  name: string;
+  symbol: string;
+  description?: string;
+  imageUrl?: string;
+  bannerUrl?: string;
+  maxSupply?: number;
+  mintedCount?: number;
+  mintPriceMist?: string;
+  royaltyBps?: number;
+  lockInKioskDefault?: boolean;
+  mutableMetadata?: boolean;
+  mintPaused?: boolean;
+  templateKind?: string;
+  deploymentMode?: string;
+  moduleName?: string;
+  structName?: string;
+  publisherId?: string | null;
+  policyCapId?: string | null;
+  upgradeCapId?: string | null;
+  transferable?: boolean;
+  contractManifest?: Record<string, any>;
+  txDigest?: string | null;
+}): Promise<NftCollectionRecord> {
+  const now = nowIso();
+  const row: Record<string, any> = {
+    collection_id: params.collectionId.trim().toLowerCase(),
+    admin_cap_id: params.adminCapId.trim().toLowerCase(),
+    package_id: params.packageId.trim().toLowerCase(),
+    nft_type: params.nftType.trim(),
+    transfer_policy_id: params.transferPolicyId.trim().toLowerCase(),
+    creator_identity_id: params.creatorIdentityId.trim().toLowerCase(),
+    creator_address: params.creatorAddress.trim().toLowerCase(),
+    creator_gmail: params.creatorGmail?.trim().toLowerCase() || null,
+    name: params.name.trim(),
+    symbol: params.symbol.trim().toUpperCase(),
+    description: (params.description || '').trim(),
+    image_url: (params.imageUrl || '').trim(),
+    banner_url: (params.bannerUrl || '').trim(),
+    max_supply: Math.max(0, Number(params.maxSupply || 0)),
+    minted_count: Math.max(0, Number(params.mintedCount || 0)),
+    mint_price_mist: String(params.mintPriceMist || '0'),
+    royalty_bps: Math.max(0, Math.min(2500, Math.round(Number(params.royaltyBps ?? 500)))),
+    lock_in_kiosk_default: params.lockInKioskDefault !== false,
+    mutable_metadata: params.mutableMetadata !== false,
+    mint_paused: Boolean(params.mintPaused),
+    template_kind: (params.templateKind || 'collectible_pfp').trim(),
+    deployment_mode: (params.deploymentMode || 'dedicated_contract').trim(),
+    module_name: (params.moduleName || 'collection').trim(),
+    struct_name: (params.structName || 'IWalletNft').trim(),
+    publisher_id: params.publisherId ? params.publisherId.trim().toLowerCase() : null,
+    policy_cap_id: params.policyCapId ? params.policyCapId.trim().toLowerCase() : null,
+    upgrade_cap_id: params.upgradeCapId ? params.upgradeCapId.trim().toLowerCase() : null,
+    transferable: params.transferable !== false,
+    contract_manifest_json: params.contractManifest ?? {},
+    tx_digest: params.txDigest || null,
+    updated_at: now,
+  };
+  try {
+    const saved = must(
+      await sb
+        .from('nft_collections')
+        .upsert(row, { onConflict: 'collection_id' })
+        .select('*')
+        .single(),
+      'saveNftCollectionToDb'
+    ) as NftCollectionRecord;
+    return saved;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('nft_collections');
+    return withFallbackStoreLock(async () => {
+      const { prefsObj, store } = await readNftFallbackStore();
+      const idx = store.collections.findIndex((c) => strEqCi(c.collection_id, row.collection_id));
+      const record: NftCollectionRecord = {
+        ...(row as any),
+        created_at: idx >= 0 ? store.collections[idx]!.created_at : now,
+      };
+      if (idx >= 0) store.collections[idx] = record;
+      else store.collections.unshift(record);
+      await writeNftFallbackStore(prefsObj, store);
+      return record;
+    });
+  }
+}
+
+export async function updateNftCollectionInDb(
+  collectionId: string,
+  patch: Partial<{
+    description: string;
+    image_url: string;
+    banner_url: string;
+    max_supply: number;
+    minted_count: number;
+    mint_price_mist: string;
+    royalty_bps: number;
+    lock_in_kiosk_default: boolean;
+    mint_paused: boolean;
+    tx_digest: string | null;
+  }>
+): Promise<NftCollectionRecord | null> {
+  const clean = collectionId.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const saved = must(
+      await sb
+        .from('nft_collections')
+        .update({ ...patch, updated_at: nowIso() })
+        .ilike('collection_id', likeEscape(clean))
+        .select('*')
+        .maybeSingle(),
+      'updateNftCollectionInDb'
+    ) as NftCollectionRecord | null;
+    return saved;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('nft_collections');
+    return withFallbackStoreLock(async () => {
+      const { prefsObj, store } = await readNftFallbackStore();
+      const idx = store.collections.findIndex((c) => strEqCi(c.collection_id, clean));
+      if (idx < 0) return null;
+      const updated: NftCollectionRecord = {
+        ...store.collections[idx]!,
+        ...patch,
+        updated_at: nowIso(),
+      };
+      store.collections[idx] = updated;
+      await writeNftFallbackStore(prefsObj, store);
+      return updated;
+    });
+  }
+}
+
+export async function getNftCollectionByIdOrName(
+  ref: string,
+  creatorIdentityId?: string
+): Promise<NftCollectionRecord | null> {
+  const clean = String(ref || '').trim();
+  if (!clean) return null;
+  const upperSym = clean.replace(/^\$/, '').toUpperCase();
+  try {
+    if (/^0x[0-9a-fA-F]{16,}$/.test(clean)) {
+      return (must(
+        await sb
+          .from('nft_collections')
+          .select('*')
+          .ilike('collection_id', likeEscape(clean.toLowerCase()))
+          .maybeSingle(),
+        'getNftCollectionById'
+      ) as NftCollectionRecord | null);
+    }
+    let q = sb.from('nft_collections').select('*').order('created_at', { ascending: false }).limit(50);
+    if (creatorIdentityId?.trim()) {
+      q = q.ilike('creator_identity_id', likeEscape(creatorIdentityId.trim().toLowerCase()));
+    }
+    const rows = (must(await q, 'getNftCollectionByName') || []) as NftCollectionRecord[];
+    const exact =
+      rows.find((r) => strEqCi(r.symbol, upperSym) || strEqCi(r.name, clean)) ||
+      rows.find((r) => r.name.toLowerCase().includes(clean.toLowerCase()));
+    if (exact) return exact;
+    if (creatorIdentityId?.trim()) {
+      const allRows = (must(
+        await sb.from('nft_collections').select('*').order('created_at', { ascending: false }).limit(50),
+        'getNftCollectionByName global'
+      ) || []) as NftCollectionRecord[];
+      return (
+        allRows.find((r) => strEqCi(r.symbol, upperSym) || strEqCi(r.name, clean)) ||
+        allRows.find((r) => r.name.toLowerCase().includes(clean.toLowerCase())) ||
+        null
+      );
+    }
+    return null;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('nft_collections');
+    const { store } = await readNftFallbackStore();
+    if (/^0x[0-9a-fA-F]{16,}$/.test(clean)) {
+      return store.collections.find((c) => strEqCi(c.collection_id, clean)) || null;
+    }
+    const scoped = creatorIdentityId?.trim()
+      ? store.collections.filter((c) => strEqCi(c.creator_identity_id, creatorIdentityId))
+      : store.collections;
+    return (
+      scoped.find((r) => strEqCi(r.symbol, upperSym) || strEqCi(r.name, clean)) ||
+      scoped.find((r) => r.name.toLowerCase().includes(clean.toLowerCase())) ||
+      store.collections.find((r) => strEqCi(r.symbol, upperSym) || strEqCi(r.name, clean)) ||
+      store.collections.find((r) => r.name.toLowerCase().includes(clean.toLowerCase())) ||
+      null
+    );
+  }
+}
+
+export async function listNftCollectionsFromDb(opts?: {
+  creatorIdentityId?: string;
+  limit?: number;
+}): Promise<NftCollectionRecord[]> {
+  const maxRows = Math.max(1, Math.min(100, opts?.limit ?? 50));
+  try {
+    let q = sb
+      .from('nft_collections')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(maxRows);
+    if (opts?.creatorIdentityId?.trim()) {
+      q = q.ilike('creator_identity_id', likeEscape(opts.creatorIdentityId.trim().toLowerCase()));
+    }
+    return ((must(await q, 'listNftCollectionsFromDb') || []) as NftCollectionRecord[]);
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('nft_collections');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { collections: [] as NftCollectionRecord[] },
+      }));
+      const filtered = opts?.creatorIdentityId?.trim()
+        ? store.collections.filter((c) => strEqCi(c.creator_identity_id, opts.creatorIdentityId))
+        : store.collections;
+      return filtered.slice(0, maxRows);
+    }
+    return [];
+  }
+}
+
+export async function upsertPlatformNftInDb(params: {
+  nftId: string;
+  collectionId?: string | null;
+  nftType: string;
+  ownerIdentityId: string;
+  ownerAddress: string;
+  ownerGmail?: string | null;
+  kioskId?: string | null;
+  custodyState: NftCustodyState;
+  name: string;
+  description?: string;
+  imageUrl?: string;
+  projectUrl?: string;
+  tier?: string;
+  edition?: number;
+  attributes?: Record<string, string>;
+  accessories?: NftAccessoryMeta[];
+  metadataFrozen?: boolean;
+  templateKind?: string;
+  customState?: Record<string, any>;
+  listedPriceMist?: string | null;
+  purchaseCapId?: string | null;
+  reservedBuyerAddress?: string | null;
+  lastTxDigest?: string | null;
+}): Promise<PlatformNftRecord> {
+  const now = nowIso();
+  const row = {
+    nft_id: params.nftId.trim().toLowerCase(),
+    collection_id: params.collectionId ? params.collectionId.trim().toLowerCase() : null,
+    nft_type: params.nftType.trim(),
+    owner_identity_id: params.ownerIdentityId.trim().toLowerCase(),
+    owner_address: params.ownerAddress.trim().toLowerCase(),
+    owner_gmail: params.ownerGmail?.trim().toLowerCase() || null,
+    kiosk_id: params.kioskId ? params.kioskId.trim().toLowerCase() : null,
+    custody_state: params.custodyState,
+    name: params.name.trim(),
+    description: (params.description || '').trim(),
+    image_url: (params.imageUrl || '').trim(),
+    project_url: (params.projectUrl || '').trim(),
+    tier: (params.tier || 'Standard').trim(),
+    edition: Math.max(1, Number(params.edition || 1)),
+    attributes_json: params.attributes ?? {},
+    accessories_json: params.accessories ?? [],
+    metadata_frozen: Boolean(params.metadataFrozen),
+    template_kind: (params.templateKind || 'collectible_pfp').trim(),
+    custom_state_json: params.customState ?? {},
+    listed_price_mist: params.listedPriceMist ?? null,
+    purchase_cap_id: params.purchaseCapId ? params.purchaseCapId.trim().toLowerCase() : null,
+    reserved_buyer_address: params.reservedBuyerAddress
+      ? params.reservedBuyerAddress.trim().toLowerCase()
+      : null,
+    last_tx_digest: params.lastTxDigest ?? null,
+    updated_at: now,
+  };
+  try {
+    const saved = must(
+      await sb.from('platform_nfts').upsert(row, { onConflict: 'nft_id' }).select('*').single(),
+      'upsertPlatformNftInDb'
+    ) as PlatformNftRecord;
+    return saved;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('platform_nfts');
+    return withFallbackStoreLock(async () => {
+      const { prefsObj, store } = await readNftFallbackStore();
+      const idx = store.nfts.findIndex((n) => strEqCi(n.nft_id, row.nft_id));
+      const record: PlatformNftRecord = {
+        ...row,
+        created_at: idx >= 0 ? store.nfts[idx]!.created_at : now,
+      };
+      if (idx >= 0) store.nfts[idx] = record;
+      else store.nfts.unshift(record);
+      await writeNftFallbackStore(prefsObj, store);
+      return record;
+    });
+  }
+}
+
+export async function updatePlatformNftInDb(
+  nftId: string,
+  patch: Partial<{
+    owner_identity_id: string;
+    owner_address: string;
+    owner_gmail: string | null;
+    kiosk_id: string | null;
+    custody_state: NftCustodyState;
+    name: string;
+    description: string;
+    image_url: string;
+    tier: string;
+    attributes_json: Record<string, string>;
+    accessories_json: NftAccessoryMeta[];
+    metadata_frozen: boolean;
+    template_kind: string;
+    custom_state_json: Record<string, any>;
+    listed_price_mist: string | null;
+    purchase_cap_id: string | null;
+    reserved_buyer_address: string | null;
+    last_tx_digest: string | null;
+  }>
+): Promise<PlatformNftRecord | null> {
+  const clean = nftId.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const saved = must(
+      await sb
+        .from('platform_nfts')
+        .update({ ...patch, updated_at: nowIso() })
+        .ilike('nft_id', likeEscape(clean))
+        .select('*')
+        .maybeSingle(),
+      'updatePlatformNftInDb'
+    ) as PlatformNftRecord | null;
+    return saved;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('platform_nfts');
+    return withFallbackStoreLock(async () => {
+      const { prefsObj, store } = await readNftFallbackStore();
+      const idx = store.nfts.findIndex((n) => strEqCi(n.nft_id, clean));
+      if (idx < 0) return null;
+      const updated: PlatformNftRecord = {
+        ...store.nfts[idx]!,
+        ...patch,
+        updated_at: nowIso(),
+      };
+      store.nfts[idx] = updated;
+      await writeNftFallbackStore(prefsObj, store);
+      return updated;
+    });
+  }
+}
+
+export async function getPlatformNftByIdOrName(
+  ref: string,
+  ownerIdentityId?: string
+): Promise<PlatformNftRecord | null> {
+  const clean = String(ref || '').trim();
+  if (!clean) return null;
+  try {
+    if (/^0x[0-9a-fA-F]{16,}$/.test(clean)) {
+      return (must(
+        await sb
+          .from('platform_nfts')
+          .select('*')
+          .ilike('nft_id', likeEscape(clean.toLowerCase()))
+          .maybeSingle(),
+        'getPlatformNftById'
+      ) as PlatformNftRecord | null);
+    }
+    let q = sb
+      .from('platform_nfts')
+      .select('*')
+      .neq('custody_state', 'BURNED')
+      .order('updated_at', { ascending: false })
+      .limit(60);
+    if (ownerIdentityId?.trim()) {
+      q = q.ilike('owner_identity_id', likeEscape(ownerIdentityId.trim().toLowerCase()));
+    }
+    const rows = (must(await q, 'getPlatformNftByName') || []) as PlatformNftRecord[];
+    const exact =
+      rows.find((r) => strEqCi(r.name, clean)) ||
+      rows.find((r) => r.name.toLowerCase().includes(clean.toLowerCase()));
+    if (exact) return exact;
+    if (ownerIdentityId?.trim()) {
+      const allRows = (must(
+        await sb
+          .from('platform_nfts')
+          .select('*')
+          .neq('custody_state', 'BURNED')
+          .order('updated_at', { ascending: false })
+          .limit(60),
+        'getPlatformNftByName global'
+      ) || []) as PlatformNftRecord[];
+      return (
+        allRows.find((r) => strEqCi(r.name, clean)) ||
+        allRows.find((r) => r.name.toLowerCase().includes(clean.toLowerCase())) ||
+        null
+      );
+    }
+    return null;
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) throw err;
+    logMissingTableFallbackOnce('platform_nfts');
+    const { store } = await readNftFallbackStore();
+    if (/^0x[0-9a-fA-F]{16,}$/.test(clean)) {
+      return store.nfts.find((n) => strEqCi(n.nft_id, clean)) || null;
+    }
+    const active = store.nfts.filter((n) => n.custody_state !== 'BURNED');
+    const scoped = ownerIdentityId?.trim()
+      ? active.filter((n) => strEqCi(n.owner_identity_id, ownerIdentityId))
+      : active;
+    return (
+      scoped.find((r) => strEqCi(r.name, clean)) ||
+      scoped.find((r) => r.name.toLowerCase().includes(clean.toLowerCase())) ||
+      active.find((r) => strEqCi(r.name, clean)) ||
+      active.find((r) => r.name.toLowerCase().includes(clean.toLowerCase())) ||
+      null
+    );
+  }
+}
+
+export async function listUserNftsFromDb(
+  ownerIdentityId: string,
+  opts?: { includeBurned?: boolean; limit?: number }
+): Promise<PlatformNftRecord[]> {
+  const clean = ownerIdentityId.trim().toLowerCase();
+  if (!clean) return [];
+  const maxRows = Math.max(1, Math.min(100, opts?.limit ?? 60));
+  try {
+    let q = sb
+      .from('platform_nfts')
+      .select('*')
+      .ilike('owner_identity_id', likeEscape(clean))
+      .order('updated_at', { ascending: false })
+      .limit(maxRows);
+    if (!opts?.includeBurned) {
+      q = q.neq('custody_state', 'BURNED');
+    }
+    return ((must(await q, 'listUserNftsFromDb') || []) as PlatformNftRecord[]);
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('platform_nfts');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { nfts: [] as PlatformNftRecord[] },
+      }));
+      return store.nfts
+        .filter((n) => strEqCi(n.owner_identity_id, clean))
+        .filter((n) => (opts?.includeBurned ? true : n.custody_state !== 'BURNED'))
+        .slice(0, maxRows);
+    }
+    return [];
+  }
+}
+
+export async function listMarketplaceListingsFromDb(opts?: {
+  collectionId?: string;
+  search?: string;
+  limit?: number;
+}): Promise<PlatformNftRecord[]> {
+  const maxRows = Math.max(1, Math.min(100, opts?.limit ?? 50));
+  const filterSearch = (rows: PlatformNftRecord[]) => {
+    if (!opts?.search?.trim()) return rows;
+    const needle = opts.search.trim().toLowerCase();
+    return rows.filter(
+      (r) =>
+        r.name.toLowerCase().includes(needle) ||
+        r.description.toLowerCase().includes(needle) ||
+        r.tier.toLowerCase().includes(needle) ||
+        JSON.stringify(r.attributes_json || {}).toLowerCase().includes(needle)
+    );
+  };
+  try {
+    let q = sb
+      .from('platform_nfts')
+      .select('*')
+      .in('custody_state', ['LISTED', 'EXCLUSIVE_LISTED'])
+      .order('updated_at', { ascending: false })
+      .limit(maxRows);
+    if (opts?.collectionId?.trim()) {
+      q = q.ilike('collection_id', likeEscape(opts.collectionId.trim().toLowerCase()));
+    }
+    const rows = (must(await q, 'listMarketplaceListingsFromDb') || []) as PlatformNftRecord[];
+    return filterSearch(rows);
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('platform_nfts');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { nfts: [] as PlatformNftRecord[] },
+      }));
+      let rows = store.nfts.filter(
+        (n) => n.custody_state === 'LISTED' || n.custody_state === 'EXCLUSIVE_LISTED'
+      );
+      if (opts?.collectionId?.trim()) {
+        rows = rows.filter((n) => strEqCi(n.collection_id, opts.collectionId));
+      }
+      return filterSearch(rows).slice(0, maxRows);
+    }
+    return [];
+  }
+}
+
+export async function recordNftMarketplaceActivity(params: {
+  eventKind: string;
+  nftId?: string | null;
+  collectionId?: string | null;
+  kioskId?: string | null;
+  actorIdentityId: string;
+  counterpartyIdentityId?: string | null;
+  priceMist?: string | null;
+  royaltyMist?: string | null;
+  summary: string;
+  txDigest?: string | null;
+  metadata?: Record<string, any>;
+}): Promise<void> {
+  const row = {
+    event_kind: params.eventKind,
+    nft_id: params.nftId ? params.nftId.trim().toLowerCase() : null,
+    collection_id: params.collectionId ? params.collectionId.trim().toLowerCase() : null,
+    kiosk_id: params.kioskId ? params.kioskId.trim().toLowerCase() : null,
+    actor_identity_id: params.actorIdentityId.trim().toLowerCase(),
+    counterparty_identity_id: params.counterpartyIdentityId
+      ? params.counterpartyIdentityId.trim().toLowerCase()
+      : null,
+    price_mist: params.priceMist ?? null,
+    royalty_mist: params.royaltyMist ?? null,
+    summary: params.summary,
+    tx_digest: params.txDigest ?? null,
+    metadata_json: params.metadata ?? {},
+  };
+  try {
+    const { error } = await sb.from('nft_marketplace_activity').insert(row);
+    if (error && isMissingSupabaseTableError(error)) {
+      throw new Error(error.message);
+    }
+  } catch (err) {
+    if (!isMissingSupabaseTableError(err)) return;
+    logMissingTableFallbackOnce('nft_marketplace_activity');
+    await withFallbackStoreLock(async () => {
+      const { prefsObj, store } = await readNftFallbackStore();
+      store.activity.unshift({
+        id: Date.now(),
+        ...row,
+        created_at: nowIso(),
+      });
+      store.activity = store.activity.slice(0, 100);
+      await writeNftFallbackStore(prefsObj, store);
+    }).catch(() => {});
+  }
+}
+
+export async function listNftMarketplaceActivity(limit = 30): Promise<NftMarketplaceActivityRecord[]> {
+  const maxRows = Math.max(1, Math.min(100, limit));
+  try {
+    return ((must(
+      await sb
+        .from('nft_marketplace_activity')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(maxRows),
+      'listNftMarketplaceActivity'
+    ) || []) as NftMarketplaceActivityRecord[]);
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('nft_marketplace_activity');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { activity: [] as NftMarketplaceActivityRecord[] },
+      }));
+      return store.activity.slice(0, maxRows);
+    }
+    return [];
+  }
+}
+
+// =============================================================================
+// Prediction Markets & Positions (Layer 4 Prediction MCP + prediction-protocol)
+// =============================================================================
+
+export interface PredictionMarketRecord {
+  market_id: string;
+  package_id: string;
+  question: string;
+  category: string;
+  collateral_coin_type: string;
+  outcomes_json: string[];
+  reserves_json: string[];
+  total_volume_mist: string;
+  fee_bps: number;
+  close_time_ms: number;
+  resolved: boolean;
+  winning_outcome: number | null;
+  creator_identity_id: string;
+  resolver_address: string;
+  tx_digest: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PredictionPositionRecord {
+  position_id: string;
+  market_id: string;
+  owner_identity_id: string;
+  owner_address: string;
+  owner_gmail: string | null;
+  outcome_index: number;
+  outcome_label: string;
+  shares_mist: string;
+  cost_mist: string;
+  redeemed: boolean;
+  payout_mist: string | null;
+  tx_digest: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function upsertPredictionMarketInDb(params: {
+  marketId: string;
+  packageId: string;
+  question: string;
+  category?: string;
+  collateralCoinType?: string;
+  outcomes: string[];
+  reserves: string[];
+  totalVolumeMist?: string;
+  feeBps?: number;
+  closeTimeMs: number;
+  resolved?: boolean;
+  winningOutcome?: number | null;
+  creatorIdentityId: string;
+  resolverAddress: string;
+  txDigest?: string | null;
+}): Promise<PredictionMarketRecord> {
+  const row = {
+    market_id: params.marketId.trim().toLowerCase(),
+    package_id: params.packageId.trim().toLowerCase(),
+    question: params.question.trim(),
+    category: (params.category || 'crypto').trim().toLowerCase(),
+    collateral_coin_type: (params.collateralCoinType || '0x2::sui::SUI').trim(),
+    outcomes_json: params.outcomes,
+    reserves_json: params.reserves,
+    total_volume_mist: String(params.totalVolumeMist || '0'),
+    fee_bps: Math.max(0, Math.min(1000, Math.round(Number(params.feeBps ?? 100)))),
+    close_time_ms: Number(params.closeTimeMs || 0),
+    resolved: Boolean(params.resolved),
+    winning_outcome: params.winningOutcome ?? null,
+    creator_identity_id: params.creatorIdentityId.trim().toLowerCase(),
+    resolver_address: params.resolverAddress.trim().toLowerCase(),
+    tx_digest: params.txDigest ?? null,
+    updated_at: nowIso(),
+  };
+  const saved = must(
+    await sb
+      .from('prediction_markets')
+      .upsert(row, { onConflict: 'market_id' })
+      .select('*')
+      .single(),
+    'upsertPredictionMarketInDb'
+  ) as PredictionMarketRecord;
+  return saved;
+}
+
+export async function listPredictionMarketsFromDb(opts?: {
+  category?: string;
+  includeResolved?: boolean;
+  search?: string;
+  limit?: number;
+}): Promise<PredictionMarketRecord[]> {
+  try {
+    let q = sb
+      .from('prediction_markets')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(Math.max(1, Math.min(100, opts?.limit ?? 30)));
+    if (!opts?.includeResolved) {
+      q = q.eq('resolved', false);
+    }
+    if (opts?.category?.trim()) {
+      q = q.ilike('category', likeEscape(opts.category.trim().toLowerCase()));
+    }
+    const rows = (must(await q, 'listPredictionMarketsFromDb') || []) as PredictionMarketRecord[];
+    if (opts?.search?.trim()) {
+      const needle = opts.search.trim().toLowerCase();
+      return rows.filter(
+        (r) =>
+          r.question.toLowerCase().includes(needle) ||
+          r.category.toLowerCase().includes(needle) ||
+          r.outcomes_json.some((o) => o.toLowerCase().includes(needle))
+      );
+    }
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+export async function getPredictionMarketByIdOrQuery(
+  ref: string
+): Promise<PredictionMarketRecord | null> {
+  const clean = String(ref || '').trim();
+  if (!clean) return null;
+  try {
+    if (/^0x[0-9a-fA-F]{16,}$/.test(clean)) {
+      return (must(
+        await sb
+          .from('prediction_markets')
+          .select('*')
+          .ilike('market_id', likeEscape(clean.toLowerCase()))
+          .maybeSingle(),
+        'getPredictionMarketById'
+      ) as PredictionMarketRecord | null);
+    }
+    const all = await listPredictionMarketsFromDb({ includeResolved: true, limit: 50 });
+    const needle = clean.toLowerCase();
+    return (
+      all.find((m) => m.question.toLowerCase() === needle) ||
+      all.find((m) => m.question.toLowerCase().includes(needle)) ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertPredictionPositionInDb(params: {
+  positionId: string;
+  marketId: string;
+  ownerIdentityId: string;
+  ownerAddress: string;
+  ownerGmail?: string | null;
+  outcomeIndex: number;
+  outcomeLabel: string;
+  sharesMist: string;
+  costMist: string;
+  redeemed?: boolean;
+  payoutMist?: string | null;
+  txDigest?: string | null;
+}): Promise<PredictionPositionRecord> {
+  const row = {
+    position_id: params.positionId.trim().toLowerCase(),
+    market_id: params.marketId.trim().toLowerCase(),
+    owner_identity_id: params.ownerIdentityId.trim().toLowerCase(),
+    owner_address: params.ownerAddress.trim().toLowerCase(),
+    owner_gmail: params.ownerGmail?.trim().toLowerCase() || null,
+    outcome_index: params.outcomeIndex,
+    outcome_label: params.outcomeLabel.trim(),
+    shares_mist: String(params.sharesMist || '0'),
+    cost_mist: String(params.costMist || '0'),
+    redeemed: Boolean(params.redeemed),
+    payout_mist: params.payoutMist ?? null,
+    tx_digest: params.txDigest ?? null,
+    updated_at: nowIso(),
+  };
+  const saved = must(
+    await sb
+      .from('prediction_positions')
+      .upsert(row, { onConflict: 'position_id' })
+      .select('*')
+      .single(),
+    'upsertPredictionPositionInDb'
+  ) as PredictionPositionRecord;
+  return saved;
+}
+
+export async function listUserPredictionPositionsFromDb(
+  ownerIdentityId: string,
+  opts?: { includeRedeemed?: boolean; limit?: number }
+): Promise<PredictionPositionRecord[]> {
+  const clean = ownerIdentityId.trim().toLowerCase();
+  if (!clean) return [];
+  try {
+    let q = sb
+      .from('prediction_positions')
+      .select('*')
+      .ilike('owner_identity_id', likeEscape(clean))
+      .order('updated_at', { ascending: false })
+      .limit(Math.max(1, Math.min(100, opts?.limit ?? 50)));
+    if (!opts?.includeRedeemed) {
+      q = q.eq('redeemed', false);
+    }
+    return ((must(await q, 'listUserPredictionPositionsFromDb') || []) as PredictionPositionRecord[]);
+  } catch {
+    return [];
+  }
+}
+
+export async function getMcpIdempotencyResult(
+  idempotencyKey: string
+): Promise<Record<string, any> | null> {
+  const clean = idempotencyKey.trim();
+  if (!clean) return null;
+  try {
+    const { data } = await sb
+      .from('nft_mcp_idempotency')
+      .select('result_json')
+      .eq('idempotency_key', clean)
+      .maybeSingle();
+    return (data?.result_json as Record<string, any>) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveMcpIdempotencyResult(params: {
+  idempotencyKey: string;
+  principalKey: string;
+  toolName: string;
+  result: Record<string, any>;
+}): Promise<void> {
+  try {
+    await sb.from('nft_mcp_idempotency').upsert(
+      {
+        idempotency_key: params.idempotencyKey.trim(),
+        principal_key: params.principalKey.trim().toLowerCase(),
+        tool_name: params.toolName.trim(),
+        result_json: params.result,
+      },
+      { onConflict: 'idempotency_key' }
+    );
+  } catch {
+    // Non-fatal if table not yet migrated
   }
 }

@@ -21,6 +21,8 @@ import { defineTool, asText, asError, type McpToolDefinition } from './types.js'
 export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_agent_wallet_assets',
+    agent: 'wallet',
+    risk: 'R',
     readOnly: true,
     description:
       `Inspects the user unique iWallet IIdentityV2 shared object (\`${IWALLET_PACKAGE_ID}::prototype\`) to check the iWallet address (\`iwalletAddress\` / \`identityId\`), Passkey owner (\`owner\`), \`.iwallet.sui\` SuiNS subdomain, and all live on-chain balances held inside the iWallet (\`staged_balances: bag::Bag\` for SUI, USDC, and all launched/custom tokens), Poseidon identity hash, and recent transfers.`,
@@ -50,6 +52,8 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'register_iwallet_suins',
+    agent: 'identity',
+    risk: 'C',
     description:
       'Connects and registers a SuiNS `.iwallet.sui` subdomain on Sui Testnet pointing `targetAddress` directly to the agent iWallet `IIdentityV2` shared object ID so the user can fund their iWallet from their Slush wallet simply by sending SUI, USDC, or any token to the SuiNS name.',
     schema: {
@@ -81,6 +85,8 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'resolve_suins_name',
+    agent: 'identity',
+    risk: 'R',
     readOnly: true,
     description:
       'Resolves any `.sui` or `.iwallet.sui` SuiNS domain or subname on Sui Testnet to its target `0x...` address and checks whether that address is an `IIdentityV2` iWallet shared vault.',
@@ -103,6 +109,8 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'find_platform_names',
+    agent: 'identity',
+    risk: 'R',
     readOnly: true,
     description:
       'Lists every on-chain verified `<name>.iwallet.sui` user on the iWallet platform (`@username`) or fuzzy-matches a spoken/typed name against on-chain users only. For transfers, prefer calling `send_asset` directly with `confirmed: false` so it resolves on-chain and produces the spelled-out confirmation preview.',
@@ -150,6 +158,8 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'request_deposit_to_iwallet',
+    agent: 'wallet',
+    risk: 'R',
     description:
       'Triggered when the user asks by voice or chat how to deposit, fund, or receive SUI, USDC, or a token into their unique Agent iWallet `IIdentityV2` vault or via its connected `.iwallet.sui` SuiNS subdomain (e.g. from Slush wallet). Stages any pending coins and returns the Agent iWallet deposit address and `.iwallet.sui` subdomain.',
     schema: {
@@ -226,6 +236,8 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'create_agent_iwallet',
+    agent: 'identity',
+    risk: 'C',
     description:
       'Provisions a brand-new, unique iWallet `IIdentityV2` Vault (`prototype::create_iidentity_for_owner_v2`) with `owner` set strictly to the user Passkey Sui address (`passkeyAddress != relayer`). When `identityHashLeHex` from the user device is passed, zero Poseidon secrets exist on the server. Assigns `<name>.iwallet.sui` directly to `identityId`.',
     schema: {
@@ -307,6 +319,8 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_iwallet_onchain_history',
+    agent: 'wallet',
+    risk: 'R',
     readOnly: true,
     description:
       'Queries Sui Testnet GraphQL directly for every on-chain transaction linked to or affecting the user iWallet (`IIdentityV2` object ID) or any requested `@username` / `<name>.iwallet.sui` user, returning numbered scrollable rows (`#1..#N`) so the UI opens the interactive History Rows Panel without reading rows aloud one by one.',

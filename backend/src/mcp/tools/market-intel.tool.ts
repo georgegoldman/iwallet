@@ -211,6 +211,8 @@ export async function executeRenderOnchainLineChart(
 export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'monitor_sui_market',
+    agent: 'market',
+    risk: 'R',
     readOnly: true,
     description:
       'Monitors the live Sui ecosystem market: SUI oracle spot quote, Sui Chain DeFi TVL & top Sui DeFi protocols (Suilend, NAVI, Cetus, Scallop, Bluefin, DeepBook), trending Sui DEX pools, top gainers/losers/volume, ecosystem buy/sell breadth sentiment, and active iWallet BondingCurveTunnel tokens.',
@@ -251,6 +253,8 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'analyze_sui_market',
+    agent: 'market',
+    risk: 'R',
     readOnly: true,
     description:
       'Runs quantitative technical and liquidity analysis on any Sui token, DEX pair, or iWallet BondingCurveTunnel (e.g. "SUI", "CETUS", "DEEP", "WAL", "NAVX", "SCA", "SEND", "BLUE", Move coinType, or 0x pool ID). Computes EMA(9/21), SMA(50), Wilder RSI(14), MACD(12,26,9), Bollinger Bands(20,2), ATR(14) stop-loss levels, VWAP, Pivot Support/Resistance (S1/S2/R1/R2), buy/sell order-flow pressure, slippage impact, and a -100..+100 confluence scorecard.',
@@ -277,6 +281,8 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'inspect_sui_trades',
+    agent: 'market',
+    risk: 'R',
     readOnly: true,
     description:
       'Inspects real-time executed on-chain swaps and whale order flow on Sui DEX pools (Cetus, Turbos, DeepBook, Bluefin, Aftermath) or iWallet BondingCurveTunnels. Returns BUY/SELL counts, Cumulative Volume Delta (netFlowUsd), ACCUMULATION/DISTRIBUTION tape bias, whale trades, top active trader wallets, and Suiscan transaction links.',
@@ -315,6 +321,8 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'monitor_sui_nfts',
+    agent: 'nft',
+    risk: 'R',
     readOnly: true,
     description:
       'Monitors the Sui NFT market across Sui Kiosk on-chain activity and TradePort (when configured): active Sui NFT collections (SuiFrens, Prime Machin, Rootlets, Fuddies, DeLorean, DoubleUp, SuiNS, etc.), observed lowest floor asks in SUI & USD, recent sale prices, sales/listing velocity, and multi-item Kiosk floor sweeps.',
@@ -340,6 +348,8 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'analyze_sui_nft',
+    agent: 'nft',
+    risk: 'R',
     readOnly: true,
     description:
       'Analyzes a Sui NFT collection (by name/slug like "suifrens", "prime-machin", "rootlets", "fuddies", "suins", or Move type "0x...::mod::Name"), a single NFT 0x... object ID (reading on-chain Display metadata, image, creator, and struct traits), OR the NFTs owned by a Sui wallet / @username.',
@@ -364,6 +374,8 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'inspect_sui_nft_trades',
+    agent: 'nft',
+    risk: 'R',
     readOnly: true,
     description:
       'Inspects live on-chain Sui NFT sales (`ItemPurchased`), listings (`ItemListed`), delistings (`ItemDelisted`), and multi-NFT floor sweeps across Sui Kiosks, enriched with on-chain Display names, SUI/USD prices, and Suiscan links.',
@@ -398,6 +410,8 @@ export const MARKET_INTEL_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'render_onchain_line_chart',
+    agent: 'market',
+    risk: 'R',
     readOnly: true,
     description:
       'Renders an interactive on-chain chart defaulting on most instances to `stipple_terrain` (obsidian monochrome stippled point-cloud terrain + lower impulse/volume HUD console), with optional `candlestick` (OHLC + Volume dual-grid when the user explicitly requests candlesticks/candles), `area`, `smoothed`, `basic`, `stacked_area`, or `step` modes across Sui token/DEX prices (`token_price`), multi-asset % comparison (`multi_token_compare`), Sui DeFi TVL (`sui_tvl`), DEX CVD (`dex_cvd`), iWallet BondingCurveTunnel (`bonding_curve`), Sui Kiosk NFT sales (`nft_sales`), or iWallet vault cashflow (`vault_activity`).',

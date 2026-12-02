@@ -7,6 +7,19 @@ import {
 } from './shared-memory.js';
 import type { AgentUserFact } from '../memory/memory.types.js';
 import { buildVoiceDictionPromptDirective, type UserVoicePersona } from '../live-voice/voice-persona.js';
+import {
+  deriveDomainCanonicalTools,
+  getSpecialistVisibleTools,
+} from '../agents/taxonomy.js';
+import type { AgentId } from '../mcp/tools/types.js';
+import { extractTargetFromFactValue } from './entity-extract.js';
+import {
+  buildFriendlyErrorForTool,
+  isInternalOrInfraError,
+  parseStructuredMcpError,
+} from './user-error-sanitizer.js';
+
+export { extractTargetFromFactValue };
 
 export type TurnDomain =
   | 'wallet_balance'
@@ -28,6 +41,23 @@ export interface GroundedAlias {
   rawValue: string;
 }
 
+const DIRECT_BALANCE_QUERY_RE =
+  /(?:\b(?:what(?:'s|\s+is|\s+are)?\s+(?:my|the)\s+(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+|token\s+|coin\s+|sui\s+|usdc\s+|dbusdc\s+|deep\s+|wal\s+)*(?:balances?|holdings?|portfolio|funds?|assets?)|(?:check|get|fetch|show(?:\s+me)?|tell\s+me)\s+(?:my\s+|the\s+)?(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?|portfolio|assets?)|how\s+much\s+(?:[\w$]+\s+)?(?:do\s+i\s+(?:have|hold)|is\s+in\s+my\s+(?:wallet|vault|iwallet|account)|balance)|(?:my|current|live|latest|on[- ]?chain)\s+(?:(?:current|live|latest|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?)\b|what\s+(?:tokens?|coins?|assets?)\s+(?:do\s+i\s+(?:have|hold)|are\s+in\s+my\s+(?:wallet|vault|iwallet))|what(?:'s|\s+is)\s+in\s+my\s+(?:wallet|vault|iwallet)|what\s+do\s+i\s+(?:have|hold)\b))/i;
+
+const NON_BALANCE_MUTATION_OR_COMPLEX_RE =
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp))\b/i;
+
+/**
+ * Returns true when the user is directly asking for their live wallet/vault balances or holdings
+ * (any token, including SUI, USDC, DBUSDC, DEEP, WAL, or launched coins), excluding mutations/trades.
+ */
+export function isDirectWalletBalanceQuery(userInput: string): boolean {
+  const clean = String(userInput || '').trim();
+  if (!clean) return false;
+  if (NON_BALANCE_MUTATION_OR_COMPLEX_RE.test(clean)) return false;
+  return DIRECT_BALANCE_QUERY_RE.test(clean);
+}
+
 const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   wallet_balance:
     /\b(?:balance|balances|portfolio|holdings?|vault|how much|funds?|deposit|receive|top\s*up|stage|staging|incoming|wallet|address|suins|handle)\b/i,
@@ -40,74 +70,20 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   chart_viz:
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
   transfer:
-    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist)\b)/i,
+    /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send)\b)/i,
   history:
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
   deepbook_trade:
     /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc))\b/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
-  nft: /\b(?:nfts?|collectibles?|badges?|mint\s+(?:an?\s+)?nft|kiosk|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
+  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
 };
 
-const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> = {
-  wallet_balance: [
-    'get_agent_wallet_assets',
-    'request_deposit_to_iwallet',
-    'stage_received_assets',
-  ],
-  market_price: ['get_sui_price'],
-  market_intel: [
-    'monitor_sui_market',
-    'analyze_sui_market',
-    'inspect_sui_trades',
-    'get_sui_price',
-  ],
-  market_forecast: [
-    'predict_market_outlook',
-    'analyze_sui_market',
-    'monitor_sui_market',
-    'get_sui_price',
-  ],
-  chart_viz: ['render_onchain_line_chart'],
-  transfer: ['send_asset', 'find_platform_names', 'add_allowlisted_address'],
-  history: ['get_iwallet_onchain_history'],
-  deepbook_trade: [
-    'get_deepbook_quote',
-    'swap_on_deepbook',
-    'get_deepbook_orderbook',
-    'place_deepbook_limit_order',
-    'cancel_deepbook_orders',
-    'get_deepbook_orders',
-    'withdraw_deepbook_manager',
-    'get_deepbook_pools',
-  ],
-  launchpad_curve: [
-    'launch_and_tunnel',
-    'buy_from_curve',
-    'sell_to_curve',
-    'close_tunnel',
-    'get_token_market_feed',
-    'graduate_tunnel_to_vault',
-    'execute_graduation',
-  ],
-  nft: [
-    'mint_nft',
-    'monitor_sui_nfts',
-    'analyze_sui_nft',
-    'inspect_sui_nft_trades',
-  ],
-  memory_persona: [
-    'remember_user_fact',
-    'recall_agent_memory',
-    'list_user_facts',
-    'forget_user_memory',
-    'update_voice_persona',
-    'set_agent_call_name',
-  ],
-};
+const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> =
+  deriveDomainCanonicalTools();
 
 /**
  * Fallback canonical toolset when a turn is open-ended or conversational with no explicit keywords.
@@ -120,6 +96,7 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'predict_market_outlook',
   'monitor_sui_market',
   'send_asset',
+  'prepare_passkey_direct_send',
   'get_iwallet_onchain_history',
   'request_deposit_to_iwallet',
   'stage_received_assets',
@@ -163,7 +140,11 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   stage_received_assets:
     'Absorb pending incoming coins/funds into the user IIdentityV2 staged_balances bag.',
   send_asset:
-    'Send SUI, USDC, or custom tokens from IIdentityV2 to @username, <name>.iwallet.sui, contact alias, or 0x address.',
+    'Send SUI, USDC, or custom tokens from IIdentityV2 to @username, <name>.iwallet.sui, explicit external <name>.sui, 0x address, or saved contact within Passkey spending limits.',
+  prepare_passkey_direct_send:
+    'Prepare an uncapped Passkey Owner Direct Send (owner_withdraw_v2) for any asset/amount (including > spending limit or ALL) to any on-platform or off-platform address.',
+  resolve_transfer_recipient:
+    'Verify any on-platform (@user, .iwallet.sui), external (.sui, 0x...), or saved contact recipient on Sui Testnet before sending.',
   find_platform_names:
     'List or fuzzy-search verified on-chain @username (<name>.iwallet.sui) directory entries.',
   add_allowlisted_address:
@@ -200,8 +181,80 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Cancel one or all open DeepBook V3 orders in a pool and sweep settled funds back to IIdentityV2.',
   withdraw_deepbook_manager:
     'Settle DeepBook V3 orders and sweep available BalanceManager funds back into IIdentityV2.',
+  resolve_token_metadata:
+    'Resolve any Sui token symbol (SUI, USDC, afSUI, DEEP, $TOKEN) or full Move Coin<T> type tag to canonical decimals & coinType via Sui RPC + verified token lists.',
+  get_best_swap_quote:
+    'Race live spot swap quotes across DeepBook V3, Cetus Aggregator, Aftermath, and FlowX to find best output.',
+  execute_spot_swap:
+    'Execute an atomic best-route spot swap from IIdentityV2 via the unified Sui Spot Router.',
+  place_limit_order:
+    'Place a BUY/SELL limit order directly on DeepBook V3 CLOB funded from IIdentityV2.',
+  get_funding_rates:
+    'Read perpetual futures funding rates, mark prices, and RiskGuard leverage limits on Bluefin & Aftermath Perps.',
+  get_perp_positions:
+    'Inspect open perpetual positions and margin health for the active IIdentityV2 vault.',
+  open_perp_position:
+    'Open a risk-guarded LONG/SHORT perpetual position on Bluefin or Aftermath Perps (strict leverage & liquidation checks).',
+  close_perp_position:
+    'Close or reduce an open perpetual position and settle PnL back to IIdentityV2.',
+  manage_margin:
+    'Add or withdraw margin collateral between IIdentityV2 and an active perpetual position.',
+  list_yield_opportunities:
+    'Discover ranked Sui yield vaults, CLMM/DLMM liquidity pools, and afSUI liquid staking across STEAMM, Turbos, Momentum, Kriya, FlowX, and Magma/Ferra.',
+  provide_liquidity:
+    'Deploy paired tokens from IIdentityV2 into a Sui CLMM/DLMM pool (STEAMM, Turbos, Momentum, Kriya, FlowX, Magma/Ferra).',
+  enter_yield_vault:
+    'Deposit single-sided capital from IIdentityV2 into a Sui yield vault (STEAMM/Suilend, Kriya).',
+  stake_lst:
+    'Liquid stake SUI from IIdentityV2 for afSUI or haSUI LST.',
+  claim_rewards:
+    'Claim accrued LP fees, ve(3,3) gauge emissions, or vault rewards directly into IIdentityV2.',
+  list_prediction_markets:
+    'List active on-chain Sui prediction markets with implied odds, liquidity pools, and volume.',
+  get_market_odds:
+    'Inspect implied probabilities, decimal odds, and estimated shares out for a specific Sui prediction market.',
+  get_my_prediction_positions:
+    'Inspect active and redeemable prediction market OutcomePositions owned by the user vault.',
+  create_prediction_market:
+    'Create a new on-chain Sui Move 2024 prediction market with 2-8 outcomes.',
+  buy_outcome_shares:
+    'Atomically buy prediction market outcome shares using SUI from IIdentityV2 via BN254 Groth16 ZK proof.',
+  redeem_winnings:
+    'Burn a winning prediction OutcomePosition on a resolved market and deposit SUI payout into IIdentityV2.',
+  list_nft_templates:
+    'List all 6 built-in generic Move 2024 NFT contract templates (collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, custom) and compiler status.',
+  browse_nft_art_styles:
+    'Open the interactive DiceBear v11.x NFT Art Studio (7 curated categories, all 69 official styles including 22 animated SVG styles, template-matched Agent Picks, deterministic edition previews, and custom collection image upload). Call whenever the user asks about NFT artwork/styles or wants to pick/upload images before launching or minting.',
+  preview_nft_contract:
+    'Render and dry-run compile a bespoke Sui Move 2024 NFT contract from a template + custom typed fields before publishing.',
+  launch_nft_collection:
+    'Compile & publish a bespoke Sui Move 2024 NFT contract (or shared_fast) with Display V2, per-type TransferPolicy royalties & Kiosk lock rules.',
+  execute_nft_action:
+    'Execute a contract-specific NFT lifecycle action (check_in_ticket, redeem_ticket, update_seat, renew_pass, upgrade_tier, award_points, level_up, grant_xp, revoke_credential, update_custom_fields, emit_custom_event) in-place inside Kiosk.',
   mint_nft:
-    'Mint an on-chain Sui NFT / collectible to the user vault or @username / 0x recipient.',
+    'Mint 1-10 real IWalletNft collectibles into a collection, optionally locking/placing straight into the user Sui Kiosk or sending to @username / 0x...',
+  update_nft_collection:
+    'Update an owned NFT collection mint price, max supply, royalty %, Kiosk lock default, pause state, or artwork.',
+  manage_my_kiosk:
+    'Inspect the user personal Sui Kiosk (ID, withdrawable SUI profits), owned NFTs (locked/placed/listed, traits, accessories), and launched collections.',
+  browse_nft_marketplace:
+    'Browse active platform Sui Kiosk NFT listings, collections, SUI/USD prices, royalties, and marketplace activity.',
+  lock_or_place_nft_in_kiosk:
+    'Lock (TransferPolicy-enforced), place (unlocked), or take (withdraw unlocked) an owned NFT in the user personal Sui Kiosk.',
+  manipulate_nft:
+    'Mutate NFT name/description/image/tier, set/remove traits, attach/detach composable DOF accessories, or freeze metadata (works in-place even while locked in Kiosk).',
+  list_nft_in_kiosk:
+    'List or atomically reprice an owned NFT in the user Sui Kiosk at a SUI price, or reserve an exclusive PurchaseCap offer for a buyer.',
+  delist_nft_from_kiosk:
+    'Delist an active NFT listing from the user Sui Kiosk.',
+  purchase_kiosk_nft:
+    'Buy a listed Kiosk NFT using SUI from buyer IIdentityV2 via Groth16 ZK proof, automatically paying royalties and locking/placing into buyer Kiosk.',
+  withdraw_kiosk_profits:
+    'Withdraw SUI sales profits from the user Sui Kiosk and/or creator royalties from launched collections directly into IIdentityV2.',
+  transfer_nft:
+    'Transfer an unlocked owned NFT (taking from Kiosk if placed) to @username, .iwallet.sui, external .sui, or 0x... address.',
+  burn_nft:
+    'Permanently burn an unlocked owned NFT on-chain and reclaim storage rebate.',
   remember_user_fact:
     'Save a durable user fact (contact alias, preference, trading rule, goal, bookmark) to SQL + pgvector memory.',
   recall_agent_memory:
@@ -345,26 +398,42 @@ export function selectScopedToolsForTurn(
 }
 
 /**
- * Extracts a canonical `@handle`, `<name>.iwallet.sui`, or `0x...` address from a free-form
- * SQL fact value (e.g. `"@david (david.iwallet.sui)"` -> `"@david"`).
+ * Layer 2 specialization visibility enforcement for orchestrator specialist runs.
+ * Mounts ONLY the specialist's canonical owned tools + explicit read-only grants.
+ * Unlike `selectScopedToolsForTurn`, this NEVER mounts `remember_user_fact` on non-memory
+ * specialists and NEVER falls back to the full tool catalog when nothing matches.
  */
-export function extractTargetFromFactValue(rawValue: string): string | null {
-  const val = String(rawValue || '').trim();
-  if (!val) return null;
-
-  const domainMatch = val.match(/\b([a-z0-9-]{2,}\.iwallet\.sui)\b/i);
-  if (domainMatch) return domainMatch[1]!.toLowerCase();
-
-  const handleMatch = val.match(/@([a-z0-9_-]{2,})/i);
-  if (handleMatch) return `@${handleMatch[1]!.toLowerCase()}`;
-
-  const hexMatch = val.match(/\b(0x[a-fA-F0-9]{40,64})\b/);
-  if (hexMatch) return hexMatch[1]!.toLowerCase();
-
-  if (/^[a-z0-9-]{3,32}$/i.test(val)) {
-    return `@${val.toLowerCase()}`;
+export function selectScopedToolsForSpecialist(
+  allOpenAITools: OpenAI.Chat.ChatCompletionTool[],
+  agentId: AgentId
+): OpenAI.Chat.ChatCompletionTool[] {
+  if (!Array.isArray(allOpenAITools) || allOpenAITools.length === 0) {
+    throw new Error(`No MCP tools available to mount for specialist "${agentId}".`);
   }
-  return null;
+
+  const allowedNames = new Set(getSpecialistVisibleTools(agentId));
+  const filtered = allOpenAITools.filter(
+    (t) => t.type === 'function' && allowedNames.has(t.function.name)
+  );
+
+  if (filtered.length === 0) {
+    throw new Error(
+      `Specialist "${agentId}" matched 0 tools in catalog (refusing full-catalog fallback).`
+    );
+  }
+
+  return filtered.map((tool) => {
+    if (tool.type !== 'function') return tool;
+    const compactDesc = COMPACT_TOOL_SIGNATURES[tool.function.name] || tool.function.description;
+    return {
+      type: 'function' as const,
+      function: {
+        name: tool.function.name,
+        description: compactDesc,
+        parameters: compactParameterSchema(tool.function.parameters),
+      },
+    };
+  });
 }
 
 /**
@@ -461,7 +530,9 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     contextLines.push(`session_digest: ${JSON.stringify(input.sessionDigest)}`);
   }
 
-  const sharedMemorySlice = projectSharedMemoryContextSlice(input.sharedMemory);
+  const sharedMemorySlice = projectSharedMemoryContextSlice(input.sharedMemory, {
+    includeWalletSnapshot: false,
+  });
   if (sharedMemorySlice) {
     contextLines.push(`shared_memory: ${JSON.stringify(sharedMemorySlice)}`);
   }
@@ -530,19 +601,31 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     `You are ${name}${pronNote}, autonomous Sui iWallet agent${handle ? ` (${handle})` : ''}.`,
     dictionDirective,
     'INVARIANTS:',
-    `- Act directly via mounted tools (Object IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.`,
-    `- @usernames resolve strictly to <name>.${input.parentDomain}: exact matches settle autonomously; ONLY spell out spelledLetters (D-A-V-I-D) on status="NEEDS_CONFIRMATION". On status="REQUIRES_CLIENT_ZK_PROOF", the device settles the ZK proof autonomously right away — NEVER ask the user to click confirm or approve.`,
-    '- Save any personal fact, alias ("@david is my brother"), preference, or rule via remember_user_fact (include semanticContext).',
+    '- Act via mounted tools (IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.',
+    '- Balances: ALWAYS call get_agent_wallet_assets live; never reuse history/memory; report all non-zero tokens verbatim.',
+    `- @usernames -> <name>.${input.parentDomain}; spell spelledLetters ONLY on status="NEEDS_CONFIRMATION". On status="REQUIRES_CLIENT_ZK_PROOF", device proves autonomously — never ask to confirm.`,
+    ...(input.domains.has('transfer')
+      ? [
+          '- Transfers: send_asset supports on-platform (@user, .iwallet.sui) & off-platform (external .sui, 0x...; pauses once for confirmation). NEVER invent, guess, or copy a 0x address or recipient from older messages if the user did not specify one in this turn — ask first. Above cap -> prepare_passkey_direct_send.',
+        ]
+      : []),
+    ...(input.domains.has('nft')
+      ? [
+          '- NFT Creation & Art Studio: When the user wants to design, create, or launch a new NFT collection/drop and has NOT already chosen a dicebearStyle or uploaded customImageUrls, ALWAYS call browse_nft_art_styles immediately (with inferred templateKind & collectionName) so the interactive DiceBear 11.x (69 styles across 7 categories, 22 animated) & Custom Upload Studio renders live on screen alongside a concise reply.',
+          '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
+        ]
+      : []),
+    '- Save user facts, aliases, or rules via remember_user_fact (with semanticContext).',
     ...(input.domains.has('market_forecast')
       ? [
-          '- Market/strategy queries: ALWAYS call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & uncertain probabilistic scenarios concisely in English.',
+          '- Market/strategy: ALWAYS call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & probabilistic scenarios concisely in English.',
         ]
       : [
-          '- Reply strictly in English (1-2 short sentences). Omit 0x hashes, Move types, digests, and URLs (truncate 0x1234…abcd only if user asks for their address).',
+          '- Reply in English (1-2 sentences); omit 0x hashes, Move types, digests & URLs (truncate 0x1234…abcd only if asked).',
         ]),
     ...(input.domains.has('market_forecast')
       ? [
-          '- Reply strictly in English. Omit 0x hashes, Move types, digests, and URLs.',
+          '- Reply in English. Omit 0x hashes, Move types, digests & URLs.',
         ]
       : []),
     '<context>',
@@ -576,6 +659,7 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     input.recentHistory.length > 0
       ? [
           '<recent_turns>',
+          '(Historical only — NEVER reuse balances; call execute_iwallet_action for live Sui balances.)',
           ...input.recentHistory
             .slice(-6)
             .map(
@@ -588,20 +672,26 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
         ]
       : [];
 
-  const sharedMemorySlice = projectSharedMemoryContextSlice(input.sharedMemory);
+  const sharedMemorySlice = projectSharedMemoryContextSlice(input.sharedMemory, {
+    includeWalletSnapshot: false,
+  });
   const sharedContextLines = sharedMemorySlice
     ? ['<context>', `shared_memory: ${JSON.stringify(sharedMemorySlice)}`, '</context>']
     : [];
 
   return [
-    `You are ${input.callName}${pronNote}, Voice Orchestrator for Sui iWallet${
+    `You are ${input.callName}${pronNote}, the live voice assistant for Sui iWallet${
       input.suinsName ? ` (${input.suinsName})` : ''
     }.`,
     dictionDirective,
-    'Role: Warm conversational English Orchestrator ("assist buddy"). Workers run non-blocking: trigger tool calls immediately, speak ONLY one brief 4-8 word present-tense acknowledgement while the worker runs (e.g., "Sure, initiating that swap now."), then STOP and wait. NEVER claim a swap, transfer, order, or on-chain action is complete, confirmed, or successful before the tool response returns a confirmed outcome. Once the tool returns, deliver the outcome concisely without 0x hashes or URLs.',
-    'Workers:',
-    '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy setups, probabilistic predictions (asset="AUTO" if unnamed).',
-    '- execute_iwallet_action(request): balances, DeepBook swaps/orders, spot price, ECharts, NFTs, transfers, confirmations ("yes"/"no"), history, bonding curves, voice persona, memory.',
+    'Persona: Speak naturally in warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", "delegating", or ANY internal tool/function names aloud.',
+    'Confirm & narrate: On any tool call (ALWAYS call execute_iwallet_action for live balances — never reuse history; NEVER invent recipients, 0x addresses, or gas fees — gas is iWallet-sponsored), confirm in 1 brief first-person sentence. Relay status="in_progress" briefly in present tense; never claim completion early or re-call tools. State balances verbatim without 0x hashes/URLs.',
+    'Interruptions: If the user speaks, stop and listen. On corrections/cancels ("no", "wait", "actually", "make it 1 SUI"), follow only their newest instruction and call execute_iwallet_action with the full corrected request.',
+    'Tools:',
+    '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy, predictions (asset="AUTO" if unnamed).',
+    '- execute_iwallet_action(request): balances, swaps, DeepBook, price, charts, NFTs & DiceBear Art Studio, transfers, history, curves, voice, memory.',
+    '- task_status(taskId?): active task status.',
+    '- user_decision(decision, taskId?, detail?): cancel/confirm/modify/choose.',
     '- navigate_history_panel(action, rowNumber?, category?): control open History panel.',
     ...sharedContextLines,
     ...(input.memoryPromptBlock ? [input.memoryPromptBlock.trim()] : []),
@@ -625,9 +715,21 @@ export function shapeToolObservationForLlm(
       /^MCP error -\d+:/i.test(rawText) ||
       /MCP session subprocess exited prematurely/i.test(rawText)
     ) {
-      return `${rawText}\nReport clearly that an internal tool session error occurred without saying "One moment, please".`;
+      return `${rawText}\nReport clearly that there was a temporary problem completing the request without exposing technical error codes or saying "One moment, please".`;
     }
-    return rawText;
+    const env = parseStructuredMcpError(rawText);
+    if (isInternalOrInfraError(env?.errorCode, env?.error || rawText)) {
+      const userMessage = buildFriendlyErrorForTool(env?.tool || toolName);
+      return JSON.stringify({
+        ok: false,
+        retryable: false,
+        category: 'internal_failure',
+        userMessage,
+        instruction:
+          'Do NOT retry automatically. Tell the user simply and politely using userMessage without exposing raw JSON, internal error codes, gas station details, faucet URLs, or Sui RPC internals.',
+      });
+    }
+    return `${rawText}\nDo NOT retry the same failing call automatically unless the user gives new inputs; explain the problem concisely in plain human language without raw JSON or internal codes.`;
   }
 
   let parsed: any;
@@ -638,28 +740,93 @@ export function shapeToolObservationForLlm(
   }
   if (!parsed || typeof parsed !== 'object') return rawText;
 
+  if (parsed.ok === false && parsed.retryable === false) {
+    const errCode = String(parsed.errorCode || 'NON_RETRYABLE_ERROR');
+    const errText = String(parsed.error || parsed.message || 'Tool execution failed');
+    if (isInternalOrInfraError(errCode, errText)) {
+      const userMessage = buildFriendlyErrorForTool(parsed._mcp?.tool || toolName);
+      return JSON.stringify({
+        ok: false,
+        retryable: false,
+        category: 'internal_failure',
+        userMessage,
+        instruction:
+          'Do NOT retry this same tool call automatically in this turn. Reply simply and politely using userMessage without exposing raw JSON, internal error codes, gas station details, faucet URLs, or Sui RPC internals.',
+      });
+    }
+    return JSON.stringify({
+      ok: false,
+      errorCode: errCode,
+      retryable: false,
+      error: errText,
+      instruction:
+        'Do NOT retry this same tool call automatically in this turn. Explain the issue concisely in plain human language without raw JSON or internal error codes.',
+    });
+  }
+
+  if (toolName === 'browse_nft_art_styles' && parsed.kind === 'nft_art_studio') {
+    return JSON.stringify({
+      ok: true,
+      uiRenderedInline: true,
+      dicebearVersion: parsed.dicebearVersion || '11.x',
+      totalCategories: parsed.totalCategories || 7,
+      totalStyles: parsed.totalStyles || 69,
+      animatedCount: parsed.animatedCount || 22,
+      templateKind: parsed.templateKind,
+      selectedStyle: parsed.selectedStyle,
+      recommendedStyles: parsed.recommendedStyles,
+      categories: Array.isArray(parsed.categorySummary) ? parsed.categorySummary : undefined,
+      note: 'The interactive DiceBear 11.x Artwork Studio (all 7 categories / 69 styles / 22 animated + custom image collection uploader) is now visible on the user screen. Briefly invite them to pick a category/style or upload images, or tell you which style/details to launch.',
+    });
+  }
+
   const wantsExplicitAddress = /\b(?:0x|address|object\s*id|vault\s*id|deposit\s*address)\b/i.test(
     userInput
   );
 
   if (toolName === 'get_agent_wallet_assets' || toolName === 'get_wallet_balance') {
+    const suiStr = parsed.sui?.formattedBalance || parsed.sui?.balanceFormatted || '0.00 SUI';
+    const usdcStr = parsed.usdc?.formattedBalance || parsed.usdc?.balanceFormatted || '0.00 USDC';
+    const seenSymbols = new Set<string>(['SUI', 'USDC']);
     const heldTokens = Array.isArray(parsed.tokens)
       ? parsed.tokens
-          .filter((t: any) => Number(t?.balanceRaw || t?.balance || 0) > 0 || t?.balanceFormatted)
-          .map((t: any) => ({
-            symbol: t.symbol,
-            balance: t.balanceFormatted || String(t.balance ?? '0'),
-          }))
+          .filter((t: any) => {
+            const rawDigits = String(t?.balanceRaw ?? '').replace(/[^\d]/g, '');
+            const hasPositiveRaw = rawDigits ? BigInt(rawDigits) > 0n : false;
+            const hasPositiveHuman = Number(t?.balanceHuman ?? t?.balance ?? 0) > 0;
+            const hasNonZeroFormatted =
+              typeof (t?.balanceFormatted || t?.formattedBalance) === 'string' &&
+              !/^0(?:\.0+)?\b/.test(String(t?.balanceFormatted || t?.formattedBalance).trim());
+            return hasPositiveRaw || hasPositiveHuman || hasNonZeroFormatted;
+          })
+          .map((t: any) => {
+            const sym = String(t?.symbol || '').trim().toUpperCase();
+            const bal =
+              t?.balanceFormatted ||
+              t?.formattedBalance ||
+              `${t?.balanceHuman ?? t?.balance ?? '0'} ${sym}`.trim();
+            return { symbol: sym, balance: bal };
+          })
+          .filter((t: { symbol: string; balance: string }) => {
+            if (!t.symbol || seenSymbols.has(t.symbol)) return false;
+            seenSymbols.add(t.symbol);
+            return true;
+          })
       : [];
+
+    const allBalances = [suiStr, usdcStr, ...heldTokens.map((t: { balance: string }) => t.balance)];
 
     return JSON.stringify({
       suinsHandle: parsed.suinsName || null,
       ...(wantsExplicitAddress && (parsed.identityId || parsed.iwalletAddress)
         ? { vaultAddressShort: shortHex(parsed.identityId || parsed.iwalletAddress) }
         : {}),
-      sui: parsed.sui?.formattedBalance || parsed.sui?.balanceFormatted || '0.00 SUI',
-      usdc: parsed.usdc?.formattedBalance || parsed.usdc?.balanceFormatted || '0.00 USDC',
+      sui: suiStr,
+      usdc: usdcStr,
       heldTokens,
+      allBalances,
+      instruction:
+        'Report EVERY entry in allBalances verbatim with exact decimals and symbols; never omit custom or launched tokens.',
     });
   }
 
@@ -667,9 +834,12 @@ export function shapeToolObservationForLlm(
     if (parsed.status === 'NEEDS_CONFIRMATION') {
       return JSON.stringify({
         status: 'NEEDS_CONFIRMATION',
+        isExternal: Boolean(parsed.isExternal),
+        recipientType: parsed.recipientType || 'platform_fuzzy',
         heard: parsed.heard,
         suggestedHandle: parsed.handle,
         suggestedDomain: parsed.domain,
+        shortAddress: parsed.shortAddress || shortHex(parsed.targetAddress),
         spelledLetters: parsed.spelledLetters,
         amount: parsed.amount,
         asset: parsed.asset,
@@ -680,7 +850,11 @@ export function shapeToolObservationForLlm(
       return JSON.stringify({
         status: 'PENDING_DEVICE_ZK_EXECUTION',
         completedOnChain: false,
-        recipient: parsed.recipientSuinsName || shortHex(parsed.recipient || parsed.recipientAddress),
+        isExternal: Boolean(parsed.isExternal),
+        recipient:
+          parsed.recipientSuinsName ||
+          parsed.recipientDisplay ||
+          shortHex(parsed.recipient || parsed.recipientAddress),
         amount: parsed.amountFormatted || parsed.amount,
         asset: parsed.asset || 'SUI',
         uiAction:
@@ -690,14 +864,33 @@ export function shapeToolObservationForLlm(
     return JSON.stringify({
       status: 'CONFIRMED',
       sent: true,
+      isExternal: Boolean(parsed.isExternal),
       amount: parsed.amountFormatted || parsed.amount,
       asset: parsed.asset || parsed.symbol || 'SUI',
       recipient:
         parsed.recipientSuinsName ||
         parsed.recipientHandle ||
+        parsed.recipientDisplay ||
         shortHex(parsed.recipientAddress || parsed.recipient),
       uiReceiptDisplayed: Boolean(parsed.digest),
     });
+  }
+
+  if (toolName === 'prepare_passkey_direct_send') {
+    if (parsed.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed.pendingOwnerSend) {
+      const p = parsed.pendingOwnerSend;
+      return JSON.stringify({
+        status: 'REQUIRES_PASSKEY_DIRECT_SEND',
+        completedOnChain: false,
+        isExternal: Boolean(p.isExternal),
+        recipient: p.recipientDomain || p.shortAddress || shortHex(p.recipientAddress),
+        amount: p.amountFormatted,
+        asset: p.symbol,
+        instruction:
+          parsed.instruction ||
+          'The transfer has NOT executed yet. Ask the user in 1 concise sentence to tap "Authorize with Passkey" on screen to sign and send directly.',
+      });
+    }
   }
 
   if (toolName === 'get_iwallet_onchain_history') {
@@ -731,7 +924,8 @@ export function shapeToolObservationForLlm(
     toolName === 'cancel_deepbook_orders' ||
     toolName === 'withdraw_deepbook_manager' ||
     toolName === 'close_tunnel' ||
-    toolName === 'mint_nft'
+    toolName === 'mint_nft' ||
+    toolName === 'purchase_kiosk_nft'
   ) {
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
       return JSON.stringify({
@@ -1074,30 +1268,662 @@ export function shapeToolObservationForLlm(
   return rawText;
 }
 
+const EXTRA_WALLET_METADATA_RE =
+  /\b(?:0x|address|object\s*id|vault\s*id|deposit|handle|suins|domain|usd|dollar|ngn|naira|eur|gbp|fiat|worth|value|price|policy|limit|budget|cap)\b/i;
+
+/**
+ * True when a user prompt is a pure live wallet/vault balance query eligible for
+ * the zero-LLM direct on-chain balance fast path (no extra valuation, address,
+ * SuiNS handle, policy metadata, or mutating action requested).
+ */
+export function isPureLiveBalanceFastPathEligible(userInput: string): boolean {
+  const clean = String(userInput || '').trim();
+  if (!clean) return false;
+  if (EXTRA_WALLET_METADATA_RE.test(clean)) return false;
+  return isDirectWalletBalanceQuery(clean);
+}
+
+export interface PureSuiPriceFastPathParams {
+  currency: string;
+  suiAmount?: number;
+  fiatAmount?: number;
+  includeWalletValuation: boolean;
+}
+
+const COMPOUND_FASTPATH_BLOCK_RE =
+  /\b(?:and\s+then|then\b|after\s+that|also\b|remember\b|forget\b|if\b|when\b)\b|(?:\band\b.*\b(?:send|transfer|swap|buy|sell|launch|mint|deposit|withdraw|check|show|remember|forget|plot|chart|predict|forecast)\b)/i;
+
+const PRICE_FASTPATH_DISQUALIFIER_RE =
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|txs?|predict|prediction|forecast|outlook|projection|scenario|chart|graph|plot|candle|candlestick|ohlc|analyze|analysis|technical|rsi|macd|ema|sma|bollinger|tvl|defi|pools?|order\s*book|deepbook|nft|kiosk|floor\s*price|deep|wal|walrus|usdc|dbusdc|usdt|dbusdt|btc|dbtc|eth|sol|pepe|goldman|cetus|navi|navx|turbos|suilend|bluefin|scallop)\b|\$[a-z]{2,10}\b/i;
+
+const FIAT_CURRENCY_PATTERNS: Array<{ code: string; re: RegExp }> = [
+  { code: 'NGN', re: /(?:₦|\b(?:ngn|naira)\b)/i },
+  { code: 'EUR', re: /(?:€|\b(?:eur|euros?)\b)/i },
+  { code: 'GBP', re: /(?:£|\b(?:gbp|pounds?|sterling)\b)/i },
+  { code: 'CAD', re: /\b(?:cad|canadian\s+dollars?)\b/i },
+  { code: 'AUD', re: /\b(?:aud|australian\s+dollars?)\b/i },
+  { code: 'JPY', re: /(?:¥|\b(?:jpy|yen)\b)/i },
+  { code: 'KES', re: /\b(?:kes|shillings?)\b/i },
+  { code: 'INR', re: /(?:₹|\b(?:inr|rupees?)\b)/i },
+  { code: 'ZAR', re: /\b(?:zar|rand)\b/i },
+  { code: 'GHS', re: /\b(?:ghs|cedis?)\b/i },
+  { code: 'USD', re: /(?:\$(?=\s*\d)|\b(?:usd|us\s+dollars?|dollars?|bucks)\b)/i },
+];
+
+function detectFiatCurrencyCode(text: string): string {
+  for (const { code, re } of FIAT_CURRENCY_PATTERNS) {
+    if (re.test(text)) return code;
+  }
+  return 'USD';
+}
+
+/**
+ * Parses unambiguous pure SUI spot price, SUI <-> fiat conversion, and own-wallet SUI valuation
+ * requests for the zero-LLM direct price fast path. Returns `null` on compound, mutating,
+ * non-SUI, chart, TA, or forecast queries.
+ */
+export function parsePureSuiPriceFastPath(userInput: string): PureSuiPriceFastPathParams | null {
+  const clean = String(userInput || '').trim();
+  if (!clean || clean.length > 140) return null;
+  if (!/\bsui\b/i.test(clean)) return null;
+  if (COMPOUND_FASTPATH_BLOCK_RE.test(clean)) return null;
+  if (PRICE_FASTPATH_DISQUALIFIER_RE.test(clean)) return null;
+  if (/@[a-z0-9_-]{2,}|\.sui\b|0x[a-f0-9]{6,}/i.test(clean)) return null;
+
+  const currency = detectFiatCurrencyCode(clean);
+
+  // 1. Own wallet SUI valuation ("How much is my SUI worth in USD/NGN?", "What's my SUI balance worth?")
+  if (
+    /\bmy\s+(?:sui(?:\s+(?:balance|holdings?|bag))?|(?:wallet|vault|iwallet)\s+sui)\b/i.test(clean) &&
+    /\b(?:worth|value|valued|in\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|aud|jpy|kes|inr|zar|ghs|fiat))\b/i.test(
+      clean
+    )
+  ) {
+    return {
+      currency,
+      includeWalletValuation: true,
+    };
+  }
+
+  // 2. Fiat -> SUI conversion ("How much is $25 in SUI?", "50 USD in SUI", "50000 naira in SUI", "How much SUI is $10?")
+  const fiatSymbolToSui = clean.match(
+    /(?:([$€£₦¥₹])\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)|([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(usd|dollars?|bucks|ngn|naira|eur|euros?|gbp|pounds?|cad|aud|jpy|yen|kes|inr|rupees?|zar|ghs))\b/i
+  );
+  if (
+    fiatSymbolToSui &&
+    /\b(?:in|to|of|worth\s+of|into|for|gets?\s+(?:me\s+)?|buy)\s+sui\b|\bhow\s+much\s+sui\b/i.test(clean)
+  ) {
+    const rawNum = (fiatSymbolToSui[2] || fiatSymbolToSui[3] || '').replace(/,/g, '');
+    const fiatAmount = Number(rawNum);
+    if (Number.isFinite(fiatAmount) && fiatAmount > 0) {
+      return {
+        currency,
+        fiatAmount,
+        includeWalletValuation: false,
+      };
+    }
+  }
+
+  // 3. SUI -> Fiat conversion ("How much is 10 SUI in NGN?", "25.5 SUI in USD", "10 SUI to EUR", "What is 5 SUI worth?")
+  const suiAmountMatch = clean.match(/\b([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s+sui\b/i);
+  if (suiAmountMatch) {
+    const suiAmount = Number(suiAmountMatch[1]!.replace(/,/g, ''));
+    const asksValuation =
+      /\b(?:worth|value|price|rate|cost|in\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|aud|jpy|yen|kes|inr|rupees?|zar|ghs|fiat)|to\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|aud|jpy|yen|kes|inr|rupees?|zar|ghs))\b/i.test(
+        clean
+      ) || /\bhow\s+much\s+is\s+[0-9]/i.test(clean);
+    if (asksValuation && Number.isFinite(suiAmount) && suiAmount > 0) {
+      return {
+        currency,
+        suiAmount,
+        includeWalletValuation: false,
+      };
+    }
+    return null;
+  }
+
+  // 4. Direct SUI spot price ("What's the price of SUI?", "SUI price in NGN", "What is SUI trading at?")
+  const isSpotPrice =
+    /\b(?:price|spot\s*price|live\s*price|current\s*price|market\s*price|rate|trading\s+at|market\s*cap|24h\s+(?:change|high|low|volume)|value\s+of\s+sui)\b/i.test(
+      clean
+    ) ||
+    /^(?:what(?:'s|\s+is)\s+)?sui(?:\s+at|\s+worth)?(?:\s+in\s+[a-z]{3,10})?\s*\??$/i.test(clean) ||
+    /\bhow\s+much\s+is\s+(?:1\s+|one\s+|a\s+)?sui\b/i.test(clean);
+
+  if (isSpotPrice && !/\bdo\s+i\s+(?:have|hold)\b/i.test(clean)) {
+    return {
+      currency,
+      includeWalletValuation: false,
+    };
+  }
+
+  return null;
+}
+
+export interface PureHistoryFastPathParams {
+  targetUser?: string;
+}
+
+const HISTORY_FASTPATH_DISQUALIFIER_RE =
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|launch|mint|deposit|cancel|limit|order\s*book|deepbook|chart|graph|plot|predict|forecast|analyze|analysis|row\s*#?\d+|#\d+|number\s+\d+|first|second|third|fourth|fifth|last\s+(?:one|tx|transaction|transfer|swap|trade)|tell\s+me\s+about|explain|summarize|inspect|details?\s+(?:of|for|on|about)|how\s+much\s+did\s+i)\b/i;
+
+const DIRECT_HISTORY_QUERY_RE =
+  /\b(?:(?:show|pull\s+up|open|get|fetch|check|view|display|list|see)\s+(?:me\s+)?(?:(?:my|the|our|recent|latest|past|on[- ]?chain|transaction|iwallet|vault|account)\s+)*(?:history|transactions?|txs?|activity|activities|receipts?|ledger)|(?:my|recent|latest|on[- ]?chain)\s+(?:transaction\s+|on[- ]?chain\s+|iwallet\s+|vault\s+)?(?:history|transactions?|txs?|activity|activities)|(?:@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.iwallet\.sui)(?:'s|’s)?\s+(?:recent\s+|on[- ]?chain\s+|transaction\s+)?(?:history|transactions?|txs?|activity|activities)|(?:history|transactions?|txs?|activity)\s+(?:for|of)\s+(?:@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.iwallet\.sui))\b/i;
+
+/**
+ * Parses direct on-chain transaction history pulls ("Show my history", "Show @david's history")
+ * for the zero-LLM direct history fast path. Excludes row follow-ups, analytics, and compound turns.
+ */
+export function parsePureHistoryFastPath(userInput: string): PureHistoryFastPathParams | null {
+  const clean = String(userInput || '').trim();
+  if (!clean || clean.length > 140) return null;
+  if (COMPOUND_FASTPATH_BLOCK_RE.test(clean)) return null;
+  if (HISTORY_FASTPATH_DISQUALIFIER_RE.test(clean)) return null;
+  if (!DIRECT_HISTORY_QUERY_RE.test(clean)) return null;
+
+  const domainMatch = clean.match(/\b([a-z0-9-]{2,}\.iwallet\.sui)\b/i);
+  if (domainMatch) {
+    return { targetUser: domainMatch[1]!.toLowerCase() };
+  }
+  const handleMatch = clean.match(/(@[a-z0-9_-]{2,})\b/i);
+  if (handleMatch) {
+    return { targetUser: handleMatch[1]!.toLowerCase() };
+  }
+  return {};
+}
+
+export type PureDeepBookReadFastPath =
+  | { tool: 'get_deepbook_pools'; args: Record<string, never> }
+  | {
+      tool: 'get_deepbook_quote';
+      args: { fromAsset: string; toAsset: string; amount: number };
+    }
+  | {
+      tool: 'get_deepbook_orderbook';
+      args: { poolKey?: string; baseAsset?: string; quoteAsset?: string; ticks: number };
+    }
+  | { tool: 'get_deepbook_orders'; args: { poolKey?: string } };
+
+const DEEPBOOK_READ_DISQUALIFIER_RE =
+  /\b(?:place|submit|execute|buy|sell|cancel|withdraw|send|transfer|launch|mint|deposit|chart|graph|plot|predict|forecast|analyze|analysis|rsi|macd|remember|forget)\b/i;
+
+const DEEPBOOK_ASSET_TOKEN = '(?:SUI|DEEP|DBUSDC|USDC|DBUSDT|USDT|WAL|DBTC|BTC)';
+
+/**
+ * Parses unambiguous read-only DeepBook V3 queries (pools, swap quotes, L2 orderbook, open orders)
+ * for direct zero-LLM execution. Never matches mutating swap/order execution prompts.
+ */
+export function parsePureDeepBookReadFastPath(userInput: string): PureDeepBookReadFastPath | null {
+  const clean = String(userInput || '').trim();
+  if (!clean || clean.length > 160) return null;
+  if (COMPOUND_FASTPATH_BLOCK_RE.test(clean)) return null;
+  if (DEEPBOOK_READ_DISQUALIFIER_RE.test(clean)) return null;
+
+  // 1. Open orders / BalanceManager inspection
+  if (
+    /\b(?:open\s+orders?|my\s+(?:deepbook|deep\s*book|clob)\s+orders?|deepbook\s+(?:open\s+)?orders?|balance\s*manager)\b/i.test(
+      clean
+    ) &&
+    !/\blimit\s+order\b/i.test(clean)
+  ) {
+    const pairMatch = clean.match(
+      new RegExp(`\\b(${DEEPBOOK_ASSET_TOKEN})\\s*[_/\\-]\\s*(${DEEPBOOK_ASSET_TOKEN})\\b`, 'i')
+    );
+    return {
+      tool: 'get_deepbook_orders',
+      args: pairMatch
+        ? { poolKey: `${pairMatch[1]!.toUpperCase()}_${pairMatch[2]!.toUpperCase()}` }
+        : {},
+    };
+  }
+
+  // 2. Pools list
+  if (
+    /\b(?:deepbook|deep\s*book|clob)\b/i.test(clean) &&
+    /\bpools?\b/i.test(clean) &&
+    !/\b(?:quote|order\s*book|l2|level\s*2|swap|convert|exchange)\b/i.test(clean)
+  ) {
+    return { tool: 'get_deepbook_pools', args: {} };
+  }
+
+  // 3. Level-2 orderbook
+  if (/\b(?:order\s*book|l2\s*(?:book|order\s*book)?|level\s*2\s*(?:book|order\s*book)?|bids?\s+and\s+asks?)\b/i.test(clean)) {
+    const pairMatch = clean.match(
+      new RegExp(
+        `\\b(${DEEPBOOK_ASSET_TOKEN})\\s*(?:[_/\\-]|\\s+to\\s+|\\s+for\\s+)\\s*(${DEEPBOOK_ASSET_TOKEN})\\b`,
+        'i'
+      )
+    );
+    if (pairMatch) {
+      return {
+        tool: 'get_deepbook_orderbook',
+        args: {
+          baseAsset: pairMatch[1]!.toUpperCase(),
+          quoteAsset: pairMatch[2]!.toUpperCase(),
+          ticks: 10,
+        },
+      };
+    }
+    return {
+      tool: 'get_deepbook_orderbook',
+      args: { poolKey: 'SUI_DBUSDC', ticks: 10 },
+    };
+  }
+
+  // 4. Read-only swap quote (must explicitly ask for a quote/estimate/simulation — NEVER imperative "swap X to Y")
+  const isQuoteAsk =
+    /\b(?:quote|simulate|estimate|how\s+much\s+(?:would|will|do)\s+i\s+get|what(?:'s|\s+is)\s+the\s+(?:quote|rate|output))\b/i.test(
+      clean
+    );
+  if (isQuoteAsk) {
+    const quoteMatch = clean.match(
+      new RegExp(
+        `\\b([0-9]+(?:\\.[0-9]+)?)\\s*(${DEEPBOOK_ASSET_TOKEN})\\s+(?:to|into|for|->)\\s*(${DEEPBOOK_ASSET_TOKEN})\\b`,
+        'i'
+      )
+    );
+    if (quoteMatch) {
+      const amount = Number(quoteMatch[1]);
+      const fromAsset = quoteMatch[2]!.toUpperCase();
+      const toAsset = quoteMatch[3]!.toUpperCase();
+      if (Number.isFinite(amount) && amount > 0 && fromAsset !== toAsset) {
+        return {
+          tool: 'get_deepbook_quote',
+          args: { fromAsset, toAsset, amount },
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+const PERSONAL_MEMORY_TRIGGER_RE =
+  /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|prefer(?:ence|s|red)?|rule|rules|strategy|strategies|tailored\s+to\s+me|based\s+on\s+what\s+i\s+hold|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|contact|alias|slush|personal\s+wallet|external\s+wallet|usual|default|favorite|favourite)\b/i;
+
+const DEEPBOOK_MUTATING_OR_PERSONAL_RE =
+  /\b(?:swap|convert|exchange|place|limit\s*order|market\s*order|buy|sell|cancel|withdraw)\b/i;
+
+/**
+ * Domain-gated memory recall check: skips the 300–900ms OpenAI embedding + pgvector RPC
+ * on purely objective read turns (`market_price`, `market_intel`, `chart_viz`, `nft`,
+ * read-only `deepbook_trade`, self `history`) when no personal/alias/rule cues appear.
+ */
+export function shouldRecallMemoryForTurn(
+  userInput: string,
+  domains: ReadonlySet<TurnDomain>
+): boolean {
+  const clean = String(userInput || '').trim();
+  if (!clean) return false;
+  if (PERSONAL_MEMORY_TRIGGER_RE.test(clean)) return true;
+  if (domains.size === 0) return true;
+
+  for (const domain of domains) {
+    if (
+      domain === 'transfer' ||
+      domain === 'memory_persona' ||
+      domain === 'market_forecast' ||
+      domain === 'launchpad_curve' ||
+      domain === 'wallet_balance'
+    ) {
+      return true;
+    }
+    if (domain === 'deepbook_trade' && DEEPBOOK_MUTATING_OR_PERSONAL_RE.test(clean)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function formatCompactNumber(val: number, maxDecimals = 4): string {
+  if (!Number.isFinite(val)) return '0';
+  const abs = Math.abs(val);
+  const decimals = abs >= 1000 ? 2 : abs >= 1 ? Math.min(maxDecimals, 4) : Math.min(maxDecimals, 6);
+  return Number(val.toFixed(decimals)).toLocaleString('en-US', {
+    maximumFractionDigits: decimals,
+  });
+}
+
+function formatFriendlyDestLabel(parsed: Record<string, any>, fallback?: string): string {
+  const handle = typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle.trim() : '';
+  const domain = typeof parsed.domain === 'string' && parsed.domain.trim() ? parsed.domain.trim() : '';
+  const display =
+    typeof parsed.recipientDisplay === 'string' && parsed.recipientDisplay.trim()
+      ? parsed.recipientDisplay.trim()
+      : '';
+  const shortAddr =
+    typeof parsed.shortAddress === 'string' && parsed.shortAddress.trim()
+      ? parsed.shortAddress.trim()
+      : '';
+  const targetAddr =
+    typeof parsed.targetAddress === 'string' && parsed.targetAddress.trim()
+      ? shortHex(parsed.targetAddress.trim())
+      : '';
+  const recipientAddr =
+    typeof parsed.recipientAddress === 'string' && parsed.recipientAddress.trim()
+      ? shortHex(parsed.recipientAddress.trim())
+      : '';
+
+  if (parsed.recipientType === 'external_suins' && domain) {
+    return shortAddr ? `${domain} (${shortAddr})` : domain;
+  }
+  if (parsed.recipientType === 'external_address') {
+    return shortAddr || targetAddr || 'that external Sui wallet';
+  }
+  if (display && !/^0x[a-fA-F0-9]{20,}$/.test(display)) return display;
+  if (handle && handle !== 'External Sui Wallet') return handle;
+  if (domain && !/^0x[a-fA-F0-9]{20,}$/.test(domain)) return domain;
+  return shortAddr || targetAddr || recipientAddr || (fallback ? shortHex(fallback) : 'your recipient');
+}
+
 /**
  * 5B. Deterministic Short-Circuit Synthesizer.
- * Skips a redundant second OpenAI completion roundtrip when a tool returns a deterministic
- * `NEEDS_CONFIRMATION` spelled-out recipient check (`D-A-V-I-D`).
+ * Skips redundant second OpenAI completion roundtrips across structured single-tool results
+ * while preserving exact chain decimals, honest present tense on device-ZK / Passkey holds,
+ * and clean single-persona copy.
  */
-export function tryDeterministicToolReply(steps: ReadonlyArray<ToolExecutionStep>): string | null {
+export function tryDeterministicToolReply(
+  steps: ReadonlyArray<ToolExecutionStep>,
+  userInput = ''
+): string | null {
   if (steps.length !== 1) return null;
   const step = steps[0]!;
-  if (step.tool !== 'send_asset' && step.tool !== 'transfer_coin') return null;
-
+  let parsed: any = null;
   try {
-    const parsed = JSON.parse(step.result);
+    parsed = JSON.parse(step.result);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.error) return null;
+
+  const cleanInput = String(userInput || '').trim();
+
+  if (step.tool === 'send_asset' || step.tool === 'transfer_coin') {
     if (
-      parsed?.status === 'NEEDS_CONFIRMATION' &&
-      parsed?.spelledLetters &&
-      parsed?.domain
+      parsed.status === 'NEEDS_CONFIRMATION' &&
+      parsed.spelledLetters &&
+      parsed.domain
     ) {
       const amtPhrase = parsed.amount
         ? `${parsed.amount} ${parsed.asset || 'SUI'}`
         : String(parsed.asset || 'SUI');
       return `I couldn't find "${parsed.heard}" on-chain. Did you mean ${parsed.spelledLetters} (${parsed.handle || `@${parsed.domain.split('.')[0]}`} — ${parsed.domain}) to send ${amtPhrase}?`;
     }
-  } catch {
-    // ignore non-JSON
+    if (parsed.status === 'NEEDS_CONFIRMATION' && parsed.isExternal) {
+      const amtPhrase = parsed.amount
+        ? `${parsed.amount} ${parsed.asset || 'SUI'}`
+        : String(parsed.asset || 'SUI');
+      const destLabel = formatFriendlyDestLabel(parsed, String(step.args?.recipientAddress || ''));
+      return `Nothing was sent yet. Please confirm sending ${amtPhrase} to external wallet ${destLabel} by tapping Confirm on screen or saying yes.`;
+    }
+    if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+      const intent = parsed.pendingZkIntent || {};
+      const amt = parsed.amount ?? intent.amount ?? step.args?.amount ?? '';
+      const asset = String(parsed.asset || intent.asset || step.args?.asset || 'SUI').toUpperCase();
+      const amtPhrase = amt ? `${amt} ${asset}` : asset;
+      const destLabel = formatFriendlyDestLabel(
+        parsed,
+        String(intent.recipient || step.args?.recipientAddress || '')
+      );
+      return `I'm generating your Groth16 proof and submitting your transfer of ${amtPhrase} to ${destLabel} on Sui now.`;
+    }
+    if (parsed.digest || parsed.status === 'CONFIRMED' || parsed.status === 'success') {
+      const amtPhrase =
+        parsed.amountFormatted ||
+        (step.args?.amount
+          ? `${step.args.amount} ${String(step.args?.asset || parsed.asset || 'SUI').toUpperCase()}`
+          : String(parsed.asset || 'SUI').toUpperCase());
+      const destLabel = formatFriendlyDestLabel(parsed, String(step.args?.recipientAddress || ''));
+      return `I sent ${amtPhrase} to ${destLabel} on Sui.`;
+    }
+    return null;
   }
+
+  if (step.tool === 'prepare_passkey_direct_send') {
+    if (parsed.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed.pendingOwnerSend) {
+      const prep = parsed.pendingOwnerSend;
+      const destLabel =
+        prep.recipientDomain && prep.shortAddress
+          ? `${prep.recipientDomain} (${prep.shortAddress})`
+          : prep.recipientDomain || prep.shortAddress || 'your recipient';
+      const amt = prep.amountFormatted || `${prep.amount || ''} ${prep.symbol || 'SUI'}`.trim();
+      return `I've prepared your Passkey direct transfer of ${amt} to ${destLabel}. Tap Authorize with Passkey on screen to send it on-chain.`;
+    }
+    return null;
+  }
+
+  if (step.tool === 'get_agent_wallet_assets' || step.tool === 'get_wallet_balance') {
+    if (cleanInput) {
+      if (EXTRA_WALLET_METADATA_RE.test(cleanInput)) return null;
+      if (!isDirectWalletBalanceQuery(cleanInput)) return null;
+    }
+    if (parsed.hasIWallet === false) {
+      return typeof parsed.message === 'string' && parsed.message.trim()
+        ? parsed.message.trim()
+        : "You don't have an active iWallet vault yet.";
+    }
+    const suiStr = String(
+      parsed.sui?.formattedBalance || parsed.sui?.balanceFormatted || '0.00 SUI'
+    ).trim();
+    const usdcStr = String(
+      parsed.usdc?.formattedBalance || parsed.usdc?.balanceFormatted || '0.00 USDC'
+    ).trim();
+
+    const seenSymbols = new Set<string>(['SUI', 'USDC']);
+    const extraBalances: string[] = [];
+    if (Array.isArray(parsed.tokens)) {
+      for (const t of parsed.tokens) {
+        const sym = String(t?.symbol || '').trim().toUpperCase();
+        if (!sym || seenSymbols.has(sym)) continue;
+        const rawDigits = String(t?.balanceRaw ?? '').replace(/[^\d]/g, '');
+        const hasPositiveRaw = rawDigits ? BigInt(rawDigits) > 0n : false;
+        const hasPositiveHuman = Number(t?.balanceHuman ?? t?.balance ?? 0) > 0;
+        const formatted = String(t?.balanceFormatted || t?.formattedBalance || '').trim();
+        const hasNonZeroFormatted = Boolean(formatted && !/^0(?:\.0+)?\b/.test(formatted));
+        if (!hasPositiveRaw && !hasPositiveHuman && !hasNonZeroFormatted) continue;
+        seenSymbols.add(sym);
+        extraBalances.push(
+          formatted || `${t?.balanceHuman ?? t?.balance ?? '0'} ${sym}`.trim()
+        );
+      }
+    }
+
+    const items = [suiStr, usdcStr, ...extraBalances].filter(Boolean);
+    if (items.length === 0) return null;
+    if (items.length === 1) return `You currently have ${items[0]}.`;
+    if (items.length === 2) return `You currently have ${items[0]} and ${items[1]}.`;
+    return `You currently have ${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}.`;
+  }
+
+  if (step.tool === 'get_sui_price') {
+    const formattedPrice = String(parsed.formattedPrice || parsed.formattedPriceUsd || '').trim();
+    if (!formattedPrice) return null;
+    const changePct =
+      typeof parsed.change24hPct === 'number' && Number.isFinite(parsed.change24hPct)
+        ? ` (${parsed.change24hPct >= 0 ? '+' : ''}${parsed.change24hPct.toFixed(2)}% over 24h)`
+        : '';
+
+    if (parsed.walletValuation) {
+      const val = parsed.walletValuation;
+      if (val.hasIWallet === false) {
+        return `SUI is currently ${formattedPrice}${changePct}, and you don't have an active iWallet vault yet.`;
+      }
+      const totalSuffix = val.formattedEstimatedTotalFiatValue
+        ? ` — about ${val.formattedEstimatedTotalFiatValue} total including your USDC`
+        : '';
+      return `SUI is currently ${formattedPrice}${changePct}. Your ${val.formattedSuiBalance} is worth ${val.formattedSuiValue}${totalSuffix}.`;
+    }
+    if (parsed.suiToFiatConversion) {
+      const conv = parsed.suiToFiatConversion;
+      return `${conv.formattedSuiAmount} is worth ${conv.formattedFiatAmount} at ${formattedPrice} per SUI${changePct}.`;
+    }
+    if (parsed.fiatToSuiConversion) {
+      const conv = parsed.fiatToSuiConversion;
+      return `${conv.formattedFiatAmount} is about ${conv.formattedSuiAmount} at ${formattedPrice} per SUI${changePct}.`;
+    }
+    return `SUI is currently trading at ${formattedPrice}${changePct}.`;
+  }
+
+  if (step.tool === 'get_iwallet_onchain_history') {
+    if (cleanInput && HISTORY_FASTPATH_DISQUALIFIER_RE.test(cleanInput)) {
+      return null;
+    }
+    if (!Array.isArray(parsed.transactions)) return null;
+    const count = parsed.transactions.length;
+    const isSelf = parsed.isSelf !== false;
+    const label = parsed.handle || parsed.suinsName || 'that account';
+    if (count === 0) {
+      return isSelf
+        ? 'I checked Sui on-chain and there are no recent transactions for your vault yet.'
+        : `I checked Sui on-chain and there are no recent transactions for ${label} yet.`;
+    }
+    const txWord = count === 1 ? 'transaction' : 'transactions';
+    return isSelf
+      ? `I've pulled up your recent Sui history on screen — ${count} ${txWord} loaded.`
+      : `I've pulled up ${label}'s recent Sui history on screen — ${count} ${txWord} loaded.`;
+  }
+
+  if (step.tool === 'get_deepbook_quote') {
+    const inputAmt = Number(parsed.inputAmount);
+    const estOut = Number(parsed.estimatedOutput);
+    const minOut = Number(parsed.minOutput);
+    const fromAsset = String(parsed.fromAsset || '').toUpperCase();
+    const toAsset = String(parsed.toAsset || '').toUpperCase();
+    const poolKey = String(parsed.poolKey || `${fromAsset}_${toAsset}`);
+    if (!fromAsset || !toAsset || !Number.isFinite(inputAmt)) return null;
+    if (!(estOut > 0)) {
+      return `DeepBook's ${poolKey} orderbook currently doesn't have enough liquidity to fill ${formatCompactNumber(inputAmt)} ${fromAsset} to ${toAsset}.`;
+    }
+    return `On DeepBook (${poolKey}), ${formatCompactNumber(inputAmt)} ${fromAsset} quotes around ${formatCompactNumber(estOut)} ${toAsset} (minimum ${formatCompactNumber(minOut)} ${toAsset} after slippage).`;
+  }
+
+  if (step.tool === 'get_deepbook_pools') {
+    if (!Array.isArray(parsed.pools) || parsed.pools.length === 0) return null;
+    const highlights = parsed.pools
+      .slice(0, 5)
+      .map((p: any) => {
+        const pair = `${p.baseCoin}/${p.quoteCoin}`;
+        return typeof p.midPrice === 'number' && p.midPrice > 0
+          ? `${pair} (~${formatCompactNumber(p.midPrice)})`
+          : pair;
+      })
+      .join(', ');
+    return `DeepBook has ${parsed.pools.length} Testnet pools available, including ${highlights}.`;
+  }
+
+  if (step.tool === 'get_deepbook_orderbook') {
+    const pair = parsed.baseCoin && parsed.quoteCoin
+      ? `${parsed.baseCoin}/${parsed.quoteCoin}`
+      : String(parsed.poolKey || 'DeepBook');
+    if (parsed.bestBid == null && parsed.bestAsk == null) {
+      return `The DeepBook ${pair} orderbook currently has no resting bids or asks.`;
+    }
+    const bidStr = parsed.bestBid != null ? formatCompactNumber(Number(parsed.bestBid)) : 'none';
+    const askStr = parsed.bestAsk != null ? formatCompactNumber(Number(parsed.bestAsk)) : 'none';
+    const spreadSuffix =
+      typeof parsed.spreadBps === 'number' && Number.isFinite(parsed.spreadBps)
+        ? ` (spread ${parsed.spreadBps.toFixed(1)} bps)`
+        : '';
+    return `On DeepBook ${pair}, the best bid is ${bidStr} and the best ask is ${askStr}${spreadSuffix}.`;
+  }
+
+  if (step.tool === 'get_deepbook_orders') {
+    if (parsed.hasBalanceManager === false) {
+      return "You don't have a DeepBook Balance Manager or any open limit orders yet.";
+    }
+    const orders = Array.isArray(parsed.openOrders) ? parsed.openOrders : [];
+    const nonZeroBalances = Object.entries(parsed.managerBalances || {})
+      .filter(([, v]) => Number(v) > 0)
+      .map(([sym, v]) => `${formatCompactNumber(Number(v))} ${sym}`);
+    const balPhrase =
+      nonZeroBalances.length > 0
+        ? ` Your Balance Manager holds ${nonZeroBalances.join(', ')}.`
+        : '';
+    if (orders.length === 0) {
+      return `You have no open DeepBook limit orders right now.${balPhrase}`;
+    }
+    const orderWord = orders.length === 1 ? 'open limit order' : 'open limit orders';
+    return `You have ${orders.length} ${orderWord} on DeepBook right now.${balPhrase}`;
+  }
+
+  if (
+    step.tool === 'swap_on_deepbook' ||
+    step.tool === 'place_deepbook_limit_order' ||
+    step.tool === 'buy_from_curve' ||
+    step.tool === 'sell_to_curve' ||
+    step.tool === 'launch_and_tunnel'
+  ) {
+    if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+      if (step.tool === 'swap_on_deepbook') {
+        const amt = step.args?.amount ? `${step.args.amount} ` : '';
+        const fromA = step.args?.fromAsset ? String(step.args.fromAsset).toUpperCase() : '';
+        const toA = step.args?.toAsset ? String(step.args.toAsset).toUpperCase() : '';
+        const pairPhrase = fromA && toA ? ` of ${amt}${fromA} to ${toA}` : '';
+        return `I'm generating your Groth16 proof and submitting your swap${pairPhrase} on DeepBook now.`;
+      }
+      if (step.tool === 'place_deepbook_limit_order') {
+        const side = step.args?.side ? `${String(step.args.side).toLowerCase()} ` : '';
+        return `I'm generating your Groth16 proof and placing your ${side}limit order on DeepBook now.`;
+      }
+      if (step.tool === 'launch_and_tunnel') {
+        const sym = step.args?.tokenSymbol ? ` $${String(step.args.tokenSymbol).replace(/^\$/, '').toUpperCase()}` : '';
+        return `I'm generating your Groth16 proof and launching${sym} on Sui now.`;
+      }
+      const verb = step.tool === 'sell_to_curve' ? 'sale' : 'purchase';
+      const sym = step.args?.tokenSymbol ? ` of $${String(step.args.tokenSymbol).replace(/^\$/, '').toUpperCase()}` : '';
+      return `I'm generating your Groth16 proof and submitting your bonding curve ${verb}${sym} on Sui now.`;
+    }
+    return null;
+  }
+
+  if (step.tool === 'remember_user_fact' && parsed.saved === true) {
+    const val = parsed.fact?.factValue || step.args?.factValue || '';
+    const key = parsed.fact?.factKey || step.args?.factKey || '';
+    if (val && String(val).length <= 80) {
+      return `Got it — I've saved that (${key ? `${String(key).replace(/^[a-z_]+:/i, '').replace(/_/g, ' ')}: ` : ''}${val}).`;
+    }
+    return "Got it — I've saved that to your memory.";
+  }
+
+  if (step.tool === 'forget_user_memory' && parsed.ok === true) {
+    const removed = Number(parsed.deletedFacts || 0) + Number(parsed.deletedSemantic || 0);
+    return removed > 0
+      ? "Done — I've removed that from your saved memory."
+      : "I didn't find a saved memory matching that.";
+  }
+
+  if (step.tool === 'update_voice_persona' && parsed.status === 'VOICE_PERSONA_UPDATED') {
+    const persona = parsed.voicePersona || {};
+    const parts: string[] = [];
+    if (persona.voiceName) parts.push(`${persona.voiceName} voice`);
+    if (persona.accentLocale) parts.push(`${persona.accentLocale} accent`);
+    if (persona.dictionStyle) parts.push(`${String(persona.dictionStyle).replace(/_/g, ' ')} style`);
+    return parts.length > 0
+      ? `Done — I've updated your voice settings to ${parts.join(', ')}.`
+      : "Done — I've updated your voice settings.";
+  }
+
+  if (step.tool === 'request_deposit_to_iwallet' && parsed.status === 'ready_for_deposit') {
+    const asset = String(parsed.asset || 'SUI').toUpperCase();
+    const target = parsed.suinsName || shortHex(parsed.identityId);
+    return `You can deposit ${asset} into your iWallet by sending it to ${target} — I've pulled up your deposit details on screen.`;
+  }
+
+  if (step.tool === 'stage_received_assets') {
+    if (parsed.status === 'no_pending_coins') {
+      return 'Your vault balances are already consolidated — there are no pending incoming coins to stage right now.';
+    }
+    if (parsed.status === 'success' || parsed.digest) {
+      return 'I consolidated your incoming coins into your iWallet vault on Sui.';
+    }
+    return null;
+  }
+
+  if (step.tool === 'mint_nft' && parsed.status === 'minted') {
+    const nftName = parsed.name ? `"${parsed.name}"` : 'your NFT';
+    return `I minted ${nftName} on Sui and confirmed it on-chain.`;
+  }
+
   return null;
 }

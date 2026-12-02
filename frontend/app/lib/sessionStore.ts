@@ -63,6 +63,7 @@ export interface SettingsSliceState {
   lumaVolume: number;
   ttsEnabled: boolean;
   echoProtectionEnabled: boolean;
+  bargeInEnabled: boolean;
   keepScreenAwake: boolean;
   autoProveInBrowser: boolean;
   scrollTop: number;
@@ -95,6 +96,7 @@ const DEFAULT_SETTINGS_SLICE: SettingsSliceState = {
   lumaVolume: 54,
   ttsEnabled: true,
   echoProtectionEnabled: true,
+  bargeInEnabled: true,
   keepScreenAwake: true,
   autoProveInBrowser: true,
   scrollTop: 0,

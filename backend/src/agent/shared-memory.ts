@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { AgentExecutionContext } from '../auth/user-context.js';
 import type { MarketScanSummary, UserVaultPortfolioSummary } from '../market-research/market-data.js';
+import type { PendingVoiceAction } from '../orchestrator/agent-delta.js';
 
 export type SharedMemoryObservationKind =
   | 'wallet'
@@ -67,6 +68,9 @@ export interface ImmutableSharedMemoryState {
   readonly latestForecast: Readonly<SharedMemoryForecastSummary> | null;
   readonly observations: ReadonlyArray<Readonly<SharedMemoryObservation>>;
   readonly executionStack: ReadonlyArray<Readonly<SharedMemoryExecutionStepMeta>>;
+  readonly suiIdentityVersion?: string | null;
+  readonly pendingAction?: Readonly<PendingVoiceAction> | null;
+  readonly lastTxDigest?: string | null;
 }
 
 export interface AdvanceSharedMemoryInput {
@@ -75,6 +79,9 @@ export interface AdvanceSharedMemoryInput {
   walletSnapshot?: UserVaultPortfolioSummary | null;
   marketScan?: MarketScanSummary | null;
   latestForecast?: SharedMemoryForecastSummary | null;
+  suiIdentityVersion?: string | null;
+  pendingAction?: PendingVoiceAction | null;
+  lastTxDigest?: string | null;
   observations?: ReadonlyArray<{
     kind: SharedMemoryObservationKind;
     summary: string;
@@ -125,7 +132,8 @@ function computeSharedMemoryHash(payload: {
  */
 export function createInitialSharedMemory(
   ctx: Pick<AgentExecutionContext, 'userId' | 'sessionId'>,
-  authorAgent = 'gemini-orchestrator'
+  authorAgent = 'gemini-orchestrator',
+  opts?: { suiIdentityVersion?: string | null }
 ): ImmutableSharedMemoryState {
   const createdAt = new Date().toISOString();
   const cleanAuthor = String(authorAgent || 'gemini-orchestrator').trim().slice(0, 64);
@@ -168,6 +176,9 @@ export function createInitialSharedMemory(
     latestForecast: null,
     observations: Object.freeze([]),
     executionStack,
+    suiIdentityVersion: opts?.suiIdentityVersion ?? null,
+    pendingAction: null,
+    lastTxDigest: null,
   });
 }
 
@@ -251,6 +262,19 @@ export function advanceSharedMemory(
     [...prev.executionStack, stepMeta].slice(-MAX_EXECUTION_STACK)
   );
 
+  const suiIdentityVersion =
+    update.suiIdentityVersion !== undefined
+      ? update.suiIdentityVersion
+      : (prev.suiIdentityVersion ?? null);
+  const pendingAction =
+    update.pendingAction !== undefined
+      ? update.pendingAction
+        ? cloneAndFreeze(update.pendingAction)
+        : null
+      : (prev.pendingAction ?? null);
+  const lastTxDigest =
+    update.lastTxDigest !== undefined ? update.lastTxDigest : (prev.lastTxDigest ?? null);
+
   return Object.freeze({
     schema: 'iwallet.shared_memory.v1',
     sessionId: prev.sessionId,
@@ -267,6 +291,9 @@ export function advanceSharedMemory(
     latestForecast,
     observations,
     executionStack,
+    suiIdentityVersion,
+    pendingAction,
+    lastTxDigest,
   });
 }
 
@@ -306,17 +333,23 @@ export function summarizeSharedMemoryLineage(
 
 /**
  * Context-Engineered projection of shared memory state suitable for mounting inside `<context>`.
+ * Pass `{ includeWalletSnapshot: false }` for LLM prompts so cached balances are never injected.
  */
 export function projectSharedMemoryContextSlice(
-  state?: ImmutableSharedMemoryState | null
+  state?: ImmutableSharedMemoryState | null,
+  opts?: { includeWalletSnapshot?: boolean }
 ): Record<string, unknown> | null {
   if (!state) return null;
+  const includeWallet = opts?.includeWalletSnapshot !== false;
+  const recentObservations = (
+    includeWallet ? state.observations : state.observations.filter((o) => o.kind !== 'wallet')
+  ).slice(-4);
   return {
     versionTag: state.versionTag,
     previousVersion: state.previousVersion,
     stateHash: state.stateHash,
     lineage: state.executionStack.slice(-5).map((s) => `${s.versionTag}:${s.authorAgent}`),
-    ...(state.walletSnapshot ? { walletSnapshot: state.walletSnapshot } : {}),
+    ...(includeWallet && state.walletSnapshot ? { walletSnapshot: state.walletSnapshot } : {}),
     ...(state.marketScan
       ? {
           marketScan: {
@@ -338,9 +371,9 @@ export function projectSharedMemoryContextSlice(
           },
         }
       : {}),
-    ...(state.observations.length > 0
+    ...(recentObservations.length > 0
       ? {
-          recentObservations: state.observations.slice(-4).map((o) => ({
+          recentObservations: recentObservations.map((o) => ({
             agent: o.agent,
             kind: o.kind,
             summary: o.summary,

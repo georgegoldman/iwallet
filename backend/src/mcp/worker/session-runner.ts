@@ -7,6 +7,7 @@ import {
   sanitizeSessionSegment,
   type AuthUser,
 } from '../../auth/user-context.js';
+import { acquireParentIdentityLock } from '../../iwallet/identity-tx-queue.js';
 import type { McpToolResult } from '../tools/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +32,7 @@ export interface SessionSubprocess {
   pid: number | null;
   spawnedAt: number;
   activeRequests: Map<string, PendingRequest>;
+  heldVaultLocks: Map<string, () => void>;
   closed: boolean;
   kill: (reason?: string) => Promise<void>;
 }
@@ -41,9 +43,17 @@ const spawningSessions = new Map<string, Promise<SessionSubprocess>>();
 const ALLOWED_WORKER_ENV_PREFIXES = [
   'PATH',
   'HOME',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'XDG_CACHE_HOME',
   'NODE_',
   'TSX_',
   'SUI_',
+  'MOVE_',
+  'NFT_',
+  'PREDICTION_',
+  'DEFI_',
   'SUPABASE_',
   'DATABASE_',
   'PG',
@@ -55,6 +65,8 @@ const ALLOWED_WORKER_ENV_PREFIXES = [
   'LAUNCHPAD_',
   'IWALLET_',
   'CETUS_',
+  'AFTERMATH_',
+  'BLUEFIN_',
   'TRADEPORT_',
   'SEAL_',
   'GAS_STATION_',
@@ -126,6 +138,18 @@ async function spawnSessionSubprocess(
 
   const pid = child.pid ?? null;
   const activeRequests = new Map<string, PendingRequest>();
+  const heldVaultLocks = new Map<string, () => void>();
+
+  const releaseAllChildLocks = () => {
+    for (const [, release] of heldVaultLocks) {
+      try {
+        release();
+      } catch {
+        // ignore
+      }
+    }
+    heldVaultLocks.clear();
+  };
 
   const sessionProc: SessionSubprocess = {
     sessionId,
@@ -135,10 +159,12 @@ async function spawnSessionSubprocess(
     pid,
     spawnedAt: Date.now(),
     activeRequests,
+    heldVaultLocks,
     closed: false,
     kill: async (reason = 'session-completed') => {
       if (sessionProc.closed) return;
       sessionProc.closed = true;
+      releaseAllChildLocks();
       if (activeSessions.get(sessionId) === sessionProc) {
         activeSessions.delete(sessionId);
       }
@@ -198,11 +224,46 @@ async function spawnSessionSubprocess(
           sessionId,
         });
       }
+      return;
+    }
+
+    // Cross-process Per-IIdentity Sequential Transaction Queue IPC bridge
+    if (msg.type === 'ACQUIRE_VAULT_LOCK' && typeof msg.lockId === 'string' && typeof msg.identityId === 'string') {
+      const lockId = msg.lockId;
+      const identityId = msg.identityId;
+      void acquireParentIdentityLock(identityId)
+        .then((lease) => {
+          if (sessionProc.closed || !child.connected) {
+            lease.release();
+            return;
+          }
+          heldVaultLocks.set(lockId, lease.release);
+          child.send({ type: 'VAULT_LOCK_GRANTED', lockId, identityId });
+        })
+        .catch((err) => {
+          if (child.connected) {
+            child.send({
+              type: 'VAULT_LOCK_DENIED',
+              lockId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        });
+      return;
+    }
+
+    if (msg.type === 'RELEASE_VAULT_LOCK' && typeof msg.lockId === 'string') {
+      const release = heldVaultLocks.get(msg.lockId);
+      if (release) {
+        heldVaultLocks.delete(msg.lockId);
+        release();
+      }
     }
   });
 
   child.on('exit', () => {
     sessionProc.closed = true;
+    releaseAllChildLocks();
     if (activeSessions.get(sessionId) === sessionProc) {
       activeSessions.delete(sessionId);
     }
@@ -260,15 +321,40 @@ export async function runToolInIsolatedSessionSubprocess(params: {
   toolName: string;
   args: Record<string, any>;
   autoSpinDown?: boolean;
+  serverAuthorizedExternal?: boolean;
+  timeoutMs?: number;
 }): Promise<{ result: McpToolResult; pid: number | null; sessionId: string }> {
-  const { sessionId, user, toolName, args, autoSpinDown = false } = params;
+  const {
+    sessionId,
+    user,
+    toolName,
+    args,
+    autoSpinDown = false,
+    serverAuthorizedExternal = false,
+    timeoutMs = 60_000,
+  } = params;
   const proc = await acquireSessionSubprocess(sessionId, user);
   const requestId = crypto.randomUUID();
 
   try {
     return await new Promise<{ result: McpToolResult; pid: number | null; sessionId: string }>(
       (resolve, reject) => {
-        proc.activeRequests.set(requestId, { resolve, reject });
+        const timer = setTimeout(() => {
+          proc.activeRequests.delete(requestId);
+          reject(new Error(`MCP tool "${toolName}" timed out after ${timeoutMs}ms in subprocess pid=${proc.pid}`));
+        }, Math.max(5_000, timeoutMs));
+        timer.unref?.();
+
+        proc.activeRequests.set(requestId, {
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
         proc.child.send(
           {
             type: 'EXEC_TOOL',
@@ -277,9 +363,11 @@ export async function runToolInIsolatedSessionSubprocess(params: {
             toolName,
             args,
             user,
+            serverAuthorizedExternal,
           },
           (err) => {
             if (err) {
+              clearTimeout(timer);
               proc.activeRequests.delete(requestId);
               reject(err);
             }

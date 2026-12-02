@@ -580,3 +580,270 @@ export async function resolvePlatformRecipient(
     candidateDomain,
   };
 }
+
+export function shortSuiAddress(addr: string): string {
+  const s = String(addr || '').trim();
+  if (s.length <= 14) return s;
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
+
+/**
+ * True ONLY when the caller explicitly wrote a non-platform public `.sui` domain
+ * (e.g. `alice.sui`, `sub.alice.sui`), NOT `@handle`, NOT bare `alice`, and NOT `alice.iwallet.sui`.
+ */
+export function isExplicitExternalSuiDomain(raw: string): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.startsWith('@') || trimmed.toLowerCase().startsWith('0x')) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (!lower.endsWith('.sui') || lower.endsWith(`.${PLATFORM_PARENT}`)) {
+    return false;
+  }
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.sui$/.test(lower);
+}
+
+export type TransferRecipientResolution =
+  | {
+      status: 'platform_exact';
+      recipientType: 'platform_suins';
+      isExternal: false;
+      isIWalletVault: boolean;
+      label: string;
+      handle: string;
+      domain: string;
+      targetAddress: string;
+      shortAddress: string;
+      displayLabel: string;
+      spelled: SpelledUsername;
+    }
+  | {
+      status: 'platform_fuzzy';
+      recipientType: 'platform_fuzzy';
+      isExternal: false;
+      label: string;
+      candidateDomain: string;
+      suggestions: Array<PlatformNameMatch & { spelled: SpelledUsername }>;
+    }
+  | {
+      status: 'external_suins';
+      recipientType: 'external_suins';
+      isExternal: boolean;
+      isIWalletVault: boolean;
+      domain: string;
+      targetAddress: string;
+      shortAddress: string;
+      displayLabel: string;
+      matchingPlatformHandle?: string | null;
+    }
+  | {
+      status: 'address';
+      recipientType: 'external_address' | 'platform_vault_address';
+      isExternal: boolean;
+      isIWalletVault: boolean;
+      targetAddress: string;
+      shortAddress: string;
+      displayLabel: string;
+      agentName?: string | null;
+    }
+  | {
+      status: 'invalid_address';
+      reason: 'malformed' | 'zero_address' | 'self_vault';
+      message: string;
+    }
+  | {
+      status: 'not_found';
+      reason: 'platform_not_found' | 'external_suins_not_found';
+      label: string;
+      candidateDomain: string;
+    };
+
+/**
+ * Unified on-platform & off-platform recipient resolver:
+ * - `0x...` addresses -> normalized 64-hex validation (rejects 0x0 and self-vault) + on-chain vault check.
+ * - Explicit `<name>.sui` (non-`.iwallet.sui`, no `@`) -> resolves public SuiNS Testnet directly;
+ *   never silently breaks bare names or `@handles`.
+ * - Bare names (`david`), `@handles` (`@david`), or `<name>.iwallet.sui` -> strictly checks
+ *   `<label>.iwallet.sui` ONLY via `resolvePlatformRecipient` (never falls back to external `.sui`).
+ */
+export async function resolveTransferRecipient(
+  rawRecipient: string,
+  options?: {
+    selfVaultId?: string | null;
+    resolvePlatformFn?: (raw: string) => Promise<PlatformRecipientResolution>;
+    resolveExternalSuiNSFn?: (domain: string) => Promise<SuiNSResolveResultLike | null>;
+    inspectAddressFn?: (address: string) => Promise<{
+      address: string;
+      isIWalletVault: boolean;
+      agentName: string | null;
+    }>;
+    entriesOverride?: PlatformName[];
+  }
+): Promise<TransferRecipientResolution> {
+  const trimmed = String(rawRecipient || '').trim();
+  const selfLower = (options?.selfVaultId || '').trim().toLowerCase();
+
+  // 1. Direct 0x... Sui address (on-platform vault OR external Sui wallet)
+  if (/^0x/i.test(trimmed)) {
+    const { normalizeAndValidateSuiAddress, inspectSuiAddressOnChain } = await import(
+      './iwallet_zk.js'
+    );
+    let normalized: string;
+    try {
+      normalized = normalizeAndValidateSuiAddress(trimmed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isZero = /zero/i.test(msg);
+      return {
+        status: 'invalid_address',
+        reason: isZero ? 'zero_address' : 'malformed',
+        message: msg.replace(/^INVALID_RECIPIENT_ADDRESS:\s*/i, ''),
+      };
+    }
+
+    if (selfLower && normalized === selfLower) {
+      return {
+        status: 'invalid_address',
+        reason: 'self_vault',
+        message: 'Recipient cannot be your own iWallet vault address.',
+      };
+    }
+
+    const inspectFn = options?.inspectAddressFn ?? inspectSuiAddressOnChain;
+    const inspected = await inspectFn(normalized).catch(() => ({
+      address: normalized,
+      isIWalletVault: false,
+      agentName: null,
+    }));
+    const shortAddr = shortSuiAddress(normalized);
+    return {
+      status: 'address',
+      recipientType: inspected.isIWalletVault ? 'platform_vault_address' : 'external_address',
+      isExternal: !inspected.isIWalletVault,
+      isIWalletVault: Boolean(inspected.isIWalletVault),
+      targetAddress: normalized,
+      shortAddress: shortAddr,
+      displayLabel: inspected.isIWalletVault
+        ? `${inspected.agentName || 'iWallet Vault'} (${shortAddr})`
+        : shortAddr,
+      agentName: inspected.agentName || null,
+    };
+  }
+
+  // 2. Explicit external public `.sui` domain (e.g. `alice.sui`, NOT `.iwallet.sui`, NOT `@handle`)
+  if (isExplicitExternalSuiDomain(trimmed)) {
+    const cleanDomain = trimmed.toLowerCase();
+    const resolveExtFn =
+      options?.resolveExternalSuiNSFn ??
+      (async (domain: string) => {
+        const { resolveExternalSuiNSName } = await import('./iwallet_zk.js');
+        return resolveExternalSuiNSName(domain);
+      });
+
+    const ext = await resolveExtFn(cleanDomain);
+    if (ext?.found && isValidNonZeroAddress(ext.targetAddress)) {
+      const targetAddr = ext.targetAddress.trim().toLowerCase();
+      if (selfLower && targetAddr === selfLower) {
+        return {
+          status: 'invalid_address',
+          reason: 'self_vault',
+          message: `"${cleanDomain}" resolves to your own iWallet vault address.`,
+        };
+      }
+      const shortAddr = shortSuiAddress(targetAddr);
+      const resolvedName = (ext.name || cleanDomain).trim().toLowerCase();
+      return {
+        status: 'external_suins',
+        recipientType: 'external_suins',
+        isExternal: !ext.isIWalletVault,
+        isIWalletVault: Boolean(ext.isIWalletVault),
+        domain: resolvedName,
+        targetAddress: targetAddr,
+        shortAddress: shortAddr,
+        displayLabel: `${resolvedName} (${shortAddr})`,
+      };
+    }
+
+    // External `.sui` was not registered — check if a matching on-platform `.iwallet.sui` user exists
+    const label = cleanDomain.slice(0, -4).split('.').pop() || cleanDomain.slice(0, -4);
+    const platformCheck = await (options?.resolvePlatformFn
+      ? options.resolvePlatformFn(label)
+      : resolvePlatformRecipient(label, { entriesOverride: options?.entriesOverride }));
+    if (platformCheck.status === 'exact_onchain') {
+      return {
+        status: 'platform_fuzzy',
+        recipientType: 'platform_fuzzy',
+        isExternal: false,
+        label,
+        candidateDomain: cleanDomain,
+        suggestions: [
+          {
+            name: platformCheck.domain,
+            label: platformCheck.label,
+            address: platformCheck.targetAddress,
+            aliases: [],
+            source: 'suins_onchain',
+            onChainVerified: true,
+            isIWalletVault: platformCheck.isIWalletVault,
+            score: 0.96,
+            reason: 'exact',
+            spelled: platformCheck.spelled,
+          },
+        ],
+      };
+    }
+    return {
+      status: 'not_found',
+      reason: 'external_suins_not_found',
+      label,
+      candidateDomain: cleanDomain,
+    };
+  }
+
+  // 3. On-platform `@handle`, bare name, or `<name>.iwallet.sui` (strictly `.iwallet.sui` ONLY)
+  const plat = await (options?.resolvePlatformFn
+    ? options.resolvePlatformFn(trimmed)
+    : resolvePlatformRecipient(trimmed, { entriesOverride: options?.entriesOverride }));
+
+  if (plat.status === 'exact_onchain') {
+    const targetAddr = plat.targetAddress.trim().toLowerCase();
+    if (selfLower && targetAddr === selfLower) {
+      return {
+        status: 'invalid_address',
+        reason: 'self_vault',
+        message: `@${plat.label} (${plat.domain}) is your own iWallet vault.`,
+      };
+    }
+    return {
+      status: 'platform_exact',
+      recipientType: 'platform_suins',
+      isExternal: false,
+      isIWalletVault: plat.isIWalletVault,
+      label: plat.label,
+      handle: `@${plat.label}`,
+      domain: plat.domain,
+      targetAddress: targetAddr,
+      shortAddress: shortSuiAddress(targetAddr),
+      displayLabel: `@${plat.label} (${plat.domain})`,
+      spelled: plat.spelled,
+    };
+  }
+
+  if (plat.status === 'fuzzy_onchain') {
+    return {
+      status: 'platform_fuzzy',
+      recipientType: 'platform_fuzzy',
+      isExternal: false,
+      label: plat.label,
+      candidateDomain: plat.candidateDomain,
+      suggestions: plat.suggestions,
+    };
+  }
+
+  return {
+    status: 'not_found',
+    reason: 'platform_not_found',
+    label: plat.label,
+    candidateDomain: plat.candidateDomain,
+  };
+}

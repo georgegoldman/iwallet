@@ -24,6 +24,8 @@ import {
 export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'compile_dynamic_token',
+    agent: 'launchpad',
+    risk: 'R',
     description:
       'Compiles a dynamic Sui Move coin module from templates and returns the base64 bytecode modules and dependencies.',
     schema: {
@@ -44,6 +46,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'launch_and_tunnel',
+    agent: 'launchpad',
+    risk: 'F',
     description:
       "Compiles and publishes a new dynamic token on Sui Testnet, withdraws the initial SUI seed funding (default 0.1 SUI) from the user iWallet IIdentityV2 shared object using a BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2<0x2::sui::SUI>`), burns the UpgradeCap and TreasuryCap (anti-rug), opens a BondingCurveTunnel, and automatically saves all Object IDs to the database. NOTE: This tool automatically spends against the authenticated user's own AgentPolicy Seal.",
     schema: {
@@ -95,6 +99,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'close_tunnel',
+    agent: 'launchpad',
+    risk: 'C',
     description:
       'Closes an active BondingCurveTunnel state channel on Sui Testnet, settles the final SUI and token balances to the agent address, and reclaims the storage rebate. Automatically pulls tunnelObjectId and coinType from the database if omitted.',
     schema: {
@@ -135,6 +141,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'create_risk_policy',
+    agent: 'policy',
+    risk: 'C',
     description:
       'Creates an on-chain AgentPolicy object on Sui that mathematically caps the AI agent maximum SUI risk exposure and saves the Policy ID to the database.',
     schema: {
@@ -155,6 +163,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'validate_agent_trade',
+    agent: 'policy',
+    risk: 'R',
     description:
       'Validates a proposed agent trade amount against an on-chain AgentPolicy guardrail. Automatically pulls policyObjectId from the authenticated user if omitted.',
     schema: {
@@ -187,6 +197,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'initiate_graduation',
+    agent: 'launchpad',
+    risk: 'C',
     description:
       'Step A of Cetus DEX graduation: Spawns a new Cetus CLMM Pool and traps SUI + token reserves inside an on-chain GraduationVault escrow.',
     schema: {
@@ -253,6 +265,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'execute_graduation',
+    agent: 'launchpad',
+    risk: 'C',
     description:
       'Step B of Cetus DEX graduation: Unpacks the GraduationVault, injects liquidity into the Cetus CLMM Pool via flash-receipt, permanently freezes the Position NFT (anti-rug), and deletes the vault.',
     schema: {
@@ -312,6 +326,8 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'graduate_tunnel_to_vault',
+    agent: 'launchpad',
+    risk: 'C',
     description:
       'Phase 2 Hand-off (Reserve >= 500 SUI): Unpacks a graduated BondingCurveTunnel, creates the Cetus CLMM Pool, and locks 100% of SUI and token reserves into a GraduationVault. Automatically pulls coinType, tunnelObjectId, and Cetus config IDs from the database if omitted.',
     schema: {

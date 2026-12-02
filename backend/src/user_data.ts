@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import { sb, must, ciEq, likeEscape, nowIso } from './supabase.js';
+import { hasExplicitCalendarDate, parseTimestampMs } from './user-data/message-timestamps.js';
+import { collapseTurnEchoes } from './chat-echo.js';
 
 // ==========================================================
 // Off-chain user state: balances, user records, agent voice identity.
@@ -134,7 +136,7 @@ function isTransientChatErrorMessage(m: Record<string, any> | null | undefined):
 export function mergeChatMessagesJson(
   existingRaw?: string | null,
   incomingRaw?: string | null,
-  maxMessages = 500
+  maxMessages = 600
 ): string | null {
   const existingList = safeParseJsonArray(existingRaw).filter((m) => !isTransientChatErrorMessage(m));
   const incomingList = safeParseJsonArray(incomingRaw).filter((m) => !isTransientChatErrorMessage(m));
@@ -143,11 +145,12 @@ export function mergeChatMessagesJson(
     return existingRaw && existingRaw.trim() === '[]' ? '[]' : null;
   }
   if (incomingList.length === 0) {
-    return JSON.stringify(existingList.slice(-maxMessages));
+    return JSON.stringify(collapseTurnEchoes(existingList).slice(-maxMessages));
   }
 
   const msgSig = (m: Record<string, any>) =>
     `${String(m.role || '').trim().toLowerCase()}::${String(m.text || '').trim()}`;
+  const SAME_TURN_UUID_COALESCE_WINDOW_MS = 120_000;
 
   const merged: Array<Record<string, any>> = existingList.map((m) => ({ ...m }));
   const indexById = new Map<string, number>();
@@ -168,22 +171,32 @@ export function mergeChatMessagesJson(
     }
 
     const incId = typeof inc.id === 'string' && inc.id.trim() ? inc.id.trim() : '';
+    const incMs = parseTimestampMs(inc.createdAtMs, inc.timestamp);
     let matchedIdx = incId && indexById.has(incId) ? indexById.get(incId)! : -1;
 
     if (matchedIdx < 0) {
       const targetSig = msgSig(inc);
       for (let i = searchFrom; i < merged.length; i++) {
+        if (msgSig(merged[i]!) !== targetSig) continue;
         const candidateId =
           typeof merged[i]!.id === 'string' && merged[i]!.id.trim()
             ? merged[i]!.id.trim()
             : '';
         if (incId && candidateId && incId !== candidateId) {
-          continue;
+          // Server (`appendChatTurnToUserRecordInDb`) and client (`createChatMsgId`) generate
+          // distinct UUIDs for the exact same turn. Coalesce when their timestamps fall within
+          // the same 2-minute turn window while keeping distinct repeated prompts hours apart.
+          const candMs = parseTimestampMs(merged[i]!.createdAtMs, merged[i]!.timestamp);
+          const isSameTurnWindow =
+            incMs !== null &&
+            candMs !== null &&
+            Math.abs(incMs - candMs) <= SAME_TURN_UUID_COALESCE_WINDOW_MS;
+          if (!isSameTurnWindow) {
+            continue;
+          }
         }
-        if (msgSig(merged[i]!) === targetSig) {
-          matchedIdx = i;
-          break;
-        }
+        matchedIdx = i;
+        break;
       }
     }
 
@@ -192,16 +205,20 @@ export function mergeChatMessagesJson(
       const resolvedId =
         (typeof matchedEntry.id === 'string' && matchedEntry.id.trim()) || incId || undefined;
       const resolvedCreatedAtMs =
-        typeof matchedEntry.createdAtMs === 'number'
-          ? matchedEntry.createdAtMs
-          : typeof inc.createdAtMs === 'number'
-            ? inc.createdAtMs
-            : undefined;
+        parseTimestampMs(matchedEntry.createdAtMs, matchedEntry.timestamp) ??
+        parseTimestampMs(inc.createdAtMs, inc.timestamp) ??
+        undefined;
+      const resolvedTimestamp =
+        hasExplicitCalendarDate(matchedEntry.timestamp)
+          ? matchedEntry.timestamp
+          : hasExplicitCalendarDate(inc.timestamp)
+            ? inc.timestamp
+            : matchedEntry.timestamp || inc.timestamp;
       merged[matchedIdx] = {
         ...matchedEntry,
         ...(resolvedId ? { id: resolvedId } : {}),
         ...(resolvedCreatedAtMs !== undefined ? { createdAtMs: resolvedCreatedAtMs } : {}),
-        timestamp: matchedEntry.timestamp || inc.timestamp,
+        ...(resolvedTimestamp ? { timestamp: resolvedTimestamp } : {}),
         ...(inc.sessionId ? { sessionId: inc.sessionId } : {}),
         ...(inc.userId ? { userId: inc.userId } : {}),
         ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
@@ -211,11 +228,12 @@ export function mergeChatMessagesJson(
       if (resolvedId) indexById.set(resolvedId, matchedIdx);
       searchFrom = Math.max(searchFrom, matchedIdx + 1);
     } else {
+      const incCreatedAtMs = parseTimestampMs(inc.createdAtMs, inc.timestamp) ?? undefined;
       const cleanEntry: Record<string, any> = {
         role: incRole,
         text: incText,
         ...(incId ? { id: incId } : {}),
-        ...(typeof inc.createdAtMs === 'number' ? { createdAtMs: inc.createdAtMs } : {}),
+        ...(incCreatedAtMs !== undefined ? { createdAtMs: incCreatedAtMs } : {}),
         ...(inc.timestamp ? { timestamp: inc.timestamp } : {}),
         ...(inc.sessionId ? { sessionId: inc.sessionId } : {}),
         ...(inc.userId ? { userId: inc.userId } : {}),
@@ -229,118 +247,243 @@ export function mergeChatMessagesJson(
     }
   }
 
-  return JSON.stringify(merged.slice(-maxMessages));
+  return JSON.stringify(collapseTurnEchoes(merged).slice(-maxMessages));
+}
+
+// Per-user FIFO write mutex with alias-group unification preventing concurrent
+// `saveUserRecordToDb` read-modify-write races across `user_address`, `gmail_email`,
+// and `iwallet_identity_id` aliases belonging to the same user.
+const userRecordWriteTails = new Map<string, Promise<void>>();
+const userRecordKeyAliases = new Map<string, string>();
+
+function findCanonicalLockBucket(key: string): string {
+  let root = key;
+  while (userRecordKeyAliases.has(root) && userRecordKeyAliases.get(root) !== root) {
+    root = userRecordKeyAliases.get(root)!;
+  }
+  let cur = key;
+  while (cur !== root) {
+    const next = userRecordKeyAliases.get(cur) || root;
+    userRecordKeyAliases.set(cur, root);
+    cur = next;
+  }
+  return root;
+}
+
+export async function withUserRecordWriteLock<T>(
+  rawKeys: ReadonlyArray<string | null | undefined>,
+  fn: () => Promise<T>
+): Promise<T> {
+  const keys = Array.from(
+    new Set(
+      rawKeys
+        .map((k) => (typeof k === 'string' ? k.trim().toLowerCase() : ''))
+        .filter(Boolean)
+    )
+  ).sort();
+  if (keys.length === 0) {
+    return fn();
+  }
+
+  // Bound alias map size so long-running processes stay memory-safe
+  if (userRecordKeyAliases.size > 4000) {
+    userRecordKeyAliases.clear();
+  }
+
+  const existingRoots = Array.from(new Set(keys.map((k) => findCanonicalLockBucket(k)))).sort();
+  const unifiedRoot = existingRoots[0]!;
+  for (const r of existingRoots) {
+    if (r !== unifiedRoot) {
+      userRecordKeyAliases.set(r, unifiedRoot);
+    }
+  }
+  for (const k of keys) {
+    userRecordKeyAliases.set(k, unifiedRoot);
+  }
+
+  const prevTails = existingRoots.map((r) => userRecordWriteTails.get(r) || Promise.resolve());
+  let release!: () => void;
+  const currentGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chainedTail = Promise.all(prevTails)
+    .catch(() => undefined)
+    .then(() => currentGate);
+
+  for (const r of existingRoots) {
+    userRecordWriteTails.set(r, chainedTail);
+  }
+  userRecordWriteTails.set(unifiedRoot, chainedTail);
+
+  await Promise.all(prevTails).catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    release();
+    for (const r of existingRoots) {
+      if (userRecordWriteTails.get(r) === chainedTail) {
+        userRecordWriteTails.delete(r);
+      }
+    }
+    if (userRecordWriteTails.get(unifiedRoot) === chainedTail) {
+      userRecordWriteTails.delete(unifiedRoot);
+    }
+  }
 }
 
 export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void> {
   const requestedAddr = p.userAddress?.trim().toLowerCase();
   if (!requestedAddr) return;
 
-  // Resolve canonical existing row across user_address, gmail_email, or iwallet_identity_id
-  // and consolidate any split rows so desktop & mobile always share one single source of truth.
-  const candidateMatches: Row[] = [];
-  const primaryMatch = must(
-    await sb.from('user_records').select('*').eq('user_address', requestedAddr).maybeSingle(),
-    'saveUserRecordToDb lookup'
-  ) as Row | null;
-  if (primaryMatch) candidateMatches.push(primaryMatch);
+  await withUserRecordWriteLock([requestedAddr, p.gmailEmail, p.iwalletIdentityId], async () => {
+    // Resolve canonical existing row across user_address, gmail_email, or iwallet_identity_id
+    // and consolidate any split rows so desktop & mobile always share one single source of truth.
+    const candidateMatches: Row[] = [];
+    const primaryMatch = must(
+      await sb.from('user_records').select('*').eq('user_address', requestedAddr).maybeSingle(),
+      'saveUserRecordToDb lookup'
+    ) as Row | null;
+    if (primaryMatch) candidateMatches.push(primaryMatch);
 
-  const orFilters = [
-    ciEq('user_address', requestedAddr),
-    p.gmailEmail ? ciEq('gmail_email', p.gmailEmail.trim().toLowerCase()) : '',
-    p.iwalletIdentityId ? ciEq('iwallet_identity_id', p.iwalletIdentityId.trim().toLowerCase()) : '',
-  ].filter(Boolean);
+    const orFilters = [
+      ciEq('user_address', requestedAddr),
+      p.gmailEmail ? ciEq('gmail_email', p.gmailEmail.trim().toLowerCase()) : '',
+      p.iwalletIdentityId ? ciEq('iwallet_identity_id', p.iwalletIdentityId.trim().toLowerCase()) : '',
+    ].filter(Boolean);
 
-  if (orFilters.length > 0) {
-    const relatedRows = (must(
-      await sb
-        .from('user_records')
-        .select('*')
-        .or(orFilters.join(','))
-        .order('updated_at', { ascending: false })
-        .limit(8),
-      'saveUserRecordToDb related lookup'
-    ) || []) as Row[];
-    for (const r of relatedRows) {
-      if (
-        r?.user_address &&
-        !candidateMatches.some(
-          (m) => String(m.user_address || '').toLowerCase() === String(r.user_address).toLowerCase()
-        )
-      ) {
-        candidateMatches.push(r);
+    if (orFilters.length > 0) {
+      const relatedRows = (must(
+        await sb
+          .from('user_records')
+          .select('*')
+          .or(orFilters.join(','))
+          .order('updated_at', { ascending: false })
+          .limit(8),
+        'saveUserRecordToDb related lookup'
+      ) || []) as Row[];
+      for (const r of relatedRows) {
+        if (
+          r?.user_address &&
+          !candidateMatches.some(
+            (m) => String(m.user_address || '').toLowerCase() === String(r.user_address).toLowerCase()
+          )
+        ) {
+          candidateMatches.push(r);
+        }
       }
     }
-  }
 
-  // Prefer an existing 0x row over a legacy `gmail:` row as canonical primary key
-  const existing =
-    candidateMatches.find((r) => String(r.user_address || '').trim().toLowerCase().startsWith('0x')) ||
-    candidateMatches[0] ||
-    null;
+    // Prefer an existing 0x row over a legacy `gmail:` row as canonical primary key
+    const existing =
+      candidateMatches.find((r) => String(r.user_address || '').trim().toLowerCase().startsWith('0x')) ||
+      candidateMatches[0] ||
+      null;
 
-  const existingAddr = existing?.user_address ? String(existing.user_address).trim().toLowerCase() : '';
-  const canonicalAddr =
-    existingAddr && (existingAddr.startsWith('0x') || !requestedAddr.startsWith('0x'))
-      ? existingAddr
-      : requestedAddr;
+    const existingAddr = existing?.user_address ? String(existing.user_address).trim().toLowerCase() : '';
+    const canonicalAddr =
+      existingAddr && (existingAddr.startsWith('0x') || !requestedAddr.startsWith('0x'))
+        ? existingAddr
+        : requestedAddr;
 
-  let baseMessagesRaw: string | null = existing?.chat_messages_json ?? null;
-  let basePrefsRaw: string | null = existing?.preferences_json ?? null;
-  const duplicateAddrsToClean: string[] = [];
+    let baseMessagesRaw: string | null = existing?.chat_messages_json ?? null;
+    let basePrefsRaw: string | null = existing?.preferences_json ?? null;
+    const duplicateAddrsToClean: string[] = [];
 
-  for (const extra of candidateMatches) {
-    const extraAddr = String(extra.user_address || '').trim().toLowerCase();
-    if (!extraAddr || extraAddr === canonicalAddr) continue;
-    baseMessagesRaw = mergeChatMessagesJson(baseMessagesRaw, extra.chat_messages_json);
-    basePrefsRaw = mergePreferencesJson(basePrefsRaw, extra.preferences_json);
-    const sameOwner =
-      (p.gmailEmail &&
-        extra.gmail_email &&
-        String(extra.gmail_email).toLowerCase() === p.gmailEmail.trim().toLowerCase()) ||
-      extraAddr.startsWith('gmail:') ||
-      (p.iwalletIdentityId &&
-        extra.iwallet_identity_id &&
-        String(extra.iwallet_identity_id).toLowerCase() === p.iwalletIdentityId.trim().toLowerCase());
-    if (sameOwner && canonicalAddr.startsWith('0x')) {
-      duplicateAddrsToClean.push(extraAddr);
+    for (const extra of candidateMatches) {
+      const extraAddr = String(extra.user_address || '').trim().toLowerCase();
+      if (!extraAddr || extraAddr === canonicalAddr) continue;
+      baseMessagesRaw = mergeChatMessagesJson(baseMessagesRaw, extra.chat_messages_json);
+      basePrefsRaw = mergePreferencesJson(basePrefsRaw, extra.preferences_json);
+      const sameOwner =
+        (p.gmailEmail &&
+          extra.gmail_email &&
+          String(extra.gmail_email).toLowerCase() === p.gmailEmail.trim().toLowerCase()) ||
+        extraAddr.startsWith('gmail:') ||
+        (p.iwalletIdentityId &&
+          extra.iwallet_identity_id &&
+          String(extra.iwallet_identity_id).toLowerCase() === p.iwalletIdentityId.trim().toLowerCase());
+      if (sameOwner && canonicalAddr.startsWith('0x')) {
+        duplicateAddrsToClean.push(extraAddr);
+      }
     }
-  }
 
-  const mergedMessages = p.clearChatMessages
-    ? null
-    : mergeChatMessagesJson(baseMessagesRaw, trim(p.chatMessagesJson));
-  const mergedPrefs = mergePreferencesJson(basePrefsRaw, trim(p.preferencesJson));
+    const incomingChatJson = trim(p.chatMessagesJson);
+    const mergedPrefs = mergePreferencesJson(basePrefsRaw, trim(p.preferencesJson));
 
-  const cols: Array<[string, string | null]> = [
-    ['gmail_email', lower(p.gmailEmail)],
-    ['auth_mode', trim(p.authMode)],
-    ['iwallet_agent_name', trim(p.iwalletAgentName)],
-    ['iwallet_identity_id', lower(p.iwalletIdentityId)],
-    ['iwallet_suins_name', lower(p.iwalletSuinsName)],
-    ['agent_call_name', trim(p.agentCallName)],
-    ['agent_pronunciation', trim(p.agentPronunciation)],
-    ['active_policy_id', lower(p.activePolicyId)],
-    ['max_budget_sui', trim(p.maxBudgetSui)],
-    ['gas_station_tx_digest', trim(p.gasStationTxDigest)],
-    ['latest_receipt_json', trim(p.latestReceiptJson)],
-  ];
-  // COALESCE semantics: null values never overwrite what is already stored unless explicitly cleared
-  const row: Row = {
-    user_address: canonicalAddr,
-    updated_at: nowIso(),
-    chat_messages_json: mergedMessages,
-    preferences_json: mergedPrefs,
-  };
-  for (const [name, value] of cols) row[name] = value ?? existing?.[name] ?? null;
-  if (p.clearLatestReceipt) {
-    row.latest_receipt_json = null;
-  }
-  must(await sb.from('user_records').upsert(row, { onConflict: 'user_address' }), 'saveUserRecordToDb');
+    // A placeholder address (e.g. `owner@example.com` from fixtures) must never overwrite a real stored email.
+    const incomingMail = lower(p.gmailEmail);
+    const storedMail = lower(existing?.gmail_email ?? null);
+    const isPlaceholderMail = (m: string | null) => Boolean(m && /@example\.(?:com|org|net)$/i.test(m));
+    const safeGmail =
+      incomingMail && isPlaceholderMail(incomingMail) && storedMail && !isPlaceholderMail(storedMail)
+        ? storedMail
+        : incomingMail;
 
-  for (const dupAddr of duplicateAddrsToClean) {
-    await sb.from('user_records').delete().eq('user_address', dupAddr);
-  }
+    const cols: Array<[string, string | null]> = [
+      ['gmail_email', safeGmail],
+      ['auth_mode', trim(p.authMode)],
+      ['iwallet_agent_name', trim(p.iwalletAgentName)],
+      ['iwallet_identity_id', lower(p.iwalletIdentityId)],
+      ['iwallet_suins_name', lower(p.iwalletSuinsName)],
+      ['agent_call_name', trim(p.agentCallName)],
+      ['agent_pronunciation', trim(p.agentPronunciation)],
+      ['active_policy_id', lower(p.activePolicyId)],
+      ['max_budget_sui', trim(p.maxBudgetSui)],
+      ['gas_station_tx_digest', trim(p.gasStationTxDigest)],
+      ['latest_receipt_json', trim(p.latestReceiptJson)],
+    ];
+
+    // Metadata-only fast path: when updating an existing single row without touching chat messages,
+    // issue a targeted `.update()` omitting `chat_messages_json` so chat history can NEVER be clobbered.
+    if (
+      existing &&
+      !p.clearChatMessages &&
+      !incomingChatJson &&
+      candidateMatches.length <= 1 &&
+      duplicateAddrsToClean.length === 0
+    ) {
+      const updatePatch: Row = {
+        updated_at: nowIso(),
+      };
+      if (trim(p.preferencesJson)) {
+        updatePatch.preferences_json = mergedPrefs;
+      }
+      for (const [name, value] of cols) {
+        if (value !== null) {
+          updatePatch[name] = value;
+        }
+      }
+      if (p.clearLatestReceipt) {
+        updatePatch.latest_receipt_json = null;
+      }
+      must(
+        await sb.from('user_records').update(updatePatch).eq('user_address', canonicalAddr),
+        'saveUserRecordToDb metadata update'
+      );
+      return;
+    }
+
+    const mergedMessages = p.clearChatMessages
+      ? null
+      : mergeChatMessagesJson(baseMessagesRaw, incomingChatJson);
+
+    // COALESCE semantics: null values never overwrite what is already stored unless explicitly cleared
+    const row: Row = {
+      user_address: canonicalAddr,
+      updated_at: nowIso(),
+      chat_messages_json: mergedMessages,
+      preferences_json: mergedPrefs,
+    };
+    for (const [name, value] of cols) row[name] = value ?? existing?.[name] ?? null;
+    if (p.clearLatestReceipt) {
+      row.latest_receipt_json = null;
+    }
+    must(await sb.from('user_records').upsert(row, { onConflict: 'user_address' }), 'saveUserRecordToDb');
+
+    for (const dupAddr of duplicateAddrsToClean) {
+      await sb.from('user_records').delete().eq('user_address', dupAddr);
+    }
+  });
 }
 
 export async function appendChatTurnToUserRecordInDb(params: {
@@ -351,9 +494,13 @@ export async function appendChatTurnToUserRecordInDb(params: {
   userText: string;
   agentText: string;
   timestamp?: string;
+  /** Stable ids (e.g. `${turnId}:u` / `${turnId}:a`) so every writer of the same turn converges on one row. */
+  userMsgId?: string;
+  agentMsgId?: string;
   steps?: Array<Record<string, any>>;
   receipts?: Array<Record<string, any>>;
   charts?: Array<Record<string, any>>;
+  nftArtStudio?: Record<string, any> | null;
 }): Promise<void> {
   const uText = (params.userText || '').trim();
   const aText = (params.agentText || '').trim();
@@ -368,12 +515,8 @@ export async function appendChatTurnToUserRecordInDb(params: {
   const targetAddr = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
   if (!targetAddr) return;
 
-  const ts =
-    params.timestamp ||
-    new Date().toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+  const nowMs = Date.now();
+  const ts = params.timestamp || new Date(nowMs).toISOString();
 
   const txOnlyReceipts = Array.isArray(params.receipts)
     ? params.receipts.filter(
@@ -388,11 +531,10 @@ export async function appendChatTurnToUserRecordInDb(params: {
     ...(params.sessionId ? { sessionId: String(params.sessionId).trim() } : {}),
   };
 
-  const nowMs = Date.now();
   const newEntries: Array<Record<string, any>> = [];
   if (uText) {
     newEntries.push({
-      id: crypto.randomUUID(),
+      id: params.userMsgId?.trim() || crypto.randomUUID(),
       createdAtMs: nowMs,
       role: 'user',
       text: uText,
@@ -402,7 +544,7 @@ export async function appendChatTurnToUserRecordInDb(params: {
   }
   if (aText) {
     newEntries.push({
-      id: crypto.randomUUID(),
+      id: params.agentMsgId?.trim() || crypto.randomUUID(),
       createdAtMs: nowMs + 1,
       role: 'agent',
       text: aText,
@@ -411,6 +553,9 @@ export async function appendChatTurnToUserRecordInDb(params: {
       ...(Array.isArray(params.steps) && params.steps.length > 0 ? { steps: params.steps } : {}),
       ...(txOnlyReceipts.length > 0 ? { receipts: txOnlyReceipts } : {}),
       ...(Array.isArray(params.charts) && params.charts.length > 0 ? { charts: params.charts } : {}),
+      ...(params.nftArtStudio && params.nftArtStudio.kind === 'nft_art_studio'
+        ? { nftArtStudio: params.nftArtStudio }
+        : {}),
     });
   }
 

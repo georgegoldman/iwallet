@@ -1,13 +1,31 @@
-import { Body, Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, HttpException, Post, Query } from '@nestjs/common';
 import {
+  client as suiClient,
   fetchOnChainIWalletForAddress,
   findIWalletAgentStrict,
   onboardGooglePasskeyUser,
   resolveSuiNSName,
 } from '../index.js';
-import { fetchIWalletOnChainHistory } from './onchain-history.js';
-import { extractSpokenLabel } from '../suins_match.js';
-import { getLatestIWalletAgentForUser, getProtocolObjectId } from '../db.js';
+import { fetchIWalletOnChainHistory, shortCoinSymbol } from './onchain-history.js';
+import {
+  extractSpokenLabel,
+  resolveTransferRecipient,
+  shortSuiAddress,
+} from '../suins_match.js';
+import {
+  executeTransferCoin,
+  resolveContactAliasFromMemoryDb,
+} from '../mcp/tools/transfer-coin.tool.js';
+import { buildReceiptFromStep } from '../agent/receipts.js';
+import {
+  getLatestIWalletAgentForUser,
+  getProtocolObjectId,
+  listVaultTransactionsFromDb,
+  recordVaultTransaction,
+  type VaultTransactionCategory,
+  type VaultTransactionDirection,
+  type VaultTransactionProtocol,
+} from '../db.js';
 import {
   getUserAgentVoiceIdentity,
   getUserRecordByAddressOrEmail,
@@ -23,12 +41,14 @@ import {
 import {
   delegateIWalletSecretToSeal,
   deleteIWalletAgentForUser,
+  executeIWalletOwnerDirectSend,
   executeIWalletOwnerSweep,
   executeIWalletPolicyBudgetUpdate,
   executeIWalletZkKeyReset,
   getLiveVaultNonZeroHoldings,
   issueAccountPasskeyChallenge,
   migrateVaultOffSealToAes,
+  prepareIWalletOwnerDirectSend,
   prepareIWalletOwnerSweep,
   prepareIWalletPolicyBudgetUpdate,
   prepareIWalletZkKeyReset,
@@ -38,10 +58,11 @@ import {
   type AccountPasskeyAction,
 } from './account-lifecycle.js';
 import { AuthService } from '../auth/auth.service.js';
-import { requireUser } from '../auth/user-context.js';
+import { currentUser, getAuthPrincipalKey, requireUser } from '../auth/user-context.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
 import { bindUnassignedMemoriesToOnboardedAgent } from '../memory/memory.store.js';
 import { type ExecutionReceipt } from '../agent/receipts.js';
+import { settlementBus } from '../orchestrator/settlement-bus.js';
 
 @Controller('api')
 export class AccountController {
@@ -86,8 +107,38 @@ export class AccountController {
         }
       }
 
+      let hadOnChainRpcError = false;
       for (const candidateId of candidateIds) {
-        const onChain = await fetchOnChainIWalletForAddress(candidateId).catch(() => null);
+        let onChain: Awaited<ReturnType<typeof fetchOnChainIWalletForAddress>> | null = null;
+        try {
+          onChain = await fetchOnChainIWalletForAddress(candidateId);
+        } catch {
+          hadOnChainRpcError = true;
+          continue;
+        }
+        if (!onChain) {
+          // Distinguish confirmed on-chain non-existence from transient Sui RPC/network errors
+          try {
+            const probe = await suiClient.getObject({ objectId: candidateId });
+            if (probe?.object?.objectId) {
+              // Object still exists on-chain despite fetchOnChainIWalletForAddress returning null
+              hadOnChainRpcError = true;
+            }
+          } catch (probeErr) {
+            const errMsg = (
+              probeErr instanceof Error ? probeErr.message : String(probeErr || '')
+            ).toLowerCase();
+            const isConfirmedMissing =
+              errMsg.includes('not found') ||
+              errMsg.includes('notexists') ||
+              errMsg.includes('deleted') ||
+              errMsg.includes('does not exist');
+            if (!isConfirmedMissing) {
+              hadOnChainRpcError = true;
+            }
+          }
+          continue;
+        }
         if (onChain && onChain.identityId) {
           const onChainOwner = (onChain.owner || '').trim().toLowerCase();
           const custodyMode = getAgentCustodyMode(onChain.storedAgent);
@@ -189,6 +240,17 @@ export class AccountController {
             },
           };
         }
+      }
+
+      if (hadOnChainRpcError && candidateIds.length > 0) {
+        return {
+          ok: true,
+          exists: true,
+          onChainVerified: false,
+          verificationUnavailable: true,
+          passkeyAddress:
+            (userRec?.user_address?.startsWith('0x') ? userRec.user_address : user.address) || null,
+        };
       }
 
       return {
@@ -325,11 +387,7 @@ export class AccountController {
             ? `IIdentityV2 Created (Passkey Guardrails) • SuiNS Assigned • Autonomous Mysten Seal MCP`
             : `IIdentityV2 Created (Owner = Passkey) • SuiNS Assigned • User-Machine Poseidon Custody`,
         status: 'CONFIRMED',
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        timestamp: new Date().toISOString(),
         summarySteps: [
           `Authenticated ${onboarded.gmail} via Google OAuth`,
           `Created non-custodial Passkey owner (${onboarded.passkeyAddress.slice(0, 8)}...${onboarded.passkeyAddress.slice(-4)}) for policy guardrails`,
@@ -498,6 +556,8 @@ export class AccountController {
    * Inspects live Sui Testnet holdings inside the caller's Passkey-owned `IIdentityV2` vault.
    */
   @Get('account/holdings')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async getAccountHoldings() {
     try {
       const ctx = await requireVerifiedOwnedAccount();
@@ -610,6 +670,58 @@ export class AccountController {
         history.subjectHandle ||
         (finalSuins ? `@${extractSpokenLabel(finalSuins)}` : null);
 
+      // Fire-and-forget backfill of discovered on-chain rows for the caller's own vault
+      if (isSelf && Array.isArray(history.transactions) && history.transactions.length > 0) {
+        const toProtocol = (raw: string): VaultTransactionProtocol => {
+          const p = String(raw || '').toLowerCase();
+          if (p.includes('deepbook')) return 'deepbook';
+          if (p.includes('memcoin') || p.includes('launch') || p.includes('tunnel')) return 'memcoin';
+          if (p.includes('suins')) return 'suins';
+          if (p.includes('nft')) return 'nft';
+          if (p.includes('policy')) return 'policy';
+          if (p.includes('iwallet')) return 'iwallet';
+          return 'external';
+        };
+        const toCategory = (raw: string): VaultTransactionCategory => {
+          const c = String(raw || '').toLowerCase();
+          if (c === 'transfer' || c === 'trade' || c === 'policy' || c === 'identity' || c === 'nft' || c === 'account') {
+            return c;
+          }
+          if (c === 'launchpad') return 'launchpad';
+          return 'other';
+        };
+        const toDirection = (raw: string): VaultTransactionDirection => {
+          if (raw === 'IN' || raw === 'OUT' || raw === 'SELF' || raw === 'INFO') return raw;
+          return 'INFO';
+        };
+        void Promise.allSettled(
+          history.transactions.slice(0, 50).map((row) => {
+            const firstChange = row.balanceChanges?.[0];
+            return recordVaultTransaction({
+              txDigest: row.digest,
+              identityId: resolvedId,
+              userAddress: user.address || null,
+              userGmail: user.gmail || null,
+              protocol: toProtocol(row.protocol),
+              action: row.action || 'onchain_tx',
+              category: toCategory(row.category),
+              direction: toDirection(row.direction),
+              status: String(row.status || '').toUpperCase() === 'FAILURE' ? 'FAILED' : 'SUCCESS',
+              assetSymbol: firstChange?.coinType ? shortCoinSymbol(firstChange.coinType) : null,
+              coinType: firstChange?.coinType || null,
+              amountRaw: firstChange?.amount || null,
+              amountFormatted: row.amountFormatted || firstChange?.formattedAmount || null,
+              counterpartyAddress: row.counterpartyAddress || null,
+              counterpartyHandle: row.counterpartyHandle || row.counterpartyDomain || null,
+              summary: row.summary || row.title || null,
+              suiscanUrl: row.suiscanUrl || null,
+              executedAt: row.timestamp || undefined,
+              metadata: { source: 'onchain_history_backfill', checkpoint: row.checkpoint ?? null },
+            });
+          })
+        );
+      }
+
       return {
         ok: true,
         isSelf,
@@ -618,6 +730,311 @@ export class AccountController {
         ...history,
       };
     } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Fast indexed DB lookup for all recorded vault transactions belonging strictly
+   * to the authenticated user (backed by `vault_transactions`, with automatic fallback
+   * to `asset_transfers` if the migration has not been applied yet).
+   */
+  @Get('account/transactions')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
+  async getAccountTransactions(
+    @Query('protocol') protocol?: string,
+    @Query('action') action?: string,
+    @Query('category') category?: string,
+    @Query('asset') assetSymbol?: string,
+    @Query('digest') digest?: string,
+    @Query('limit') rawLimit?: string,
+    @Query('offset') rawOffset?: string
+  ) {
+    try {
+      const user = requireUser();
+      const ownAgent = await findIWalletAgentStrict(
+        user.agentId || user.address || user.gmail,
+        undefined,
+        { requireSpendCredentials: false }
+      ).catch(() => null);
+      const identityId = (ownAgent?.identity_id || user.agentId || '').trim() || undefined;
+      const limit = rawLimit && Number.isFinite(Number(rawLimit)) ? Number(rawLimit) : 50;
+      const offset = rawOffset && Number.isFinite(Number(rawOffset)) ? Number(rawOffset) : 0;
+
+      const res = await listVaultTransactionsFromDb({
+        identityId,
+        userAddress: user.address || undefined,
+        userGmail: user.gmail || undefined,
+        protocol: protocol?.trim() || undefined,
+        action: action?.trim() || undefined,
+        category: category?.trim() || undefined,
+        assetSymbol: assetSymbol?.trim() || undefined,
+        digest: digest?.trim() || undefined,
+        limit,
+        offset,
+      });
+
+      return {
+        ok: true,
+        identityId: identityId || null,
+        source: res.source,
+        count: res.transactions.length,
+        transactions: res.transactions,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Resolves any on-platform (`@username`, `.iwallet.sui`), off-platform (`alice.sui`, `0x...`),
+   * or saved contact alias recipient for live verification in Settings -> Vault -> Send Assets.
+   */
+  @Get('account/resolve-recipient')
+  async resolveRecipient(@Query('q') rawQuery?: string) {
+    try {
+      const user = requireUser();
+      const q = String(rawQuery || '').trim();
+      if (!q) {
+        return { ok: true, status: 'empty' };
+      }
+
+      const ownAgent = await findIWalletAgentStrict(
+        user.agentId || user.address || user.gmail,
+        undefined,
+        { requireSpendCredentials: false }
+      ).catch(() => null);
+      const selfVaultId = ownAgent?.identity_id || user.agentId || null;
+
+      let effectiveQuery = q;
+      let matchedAlias: string | null = null;
+      if (!/^0x/i.test(q) && !q.toLowerCase().endsWith('.sui') && !q.startsWith('@')) {
+        const aliasTarget = await resolveContactAliasFromMemoryDb(q, user).catch(() => null);
+        if (aliasTarget) {
+          matchedAlias = q;
+          effectiveQuery = aliasTarget;
+        }
+      }
+
+      const resolution = await resolveTransferRecipient(effectiveQuery, { selfVaultId });
+      return {
+        ok: true,
+        query: q,
+        matchedAlias,
+        ...resolution,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Direct Vault UI entrypoint for within-limit ZK transfers (`send_asset` with `confirmed=true`).
+   * Returns either a confirmed `ExecutionReceipt` or `pendingZkIntent` for client-side proving.
+   */
+  @Post('account/zk-send')
+  @HttpCode(200)
+  async submitVaultZkSend(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const recipientAddress = String(body?.recipientAddress || '').trim();
+      const asset = String(body?.asset || 'SUI').trim();
+      const amount = body?.amount;
+      const amountRaw = body?.amountRaw ? String(body.amountRaw).trim() : undefined;
+      if (!recipientAddress) {
+        throw new Error('Missing recipientAddress.');
+      }
+
+      const toolOut = await executeTransferCoin(
+        {
+          recipientAddress,
+          asset,
+          amount,
+          amountRaw,
+          confirmed: true,
+          enforcePolicy: true,
+        },
+        user,
+        { serverAuthorizedExternal: true }
+      );
+      const rawText = toolOut.content?.[0]?.text || '';
+      if (toolOut.isError) {
+        throw new Error(rawText.replace(/^Error[^:]*:\s*/i, '') || 'Transfer failed.');
+      }
+
+      let parsed: Record<string, any> = {};
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = { rawText };
+      }
+
+      if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed.pendingZkIntent) {
+        return {
+          ok: true,
+          status: 'REQUIRES_CLIENT_ZK_PROOF',
+          pendingZkIntent: parsed.pendingZkIntent,
+          message: parsed.message || 'Generating Groth16 ZK proof on your device...',
+        };
+      }
+
+      const receipt = buildReceiptFromStep({
+        tool: 'send_asset',
+        args: { recipientAddress, asset, amount, amountRaw },
+        result: rawText,
+      });
+
+      return {
+        ok: true,
+        status: parsed.status || 'CONFIRMED',
+        result: parsed,
+        receipt,
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Prepares a Gas-Station-sponsored Passkey Direct Send (`prototype::owner_withdraw_v2`) for
+   * any asset and amount (bypassing AI agent spending limits) to any on-platform or external address.
+   */
+  @Post('account/owner-send/prepare')
+  @HttpCode(200)
+  async prepareOwnerDirectSend(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      let recipientAddress = String(body?.recipientAddress || '').trim();
+      if (!recipientAddress) {
+        throw new Error('Missing recipientAddress.');
+      }
+      if (
+        !/^0x/i.test(recipientAddress) &&
+        !recipientAddress.toLowerCase().endsWith('.sui') &&
+        !recipientAddress.startsWith('@')
+      ) {
+        const aliasTarget = await resolveContactAliasFromMemoryDb(recipientAddress, user).catch(
+          () => null
+        );
+        if (aliasTarget) recipientAddress = aliasTarget;
+      }
+
+      const res = await prepareIWalletOwnerDirectSend({
+        recipientAddress,
+        asset: body?.asset ? String(body.asset).trim() : 'SUI',
+        amount: body?.amount,
+        amountRaw: body?.amountRaw ? String(body.amountRaw).trim() : undefined,
+        sendAll: Boolean(body?.sendAll),
+      });
+      return { ok: true, ...res };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Verifies the owner's Passkey signature over a prepared `owner_withdraw_v2` direct send PTB,
+   * co-signs with Gas Station, executes on Sui Testnet, and returns a confirmed ExecutionReceipt.
+   */
+  @Post('account/owner-send/execute')
+  @HttpCode(200)
+  async executeOwnerDirectSend(@Body() body: Record<string, any>) {
+    try {
+      const sendTicket = String(body?.sendTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!sendTicket || !txBytesBase64 || !passkeySignature) {
+        throw new Error('Missing sendTicket, txBytesBase64, or passkeySignature.');
+      }
+
+      const res = await executeIWalletOwnerDirectSend({
+        sendTicket,
+        txBytesBase64,
+        passkeySignature,
+      });
+
+      const destTypeLabel =
+        res.recipientType === 'external_suins'
+          ? 'External SuiNS Wallet'
+          : res.isExternal
+            ? 'External Sui Wallet'
+            : 'On-Platform iWallet';
+      const targetLabel = res.recipientDomain || shortSuiAddress(res.recipientAddress);
+
+      const receipt: ExecutionReceipt = {
+        type: 'TRANSFER',
+        title: `Passkey Direct Send — ${res.amountFormatted} → ${targetLabel}`,
+        subtitle: `WebAuthn Passkey Owner Signed • Gas-Station Sponsored • ${destTypeLabel}`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toISOString(),
+        summarySteps: [
+          `Signed Move owner_withdraw_v2 direct transfer via WebAuthn Passkey (bypassed agent spending cap)`,
+          `Delivered ${res.amountFormatted} to ${res.recipientDisplay} (${destTypeLabel})`,
+        ],
+        metrics: [
+          { label: 'Amount', value: res.amountFormatted },
+          { label: 'Recipient', value: targetLabel },
+          { label: 'Destination Type', value: destTypeLabel },
+          { label: 'Authorization', value: 'Passkey Owner ✓' },
+        ],
+        transactions: [
+          {
+            label: 'Passkey Direct Send Tx',
+            digest: res.digest,
+            suiscanUrl: res.suiscanUrl,
+          },
+        ],
+        objects: [
+          {
+            label: `${destTypeLabel} (${shortSuiAddress(res.recipientAddress)})`,
+            id: res.recipientAddress,
+            suiscanUrl: `https://suiscan.xyz/testnet/account/${res.recipientAddress}`,
+          },
+        ],
+      };
+
+      const user = currentUser();
+      const principalKey = user
+        ? getAuthPrincipalKey(user) || user.address || user.gmail || user.sub || ''
+        : '';
+      if (principalKey) {
+        settlementBus.emit({
+          kind: 'passkey_owner_send',
+          status: 'done',
+          principalKey,
+          userAddress: user?.address || undefined,
+          gmail: user?.gmail || undefined,
+          sendTicket,
+          action: 'passkey_direct_send',
+          digest: res.digest,
+          summary: `Sent ${res.amountFormatted} to ${targetLabel} via Passkey Direct Send.`,
+          receipt,
+          timestamp: Date.now(),
+        });
+      }
+
+      return { ok: true, ...res, receipt };
+    } catch (err) {
+      const user = currentUser();
+      const principalKey = user
+        ? getAuthPrincipalKey(user) || user.address || user.gmail || user.sub || ''
+        : '';
+      if (principalKey) {
+        const message = err instanceof Error ? err.message : String(err);
+        settlementBus.emit({
+          kind: 'passkey_owner_send',
+          status: 'failed',
+          principalKey,
+          userAddress: user?.address || undefined,
+          gmail: user?.gmail || undefined,
+          sendTicket: typeof body?.sendTicket === 'string' ? body.sendTicket : undefined,
+          action: 'passkey_direct_send',
+          summary: message,
+          errorMessage: message,
+          timestamp: Date.now(),
+        });
+      }
       this.toBadRequest(err);
     }
   }
@@ -663,11 +1080,7 @@ export class AccountController {
         title: `iWallet Asset Sweep Confirmed — ${res.destinationAddress.slice(0, 8)}...${res.destinationAddress.slice(-4)}`,
         subtitle: `Moved all Agent IIdentityV2 holdings via Passkey owner signature`,
         status: 'CONFIRMED',
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        timestamp: new Date().toISOString(),
         summarySteps: [
           `Signed Move owner_withdraw_v2 sweep transaction via WebAuthn Passkey`,
           `Moved ${res.movedAssets.map((a: any) => a.formattedBalance).join(', ')} to ${res.destinationAddress}`,
@@ -758,11 +1171,7 @@ export class AccountController {
         title: `${coinSym} Spending Budget Updated — ${capFormatted} ${coinSym}`,
         subtitle: `Passkey Signed • Gas-Station Sponsored • ${fnLabel}`,
         status: 'CONFIRMED',
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        timestamp: new Date().toISOString(),
         summarySteps: [
           `Authorized ${coinSym} spending cap (${capFormatted} ${coinSym}) via Passkey owner`,
           `Gas Station sponsored transaction gas and submitted on Sui Testnet`,
@@ -841,11 +1250,7 @@ export class AccountController {
         title: `iWallet Username Renamed — ${renamed.iwalletSuinsName}`,
         subtitle: `Passkey Authenticated • Atomic SuiNS Leaf Swap on Sui Testnet`,
         status: 'CONFIRMED',
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        timestamp: new Date().toISOString(),
         summarySteps: [
           `Authenticated Passkey owner (${renamed.passkeyAddress.slice(0, 8)}...${renamed.passkeyAddress.slice(-4)})`,
           ...(renamed.oldSuinsName && renamed.oldSuinsName !== renamed.iwalletSuinsName
@@ -920,11 +1325,7 @@ export class AccountController {
         title: `Agent iWallet Deleted — ${deleted.releasedSuinsName || deleted.deletedIdentityId.slice(0, 8)}`,
         subtitle: `Zero-Balance Verified • Passkey Authenticated • Ready for New Agent`,
         status: 'CONFIRMED',
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        timestamp: new Date().toISOString(),
         summarySteps: [
           `Verified 0 remaining SUI, USDC, or token assets inside IIdentityV2`,
           `Authenticated deletion via WebAuthn Passkey owner`,
@@ -1064,11 +1465,7 @@ export class AccountController {
         title: `ZK Signing Key Rotated On-Chain`,
         subtitle: `Passkey Signed • Gas-Station Sponsored • prototype::rotate_identity_hash_v6`,
         status: 'CONFIRMED',
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
+        timestamp: new Date().toISOString(),
         summarySteps: [
           `Verified Passkey owner signature (${res.passkeyAddress.slice(0, 8)}...${res.passkeyAddress.slice(-4)})`,
           `Rotated IIdentityV2.identity_hash in place on Sui Testnet`,

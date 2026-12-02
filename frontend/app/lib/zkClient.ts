@@ -69,6 +69,31 @@ export interface LocalZkSecretRecord {
   createdAt: string;
 }
 
+export interface PendingZkBundleProofRequestClient {
+  legIndex: number;
+  intentId: string;
+  action:
+    | 'send_asset'
+    | 'launch_and_tunnel'
+    | 'buy_from_curve'
+    | 'sell_to_curve'
+    | 'deepbook_swap'
+    | 'deepbook_limit_order';
+  description: string;
+  agentName: string;
+  identityId: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  asset: string;
+  coinType: string;
+  amountBase: string;
+  amountHuman: string;
+  recipient: string;
+  suinsRecipient?: string | null;
+  nonceHex: string;
+  intentHashHex: string;
+}
+
 export interface PendingZkIntentClient {
   intentId: string;
   intentToken: string;
@@ -78,7 +103,11 @@ export interface PendingZkIntentClient {
     | 'buy_from_curve'
     | 'sell_to_curve'
     | 'deepbook_swap'
-    | 'deepbook_limit_order';
+    | 'deepbook_limit_order'
+    | 'purchase_kiosk_nft'
+    | 'mint_paid_nft'
+    | 'prediction_buy_shares'
+    | 'atomic_ptb_bundle';
   agentName: string;
   identityId: string;
   identityHashHex: string;
@@ -94,6 +123,11 @@ export interface PendingZkIntentClient {
   actionPayload: Record<string, any>;
   createdAt: number;
   expiresAt: number;
+  /** Present when `action === 'atomic_ptb_bundle'` (Phase 3 cross-agent atomic PTB). */
+  bundleToken?: string;
+  bundleSummary?: string;
+  legsSummary?: string[];
+  proofRequests?: PendingZkBundleProofRequestClient[];
 }
 
 function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
@@ -1019,4 +1053,71 @@ export async function provePendingZkIntentOnDevice(params: {
     proofBytesHex: '0x' + bytesToHex(proofBytes),
     publicInputsBytesHex: '0x' + bytesToHex(publicInputsBytes),
   };
+}
+
+/**
+ * Generates all Groth16 proofs required for a multi-leg atomic cross-agent PTB bundle on-device
+ * (Machine Vault 127.0.0.1:4789 or browser WebCrypto IndexedDB) without secrets ever leaving the device.
+ */
+export async function provePendingZkBundleOnDevice(params: {
+  bundle: PendingZkIntentClient;
+  passkeyAddress?: string | null;
+  customVkJson?: Record<string, any>;
+}): Promise<{
+  bundleToken: string;
+  proofs: Array<{
+    legIndex: number;
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  }>;
+}> {
+  const bundleToken = params.bundle.bundleToken || params.bundle.intentToken;
+  const requests = Array.isArray(params.bundle.proofRequests) ? params.bundle.proofRequests : [];
+  if (!bundleToken) {
+    throw new Error('Missing signed bundleToken on atomic PTB bundle.');
+  }
+
+  const proofs: Array<{
+    legIndex: number;
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  }> = [];
+
+  for (const req of requests) {
+    const legIntent: PendingZkIntentClient = {
+      intentId: req.intentId,
+      intentToken: bundleToken,
+      action: req.action,
+      agentName: req.agentName,
+      identityId: req.identityId,
+      identityHashHex: req.identityHashHex,
+      identityHashLeHex: req.identityHashLeHex,
+      asset: req.asset,
+      coinType: req.coinType,
+      amountBase: req.amountBase,
+      amountHuman: req.amountHuman,
+      recipient: req.recipient,
+      suinsRecipient: req.suinsRecipient,
+      nonceHex: req.nonceHex,
+      intentHashHex: req.intentHashHex,
+      actionPayload: {},
+      createdAt: params.bundle.createdAt,
+      expiresAt: params.bundle.expiresAt,
+    };
+    const proved = await provePendingZkIntentOnDevice({
+      intent: legIntent,
+      passkeyAddress: params.passkeyAddress,
+      customVkJson: params.customVkJson,
+    });
+    proofs.push({
+      legIndex: req.legIndex,
+      nonceHex: proved.nonceHex,
+      proofBytesHex: proved.proofBytesHex,
+      publicInputsBytesHex: proved.publicInputsBytesHex,
+    });
+  }
+
+  return { bundleToken, proofs };
 }

@@ -1,6 +1,7 @@
 import { Controller, Get, Header } from '@nestjs/common';
 import { Public } from '../auth/auth.guard.js';
 import { getVoiceWebUiHtml } from './voice-ui.js';
+import { getBackendBuildInfo } from './build-info.js';
 
 @Controller()
 export class UiController {
@@ -11,6 +12,7 @@ export class UiController {
       ok: true,
       service: 'iwallet-backend',
       timestamp: new Date().toISOString(),
+      ...getBackendBuildInfo(),
     };
   }
 

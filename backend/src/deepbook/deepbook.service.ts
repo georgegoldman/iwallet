@@ -13,7 +13,8 @@ import {
   gasStationClient,
   sponsorAndSignTransaction,
 } from '../gas-station/gas-station.service.js';
-import { getProtocolObjectId, saveProtocolObjectId } from '../db.js';
+import { currentUser } from '../auth/user-context.js';
+import { getProtocolObjectId, recordVaultTransaction, saveProtocolObjectId } from '../db.js';
 import {
   IWALLET_PACKAGE_ID,
   appendReturnCoinToVaultAddress,
@@ -672,6 +673,20 @@ export async function ensureVaultBalanceManager(identityId: string): Promise<{
       `DeepBook V3 BalanceManager for iWallet ${cleanId}`
     );
 
+    const caller = currentUser();
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId: cleanId,
+      userAddress: caller?.address || null,
+      userGmail: caller?.gmail || null,
+      protocol: 'deepbook',
+      action: 'create_manager',
+      category: 'trade',
+      direction: 'SELF',
+      summary: `Created DeepBook V3 BalanceManager ${createdManagerId.slice(0, 10)}...`,
+      metadata: { balanceManagerId: createdManagerId },
+    });
+
     return {
       balanceManagerId: createdManagerId,
       createdDigest: result.Transaction.digest,
@@ -809,6 +824,330 @@ function appendBalanceManagerWithdrawAndDepositToVault(
   appendDepositBackToVault(tx, identityId, coinMeta, withdrawnCoin);
 }
 
+export interface DeepBookSwapFragmentParams {
+  identityId: string;
+  route: DeepBookSwapRoute;
+  quote: DeepBookQuoteResult;
+  withdrawnCoin: ReturnType<Transaction['moveCall']>[number];
+  balanceManagerId?: string;
+  safeBidBaseQty?: number;
+  /**
+   * When true (default), all swap output and remainder coins are returned directly to `identityId`.
+   * When false (e.g. an atomic PTB feeding a downstream in-tx DeepBook limit order), the swap output
+   * coin is returned to the caller while the unused side + DEEP dust are safely settled/destroyed.
+   */
+  returnProceedsToVault?: boolean;
+}
+
+export interface DeepBookSwapFragmentResult {
+  outputCoin?: ReturnType<Transaction['moveCall']>[number];
+  outputMeta?: DeepBookCoinMeta;
+  executionMode: DeepBookQuoteResult['executionMode'];
+  clientOrderId?: string;
+}
+
+/**
+ * Composable PTB fragment for DeepBook V3 swaps (`DIRECT_SWAP` or `BALANCE_MANAGER_MARKET`).
+ * Shared by `prepareOrExecuteDeepBookSwap` and the Phase 3 Atomic Cross-Agent PTB Assembler.
+ */
+export function appendDeepBookSwapFragment(
+  tx: Transaction,
+  params: DeepBookSwapFragmentParams
+): DeepBookSwapFragmentResult {
+  const { identityId, route, quote, withdrawnCoin } = params;
+  const returnToVault = params.returnProceedsToVault !== false;
+
+  if (quote.executionMode === 'DIRECT_SWAP') {
+    const dbExec = createDeepBookClient();
+    const [zeroDeep] = tx.moveCall({
+      target: '0x2::coin::zero',
+      typeArguments: [DEEPBOOK_TESTNET_COINS.DEEP.type],
+    });
+
+    const swapResult =
+      route.direction === 'BASE_TO_QUOTE'
+        ? dbExec.deepBook.swapExactBaseForQuote({
+            poolKey: route.poolKey,
+            amount: quote.inputAmount,
+            deepAmount: 0,
+            minOut: quote.minOutput,
+            baseCoin: withdrawnCoin,
+            deepCoin: zeroDeep,
+          })(tx)
+        : dbExec.deepBook.swapExactQuoteForBase({
+            poolKey: route.poolKey,
+            amount: quote.inputAmount,
+            deepAmount: 0,
+            minOut: quote.minOutput,
+            quoteCoin: withdrawnCoin,
+            deepCoin: zeroDeep,
+          })(tx);
+
+    const [baseOut, quoteOut, deepOut] = swapResult;
+    if (isIWalletV4PackageConfigured()) {
+      appendDepositBackToVault(tx, identityId, DEEPBOOK_TESTNET_COINS.DEEP, deepOut);
+    } else {
+      tx.moveCall({
+        target: '0x2::coin::destroy_zero',
+        typeArguments: [DEEPBOOK_TESTNET_COINS.DEEP.type],
+        arguments: [deepOut],
+      });
+    }
+
+    if (returnToVault) {
+      appendDepositBackToVault(tx, identityId, route.baseMeta, baseOut);
+      appendDepositBackToVault(tx, identityId, route.quoteMeta, quoteOut);
+      return { executionMode: quote.executionMode };
+    }
+
+    // Hand the output side to the downstream in-tx consumer; return the unused input remainder to the vault.
+    if (route.direction === 'BASE_TO_QUOTE') {
+      appendDepositBackToVault(tx, identityId, route.baseMeta, baseOut);
+      return {
+        executionMode: quote.executionMode,
+        outputCoin: quoteOut,
+        outputMeta: route.quoteMeta,
+      };
+    }
+    appendDepositBackToVault(tx, identityId, route.quoteMeta, quoteOut);
+    return {
+      executionMode: quote.executionMode,
+      outputCoin: baseOut,
+      outputMeta: route.baseMeta,
+    };
+  }
+
+  const bmId = String(params.balanceManagerId || '').trim();
+  if (!bmId) {
+    throw new Error('balanceManagerId is required for BALANCE_MANAGER_MARKET swap fragment.');
+  }
+  const safeBidBaseQty = Number(params.safeBidBaseQty || 0);
+  if (!Number.isFinite(safeBidBaseQty) || safeBidBaseQty <= 0) {
+    throw new Error('safeBidBaseQty must be > 0 for BALANCE_MANAGER_MARKET swap fragment.');
+  }
+
+  const dbExec = createDeepBookClient({
+    VAULT: { address: bmId },
+  });
+
+  tx.moveCall({
+    target: `${DEEPBOOK_TESTNET_PACKAGE_ID}::balance_manager::deposit`,
+    typeArguments: [route.fromMeta.type],
+    arguments: [tx.object(bmId), withdrawnCoin],
+  });
+
+  const clientOrderId = String(Date.now());
+  dbExec.deepBook.placeMarketOrder({
+    poolKey: route.poolKey,
+    balanceManagerKey: 'VAULT',
+    clientOrderId,
+    quantity: safeBidBaseQty,
+    isBid: route.isBid,
+    selfMatchingOption: SelfMatchingOptions.SELF_MATCHING_ALLOWED,
+    payWithDeep: false,
+  })(tx);
+
+  dbExec.deepBook.withdrawSettledAmounts(route.poolKey, 'VAULT')(tx);
+
+  if (returnToVault) {
+    appendBalanceManagerWithdrawAndDepositToVault(tx, identityId, bmId, route.baseMeta);
+    appendBalanceManagerWithdrawAndDepositToVault(tx, identityId, bmId, route.quoteMeta);
+    return { executionMode: quote.executionMode, clientOrderId };
+  }
+
+  // Leave output collateral in the BalanceManager when feeding a downstream limit order,
+  // returning only the input-side remainder back to the vault.
+  if (route.direction === 'BASE_TO_QUOTE') {
+    appendBalanceManagerWithdrawAndDepositToVault(tx, identityId, bmId, route.baseMeta);
+  } else {
+    appendBalanceManagerWithdrawAndDepositToVault(tx, identityId, bmId, route.quoteMeta);
+  }
+  return { executionMode: quote.executionMode, clientOrderId, outputMeta: route.toMeta };
+}
+
+/**
+ * Resolves BalanceManager + safe base order quantity when a DeepBook swap uses `BALANCE_MANAGER_MARKET`.
+ */
+export async function resolveDeepBookSwapMarketParams(params: {
+  identityId: string;
+  route: DeepBookSwapRoute;
+  quote: DeepBookQuoteResult;
+}): Promise<{ balanceManagerId?: string; safeBidBaseQty: number }> {
+  const { identityId, route, quote } = params;
+  if (quote.executionMode !== 'BALANCE_MANAGER_MARKET') {
+    return { balanceManagerId: undefined, safeBidBaseQty: 0 };
+  }
+
+  const dbRead = createDeepBookClient();
+  const bm = await ensureVaultBalanceManager(identityId);
+  let safeBidBaseQty = 0;
+
+  if (route.direction === 'BASE_TO_QUOTE') {
+    safeBidBaseQty = computeSafeBaseOrderQtyForSell({
+      inputBaseAmount: quote.inputAmount,
+      takerFeeRate: quote.takerFeeRate,
+      lotSize: quote.lotSize,
+      minSize: quote.minSize,
+    });
+  } else {
+    let candidateBase = floorToStep(quote.estimatedOutput * 0.99, quote.lotSize);
+    if (candidateBase < quote.minSize && quote.estimatedOutput >= quote.minSize) {
+      candidateBase = floorToStep(quote.estimatedOutput, quote.lotSize);
+    }
+    for (let i = 0; i < 6 && candidateBase >= quote.minSize; i++) {
+      const checkIn = await dbRead
+        .getQuoteQuantityIn(route.poolKey, candidateBase, false)
+        .catch(() => null);
+      if (!checkIn || checkIn.quoteIn <= quote.inputAmount * 0.998) {
+        break;
+      }
+      candidateBase = floorToStep(candidateBase - quote.lotSize, quote.lotSize);
+    }
+    safeBidBaseQty = candidateBase;
+  }
+
+  if (safeBidBaseQty < quote.minSize) {
+    throw new Error(
+      `Swap amount ${quote.inputAmount} ${route.fromCoin} is below DeepBook pool ${route.poolKey} minimum order size (${quote.minSize} ${route.baseCoin}).`
+    );
+  }
+
+  return { balanceManagerId: bm.balanceManagerId, safeBidBaseQty };
+}
+
+export interface DeepBookLimitOrderFragmentParams {
+  pool: DeepBookPoolMeta;
+  alignedPrice: number;
+  alignedQty: number;
+  isBid: boolean;
+  orderType?: string;
+  expirationMs?: number;
+  payWithDeep: boolean;
+  balanceManagerId: string;
+  collateralMeta: DeepBookCoinMeta;
+  /** Optional withdrawn or prior-swap coin deposited into the BalanceManager before placing the order. */
+  withdrawnCoin?: ReturnType<Transaction['moveCall']>[number];
+  clientOrderId?: string;
+}
+
+/**
+ * Composable PTB fragment for DeepBook V3 limit orders (optional collateral deposit + `placeLimitOrder`).
+ * Shared by `prepareOrExecuteDeepBookLimitOrder` and the Phase 3 Atomic Cross-Agent PTB Assembler.
+ */
+export function appendDeepBookLimitOrderFragment(
+  tx: Transaction,
+  params: DeepBookLimitOrderFragmentParams
+): { clientOrderId: string } {
+  const bmClient = createDeepBookClient({ VAULT: { address: params.balanceManagerId } });
+
+  if (params.withdrawnCoin) {
+    tx.moveCall({
+      target: `${DEEPBOOK_TESTNET_PACKAGE_ID}::balance_manager::deposit`,
+      typeArguments: [params.collateralMeta.type],
+      arguments: [tx.object(params.balanceManagerId), params.withdrawnCoin],
+    });
+  }
+
+  const clientOrderId = params.clientOrderId || String(Date.now());
+  bmClient.deepBook.placeLimitOrder({
+    poolKey: params.pool.poolKey,
+    balanceManagerKey: 'VAULT',
+    clientOrderId,
+    price: params.alignedPrice,
+    quantity: params.alignedQty,
+    isBid: params.isBid,
+    orderType: parseOrderType(params.orderType),
+    ...(params.expirationMs ? { expiration: params.expirationMs } : {}),
+    payWithDeep: params.payWithDeep,
+  })(tx);
+
+  return { clientOrderId };
+}
+
+/**
+ * Resolves DeepBook pool params, tick/lot alignment, BalanceManager, and required collateral shortfall
+ * for a limit order without building or submitting a transaction yet.
+ */
+export async function resolveDeepBookLimitOrderPlan(params: {
+  poolKey?: string;
+  baseAsset?: string;
+  quoteAsset?: string;
+  side: 'BUY' | 'SELL';
+  price: number | string;
+  quantity: number | string;
+  orderType?: string;
+  expirationMs?: number;
+  payWithDeep?: boolean;
+}) {
+  const pool = resolveDeepBookPoolKey({
+    poolKey: params.poolKey,
+    baseAsset: params.baseAsset,
+    quoteAsset: params.quoteAsset,
+  });
+  const baseMeta = DEEPBOOK_TESTNET_COINS[pool.baseCoin];
+  const quoteMeta = DEEPBOOK_TESTNET_COINS[pool.quoteCoin];
+  const isBid = String(params.side).toUpperCase() === 'BUY';
+  const rawPrice = Number(params.price);
+  const rawQty = Number(params.quantity);
+
+  if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
+    throw new Error(`Invalid limit order price "${params.price}".`);
+  }
+  if (!Number.isFinite(rawQty) || rawQty <= 0) {
+    throw new Error(`Invalid limit order quantity "${params.quantity}".`);
+  }
+
+  const dbRead = createDeepBookClient();
+  const [bookParams, tradeParams] = await Promise.all([
+    dbRead.poolBookParams(pool.poolKey),
+    dbRead.poolTradeParams(pool.poolKey),
+  ]);
+
+  const alignedPrice = roundToTick(rawPrice, bookParams.tickSize);
+  const alignedQty = floorToStep(rawQty, bookParams.lotSize);
+  if (alignedQty < bookParams.minSize) {
+    throw new Error(
+      `Order quantity ${rawQty} ${pool.baseCoin} aligns to ${alignedQty}, below ${pool.poolKey} minimum size (${bookParams.minSize} ${pool.baseCoin}).`
+    );
+  }
+  if (alignedPrice <= 0) {
+    throw new Error(`Limit price ${rawPrice} rounded to 0 against tickSize ${bookParams.tickSize}.`);
+  }
+
+  const payWithDeep = Boolean(params.payWithDeep);
+  const feeMult = 1 + (payWithDeep ? 0 : tradeParams.takerFee * 1.05);
+  const collateralMeta = isBid ? quoteMeta : baseMeta;
+  const requiredCollateral = isBid ? alignedPrice * alignedQty * feeMult : alignedQty * feeMult;
+
+  const agent = await resolveIWalletAgent();
+  const identityId = String(agent.identity_id || '');
+  const bm = await ensureVaultBalanceManager(identityId);
+
+  const bmClient = createDeepBookClient({ VAULT: { address: bm.balanceManagerId } });
+  const existingBal = await bmClient
+    .checkManagerBalanceWithAddress(bm.balanceManagerId, collateralMeta.symbol)
+    .catch(() => ({ balance: 0 }));
+  const shortfall = Math.max(0, requiredCollateral - Number(existingBal.balance || 0));
+  const amountBaseUnits =
+    shortfall > 0 ? toBaseUnitsBigInt(shortfall * 1.001, collateralMeta.decimals) : 0n;
+
+  return {
+    pool,
+    baseMeta,
+    quoteMeta,
+    isBid,
+    alignedPrice,
+    alignedQty,
+    payWithDeep,
+    collateralMeta,
+    requiredCollateral,
+    agent,
+    identityId,
+    balanceManagerId: bm.balanceManagerId,
+    amountBaseUnits,
+  };
+}
+
 export async function prepareOrExecuteDeepBookSwap(params: {
   fromAsset: string;
   toAsset: string;
@@ -875,44 +1214,11 @@ export async function prepareOrExecuteDeepBookSwap(params: {
 
   const lockTarget = agent.identity_id || '';
   return withVaultMutationLock(lockTarget, async () => {
-    const dbRead = createDeepBookClient();
-    let balanceManagerId: string | undefined;
-    let safeBidBaseQty = 0;
-
-    if (quote.executionMode === 'BALANCE_MANAGER_MARKET') {
-      const bm = await ensureVaultBalanceManager(String(agent.identity_id || ''));
-      balanceManagerId = bm.balanceManagerId;
-
-      if (route.direction === 'BASE_TO_QUOTE') {
-        safeBidBaseQty = computeSafeBaseOrderQtyForSell({
-          inputBaseAmount: quote.inputAmount,
-          takerFeeRate: quote.takerFeeRate,
-          lotSize: quote.lotSize,
-          minSize: quote.minSize,
-        });
-      } else {
-        let candidateBase = floorToStep(quote.estimatedOutput * 0.99, quote.lotSize);
-        if (candidateBase < quote.minSize && quote.estimatedOutput >= quote.minSize) {
-          candidateBase = floorToStep(quote.estimatedOutput, quote.lotSize);
-        }
-        for (let i = 0; i < 6 && candidateBase >= quote.minSize; i++) {
-          const checkIn = await dbRead
-            .getQuoteQuantityIn(route.poolKey, candidateBase, false)
-            .catch(() => null);
-          if (!checkIn || checkIn.quoteIn <= quote.inputAmount * 0.998) {
-            break;
-          }
-          candidateBase = floorToStep(candidateBase - quote.lotSize, quote.lotSize);
-        }
-        safeBidBaseQty = candidateBase;
-      }
-
-      if (safeBidBaseQty < quote.minSize) {
-        throw new Error(
-          `Swap amount ${quote.inputAmount} ${route.fromCoin} is below DeepBook pool ${route.poolKey} minimum order size (${quote.minSize} ${route.baseCoin}).`
-        );
-      }
-    }
+    const { balanceManagerId, safeBidBaseQty } = await resolveDeepBookSwapMarketParams({
+      identityId: String(agent.identity_id || ''),
+      route,
+      quote,
+    });
 
     const tx = new Transaction();
     const zkRes = effectiveClientProof
@@ -928,80 +1234,15 @@ export async function prepareOrExecuteDeepBookSwap(params: {
 
     const identityId = zkRes.identityId;
 
-    if (quote.executionMode === 'DIRECT_SWAP') {
-      const dbExec = createDeepBookClient();
-      const [zeroDeep] = tx.moveCall({
-        target: '0x2::coin::zero',
-        typeArguments: [DEEPBOOK_TESTNET_COINS.DEEP.type],
-      });
-
-      const swapResult =
-        route.direction === 'BASE_TO_QUOTE'
-          ? dbExec.deepBook.swapExactBaseForQuote({
-              poolKey: route.poolKey,
-              amount: quote.inputAmount,
-              deepAmount: 0,
-              minOut: quote.minOutput,
-              baseCoin: zkRes.withdrawnCoin,
-              deepCoin: zeroDeep,
-            })(tx)
-          : dbExec.deepBook.swapExactQuoteForBase({
-              poolKey: route.poolKey,
-              amount: quote.inputAmount,
-              deepAmount: 0,
-              minOut: quote.minOutput,
-              quoteCoin: zkRes.withdrawnCoin,
-              deepCoin: zeroDeep,
-            })(tx);
-
-      const [baseOut, quoteOut, deepOut] = swapResult;
-      appendDepositBackToVault(tx, identityId, route.baseMeta, baseOut);
-      appendDepositBackToVault(tx, identityId, route.quoteMeta, quoteOut);
-      if (isIWalletV4PackageConfigured()) {
-        appendDepositBackToVault(tx, identityId, DEEPBOOK_TESTNET_COINS.DEEP, deepOut);
-      } else {
-        tx.moveCall({
-          target: '0x2::coin::destroy_zero',
-          typeArguments: [DEEPBOOK_TESTNET_COINS.DEEP.type],
-          arguments: [deepOut],
-        });
-      }
-    } else {
-      const dbExec = createDeepBookClient({
-        VAULT: { address: String(balanceManagerId) },
-      });
-
-      tx.moveCall({
-        target: `${DEEPBOOK_TESTNET_PACKAGE_ID}::balance_manager::deposit`,
-        typeArguments: [route.fromMeta.type],
-        arguments: [tx.object(String(balanceManagerId)), zkRes.withdrawnCoin],
-      });
-
-      const clientOrderId = String(Date.now());
-      dbExec.deepBook.placeMarketOrder({
-        poolKey: route.poolKey,
-        balanceManagerKey: 'VAULT',
-        clientOrderId,
-        quantity: safeBidBaseQty,
-        isBid: route.isBid,
-        selfMatchingOption: SelfMatchingOptions.SELF_MATCHING_ALLOWED,
-        payWithDeep: false,
-      })(tx);
-
-      dbExec.deepBook.withdrawSettledAmounts(route.poolKey, 'VAULT')(tx);
-      appendBalanceManagerWithdrawAndDepositToVault(
-        tx,
-        identityId,
-        String(balanceManagerId),
-        route.baseMeta
-      );
-      appendBalanceManagerWithdrawAndDepositToVault(
-        tx,
-        identityId,
-        String(balanceManagerId),
-        route.quoteMeta
-      );
-    }
+    appendDeepBookSwapFragment(tx, {
+      identityId,
+      route,
+      quote,
+      withdrawnCoin: zkRes.withdrawnCoin,
+      balanceManagerId,
+      safeBidBaseQty,
+      returnProceedsToVault: true,
+    });
 
     attachIWalletTraceLink(tx, identityId, 'deepbook', 'swap', route.poolKey);
 
@@ -1014,6 +1255,34 @@ export async function prepareOrExecuteDeepBookSwap(params: {
       );
     }
     await gasStationClient.waitForTransaction({ result });
+
+    const swapCaller = currentUser();
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId,
+      userAddress: zkRes.agent.owner_address || swapCaller?.address || null,
+      userGmail: zkRes.agent.authorized_gmail || swapCaller?.gmail || null,
+      protocol: 'deepbook',
+      action: 'swap',
+      category: 'trade',
+      direction: 'SWAP',
+      assetSymbol: route.fromCoin,
+      coinType: route.fromMeta.type,
+      amountRaw: amountBaseUnits,
+      amountFormatted: `${quote.inputAmount} ${route.fromCoin}`,
+      secondaryAssetSymbol: route.toCoin,
+      secondaryCoinType: route.toMeta.type,
+      secondaryAmountFormatted: `${quote.estimatedOutput} ${route.toCoin}`,
+      counterpartyAddress: route.pool.address,
+      summary: `Swapped ${quote.inputAmount} ${route.fromCoin} -> ~${quote.estimatedOutput} ${route.toCoin} on DeepBook (${route.poolKey})`,
+      metadata: {
+        poolKey: route.poolKey,
+        executionMode: quote.executionMode,
+        effectivePrice: quote.effectivePrice,
+        slippageBps: quote.slippageBps,
+        balanceManagerId: balanceManagerId || null,
+      },
+    });
 
     return {
       digest: result.Transaction.digest,
@@ -1059,57 +1328,19 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
   payWithDeep?: boolean;
   clientProof?: ClientProofSubmission;
 }) {
-  const pool = resolveDeepBookPoolKey({
-    poolKey: params.poolKey,
-    baseAsset: params.baseAsset,
-    quoteAsset: params.quoteAsset,
-  });
-  const baseMeta = DEEPBOOK_TESTNET_COINS[pool.baseCoin];
-  const quoteMeta = DEEPBOOK_TESTNET_COINS[pool.quoteCoin];
-  const isBid = String(params.side).toUpperCase() === 'BUY';
-  const rawPrice = Number(params.price);
-  const rawQty = Number(params.quantity);
-
-  if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
-    throw new Error(`Invalid limit order price "${params.price}".`);
-  }
-  if (!Number.isFinite(rawQty) || rawQty <= 0) {
-    throw new Error(`Invalid limit order quantity "${params.quantity}".`);
-  }
-
-  const dbRead = createDeepBookClient();
-  const [bookParams, tradeParams] = await Promise.all([
-    dbRead.poolBookParams(pool.poolKey),
-    dbRead.poolTradeParams(pool.poolKey),
-  ]);
-
-  const alignedPrice = roundToTick(rawPrice, bookParams.tickSize);
-  const alignedQty = floorToStep(rawQty, bookParams.lotSize);
-  if (alignedQty < bookParams.minSize) {
-    throw new Error(
-      `Order quantity ${rawQty} ${pool.baseCoin} aligns to ${alignedQty}, below ${pool.poolKey} minimum size (${bookParams.minSize} ${pool.baseCoin}).`
-    );
-  }
-  if (alignedPrice <= 0) {
-    throw new Error(`Limit price ${rawPrice} rounded to 0 against tickSize ${bookParams.tickSize}.`);
-  }
-
-  const payWithDeep = Boolean(params.payWithDeep);
-  const feeMult = 1 + (payWithDeep ? 0 : tradeParams.takerFee * 1.05);
-  const collateralMeta = isBid ? quoteMeta : baseMeta;
-  const requiredCollateral = isBid ? alignedPrice * alignedQty * feeMult : alignedQty * feeMult;
-
-  const agent = await resolveIWalletAgent();
-  const identityId = String(agent.identity_id || '');
-  const bm = await ensureVaultBalanceManager(identityId);
-
-  const bmClient = createDeepBookClient({ VAULT: { address: bm.balanceManagerId } });
-  const existingBal = await bmClient
-    .checkManagerBalanceWithAddress(bm.balanceManagerId, collateralMeta.symbol)
-    .catch(() => ({ balance: 0 }));
-  const shortfall = Math.max(0, requiredCollateral - Number(existingBal.balance || 0));
-  const amountBaseUnits =
-    shortfall > 0 ? toBaseUnitsBigInt(shortfall * 1.001, collateralMeta.decimals) : 0n;
+  const plan = await resolveDeepBookLimitOrderPlan(params);
+  const {
+    pool,
+    isBid,
+    alignedPrice,
+    alignedQty,
+    payWithDeep,
+    collateralMeta,
+    agent,
+    identityId,
+    balanceManagerId,
+    amountBaseUnits,
+  } = plan;
 
   let effectiveLimitClientProof = params.clientProof;
   if (
@@ -1148,6 +1379,7 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
   return withVaultMutationLock(identityId, async () => {
     const tx = new Transaction();
     let activeAgentName = agent.name;
+    let withdrawnCoin: ReturnType<Transaction['moveCall']>[number] | undefined;
 
     if (amountBaseUnits > 0n) {
       const zkRes = effectiveLimitClientProof
@@ -1161,26 +1393,21 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
             amountInBaseUnits: amountBaseUnits,
           });
       activeAgentName = zkRes.agent.name;
-
-      tx.moveCall({
-        target: `${DEEPBOOK_TESTNET_PACKAGE_ID}::balance_manager::deposit`,
-        typeArguments: [collateralMeta.type],
-        arguments: [tx.object(bm.balanceManagerId), zkRes.withdrawnCoin],
-      });
+      withdrawnCoin = zkRes.withdrawnCoin;
     }
 
-    const clientOrderId = String(Date.now());
-    bmClient.deepBook.placeLimitOrder({
-      poolKey: pool.poolKey,
-      balanceManagerKey: 'VAULT',
-      clientOrderId,
-      price: alignedPrice,
-      quantity: alignedQty,
+    const { clientOrderId } = appendDeepBookLimitOrderFragment(tx, {
+      pool,
+      alignedPrice,
+      alignedQty,
       isBid,
-      orderType: parseOrderType(params.orderType),
-      ...(params.expirationMs ? { expiration: params.expirationMs } : {}),
+      orderType: params.orderType,
+      expirationMs: params.expirationMs,
       payWithDeep,
-    })(tx);
+      balanceManagerId,
+      collateralMeta,
+      withdrawnCoin,
+    });
 
     attachIWalletTraceLink(tx, identityId, 'deepbook', 'limit_order', pool.poolKey);
 
@@ -1203,12 +1430,39 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
       }
     }
 
+    const limitCaller = currentUser();
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId,
+      userAddress: agent.owner_address || limitCaller?.address || null,
+      userGmail: agent.authorized_gmail || limitCaller?.gmail || null,
+      protocol: 'deepbook',
+      action: 'limit_order',
+      category: 'trade',
+      direction: 'SELF',
+      assetSymbol: collateralMeta.symbol,
+      coinType: collateralMeta.type,
+      amountRaw: amountBaseUnits > 0n ? amountBaseUnits : null,
+      amountFormatted: `${alignedQty} ${pool.baseCoin} @ ${alignedPrice} ${pool.quoteCoin}`,
+      counterpartyAddress: pool.address,
+      summary: `Placed DeepBook ${isBid ? 'BUY' : 'SELL'} limit order: ${alignedQty} ${pool.baseCoin} @ ${alignedPrice} ${pool.quoteCoin}`,
+      metadata: {
+        poolKey: pool.poolKey,
+        side: isBid ? 'BUY' : 'SELL',
+        price: alignedPrice,
+        quantity: alignedQty,
+        orderId: placedOrderId,
+        clientOrderId,
+        balanceManagerId,
+      },
+    });
+
     return {
       digest: result.Transaction.digest,
       suiscanUrl: `https://suiscan.xyz/testnet/tx/${result.Transaction.digest}`,
       poolKey: pool.poolKey,
       poolAddress: pool.address,
-      balanceManagerId: bm.balanceManagerId,
+      balanceManagerId,
       side: isBid ? 'BUY' : 'SELL',
       price: alignedPrice,
       quantity: alignedQty,
@@ -1279,6 +1533,25 @@ export async function cancelDeepBookOrders(params: {
     }
     await gasStationClient.waitForTransaction({ result });
 
+    const cancelCaller = currentUser();
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId,
+      userAddress: agent.owner_address || cancelCaller?.address || null,
+      userGmail: agent.authorized_gmail || cancelCaller?.gmail || null,
+      protocol: 'deepbook',
+      action: 'cancel_orders',
+      category: 'trade',
+      direction: 'SELF',
+      counterpartyAddress: pool.address,
+      summary: `Canceled DeepBook orders on ${pool.poolKey} (${ids.length > 0 ? ids.join(', ') : 'ALL'})`,
+      metadata: {
+        poolKey: pool.poolKey,
+        balanceManagerId,
+        canceledOrderIds: ids.length > 0 ? ids : 'ALL',
+      },
+    });
+
     return {
       digest: result.Transaction.digest,
       suiscanUrl: `https://suiscan.xyz/testnet/tx/${result.Transaction.digest}`,
@@ -1348,6 +1621,22 @@ export async function withdrawDeepBookManagerFunds(params?: {
       );
     }
     await gasStationClient.waitForTransaction({ result });
+
+    const wdCaller = currentUser();
+    await recordVaultTransaction({
+      txDigest: result.Transaction.digest,
+      identityId,
+      userAddress: agent.owner_address || wdCaller?.address || null,
+      userGmail: agent.authorized_gmail || wdCaller?.gmail || null,
+      protocol: 'deepbook',
+      action: 'withdraw_manager',
+      category: 'trade',
+      direction: 'IN',
+      assetSymbol: coinKeys[0] || null,
+      counterpartyAddress: balanceManagerId,
+      summary: `Withdrew DeepBook BalanceManager funds (${coinKeys.join(', ')}) to iWallet vault`,
+      metadata: { balanceManagerId, withdrawnAssets: coinKeys },
+    });
 
     return {
       digest: result.Transaction.digest,

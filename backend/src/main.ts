@@ -67,7 +67,7 @@ async function bootstrap() {
   });
 
   // Accept JSON regardless of the Content-Type header (matches the legacy raw http handler)
-  app.useBodyParser('json', { limit: '10mb', type: () => true });
+  app.useBodyParser('json', { limit: '20mb', type: () => true });
   app.useGlobalFilters(new NotFoundFilter());
 
   // Per-request identity: verify the caller's Google ID token and run the request in their context

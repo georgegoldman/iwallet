@@ -59,6 +59,8 @@ export async function executePredictMarketOutlook(
 export const MARKET_RESEARCH_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'predict_market_outlook',
+    agent: 'market',
+    risk: 'R',
     readOnly: true,
     description:
       'Delegates to the dedicated iWallet Quantitative Market Analyst, Strategy & Forecasting Agent. Pass asset="AUTO" (or omit) to scan active Sui DEX pools, TVL, Fear & Greed, and macro regime automatically, OR specify SUI, CETUS, DEEP, WAL, NAVX, SCA, SEND, BLUE, NS, BUCK, HASUI, 0x pool ID, Move coinType, or iWallet $TOKEN bonding curve. Computes EWMA volatility, multi-timeframe TA, live order-flow CVD, background BTC/SUI correlation, news catalysts, calibrated Bull/Base/Bear probability scenarios, conditional strategy playbooks, invalidation level, and an interactive ECharts Forecast Scenario Cone.',

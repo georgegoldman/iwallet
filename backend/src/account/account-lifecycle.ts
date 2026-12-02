@@ -17,6 +17,7 @@ import {
   getLatestIWalletAgentForUser,
   getProtocolObjectId,
   recordAssetTransfer,
+  recordVaultTransaction,
   saveIWalletUserAgentToDb,
   saveProtocolObjectId,
   unlinkDeletedIWalletAgentInDb,
@@ -75,6 +76,10 @@ import {
   resolveSuiNSName,
   saveIWalletAgent,
 } from '../iwallet_zk.js';
+import {
+  resolveTransferRecipient,
+  shortSuiAddress,
+} from '../suins_match.js';
 
 const ACCOUNT_ISSUER = 'iwallet-account-lifecycle';
 const ACCOUNT_AUDIENCE = 'iwallet-passkey-owner';
@@ -756,6 +761,23 @@ export async function executeIWalletPolicyBudgetUpdate(params: {
     isSui ? Promise.resolve(null) : readCoinPolicyOnChain(ctx.identityId, coinType).catch(() => null),
   ]);
 
+  await recordVaultTransaction({
+    txDigest: digest,
+    identityId: ctx.identityId,
+    userAddress: ctx.passkeyOwner,
+    userGmail: ctx.user.gmail || null,
+    protocol: 'policy',
+    action: 'update_policy',
+    category: 'policy',
+    direction: 'SELF',
+    assetSymbol: symbol,
+    coinType,
+    amountRaw: budgetCapRaw,
+    amountFormatted: `${budgetCapHuman} ${symbol}`,
+    summary: `Updated ${symbol} spending budget cap to ${budgetCapHuman} ${symbol}`,
+    metadata: { isSui, expirationMs: Number(p.expirationMs || 0) },
+  });
+
   return {
     digest,
     suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
@@ -892,17 +914,38 @@ export async function executeIWalletOwnerSweep(params: {
 
   const assets = Array.isArray(p.assetsSummary) ? p.assetsSummary : [];
   for (const a of assets) {
+    const sym = String(a.symbol || 'SUI');
+    const cType = String(a.coinType || SUI_COIN_TYPE);
+    const fmt = String(a.formattedBalance || '0');
+    const raw = String(a.totalRaw || '0');
     await recordAssetTransfer({
       direction: 'SEND',
-      assetSymbol: String(a.symbol || 'SUI'),
-      coinType: String(a.coinType || SUI_COIN_TYPE),
-      amountFormatted: String(a.formattedBalance || '0'),
-      amountRaw: String(a.totalRaw || '0'),
+      assetSymbol: sym,
+      coinType: cType,
+      amountFormatted: fmt,
+      amountRaw: raw,
       senderAddress: ctx.identityId,
       recipientAddress: destination,
       txDigest: digest,
       policyObjectId: ctx.identityId,
     }).catch(() => {});
+    await recordVaultTransaction({
+      txDigest: digest,
+      identityId: ctx.identityId,
+      userAddress: ctx.passkeyOwner,
+      userGmail: ctx.user.gmail || null,
+      protocol: 'iwallet',
+      action: assets.length > 1 ? `owner_sweep_${sym.toLowerCase()}` : 'owner_sweep',
+      category: 'transfer',
+      direction: 'OUT',
+      assetSymbol: sym,
+      coinType: cType,
+      amountRaw: raw,
+      amountFormatted: fmt,
+      counterpartyAddress: destination,
+      summary: `Swept ${fmt} to ${destination.slice(0, 10)}...`,
+      metadata: { destinationAddress: destination },
+    });
   }
 
   const fresh = await fetchOnChainIWalletForAddress(ctx.identityId).catch(() => null);
@@ -917,6 +960,380 @@ export async function executeIWalletOwnerSweep(params: {
     suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
     destinationAddress: destination,
     movedAssets: assets,
+    remainingHoldings,
+  };
+}
+
+function formatHumanCoinAmount(raw: bigint, decimals: number, symbol: string): string {
+  const safeDecimals = Math.max(0, Math.min(18, Math.trunc(decimals)));
+  const human = Number(raw) / Math.pow(10, safeDecimals);
+  const formatted = human.toLocaleString('en-US', {
+    minimumFractionDigits: human > 0 && human < 0.01 ? 4 : 2,
+    maximumFractionDigits: Math.min(6, safeDecimals),
+  });
+  return `${formatted} ${symbol}`;
+}
+
+export function parseDirectSendAmountToRaw(params: {
+  amount?: number | string;
+  amountRaw?: string;
+  sendAll?: boolean;
+  decimals: number;
+  symbol: string;
+  totalAvailableRaw: bigint;
+}): bigint {
+  const { amount, amountRaw, sendAll, decimals, symbol, totalAvailableRaw } = params;
+  if (totalAvailableRaw <= 0n) {
+    throw new Error(`INSUFFICIENT_IWALLET_BALANCE: Your iWallet holds 0 ${symbol}.`);
+  }
+
+  const amountStr = amount !== undefined && amount !== null ? String(amount).trim() : '';
+  if (sendAll || /^(?:all|max)$/i.test(amountStr)) {
+    return totalAvailableRaw;
+  }
+
+  let requestedRaw: bigint;
+  if (amountRaw !== undefined && String(amountRaw).trim() !== '') {
+    try {
+      requestedRaw = BigInt(String(amountRaw).trim());
+    } catch {
+      throw new Error(`INVALID_SEND_AMOUNT: Invalid raw amount "${amountRaw}" for ${symbol}.`);
+    }
+  } else {
+    const clean = amountStr.replace(/,/g, '');
+    const num = Number(clean);
+    if (!clean || !Number.isFinite(num) || num <= 0) {
+      throw new Error(`INVALID_SEND_AMOUNT: Enter a valid positive ${symbol} amount (or "ALL").`);
+    }
+    const safeDecimals = Math.max(0, Math.min(18, Math.trunc(decimals)));
+    const fixedStr = num.toFixed(safeDecimals);
+    const [wholePart = '0', fracPart = ''] = fixedStr.split('.');
+    const paddedFrac = (fracPart + '0'.repeat(safeDecimals)).slice(0, safeDecimals);
+    requestedRaw =
+      BigInt(wholePart || '0') * 10n ** BigInt(safeDecimals) + BigInt(paddedFrac || '0');
+  }
+
+  if (requestedRaw <= 0n || requestedRaw > U64_MAX) {
+    throw new Error(`INVALID_SEND_AMOUNT: ${symbol} amount must be greater than 0.`);
+  }
+  if (requestedRaw > totalAvailableRaw) {
+    throw new Error(
+      `INSUFFICIENT_IWALLET_BALANCE: Requested ${formatHumanCoinAmount(
+        requestedRaw,
+        decimals,
+        symbol
+      )} exceeds your vault's available ${formatHumanCoinAmount(
+        totalAvailableRaw,
+        decimals,
+        symbol
+      )}.`
+    );
+  }
+  return requestedRaw;
+}
+
+export interface ResolvedDirectSendTarget {
+  targetAddress: string;
+  displayLabel: string;
+  resolvedDomain: string | null;
+  recipientType: 'platform_suins' | 'platform_vault_address' | 'external_suins' | 'external_address';
+  isExternal: boolean;
+  isIWalletVault: boolean;
+  shortAddress: string;
+}
+
+export async function resolveDirectSendRecipient(
+  rawRecipient: string,
+  identityId: string
+): Promise<ResolvedDirectSendTarget> {
+  const input = String(rawRecipient || '').trim();
+  if (!input) {
+    throw new Error(
+      'INVALID_RECIPIENT_ADDRESS: Enter a recipient @username, .iwallet.sui, external .sui domain, or 0x... Sui address.'
+    );
+  }
+
+  const res = await resolveTransferRecipient(input, { selfVaultId: identityId });
+  if (res.status === 'platform_exact') {
+    return {
+      targetAddress: res.targetAddress,
+      displayLabel: res.displayLabel,
+      resolvedDomain: res.domain,
+      recipientType: 'platform_suins',
+      isExternal: false,
+      isIWalletVault: res.isIWalletVault,
+      shortAddress: res.shortAddress,
+    };
+  }
+  if (res.status === 'external_suins') {
+    return {
+      targetAddress: res.targetAddress,
+      displayLabel: res.displayLabel,
+      resolvedDomain: res.domain,
+      recipientType: 'external_suins',
+      isExternal: res.isExternal,
+      isIWalletVault: res.isIWalletVault,
+      shortAddress: res.shortAddress,
+    };
+  }
+  if (res.status === 'address') {
+    return {
+      targetAddress: res.targetAddress,
+      displayLabel: res.displayLabel,
+      resolvedDomain: null,
+      recipientType: res.recipientType,
+      isExternal: res.isExternal,
+      isIWalletVault: res.isIWalletVault,
+      shortAddress: res.shortAddress,
+    };
+  }
+  if (res.status === 'invalid_address') {
+    throw new Error(`INVALID_RECIPIENT_ADDRESS: ${res.message}`);
+  }
+  if (res.status === 'platform_fuzzy') {
+    const top = res.suggestions[0];
+    throw new Error(
+      `AMBIGUOUS_RECIPIENT: "${input}" was not found exactly on-chain. Did you mean @${top.label} (${top.name})?`
+    );
+  }
+  if (res.reason === 'external_suins_not_found') {
+    throw new Error(
+      `EXTERNAL_SUINS_NOT_FOUND: External SuiNS domain "${res.candidateDomain}" is not registered on Sui Testnet.`
+    );
+  }
+  throw new Error(
+    `SUBDOMAIN_NOT_FOUND: Platform user "@${res.label || input}" (${res.candidateDomain}) is not registered on-chain on iWallet yet.`
+  );
+}
+
+/**
+ * Prepares a Gas-Station-sponsored PTB calling `prototype::owner_withdraw_v2<T>` to send any
+ * chosen asset and amount (partial or MAX, bypassing AI agent spending limits) to ANY verified
+ * on-platform or off-platform recipient while keeping the user's Agent & `.iwallet.sui` active.
+ */
+export async function prepareIWalletOwnerDirectSend(params: {
+  recipientAddress: string;
+  asset?: string;
+  amount?: number | string;
+  amountRaw?: string;
+  sendAll?: boolean;
+}) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const resolved = await resolveDirectSendRecipient(params.recipientAddress, ctx.identityId);
+  const coinMeta = await resolveIWalletCoinType(params.asset || 'SUI');
+  const targetCanon = canonicalCoinTypeKey(coinMeta.coinType);
+
+  const holdings = await getLiveVaultNonZeroHoldings(
+    ctx.identityId,
+    ctx.onChain.stagedBagId,
+    ctx.onChain.stagedBagSize
+  );
+  const matchingHoldings = holdings.filter((h) => canonicalCoinTypeKey(h.coinType) === targetCanon);
+  const totalAvailableRaw = matchingHoldings.reduce((acc, h) => acc + BigInt(h.totalRaw || '0'), 0n);
+
+  const requestedRaw = parseDirectSendAmountToRaw({
+    amount: params.amount,
+    amountRaw: params.amountRaw,
+    sendAll: params.sendAll,
+    decimals: coinMeta.decimals,
+    symbol: coinMeta.symbol,
+    totalAvailableRaw,
+  });
+
+  const tx = new Transaction();
+  const withdrawnCoins: any[] = [];
+  let remainingToWithdraw = requestedRaw;
+
+  for (const h of matchingHoldings) {
+    if (remainingToWithdraw <= 0n) break;
+    const slotTotal = BigInt(h.totalRaw || '0');
+    if (slotTotal <= 0n) continue;
+    const sliceAmt = slotTotal >= remainingToWithdraw ? remainingToWithdraw : slotTotal;
+
+    appendStageAssetCalls(tx, {
+      identityId: ctx.identityId,
+      coinType: h.coinType,
+      bagKey: h.bagKey,
+      coinObjects: h.receivingCoins,
+      addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+    });
+
+    const [withdrawnCoin] = tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+      typeArguments: [h.coinType],
+      arguments: [
+        tx.object(ctx.identityId),
+        tx.pure.u64(sliceAmt),
+        tx.pure.string(h.bagKey),
+      ],
+    });
+    withdrawnCoins.push(withdrawnCoin);
+
+    // Keep any leftover staged remainder visible directly on AddressOwner(identityId) on Suiscan
+    if (isIWalletV4PackageConfigured() && slotTotal > sliceAmt) {
+      tx.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
+        typeArguments: [h.coinType],
+        arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
+      });
+    }
+
+    remainingToWithdraw -= sliceAmt;
+  }
+
+  if (remainingToWithdraw > 0n || withdrawnCoins.length === 0) {
+    throw new Error(
+      `INSUFFICIENT_IWALLET_BALANCE: Could not assemble ${formatHumanCoinAmount(
+        requestedRaw,
+        coinMeta.decimals,
+        coinMeta.symbol
+      )} from live vault holdings.`
+    );
+  }
+
+  tx.transferObjects(withdrawnCoins, tx.pure.address(resolved.targetAddress));
+
+  const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, SWEEP_GAS_BUDGET_MIST);
+  const remainingRaw = totalAvailableRaw - requestedRaw;
+  const amountFormatted = formatHumanCoinAmount(requestedRaw, coinMeta.decimals, coinMeta.symbol);
+  const remainingFormatted = formatHumanCoinAmount(remainingRaw, coinMeta.decimals, coinMeta.symbol);
+
+  const sendTicket = await signSponsoredTxTicket({
+    purpose: 'account_owner_direct_send',
+    ctx,
+    txBytes,
+    extraPayload: {
+      recipientAddress: resolved.targetAddress,
+      recipientDisplay: resolved.displayLabel,
+      recipientDomain: resolved.resolvedDomain,
+      recipientType: resolved.recipientType,
+      isExternal: resolved.isExternal,
+      shortAddress: resolved.shortAddress,
+      coinType: coinMeta.coinType,
+      symbol: coinMeta.symbol,
+      decimals: coinMeta.decimals,
+      amountRaw: requestedRaw.toString(),
+      amountFormatted,
+      remainingRaw: remainingRaw.toString(),
+      remainingFormatted,
+    },
+  });
+
+  return {
+    identityId: ctx.identityId,
+    passkeyAddress: ctx.passkeyOwner,
+    recipientAddress: resolved.targetAddress,
+    recipientDisplay: resolved.displayLabel,
+    recipientDomain: resolved.resolvedDomain,
+    recipientType: resolved.recipientType,
+    isExternal: resolved.isExternal,
+    shortAddress: resolved.shortAddress,
+    coinType: coinMeta.coinType,
+    symbol: coinMeta.symbol,
+    decimals: coinMeta.decimals,
+    amountRaw: requestedRaw.toString(),
+    amountFormatted,
+    remainingRaw: remainingRaw.toString(),
+    remainingFormatted,
+    sendTicket,
+    txBytesBase64: Buffer.from(txBytes).toString('base64'),
+  };
+}
+
+/**
+ * Verifies the user's Passkey transaction signature over a prepared direct send PTB
+ * (`owner_withdraw_v2`), co-signs with Gas Station, submits on Sui Testnet, and records history.
+ */
+export async function executeIWalletOwnerDirectSend(params: {
+  sendTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}) {
+  const ctx = await requireVerifiedOwnedAccount();
+  const { payload: p, txBytes } = await verifyAndRedeemSponsoredTxTicket({
+    ticket: params.sendTicket,
+    txBytesBase64: params.txBytesBase64,
+    passkeySignature: params.passkeySignature,
+    expectedPurpose: 'account_owner_direct_send',
+    label: 'Passkey direct send',
+    ctx,
+  });
+
+  const res = await submitUserSponsoredTransaction(txBytes, params.passkeySignature);
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `Passkey direct send failed on-chain: ${res.FailedTransaction.status.error?.message || 'unknown error'}`
+    );
+  }
+  await client.waitForTransaction({ result: res });
+  const digest = res.Transaction.digest;
+
+  const recipientAddress = String(p.recipientAddress || '');
+  const recipientDisplay = String(p.recipientDisplay || shortSuiAddress(recipientAddress));
+  const recipientDomain = p.recipientDomain ? String(p.recipientDomain) : null;
+  const recipientType = String(p.recipientType || 'external_address');
+  const isExternal = Boolean(p.isExternal);
+  const coinType = String(p.coinType || SUI_COIN_TYPE);
+  const symbol = String(p.symbol || 'SUI');
+  const amountRaw = String(p.amountRaw || '0');
+  const amountFormatted = String(p.amountFormatted || `0 ${symbol}`);
+
+  await recordAssetTransfer({
+    direction: 'SEND',
+    assetSymbol: symbol,
+    coinType,
+    amountFormatted,
+    amountRaw,
+    senderAddress: ctx.identityId,
+    recipientAddress,
+    txDigest: digest,
+    policyObjectId: ctx.identityId,
+  }).catch(() => {});
+
+  await recordVaultTransaction({
+    txDigest: digest,
+    identityId: ctx.identityId,
+    userAddress: ctx.passkeyOwner,
+    userGmail: ctx.user.gmail || null,
+    protocol: 'iwallet',
+    action: 'owner_direct_send',
+    category: 'transfer',
+    direction: 'OUT',
+    assetSymbol: symbol,
+    coinType,
+    amountRaw,
+    amountFormatted,
+    counterpartyAddress: recipientAddress,
+    counterpartyHandle: recipientDomain || recipientDisplay,
+    summary: `Sent ${amountFormatted} to ${recipientDomain || shortSuiAddress(recipientAddress)} via Passkey Direct Send`,
+    metadata: {
+      recipientAddress,
+      recipientDomain,
+      recipientType,
+      isExternal,
+      authorization: 'passkey_owner_withdraw_v2',
+    },
+  });
+
+  const fresh = await fetchOnChainIWalletForAddress(ctx.identityId).catch(() => null);
+  const remainingHoldings = await getLiveVaultNonZeroHoldings(
+    ctx.identityId,
+    fresh?.stagedBagId || ctx.onChain.stagedBagId,
+    fresh ? fresh.stagedBagSize : ctx.onChain.stagedBagSize
+  );
+
+  return {
+    digest,
+    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    recipientAddress,
+    recipientDisplay,
+    recipientDomain,
+    recipientType,
+    isExternal,
+    coinType,
+    symbol,
+    amountRaw,
+    amountFormatted,
     remainingHoldings,
   };
 }
@@ -1108,6 +1525,22 @@ export async function renameIWalletUsernameForUser(params: {
     });
   }
 
+  if (txDigest) {
+    await recordVaultTransaction({
+      txDigest,
+      identityId: ctx.identityId,
+      userAddress: ctx.passkeyOwner,
+      userGmail: ctx.user.gmail || null,
+      protocol: 'suins',
+      action: 'rename_username',
+      category: 'identity',
+      direction: 'SELF',
+      counterpartyHandle: newSubDomain,
+      summary: `Renamed iWallet handle from ${oldSubDomain || 'none'} to ${newSubDomain}`,
+      metadata: { oldSuinsName: oldSubDomain, newSuinsName: newSubDomain, agentCallName: cleanName },
+    });
+  }
+
   const previousDigest =
     txDigest ||
     (await getProtocolObjectId(`iwallet_suins_tx_${agentInternalName}`, '').catch(() => '')) ||
@@ -1215,6 +1648,22 @@ export async function deleteIWalletAgentForUser(params: {
 
   const { invalidatePlatformUsersCache } = await import('../suins_match.js');
   invalidatePlatformUsersCache();
+
+  if (txDigest) {
+    await recordVaultTransaction({
+      txDigest,
+      identityId: ctx.identityId,
+      userAddress: ctx.passkeyOwner,
+      userGmail: ctx.user.gmail || null,
+      protocol: 'iwallet',
+      action: 'delete_agent',
+      category: 'account',
+      direction: 'SELF',
+      counterpartyHandle: ctx.currentSuins,
+      summary: `Deleted Agent iWallet (${ctx.currentSuins || ctx.identityId.slice(0, 10)})`,
+      metadata: { releasedSuinsName: ctx.currentSuins, resetPasskeyAlso: Boolean(params.resetPasskeyAlso) },
+    });
+  }
 
   return {
     deletedIdentityId: ctx.identityId,
@@ -1615,6 +2064,19 @@ export async function executeIWalletZkKeyReset(params: {
     });
   }
 
+  await recordVaultTransaction({
+    txDigest: digest,
+    identityId: ctx.identityId,
+    userAddress: ctx.passkeyOwner,
+    userGmail: ctx.user.gmail || null,
+    protocol: 'policy',
+    action: 'reset_zk_key',
+    category: 'account',
+    direction: 'SELF',
+    summary: `Rotated ZK signing commitment on IIdentityV2`,
+    metadata: { oldIdentityHashHex, newIdentityHashHex },
+  });
+
   return {
     digest,
     suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
@@ -1663,8 +2125,8 @@ export async function unstageIWalletStagedBalancesToVaultAddress() {
     const rawBal = await readStagedBalanceMist(
       ctx.identityId,
       entry.coinType,
-      entry.bagKey,
-      IWALLET_PACKAGE_ID
+      IWALLET_PACKAGE_ID,
+      entry.bagKey
     ).catch(() => 0n);
     if (rawBal > 0n) {
       const meta = await resolveIWalletCoinType(entry.coinType).catch(() => ({
@@ -1720,6 +2182,22 @@ export async function unstageIWalletStagedBalancesToVaultAddress() {
     );
   }
   await client.waitForTransaction({ result: res });
+
+  await recordVaultTransaction({
+    txDigest: res.Transaction.digest,
+    identityId: ctx.identityId,
+    userAddress: ctx.passkeyOwner,
+    userGmail: ctx.user.gmail || null,
+    protocol: 'iwallet',
+    action: 'unstage',
+    category: 'account',
+    direction: 'SELF',
+    assetSymbol: nonZeroEntries[0]?.symbol || null,
+    coinType: nonZeroEntries[0]?.coinType || null,
+    amountRaw: nonZeroEntries[0]?.rawAmount || null,
+    summary: `Unstaged ${nonZeroEntries.length} staged_balances slot(s) to vault address`,
+    metadata: { unstagedAssets: nonZeroEntries },
+  });
 
   return {
     alreadyClear: false,

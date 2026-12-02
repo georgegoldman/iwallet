@@ -8,6 +8,7 @@ import {
   type AuthUser,
 } from '../../auth/user-context.js';
 import { MCP_TOOLS_BY_NAME, asError } from '../tools/index.js';
+import { runWithServerConfirmedTransfer } from '../tools/transfer-coin.tool.js';
 
 export interface WorkerExecMessage {
   type: 'EXEC_TOOL';
@@ -16,6 +17,7 @@ export interface WorkerExecMessage {
   toolName: string;
   args: Record<string, any>;
   user: AuthUser;
+  serverAuthorizedExternal?: boolean;
 }
 
 export interface WorkerShutdownMessage {
@@ -87,7 +89,9 @@ process.on('message', async (msg: IncomingWorkerMessage) => {
       });
 
       const result = await runWithExecutionContext(execCtx, () =>
-        tool.handler(parsedArgs, execCtx.user)
+        msg.serverAuthorizedExternal === true
+          ? runWithServerConfirmedTransfer(() => tool.handler(parsedArgs, execCtx.user))
+          : tool.handler(parsedArgs, execCtx.user)
       );
 
       process.send?.({

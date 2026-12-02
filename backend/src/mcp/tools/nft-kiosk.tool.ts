@@ -1,0 +1,701 @@
+import { z } from 'zod';
+import { nftKioskServiceSingleton } from '../../nft/nft-kiosk.service.js';
+import { NFT_TEMPLATE_KINDS } from '../../nft/nft-template-registry.js';
+import {
+  asStructuredError,
+  asStructuredOk,
+  withMcpIdempotency,
+} from './envelope.js';
+import { defineTool, type McpToolDefinition } from './types.js';
+
+const DICEBEAR_CATEGORY_IDS = [
+  'recommended',
+  'animated',
+  'characters',
+  'bots_voxel_pixel',
+  'animals_mascots',
+  'sketch_faces',
+  'scenes_worlds',
+  'abstract_motion',
+  'badges_symbols',
+] as const;
+
+const attributeEntrySchema = z.object({
+  key: z.string().describe('Trait name (e.g., "rarity", "power", "background")'),
+  value: z.string().describe('Trait value (e.g., "Mythic", "120", "Neon Tokyo")'),
+});
+
+const customFieldSpecSchema = z.object({
+  name: z.string().describe('Snake_case Move struct field name (e.g., "seat_row", "weight_grams")'),
+  type: z.enum(['string', 'u64', 'bool', 'address']).default('string').describe('Move field type'),
+  label: z.string().optional().describe('Human-readable Display V2 label'),
+  defaultValue: z.union([z.string(), z.number(), z.boolean()]).optional().describe('Default field value on mint'),
+  mutable: z.boolean().default(true).describe('Whether this field can be updated after mint'),
+  includeInDisplay: z.boolean().default(true).describe('Whether to expose this field in Sui Display V2'),
+});
+
+const SERVER = 'wallet-kiosk-launch' as const;
+
+export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
+  defineTool({
+    name: 'list_nft_templates',
+    title: 'List Generic Move 2024 NFT Contract Templates',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      'Lists all 6 built-in generic Sui Move 2024 NFT contract templates (collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, custom), their typed fields, lifecycle actions, events, and live Sui CLI compiler status.',
+    schema: {},
+    handler: async () => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.listTemplates();
+        return asStructuredOk({ server: SERVER, tool: 'list_nft_templates', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'list_nft_templates', startedAtMs }, 'Error listing NFT templates', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'browse_nft_art_styles',
+    title: 'Browse DiceBear v11.x NFT Art Categories, 69 Styles & Custom Upload Studio',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      'Opens the interactive agentic DiceBear v11.x NFT Artwork Studio showing all 7 curated categories (Characters & PFPs, Bots/Voxel 3D & Pixel, Animals & Mascots, Faces/Eyes & Sketch, Worlds/Cosmic & Scenes, Abstract/Glass & Patterns, Badges/Glyphs & Monograms) containing all 69 official DiceBear styles (including 22 live-animated SVG styles such as voxel-bot, voxel-art, gaze-3d, planets, constellation, cats, dogs, blobs, glass, waves) with template-matched Agent Picks, deterministic edition previews, AND a custom user NFT image / collection uploader. Call this whenever the user asks about NFT images/styles/DiceBear or wants to launch/mint an NFT without having picked artwork yet.',
+    schema: {
+      templateKind: z
+        .enum(NFT_TEMPLATE_KINDS)
+        .default('collectible_pfp')
+        .describe('Contract template archetype to curate recommended DiceBear styles for'),
+      categoryId: z
+        .enum(DICEBEAR_CATEGORY_IDS)
+        .optional()
+        .describe('Optional initial category tab to focus (recommended, animated, characters, bots_voxel_pixel, animals_mascots, sketch_faces, scenes_worlds, abstract_motion, badges_symbols)'),
+      style: z.string().optional().describe('Optional DiceBear v11.x style slug to pre-select (e.g., "voxel-bot", "gaze-3d", "glass", "planets", "cats", "adventurer")'),
+      collectionName: z.string().optional().describe('Optional collection/event name to personalize live preview seeds'),
+      seedPrefix: z.string().optional().describe('Optional seed prefix for deterministic per-edition previews'),
+      quantity: z.number().int().min(1).max(10).default(4).describe('Default edition preview count (1-10)'),
+      mode: z
+        .enum(['dicebear', 'upload'])
+        .default('dicebear')
+        .describe('Open in "dicebear" generative gallery mode or "upload" custom collection mode'),
+      format: z.enum(['svg', 'png']).default('svg').describe('DiceBear output format (svg default or png)'),
+      animated: z.boolean().default(true).describe('Enable built-in DiceBear 11.x CSS SVG animations on the 22 animated styles'),
+      paletteId: z.string().optional().describe('Optional backdrop gradient preset ID'),
+    },
+    handler: async (args) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = nftKioskServiceSingleton.browseArtStyles(args);
+        return asStructuredOk({ server: SERVER, tool: 'browse_nft_art_styles', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'browse_nft_art_styles', startedAtMs }, 'Error loading DiceBear NFT art styles', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'preview_nft_contract',
+    title: 'Preview & Dry-Run Compile Generic Move 2024 NFT Contract',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      'Renders a bespoke Sui Move 2024 NFT package from a generic template + custom schema (with Sui 1.85 Display V2 and per-type TransferPolicy rules) and optionally dry-run compiles it with `sui move build` before publishing on-chain.',
+    schema: {
+      name: z.string().min(1).describe('Collection / event display name (e.g., "Lagos Tech Fest 2026")'),
+      symbol: z.string().optional().describe('Short uppercase symbol (e.g., "LTF26")'),
+      templateKind: z
+        .enum(NFT_TEMPLATE_KINDS)
+        .default('collectible_pfp')
+        .describe('Template archetype: collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, or custom'),
+      moduleName: z.string().optional().describe('Optional snake_case Move module name'),
+      structName: z.string().optional().describe('Optional PascalCase Move NFT struct name'),
+      transferable: z.boolean().optional().describe('Set false for soulbound non-transferable NFTs'),
+      customFields: z.array(customFieldSpecSchema).optional().describe('Up to 16 typed custom Move struct fields'),
+      customEvents: z.array(z.string()).optional().describe('Optional custom domain event names'),
+      templateConfig: z.record(z.string(), z.any()).optional().describe('Archetype defaults (e.g. event_name, venue, event_date_ms, seat_section)'),
+      compile: z.boolean().default(true).describe('When true, dry-run compiles Move 2024 bytecode and caches it for instant launch'),
+    },
+    handler: async (args) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.previewContract(args);
+        return asStructuredOk({ server: SERVER, tool: 'preview_nft_contract', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'preview_nft_contract', startedAtMs }, 'Error previewing NFT contract', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'launch_nft_collection',
+    title: 'Launch Generic Move 2024 NFT Contract & Collection',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    timeoutMs: 90_000,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Compiles & publishes a bespoke Sui Move 2024 NFT package from a generic template (collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, or custom schema) with Sui Display V2 + dedicated TransferPolicy<T> royalty & Kiosk lock rules (or uses shared_fast fallback), and ensures the creator has a personal Sui Kiosk.',
+    schema: {
+      name: z.string().min(1).describe('Collection / event display name (e.g., "Lagos Tech Fest VIP")'),
+      symbol: z.string().optional().describe('Short uppercase symbol (e.g., "LTFVIP")'),
+      description: z.string().optional().describe('Collection or event description'),
+      imageUrl: z.string().optional().describe('Optional explicit collection cover artwork URL'),
+      bannerUrl: z.string().optional().describe('Optional banner image URL'),
+      dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles, e.g., "voxel-bot", "gaze-3d", "glass", "planets", "cats", "adventurer") for deterministic artwork'),
+      dicebearSeedPrefix: z.string().optional().describe('Seed prefix for deterministic per-edition DiceBear artwork (e.g., "lagos-tech-fest")'),
+      dicebearBackground: z.string().optional().describe('DiceBear backgroundColor hex list without # (e.g., "1b1035,0f172a" or "transparent")'),
+      dicebearPaletteId: z.string().optional().describe('Named gradient palette preset (obsidian_violet, sui_cyan, solar_amber, emerald_matrix, nebula_rose, clean_pastel, transparent)'),
+      dicebearFormat: z.enum(['svg', 'png']).optional().describe('DiceBear artwork format (svg default or png)'),
+      dicebearAnimated: z.boolean().optional().describe('Enable DiceBear 11.x CSS SVG animation (default true for the 22 animated styles when format=svg)'),
+      customImageUrls: z.array(z.string()).optional().describe('Optional array of user-uploaded HTTPS image URLs for custom collection artwork'),
+      templateKind: z
+        .enum(NFT_TEMPLATE_KINDS)
+        .default('collectible_pfp')
+        .describe('NFT contract archetype: collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, or custom'),
+      deploymentMode: z
+        .enum(['dedicated_contract', 'shared_fast'])
+        .optional()
+        .describe('dedicated_contract (default: compiles unique Move package 0xPKG::mod::Struct) or shared_fast (uses shared nft-protocol)'),
+      moduleName: z.string().optional().describe('Optional custom snake_case Move module name'),
+      structName: z.string().optional().describe('Optional custom PascalCase Move NFT struct name'),
+      transferable: z.boolean().optional().describe('Set false to create a non-transferable soulbound contract'),
+      customFields: z.array(customFieldSpecSchema).optional().describe('Optional custom typed Move fields for custom/extended contracts'),
+      customEvents: z.array(z.string()).optional().describe('Optional custom domain event tags'),
+      templateConfig: z.record(z.string(), z.any()).optional().describe('Template defaults (e.g., event_name, venue, event_date_ms, max_resale_mist)'),
+      maxSupply: z.number().int().min(0).default(0).describe('Max NFT editions (0 = open edition / unlimited)'),
+      mintPriceSui: z.number().min(0).default(0).describe('Public mint price in SUI (0 = free; creator mints are always free)'),
+      royaltyPct: z.number().min(0).max(25).default(5).describe('Creator royalty percentage enforced on Kiosk secondary sales (0-25%)'),
+      lockInKioskDefault: z.boolean().default(true).describe('When true, newly minted & purchased NFTs are locked inside Sui Kiosks'),
+      mutableMetadata: z.boolean().default(true).describe('When true, metadata/traits/accessories can be mutated until frozen'),
+      idempotencyKey: z.string().optional().describe('Optional idempotency key preventing duplicate deploys on retry'),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const { payload, replayed } = await withMcpIdempotency({
+          user,
+          toolName: 'launch_nft_collection',
+          idempotencyKey: args.idempotencyKey,
+          execute: () => nftKioskServiceSingleton.launchCollection(user, args),
+        });
+        return asStructuredOk(
+          { server: SERVER, tool: 'launch_nft_collection', startedAtMs, idempotentReplay: replayed },
+          payload
+        );
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'launch_nft_collection', startedAtMs }, 'Error launching NFT collection', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'mint_nft',
+    title: 'Mint NFTs from Any Collection Contract',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Mints 1 to 10 on-chain NFTs from ANY deployed generic template collection (auto-creating a Genesis collection if omitted), optionally locking or placing them directly into the user Sui Kiosk in one atomic PTB, or minting soulbound/gifted NFTs straight to a recipient.',
+    schema: {
+      collectionRef: z.string().optional().describe('Collection name, symbol, or 0x object ID'),
+      name: z.string().optional().describe('NFT display name'),
+      description: z.string().optional().describe('NFT description'),
+      imageUrl: z.string().optional().describe('Optional explicit single artwork image URL'),
+      dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles); generates unique deterministic artwork for each minted edition (#1, #2, ...)'),
+      dicebearSeedPrefix: z.string().optional().describe('Seed prefix for unique per-edition DiceBear artwork'),
+      dicebearBackground: z.string().optional().describe('DiceBear backgroundColor hex list (e.g. "0c4a6e,0f172a")'),
+      dicebearPaletteId: z.string().optional().describe('Named backdrop gradient palette preset'),
+      dicebearFormat: z.enum(['svg', 'png']).optional().describe('DiceBear artwork format (svg default or png)'),
+      dicebearAnimated: z.boolean().optional().describe('Enable DiceBear 11.x built-in SVG animation on animated styles (default true)'),
+      customImageUrls: z.array(z.string()).optional().describe('Optional uploaded HTTPS image URLs mapped across batch-minted editions (#1, #2, ...)'),
+      projectUrl: z.string().optional().describe('Optional project link URL'),
+      tier: z.string().default('Standard').describe('Tier or rarity label'),
+      attributes: z.array(attributeEntrySchema).optional().describe('Optional on-chain traits [{ key, value }]'),
+      customState: z.record(z.string(), z.any()).optional().describe('Optional template-specific initial state (seat, venue, perks, etc.)'),
+      quantity: z.number().int().min(1).max(10).default(1).describe('Number of NFTs to batch-mint (1-10)'),
+      lockInKiosk: z.boolean().optional().describe('Lock minted NFT in user Sui Kiosk under TransferPolicy'),
+      placeInKiosk: z.boolean().optional().describe('Place unlocked NFT in user Sui Kiosk'),
+      recipientAddress: z.string().optional().describe('Optional @username, .iwallet.sui, or 0x... recipient'),
+      idempotencyKey: z.string().optional().describe('Optional idempotency key'),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const { payload, replayed } = await withMcpIdempotency({
+          user,
+          toolName: 'mint_nft',
+          idempotencyKey: args.idempotencyKey,
+          execute: () => nftKioskServiceSingleton.mintNft(user, args),
+        });
+        return asStructuredOk(
+          { server: SERVER, tool: 'mint_nft', startedAtMs, idempotentReplay: replayed },
+          payload
+        );
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'mint_nft', startedAtMs }, 'Error minting NFT', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'update_nft_collection',
+    title: 'Update NFT Collection Config',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    description:
+      'Updates an existing NFT collection owned by the user: mint price, max supply, royalty percentage, Kiosk lock default, pause/resume public minting, description, or images.',
+    schema: {
+      collectionRef: z.string().describe('Collection name, symbol, or 0x object ID'),
+      description: z.string().optional(),
+      imageUrl: z.string().optional(),
+      bannerUrl: z.string().optional(),
+      maxSupply: z.number().int().min(0).optional(),
+      mintPriceSui: z.number().min(0).optional(),
+      royaltyPct: z.number().min(0).max(25).optional(),
+      lockInKioskDefault: z.boolean().optional(),
+      mintPaused: z.boolean().optional(),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.updateCollection(user, args);
+        return asStructuredOk({ server: SERVER, tool: 'update_nft_collection', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'update_nft_collection', startedAtMs }, 'Error updating NFT collection', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'manage_my_kiosk',
+    title: 'Inspect Personal Sui Kiosk & NFT Portfolio',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      'Inspects the authenticated user personal Sui Kiosk (ID, live withdrawable SUI sales profits), all owned NFTs (template kind, Move type, locked/placed/listed/wallet status, traits, accessories, custom state), and launched collections.',
+    schema: {},
+    handler: async (_args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.getPortfolio(user);
+        return asStructuredOk({ server: SERVER, tool: 'manage_my_kiosk', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'manage_my_kiosk', startedAtMs }, 'Error loading NFT & Kiosk portfolio', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'browse_nft_marketplace',
+    title: 'Browse Sui Kiosk Marketplace Listings',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      'Browses active platform Sui Kiosk NFT listings, launched collections across all generic contract templates, prices in SUI/USD, royalties, and recent marketplace activity.',
+    schema: {
+      collectionRef: z.string().optional(),
+      search: z.string().optional(),
+      limit: z.number().int().min(1).max(50).default(20),
+    },
+    handler: async (args) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.browseMarketplace(args);
+        return asStructuredOk({ server: SERVER, tool: 'browse_nft_marketplace', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'browse_nft_marketplace', startedAtMs }, 'Error browsing NFT marketplace', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'lock_or_place_nft_in_kiosk',
+    title: 'Lock, Place, or Take NFT in Sui Kiosk',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Moves any transferable owned NFT (`T`) into or out of the user personal Sui Kiosk: `lock` (enforces per-contract TransferPolicy royalties & Kiosk custody), `place` (unlocked Kiosk storage), or `take` (withdraws an unlocked placed NFT back to wallet).',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID'),
+      action: z.enum(['lock', 'place', 'take']),
+      recipientAddress: z.string().optional(),
+      nftType: z.string().optional().describe('Optional explicit Move type tag for external Sui NFTs'),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.manageKioskCustody(user, args);
+        return asStructuredOk({ server: SERVER, tool: 'lock_or_place_nft_in_kiosk', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'lock_or_place_nft_in_kiosk', startedAtMs }, 'Error updating NFT Kiosk custody', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'manipulate_nft',
+    title: 'Manipulate NFT Metadata, Traits & Accessories',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Manipulates an owned NFT on-chain (works both standalone AND in-place while locked inside a Sui Kiosk via `0x2::kiosk::borrow_mut<T>`): mutate name/description/image/tier, set or remove traits, attach/detach composable DOF accessories, or permanently freeze metadata.',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID'),
+      name: z.string().optional(),
+      description: z.string().optional(),
+      imageUrl: z.string().optional(),
+      dicebearStyle: z.string().optional().describe('Optional DiceBear v11.x style slug to re-generate this NFT artwork on-chain'),
+      dicebearSeed: z.string().optional().describe('Optional DiceBear seed when updating artwork with dicebearStyle'),
+      dicebearBackground: z.string().optional(),
+      dicebearPaletteId: z.string().optional(),
+      dicebearFormat: z.enum(['svg', 'png']).optional(),
+      dicebearAnimated: z.boolean().optional(),
+      tier: z.string().optional(),
+      setAttributes: z.array(attributeEntrySchema).optional(),
+      removeAttributes: z.array(z.string()).optional(),
+      attachAccessory: z
+        .object({
+          slot: z.string(),
+          name: z.string(),
+          imageUrl: z.string().optional(),
+          bonus: z.string().optional(),
+        })
+        .optional(),
+      detachAccessorySlot: z.string().optional(),
+      freezeMetadata: z.boolean().optional(),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.manipulateNft(user, args);
+        return asStructuredOk({ server: SERVER, tool: 'manipulate_nft', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'manipulate_nft', startedAtMs }, 'Error manipulating NFT', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'execute_nft_action',
+    title: 'Execute Contract-Specific NFT Lifecycle Action',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Executes a template-specific or custom Move lifecycle action on an NFT (works in-place inside a locked Kiosk via `borrow_mut<T>`): Event Tickets (`check_in_ticket`, `redeem_ticket`, `update_seat`), Membership Passes (`renew_pass`, `upgrade_tier`, `award_points`, `set_pass_active`), Gaming Assets (`level_up`, `grant_xp`, `update_combat_stats`), Soulbound Badges (`revoke_credential`), or Custom Contracts (`update_custom_fields`, `emit_custom_event`).',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID'),
+      action: z
+        .enum([
+          'check_in_ticket',
+          'redeem_ticket',
+          'update_seat',
+          'renew_pass',
+          'upgrade_tier',
+          'award_points',
+          'set_pass_active',
+          'level_up',
+          'grant_xp',
+          'update_combat_stats',
+          'revoke_credential',
+          'update_custom_fields',
+          'emit_custom_event',
+        ])
+        .describe('Template lifecycle action to execute on-chain'),
+      params: z
+        .record(z.string(), z.any())
+        .default({})
+        .describe('Action arguments (e.g. { seatSection, seatNumber }, { newExpiresAtMs }, { pointsDelta }, { levelsGained, powerGain }, { reason }, { eventKind, payload }, { fields })'),
+      idempotencyKey: z.string().optional(),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const { payload, replayed } = await withMcpIdempotency({
+          user,
+          toolName: 'execute_nft_action',
+          idempotencyKey: args.idempotencyKey,
+          execute: () => nftKioskServiceSingleton.executeNftAction(user, args),
+        });
+        return asStructuredOk(
+          { server: SERVER, tool: 'execute_nft_action', startedAtMs, idempotentReplay: replayed },
+          payload
+        );
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'execute_nft_action', startedAtMs }, 'Error executing NFT contract action', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'list_nft_in_kiosk',
+    title: 'List NFT in Sui Kiosk',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Lists (or atomically reprices) a transferable owned NFT in the user Sui Kiosk at a SUI price, or creates an exclusive `PurchaseCap` reservation for a specific buyer `@username` / `.iwallet.sui` / address.',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID'),
+      priceSui: z.number().positive().describe('Listing price in SUI'),
+      exclusiveBuyer: z.string().optional(),
+      idempotencyKey: z.string().optional(),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const { payload, replayed } = await withMcpIdempotency({
+          user,
+          toolName: 'list_nft_in_kiosk',
+          idempotencyKey: args.idempotencyKey,
+          execute: () => nftKioskServiceSingleton.listNftInKiosk(user, args),
+        });
+        return asStructuredOk(
+          { server: SERVER, tool: 'list_nft_in_kiosk', startedAtMs, idempotentReplay: replayed },
+          payload
+        );
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'list_nft_in_kiosk', startedAtMs }, 'Error listing NFT in Kiosk', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'delist_nft_from_kiosk',
+    title: 'Delist NFT from Sui Kiosk',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    description: 'Removes an active Kiosk marketplace listing for an owned NFT (`0x2::kiosk::delist`).',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID to delist'),
+    },
+    handler: async ({ nftRef }, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.delistNftFromKiosk(user, nftRef);
+        return asStructuredOk({ server: SERVER, tool: 'delist_nft_from_kiosk', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'delist_nft_from_kiosk', startedAtMs }, 'Error delisting NFT from Kiosk', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'purchase_kiosk_nft',
+    title: 'Purchase Listed NFT from Sui Kiosk',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'F',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Buys a listed NFT from a Sui Kiosk using SUI withdrawn from the buyer IIdentityV2 vault via BN254 Groth16 ZK proof, paying per-contract royalties and locking/placing the NFT into the buyer Kiosk under TransferPolicy<T>.',
+    schema: {
+      nftRef: z.string().describe('Listed NFT name or 0x object ID to purchase'),
+      priceSui: z.number().positive().optional().describe('Expected listing price in SUI (for policy validation)'),
+      idempotencyKey: z.string().optional(),
+    },
+    handler: async ({ nftRef, idempotencyKey }, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const { payload, replayed } = await withMcpIdempotency({
+          user,
+          toolName: 'purchase_kiosk_nft',
+          idempotencyKey,
+          execute: () => nftKioskServiceSingleton.prepareOrExecuteKioskPurchase(user, nftRef),
+        });
+        return asStructuredOk(
+          { server: SERVER, tool: 'purchase_kiosk_nft', startedAtMs, idempotentReplay: replayed },
+          payload
+        );
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'purchase_kiosk_nft', startedAtMs }, 'Error purchasing Kiosk NFT', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'withdraw_kiosk_profits',
+    title: 'Withdraw Kiosk Profits & Collection Royalties',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Withdraws SUI sales profits from the user Sui Kiosk and/or accumulated creator royalties from their launched NFT contracts and deposits the SUI directly into their IIdentityV2 vault.',
+    schema: {
+      scope: z.enum(['all', 'kiosk', 'collection']).default('all'),
+      collectionRef: z.string().optional(),
+      amountSui: z.number().positive().optional(),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.withdrawProfits(user, args);
+        return asStructuredOk({ server: SERVER, tool: 'withdraw_kiosk_profits', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'withdraw_kiosk_profits', startedAtMs }, 'Error withdrawing Kiosk profits or royalties', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'transfer_nft',
+    title: 'Transfer Unlocked Transferable NFT',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Transfers an unlocked transferable owned NFT (automatically taking it out of Kiosk if placed) to a `@username`, `.iwallet.sui`, external `.sui`, or `0x...` address.',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID'),
+      recipientAddress: z.string().describe('Recipient @username, .iwallet.sui, external .sui, or 0x... address'),
+    },
+    handler: async ({ nftRef, recipientAddress }, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.transferNft(user, nftRef, recipientAddress);
+        return asStructuredOk({ server: SERVER, tool: 'transfer_nft', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'transfer_nft', startedAtMs }, 'Error transferring NFT', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'burn_nft',
+    title: 'Permanently Burn NFT',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Permanently burns/destroys an unlocked owned NFT on-chain via its contract `burn_nft` function and reclaims storage rebate.',
+    schema: {
+      nftRef: z.string().describe('NFT name or 0x object ID to burn'),
+    },
+    handler: async ({ nftRef }, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.burnNft(user, nftRef);
+        return asStructuredOk({ server: SERVER, tool: 'burn_nft', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError({ server: SERVER, tool: 'burn_nft', startedAtMs }, 'Error burning NFT', error);
+      }
+    },
+  }),
+];

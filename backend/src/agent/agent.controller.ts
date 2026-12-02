@@ -5,6 +5,7 @@ import {
   AgentService,
   type ActiveHistoryContextPayload,
 } from '../agent/agent.service.js';
+import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 
 @Controller('api')
 export class AgentController {
@@ -47,7 +48,11 @@ export class AgentController {
     } catch (err) {
       if (err instanceof HttpException) throw err;
       const message = err instanceof Error ? err.message : String(err);
-      throw new HttpException({ error: message }, 500);
+      console.error('Error handling /api/launch:', err);
+      throw new HttpException(
+        { error: sanitizeUserFacingReply(message) || 'There was a problem launching your token. Please try again in a moment.' },
+        500
+      );
     }
   }
 
@@ -73,15 +78,37 @@ export class AgentController {
             .map((m: any) => ({ role: m.role as 'user' | 'assistant', content: String(m.content) }))
         : undefined;
       const cleanPendingConfirmation =
-        pendingConfirmation && typeof pendingConfirmation === 'object' && pendingConfirmation.domain
+        pendingConfirmation &&
+        typeof pendingConfirmation === 'object' &&
+        (pendingConfirmation.domain || pendingConfirmation.targetAddress)
           ? {
               handle: pendingConfirmation.handle ? String(pendingConfirmation.handle) : undefined,
-              domain: String(pendingConfirmation.domain),
+              domain: String(pendingConfirmation.domain || pendingConfirmation.targetAddress || ''),
+              targetAddress: pendingConfirmation.targetAddress
+                ? String(pendingConfirmation.targetAddress)
+                : undefined,
+              shortAddress: pendingConfirmation.shortAddress
+                ? String(pendingConfirmation.shortAddress)
+                : undefined,
+              isExternal: Boolean(pendingConfirmation.isExternal),
+              recipientType:
+                pendingConfirmation.recipientType === 'external_address' ||
+                pendingConfirmation.recipientType === 'external_suins' ||
+                pendingConfirmation.recipientType === 'platform_fuzzy'
+                  ? (pendingConfirmation.recipientType as
+                      | 'external_address'
+                      | 'external_suins'
+                      | 'platform_fuzzy')
+                  : undefined,
               spelledLetters: pendingConfirmation.spelledLetters
                 ? String(pendingConfirmation.spelledLetters)
                 : undefined,
               asset: pendingConfirmation.asset ? String(pendingConfirmation.asset) : undefined,
               amount: pendingConfirmation.amount ? String(pendingConfirmation.amount) : undefined,
+              exactMatch:
+                typeof pendingConfirmation.exactMatch === 'boolean'
+                  ? pendingConfirmation.exactMatch
+                  : undefined,
             }
           : null;
       const cleanActiveHistoryContext: ActiveHistoryContextPayload | null =
@@ -132,7 +159,14 @@ export class AgentController {
       if (err instanceof HttpException) throw err;
       const message = err instanceof Error ? err.message : String(err);
       console.error('Error handling /api/chat:', err);
-      throw new HttpException({ error: message }, 500);
+      throw new HttpException(
+        {
+          error:
+            sanitizeUserFacingReply(message) ||
+            'There was a problem completing your request. Please try again in a moment.',
+        },
+        500
+      );
     }
   }
 }

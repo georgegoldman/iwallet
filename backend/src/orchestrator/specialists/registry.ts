@@ -1,0 +1,703 @@
+import {
+  AgentService,
+  type AgentTurnOptions,
+  type AgentTurnResult,
+} from '../../agent/agent.service.js';
+import {
+  isPureLiveBalanceFastPathEligible,
+  parsePureDeepBookReadFastPath,
+  parsePureHistoryFastPath,
+  parsePureSuiPriceFastPath,
+} from '../../agent/context-engine.js';
+import { createExecutionContext, runWithExecutionContext } from '../../auth/user-context.js';
+import {
+  createAgentProgressReporter,
+  MarketResearchAgentService,
+  type MarketResearchReport,
+} from '../../market-research/market-research.service.js';
+import { buildReceiptFromStep } from '../../agent/receipts.js';
+import { runWithServerConfirmedTransfer } from '../../mcp/tools/transfer-coin.tool.js';
+import { REGISTERED_AGENT_IDS, type AgentId } from '../../mcp/tools/types.js';
+import { WalletRoutePlanner } from '../../agents/wallet/route-planner.js';
+import type { SwapRequest, VenueDescriptor } from '../../agents/venues/types.js';
+import { createLiveVenueAdapters } from './venue-adapters.js';
+import type {
+  BlackboardSlice,
+  ResolvedEntity,
+  SpecialistAgent,
+  SpecialistRunContext,
+  TaskResult,
+} from '../types.js';
+
+export type AgentServiceLike = Pick<AgentService, 'runAgentTurn'> &
+  Partial<
+    Pick<
+      AgentService,
+      | 'runTurn'
+      | 'runSpecialistTurn'
+      | 'ingestLiveVoiceTurn'
+      | 'readLiveBalanceFast'
+      | 'readSuiPriceFast'
+      | 'readOnChainHistoryFast'
+      | 'readDeepBookFast'
+      | 'executeDirectSendFast'
+    >
+  >;
+
+export type MarketResearchServiceLike = Pick<MarketResearchAgentService, 'predictMarketOutlook'>;
+
+function formatBlackboardSliceForPrompt(slice: BlackboardSlice): string {
+  const parts: string[] = [];
+  if (slice.entities.length > 0) {
+    parts.push(
+      `Resolved entities: ${JSON.stringify(
+        slice.entities.map((e) => ({
+          kind: e.kind,
+          label: e.label,
+          value: e.value,
+          verified: e.verified,
+          isExternal: e.isExternal,
+        }))
+      )}`
+    );
+  }
+  const deps = Object.entries(slice.dependencyOutputs);
+  if (deps.length > 0) {
+    parts.push(
+      `Prior step outputs: ${JSON.stringify(
+        deps.map(([id, out]) => ({
+          id,
+          specialist: out.specialist,
+          capability: out.capability,
+          status: out.status,
+          summary: out.summary,
+        }))
+      )}`
+    );
+  }
+  if (slice.serverAuthorizedExternal) {
+    parts.push('External recipient confirmation: SERVER_AUTHORIZED (user explicitly confirmed).');
+  }
+  return parts.join('\n');
+}
+
+function extractEntitiesFromSteps(steps: AgentTurnResult['steps']): ResolvedEntity[] {
+  const found: ResolvedEntity[] = [];
+  for (const step of steps || []) {
+    if (
+      step.tool !== 'resolve_transfer_recipient' &&
+      step.tool !== 'resolve_suins_name' &&
+      step.tool !== 'find_platform_names'
+    ) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(step.result || '{}');
+      const addr = String(parsed?.targetAddress || parsed?.address || '').trim();
+      if (addr && /^0x[0-9a-fA-F]{16,64}$/.test(addr)) {
+        const domain = parsed?.domain || parsed?.name || parsed?.suinsName || null;
+        found.push({
+          key: `recipient:${addr.toLowerCase()}`,
+          kind: 'recipient',
+          label: String(domain || parsed?.handle || addr),
+          value: addr.toLowerCase(),
+          verified: true,
+          source: 'tool_result',
+          isExternal: Boolean(parsed?.isExternal),
+          domain: domain ? String(domain).toLowerCase() : null,
+        });
+      }
+    } catch {
+      // Non-JSON tool output
+    }
+  }
+  return found;
+}
+
+function detectPlaybookErrorCode(turnRes: AgentTurnResult): string | undefined {
+  const haystack = [
+    turnRes.reply || '',
+    ...(turnRes.steps || []).map((s) => s.result || ''),
+  ].join('\n');
+
+  for (const code of [
+    'SPLIT_BAG_BALANCE',
+    'EXCEEDS_POLICY_BUDGET',
+    'NEEDS_CONFIRMATION',
+    'INSUFFICIENT_IWALLET_BALANCE',
+    'REQUIRES_PASSKEY_DIRECT_SEND',
+    'REQUIRES_CLIENT_ZK_PROOF',
+    'OUT_OF_SCOPE',
+  ]) {
+    if (haystack.includes(code)) return code;
+  }
+  return undefined;
+}
+
+function parseSwapInputs(ctx: SpecialistRunContext): SwapRequest | null {
+  const inputs = ctx.task.inputs || {};
+  const fromAsset = String(inputs.fromAsset || inputs.from || '').trim();
+  const toAsset = String(inputs.toAsset || inputs.to || '').trim();
+  const amount = Number(inputs.amount);
+  if (!fromAsset || !toAsset || !Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+  return {
+    fromAsset,
+    toAsset,
+    amount,
+    slippageBps:
+      typeof inputs.slippageBps === 'number' && Number.isFinite(inputs.slippageBps)
+        ? inputs.slippageBps
+        : undefined,
+    preferredVenue:
+      typeof inputs.preferredVenue === 'string' && inputs.preferredVenue.trim()
+        ? (inputs.preferredVenue.trim().toLowerCase() as AgentId)
+        : undefined,
+    minReceived:
+      typeof inputs.minReceived === 'number' && Number.isFinite(inputs.minReceived)
+        ? inputs.minReceived
+        : undefined,
+    poolKey: typeof inputs.poolKey === 'string' ? inputs.poolKey.trim() : undefined,
+    bridgeAssets: Array.isArray(inputs.bridgeAssets)
+      ? inputs.bridgeAssets.map(String)
+      : undefined,
+  };
+}
+
+function mapTurnResultToTaskResult(
+  ctx: SpecialistRunContext,
+  turnRes: AgentTurnResult,
+  nextMemory?: SpecialistRunContext['slice']['sharedMemory']
+): TaskResult {
+  const errorCode = detectPlaybookErrorCode(turnRes);
+  const hasPendingZkOnly =
+    Array.isArray(turnRes.pendingZkIntents) &&
+    turnRes.pendingZkIntents.length > 0 &&
+    (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+  const hasPendingPasskeyOnly =
+    turnRes.pendingOwnerSend?.mode === 'prepared' &&
+    (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+
+  let status: TaskResult['status'] = 'done';
+  if (hasPendingZkOnly || hasPendingPasskeyOnly) {
+    status = 'awaiting_device';
+  } else if (
+    turnRes.pendingConfirmation ||
+    errorCode === 'NEEDS_CONFIRMATION' ||
+    errorCode === 'EXCEEDS_POLICY_BUDGET' ||
+    errorCode === 'REQUIRES_PASSKEY_DIRECT_SEND'
+  ) {
+    status = 'awaiting_user';
+  } else if (errorCode === 'SPLIT_BAG_BALANCE' || errorCode === 'INSUFFICIENT_IWALLET_BALANCE') {
+    status = 'failed';
+  }
+
+  return {
+    taskId: ctx.task.id,
+    specialist: ctx.task.specialist,
+    capability: ctx.task.capability,
+    status,
+    reply: turnRes.reply,
+    steps: turnRes.steps || [],
+    receipts: turnRes.receipts || [],
+    charts: turnRes.charts || [],
+    nftArtStudio: turnRes.nftArtStudio ?? null,
+    pendingConfirmation: turnRes.pendingConfirmation ?? null,
+    pendingZkIntents: turnRes.pendingZkIntents || [],
+    pendingOwnerSend: turnRes.pendingOwnerSend ?? null,
+    pendingDeposit: turnRes.pendingDeposit ?? null,
+    policyId: turnRes.policyId || '',
+    updatedVoicePersona: turnRes.updatedVoicePersona ?? null,
+    historyPanel: turnRes.historyPanel ?? null,
+    selectedHistoryRow: turnRes.selectedHistoryRow,
+    discoveredEntities: extractEntitiesFromSteps(turnRes.steps || []),
+    errorCode,
+    errorMessage: status === 'failed' ? turnRes.reply : undefined,
+    nextSharedMemory: nextMemory,
+  };
+}
+
+/**
+ * Registry of all 8 specialist agents wrapping existing platform services with strict
+ * 3-layer specialization enforcement (card assignment, scoped tools, call-time allowlist).
+ */
+export class SpecialistRegistry {
+  private readonly agents = new Map<AgentId, SpecialistAgent>();
+  private readonly routePlanner: WalletRoutePlanner;
+
+  constructor(
+    private readonly agentService: AgentServiceLike,
+    private readonly marketResearch?: MarketResearchServiceLike,
+    opts?: {
+      venues?: readonly VenueDescriptor[];
+      routePlanner?: WalletRoutePlanner;
+    }
+  ) {
+    this.routePlanner =
+      opts?.routePlanner ??
+      new WalletRoutePlanner(opts?.venues ?? createLiveVenueAdapters());
+
+    for (const agentId of REGISTERED_AGENT_IDS) {
+      this.agents.set(agentId, this.buildSpecialist(agentId));
+    }
+  }
+
+  get(agentId: AgentId): SpecialistAgent | undefined {
+    return this.agents.get(agentId);
+  }
+
+  getRoutePlanner(): WalletRoutePlanner {
+    return this.routePlanner;
+  }
+
+  private buildSpecialist(agentId: AgentId): SpecialistAgent {
+    const runViaAgentService = async (ctx: SpecialistRunContext): Promise<TaskResult> => {
+      if (ctx.signal.aborted) {
+        return {
+          taskId: ctx.task.id,
+          specialist: agentId,
+          capability: ctx.task.capability,
+          status: 'cancelled',
+          reply: 'Task cancelled.',
+        };
+      }
+
+      const execCtx = createExecutionContext({
+        user: ctx.user,
+        sessionId: ctx.sessionId,
+      });
+
+      let advancedMemory = ctx.slice.sharedMemory;
+      const slicePrompt = formatBlackboardSliceForPrompt(ctx.slice);
+      const turnOpts: AgentTurnOptions = {
+        history: ctx.history,
+        pendingConfirmation: ctx.pendingConfirmation ?? undefined,
+        activeHistoryContext: ctx.activeHistoryContext ?? undefined,
+        sharedMemory: ctx.slice.sharedMemory,
+        onMemoryAdvance: (next) => {
+          advancedMemory = next;
+          ctx.onMemoryAdvance?.(next);
+        },
+        onProgress: ctx.onProgress,
+        persistence: 'client-owned',
+        turnId: ctx.artifactId,
+        signal: ctx.signal,
+        cancelWindow: ctx.cancelWindow,
+        specialist: {
+          agentId,
+          taskKind: ctx.task.kind,
+          riskGuardApproved: ctx.riskGuardApproved,
+          blackboardSliceContext: slicePrompt || undefined,
+        },
+      };
+
+      const invokeTurn = () => {
+        if (typeof this.agentService.runSpecialistTurn === 'function') {
+          return this.agentService.runSpecialistTurn(execCtx, agentId, ctx.task.goal, {
+            ...turnOpts,
+            taskKind: ctx.task.kind,
+            riskGuardApproved: ctx.riskGuardApproved,
+            blackboardSliceContext: slicePrompt || undefined,
+          });
+        }
+        if (typeof this.agentService.runTurn === 'function') {
+          return this.agentService.runTurn(execCtx, ctx.task.goal, turnOpts);
+        }
+        return runWithExecutionContext(execCtx, () =>
+          this.agentService.runAgentTurn(ctx.task.goal, false, turnOpts)
+        );
+      };
+
+      const turnRes: AgentTurnResult = ctx.slice.serverAuthorizedExternal
+        ? await runWithServerConfirmedTransfer(invokeTurn)
+        : await invokeTurn();
+
+      return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+    };
+
+    if (agentId === 'market') {
+      return {
+        id: 'market',
+        run: async (ctx: SpecialistRunContext): Promise<TaskResult> => {
+          if (ctx.signal.aborted) {
+            return {
+              taskId: ctx.task.id,
+              specialist: 'market',
+              capability: ctx.task.capability,
+              status: 'cancelled',
+              reply: 'Task cancelled.',
+            };
+          }
+
+          // In-process zero-hop delegation to MarketResearchAgentService for forecasts/outlooks
+          if (ctx.task.capability === 'predict_market_outlook' && this.marketResearch) {
+            const execCtx = createExecutionContext({
+              user: ctx.user,
+              sessionId: ctx.sessionId,
+            });
+            let advancedMemory = ctx.slice.sharedMemory;
+            const report: MarketResearchReport = await runWithExecutionContext(execCtx, () =>
+              this.marketResearch!.predictMarketOutlook({
+                asset: ctx.task.inputs?.asset ? String(ctx.task.inputs.asset).trim() : 'AUTO',
+                horizon: ctx.task.inputs?.horizon ? String(ctx.task.inputs.horizon).trim() : undefined,
+                question: ctx.task.goal,
+                user: ctx.user,
+                history: ctx.history,
+                includeChart: true,
+                includePortfolioContext: Boolean(ctx.task.inputs?.includePortfolioContext),
+                sharedMemory: ctx.slice.sharedMemory,
+                onMemoryAdvance: (next) => {
+                  advancedMemory = next;
+                  ctx.onMemoryAdvance?.(next);
+                },
+                onProgress: ctx.onProgress,
+              })
+            );
+
+            return {
+              taskId: ctx.task.id,
+              specialist: 'market',
+              capability: ctx.task.capability,
+              status: 'done',
+              reply: report.executiveSummary,
+              spokenBrief: report.executiveSummary,
+              steps: [
+                {
+                  tool: 'predict_market_outlook',
+                  args: {
+                    asset: report.asset,
+                    horizon: report.horizon,
+                    question: ctx.task.goal,
+                  },
+                  result: JSON.stringify({
+                    agentId: report.agentId,
+                    asset: report.asset,
+                    horizon: report.horizon,
+                    directionalBias: report.directionalBias,
+                    confidenceScore: report.confidenceScore,
+                  }),
+                },
+              ],
+              charts: report.forecastChart ? [report.forecastChart] : [],
+              researchReport: report,
+              nextSharedMemory: advancedMemory,
+              data: {
+                asset: report.asset,
+                horizon: report.horizon,
+                directionalBias: report.directionalBias,
+              },
+            };
+          }
+
+          // Zero-LLM direct SUI spot price / fiat conversion / wallet valuation fast path
+          if (
+            ctx.task.capability === 'get_sui_price' &&
+            typeof this.agentService.readSuiPriceFast === 'function'
+          ) {
+            const purePrice = parsePureSuiPriceFastPath(ctx.task.goal);
+            if (purePrice) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              let advancedMemory = ctx.slice.sharedMemory;
+              const turnRes = await runWithExecutionContext(execCtx, () =>
+                this.agentService.readSuiPriceFast!(execCtx, ctx.task.goal, {
+                  sharedMemory: ctx.slice.sharedMemory,
+                  onMemoryAdvance: (next) => {
+                    advancedMemory = next;
+                    ctx.onMemoryAdvance?.(next);
+                  },
+                  onProgress: ctx.onProgress,
+                  persistence: 'client-owned',
+                  turnId: ctx.artifactId,
+                  signal: ctx.signal,
+                  params: purePrice,
+                })
+              );
+              return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+            }
+          }
+
+          return runViaAgentService(ctx);
+        },
+      };
+    }
+
+    if (agentId === 'deepbook') {
+      return {
+        id: 'deepbook',
+        run: async (ctx: SpecialistRunContext): Promise<TaskResult> => {
+          if (ctx.signal.aborted) {
+            return {
+              taskId: ctx.task.id,
+              specialist: 'deepbook',
+              capability: ctx.task.capability,
+              status: 'cancelled',
+              reply: 'Task cancelled.',
+            };
+          }
+
+          // Zero-LLM direct DeepBook read fast path for pools, quotes, orderbook, and open orders
+          if (
+            (ctx.task.capability === 'deepbook_pools' ||
+              ctx.task.capability === 'deepbook_quote' ||
+              ctx.task.capability === 'deepbook_orderbook' ||
+              ctx.task.capability === 'deepbook_orders') &&
+            typeof this.agentService.readDeepBookFast === 'function'
+          ) {
+            const pureDb = parsePureDeepBookReadFastPath(ctx.task.goal);
+            if (pureDb) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              let advancedMemory = ctx.slice.sharedMemory;
+              const turnRes = await runWithExecutionContext(execCtx, () =>
+                this.agentService.readDeepBookFast!(execCtx, ctx.task.goal, {
+                  sharedMemory: ctx.slice.sharedMemory,
+                  onMemoryAdvance: (next) => {
+                    advancedMemory = next;
+                    ctx.onMemoryAdvance?.(next);
+                  },
+                  onProgress: ctx.onProgress,
+                  persistence: 'client-owned',
+                  turnId: ctx.artifactId,
+                  signal: ctx.signal,
+                  parsed: pureDb,
+                })
+              );
+              return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+            }
+          }
+
+          return runViaAgentService(ctx);
+        },
+      };
+    }
+
+    if (agentId === 'wallet') {
+      return {
+        id: 'wallet',
+        run: async (ctx: SpecialistRunContext): Promise<TaskResult> => {
+          if (ctx.signal.aborted) {
+            return {
+              taskId: ctx.task.id,
+              specialist: 'wallet',
+              capability: ctx.task.capability,
+              status: 'cancelled',
+              reply: 'Task cancelled.',
+            };
+          }
+
+          // Zero-LLM direct on-chain live balance fast path (skips OpenAI + memory recall + unused DB reads)
+          if (
+            ctx.task.capability === 'check_balance' &&
+            isPureLiveBalanceFastPathEligible(ctx.task.goal) &&
+            typeof this.agentService.readLiveBalanceFast === 'function'
+          ) {
+            const execCtx = createExecutionContext({
+              user: ctx.user,
+              sessionId: ctx.sessionId,
+            });
+            let advancedMemory = ctx.slice.sharedMemory;
+            const turnRes = await runWithExecutionContext(execCtx, () =>
+              this.agentService.readLiveBalanceFast!(execCtx, ctx.task.goal, {
+                sharedMemory: ctx.slice.sharedMemory,
+                onMemoryAdvance: (next) => {
+                  advancedMemory = next;
+                  ctx.onMemoryAdvance?.(next);
+                },
+                onProgress: ctx.onProgress,
+                persistence: 'client-owned',
+                turnId: ctx.artifactId,
+                signal: ctx.signal,
+              })
+            );
+            return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+          }
+
+          // Zero-LLM direct on-chain history fast path
+          if (
+            ctx.task.capability === 'view_history' &&
+            typeof this.agentService.readOnChainHistoryFast === 'function'
+          ) {
+            const pureHist = parsePureHistoryFastPath(ctx.task.goal);
+            if (pureHist) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              let advancedMemory = ctx.slice.sharedMemory;
+              const turnRes = await runWithExecutionContext(execCtx, () =>
+                this.agentService.readOnChainHistoryFast!(execCtx, ctx.task.goal, {
+                  sharedMemory: ctx.slice.sharedMemory,
+                  onMemoryAdvance: (next) => {
+                    advancedMemory = next;
+                    ctx.onMemoryAdvance?.(next);
+                  },
+                  onProgress: ctx.onProgress,
+                  persistence: 'client-owned',
+                  turnId: ctx.artifactId,
+                  signal: ctx.signal,
+                  targetUser: pureHist.targetUser,
+                })
+              );
+              return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+            }
+          }
+
+          // Zero-LLM direct explicit send fast path (preserves Risk Guard, 3s cancel window, & isolated MCP subprocess)
+          if (
+            ctx.task.capability === 'send_asset' &&
+            !ctx.pendingConfirmation &&
+            typeof this.agentService.executeDirectSendFast === 'function'
+          ) {
+            const inputs = ctx.task.inputs || {};
+            const recipientRaw = String(inputs.recipientAddress || inputs.recipient || '').trim();
+            const assetRaw = String(inputs.asset || '').trim();
+            const amountNum = Number(inputs.amount);
+            const isExplicitRecipient =
+              /^@[a-z0-9_-]{2,}$/i.test(recipientRaw) ||
+              /^[a-z0-9-]{2,}\.(?:iwallet\.)?sui$/i.test(recipientRaw) ||
+              /^0x[a-f0-9]{16,64}$/i.test(recipientRaw);
+            if (isExplicitRecipient && assetRaw && Number.isFinite(amountNum) && amountNum > 0) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              let advancedMemory = ctx.slice.sharedMemory;
+              const invokeDirectSend = () =>
+                runWithExecutionContext(execCtx, () =>
+                  this.agentService.executeDirectSendFast!(
+                    execCtx,
+                    ctx.task.goal,
+                    {
+                      recipientAddress: recipientRaw,
+                      asset: assetRaw,
+                      amount: amountNum,
+                      confirmed: Boolean(ctx.slice.serverAuthorizedExternal),
+                    },
+                    {
+                      sharedMemory: ctx.slice.sharedMemory,
+                      onMemoryAdvance: (next) => {
+                        advancedMemory = next;
+                        ctx.onMemoryAdvance?.(next);
+                      },
+                      onProgress: ctx.onProgress,
+                      persistence: 'client-owned',
+                      turnId: ctx.artifactId,
+                      signal: ctx.signal,
+                      cancelWindow: ctx.cancelWindow,
+                    }
+                  )
+                );
+              const turnRes = ctx.slice.serverAuthorizedExternal
+                ? await runWithServerConfirmedTransfer(invokeDirectSend)
+                : await invokeDirectSend();
+              return mapTurnResultToTaskResult(ctx, turnRes, advancedMemory);
+            }
+          }
+
+          // Compound `wallet.swap` capability -> Wallet Agent's autonomous Route Planner (no extra LLM call)
+          if (ctx.task.capability === 'swap') {
+            const swapReq = parseSwapInputs(ctx);
+            if (swapReq) {
+              const execCtx = createExecutionContext({
+                user: ctx.user,
+                sessionId: ctx.sessionId,
+              });
+              const emit = createAgentProgressReporter(
+                ctx.onProgress,
+                'wallet-execution-agent',
+                'iWallet',
+                ctx.slice.sharedMemory?.versionTag
+              );
+              let decision;
+              try {
+                decision = await runWithExecutionContext(execCtx, () =>
+                  this.routePlanner.planAndExecute(swapReq, ctx.signal, {
+                    onProgress: (ev) =>
+                      emit(ev.stageId, ev.status, ev.label, undefined, undefined, ev.cancellable),
+                    cancelWindow: ctx.cancelWindow,
+                  })
+                );
+              } catch (err) {
+                if (ctx.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+                  return {
+                    taskId: ctx.task.id,
+                    specialist: 'wallet',
+                    capability: 'swap',
+                    status: 'cancelled',
+                    reply: 'Swap cancelled.',
+                  };
+                }
+                throw err;
+              }
+
+              if (decision.status === 'blocked') {
+                return {
+                  taskId: ctx.task.id,
+                  specialist: 'wallet',
+                  capability: 'swap',
+                  status: 'awaiting_user',
+                  reply: decision.summary,
+                  routeDecision: decision,
+                  errorCode: 'EXCEEDS_POLICY_BUDGET',
+                };
+              }
+
+              if (decision.status === 'no_route' || decision.status === 'failed') {
+                return {
+                  taskId: ctx.task.id,
+                  specialist: 'wallet',
+                  capability: 'swap',
+                  status: 'failed',
+                  reply: decision.summary,
+                  routeDecision: decision,
+                  errorMessage: decision.summary,
+                };
+              }
+
+              const rawExec = decision.execution?.raw as Record<string, any> | undefined;
+              const isPendingZk = decision.execution?.status === 'REQUIRES_CLIENT_ZK_PROOF';
+              const toolName =
+                decision.winnerVenueId === 'deepbook' ? 'swap_on_deepbook' : 'buy_from_curve';
+              const step = {
+                tool: toolName,
+                args: swapReq as unknown as Record<string, unknown>,
+                result: JSON.stringify(rawExec || { ok: true, summary: decision.summary }),
+              };
+              const receipt = !isPendingZk ? buildReceiptFromStep(step) : null;
+
+              return {
+                taskId: ctx.task.id,
+                specialist: 'wallet',
+                capability: 'swap',
+                status: isPendingZk ? 'awaiting_device' : 'done',
+                reply: decision.summary,
+                steps: [step],
+                receipts: receipt ? [receipt] : [],
+                pendingZkIntents: isPendingZk && rawExec ? [rawExec] : [],
+                routeDecision: decision,
+                data: {
+                  winnerVenueId: decision.winnerVenueId,
+                  digest: decision.execution?.digest,
+                  realisedOutAmount: decision.execution?.realisedOutAmount,
+                },
+              };
+            }
+          }
+
+          return runViaAgentService(ctx);
+        },
+      };
+    }
+
+    return {
+      id: agentId,
+      run: runViaAgentService,
+    };
+  }
+}

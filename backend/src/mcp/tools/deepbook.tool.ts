@@ -14,6 +14,8 @@ import { defineTool, asText, asError, type McpToolDefinition } from './types.js'
 export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_deepbook_pools',
+    agent: 'deepbook',
+    risk: 'R',
     readOnly: true,
     description:
       'Lists all supported DeepBook V3 Sui Testnet pools (DEEP_SUI, SUI_DBUSDC, DEEP_DBUSDC, DBUSDT_DBUSDC, WAL_DBUSDC, WAL_SUI, DBTC_DBUSDC), live mid prices, whitelist (zero-fee) status, and supported coin types.',
@@ -30,6 +32,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_deepbook_quote',
+    agent: 'deepbook',
+    risk: 'R',
     readOnly: true,
     description:
       'Simulates a live DeepBook V3 Testnet CLOB swap quote before trading, returning expected output, minimum output after slippage, effective price, mid price, DEEP fee requirement, and execution routing mode.',
@@ -81,6 +85,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_deepbook_orderbook',
+    agent: 'deepbook',
+    risk: 'R',
     readOnly: true,
     description:
       'Reads live DeepBook V3 Testnet Level-2 orderbook bids/asks around mid price, best bid/ask, spread, and pool tick/lot parameters.',
@@ -116,6 +122,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'get_deepbook_orders',
+    agent: 'deepbook',
+    risk: 'R',
     readOnly: true,
     description:
       "Reads the active user vault's DeepBook V3 BalanceManager balances and open limit orders on Sui Testnet.",
@@ -143,6 +151,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'swap_on_deepbook',
+    agent: 'deepbook',
+    risk: 'F',
     description:
       'Executes an atomic swap on DeepBook V3 (Sui Testnet CLOB) using the user iWallet (IIdentityV2) and a BN254 Groth16 ZK Proof (or prepares a client ZK proof intent for user-machine custody), depositing swap proceeds right back into IIdentityV2.',
     schema: {
@@ -191,6 +201,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'place_deepbook_limit_order',
+    agent: 'deepbook',
+    risk: 'F',
     description:
       "Places a BUY or SELL limit order on DeepBook V3 (Sui Testnet) through the user vault's BalanceManager, funding collateral from IIdentityV2 via BN254 Groth16 ZK proof.",
     schema: {
@@ -255,6 +267,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'cancel_deepbook_orders',
+    agent: 'deepbook',
+    risk: 'C',
     description:
       "Cancels one, multiple, or all open DeepBook V3 orders in a pool on the user vault's BalanceManager and settles unlocked funds back into IIdentityV2.",
     schema: {
@@ -297,6 +311,8 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
 
   defineTool({
     name: 'withdraw_deepbook_manager',
+    agent: 'deepbook',
+    risk: 'C',
     description:
       "Settles filled/canceled DeepBook V3 orders and withdraws available BalanceManager funds directly back into the user's iWallet (IIdentityV2).",
     schema: {

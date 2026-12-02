@@ -6,6 +6,8 @@ import {
   assembleLiveVoiceContextPacket,
   classifyTurnDomains,
   groundEntitiesFromMemory,
+  isDirectWalletBalanceQuery,
+  isPureLiveBalanceFastPathEligible,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
   tryDeterministicToolReply,
@@ -120,8 +122,10 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
       recentHistory: [{ role: 'user', content: 'Send 1 SUI to @david' }],
       sharedMemory: v2,
     });
-    assert.ok(livePacket.length < 2200);
-    assert.match(livePacket, /Voice Orchestrator/i);
+    assert.ok(livePacket.length < 2200, `Expected livePacket < 2200 chars, got ${livePacket.length}`);
+    assert.match(livePacket, /live voice assistant/i);
+    assert.doesNotMatch(livePacket, /Voice Orchestrator|Workers:/i);
+    assert.match(livePacket, /NEVER say "agent"/i);
     assert.match(livePacket, /delegate_market_research/);
     assert.match(livePacket, /execute_iwallet_action/);
     assert.match(livePacket, /shared_memory/);
@@ -536,5 +540,129 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
 
     const bookDomains = classifyTurnDomains('Show me the SUI/DBUSDC orderbook and place a limit order');
     assert.equal(bookDomains.has('deepbook_trade'), true);
+  });
+
+  it('enforces chain-only balances across all tokens (SUI, USDC, DBUSDC, launched coins) with zero cached snapshot leakage', () => {
+    // 1. Direct balance query detector matches balance questions and excludes mutations/fiat valuation
+    assert.equal(isDirectWalletBalanceQuery('What is my balance?'), true);
+    assert.equal(isDirectWalletBalanceQuery('How much DBUSDC do I have?'), true);
+    assert.equal(isDirectWalletBalanceQuery('What tokens are in my vault?'), true);
+    assert.equal(isDirectWalletBalanceQuery('Send 2 SUI to @david'), false);
+    assert.equal(isDirectWalletBalanceQuery('Swap 1 SUI for DBUSDC'), false);
+    assert.equal(isDirectWalletBalanceQuery('What is my balance worth in USD?'), false);
+
+    // 2. Context packets NEVER mount cached walletSnapshot balances or wallet observations
+    const persona = normalizeUserVoicePersona({
+      gender: 'masculine',
+      voiceName: 'Charon',
+      dictionStyle: 'articulate_executive',
+      accentLocale: 'en-GB',
+    });
+    const v1 = createInitialSharedMemory({ userId: '0xuserA', sessionId: 'sess-bal-1' });
+    const v2 = advanceSharedMemory(v1, {
+      authorAgent: 'wallet-execution-agent',
+      summary: 'Loaded stale wallet snapshot',
+      walletSnapshot: {
+        suinsName: 'alice.iwallet.sui',
+        suiBalance: '15.00',
+        usdcBalance: '0.00',
+        heldTokens: [{ symbol: 'DBUSDC', balance: '4.473872 DBUSDC' }],
+      },
+      observations: [
+        { kind: 'wallet', summary: 'Loaded wallet balances: 15.00 SUI, 0.00 USDC' },
+        { kind: 'execution', summary: 'Executed get_agent_wallet_assets' },
+      ],
+    });
+
+    const agentPacket = assembleAgentContextPacket({
+      agentCallName: 'alice',
+      agentPronunciation: 'alice',
+      suinsName: 'alice.iwallet.sui',
+      identityId: '0xaaaa',
+      custodyMode: 'user-machine',
+      parentDomain: 'iwallet.sui',
+      voicePersona: persona,
+      domains: classifyTurnDomains('What is my balance?'),
+      groundedAliases: [],
+      memoryPromptBlock: '',
+      sharedMemory: v2,
+    });
+    assert.equal(agentPacket.includes('walletSnapshot'), false);
+    assert.equal(agentPacket.includes('15.00'), false);
+    assert.match(agentPacket, /get_agent_wallet_assets/);
+
+    const livePacket = assembleLiveVoiceContextPacket({
+      callName: 'alice',
+      pronunciation: 'alice',
+      suinsName: 'alice.iwallet.sui',
+      voicePersona: persona,
+      memoryPromptBlock: '',
+      recentHistory: [{ role: 'user', content: 'check balance' }],
+      sharedMemory: v2,
+    });
+    assert.ok(livePacket.length < 2200, `Expected livePacket < 2200 chars, got ${livePacket.length}`);
+    assert.equal(livePacket.includes('walletSnapshot'), false);
+    assert.equal(livePacket.includes('15.00'), false);
+
+    // 3. Multi-token + launched memecoin observation shaping & deterministic reply report every token verbatim
+    const multiTokenResult = JSON.stringify({
+      hasIWallet: true,
+      suinsName: 'alice.iwallet.sui',
+      identityId: '0xaaaa111122223333444455556666777788889999000011112222333344445555',
+      sui: { formattedBalance: '12.39675 SUI', balanceSui: 12.39675 },
+      usdc: { formattedBalance: '0.00 USDC', balanceHuman: 0 },
+      tokens: [
+        {
+          symbol: 'DBUSDC',
+          coinType: '0xf715::DBUSDC::DBUSDC',
+          balanceRaw: '4473872',
+          balanceHuman: 4.473872,
+          balanceFormatted: '4.473872 DBUSDC',
+        },
+        {
+          symbol: 'PEPE',
+          coinType: '0x9abc::pepe::PEPE',
+          balanceRaw: '250000000000000',
+          balanceHuman: 250000,
+          balanceFormatted: '250,000.00 PEPE',
+        },
+      ],
+    });
+
+    const shaped = JSON.parse(
+      shapeToolObservationForLlm('get_agent_wallet_assets', multiTokenResult, false, 'What is my balance?')
+    );
+    assert.deepEqual(shaped.allBalances, [
+      '12.39675 SUI',
+      '0.00 USDC',
+      '4.473872 DBUSDC',
+      '250,000.00 PEPE',
+    ]);
+
+    const deterministic = tryDeterministicToolReply(
+      [{ tool: 'get_agent_wallet_assets', args: {}, result: multiTokenResult }],
+      'What is my balance?'
+    );
+    assert.equal(
+      deterministic,
+      'You currently have 12.39675 SUI, 0.00 USDC, 4.473872 DBUSDC, and 250,000.00 PEPE.'
+    );
+
+    // Compound query asking for 0x address bypasses deterministic balance short-circuit so LLM includes address
+    assert.equal(
+      tryDeterministicToolReply(
+        [{ tool: 'get_agent_wallet_assets', args: {}, result: multiTokenResult }],
+        'What is my balance and vault address?'
+      ),
+      null
+    );
+
+    // 4. Zero-LLM live balance fast-path eligibility strictly admits pure reads and rejects valuations/metadata/mutations
+    assert.equal(isPureLiveBalanceFastPathEligible("What's my current balance?"), true);
+    assert.equal(isPureLiveBalanceFastPathEligible('How much SUI do I have?'), true);
+    assert.equal(isPureLiveBalanceFastPathEligible('Check my wallet balances'), true);
+    assert.equal(isPureLiveBalanceFastPathEligible('What is my balance in USD?'), false);
+    assert.equal(isPureLiveBalanceFastPathEligible('What is my balance and vault address?'), false);
+    assert.equal(isPureLiveBalanceFastPathEligible('Check my balance and send 1 SUI to @david'), false);
   });
 });

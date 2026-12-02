@@ -1,0 +1,279 @@
+import OpenAI from 'openai';
+import {
+  MAX_REPLAN_ITERATIONS,
+  MAX_TASKS_PER_RUN,
+  renderCapabilityCardsForPrompt,
+  validatePlanAgainstCards,
+} from './capability-cards.js';
+import type { OrchestratorPlan, PlannedTaskSpec } from './types.js';
+
+export const DEFAULT_PLANNER_TIMEOUT_MS = 2500;
+
+export function getOrchestratorModelId(): string {
+  return (
+    process.env.ORCHESTRATOR_MODEL ||
+    process.env.OPENAI_MODEL ||
+    'gpt-4o-mini'
+  ).trim();
+}
+
+function createDefaultPlannerClient(): OpenAI | null {
+  const apiKey = (process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const explicitBase = (process.env.OPENAI_BASE_URL || '').trim();
+  const baseURL = explicitBase
+    ? explicitBase
+    : !process.env.OPENAI_API_KEY && apiKey.startsWith('sk-or-')
+      ? 'https://openrouter.ai/api/v1'
+      : undefined;
+  return new OpenAI({
+    apiKey,
+    ...(baseURL ? { baseURL } : {}),
+  });
+}
+
+export type PlannerCompletionFn = (params: {
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  maxTokens: number;
+  signal: AbortSignal;
+}) => Promise<string>;
+
+export interface PlannerResult {
+  plan?: OrchestratorPlan;
+  fallbackToLegacy: boolean;
+  fallbackReason?: string;
+  attempts: number;
+  elapsedMs: number;
+  llmCalls: number;
+}
+
+const STABLE_PLANNER_SYSTEM_PROMPT = `You are the iWallet Orchestrator Agent.
+Your ONLY job is to understand user intent, split it into 1..${MAX_TASKS_PER_RUN} typed specialist tasks forming a DAG, and output strict JSON. You NEVER execute money moves yourself.
+
+STRICT SPECIALIZATION RULES:
+1. Assign every task to EXACTLY ONE specialist whose capability card lists that capability.
+2. NEVER assign a task to an agent outside its specialization. If NO specialist covers the request, return status="out_of_scope" with tasks=[] and a clear outOfScopeReason.
+3. Personal facts/preferences/aliases mentioned alongside another request (e.g. "check my balance and remember I like USDC") MUST be split into a separate parallel task assigned to "memory" (capability "remember_fact").
+4. Swaps MUST be assigned to specialist="wallet", capability="swap", kind="commit" (with inputs: { fromAsset, toAsset, amount, preferredVenue?, minReceived? }) unless the user explicitly asks for DeepBook orderbook features (limit orders, cancel orders, orderbook, manager withdraw -> specialist="deepbook").
+5. Compound sequential requests ("swap 5 SUI to USDC then send 3 USDC to @david", "place a limit order then send the rest") become a 2-task DAG where task 2 lists task 1 in dependsOn.
+6. Playbook hints for replanning:
+   - On SPLIT_BAG_BALANCE: insert wallet.stage_received_assets (kind="prepare") before retrying the commit task.
+   - On EXCEEDS_POLICY_BUDGET: do not retry silently; let Risk Guard / Passkey handle it.
+7. kind MUST be "commit" for fund-moving capabilities (send_asset, passkey_direct_send, swap, spot_swap, place_limit_order, deepbook_swap, deepbook_limit_order, open_perp_position, manage_margin, provide_liquidity, enter_yield_vault, stake_lst, buy_outcome_shares, launch_token, buy_from_curve, sell_to_curve, purchase_kiosk_nft), "prepare" for state/on-chain prep (stage_received_assets, cancel, close_perp_position, claim_rewards, create_prediction_market, redeem_winnings, remember_fact, set_call_name, launch_nft_collection, mint_nft, lock_or_place_nft_in_kiosk, manipulate_nft, execute_nft_action, list_nft_in_kiosk, delist_nft_from_kiosk, transfer_nft, burn_nft, withdraw_kiosk_profits), and "read" for queries/research/quotes (list_nft_templates, browse_nft_art_styles, preview_nft_contract, manage_my_kiosk, browse_nft_marketplace, monitor_nfts, analyze_nft, spot_quote, get_funding_rates, get_perp_positions, list_yield_opportunities, list_prediction_markets, get_market_odds, get_my_prediction_positions, resolve_token_metadata).
+8. Route perpetual futures/funding/leverage requests to specialist="perps", liquidity/vault/LST staking (STEAMM/Turbos/Momentum/Kriya/afSUI) to specialist="yield", and on-chain prediction markets/odds/outcome bets/winnings redemption to specialist="prediction" (A2A sub-agent).
+
+SPECIALIST CAPABILITY CARDS:
+${renderCapabilityCardsForPrompt()}
+
+OUTPUT JSON SCHEMA (return JSON ONLY, no markdown):
+{
+  "status": "planned" | "out_of_scope" | "clarify",
+  "summary": "short 1-line plan summary",
+  "outOfScopeReason": "optional string when status=out_of_scope",
+  "clarifyQuestion": "optional string when status=clarify",
+  "tasks": [
+    {
+      "id": "t1",
+      "specialist": "wallet|deepbook|perps|yield|prediction|identity|market|launchpad|nft|memory|policy",
+      "capability": "exact capability name from that specialist's card",
+      "goal": "concise instruction for that specialist",
+      "inputs": {},
+      "dependsOn": [],
+      "kind": "read|prepare|commit"
+    }
+  ]
+}`;
+
+function extractJsonObject(raw: string): unknown {
+  const trimmed = String(raw || '').trim();
+  const stripped = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(stripped);
+}
+
+/**
+ * LLM Orchestrator Planner:
+ * - Dedicated `ORCHESTRATOR_MODEL` (falls back to `OPENAI_MODEL` / `gpt-4o-mini`).
+ * - Stable system prompt prefix for KV prompt caching.
+ * - Strict card validation + automatic bounded repair retry.
+ * - 2.5s timeout / error / unparseable JSON -> automatic fallback to legacy path so
+ *   worst-case latency never exceeds today's behavior.
+ */
+export class OrchestratorPlanner {
+  private readonly model: string;
+  private readonly timeoutMs: number;
+  private readonly completeFn: PlannerCompletionFn | null;
+
+  constructor(opts?: {
+    model?: string;
+    timeoutMs?: number;
+    completeFn?: PlannerCompletionFn | null;
+  }) {
+    this.model = opts?.model || getOrchestratorModelId();
+    this.timeoutMs = opts?.timeoutMs ?? DEFAULT_PLANNER_TIMEOUT_MS;
+    if (opts && 'completeFn' in opts) {
+      this.completeFn = opts.completeFn ?? null;
+    } else {
+      const client = createDefaultPlannerClient();
+      this.completeFn = client
+        ? async ({ model, systemPrompt, userPrompt, maxTokens, signal }) => {
+            const res = await client.chat.completions.create(
+              {
+                model,
+                temperature: 0,
+                max_tokens: maxTokens,
+                response_format: { type: 'json_object' },
+                messages: [
+                  { role: 'system', content: systemPrompt },
+                  { role: 'user', content: userPrompt },
+                ],
+              },
+              { signal }
+            );
+            return res.choices[0]?.message?.content || '';
+          }
+        : null;
+    }
+  }
+
+  get isConfigured(): boolean {
+    return this.completeFn !== null;
+  }
+
+  async plan(params: {
+    request: string;
+    recentHistory?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    sourceHint?: string;
+    replanContext?: {
+      failedTask: PlannedTaskSpec;
+      error: string;
+      completedTasks: Array<{ id: string; specialist: string; capability: string; summary: string }>;
+    };
+    signal?: AbortSignal;
+    maxValidationRetries?: number;
+  }): Promise<PlannerResult> {
+    const startMs = Date.now();
+    if (!this.completeFn) {
+      return {
+        fallbackToLegacy: true,
+        fallbackReason: 'planner_unconfigured',
+        attempts: 0,
+        elapsedMs: Date.now() - startMs,
+        llmCalls: 0,
+      };
+    }
+
+    const recentSlice = (params.recentHistory || [])
+      .slice(-4)
+      .map((m) => `${m.role}: ${m.content.slice(0, 160)}`)
+      .join('\n');
+
+    let userPrompt = `User request: ${params.request}`;
+    if (params.sourceHint) {
+      userPrompt += `\nCaller tool hint: ${params.sourceHint}`;
+    }
+    if (recentSlice) {
+      userPrompt += `\nRecent turns:\n${recentSlice}`;
+    }
+    if (params.replanContext) {
+      userPrompt += `\nREPLAN REQUIRED after task "${params.replanContext.failedTask.id}" (${params.replanContext.failedTask.specialist}.${params.replanContext.failedTask.capability}) failed with: ${params.replanContext.error}`;
+      if (params.replanContext.completedTasks.length > 0) {
+        userPrompt += `\nAlready completed: ${JSON.stringify(params.replanContext.completedTasks)}`;
+      }
+      userPrompt += `\nEmit ONLY the remaining/recovery tasks needed to finish safely.`;
+    }
+
+    const maxAttempts = Math.min(
+      MAX_REPLAN_ITERATIONS,
+      1 + (params.maxValidationRetries ?? 1)
+    );
+    let llmCalls = 0;
+    let lastValidationErrors: string[] = [];
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (params.signal?.aborted) {
+        return {
+          fallbackToLegacy: true,
+          fallbackReason: 'aborted',
+          attempts: attempt - 1,
+          elapsedMs: Date.now() - startMs,
+          llmCalls,
+        };
+      }
+
+      const attemptPrompt =
+        lastValidationErrors.length > 0
+          ? `${userPrompt}\n\nYour previous plan failed validation with these errors:\n- ${lastValidationErrors.join('\n- ')}\nFix them strictly using only valid specialists and capabilities from the capability cards.`
+          : userPrompt;
+
+      const controller = new AbortController();
+      const remainingMs = Math.max(150, this.timeoutMs - (Date.now() - startMs));
+      const timer = setTimeout(() => controller.abort(new Error('planner_timeout')), remainingMs);
+      const onParentAbort = () => controller.abort(params.signal?.reason || new Error('aborted'));
+      params.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+      let raw = '';
+      try {
+        llmCalls += 1;
+        raw = await this.completeFn({
+          model: this.model,
+          systemPrompt: STABLE_PLANNER_SYSTEM_PROMPT,
+          userPrompt: attemptPrompt,
+          maxTokens: 520,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        params.signal?.removeEventListener('abort', onParentAbort);
+        const reason =
+          controller.signal.aborted && !params.signal?.aborted
+            ? 'planner_timeout'
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        return {
+          fallbackToLegacy: true,
+          fallbackReason: reason,
+          attempts: attempt,
+          elapsedMs: Date.now() - startMs,
+          llmCalls,
+        };
+      } finally {
+        clearTimeout(timer);
+        params.signal?.removeEventListener('abort', onParentAbort);
+      }
+
+      let parsed: OrchestratorPlan;
+      try {
+        parsed = extractJsonObject(raw) as OrchestratorPlan;
+      } catch {
+        lastValidationErrors = ['Output was not valid JSON.'];
+        continue;
+      }
+
+      const validation = validatePlanAgainstCards(parsed);
+      if (validation.valid) {
+        return {
+          plan: parsed,
+          fallbackToLegacy: false,
+          attempts: attempt,
+          elapsedMs: Date.now() - startMs,
+          llmCalls,
+        };
+      }
+      lastValidationErrors = validation.errors;
+    }
+
+    return {
+      fallbackToLegacy: true,
+      fallbackReason: `invalid_plan: ${lastValidationErrors.join('; ')}`,
+      attempts: maxAttempts,
+      elapsedMs: Date.now() - startMs,
+      llmCalls,
+    };
+  }
+}

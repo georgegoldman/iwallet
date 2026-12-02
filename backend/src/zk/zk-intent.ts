@@ -3,6 +3,7 @@ import { SignJWT, jwtVerify } from 'jose';
 import { getBackendHmacSecret } from '../auth/hmac-secret.js';
 
 const INTENT_ISSUER = 'iwallet-zk-intent';
+const BUNDLE_ISSUER = 'iwallet-zk-bundle';
 const INTENT_AUDIENCE = 'iwallet-user-prover';
 const DEFAULT_INTENT_TTL_SECONDS = 5 * 60;
 
@@ -12,7 +13,52 @@ export type ZkIntentAction =
   | 'buy_from_curve'
   | 'sell_to_curve'
   | 'deepbook_swap'
-  | 'deepbook_limit_order';
+  | 'deepbook_limit_order'
+  | 'purchase_kiosk_nft'
+  | 'mint_paid_nft'
+  | 'nft_gas_share'
+  | 'prediction_buy_shares'
+  | 'atomic_ptb_bundle';
+
+export interface PendingZkBundleProofRequest {
+  legIndex: number;
+  intentId: string;
+  action: Exclude<ZkIntentAction, 'atomic_ptb_bundle'>;
+  description: string;
+  agentName: string;
+  identityId: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  asset: string;
+  coinType: string;
+  amountBase: string;
+  amountHuman: string;
+  recipient: string;
+  suinsRecipient?: string | null;
+  nonceHex: string;
+  intentHashHex: string;
+}
+
+export interface PendingZkBundlePayload {
+  bundleId: string;
+  sub: string;
+  agentName: string;
+  identityId: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  summary: string;
+  legsSummary: string[];
+  /** Serialized PtbLegSpec[] executed atomically once all proofs are supplied. */
+  legs: Array<Record<string, any>>;
+  /** One proof request per distinct vault withdrawal in this atomic PTB. */
+  proofRequests: PendingZkBundleProofRequest[];
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface SignedPendingZkBundle extends PendingZkBundlePayload {
+  bundleToken: string;
+}
 
 export interface PendingZkIntentPayload {
   intentId: string;
@@ -121,4 +167,94 @@ export async function verifySignedZkIntentToken(
 export function markZkIntentRedeemed(intentId: string, expiresAt: number): void {
   pruneRedeemed();
   redeemedIntents.set(intentId, expiresAt);
+}
+
+const redeemedBundles = new Map<string, number>();
+
+function pruneRedeemedBundles() {
+  const now = Date.now();
+  for (const [id, exp] of redeemedBundles) {
+    if (exp < now) redeemedBundles.delete(id);
+  }
+  if (redeemedBundles.size > 5000) redeemedBundles.clear();
+}
+
+export async function createSignedZkBundleToken(
+  payload: Omit<PendingZkBundlePayload, 'bundleId' | 'createdAt' | 'expiresAt'>,
+  ttlSeconds: number = DEFAULT_INTENT_TTL_SECONDS
+): Promise<SignedPendingZkBundle> {
+  const secret = await getIntentHmacSecret();
+  const createdAt = Date.now();
+  const expiresAt = createdAt + ttlSeconds * 1000;
+  const bundleId = crypto.randomUUID();
+
+  const fullPayload: PendingZkBundlePayload = {
+    ...payload,
+    bundleId,
+    createdAt,
+    expiresAt,
+  };
+
+  const bundleToken = await new SignJWT({ bundle: fullPayload })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(BUNDLE_ISSUER)
+    .setAudience(INTENT_AUDIENCE)
+    .setSubject(payload.sub)
+    .setJti(bundleId)
+    .setIssuedAt()
+    .setExpirationTime(`${ttlSeconds}s`)
+    .sign(secret);
+
+  return {
+    ...fullPayload,
+    bundleToken,
+  };
+}
+
+export async function verifySignedZkBundleToken(
+  bundleToken: string,
+  expectedCallerKeys: string[]
+): Promise<PendingZkBundlePayload> {
+  const secret = await getIntentHmacSecret();
+  const { payload } = await jwtVerify(bundleToken, secret, {
+    issuer: BUNDLE_ISSUER,
+    audience: INTENT_AUDIENCE,
+  });
+
+  const raw = (payload as { bundle?: PendingZkBundlePayload }).bundle;
+  if (
+    !raw ||
+    !raw.bundleId ||
+    !raw.identityId ||
+    !Array.isArray(raw.legs) ||
+    raw.legs.length === 0 ||
+    !Array.isArray(raw.proofRequests)
+  ) {
+    throw new Error('Malformed ZK bundle token payload.');
+  }
+  if (raw.expiresAt < Date.now()) {
+    throw new Error('ZK bundle expired. Re-issue your request to generate a fresh atomic bundle.');
+  }
+
+  const normalizedExpected = expectedCallerKeys
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (
+    normalizedExpected.length > 0 &&
+    !normalizedExpected.includes(String(raw.sub || '').trim().toLowerCase())
+  ) {
+    throw new Error('Forbidden: this ZK bundle belongs to a different authenticated user.');
+  }
+
+  pruneRedeemedBundles();
+  if (redeemedBundles.has(raw.bundleId)) {
+    throw new Error('ZK_BUNDLE_ALREADY_REDEEMED: This atomic ZK bundle has already been executed.');
+  }
+
+  return raw;
+}
+
+export function markZkBundleRedeemed(bundleId: string, expiresAt: number): void {
+  pruneRedeemedBundles();
+  redeemedBundles.set(bundleId, expiresAt);
 }

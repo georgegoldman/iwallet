@@ -1,4 +1,4 @@
-import { Controller, Get, HttpException, Optional, Query } from '@nestjs/common';
+import { Controller, Get, Header, HttpException, Optional, Query } from '@nestjs/common';
 import { AllowAgent, Public } from '../auth/auth.guard.js';
 import { currentUser, requireUser } from '../auth/user-context.js';
 import {
@@ -74,6 +74,8 @@ export class StatusController {
   }
 
   @Get('status')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async status() {
     // Everything here is scoped to the authenticated caller (no ?address / ?gmail / "last user" state)
     const user = requireUser();
@@ -130,7 +132,7 @@ export class StatusController {
         agentSuiBalance = Number(portfolio.sui?.balanceSui || 0);
         agentFormattedSui = agentSuiBalance.toLocaleString('en-US', {
           minimumFractionDigits: 2,
-          maximumFractionDigits: 4,
+          maximumFractionDigits: 6,
         });
         if (portfolio.suinsName) iwalletSuinsName = portfolio.suinsName;
         if (portfolio.suinsSubname) iwalletSuinsSubname = portfolio.suinsSubname;
@@ -395,6 +397,8 @@ export class StatusController {
   // Wallet Balance endpoint over Sui gRPC (strictly verifies & queries on-chain IIdentityV2 when mapped)
   @Public()
   @Get(['wallet-balance', 'balance'])
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async walletBalance(@Query() query: Record<string, string | undefined>) {
     const address = (query.address ?? null)?.trim();
     if (!address) {
@@ -447,7 +451,7 @@ export class StatusController {
           sui,
           formattedSui: sui.toLocaleString('en-US', {
             minimumFractionDigits: 2,
-            maximumFractionDigits: 4,
+            maximumFractionDigits: 6,
           }),
         };
       }
@@ -466,7 +470,7 @@ export class StatusController {
         sui,
         formattedSui: sui.toLocaleString('en-US', {
           minimumFractionDigits: 2,
-          maximumFractionDigits: 4,
+          maximumFractionDigits: 6,
         }),
       };
     } catch (err) {
@@ -479,6 +483,8 @@ export class StatusController {
   // Agent Wallet Portfolio & Receive Assets Endpoint (`/api/agent-portfolio`)
   @AllowAgent()
   @Get('agent-portfolio')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async agentPortfolio(@Query() query: Record<string, string | undefined>) {
     try {
       // Only the caller's own vault is ever returned (getAgentPortfolio ignores foreign names/addresses)
@@ -486,7 +492,9 @@ export class StatusController {
       // Agent sessions can only see their own vault; users can pick among their own
       const agentName =
         caller.kind === 'agent' ? caller.agentId : (query.agentName ?? null)?.trim();
-      const portfolio = await getAgentPortfolio(agentName || caller.address);
+      const portfolio = await getAgentPortfolio(
+        agentName || caller.agentId || caller.address || caller.gmail
+      );
       if (
         portfolio?.hasIWallet &&
         portfolio.identityId &&

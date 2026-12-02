@@ -14,7 +14,8 @@ import {
   type AgentExecutionContext,
   type AuthUser,
 } from '../auth/user-context.js';
-import { createIWalletMcpServer } from './mcp.server.js';
+import { createFederatedDomainMcpServers } from './mcp.server.js';
+import { MCP_SERVER_DOMAINS, type McpServerDomain } from './tools/types.js';
 import {
   closeUserSessionSubprocess,
   listActiveSessionSubprocesses,
@@ -27,6 +28,7 @@ export interface McpToolExecutionOutput<T = any> {
   isError: boolean;
   workerPid: number | null;
   sessionId: string;
+  mcpServer?: McpServerDomain;
 }
 
 export interface McpUserSession {
@@ -38,45 +40,133 @@ export interface McpUserSession {
   ) => Promise<McpToolExecutionOutput<T>>;
 }
 
+interface MountedDomainMcp {
+  domain: McpServerDomain;
+  serverName: string;
+  server: McpServer;
+  client: Client;
+  toolNames: string[];
+}
+
 /**
- * Stateless NestJS MCP Orchestrator (`src/mcp/mcp.service.ts`).
+ * Stateless NestJS Federated MCP Orchestrator (`src/mcp/mcp.service.ts`).
+ *
+ * Mounts all 4 Layer 4 Domain-Grouped Modular MCP Servers over zero-hop `InMemoryTransport`:
+ *   1. `spot-perps` (`iwallet-spot-perps-mcp`)
+ *   2. `yield-lp` (`iwallet-yield-lp-mcp`)
+ *   3. `prediction` (`iwallet-prediction-mcp`)
+ *   4. `wallet-kiosk-launch` (`iwallet-wallet-kiosk-launch-mcp`)
+ *
  * Never stores per-user state on `this`. Every turn executes inside `withExecutionContext`,
- * which spawns an isolated OS child process (`src/mcp/worker/tool-worker.ts`), attaches a frozen
- * `mcpClient` handle strictly to that turn's `AgentExecutionContext`, and tears down the child
- * process unconditionally in `finally`.
+ * routes each tool call over the MCP protocol to its owning domain MCP server, runs
+ * mutating/ZK tools inside an isolated per-user subprocess (`tool-worker.ts`), and tears
+ * down the child process unconditionally in `finally`.
  */
 @Injectable()
 export class McpService implements OnModuleInit, OnModuleDestroy {
-  private server!: McpServer;
-  private client!: Client;
+  private readonly mounted = new Map<McpServerDomain, MountedDomainMcp>();
+  private readonly toolToDomain = new Map<string, McpServerDomain>();
   tools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
 
   async onModuleInit() {
-    this.server = createIWalletMcpServer();
-    this.client = new Client({
-      name: 'iwallet-voice-mcp-client',
-      version: '1.5.0',
-    });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await Promise.all([
-      this.server.connect(serverTransport),
-      this.client.connect(clientTransport),
-    ]);
+    const servers = createFederatedDomainMcpServers();
+    const aggregatedTools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
 
-    const { tools } = await this.client.listTools();
-    this.tools = tools;
+    for (const domain of MCP_SERVER_DOMAINS) {
+      const server = servers[domain];
+      const serverName = `iwallet-${domain}-mcp`;
+      const client = new Client({
+        name: `iwallet-federated-client-${domain}`,
+        version: '2.0.0',
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+
+      const { tools } = await client.listTools();
+      const toolNames: string[] = [];
+      for (const tool of tools) {
+        if (this.toolToDomain.has(tool.name)) {
+          throw new Error(
+            `Duplicate MCP tool "${tool.name}" mounted in both "${this.toolToDomain.get(tool.name)}" and "${domain}"`
+          );
+        }
+        this.toolToDomain.set(tool.name, domain);
+        toolNames.push(tool.name);
+        aggregatedTools.push(tool);
+      }
+
+      this.mounted.set(domain, {
+        domain,
+        serverName,
+        server,
+        client,
+        toolNames,
+      });
+    }
+
+    this.tools = aggregatedTools;
+    const summary = MCP_SERVER_DOMAINS.map(
+      (d) => `${d}=${this.mounted.get(d)?.toolNames.length ?? 0}`
+    ).join(', ');
     console.log(
-      `[MCP] ✅ MCP Server initialized with ${this.tools.length} tools (isolated try/finally async subprocess per ExecutionContext)`
+      `[MCP] ✅ Federated 4-server MCP bus initialized with ${this.tools.length} tools (${summary}) — direct InMemoryTransport + isolated subprocess per turn`
     );
   }
 
   async onModuleDestroy() {
     await shutdownAllSessionSubprocesses();
-    await Promise.allSettled([this.client?.close(), this.server?.close()]);
+    await Promise.allSettled(
+      Array.from(this.mounted.values()).flatMap((m) => [
+        m.client.close(),
+        m.server.close(),
+      ])
+    );
+    this.mounted.clear();
+    this.toolToDomain.clear();
   }
 
   getTools() {
     return this.tools;
+  }
+
+  getDomainForTool(toolName: string): McpServerDomain | undefined {
+    return this.toolToDomain.get(toolName);
+  }
+
+  getServersSummary() {
+    return Array.from(this.mounted.values()).map((m) => ({
+      domain: m.domain,
+      serverName: m.serverName,
+      toolCount: m.toolNames.length,
+      tools: [...m.toolNames],
+    }));
+  }
+
+  async listResources(domain?: McpServerDomain) {
+    const targets = domain
+      ? [this.mounted.get(domain)].filter((x): x is MountedDomainMcp => Boolean(x))
+      : Array.from(this.mounted.values());
+    const out: Array<{ domain: McpServerDomain; resources: any[] }> = [];
+    for (const m of targets) {
+      try {
+        const res = await m.client.listResources();
+        out.push({ domain: m.domain, resources: res.resources || [] });
+      } catch {
+        out.push({ domain: m.domain, resources: [] });
+      }
+    }
+    return out;
+  }
+
+  async readResource(domain: McpServerDomain, uri: string) {
+    const target = this.mounted.get(domain);
+    if (!target) {
+      throw new Error(`Unknown MCP server domain "${domain}"`);
+    }
+    return target.client.readResource({ uri });
   }
 
   getOpenAITools(toolsList = this.tools) {
@@ -96,8 +186,9 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Primary execution boundary: attaches an isolated per-turn `McpUserSession` (`mcpClient`)
-   * to a frozen `AgentExecutionContext`, runs `fn(scopedCtx)` inside `AsyncLocalStorage`, and
-   * tears down the ephemeral child process in `finally`.
+   * to a frozen `AgentExecutionContext`, routes each tool call to its owning Layer 4 Domain
+   * MCP Server, runs `fn(scopedCtx)` inside `AsyncLocalStorage`, and tears down ephemeral
+   * child processes unconditionally in `finally`.
    */
   async withExecutionContext<T>(
     ctx: AgentExecutionContext,
@@ -113,10 +204,16 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
         userId: ctx.userId,
         callTool: async <R = any>(toolName: string, args: Record<string, any>) => {
           assertExecutionContextParity(ctx);
+          const domain = this.toolToDomain.get(toolName);
+          const target = domain ? this.mounted.get(domain) : undefined;
+          if (!domain || !target) {
+            throw new Error(`Unknown federated MCP tool: "${toolName}"`);
+          }
+
           console.log(
-            `\x1b[33m[Voice -> MCP Server -> Tool: ${toolName} (session:${mcpSessionId} user:${ctx.userId.slice(0, 14)}...)]\x1b[0m`
+            `\x1b[33m[Worker -> MCP:${domain} -> Tool: ${toolName} (session:${mcpSessionId} user:${ctx.userId.slice(0, 14)}...)]\x1b[0m`
           );
-          const result = await this.client.callTool({
+          const result = await target.client.callTool({
             name: toolName,
             arguments: args,
             _meta: {
@@ -158,6 +255,7 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
             isError: Boolean(result.isError),
             workerPid,
             sessionId: mcpSessionId,
+            mcpServer: domain,
           };
         },
       });

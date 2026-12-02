@@ -6,9 +6,11 @@ import {
   loadComposerDraft,
   loadPendingZkIntentsSession,
   loadSettingsScrollTop,
+  loadStudioWorkspace,
   saveComposerDraft,
   savePendingZkIntentsSession,
   saveSettingsScrollTop,
+  saveStudioWorkspace,
   type PersistedPendingZkIntentItem,
 } from './workspaceState';
 
@@ -96,4 +98,29 @@ test('lightweight composer draft and settings scrollTop helpers isolate by user 
   saveSettingsScrollTop('alice@gmail.com', 412.7, storage);
   assert.equal(loadSettingsScrollTop('alice@gmail.com', storage), 413);
   assert.equal(loadSettingsScrollTop('bob@gmail.com', storage), null);
+});
+
+test('saveStudioWorkspace never wipes non-empty cached messages on pre-hydration empty flushes', () => {
+  const storage = createMemoryStorage();
+  const existingMessages = [
+    { id: 'm1', createdAtMs: NOW, role: 'user', text: 'check my balance' },
+    { id: 'm2', createdAtMs: NOW + 1000, role: 'agent', text: 'You have 12.39 SUI.' },
+  ];
+
+  saveStudioWorkspace('alice@gmail.com', { messages: existingMessages }, { storageOverride: storage });
+  assert.equal(loadStudioWorkspace('alice@gmail.com', storage)?.messages?.length, 2);
+
+  // Pre-hydration empty flush must NOT erase saved messages
+  saveStudioWorkspace('alice@gmail.com', { messages: [], activeDrawer: 'wallet' }, { storageOverride: storage });
+  const preserved = loadStudioWorkspace('alice@gmail.com', storage);
+  assert.equal(preserved?.messages?.length, 2);
+  assert.equal(preserved?.activeDrawer, 'wallet');
+
+  // Explicit allowClearMessages clears when requested
+  saveStudioWorkspace(
+    'alice@gmail.com',
+    { messages: [] },
+    { allowClearMessages: true, storageOverride: storage }
+  );
+  assert.equal(loadStudioWorkspace('alice@gmail.com', storage)?.messages?.length, 0);
 });

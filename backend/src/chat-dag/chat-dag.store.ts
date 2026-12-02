@@ -647,4 +647,61 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
       indexedCount: idxRes.count ?? 0,
     };
   }
+
+  async listRoomTimestampHints(
+    roomKey: string,
+    limit = 500
+  ): Promise<
+    Array<{
+      nodeId: string;
+      role: string;
+      contentText: string;
+      createdAtMs: number;
+      displayTimestamp: string | null;
+      source: string;
+      txDigests: string[];
+    }>
+  > {
+    const cleanRoom = roomKey.toLowerCase().trim();
+    if (!cleanRoom) return [];
+    const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit || 500)));
+
+    const { data, error } = await sb
+      .from('chat_dag_nodes')
+      .select('node_id, role, content_text, created_at_ms, display_timestamp, source, payload_json')
+      .eq('room_key', cleanRoom)
+      .order('lamport_clock', { ascending: true })
+      .limit(safeLimit);
+
+    if (error) {
+      if (isMissingChatDagSchemaError(error.message)) return [];
+      return [];
+    }
+
+    return (data || []).map((row: Record<string, any>) => {
+      const txDigests: string[] = [];
+      const payload =
+        row.payload_json && typeof row.payload_json === 'object'
+          ? (row.payload_json as Record<string, any>)
+          : {};
+      if (Array.isArray(payload.receipts)) {
+        for (const r of payload.receipts) {
+          if (!r || typeof r !== 'object' || !Array.isArray(r.transactions)) continue;
+          for (const tx of r.transactions) {
+            const d = typeof tx?.digest === 'string' ? tx.digest.trim() : '';
+            if (d) txDigests.push(d);
+          }
+        }
+      }
+      return {
+        nodeId: String(row.node_id || ''),
+        role: String(row.role || 'agent'),
+        contentText: String(row.content_text || ''),
+        createdAtMs: Number(row.created_at_ms ?? 0),
+        displayTimestamp: row.display_timestamp ? String(row.display_timestamp) : null,
+        source: String(row.source || 'chat'),
+        txDigests,
+      };
+    });
+  }
 }

@@ -355,16 +355,11 @@ export function isGoogleOAuthClientConfigured(): boolean {
 }
 
 const inFlightVerifyByAddress = new Map<string, Promise<OnChainIWalletVerification | null>>();
-const recentVerifyCacheByAddress = new Map<
-  string,
-  { expiresAt: number; value: OnChainIWalletVerification | null }
->();
-const VERIFY_CLIENT_TTL_MS = 4_000;
 
 /**
  * Queries Sui Testnet GraphQL via `/api/balance` to verify directly on-chain that `identityId`
  * is a live `::prototype::IIdentityV2` Move object and read its metadata, `owner`, and SUI balance.
- * Coalesces concurrent in-flight requests and caches fresh results for 4s unless `force` is set.
+ * Never caches balances across calls (only coalesces simultaneous in-flight requests unless `force` is set).
  */
 export async function verifyIIdentityOnChain(
   identityId: string,
@@ -373,13 +368,8 @@ export async function verifyIIdentityOnChain(
   if (!identityId || !identityId.trim().startsWith('0x')) return null;
   const normalizedAddr = identityId.trim().toLowerCase();
   const force = Boolean(options?.force);
-  const now = Date.now();
 
   if (!force) {
-    const cached = recentVerifyCacheByAddress.get(normalizedAddr);
-    if (cached && cached.expiresAt > now) {
-      return cached.value;
-    }
     const existingInFlight = inFlightVerifyByAddress.get(normalizedAddr);
     if (existingInFlight) {
       return existingInFlight;
@@ -408,10 +398,6 @@ export async function verifyIIdentityOnChain(
         sui: Number(data.sui || 0),
         formattedSui: String(data.formattedSui || '0.00'),
       };
-      recentVerifyCacheByAddress.set(normalizedAddr, {
-        expiresAt: Date.now() + VERIFY_CLIENT_TTL_MS,
-        value: parsed,
-      });
       return parsed;
     } catch {
       return null;
@@ -530,6 +516,8 @@ export function getStoredGoogleSession(): GoogleAuthSession | null {
   };
 }
 
+let lastSyncedProfileMetadataPayload = '';
+
 export function saveGoogleSession(session: GoogleAuthSession): void {
   if (typeof window === 'undefined') return;
   const userKey = normalizeProfileUserKey(session.gmail);
@@ -601,26 +589,39 @@ export function saveGoogleSession(session: GoogleAuthSession): void {
     envelope.iwalletIdentityId &&
     envelope.iwalletIdentityId.startsWith('0x')
   ) {
-    backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userAddress: envelope.passkeyAddress,
-        gmail: envelope.gmail || '',
-        authMode: 'google-passkey',
-        iwalletAgentName: envelope.iwalletAgentName || '',
-        iwalletIdentityId: envelope.iwalletIdentityId || '',
-        iwalletSuinsName: envelope.iwalletSuinsName || '',
-        agentCallName: envelope.agentCallName || '',
-        agentPronunciation: envelope.agentPronunciation || '',
-        gasStationTxDigest: envelope.gasStationTxDigest || '',
-      }),
-    }).catch(() => {});
+    const metadataPayload = JSON.stringify({
+      userAddress: envelope.passkeyAddress,
+      gmail: envelope.gmail || '',
+      authMode: 'google-passkey',
+      iwalletAgentName: envelope.iwalletAgentName || '',
+      iwalletIdentityId: envelope.iwalletIdentityId || '',
+      iwalletSuinsName: envelope.iwalletSuinsName || '',
+      agentCallName: envelope.agentCallName || '',
+      agentPronunciation: envelope.agentPronunciation || '',
+      gasStationTxDigest: envelope.gasStationTxDigest || '',
+    });
+    if (metadataPayload !== lastSyncedProfileMetadataPayload) {
+      lastSyncedProfileMetadataPayload = metadataPayload;
+      backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: metadataPayload,
+      })
+        .then((res) => {
+          if (!res.ok) {
+            lastSyncedProfileMetadataPayload = '';
+          }
+        })
+        .catch(() => {
+          lastSyncedProfileMetadataPayload = '';
+        });
+    }
   }
 }
 
 export function clearGoogleSession(): void {
   if (typeof window === 'undefined') return;
+  lastSyncedProfileMetadataPayload = '';
   const activeKey = normalizeProfileUserKey(
     getStoredBackendSessionUser()?.gmail || window.sessionStorage.getItem(ACTIVE_USER_SESSION_KEY)
   );
@@ -1434,6 +1435,34 @@ export async function executePendingZkIntent(proof: {
   return data;
 }
 
+export async function executePendingZkBundle(bundle: {
+  bundleToken: string;
+  proofs: Array<{
+    legIndex: number;
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  }>;
+}): Promise<{
+  ok: boolean;
+  action: string;
+  bundleId?: string;
+  result: any;
+  receipt: any;
+  error?: string;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/zk/execute-bundle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(bundle),
+  });
+  const data = await parseApiJsonResponse(res, 'Atomic ZK PTB bundle execution');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to execute atomic cross-agent ZK PTB bundle');
+  }
+  return data;
+}
+
 export interface VaultHoldingSummary {
   coinType: string;
   symbol: string;
@@ -1493,6 +1522,170 @@ export async function fetchAccountHoldings(): Promise<{
   const data = await parseApiJsonResponse(res, 'vault holdings');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to inspect live Agent vault holdings on Sui Testnet');
+  }
+  return data;
+}
+
+export interface ResolvedTransferRecipientApiResponse {
+  ok: boolean;
+  query?: string;
+  matchedAlias?: string | null;
+  status:
+    | 'empty'
+    | 'platform_exact'
+    | 'platform_fuzzy'
+    | 'external_suins'
+    | 'address'
+    | 'invalid_address'
+    | 'not_found';
+  recipientType?:
+    | 'platform_suins'
+    | 'platform_fuzzy'
+    | 'platform_vault_address'
+    | 'external_suins'
+    | 'external_address';
+  isExternal?: boolean;
+  isIWalletVault?: boolean;
+  label?: string;
+  handle?: string;
+  domain?: string;
+  targetAddress?: string;
+  shortAddress?: string;
+  displayLabel?: string;
+  candidateDomain?: string;
+  reason?: string;
+  message?: string;
+  suggestions?: Array<{
+    name: string;
+    label: string;
+    address: string | null;
+    spelled?: { spelledDash: string; spelledSpeech: string };
+  }>;
+}
+
+export interface PreparedOwnerDirectSend {
+  identityId: string;
+  passkeyAddress: string;
+  recipientAddress: string;
+  recipientDisplay: string;
+  recipientDomain?: string | null;
+  recipientType: string;
+  isExternal: boolean;
+  shortAddress: string;
+  coinType: string;
+  symbol: string;
+  decimals: number;
+  amountRaw: string;
+  amountFormatted: string;
+  remainingRaw: string;
+  remainingFormatted: string;
+  sendTicket: string;
+  txBytesBase64: string;
+}
+
+export interface PendingOwnerSendState {
+  mode: 'prepared' | 'budget_exceeded_offer';
+  sendTicket?: string;
+  txBytesBase64?: string;
+  identityId?: string;
+  passkeyAddress?: string;
+  recipientAddress: string;
+  recipientDisplay?: string;
+  recipientDomain?: string | null;
+  recipientType?: string;
+  isExternal?: boolean;
+  shortAddress?: string;
+  symbol: string;
+  coinType?: string;
+  amountRaw?: string;
+  amountFormatted?: string;
+  amount?: string;
+  remainingFormatted?: string;
+}
+
+export async function resolveTransferRecipientApi(
+  query: string
+): Promise<ResolvedTransferRecipientApiResponse> {
+  const res = await backendFetch(
+    `${getBackendBaseUrl()}/api/account/resolve-recipient?q=${encodeURIComponent(query)}`,
+    { method: 'GET' }
+  );
+  const data = await parseApiJsonResponse(res, 'resolve transfer recipient');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to resolve recipient');
+  }
+  return data;
+}
+
+export async function submitVaultZkSend(params: {
+  recipientAddress: string;
+  asset: string;
+  amount?: string | number;
+  amountRaw?: string;
+}): Promise<{
+  ok: boolean;
+  status: string;
+  result?: any;
+  receipt?: any;
+  pendingZkIntent?: any;
+  message?: string;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/zk-send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'send assets via ZK proof');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to send assets');
+  }
+  return data;
+}
+
+export async function prepareOwnerDirectSend(params: {
+  recipientAddress: string;
+  asset: string;
+  amount?: string | number;
+  amountRaw?: string;
+  sendAll?: boolean;
+}): Promise<PreparedOwnerDirectSend> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/owner-send/prepare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare Passkey direct send');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to prepare Passkey direct send');
+  }
+  return data;
+}
+
+export async function executeOwnerDirectSend(params: {
+  sendTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}): Promise<{
+  digest: string;
+  suiscanUrl: string;
+  recipientAddress: string;
+  recipientDisplay: string;
+  recipientDomain?: string | null;
+  recipientType: string;
+  isExternal: boolean;
+  symbol: string;
+  amountFormatted: string;
+  remainingHoldings: VaultHoldingSummary[];
+  receipt: any;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/owner-send/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute Passkey direct send');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to execute Passkey direct send');
   }
   return data;
 }

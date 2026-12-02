@@ -1,0 +1,1738 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import {
+  getNftTemplateDescriptor,
+  type CustomFieldMoveType,
+  type NftCustomFieldSpec,
+  type NftTemplateKind,
+} from './nft-template-registry.js';
+
+const execFileAsync = promisify(execFile);
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const MOVE_RESERVED_KEYWORDS = new Set([
+  'abort',
+  'acquires',
+  'as',
+  'break',
+  'const',
+  'continue',
+  'copy',
+  'drop',
+  'else',
+  'entry',
+  'enum',
+  'false',
+  'for',
+  'friend',
+  'fun',
+  'has',
+  'if',
+  'invariant',
+  'key',
+  'let',
+  'loop',
+  'macro',
+  'match',
+  'module',
+  'move',
+  'mut',
+  'native',
+  'package',
+  'phantom',
+  'public',
+  'return',
+  'self',
+  'Self',
+  'spec',
+  'store',
+  'struct',
+  'true',
+  'type',
+  'use',
+  'while',
+  'vector',
+  'option',
+  'string',
+  'address',
+  'bool',
+  'u8',
+  'u16',
+  'u32',
+  'u64',
+  'u128',
+  'u256',
+]);
+
+const CORE_NFT_FIELD_NAMES = new Set([
+  'id',
+  'collection_id',
+  'collection_name',
+  'edition',
+  'name',
+  'description',
+  'image_url',
+  'project_url',
+  'creator',
+  'tier',
+  'attributes',
+  'metadata_frozen',
+]);
+
+const RESERVED_STRUCT_NAMES = new Set([
+  'NftCollection',
+  'CollectionAdminCap',
+  'AccessorySlot',
+  'NftAccessory',
+  'CollectionCreatedEvent',
+  'CollectionUpdatedEvent',
+  'NftMintedEvent',
+  'NftMutatedEvent',
+  'NftAccessoryEvent',
+  'NftBurnedEvent',
+  'RoyaltyDepositedEvent',
+  'ProceedsWithdrawnEvent',
+  'CustomDomainEvent',
+  'Rule',
+  'Config',
+]);
+
+const MAX_CUSTOM_FIELDS = 16;
+const MAX_CONCURRENT_COMPILES = 2;
+const COMPILE_TIMEOUT_MS = 45_000;
+const COMPILE_CACHE_MAX_ENTRIES = 32;
+
+/**
+ * Collection settings baked into the contract so the whole launch (TransferPolicy + royalty &
+ * kiosk-lock rules + NftCollection) runs inside the package's `init` during publish. This makes a
+ * collection launch ONE atomic PTB, since Sui forbids calling a package published in the same tx.
+ */
+export interface NftLaunchInitConfig {
+  creator: string;
+  name: string;
+  symbol: string;
+  description: string;
+  imageUrl: string;
+  bannerUrl: string;
+  maxSupply: number | bigint;
+  mintPriceMist: number | bigint | string;
+  royaltyBps: number;
+  lockInKioskDefault: boolean;
+  mutableMetadata: boolean;
+}
+
+export const NFT_LAUNCH_MODULE_NAME = 'iw_launch';
+
+export interface NftTemplateCompileRequest {
+  name: string;
+  symbol?: string;
+  templateKind?: NftTemplateKind;
+  moduleName?: string;
+  structName?: string;
+  transferable?: boolean;
+  customFields?: NftCustomFieldSpec[];
+  customEvents?: string[];
+  templateConfig?: Record<string, unknown>;
+  /** When set, setup runs in the package `init` (single-PTB launch). */
+  launchConfig?: NftLaunchInitConfig;
+}
+
+export interface RenderedNftContract {
+  templateKind: NftTemplateKind;
+  packageName: string;
+  moduleName: string;
+  otwName: string;
+  structName: string;
+  transferable: boolean;
+  customFields: NftCustomFieldSpec[];
+  moveToml: string;
+  mainMoveSource: string;
+  royaltyRuleSource: string | null;
+  kioskLockRuleSource: string | null;
+  launchModuleSource: string | null;
+  sourceSha256: string;
+  manifest: NftContractManifest;
+}
+
+export interface NftContractManifest {
+  schemaVersion: '2.0';
+  templateKind: NftTemplateKind;
+  packageName: string;
+  moduleName: string;
+  structName: string;
+  transferable: boolean;
+  displayV2Fields: string[];
+  customFields: NftCustomFieldSpec[];
+  supportedActions: string[];
+  emittedEvents: string[];
+  sourceSha256: string;
+  /** True when TransferPolicy, rules and NftCollection are created by the package `init`. */
+  initLaunch?: boolean;
+}
+
+export interface CompiledNftContract extends RenderedNftContract {
+  modules: string[];
+  dependencies: string[];
+  compileDurationMs: number;
+  cacheHit: boolean;
+}
+
+/**
+ * Converts any UTF-8 string into an injection-immune Move 2024 hex byte literal expression:
+ *   `"hello \"world\""` -> `string::utf8(x"68656c6c6f2022776f726c6422")`
+ * Eliminates 100% of Move string-literal quote, escape, and newline injection attacks.
+ */
+export function toMoveHexStringExpr(value: string): string {
+  const hex = Buffer.from(String(value ?? ''), 'utf8').toString('hex');
+  return `string::utf8(x"${hex}")`;
+}
+
+export function sanitizeMoveModuleName(raw: string, fallbackPrefix = 'nft_coll'): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+/, '')
+    .replace(/_+$/, '')
+    .slice(0, 32);
+  let candidate = cleaned || fallbackPrefix;
+  if (!/^[a-z]/.test(candidate)) {
+    candidate = `c_${candidate}`.slice(0, 34);
+  }
+  if (MOVE_RESERVED_KEYWORDS.has(candidate) || candidate === 'royalty_rule' || candidate === 'kiosk_lock_rule') {
+    candidate = `${candidate}_nft`.slice(0, 36);
+  }
+  return candidate;
+}
+
+export function assertValidMoveModuleName(name: string): string {
+  const trimmed = String(name || '').trim();
+  if (!/^[a-z][a-z0-9_]{1,36}$/.test(trimmed)) {
+    throw new Error(
+      `INVALID_MOVE_IDENTIFIER: moduleName "${trimmed}" must match ^[a-z][a-z0-9_]{1,36}$.`
+    );
+  }
+  if (
+    MOVE_RESERVED_KEYWORDS.has(trimmed) ||
+    trimmed === 'royalty_rule' ||
+    trimmed === 'kiosk_lock_rule'
+  ) {
+    throw new Error(
+      `INVALID_MOVE_IDENTIFIER: moduleName "${trimmed}" is a reserved Move keyword or rule module name.`
+    );
+  }
+  return trimmed;
+}
+
+export function sanitizeMoveStructName(raw: string, fallbackSuffix = 'Nft'): string {
+  const tokens = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  let pascal = tokens
+    .map((t) => t.charAt(0).toUpperCase() + t.slice(1).toLowerCase())
+    .join('')
+    .slice(0, 28);
+  if (!pascal || !/^[A-Z]/.test(pascal)) {
+    pascal = `IWallet${fallbackSuffix}`;
+  }
+  if (RESERVED_STRUCT_NAMES.has(pascal)) {
+    pascal = `${pascal}${fallbackSuffix}`.slice(0, 34);
+  }
+  return pascal;
+}
+
+export function assertValidMoveStructName(name: string, otwName: string): string {
+  const trimmed = String(name || '').trim();
+  if (!/^[A-Z][A-Za-z0-9]{1,36}$/.test(trimmed)) {
+    throw new Error(
+      `INVALID_MOVE_IDENTIFIER: structName "${trimmed}" must be PascalCase matching ^[A-Z][A-Za-z0-9]{1,36}$.`
+    );
+  }
+  if (
+    trimmed === otwName ||
+    RESERVED_STRUCT_NAMES.has(trimmed) ||
+    MOVE_RESERVED_KEYWORDS.has(trimmed.toLowerCase())
+  ) {
+    throw new Error(
+      `INVALID_MOVE_IDENTIFIER: structName "${trimmed}" collides with OTW or reserved Move struct.`
+    );
+  }
+  return trimmed;
+}
+
+export function validateCustomFields(fields: NftCustomFieldSpec[] | undefined): NftCustomFieldSpec[] {
+  if (!Array.isArray(fields) || fields.length === 0) return [];
+  if (fields.length > MAX_CUSTOM_FIELDS) {
+    throw new Error(
+      `INVALID_MOVE_IDENTIFIER: At most ${MAX_CUSTOM_FIELDS} custom fields are allowed per NFT contract.`
+    );
+  }
+  const seen = new Set<string>();
+  const validTypes = new Set<CustomFieldMoveType>(['string', 'u64', 'bool', 'address']);
+  const out: NftCustomFieldSpec[] = [];
+
+  for (const raw of fields) {
+    const fname = String(raw?.name || '').trim();
+    if (!/^[a-z][a-z0-9_]{1,30}$/.test(fname)) {
+      throw new Error(
+        `INVALID_MOVE_IDENTIFIER: Custom field name "${fname}" must match ^[a-z][a-z0-9_]{1,30}$.`
+      );
+    }
+    if (
+      MOVE_RESERVED_KEYWORDS.has(fname) ||
+      CORE_NFT_FIELD_NAMES.has(fname) ||
+      seen.has(fname)
+    ) {
+      throw new Error(
+        `INVALID_MOVE_IDENTIFIER: Custom field "${fname}" is reserved or duplicated.`
+      );
+    }
+    const ftype = String(raw?.type || 'string').trim().toLowerCase() as CustomFieldMoveType;
+    if (!validTypes.has(ftype)) {
+      throw new Error(
+        `INVALID_MOVE_IDENTIFIER: Custom field "${fname}" has unsupported Move type "${ftype}". Use string, u64, bool, or address.`
+      );
+    }
+    seen.add(fname);
+    out.push({
+      name: fname,
+      type: ftype,
+      label: String(raw.label || fname).trim().slice(0, 48),
+      defaultValue: raw.defaultValue,
+      mutable: raw.mutable !== false,
+      includeInDisplay: raw.includeInDisplay !== false,
+    });
+  }
+  return out;
+}
+
+function moveTypeForField(t: CustomFieldMoveType): string {
+  switch (t) {
+    case 'string':
+      return 'String';
+    case 'u64':
+      return 'u64';
+    case 'bool':
+      return 'bool';
+    case 'address':
+      return 'address';
+  }
+}
+
+function moveDefaultExprForField(f: NftCustomFieldSpec): string {
+  switch (f.type) {
+    case 'string':
+      return toMoveHexStringExpr(String(f.defaultValue ?? ''));
+    case 'u64': {
+      const n = Math.max(0, Math.floor(Number(f.defaultValue ?? 0)));
+      return `${Number.isFinite(n) ? n : 0}u64`;
+    }
+    case 'bool':
+      return f.defaultValue === true || f.defaultValue === 'true' ? 'true' : 'false';
+    case 'address': {
+      const raw = String(f.defaultValue ?? '@0x0').trim();
+      const hex = raw.replace(/^@/, '').replace(/^0x/i, '');
+      return /^[0-9a-fA-F]{1,64}$/.test(hex) ? `@0x${hex.toLowerCase()}` : '@0x0';
+    }
+  }
+}
+
+function buildArchetypeMethods(
+  templateKind: NftTemplateKind,
+  structName: string,
+  customFields: NftCustomFieldSpec[]
+): { events: string; methods: string; extraErrors: string } {
+  if (templateKind === 'event_ticket') {
+    return {
+      extraErrors: `const EAlreadyCheckedIn: u64 = 30;\nconst EAlreadyRedeemed: u64 = 31;`,
+      events: `
+public struct TicketCheckedInEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    checked_in_at_ms: u64,
+}
+
+public struct TicketRedeemedEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    redeemed_at_ms: u64,
+}
+
+public struct SeatUpdatedEvent has copy, drop {
+    nft_id: ID,
+    seat_section: String,
+    seat_number: String,
+}`,
+      methods: `
+public fun check_in_ticket(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    timestamp_ms: u64,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.checked_in, EAlreadyCheckedIn);
+    nft.checked_in = true;
+    event::emit(TicketCheckedInEvent {
+        nft_id: object::id(nft),
+        collection_id: nft.collection_id,
+        checked_in_at_ms: timestamp_ms,
+    });
+}
+
+public fun redeem_ticket(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    timestamp_ms: u64,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(nft.redeemed_at_ms == 0, EAlreadyRedeemed);
+    nft.checked_in = true;
+    nft.redeemed_at_ms = timestamp_ms;
+    event::emit(TicketRedeemedEvent {
+        nft_id: object::id(nft),
+        collection_id: nft.collection_id,
+        redeemed_at_ms: timestamp_ms,
+    });
+}
+
+public fun update_seat(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    seat_section: String,
+    seat_number: String,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    nft.seat_section = seat_section;
+    nft.seat_number = seat_number;
+    event::emit(SeatUpdatedEvent {
+        nft_id: object::id(nft),
+        seat_section: nft.seat_section,
+        seat_number: nft.seat_number,
+    });
+}`,
+    };
+  }
+
+  if (templateKind === 'membership_pass') {
+    return {
+      extraErrors: '',
+      events: `
+public struct PassRenewedEvent has copy, drop {
+    nft_id: ID,
+    expires_at_ms: u64,
+}
+
+public struct PassUpgradedEvent has copy, drop {
+    nft_id: ID,
+    membership_tier: String,
+    perks: String,
+}
+
+public struct PointsAwardedEvent has copy, drop {
+    nft_id: ID,
+    points_added: u64,
+    total_points: u64,
+}
+
+public struct PassStatusChangedEvent has copy, drop {
+    nft_id: ID,
+    active: bool,
+}`,
+      methods: `
+public fun renew_pass(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    new_expires_at_ms: u64,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    nft.expires_at_ms = new_expires_at_ms;
+    nft.active = true;
+    event::emit(PassRenewedEvent {
+        nft_id: object::id(nft),
+        expires_at_ms: new_expires_at_ms,
+    });
+}
+
+public fun upgrade_tier(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    new_tier: String,
+    new_perks: String,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    nft.membership_tier = new_tier;
+    nft.tier = nft.membership_tier;
+    nft.perks = new_perks;
+    event::emit(PassUpgradedEvent {
+        nft_id: object::id(nft),
+        membership_tier: nft.membership_tier,
+        perks: nft.perks,
+    });
+}
+
+public fun award_points(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    points_delta: u64,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    nft.points = nft.points + points_delta;
+    event::emit(PointsAwardedEvent {
+        nft_id: object::id(nft),
+        points_added: points_delta,
+        total_points: nft.points,
+    });
+}
+
+public fun set_pass_active(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    active: bool,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    nft.active = active;
+    event::emit(PassStatusChangedEvent {
+        nft_id: object::id(nft),
+        active,
+    });
+}`,
+    };
+  }
+
+  if (templateKind === 'gaming_asset') {
+    return {
+      extraErrors: '',
+      events: `
+public struct AssetLeveledUpEvent has copy, drop {
+    nft_id: ID,
+    new_level: u64,
+    new_power: u64,
+}
+
+public struct XpGrantedEvent has copy, drop {
+    nft_id: ID,
+    xp_added: u64,
+    total_xp: u64,
+}
+
+public struct StatsUpdatedEvent has copy, drop {
+    nft_id: ID,
+    power: u64,
+    rarity: String,
+    class_name: String,
+}`,
+      methods: `
+public fun level_up(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    levels_gained: u64,
+    power_gain: u64,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    nft.level = nft.level + levels_gained;
+    nft.power = nft.power + power_gain;
+    event::emit(AssetLeveledUpEvent {
+        nft_id: object::id(nft),
+        new_level: nft.level,
+        new_power: nft.power,
+    });
+}
+
+public fun grant_xp(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    xp_amount: u64,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    nft.xp = nft.xp + xp_amount;
+    event::emit(XpGrantedEvent {
+        nft_id: object::id(nft),
+        xp_added: xp_amount,
+        total_xp: nft.xp,
+    });
+}
+
+public fun update_combat_stats(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    power: u64,
+    rarity: String,
+    class_name: String,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    nft.power = power;
+    nft.rarity = rarity;
+    nft.class_name = class_name;
+    event::emit(StatsUpdatedEvent {
+        nft_id: object::id(nft),
+        power: nft.power,
+        rarity: nft.rarity,
+        class_name: nft.class_name,
+    });
+}`,
+    };
+  }
+
+  if (templateKind === 'soulbound_badge') {
+    return {
+      extraErrors: '',
+      events: `
+public struct CredentialRevokedEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    reason: String,
+}`,
+      methods: `
+public fun revoke_credential(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    cap: &CollectionAdminCap,
+    reason: String,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    nft.revoked = true;
+    nft.issuer_note = reason;
+    event::emit(CredentialRevokedEvent {
+        nft_id: object::id(nft),
+        collection_id: nft.collection_id,
+        reason: nft.issuer_note,
+    });
+}`,
+    };
+  }
+
+  // Custom or Collectible: generate typed field setters for mutable custom fields!
+  const setters = customFields
+    .filter((f) => f.mutable !== false)
+    .map(
+      (f) => `
+public fun set_field_${f.name}(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    value: ${moveTypeForField(f.type)},
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    nft.${f.name} = value;
+}`
+    )
+    .join('\n');
+
+  return {
+    extraErrors: '',
+    events: '',
+    methods: setters,
+  };
+}
+
+/**
+ * Pure deterministic Move 2024 source renderer for ALL 6 NFT archetypes + custom schemas.
+ * Generates Sui 1.85 Display V2 (`0xd`), per-type TransferPolicy<T> (when transferable),
+ * royalty_rule, kiosk_lock_rule, and injection-safe hex byte literals.
+ */
+export function renderNftContractFromTemplate(
+  req: NftTemplateCompileRequest
+): RenderedNftContract {
+  const descriptor = getNftTemplateDescriptor(req.templateKind || 'collectible_pfp');
+  const templateKind = descriptor.kind;
+
+  const moduleName = req.moduleName
+    ? assertValidMoveModuleName(req.moduleName)
+    : sanitizeMoveModuleName(req.symbol || req.name || templateKind);
+  const packageName = moduleName;
+  const otwName = moduleName.toUpperCase();
+
+  const structName = req.structName
+    ? assertValidMoveStructName(req.structName, otwName)
+    : sanitizeMoveStructName(
+        req.name || descriptor.defaultStructSuffix,
+        descriptor.defaultStructSuffix
+      );
+  assertValidMoveStructName(structName, otwName);
+
+  const transferable =
+    templateKind === 'soulbound_badge'
+      ? false
+      : req.transferable !== undefined
+        ? Boolean(req.transferable)
+        : descriptor.defaultTransferable;
+
+  // Merge template built-in fields + optional user custom fields (deduped)
+  const mergedFieldsRaw: NftCustomFieldSpec[] = [
+    ...descriptor.builtInFields.map((f) => {
+      const override = req.templateConfig?.[f.name];
+      return override !== undefined ? { ...f, defaultValue: override as any } : { ...f };
+    }),
+    ...(req.customFields || []).filter(
+      (cf) => !descriptor.builtInFields.some((bf) => bf.name === cf.name)
+    ),
+  ];
+  const customFields = validateCustomFields(mergedFieldsRaw);
+
+  const structAbilities = transferable ? 'has key, store' : 'has key';
+  const extraStructFieldDecls = customFields
+    .map((f) => `    ${f.name}: ${moveTypeForField(f.type)},`)
+    .join('\n');
+  const extraStructFieldInits = customFields
+    .map((f) => `        ${f.name}: ${moveDefaultExprForField(f)},`)
+    .join('\n');
+  const extraStructFieldUnpacks = customFields
+    .map((f) => `        ${f.name}: _,`)
+    .join('\n');
+
+  const displayLines: string[] = [
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('name')}, ${toMoveHexStringExpr('{name}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('description')}, ${toMoveHexStringExpr('{description}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('image_url')}, ${toMoveHexStringExpr('{image_url}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('project_url')}, ${toMoveHexStringExpr('{project_url}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('creator')}, ${toMoveHexStringExpr('{creator}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('collection')}, ${toMoveHexStringExpr('{collection_name}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('edition')}, ${toMoveHexStringExpr('#{edition}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('tier')}, ${toMoveHexStringExpr('{tier}')});`,
+  ];
+  const displayFieldNames = [
+    'name',
+    'description',
+    'image_url',
+    'project_url',
+    'creator',
+    'collection',
+    'edition',
+    'tier',
+  ];
+  for (const f of customFields) {
+    if (f.includeInDisplay === false) continue;
+    displayFieldNames.push(f.name);
+    displayLines.push(
+      `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr(f.name)}, ${toMoveHexStringExpr(`{${f.name}}`)});`
+    );
+  }
+
+  const archetypeExtra = buildArchetypeMethods(templateKind, structName, customFields);
+
+  const policyImport = transferable ? `use sui::transfer_policy;\n` : '';
+  const hasInitLaunch = Boolean(req.launchConfig);
+  if (hasInitLaunch && moduleName === NFT_LAUNCH_MODULE_NAME) {
+    throw new Error(
+      `INVALID_MOVE_IDENTIFIER: module name "${moduleName}" is reserved for the launch initializer.`
+    );
+  }
+  const policyInit = transferable
+    ? `    let (policy, policy_cap) = transfer_policy::new<${structName}>(&publisher, ctx);
+    transfer::public_share_object(policy);
+    transfer::public_transfer(policy_cap, ctx.sender());`
+    : '';
+  // With a single-PTB launch, the Publisher / TransferPolicy / NftCollection are created by the
+  // dedicated `iw_launch` module init instead (it can import the rule modules without a cycle).
+  const mainInitBlock = hasInitLaunch
+    ? ''
+    : `fun init(otw: ${otwName}, ctx: &mut TxContext) {
+    let publisher = package::claim(otw, ctx);
+${policyInit}
+    transfer::public_transfer(publisher, ctx.sender());
+}`;
+
+  const soulboundMintHelper = !transferable
+    ? `
+/// Soulbound direct mint to recipient (omits \`store\`, so only this module can transfer on mint).
+public fun mint_soulbound_to(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    recipient: address,
+    name: String,
+    description: String,
+    image_url: String,
+    project_url: String,
+    tier: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    ctx: &mut TxContext,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    let mut nft = mint_internal(collection, name, description, image_url, project_url, tier, attr_keys, attr_values, ctx);
+    ${customFields.some((f) => f.name === 'recipient' && f.type === 'address') ? 'nft.recipient = recipient;' : ''}
+    transfer::transfer(nft, recipient);
+}`
+    : '';
+
+  const mainMoveSource = `#[allow(lint(self_transfer, share_owned), unused_const, unused_use)]
+module ${packageName}::${moduleName};
+
+use std::string::{Self, String};
+use sui::balance::{Self, Balance};
+use sui::coin::{Self, Coin};
+use sui::display_registry::{Self, DisplayRegistry};
+use sui::dynamic_object_field as dof;
+use sui::event;
+use sui::package::{Self, Publisher};
+use sui::sui::SUI;
+${policyImport}use sui::vec_map::{Self, VecMap};
+
+// ── Errors ──
+const ENotCollectionAdmin: u64 = 1;
+const EMaxSupplyReached: u64 = 2;
+const EMintPaused: u64 = 3;
+const EInsufficientPayment: u64 = 4;
+const ERoyaltyTooHigh: u64 = 5;
+const EMetadataImmutable: u64 = 6;
+const ECollectionMismatch: u64 = 7;
+const EAttributeLengthMismatch: u64 = 8;
+const EAccessorySlotOccupied: u64 = 9;
+const EAccessorySlotMissing: u64 = 10;
+const EInvalidMaxSupply: u64 = 11;
+const EInsufficientProceeds: u64 = 12;
+${archetypeExtra.extraErrors}
+
+const MAX_ROYALTY_BPS: u16 = 2500;
+
+/// One-Time Witness for claiming Publisher, Display V2, and TransferPolicy<${structName}>.
+public struct ${otwName} has drop {}
+
+public struct AccessorySlot has copy, drop, store {
+    slot: String,
+}
+
+public struct NftCollection has key, store {
+    id: UID,
+    creator: address,
+    name: String,
+    symbol: String,
+    description: String,
+    image_url: String,
+    banner_url: String,
+    max_supply: u64,
+    minted_count: u64,
+    mint_price_mist: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mutable_metadata: bool,
+    mint_paused: bool,
+    royalty_balance: Balance<SUI>,
+}
+
+public struct CollectionAdminCap has key, store {
+    id: UID,
+    collection_id: ID,
+}
+
+public struct ${structName} ${structAbilities} {
+    id: UID,
+    collection_id: ID,
+    collection_name: String,
+    edition: u64,
+    name: String,
+    description: String,
+    image_url: String,
+    project_url: String,
+    creator: address,
+    tier: String,
+    attributes: VecMap<String, String>,
+    metadata_frozen: bool,
+${extraStructFieldDecls}
+}
+
+public struct NftAccessory has key, store {
+    id: UID,
+    slot: String,
+    name: String,
+    image_url: String,
+    bonus: String,
+}
+
+// ── Events ──
+public struct CollectionCreatedEvent has copy, drop {
+    collection_id: ID,
+    creator: address,
+    name: String,
+    symbol: String,
+    max_supply: u64,
+    mint_price_mist: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mutable_metadata: bool,
+}
+
+public struct CollectionUpdatedEvent has copy, drop {
+    collection_id: ID,
+    mint_price_mist: u64,
+    max_supply: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mint_paused: bool,
+}
+
+public struct NftMintedEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    edition: u64,
+    name: String,
+    creator: address,
+    minted_by: address,
+}
+
+public struct NftMutatedEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    name: String,
+    tier: String,
+    metadata_frozen: bool,
+}
+
+public struct NftAccessoryEvent has copy, drop {
+    nft_id: ID,
+    slot: String,
+    accessory_name: String,
+    attached: bool,
+}
+
+public struct NftBurnedEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    edition: u64,
+}
+
+public struct RoyaltyDepositedEvent has copy, drop {
+    collection_id: ID,
+    amount_mist: u64,
+}
+
+public struct ProceedsWithdrawnEvent has copy, drop {
+    collection_id: ID,
+    creator: address,
+    amount_mist: u64,
+}
+
+public struct CustomDomainEvent has copy, drop {
+    nft_id: ID,
+    collection_id: ID,
+    event_kind: String,
+    payload: String,
+}
+${archetypeExtra.events}
+
+${mainInitBlock}
+
+/// Registers Sui Display V2 metadata template against the system DisplayRegistry (0xd).
+public fun setup_display_v2(
+    registry: &mut DisplayRegistry,
+    publisher: &mut Publisher,
+    ctx: &mut TxContext,
+) {
+    let (mut disp, cap) = display_registry::new_with_publisher<${structName}>(registry, publisher, ctx);
+${displayLines.join('\n')}
+    display_registry::share(disp);
+    transfer::public_transfer(cap, ctx.sender());
+}
+
+public fun create_collection(
+    creator: address,
+    name: String,
+    symbol: String,
+    description: String,
+    image_url: String,
+    banner_url: String,
+    max_supply: u64,
+    mint_price_mist: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mutable_metadata: bool,
+    ctx: &mut TxContext,
+): CollectionAdminCap {
+    assert!(royalty_bps <= MAX_ROYALTY_BPS, ERoyaltyTooHigh);
+    let collection = NftCollection {
+        id: object::new(ctx),
+        creator,
+        name,
+        symbol,
+        description,
+        image_url,
+        banner_url,
+        max_supply,
+        minted_count: 0,
+        mint_price_mist,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mutable_metadata,
+        mint_paused: false,
+        royalty_balance: balance::zero<SUI>(),
+    };
+    let collection_id = object::id(&collection);
+    event::emit(CollectionCreatedEvent {
+        collection_id,
+        creator,
+        name: collection.name,
+        symbol: collection.symbol,
+        max_supply,
+        mint_price_mist,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mutable_metadata,
+    });
+    transfer::public_share_object(collection);
+    CollectionAdminCap {
+        id: object::new(ctx),
+        collection_id,
+    }
+}
+
+public fun update_collection(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    description: String,
+    image_url: String,
+    banner_url: String,
+    max_supply: u64,
+    mint_price_mist: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mint_paused: bool,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    assert!(royalty_bps <= MAX_ROYALTY_BPS, ERoyaltyTooHigh);
+    assert!(max_supply == 0 || max_supply >= collection.minted_count, EInvalidMaxSupply);
+    collection.description = description;
+    collection.image_url = image_url;
+    collection.banner_url = banner_url;
+    collection.max_supply = max_supply;
+    collection.mint_price_mist = mint_price_mist;
+    collection.royalty_bps = royalty_bps;
+    collection.lock_in_kiosk_default = lock_in_kiosk_default;
+    collection.mint_paused = mint_paused;
+    event::emit(CollectionUpdatedEvent {
+        collection_id: object::id(collection),
+        mint_price_mist,
+        max_supply,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mint_paused,
+    });
+}
+
+fun mint_internal(
+    collection: &mut NftCollection,
+    name: String,
+    description: String,
+    image_url: String,
+    project_url: String,
+    tier: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    ctx: &mut TxContext,
+): ${structName} {
+    assert!(collection.max_supply == 0 || collection.minted_count < collection.max_supply, EMaxSupplyReached);
+    assert!(attr_keys.length() == attr_values.length(), EAttributeLengthMismatch);
+    collection.minted_count = collection.minted_count + 1;
+    let edition = collection.minted_count;
+
+    let mut attributes = vec_map::empty<String, String>();
+    let mut i = 0;
+    let len = attr_keys.length();
+    while (i < len) {
+        let k = *attr_keys.borrow(i);
+        let v = *attr_values.borrow(i);
+        if (attributes.contains(&k)) {
+            let slot = attributes.get_mut(&k);
+            *slot = v;
+        } else {
+            attributes.insert(k, v);
+        };
+        i = i + 1;
+    };
+
+    let nft = ${structName} {
+        id: object::new(ctx),
+        collection_id: object::id(collection),
+        collection_name: collection.name,
+        edition,
+        name,
+        description,
+        image_url,
+        project_url,
+        creator: collection.creator,
+        tier,
+        attributes,
+        metadata_frozen: !collection.mutable_metadata,
+${extraStructFieldInits}
+    };
+
+    event::emit(NftMintedEvent {
+        nft_id: object::id(&nft),
+        collection_id: object::id(collection),
+        edition,
+        name: nft.name,
+        creator: collection.creator,
+        minted_by: ctx.sender(),
+    });
+    nft
+}
+
+public fun mint_nft(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    name: String,
+    description: String,
+    image_url: String,
+    project_url: String,
+    tier: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    ctx: &mut TxContext,
+): ${structName} {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    mint_internal(collection, name, description, image_url, project_url, tier, attr_keys, attr_values, ctx)
+}
+
+public fun mint_public(
+    collection: &mut NftCollection,
+    name: String,
+    description: String,
+    image_url: String,
+    project_url: String,
+    tier: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    payment: Coin<SUI>,
+    ctx: &mut TxContext,
+): ${structName} {
+    assert!(!collection.mint_paused, EMintPaused);
+    assert!(payment.value() >= collection.mint_price_mist, EInsufficientPayment);
+    let paid = payment.value();
+    if (paid > 0) {
+        balance::join(&mut collection.royalty_balance, coin::into_balance(payment));
+    } else {
+        payment.destroy_zero();
+    };
+    mint_internal(collection, name, description, image_url, project_url, tier, attr_keys, attr_values, ctx)
+}
+${soulboundMintHelper}
+
+public fun mutate_metadata(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    new_name: String,
+    new_description: String,
+    new_image_url: String,
+    new_tier: String,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    nft.name = new_name;
+    nft.description = new_description;
+    nft.image_url = new_image_url;
+    nft.tier = new_tier;
+    event::emit(NftMutatedEvent {
+        nft_id: object::id(nft),
+        collection_id: nft.collection_id,
+        name: nft.name,
+        tier: nft.tier,
+        metadata_frozen: nft.metadata_frozen,
+    });
+}
+
+public fun set_attribute(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    key: String,
+    value: String,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    if (nft.attributes.contains(&key)) {
+        let existing = nft.attributes.get_mut(&key);
+        *existing = value;
+    } else {
+        nft.attributes.insert(key, value);
+    };
+}
+
+public fun remove_attribute(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    key: String,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    if (nft.attributes.contains(&key)) {
+        let (_, _) = nft.attributes.remove(&key);
+    };
+}
+
+public fun attach_accessory(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    slot: String,
+    name: String,
+    image_url: String,
+    bonus: String,
+    ctx: &mut TxContext,
+) {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    let key = AccessorySlot { slot };
+    assert!(!dof::exists(&nft.id, key), EAccessorySlotOccupied);
+    let acc = NftAccessory { id: object::new(ctx), slot, name, image_url, bonus };
+    event::emit(NftAccessoryEvent {
+        nft_id: object::id(nft),
+        slot: acc.slot,
+        accessory_name: acc.name,
+        attached: true,
+    });
+    dof::add(&mut nft.id, key, acc);
+}
+
+public fun detach_accessory(
+    nft: &mut ${structName},
+    collection: &NftCollection,
+    slot: String,
+): NftAccessory {
+    assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
+    assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
+    let key = AccessorySlot { slot };
+    assert!(dof::exists(&nft.id, key), EAccessorySlotMissing);
+    let acc: NftAccessory = dof::remove(&mut nft.id, key);
+    event::emit(NftAccessoryEvent {
+        nft_id: object::id(nft),
+        slot: acc.slot,
+        accessory_name: acc.name,
+        attached: false,
+    });
+    acc
+}
+
+public fun burn_accessory(acc: NftAccessory) {
+    let NftAccessory { id, slot: _, name: _, image_url: _, bonus: _ } = acc;
+    id.delete();
+}
+
+public fun freeze_metadata(nft: &mut ${structName}) {
+    nft.metadata_frozen = true;
+    event::emit(NftMutatedEvent {
+        nft_id: object::id(nft),
+        collection_id: nft.collection_id,
+        name: nft.name,
+        tier: nft.tier,
+        metadata_frozen: true,
+    });
+}
+
+public fun emit_custom_event(
+    nft: &${structName},
+    event_kind: String,
+    payload: String,
+) {
+    event::emit(CustomDomainEvent {
+        nft_id: object::id(nft),
+        collection_id: nft.collection_id,
+        event_kind,
+        payload,
+    });
+}
+${archetypeExtra.methods}
+
+public fun burn_nft(nft: ${structName}) {
+    let nft_id = object::id(&nft);
+    let ${structName} {
+        id,
+        collection_id,
+        collection_name: _,
+        edition,
+        name: _,
+        description: _,
+        image_url: _,
+        project_url: _,
+        creator: _,
+        tier: _,
+        attributes: _,
+        metadata_frozen: _,
+${extraStructFieldUnpacks}
+    } = nft;
+    event::emit(NftBurnedEvent { nft_id, collection_id, edition });
+    id.delete();
+}
+
+public(package) fun deposit_royalty(collection: &mut NftCollection, payment: Coin<SUI>) {
+    let amount_mist = payment.value();
+    if (amount_mist > 0) {
+        balance::join(&mut collection.royalty_balance, coin::into_balance(payment));
+        event::emit(RoyaltyDepositedEvent {
+            collection_id: object::id(collection),
+            amount_mist,
+        });
+    } else {
+        payment.destroy_zero();
+    };
+}
+
+public fun withdraw_collection_proceeds(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    amount: u64,
+    ctx: &mut TxContext,
+): Coin<SUI> {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    let avail = collection.royalty_balance.value();
+    let take_amt = if (amount == 0) { avail } else { amount };
+    assert!(take_amt > 0 && take_amt <= avail, EInsufficientProceeds);
+    let withdrawn = balance::split(&mut collection.royalty_balance, take_amt);
+    event::emit(ProceedsWithdrawnEvent {
+        collection_id: object::id(collection),
+        creator: collection.creator,
+        amount_mist: take_amt,
+    });
+    coin::from_balance(withdrawn, ctx)
+}
+
+public fun collection_id(nft: &${structName}): ID { nft.collection_id }
+public fun royalty_bps(collection: &NftCollection): u16 { collection.royalty_bps }
+public fun lock_in_kiosk_default(collection: &NftCollection): bool { collection.lock_in_kiosk_default }
+`;
+
+  const royaltyRuleSource = transferable
+    ? `module ${packageName}::royalty_rule;
+
+use sui::coin::Coin;
+use sui::sui::SUI;
+use sui::transfer_policy::{Self, TransferPolicy, TransferPolicyCap, TransferRequest};
+use ${packageName}::${moduleName}::{Self, ${structName}, NftCollection};
+
+const EInsufficientRoyalty: u64 = 100;
+const EItemMismatch: u64 = 101;
+const ECollectionMismatch: u64 = 102;
+
+public struct Rule has drop {}
+public struct Config has store, drop {}
+
+public fun add(
+    policy: &mut TransferPolicy<${structName}>,
+    cap: &TransferPolicyCap<${structName}>,
+) {
+    transfer_policy::add_rule(Rule {}, policy, cap, Config {});
+}
+
+public fun pay(
+    item: &${structName},
+    request: &mut TransferRequest<${structName}>,
+    collection: &mut NftCollection,
+    payment: Coin<SUI>,
+) {
+    assert!(object::id(item) == transfer_policy::item(request), EItemMismatch);
+    assert!(${moduleName}::collection_id(item) == object::id(collection), ECollectionMismatch);
+
+    let paid = transfer_policy::paid(request);
+    let bps = (${moduleName}::royalty_bps(collection) as u128);
+    let required = if (bps == 0 || paid == 0) {
+        0
+    } else {
+        (((paid as u128) * bps + 9_999) / 10_000) as u64
+    };
+
+    assert!(payment.value() >= required, EInsufficientRoyalty);
+    ${moduleName}::deposit_royalty(collection, payment);
+    transfer_policy::add_receipt(Rule {}, request);
+}
+`
+    : null;
+
+  const kioskLockRuleSource = transferable
+    ? `module ${packageName}::kiosk_lock_rule;
+
+use sui::kiosk::{Self, Kiosk, KioskOwnerCap};
+use sui::transfer_policy::{Self, TransferPolicy, TransferPolicyCap, TransferRequest};
+use ${packageName}::${moduleName}::{Self, ${structName}, NftCollection};
+
+const EItemNotInKiosk: u64 = 200;
+const EItemNotLocked: u64 = 201;
+const ECollectionMismatch: u64 = 202;
+
+public struct Rule has drop {}
+public struct Config has store, drop {}
+
+public fun add(
+    policy: &mut TransferPolicy<${structName}>,
+    cap: &TransferPolicyCap<${structName}>,
+) {
+    transfer_policy::add_rule(Rule {}, policy, cap, Config {});
+}
+
+public fun prove(
+    request: &mut TransferRequest<${structName}>,
+    collection: &NftCollection,
+    buyer_kiosk: &Kiosk,
+    buyer_cap: &KioskOwnerCap,
+) {
+    let item_id = transfer_policy::item(request);
+    assert!(kiosk::has_item_with_type<${structName}>(buyer_kiosk, item_id), EItemNotInKiosk);
+    let item_ref = kiosk::borrow<${structName}>(buyer_kiosk, buyer_cap, item_id);
+    assert!(${moduleName}::collection_id(item_ref) == object::id(collection), ECollectionMismatch);
+    if (${moduleName}::lock_in_kiosk_default(collection)) {
+        assert!(kiosk::is_locked(buyer_kiosk, item_id), EItemNotLocked);
+    };
+    transfer_policy::add_receipt(Rule {}, request);
+}
+`
+    : null;
+
+  const moveToml = `[package]
+name = "${packageName}"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+${packageName} = "0x0"
+`;
+
+  let launchModuleSource: string | null = null;
+  if (req.launchConfig) {
+    const lc = req.launchConfig;
+    const creator = String(lc.creator || '').trim().toLowerCase();
+    if (!/^0x[0-9a-f]{1,64}$/.test(creator)) {
+      throw new Error(`INVALID_MOVE_IDENTIFIER: launch creator "${lc.creator}" is not a valid Sui address.`);
+    }
+    const toU64 = (v: number | bigint | string, label: string): string => {
+      const n = BigInt(String(v ?? '0').trim() || '0');
+      if (n < 0n || n > 18_446_744_073_709_551_615n) {
+        throw new Error(`INVALID_MOVE_IDENTIFIER: launch ${label} is out of u64 range.`);
+      }
+      return `${n.toString()}u64`;
+    };
+    const royalty = Math.round(Number(lc.royaltyBps ?? 0));
+    if (!Number.isFinite(royalty) || royalty < 0 || royalty > 2500) {
+      throw new Error('INVALID_MOVE_IDENTIFIER: launch royaltyBps must be between 0 and 2500.');
+    }
+    const launchOtw = NFT_LAUNCH_MODULE_NAME.toUpperCase();
+    const rulesImports = transferable
+      ? `use sui::transfer_policy;
+use ${packageName}::royalty_rule;
+use ${packageName}::kiosk_lock_rule;
+use ${packageName}::${moduleName}::${structName};
+`
+      : '';
+    const rulesInit = transferable
+      ? `    let (mut policy, policy_cap) = transfer_policy::new<${structName}>(&publisher, ctx);
+    royalty_rule::add(&mut policy, &policy_cap);
+    kiosk_lock_rule::add(&mut policy, &policy_cap);
+    transfer::public_share_object(policy);
+    transfer::public_transfer(policy_cap, ctx.sender());
+`
+      : '';
+    launchModuleSource = `#[allow(lint(self_transfer, share_owned), unused_use)]
+module ${packageName}::${NFT_LAUNCH_MODULE_NAME};
+
+use std::string;
+use sui::package;
+${rulesImports}use ${packageName}::${moduleName};
+
+/// One-Time Witness used to claim the package Publisher during the single-PTB launch.
+public struct ${launchOtw} has drop {}
+
+/// Runs automatically when the package is published: creates the TransferPolicy (+ royalty &
+/// kiosk-lock rules for transferable types) and the NftCollection with the creator's settings.
+fun init(otw: ${launchOtw}, ctx: &mut TxContext) {
+    let publisher = package::claim(otw, ctx);
+${rulesInit}    let admin_cap = ${moduleName}::create_collection(
+        @${creator},
+        ${toMoveHexStringExpr(lc.name)},
+        ${toMoveHexStringExpr(lc.symbol)},
+        ${toMoveHexStringExpr(lc.description)},
+        ${toMoveHexStringExpr(lc.imageUrl)},
+        ${toMoveHexStringExpr(lc.bannerUrl)},
+        ${toU64(lc.maxSupply, 'maxSupply')},
+        ${toU64(lc.mintPriceMist, 'mintPriceMist')},
+        ${royalty}u16,
+        ${lc.lockInKioskDefault ? 'true' : 'false'},
+        ${lc.mutableMetadata ? 'true' : 'false'},
+        ctx,
+    );
+    transfer::public_transfer(admin_cap, ctx.sender());
+    transfer::public_transfer(publisher, ctx.sender());
+}
+`;
+  }
+
+  const sourceSha256 = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        moveToml,
+        mainMoveSource,
+        royaltyRuleSource,
+        kioskLockRuleSource,
+        launchModuleSource,
+      })
+    )
+    .digest('hex');
+
+  const manifest: NftContractManifest = {
+    schemaVersion: '2.0',
+    templateKind,
+    packageName,
+    moduleName,
+    structName,
+    transferable,
+    displayV2Fields: displayFieldNames,
+    customFields,
+    supportedActions: descriptor.supportedActions.map((a) => a.action),
+    emittedEvents: [
+      ...descriptor.emittedEvents,
+      ...(req.customEvents || []).map((e) => String(e).trim()).filter(Boolean),
+    ],
+    sourceSha256,
+    ...(launchModuleSource ? { initLaunch: true } : {}),
+  };
+
+  return {
+    templateKind,
+    packageName,
+    moduleName,
+    otwName,
+    structName,
+    transferable,
+    customFields,
+    moveToml,
+    mainMoveSource,
+    royaltyRuleSource,
+    kioskLockRuleSource,
+    launchModuleSource,
+    sourceSha256,
+    manifest,
+  };
+}
+
+// ── Bounded Concurrency Semaphore & SHA-256 Bytecode LRU Cache ──
+let activeCompiles = 0;
+const compileWaiters: Array<() => void> = [];
+
+async function withCompileSemaphore<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeCompiles >= MAX_CONCURRENT_COMPILES) {
+    await new Promise<void>((resolve) => compileWaiters.push(resolve));
+  }
+  activeCompiles += 1;
+  try {
+    return await fn();
+  } finally {
+    activeCompiles -= 1;
+    const next = compileWaiters.shift();
+    if (next) next();
+  }
+}
+
+const bytecodeCache = new Map<
+  string,
+  { modules: string[]; dependencies: string[]; compiledAt: number }
+>();
+
+let cachedSuiCliCheck: { available: boolean; version: string | null; binary: string; checkedAt: number } | null =
+  null;
+
+export function getSuiCliBinary(): string {
+  return (process.env.SUI_CLI_PATH || 'sui').trim() || 'sui';
+}
+
+export async function checkSuiCliAvailability(): Promise<{
+  available: boolean;
+  version: string | null;
+  binary: string;
+}> {
+  if (cachedSuiCliCheck && Date.now() - cachedSuiCliCheck.checkedAt < 60_000) {
+    return {
+      available: cachedSuiCliCheck.available,
+      version: cachedSuiCliCheck.version,
+      binary: cachedSuiCliCheck.binary,
+    };
+  }
+  const binary = getSuiCliBinary();
+  try {
+    const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 5_000 });
+    const version = stdout.trim();
+    cachedSuiCliCheck = { available: true, version, binary, checkedAt: Date.now() };
+    return { available: true, version, binary };
+  } catch {
+    cachedSuiCliCheck = { available: false, version: null, binary, checkedAt: Date.now() };
+    return { available: false, version: null, binary };
+  }
+}
+
+function extractBytecodeJson(stdout: string): { modules: string[]; dependencies: string[] } {
+  const trimmed = String(stdout || '').trim();
+  const startIdx = trimmed.indexOf('{');
+  const endIdx = trimmed.lastIndexOf('}');
+  if (startIdx < 0 || endIdx <= startIdx) {
+    throw new Error(`Unexpected sui move build output: ${trimmed.slice(0, 240)}`);
+  }
+  const parsed = JSON.parse(trimmed.slice(startIdx, endIdx + 1));
+  if (!Array.isArray(parsed?.modules) || !Array.isArray(parsed?.dependencies)) {
+    throw new Error('Compiled Move JSON missing modules/dependencies arrays.');
+  }
+  return { modules: parsed.modules, dependencies: parsed.dependencies };
+}
+
+/**
+ * Compiles any rendered NFT Move 2024 contract in an isolated ephemeral temp directory
+ * using async `execFile` (never blocking the event loop or sharing a build dir).
+ */
+export async function compileNftTemplateContract(
+  req: NftTemplateCompileRequest
+): Promise<CompiledNftContract> {
+  const rendered = renderNftContractFromTemplate(req);
+  const startedAt = Date.now();
+
+  const hit = bytecodeCache.get(rendered.sourceSha256);
+  if (hit) {
+    return {
+      ...rendered,
+      modules: [...hit.modules],
+      dependencies: [...hit.dependencies],
+      compileDurationMs: Date.now() - startedAt,
+      cacheHit: true,
+    };
+  }
+
+  return withCompileSemaphore(async () => {
+    const recheck = bytecodeCache.get(rendered.sourceSha256);
+    if (recheck) {
+      return {
+        ...rendered,
+        modules: [...recheck.modules],
+        dependencies: [...recheck.dependencies],
+        compileDurationMs: Date.now() - startedAt,
+        cacheHit: true,
+      };
+    }
+
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'iwallet-nft-move-'));
+    try {
+      const sourcesDir = path.join(tempDir, 'sources');
+      await fs.mkdir(sourcesDir, { recursive: true });
+      await fs.writeFile(path.join(tempDir, 'Move.toml'), rendered.moveToml, 'utf8');
+      await fs.writeFile(
+        path.join(sourcesDir, `${rendered.moduleName}.move`),
+        rendered.mainMoveSource,
+        'utf8'
+      );
+      if (rendered.royaltyRuleSource) {
+        await fs.writeFile(
+          path.join(sourcesDir, 'royalty_rule.move'),
+          rendered.royaltyRuleSource,
+          'utf8'
+        );
+      }
+      if (rendered.kioskLockRuleSource) {
+        await fs.writeFile(
+          path.join(sourcesDir, 'kiosk_lock_rule.move'),
+          rendered.kioskLockRuleSource,
+          'utf8'
+        );
+      }
+      if (rendered.launchModuleSource) {
+        await fs.writeFile(
+          path.join(sourcesDir, `${NFT_LAUNCH_MODULE_NAME}.move`),
+          rendered.launchModuleSource,
+          'utf8'
+        );
+      }
+
+      // Copy pinned Move.lock if available to accelerate offline dependency resolution
+      const lockCandidates = [
+        path.resolve(__dirname, '../../move_templates/nft/Move.lock'),
+        path.resolve(process.cwd(), 'move_templates/nft/Move.lock'),
+      ];
+      for (const candidate of lockCandidates) {
+        try {
+          const lockRaw = await fs.readFile(candidate, 'utf8');
+          const patchedLock = lockRaw.replace(/\[pinned\.testnet\.[^\]]+\]\nsource = \{ root = true \}/, `[pinned.testnet.${rendered.packageName}]\nsource = { root = true }`);
+          await fs.writeFile(path.join(tempDir, 'Move.lock'), patchedLock, 'utf8');
+          break;
+        } catch {
+          // ignore if not found
+        }
+      }
+
+      const binary = getSuiCliBinary();
+      let stdout = '';
+      try {
+        const res = await execFileAsync(
+          binary,
+          [
+            'move',
+            'build',
+            '--dump-bytecode-as-base64',
+            '--skip-fetch-latest-git-deps',
+            '--path',
+            tempDir,
+          ],
+          { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 }
+        );
+        stdout = res.stdout;
+      } catch (firstErr: any) {
+        // Retry once without --skip-fetch-latest-git-deps in case framework cache needs initial fetch
+        const firstMsg = String(firstErr?.stderr || firstErr?.message || '');
+        if (/skip-fetch-latest-git-deps|unrecognized|not found in cache|git/i.test(firstMsg)) {
+          const res = await execFileAsync(
+            binary,
+            ['move', 'build', '--dump-bytecode-as-base64', '--path', tempDir],
+            { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 }
+          );
+          stdout = res.stdout;
+        } else {
+          throw new Error(
+            `TEMPLATE_COMPILE_FAILED: ${firstMsg.slice(0, 600) || 'sui move build failed'}`
+          );
+        }
+      }
+
+      const { modules, dependencies } = extractBytecodeJson(stdout);
+      bytecodeCache.set(rendered.sourceSha256, {
+        modules,
+        dependencies,
+        compiledAt: Date.now(),
+      });
+      if (bytecodeCache.size > COMPILE_CACHE_MAX_ENTRIES) {
+        const oldest = bytecodeCache.keys().next().value;
+        if (oldest) bytecodeCache.delete(oldest);
+      }
+
+      return {
+        ...rendered,
+        modules,
+        dependencies,
+        compileDurationMs: Date.now() - startedAt,
+        cacheHit: false,
+      };
+    } catch (err: any) {
+      if (String(err?.message || '').includes('TEMPLATE_COMPILE_FAILED')) throw err;
+      throw new Error(
+        `TEMPLATE_COMPILE_FAILED: ${err?.stderr || err?.message || String(err)}`
+      );
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+}

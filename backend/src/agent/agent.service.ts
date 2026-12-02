@@ -1,7 +1,24 @@
 import { Injectable, Optional } from '@nestjs/common';
 import OpenAI from 'openai';
-import { findIWalletAgentStrict } from '../index.js';
-import { PLATFORM_SUINS_PARENT_DOMAIN, getAgentCustodyMode } from '../iwallet_zk.js';
+import { findIWalletAgentStrict, resolveSuiNSName } from '../index.js';
+import {
+  PLATFORM_SUINS_PARENT_DOMAIN,
+  getAgentCustodyMode,
+  getLiveVaultBalancesFast,
+} from '../iwallet_zk.js';
+import { fetchIWalletOnChainHistory } from '../account/onchain-history.js';
+import { executeGetSuiPrice, type ExecuteGetSuiPriceDeps } from '../mcp/tools/price.tool.js';
+import {
+  getDeepBookOrderBook,
+  getDeepBookOrdersAndBalances,
+  getDeepBookQuote,
+  listDeepBookPools,
+} from '../deepbook/deepbook.service.js';
+import { formatToolProgressLabel } from '../orchestrator/briefing.js';
+import {
+  sanitizeUserFacingReply,
+  unwrapUserActionableToolError,
+} from './user-error-sanitizer.js';
 import {
   assertExecutionContextParity,
   createExecutionContext,
@@ -33,6 +50,7 @@ import { McpService, type McpUserSession } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
 import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
@@ -41,11 +59,31 @@ import {
   assembleLiveVoiceContextPacket,
   classifyTurnDomains,
   groundEntitiesFromMemory,
+  isDirectWalletBalanceQuery,
+  isPureLiveBalanceFastPathEligible,
+  parsePureDeepBookReadFastPath,
+  parsePureHistoryFastPath,
+  parsePureSuiPriceFastPath,
+  selectScopedToolsForSpecialist,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
+  shouldRecallMemoryForTurn,
   tryDeterministicToolReply,
+  type PureDeepBookReadFastPath,
+  type PureSuiPriceFastPathParams,
   type TurnDomain,
 } from './context-engine.js';
+import {
+  OutOfScopeToolError,
+  assertToolAllowed,
+  capabilityCard,
+} from '../agents/taxonomy.js';
+import type { AgentId } from '../mcp/tools/types.js';
+import {
+  isServerConfirmedTransferActive,
+  runWithServerConfirmedTransfer,
+} from '../mcp/tools/transfer-coin.tool.js';
+import { extractSpokenLabel, isExplicitExternalSuiDomain } from '../suins_match.js';
 import {
   buildSmartContextWindow,
   compactIntraTurnToolMessages,
@@ -84,15 +122,159 @@ function createOpenAIClient(): OpenAI {
   });
 }
 
+/** True inside `node --test` workers (or when explicitly forced) so tests never touch the live DB. */
+export function isTestRunnerProcess(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT) || process.env.IWALLET_DISABLE_TEST_DB_WRITES === '1';
+}
+
+export const PENDING_CONFIRMATION_TTL_MS = 3 * 60_000;
+
+export class TurnCancelledError extends Error {
+  readonly code = 'TURN_CANCELLED' as const;
+  constructor(message = 'Turn cancelled by user') {
+    super(message);
+    this.name = 'TurnCancelledError';
+  }
+}
+
+const AUTONOMOUS_CANCEL_WINDOW_TOOLS = new Set([
+  'send_asset',
+  'transfer_coin',
+  'swap_on_deepbook',
+  'execute_spot_swap',
+  'swap_coin',
+  'place_deepbook_limit_order',
+  'place_limit_order',
+  'open_perp_position',
+  'provide_liquidity',
+  'enter_yield_vault',
+  'stake_lst',
+  'buy_outcome_shares',
+  'buy_from_curve',
+  'sell_to_curve',
+  'launch_and_tunnel',
+  'purchase_kiosk_nft',
+  'burn_nft',
+]);
+
+/**
+ * True when a voice-initiated mutating tool would execute immediately without first pausing at
+ * a confirmation preview card. External `0x...` addresses and external `.sui` domains already
+ * stop at the confirmation preview card, so they skip the 3-second cancel window.
+ */
+export function willExecuteWithoutPreview(
+  toolName: string,
+  toolArgs: Record<string, any> | undefined
+): boolean {
+  if (!AUTONOMOUS_CANCEL_WINDOW_TOOLS.has(toolName)) return false;
+  if (toolName === 'send_asset' || toolName === 'transfer_coin') {
+    const recipient = String(toolArgs?.recipientAddress || toolArgs?.recipient || '').trim();
+    if (!recipient) return false;
+    if (/^0x[0-9a-fA-F]{16,64}$/i.test(recipient)) return false;
+    if (isExplicitExternalSuiDomain(recipient)) return false;
+  }
+  return true;
+}
+
+function formatCancelWindowLabel(
+  toolName: string,
+  toolArgs: Record<string, any> | undefined,
+  ms: number
+): string {
+  const secs = Math.max(1, Math.round(ms / 1000));
+  if (toolName === 'send_asset' || toolName === 'transfer_coin') {
+    const amt = toolArgs?.amount ? `${toolArgs.amount} ` : '';
+    const asset = String(toolArgs?.asset || 'SUI').toUpperCase();
+    const to = String(toolArgs?.recipientAddress || 'recipient');
+    return `Sending ${amt}${asset} to ${to} in ${secs}s — say "stop" to cancel`;
+  }
+  if (toolName === 'swap_on_deepbook' || toolName === 'swap_coin') {
+    const amt = toolArgs?.amount ? `${toolArgs.amount} ` : '';
+    const from = String(toolArgs?.fromAsset || '').toUpperCase();
+    const to = String(toolArgs?.toAsset || '').toUpperCase();
+    return `Swapping ${amt}${from}${to ? ` to ${to}` : ''} in ${secs}s — say "stop" to cancel`;
+  }
+  return `Running ${toolName.replace(/_/g, ' ')} in ${secs}s — say "stop" to cancel`;
+}
+
+function waitForCancelWindow(
+  ms: number,
+  abortSignal?: AbortSignal,
+  releaseSignal?: AbortSignal
+): Promise<'expired' | 'released'> {
+  if (abortSignal?.aborted) {
+    return Promise.reject(new TurnCancelledError('Turn cancelled before submit'));
+  }
+  if (releaseSignal?.aborted) {
+    return Promise.resolve('released');
+  }
+  return new Promise<'expired' | 'released'>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      abortSignal?.removeEventListener('abort', onAbort);
+      releaseSignal?.removeEventListener('abort', onRelease);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new TurnCancelledError('Turn cancelled during cancel window'));
+    };
+    const onRelease = () => {
+      cleanup();
+      resolve('released');
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve('expired');
+    }, ms);
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+    releaseSignal?.addEventListener('abort', onRelease, { once: true });
+  });
+}
+
+function isPendingConfirmationExpired(
+  pending: PendingConfirmationState | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!pending) return true;
+  if (typeof pending.createdAtMs === 'number' && Number.isFinite(pending.createdAtMs)) {
+    return nowMs - pending.createdAtMs > PENDING_CONFIRMATION_TTL_MS;
+  }
+  return false;
+}
+
 export interface PendingConfirmationState {
   handle: string;
   domain: string;
   spelledLetters: string;
   spelledSpeech: string;
   targetAddress: string;
+  shortAddress?: string;
+  isExternal?: boolean;
+  recipientType?: 'platform_fuzzy' | 'external_address' | 'external_suins';
   asset: string;
   amount: string;
   exactMatch: boolean;
+  createdAtMs?: number;
+}
+
+export interface PendingOwnerSendPayload {
+  mode: 'prepared' | 'budget_exceeded_offer';
+  sendTicket?: string;
+  txBytesBase64?: string;
+  identityId?: string;
+  passkeyAddress?: string;
+  recipientAddress: string;
+  recipientDisplay?: string;
+  recipientDomain?: string | null;
+  recipientType?: string;
+  isExternal?: boolean;
+  shortAddress?: string;
+  symbol: string;
+  coinType?: string;
+  amountRaw?: string;
+  amountFormatted?: string;
+  amount?: string;
+  remainingFormatted?: string;
 }
 
 export interface ActiveHistoryRowContextItem {
@@ -125,14 +307,43 @@ export interface AgentTurnOptions {
     spelledLetters?: string;
     spelledSpeech?: string;
     targetAddress?: string;
+    shortAddress?: string;
+    isExternal?: boolean;
+    recipientType?: 'platform_fuzzy' | 'external_address' | 'external_suins';
     asset?: string;
     amount?: string;
     exactMatch?: boolean;
+    createdAtMs?: number;
   } | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
   sharedMemory?: ImmutableSharedMemoryState | null;
   onMemoryAdvance?: (nextState: ImmutableSharedMemoryState) => void;
   onProgress?: (event: AgentProgressEvent) => void;
+  /**
+   * `'client-owned'`: a live browser session owns persistence of this turn (it POSTs its own copy),
+   * so the server must NOT also append it nor ping `chat_updated` (that double write was the duplicate bubble).
+   */
+  persistence?: 'server' | 'client-owned';
+  /** Stable turn id; persisted rows use `${turnId}:u` / `${turnId}:a`. */
+  turnId?: string;
+  /** Optional cancellation signal propagated from the Orchestrator / live voice session. */
+  signal?: AbortSignal;
+  /**
+   * Optional voice-only cancel window before autonomous mutating tool submission (e.g. 3000ms).
+   * Resolves early if `releaseSignal` fires ("yes"/"go ahead"); aborts cleanly if `signal` fires.
+   */
+  cancelWindow?: { ms: number; releaseSignal?: AbortSignal };
+  /**
+   * When present, locks this run to a single specialist agent:
+   * - Layer 2: mounts ONLY that specialist's canonical tools + explicit read grants (no fallback).
+   * - Layer 3: enforces `assertToolAllowed` at the `mcpClient.callTool` choke point.
+   */
+  specialist?: {
+    agentId: AgentId;
+    taskKind: 'read' | 'prepare' | 'commit';
+    riskGuardApproved: boolean;
+    blackboardSliceContext?: string;
+  };
 }
 
 export interface AgentTurnResult {
@@ -140,6 +351,7 @@ export interface AgentTurnResult {
   steps: ToolExecutionStep[];
   receipts: ExecutionReceipt[];
   charts?: EChartsLineChartSpec[];
+  nftArtStudio?: NftArtStudioPayload | null;
   policyId: string;
   pendingDeposit?: {
     asset: string;
@@ -148,12 +360,42 @@ export interface AgentTurnResult {
     identityId?: string;
   } | null;
   pendingConfirmation?: PendingConfirmationState | null;
+  pendingOwnerSend?: PendingOwnerSendPayload | null;
   pendingZkIntents?: Array<Record<string, any>>;
   updatedVoicePersona?: Record<string, any> | null;
   historyPanel?: Record<string, any> | null;
   selectedHistoryRow?: number | null;
   sharedMemoryMeta?: SharedMemoryLineageSummary;
 }
+
+const BALANCE_MUTATING_TOOLS = new Set([
+  'send_asset',
+  'transfer_coin',
+  'swap_on_deepbook',
+  'execute_spot_swap',
+  'swap_coin',
+  'place_deepbook_limit_order',
+  'place_limit_order',
+  'cancel_deepbook_orders',
+  'withdraw_deepbook_manager',
+  'open_perp_position',
+  'close_perp_position',
+  'manage_margin',
+  'provide_liquidity',
+  'enter_yield_vault',
+  'stake_lst',
+  'claim_rewards',
+  'buy_outcome_shares',
+  'redeem_winnings',
+  'launch_and_tunnel',
+  'buy_from_curve',
+  'sell_to_curve',
+  'close_tunnel',
+  'stage_received_assets',
+  'purchase_kiosk_nft',
+  'withdraw_kiosk_profits',
+  'mint_nft',
+]);
 
 function extractWalletSnapshotFromSteps(
   steps: ReadonlyArray<ToolExecutionStep>
@@ -177,14 +419,36 @@ function extractWalletSnapshotFromSteps(
       if (!source || (source.hasIWallet === false && !source.sui && !source.usdc)) continue;
       const suiBal = String(source.sui?.balanceSui ?? source.sui?.totalAvailableSui ?? '0');
       const usdcBal = String(source.usdc?.balanceHuman ?? '0');
+      const seen = new Set<string>(['SUI', 'USDC']);
       const heldTokens = Array.isArray(source.tokens)
         ? source.tokens
-            .slice(0, 8)
-            .map((t: any) => ({
-              symbol: String(t?.symbol || t?.coinSymbol || '').toUpperCase(),
-              balance: String(t?.balanceHuman ?? t?.balance ?? '0'),
+            .map((t: any) => {
+              const symbol = String(t?.symbol || t?.coinSymbol || '').trim().toUpperCase();
+              const rawDigits = String(t?.balanceRaw ?? '').replace(/[^\d]/g, '');
+              const hasPositiveRaw = rawDigits ? BigInt(rawDigits) > 0n : false;
+              const formatted = String(t?.balanceFormatted ?? t?.formattedBalance ?? '').trim();
+              const fallbackNum =
+                t?.balanceHuman !== undefined
+                  ? String(t.balanceHuman)
+                  : t?.balance !== undefined
+                    ? String(t.balance)
+                    : '0';
+              const balance = formatted || fallbackNum;
+              const nonZero =
+                hasPositiveRaw ||
+                Number(t?.balanceHuman ?? t?.balance ?? 0) > 0 ||
+                Boolean(formatted && !/^0(?:\.0+)?\b/.test(formatted));
+              return { symbol, balance, nonZero };
+            })
+            .filter((t: { symbol: string; balance: string; nonZero: boolean }) => {
+              if (!t.symbol || !t.nonZero || seen.has(t.symbol)) return false;
+              seen.add(t.symbol);
+              return true;
+            })
+            .map(({ symbol, balance }: { symbol: string; balance: string }) => ({
+              symbol,
+              balance,
             }))
-            .filter((t: any) => Boolean(t.symbol))
         : [];
       return {
         suinsName:
@@ -373,22 +637,33 @@ export class AgentService {
     steps?: ToolExecutionStep[];
     receipts?: ExecutionReceipt[];
     charts?: EChartsLineChartSpec[];
+    nftArtStudio?: NftArtStudioPayload | null;
     pendingZkIntentId?: string;
     source: 'chat' | 'voice';
+    persistence?: 'server' | 'client-owned';
+    turnId?: string;
   }): Promise<void> {
-    const { ctx, userText, agentText, steps, receipts, charts, pendingZkIntentId, source } = params;
+    const { ctx, userText, agentText, steps, receipts, charts, nftArtStudio, pendingZkIntentId, source } = params;
+    const clientOwned = params.persistence === 'client-owned';
+    const turnId = params.turnId?.trim();
     try {
-      await appendChatTurnToUserRecordInDb({
-        userAddress: ctx.suiAddress,
-        gmail: ctx.user.gmail,
-        userId: ctx.userId,
-        sessionId: ctx.sessionId,
-        userText,
-        agentText,
-        steps: (steps || []) as Array<Record<string, any>>,
-        receipts: (receipts || []) as Array<Record<string, any>>,
-        ...(charts && charts.length > 0 ? { charts: charts as Array<Record<string, any>> } : {}),
-      });
+      // Never let unit tests write synthetic turns into the real Supabase `user_records` row, and never
+      // let the server ALSO write a turn the live browser session already owns (that was the duplicate bubble).
+      if (!clientOwned && !isTestRunnerProcess()) {
+        await appendChatTurnToUserRecordInDb({
+          userAddress: ctx.suiAddress,
+          gmail: ctx.user.gmail,
+          userId: ctx.userId,
+          sessionId: ctx.sessionId,
+          userText,
+          agentText,
+          ...(turnId ? { userMsgId: `${turnId}:u`, agentMsgId: `${turnId}:a` } : {}),
+          steps: (steps || []) as Array<Record<string, any>>,
+          receipts: (receipts || []) as Array<Record<string, any>>,
+          ...(charts && charts.length > 0 ? { charts: charts as Array<Record<string, any>> } : {}),
+          ...(nftArtStudio ? { nftArtStudio: nftArtStudio as Record<string, any> } : {}),
+        });
+      }
       const roomKey = resolveCanonicalRoomKey({
         userAddress: ctx.suiAddress,
         gmail: ctx.user.gmail,
@@ -411,12 +686,14 @@ export class AgentService {
           pendingZkIntentId,
         });
       }
-      this.vaultGateway?.notifyUserChatUpdated({
-        gmail: ctx.user.gmail,
-        address: ctx.suiAddress,
-        identityId: ctx.vaultId,
-        source,
-      });
+      if (!clientOwned) {
+        this.vaultGateway?.notifyUserChatUpdated({
+          gmail: ctx.user.gmail,
+          address: ctx.suiAddress,
+          identityId: ctx.vaultId,
+          source,
+        });
+      }
     } catch {
       // Non-fatal if DB persistence fails transiently
     }
@@ -431,6 +708,8 @@ export class AgentService {
       steps?: ToolExecutionStep[];
       receipts?: ExecutionReceipt[];
       charts?: EChartsLineChartSpec[];
+      nftArtStudio?: NftArtStudioPayload | null;
+      turnId?: string;
     }
   ): void {
     const u = (userText || '').trim();
@@ -444,6 +723,8 @@ export class AgentService {
       steps: artifacts?.steps,
       receipts: artifacts?.receipts,
       charts: artifacts?.charts,
+      nftArtStudio: artifacts?.nftArtStudio,
+      turnId: artifacts?.turnId,
       source: 'voice',
     }).then(async () => {
       if (this.memory?.syncAndDistillChatHistory) {
@@ -472,24 +753,37 @@ export class AgentService {
   private async readScopedPendingConfirmation(
     ctx: AgentExecutionContext
   ): Promise<PendingConfirmationState | null> {
-    return getScopedPendingConfirmationFromDb<PendingConfirmationState>({
+    const pending = await getScopedPendingConfirmationFromDb<PendingConfirmationState>({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       userAddress: ctx.suiAddress,
       gmail: ctx.user.gmail,
     }).catch(() => null);
+    if (!pending) return null;
+    if (isPendingConfirmationExpired(pending)) {
+      await this.writeScopedPendingConfirmation(ctx, null);
+      return null;
+    }
+    return pending;
   }
 
   private async writeScopedPendingConfirmation(
     ctx: AgentExecutionContext,
     pending: PendingConfirmationState | null
   ): Promise<void> {
+    if (isTestRunnerProcess()) return;
+    const stamped = pending
+      ? {
+          ...pending,
+          createdAtMs: typeof pending.createdAtMs === 'number' ? pending.createdAtMs : Date.now(),
+        }
+      : null;
     await saveScopedPendingConfirmationToDb({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       userAddress: ctx.suiAddress,
       gmail: ctx.user.gmail,
-      pending,
+      pending: stamped,
     }).catch(() => {});
   }
 
@@ -588,34 +882,51 @@ export class AgentService {
     }
 
     let blockedUnregisteredSubdomain = false;
+    let pendingOwnerSend: PendingOwnerSendPayload | null = null;
     for (const s of steps) {
-      if (
-        s.result.includes('SUBDOMAIN_NOT_FOUND') ||
-        s.result.includes('is not registered on-chain on iWallet yet')
-      ) {
+      const unwrapped = unwrapUserActionableToolError(s);
+      if (!unwrapped.handled) continue;
+
+      if (unwrapped.blockedUnregisteredSubdomain) {
         blockedUnregisteredSubdomain = true;
-        reply = s.result
-          .replace(/^Error[^:]*:\s*/i, '')
-          .replace(/^SUBDOMAIN_NOT_FOUND:\s*/i, '');
-      } else if (s.result.includes('INSUFFICIENT_IWALLET_BALANCE')) {
-        reply = s.result
-          .replace(/^Error[^:]*:\s*/i, '')
-          .replace(/^INSUFFICIENT_IWALLET_BALANCE:\s*/i, '');
-      } else if (s.result.includes('EXCEEDS_POLICY_BUDGET')) {
-        reply = s.result
-          .replace(/^Error[^:]*:\s*/i, '')
-          .replace(/^EXCEEDS_POLICY_BUDGET:\s*/i, '');
-      } else if (
-        s.result.includes('Unsupported state or unable to authenticate data') ||
-        s.result.includes('does not have a unique iWallet')
+      }
+      if (unwrapped.isInternal) {
+        console.warn(
+          `[AgentService] Sanitized internal error for tool=${s.tool} code=${unwrapped.errorCode || 'INTERNAL_ERROR'}:`,
+          unwrapped.rawDiagnostic || s.result
+        );
+      }
+      if (unwrapped.reply) {
+        reply = unwrapped.reply;
+      }
+      if (
+        unwrapped.isBudgetExceeded &&
+        (s.tool === 'send_asset' || s.tool === 'transfer_coin') &&
+        s.args?.recipientAddress
       ) {
-        reply = `I don't have an authorized iWallet ZK vault for your account yet. Please say "Create my iWallet" to provision your Agent iWallet.`;
-      } else if (
-        /^MCP error -\d+:/i.test(s.result) ||
-        /MCP session subprocess exited prematurely/i.test(s.result)
-      ) {
-        reply =
-          'I hit an internal tool session error while checking your iWallet. Please refresh the page or ensure your Passkey onboarding is active and try again.';
+        const recipRaw = String(s.args.recipientAddress).trim();
+        const assetSym = String(s.args.asset || 'SUI').trim().toUpperCase();
+        const amtVal =
+          s.args.amount !== undefined && String(s.args.amount).trim() !== ''
+            ? String(s.args.amount).trim()
+            : '';
+        if (recipRaw && amtVal) {
+          pendingOwnerSend = {
+            mode: 'budget_exceeded_offer',
+            recipientAddress: recipRaw,
+            recipientDisplay:
+              recipRaw.startsWith('0x') && recipRaw.length > 14
+                ? `${recipRaw.slice(0, 6)}…${recipRaw.slice(-4)}`
+                : recipRaw,
+            isExternal:
+              recipRaw.startsWith('0x') ||
+              (recipRaw.toLowerCase().endsWith('.sui') &&
+                !recipRaw.toLowerCase().endsWith('.iwallet.sui')),
+            symbol: assetSym,
+            amount: amtVal,
+            amountFormatted: `${amtVal} ${assetSym}`,
+          };
+        }
       }
     }
 
@@ -627,12 +938,20 @@ export class AgentService {
     let pendingConfirmation: PendingConfirmationState | null = null;
     let updatedVoicePersona: UserVoicePersona | null = null;
     let historyPanel: Record<string, any> | null = null;
+    let nftArtStudio: NftArtStudioPayload | null = null;
     const pendingZkIntents: Array<Record<string, any>> = [];
     const charts: EChartsLineChartSpec[] = [];
 
     for (const s of steps) {
       try {
         const parsed = JSON.parse(s.result);
+        if (
+          s.tool === 'browse_nft_art_styles' &&
+          parsed?.kind === 'nft_art_studio' &&
+          Array.isArray(parsed?.categories)
+        ) {
+          nftArtStudio = parsed as NftArtStudioPayload;
+        }
         if (
           s.tool === 'render_onchain_line_chart' &&
           parsed?.kind === 'echarts_line_chart' &&
@@ -666,13 +985,21 @@ export class AgentService {
             identityId: parsed.identityId,
           };
         }
-        if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.domain) {
+        if (parsed?.status === 'NEEDS_CONFIRMATION' && (parsed?.domain || parsed?.targetAddress)) {
           pendingConfirmation = {
             handle: String(parsed.handle || ''),
-            domain: String(parsed.domain || ''),
+            domain: String(parsed.domain || parsed.targetAddress || ''),
             spelledLetters: String(parsed.spelledLetters || ''),
             spelledSpeech: String(parsed.spelledSpeech || ''),
             targetAddress: String(parsed.targetAddress || ''),
+            shortAddress: parsed.shortAddress ? String(parsed.shortAddress) : undefined,
+            isExternal: Boolean(parsed.isExternal),
+            recipientType:
+              parsed.recipientType === 'external_address' ||
+              parsed.recipientType === 'external_suins' ||
+              parsed.recipientType === 'platform_fuzzy'
+                ? parsed.recipientType
+                : undefined,
             asset: String(parsed.asset || s.args?.asset || 'SUI'),
             amount:
               parsed.amount !== undefined
@@ -681,6 +1008,12 @@ export class AgentService {
                   ? String(s.args.amount)
                   : '',
             exactMatch: Boolean(parsed.exactMatch),
+          };
+        }
+        if (parsed?.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed?.pendingOwnerSend) {
+          pendingOwnerSend = {
+            mode: 'prepared',
+            ...parsed.pendingOwnerSend,
           };
         }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
@@ -718,6 +1051,22 @@ export class AgentService {
       reply = `Generating your Groth16 ZK proof and submitting your ${actionNoun} on-chain now...`;
     }
 
+    if (
+      pendingOwnerSend?.mode === 'prepared' &&
+      receipts.length === 0 &&
+      /\b(?:complete|completed|finished|all\s+set|all\s+done|done\s+now|has\s+gone\s+through|went\s+through|successfully\s+(?:sent|transferred|withdrawn)|transfer\s+is\s+(?:fully\s+)?(?:complete|done|confirmed))\b/i.test(
+        reply
+      )
+    ) {
+      const destLabel =
+        pendingOwnerSend.recipientDomain ||
+        pendingOwnerSend.shortAddress ||
+        pendingOwnerSend.recipientDisplay ||
+        'your recipient';
+      reply = `Prepared your Passkey direct transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel}. Tap "Authorize with Passkey" on screen to send it on-chain.`;
+    }
+
+    reply = sanitizeUserFacingReply(reply, steps);
     reply = truncateHexAddressesInText(reply);
 
     if (useSystemTts) {
@@ -728,16 +1077,21 @@ export class AgentService {
     if (params.sharedMemory || steps.length > 0) {
       const baseMemory =
         params.sharedMemory ?? createInitialSharedMemory(ctx, 'wallet-execution-agent');
-      const walletSnapshot = extractWalletSnapshotFromSteps(steps);
+      const mutatedBalance =
+        pendingZkIntents.length > 0 || steps.some((s) => BALANCE_MUTATING_TOOLS.has(s.tool));
+      const walletSnapshot = mutatedBalance ? null : extractWalletSnapshotFromSteps(steps);
       const { marketScan, latestForecast } = extractMarketUpdatesFromSteps(steps);
       const observations: Array<{
         kind: SharedMemoryObservation['kind'];
         summary: string;
       }> = [];
       if (walletSnapshot) {
+        const extraHeld = (walletSnapshot.heldTokens || [])
+          .map((t) => (t.balance.toUpperCase().includes(t.symbol) ? t.balance : `${t.balance} ${t.symbol}`))
+          .join(', ');
         observations.push({
           kind: 'wallet',
-          summary: `Loaded wallet balances: ${walletSnapshot.suiBalance} SUI, ${walletSnapshot.usdcBalance} USDC`,
+          summary: `Loaded wallet balances: ${walletSnapshot.suiBalance} SUI, ${walletSnapshot.usdcBalance} USDC${extraHeld ? `, ${extraHeld}` : ''}`,
         });
       }
       if (steps.length > 0) {
@@ -757,7 +1111,7 @@ export class AgentService {
           steps.length > 0
             ? `Executed ${steps.map((s) => s.tool).join(', ')}`
             : `Responded: ${reply.slice(0, 100)}`,
-        ...(walletSnapshot ? { walletSnapshot } : {}),
+        ...(mutatedBalance ? { walletSnapshot: null } : walletSnapshot ? { walletSnapshot } : {}),
         ...(marketScan ? { marketScan } : {}),
         ...(latestForecast ? { latestForecast } : {}),
         observations,
@@ -766,14 +1120,29 @@ export class AgentService {
       params.onMemoryAdvance?.(nextState);
     }
 
+    const needsPolicyLookup =
+      pendingZkIntents.length > 0 ||
+      Boolean(pendingOwnerSend) ||
+      steps.some(
+        (s) =>
+          BALANCE_MUTATING_TOOLS.has(s.tool) ||
+          s.tool === 'add_allowlisted_address' ||
+          s.tool === 'create_risk_policy' ||
+          s.tool === 'validate_agent_trade'
+      );
+
     return {
       reply,
       steps,
       receipts,
       ...(charts.length > 0 ? { charts } : {}),
-      policyId: (await getLatestPolicyFromDb(ctx.suiAddress).catch(() => '')) || '',
+      ...(nftArtStudio ? { nftArtStudio } : {}),
+      policyId: needsPolicyLookup
+        ? (await getLatestPolicyFromDb(ctx.suiAddress).catch(() => '')) || ''
+        : '',
       pendingDeposit,
       pendingConfirmation,
+      ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
       pendingZkIntents,
       updatedVoicePersona,
       ...(historyPanel ? { historyPanel } : {}),
@@ -797,6 +1166,673 @@ export class AgentService {
    * Enforces `AsyncLocalStorage` parity and tears down the user's ephemeral MCP child process
    * inside `withExecutionContext`'s `try / finally` block.
    */
+  async runSpecialistTurn(
+    ctx: AgentExecutionContext,
+    agentId: AgentId,
+    userInput: string,
+    options: Omit<AgentTurnOptions, 'specialist'> & {
+      taskKind: 'read' | 'prepare' | 'commit';
+      riskGuardApproved: boolean;
+      blackboardSliceContext?: string;
+    }
+  ): Promise<AgentTurnResult> {
+    const { taskKind, riskGuardApproved, blackboardSliceContext, ...rest } = options;
+    return this.runTurn(ctx, userInput, {
+      ...rest,
+      specialist: {
+        agentId,
+        taskKind,
+        riskGuardApproved,
+        blackboardSliceContext,
+      },
+    });
+  }
+
+  /**
+   * Zero-LLM direct on-chain balance fast path for pure live wallet balance queries.
+   * Skips OpenAI completions, pgvector memory recall, and unrelated DB lookups while
+   * remaining 100% live on-chain and producing canonical `get_agent_wallet_assets` artifacts.
+   */
+  async readLiveBalanceFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal'
+    >
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw new TurnCancelledError('Balance check cancelled by user');
+    }
+
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet',
+        options?.sharedMemory?.versionTag
+      );
+      emit('live_balance', 'running', "I'm checking your live Sui vault balances now.");
+
+      const snapshot = await getLiveVaultBalancesFast(ctx.user);
+      if (signal?.aborted) {
+        throw new TurnCancelledError('Balance check cancelled by user');
+      }
+
+      const steps: ToolExecutionStep[] = [
+        {
+          tool: 'get_agent_wallet_assets',
+          args: {},
+          result: JSON.stringify(snapshot),
+        },
+      ];
+
+      const reply = truncateHexAddressesInText(
+        tryDeterministicToolReply(steps, userInput) ||
+          snapshot.message ||
+          "You don't have an active iWallet vault yet."
+      );
+
+      if (options?.useSystemTts) {
+        speakSystemTts(reply);
+      }
+
+      let sharedMemoryMeta: SharedMemoryLineageSummary | undefined;
+      const baseMemory =
+        options?.sharedMemory ?? createInitialSharedMemory(ctx, 'wallet-execution-agent');
+      const walletSnapshot = extractWalletSnapshotFromSteps(steps);
+      const observations: Array<{
+        kind: SharedMemoryObservation['kind'];
+        summary: string;
+      }> = [];
+      if (walletSnapshot) {
+        const extraHeld = (walletSnapshot.heldTokens || [])
+          .map((t) =>
+            t.balance.toUpperCase().includes(t.symbol) ? t.balance : `${t.balance} ${t.symbol}`
+          )
+          .join(', ');
+        observations.push({
+          kind: 'wallet',
+          summary: `Loaded wallet balances: ${walletSnapshot.suiBalance} SUI, ${walletSnapshot.usdcBalance} USDC${extraHeld ? `, ${extraHeld}` : ''}`,
+        });
+      }
+      observations.push({
+        kind: 'execution',
+        summary: 'Executed get_agent_wallet_assets',
+      });
+      const nextState = advanceSharedMemory(baseMemory, {
+        authorAgent: 'wallet-execution-agent',
+        summary: 'Checked live wallet balances',
+        ...(walletSnapshot ? { walletSnapshot } : {}),
+        observations,
+      });
+      sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
+      options?.onMemoryAdvance?.(nextState);
+
+      emit('live_balance', 'done', 'Live balances ready', undefined, sharedMemoryMeta?.versionTag);
+
+      const result: AgentTurnResult = {
+        reply,
+        steps,
+        receipts: [],
+        policyId: '',
+        pendingDeposit: null,
+        pendingConfirmation: null,
+        pendingZkIntents: [],
+        updatedVoicePersona: null,
+        ...(sharedMemoryMeta ? { sharedMemoryMeta } : {}),
+      };
+
+      // Persist asynchronously when server-owned so live balance speech isn't blocked by DB writes
+      if (options?.persistence !== 'client-owned') {
+        void this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: result.reply,
+          steps: result.steps,
+          receipts: result.receipts,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      if (this.memory) {
+        this.memory.ingestCompletedTurn({
+          user: ctx.user,
+          userInput,
+          assistantReply: result.reply,
+          steps,
+        });
+      }
+
+      return result;
+    });
+  }
+
+  /**
+   * Zero-LLM direct SUI spot price, fiat conversion, and own-wallet valuation fast path.
+   * Skips OpenAI completions, pgvector memory recall, and unrelated DB lookups while
+   * returning canonical `get_sui_price` artifacts and deterministic formatting.
+   */
+  async readSuiPriceFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal'
+    > & {
+      params?: PureSuiPriceFastPathParams;
+      deps?: ExecuteGetSuiPriceDeps;
+    }
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw new TurnCancelledError('Price check cancelled by user');
+    }
+
+    const parsed = options?.params || parsePureSuiPriceFastPath(userInput) || {
+      currency: 'USD',
+      includeWalletValuation: false,
+    };
+
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet',
+        options?.sharedMemory?.versionTag
+      );
+      emit('live_price', 'running', "I'm checking the live SUI price right now.");
+
+      const priceDeps: ExecuteGetSuiPriceDeps | undefined = parsed.includeWalletValuation
+        ? {
+            getPortfolioFn: () => getLiveVaultBalancesFast(ctx.user),
+            findAgentFn: async () =>
+              ctx.vaultId ? { identity_id: ctx.vaultId } : findIWalletAgentStrict(ctx.user.address || ctx.user.agentId || ctx.user.gmail, undefined, { requireSpendCredentials: false }),
+            ...options?.deps,
+          }
+        : options?.deps;
+
+      const toolOut = await executeGetSuiPrice(
+        {
+          currency: parsed.currency,
+          suiAmount: parsed.suiAmount,
+          fiatAmount: parsed.fiatAmount,
+          includeWalletValuation: parsed.includeWalletValuation,
+        },
+        ctx.user,
+        priceDeps
+      );
+      if (signal?.aborted) {
+        throw new TurnCancelledError('Price check cancelled by user');
+      }
+
+      const rawText =
+        Array.isArray(toolOut?.content) && typeof toolOut.content[0]?.text === 'string'
+          ? toolOut.content[0].text
+          : JSON.stringify(toolOut);
+      if (toolOut?.isError) {
+        throw new Error(rawText.replace(/^Error[^:]*:\s*/i, '') || 'Unable to fetch live SUI price.');
+      }
+
+      const steps: ToolExecutionStep[] = [
+        {
+          tool: 'get_sui_price',
+          args: {
+            currency: parsed.currency,
+            ...(parsed.suiAmount !== undefined ? { suiAmount: parsed.suiAmount } : {}),
+            ...(parsed.fiatAmount !== undefined ? { fiatAmount: parsed.fiatAmount } : {}),
+            includeWalletValuation: parsed.includeWalletValuation,
+          },
+          result: rawText,
+        },
+      ];
+
+      const reply = truncateHexAddressesInText(
+        tryDeterministicToolReply(steps, userInput) || 'Live SUI price updated.'
+      );
+      if (options?.useSystemTts) {
+        speakSystemTts(reply);
+      }
+
+      const baseMemory =
+        options?.sharedMemory ?? createInitialSharedMemory(ctx, 'wallet-execution-agent');
+      const nextState = advanceSharedMemory(baseMemory, {
+        authorAgent: 'wallet-execution-agent',
+        summary: 'Checked live SUI price',
+        observations: [{ kind: 'execution', summary: 'Executed get_sui_price' }],
+      });
+      const sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
+      options?.onMemoryAdvance?.(nextState);
+      emit('live_price', 'done', 'Live SUI price ready', undefined, sharedMemoryMeta?.versionTag);
+
+      const result: AgentTurnResult = {
+        reply,
+        steps,
+        receipts: [],
+        policyId: '',
+        pendingDeposit: null,
+        pendingConfirmation: null,
+        pendingZkIntents: [],
+        updatedVoicePersona: null,
+        sharedMemoryMeta,
+      };
+
+      if (options?.persistence !== 'client-owned') {
+        void this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: result.reply,
+          steps: result.steps,
+          receipts: result.receipts,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return result;
+    });
+  }
+
+  /**
+   * Zero-LLM direct on-chain Sui transaction history fast path for pulling up the
+   * interactive History Panel (self or explicit @username / .iwallet.sui handle).
+   */
+  async readOnChainHistoryFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal'
+    > & {
+      targetUser?: string;
+    }
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw new TurnCancelledError('History check cancelled by user');
+    }
+
+    const parsed = parsePureHistoryFastPath(userInput);
+    const rawTarget = (options?.targetUser || parsed?.targetUser || '').trim();
+
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet',
+        options?.sharedMemory?.versionTag
+      );
+      emit('live_history', 'running', "I'm scanning your recent Sui transactions on-chain now.");
+
+      const activeIWallet = await findIWalletAgentStrict(
+        ctx.user.address || ctx.user.agentId || ctx.user.gmail,
+        undefined,
+        { requireSpendCredentials: false }
+      ).catch(() => null);
+      const ownIdentityId = (activeIWallet?.identity_id || ctx.user.agentId || '').trim();
+      const ownSuins = (activeIWallet?.suins_name || '').trim() || null;
+
+      let resolvedId = '';
+      let resolvedSuins: string | null = null;
+      let resolvedHandle: string | null = null;
+
+      if (!rawTarget || rawTarget.toLowerCase() === 'me' || rawTarget.toLowerCase() === 'self') {
+        resolvedId = ownIdentityId;
+        resolvedSuins = ownSuins;
+        if (resolvedSuins) {
+          resolvedHandle = `@${extractSpokenLabel(resolvedSuins)}`;
+        }
+      } else if (/^0x[0-9a-fA-F]{16,}$/.test(rawTarget)) {
+        resolvedId = rawTarget;
+      } else {
+        const cleanNoAt = rawTarget.replace(/^@+/, '').trim().toLowerCase();
+        const candidateDomain = cleanNoAt.endsWith('.sui')
+          ? cleanNoAt
+          : `${extractSpokenLabel(cleanNoAt)}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+        const resolvedSuinsRes = await resolveSuiNSName(candidateDomain).catch(() => null);
+        if (!resolvedSuinsRes?.found || !resolvedSuinsRes.targetAddress) {
+          throw new Error(
+            `No verified on-chain iWallet user found for "${rawTarget}" (${candidateDomain}).`
+          );
+        }
+        resolvedId = resolvedSuinsRes.targetAddress;
+        resolvedSuins = (resolvedSuinsRes.name || candidateDomain).toLowerCase();
+        resolvedHandle = `@${extractSpokenLabel(resolvedSuins)}`;
+      }
+
+      if (!resolvedId) {
+        throw new Error(
+          'No active iWallet vault found for your account yet. Complete Passkey onboarding first or provide a @username.'
+        );
+      }
+
+      const history = await fetchIWalletOnChainHistory({
+        identityId: resolvedId,
+        limit: 100,
+        fetchAll: true,
+      });
+      if (signal?.aborted) {
+        throw new TurnCancelledError('History check cancelled by user');
+      }
+
+      const isSelf = Boolean(
+        ownIdentityId && ownIdentityId.toLowerCase() === resolvedId.toLowerCase()
+      );
+      const finalSuins = resolvedSuins || history.subjectSuinsName || (isSelf ? ownSuins : null);
+      const finalHandle =
+        resolvedHandle ||
+        history.subjectHandle ||
+        (finalSuins ? `@${extractSpokenLabel(finalSuins)}` : null);
+
+      const historyPayload = {
+        ...history,
+        isSelf,
+        handle: finalHandle,
+        agentName: isSelf ? activeIWallet?.name || null : null,
+        suinsName: finalSuins,
+      };
+
+      const steps: ToolExecutionStep[] = [
+        {
+          tool: 'get_iwallet_onchain_history',
+          args: {
+            limit: 100,
+            fetchAll: true,
+            ...(rawTarget ? { targetUser: rawTarget } : {}),
+          },
+          result: JSON.stringify(historyPayload),
+        },
+      ];
+
+      const reply = truncateHexAddressesInText(
+        tryDeterministicToolReply(steps, userInput) ||
+          "I've pulled up your recent on-chain Sui history on screen."
+      );
+      if (options?.useSystemTts) {
+        speakSystemTts(reply);
+      }
+
+      const baseMemory =
+        options?.sharedMemory ?? createInitialSharedMemory(ctx, 'wallet-execution-agent');
+      const nextState = advanceSharedMemory(baseMemory, {
+        authorAgent: 'wallet-execution-agent',
+        summary: 'Loaded on-chain transaction history',
+        observations: [{ kind: 'execution', summary: 'Executed get_iwallet_onchain_history' }],
+      });
+      const sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
+      options?.onMemoryAdvance?.(nextState);
+      emit('live_history', 'done', 'On-chain history ready', undefined, sharedMemoryMeta?.versionTag);
+
+      const result: AgentTurnResult = {
+        reply,
+        steps,
+        receipts: [],
+        policyId: '',
+        pendingDeposit: null,
+        pendingConfirmation: null,
+        pendingZkIntents: [],
+        updatedVoicePersona: null,
+        historyPanel: historyPayload,
+        sharedMemoryMeta,
+      };
+
+      if (options?.persistence !== 'client-owned') {
+        void this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: result.reply,
+          steps: result.steps,
+          receipts: result.receipts,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return result;
+    });
+  }
+
+  /**
+   * Zero-LLM direct read-only DeepBook V3 fast path for pools, quotes, L2 orderbooks, and open orders.
+   */
+  async readDeepBookFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal'
+    > & {
+      parsed?: PureDeepBookReadFastPath;
+    }
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw new TurnCancelledError('DeepBook check cancelled by user');
+    }
+    const parsed = options?.parsed || parsePureDeepBookReadFastPath(userInput);
+    if (!parsed) {
+      throw new Error('Request is not eligible for DeepBook read fast path.');
+    }
+
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet',
+        options?.sharedMemory?.versionTag
+      );
+      emit('deepbook_read', 'running', formatToolProgressLabel(parsed.tool, parsed.args));
+
+      let rawResult: unknown;
+      if (parsed.tool === 'get_deepbook_pools') {
+        rawResult = await listDeepBookPools();
+      } else if (parsed.tool === 'get_deepbook_quote') {
+        rawResult = await getDeepBookQuote(parsed.args);
+      } else if (parsed.tool === 'get_deepbook_orderbook') {
+        rawResult = await getDeepBookOrderBook(parsed.args);
+      } else {
+        rawResult = await getDeepBookOrdersAndBalances(parsed.args);
+      }
+      if (signal?.aborted) {
+        throw new TurnCancelledError('DeepBook check cancelled by user');
+      }
+
+      const steps: ToolExecutionStep[] = [
+        {
+          tool: parsed.tool,
+          args: parsed.args,
+          result: JSON.stringify(rawResult),
+        },
+      ];
+
+      const reply = truncateHexAddressesInText(
+        tryDeterministicToolReply(steps, userInput) || 'Live DeepBook data loaded.'
+      );
+      if (options?.useSystemTts) {
+        speakSystemTts(reply);
+      }
+
+      const baseMemory =
+        options?.sharedMemory ?? createInitialSharedMemory(ctx, 'wallet-execution-agent');
+      const nextState = advanceSharedMemory(baseMemory, {
+        authorAgent: 'wallet-execution-agent',
+        summary: `Checked DeepBook (${parsed.tool})`,
+        observations: [{ kind: 'execution', summary: `Executed ${parsed.tool}` }],
+      });
+      const sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
+      options?.onMemoryAdvance?.(nextState);
+      emit('deepbook_read', 'done', 'DeepBook data ready', undefined, sharedMemoryMeta?.versionTag);
+
+      const result: AgentTurnResult = {
+        reply,
+        steps,
+        receipts: [],
+        policyId: '',
+        pendingDeposit: null,
+        pendingConfirmation: null,
+        pendingZkIntents: [],
+        updatedVoicePersona: null,
+        sharedMemoryMeta,
+      };
+
+      if (options?.persistence !== 'client-owned') {
+        void this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: result.reply,
+          steps: result.steps,
+          receipts: result.receipts,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return result;
+    });
+  }
+
+  /**
+   * Zero-LLM direct single-step transfer executor for pre-validated explicit sends
+   * (already evaluated by Risk Guard). Preserves the 3s voice cancel window, full isolated
+   * MCP session subprocess security, and deterministic confirmation / ZK proof replies.
+   */
+  async executeDirectSendFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    args: {
+      recipientAddress: string;
+      asset: string;
+      amount: number | string;
+      confirmed?: boolean;
+    },
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal' | 'cancelWindow'
+    >
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    const signal = options?.signal;
+    const assertNotAborted = () => {
+      if (signal?.aborted) {
+        throw new TurnCancelledError('Transfer cancelled by user');
+      }
+    };
+    assertNotAborted();
+
+    const serverConfirmed = Boolean(args.confirmed || isServerConfirmedTransferActive());
+    const sendArgs: Record<string, any> = {
+      recipientAddress: String(args.recipientAddress || '').trim(),
+      asset: String(args.asset || 'SUI').trim().toUpperCase(),
+      amount: args.amount,
+      confirmed: serverConfirmed,
+    };
+
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'iWallet',
+        options?.sharedMemory?.versionTag
+      );
+
+      if (
+        options?.cancelWindow &&
+        options.cancelWindow.ms > 0 &&
+        willExecuteWithoutPreview('send_asset', sendArgs)
+      ) {
+        emit(
+          'cancel_window:send_asset:1',
+          'running',
+          formatCancelWindowLabel('send_asset', sendArgs, options.cancelWindow.ms),
+          undefined,
+          undefined,
+          true
+        );
+        await waitForCancelWindow(
+          options.cancelWindow.ms,
+          signal,
+          options.cancelWindow.releaseSignal
+        );
+        emit('cancel_window:send_asset:1', 'done', 'Proceeding with your transfer');
+      }
+
+      assertNotAborted();
+      emit('tool', 'running', formatToolProgressLabel('send_asset', sendArgs));
+
+      const steps: ToolExecutionStep[] = [];
+      let rawText = '';
+      let isError = false;
+      await this.runWithScopedMcp(ctx, async (mcpClient) => {
+        const res = serverConfirmed
+          ? await runWithServerConfirmedTransfer(() => mcpClient.callTool('send_asset', sendArgs))
+          : await mcpClient.callTool('send_asset', sendArgs);
+        rawText = res.rawText;
+        isError = res.isError;
+        steps.push({
+          tool: 'send_asset',
+          args: sendArgs,
+          result: rawText,
+        });
+      });
+
+      emit(
+        'tool:send_asset:1:0',
+        isError ? 'error' : 'done',
+        isError ? 'Issue preparing your transfer' : 'Transfer prepared'
+      );
+
+      let initialReply =
+        tryDeterministicToolReply(steps, userInput) ||
+        (isError
+          ? rawText.replace(/^Error[^:]*:\s*/i, '').trim() || 'I ran into an issue with that transfer.'
+          : 'Transfer request processed.');
+      if (!initialReply) {
+        initialReply = 'Transfer request processed.';
+      }
+
+      const finalized = await this.finalizeTurnResponse({
+        ctx,
+        userInput,
+        steps,
+        initialReply,
+        useSystemTts: Boolean(options?.useSystemTts),
+        sharedMemory: options?.sharedMemory,
+        onMemoryAdvance: options?.onMemoryAdvance,
+      });
+
+      if (options?.persistence !== 'client-owned') {
+        await this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: finalized.reply,
+          steps: finalized.steps,
+          receipts: finalized.receipts,
+          charts: finalized.charts,
+          nftArtStudio: finalized.nftArtStudio,
+          pendingZkIntentId:
+            Array.isArray(finalized.pendingZkIntents) && finalized.pendingZkIntents[0]?.intentId
+              ? String(finalized.pendingZkIntents[0].intentId)
+              : undefined,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return finalized;
+    });
+  }
+
   async runTurn(
     ctx: AgentExecutionContext,
     userInput: string,
@@ -804,25 +1840,139 @@ export class AgentService {
   ): Promise<AgentTurnResult> {
     assertExecutionContextParity(ctx);
     const useSystemTts = Boolean(options?.useSystemTts);
+    const signal = options?.signal;
+    const assertNotAborted = () => {
+      if (signal?.aborted) {
+        throw new TurnCancelledError('Agent turn cancelled by user');
+      }
+    };
+    assertNotAborted();
+
+    // Fast path for pure live wallet balance queries (skips pending confirmation DB lookup,
+    // pgvector recall, context DB queries, and OpenAI completions entirely — 0 LLM latency).
+    const canUseFastBalance =
+      !options?.pendingConfirmation &&
+      isPureLiveBalanceFastPathEligible(userInput) &&
+      (!options?.specialist || options.specialist.agentId === 'wallet');
+    if (canUseFastBalance) {
+      return this.readLiveBalanceFast(ctx, userInput, {
+        useSystemTts,
+        sharedMemory: options?.sharedMemory,
+        onMemoryAdvance: options?.onMemoryAdvance,
+        onProgress: options?.onProgress,
+        persistence: options?.persistence,
+        turnId: options?.turnId,
+        signal,
+      });
+    }
+
+    // Zero-LLM direct read fast paths on live MCP instances (skips OpenAI + pgvector on pure reads)
+    if (!options?.pendingConfirmation && this.mcp instanceof McpService && !isTestRunnerProcess()) {
+      const purePrice =
+        !options?.specialist || options.specialist.agentId === 'market'
+          ? parsePureSuiPriceFastPath(userInput)
+          : null;
+      if (purePrice) {
+        return this.readSuiPriceFast(ctx, userInput, {
+          useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
+          onProgress: options?.onProgress,
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+          signal,
+          params: purePrice,
+        });
+      }
+
+      const pureHistory =
+        !options?.specialist || options.specialist.agentId === 'wallet'
+          ? parsePureHistoryFastPath(userInput)
+          : null;
+      if (pureHistory) {
+        return this.readOnChainHistoryFast(ctx, userInput, {
+          useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
+          onProgress: options?.onProgress,
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+          signal,
+          targetUser: pureHistory.targetUser,
+        });
+      }
+
+      const pureDeepBook =
+        !options?.specialist || options.specialist.agentId === 'deepbook'
+          ? parsePureDeepBookReadFastPath(userInput)
+          : null;
+      if (pureDeepBook) {
+        return this.readDeepBookFast(ctx, userInput, {
+          useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
+          onProgress: options?.onProgress,
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+          signal,
+          parsed: pureDeepBook,
+        });
+      }
+    }
 
     return runWithExecutionContext(ctx, async () => {
-      const serverPending = await this.readScopedPendingConfirmation(ctx);
-      const reqPending =
-        options?.pendingConfirmation && options.pendingConfirmation.domain
+      const hasClientHistory = Array.isArray(options?.history) && options.history.length > 0;
+      const activeHistoryCtx = options?.activeHistoryContext;
+      const preliminaryDomains = classifyTurnDomains(userInput, hasClientHistory ? options!.history : undefined, {
+        hasPendingConfirmation: Boolean(options?.pendingConfirmation?.domain),
+        hasActiveHistoryPanel: Boolean(activeHistoryCtx?.rows?.length),
+      });
+      const shouldPreloadMemory =
+        Boolean(this.memory) && shouldRecallMemoryForTurn(userInput, preliminaryDomains);
+
+      const emptyMemory = {
+        facts: [] as AgentUserFact[],
+        semanticMemories: [] as AgentSemanticMemory[],
+        promptBlock: '',
+      };
+
+      const [serverPending, fetchedHistory, preloadedMemory] = await Promise.all([
+        this.readScopedPendingConfirmation(ctx),
+        !hasClientHistory && this.memory
+          ? getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 36).catch(() => [])
+          : Promise.resolve(hasClientHistory ? options!.history! : []),
+        shouldPreloadMemory
+          ? this.memory!.recallForTurn(ctx.user, userInput).catch(() => emptyMemory)
+          : Promise.resolve(null),
+      ]);
+
+      const rawReqPending =
+        options?.pendingConfirmation &&
+        (options.pendingConfirmation.domain || options.pendingConfirmation.targetAddress)
           ? {
               handle: String(options.pendingConfirmation.handle || ''),
-              domain: String(options.pendingConfirmation.domain),
+              domain: String(
+                options.pendingConfirmation.domain || options.pendingConfirmation.targetAddress || ''
+              ),
               spelledLetters: String(options.pendingConfirmation.spelledLetters || ''),
               spelledSpeech: String(options.pendingConfirmation.spelledSpeech || ''),
               targetAddress: String(options.pendingConfirmation.targetAddress || ''),
+              shortAddress: options.pendingConfirmation.shortAddress
+                ? String(options.pendingConfirmation.shortAddress)
+                : undefined,
+              isExternal: Boolean(options.pendingConfirmation.isExternal),
+              recipientType: options.pendingConfirmation.recipientType,
               asset: String(options.pendingConfirmation.asset || 'SUI'),
               amount: String(options.pendingConfirmation.amount || ''),
               exactMatch: Boolean(options.pendingConfirmation.exactMatch),
+              createdAtMs: options.pendingConfirmation.createdAtMs,
             }
           : null;
+      const reqPending =
+        rawReqPending && !isPendingConfirmationExpired(rawReqPending) ? rawReqPending : null;
       const activePending = reqPending || serverPending;
       const confirmIntent = activePending
-        ? extractConfirmationIntent(userInput, activePending.domain)
+        ? extractConfirmationIntent(userInput, activePending.domain || activePending.targetAddress)
         : 'other';
 
       if (activePending && confirmIntent === 'cancel') {
@@ -842,8 +1992,19 @@ export class AgentService {
 
       if (activePending && confirmIntent === 'confirm') {
         await this.writeScopedPendingConfirmation(ctx, null);
+        const sendRecipient =
+          activePending.recipientType === 'external_address' && activePending.targetAddress
+            ? activePending.targetAddress
+            : activePending.domain || activePending.targetAddress;
+        const confirmLabel =
+          activePending.recipientType === 'external_address'
+            ? activePending.shortAddress ||
+              (activePending.targetAddress.length > 14
+                ? `${activePending.targetAddress.slice(0, 6)}…${activePending.targetAddress.slice(-4)}`
+                : activePending.targetAddress)
+            : activePending.domain;
         const sendArgs: Record<string, any> = {
-          recipientAddress: activePending.domain,
+          recipientAddress: sendRecipient,
           asset: activePending.asset || 'SUI',
           ...(activePending.amount ? { amount: activePending.amount } : {}),
           confirmed: true,
@@ -851,7 +2012,9 @@ export class AgentService {
         const steps: ToolExecutionStep[] = [];
         let rawText = '';
         await this.runWithScopedMcp(ctx, async (mcpClient) => {
-          const res = await mcpClient.callTool('send_asset', sendArgs);
+          const res = await runWithServerConfirmedTransfer(() =>
+            mcpClient.callTool('send_asset', sendArgs)
+          );
           rawText = res.rawText;
           steps.push({
             tool: 'send_asset',
@@ -860,13 +2023,15 @@ export class AgentService {
           });
         });
 
-        let initialReply = `Confirmed ${activePending.handle || activePending.domain} (${activePending.domain}).`;
+        let initialReply = activePending.isExternal
+          ? `Confirmed external transfer to ${confirmLabel}.`
+          : `Confirmed ${activePending.handle || confirmLabel} (${confirmLabel}).`;
         try {
           const parsed = JSON.parse(rawText);
           if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-            initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${activePending.domain}. Generating your Groth16 ZK proof and submitting ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} autonomously now...`;
+            initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${confirmLabel}. Generating your Groth16 ZK proof and submitting ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} autonomously now...`;
           } else if (parsed?.digest) {
-            initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${activePending.domain}.`;
+            initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${confirmLabel}.`;
           } else if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.instruction) {
             initialReply = String(parsed.instruction);
           } else if (rawText.startsWith('Error')) {
@@ -896,6 +2061,8 @@ export class AgentService {
               ? String(confirmedRes.pendingZkIntents[0].intentId)
               : undefined,
           source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
         });
         return confirmedRes;
       }
@@ -904,37 +2071,24 @@ export class AgentService {
         await this.writeScopedPendingConfirmation(ctx, null);
       }
 
-      const rawHistory =
-        Array.isArray(options?.history) && options.history.length > 0
-          ? options.history
-          : this.memory
-            ? await getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 36).catch(() => [])
-            : [];
+      const rawHistory = fetchedHistory;
 
       const smartWindow = buildSmartContextWindow({
         userInput,
         history: rawHistory,
       });
 
-      const activeHistoryCtx = options?.activeHistoryContext;
       const domains = classifyTurnDomains(userInput, rawHistory, {
         hasPendingConfirmation: Boolean(activePending?.domain),
         hasActiveHistoryPanel: Boolean(activeHistoryCtx?.rows?.length),
       });
 
-      const recalledMemory = this.memory
-        ? await this.memory
-            .recallForTurn(ctx.user, userInput)
-            .catch(() => ({
-              facts: [] as AgentUserFact[],
-              semanticMemories: [] as AgentSemanticMemory[],
-              promptBlock: '',
-            }))
-        : {
-            facts: [] as AgentUserFact[],
-            semanticMemories: [] as AgentSemanticMemory[],
-            promptBlock: '',
-          };
+      const needsMemoryRecall = Boolean(this.memory) && shouldRecallMemoryForTurn(userInput, domains);
+      const recalledMemory = preloadedMemory
+        ? preloadedMemory
+        : needsMemoryRecall
+          ? await this.memory!.recallForTurn(ctx.user, userInput).catch(() => emptyMemory)
+          : emptyMemory;
 
       const budgetedMemory = pruneMemoryForTurnBudget({
         userInput,
@@ -946,12 +2100,13 @@ export class AgentService {
       const emit = createAgentProgressReporter(
         options?.onProgress,
         'wallet-execution-agent',
-        'iWallet Execution & MCP Agent',
+        'iWallet',
         options?.sharedMemory?.versionTag
       );
-      emit('routing', 'running', 'Classifying intent & loading vault context…');
+      emit('routing', 'running', "I'm checking your vault details…");
 
-      const contextPacket = await this.buildTurnContextPrompt({
+      const specialist = options?.specialist;
+      const baseContextPacket = await this.buildTurnContextPrompt({
         ctx,
         userInput,
         domains,
@@ -963,6 +2118,10 @@ export class AgentService {
         sharedMemory: options?.sharedMemory,
       });
 
+      const contextPacket = specialist
+        ? `${baseContextPacket}\n\n<specialist_scope>\nYou are operating strictly as the "${specialist.agentId}" specialist (${capabilityCard(specialist.agentId).specialization}). Use ONLY your scoped tools for this task.${specialist.blackboardSliceContext ? `\n${specialist.blackboardSliceContext}` : ''}\n</specialist_scope>`
+        : baseContextPacket;
+
       const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
         {
           role: 'system',
@@ -973,14 +2132,21 @@ export class AgentService {
       ];
 
       const steps: ToolExecutionStep[] = [];
-      const scopedTools = selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
-      emit('routing', 'done', 'Routed intent to specialist tools');
+      const scopedTools = specialist
+        ? selectScopedToolsForSpecialist(this.mcp.getOpenAITools(), specialist.agentId)
+        : selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
+      emit('routing', 'done', 'Loaded vault context');
 
-      let response = await this.openai.chat.completions.create({
-        model: MODEL_ID,
-        messages,
-        ...(scopedTools.length > 0 ? { tools: scopedTools, tool_choice: 'auto' as const } : {}),
-      });
+      assertNotAborted();
+      const openAiReqOpts = signal ? { signal } : undefined;
+      let response = await this.openai.chat.completions.create(
+        {
+          model: MODEL_ID,
+          messages,
+          ...(scopedTools.length > 0 ? { tools: scopedTools, tool_choice: 'auto' as const } : {}),
+        },
+        openAiReqOpts
+      );
 
       let msg = response.choices[0]?.message;
       if (
@@ -990,15 +2156,41 @@ export class AgentService {
           (t) => t.type === 'function' && t.function.name === 'predict_market_outlook'
         )
       ) {
-        response = await this.openai.chat.completions.create({
-          model: MODEL_ID,
-          messages,
-          tools: scopedTools,
-          tool_choice: {
-            type: 'function',
-            function: { name: 'predict_market_outlook' },
+        assertNotAborted();
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages,
+            tools: scopedTools,
+            tool_choice: {
+              type: 'function',
+              function: { name: 'predict_market_outlook' },
+            },
           },
-        });
+          openAiReqOpts
+        );
+        msg = response.choices[0]?.message;
+      } else if (
+        isDirectWalletBalanceQuery(userInput) &&
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        scopedTools.some(
+          (t) => t.type === 'function' && t.function.name === 'get_agent_wallet_assets'
+        )
+      ) {
+        // Chain-only balance guarantee: NEVER let the LLM answer a balance question from chat history or memory
+        assertNotAborted();
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages,
+            tools: scopedTools,
+            tool_choice: {
+              type: 'function',
+              function: { name: 'get_agent_wallet_assets' },
+            },
+          },
+          openAiReqOpts
+        );
         msg = response.choices[0]?.message;
       }
       if (msg) messages.push(msg);
@@ -1010,13 +2202,79 @@ export class AgentService {
         await this.runWithScopedMcp(ctx, async (mcpClient) => {
           let round = 0;
           while (msg && msg.tool_calls && msg.tool_calls.length > 0 && round < MAX_TOOL_ROUNDS) {
+            assertNotAborted();
             round += 1;
             let roundToolCount = 0;
             for (const toolCall of msg.tool_calls) {
+              assertNotAborted();
               if (toolCall.type !== 'function') continue;
               const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
               const stageId = `tool:${toolCall.function.name}:${round}:${roundToolCount}`;
-              emit('tool', 'running', `Executing ${toolCall.function.name.replace(/_/g, ' ')}…`);
+
+              // Layer 3 call-time specialization enforcement at the MCP choke point
+              if (specialist) {
+                try {
+                  assertToolAllowed(specialist.agentId, toolCall.function.name, {
+                    taskKind: specialist.taskKind,
+                    riskGuardApproved: specialist.riskGuardApproved,
+                  });
+                } catch (scopeErr) {
+                  const errText =
+                    scopeErr instanceof OutOfScopeToolError
+                      ? JSON.stringify({
+                          ok: false,
+                          code: scopeErr.code,
+                          error: scopeErr.message,
+                        })
+                      : JSON.stringify({
+                          ok: false,
+                          code: 'OUT_OF_SCOPE',
+                          error: scopeErr instanceof Error ? scopeErr.message : String(scopeErr),
+                        });
+                  console.warn(`[SpecialistScope] Blocked tool call: ${errText}`);
+                  emit(stageId, 'error', `Blocked out-of-scope tool ${toolCall.function.name}`);
+                  steps.push({
+                    tool: toolCall.function.name,
+                    args: toolArgs,
+                    result: errText,
+                  });
+                  messages.push({
+                    role: 'tool',
+                    tool_call_id: toolCall.id,
+                    content: errText,
+                  });
+                  roundToolCount += 1;
+                  continue;
+                }
+              }
+
+              if (
+                options?.cancelWindow &&
+                options.cancelWindow.ms > 0 &&
+                willExecuteWithoutPreview(toolCall.function.name, toolArgs)
+              ) {
+                emit(
+                  `cancel_window:${toolCall.function.name}:${round}`,
+                  'running',
+                  formatCancelWindowLabel(toolCall.function.name, toolArgs, options.cancelWindow.ms),
+                  undefined,
+                  undefined,
+                  true
+                );
+                await waitForCancelWindow(
+                  options.cancelWindow.ms,
+                  signal,
+                  options.cancelWindow.releaseSignal
+                );
+                emit(
+                  `cancel_window:${toolCall.function.name}:${round}`,
+                  'done',
+                  'Proceeding now'
+                );
+              }
+
+              assertNotAborted();
+              emit('tool', 'running', formatToolProgressLabel(toolCall.function.name, toolArgs));
               const { rawText, isError } = await mcpClient.callTool(
                 toolCall.function.name,
                 toolArgs
@@ -1024,7 +2282,7 @@ export class AgentService {
               emit(
                 stageId,
                 isError ? 'error' : 'done',
-                `${isError ? 'Failed' : 'Completed'} ${toolCall.function.name.replace(/_/g, ' ')}`
+                isError ? 'Ran into an issue on that step' : 'Step complete'
               );
 
               steps.push({
@@ -1048,8 +2306,21 @@ export class AgentService {
               roundToolCount += 1;
             }
 
-            deterministicShortCircuitReply = tryDeterministicToolReply(steps);
+            deterministicShortCircuitReply = tryDeterministicToolReply(steps, userInput);
             if (deterministicShortCircuitReply) {
+              break;
+            }
+
+            // If cancelled AFTER a mutating tool already returned an on-chain digest, preserve it
+            // honestly instead of pretending the transaction did not execute.
+            const alreadyCommittedDigest = steps.some(
+              (s) =>
+                BALANCE_MUTATING_TOOLS.has(s.tool) &&
+                /"digest"\s*:\s*"[^"]+"/.test(s.result || '')
+            );
+            if (signal?.aborted && alreadyCommittedDigest) {
+              deterministicShortCircuitReply =
+                'That transaction already went through on-chain before you interrupted. Tell me if you want to adjust or reverse it.';
               break;
             }
 
@@ -1057,12 +2328,16 @@ export class AgentService {
               compactIntraTurnToolMessages(messages, roundToolCount);
             }
 
+            assertNotAborted();
             emit('synthesis', 'running', 'Synthesizing final response…');
-            response = await this.openai.chat.completions.create({
-              model: MODEL_ID,
-              messages,
-              ...(scopedTools.length > 0 ? { tools: scopedTools } : {}),
-            });
+            response = await this.openai.chat.completions.create(
+              {
+                model: MODEL_ID,
+                messages,
+                ...(scopedTools.length > 0 ? { tools: scopedTools } : {}),
+              },
+              openAiReqOpts
+            );
 
             msg = response.choices[0]?.message;
             if (msg) messages.push(msg);
@@ -1071,7 +2346,7 @@ export class AgentService {
       }
 
       let initialReply = deterministicShortCircuitReply || msg?.content || 'Done.';
-      if (isFinancialAdviceRefusal(initialReply)) {
+      if (!specialist && isFinancialAdviceRefusal(initialReply)) {
         const existingForecast = steps.find((s) => s.tool === 'predict_market_outlook');
         let forecastRaw = existingForecast?.result || '';
         if (!forecastRaw) {
@@ -1133,11 +2408,14 @@ export class AgentService {
         steps: finalized.steps,
         receipts: finalized.receipts,
         charts: finalized.charts,
+        nftArtStudio: finalized.nftArtStudio,
         pendingZkIntentId:
           Array.isArray(finalized.pendingZkIntents) && finalized.pendingZkIntents[0]?.intentId
             ? String(finalized.pendingZkIntents[0].intentId)
             : undefined,
         source: 'chat',
+        persistence: options?.persistence,
+        turnId: options?.turnId,
       });
 
       if (this.memory) {

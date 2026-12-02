@@ -1,0 +1,1181 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import { backendFetch } from '../lib/backendFetch';
+import { getBackendBaseUrl } from '../lib/googleAuth';
+import type { PendingZkIntentClient } from '../lib/zkClient';
+import {
+  getFallbackNftArtworkUrl,
+  type NftArtworkSelection,
+} from '../lib/dicebearCatalog';
+import NftArtStudioCard from './NftArtStudioCard';
+import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
+
+type StudioSubTab = 'kiosk' | 'marketplace' | 'launch' | 'pulse';
+
+type TemplateKind =
+  | 'collectible_pfp'
+  | 'event_ticket'
+  | 'membership_pass'
+  | 'gaming_asset'
+  | 'soulbound_badge'
+  | 'custom';
+
+interface CustomFieldDraft {
+  name: string;
+  type: 'string' | 'u64' | 'bool' | 'address';
+  defaultValue: string;
+}
+
+interface NftKioskStudioPanelProps {
+  onAskCopilot?: (prompt: string) => void;
+  onPendingZkIntent?: (intent: PendingZkIntentClient) => void;
+  onVaultRefresh?: () => void;
+}
+
+function shortHex(id?: string | null): string {
+  if (!id) return '';
+  return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+}
+
+function custodyBadge(state: string): { label: string; bg: string; color: string; border: string } {
+  switch (state) {
+    case 'KIOSK_LOCKED':
+      return {
+        label: '🔒 Kiosk Locked',
+        bg: 'rgba(168,85,247,0.16)',
+        color: '#d8b4fe',
+        border: 'rgba(168,85,247,0.42)',
+      };
+    case 'KIOSK_PLACED':
+      return {
+        label: '📦 In Kiosk',
+        bg: 'rgba(56,189,248,0.14)',
+        color: '#7dd3fc',
+        border: 'rgba(56,189,248,0.38)',
+      };
+    case 'LISTED':
+      return {
+        label: '🏷️ Listed',
+        bg: 'rgba(52,211,153,0.16)',
+        color: '#6ee7b7',
+        border: 'rgba(52,211,153,0.42)',
+      };
+    case 'EXCLUSIVE_LISTED':
+      return {
+        label: '🎟️ Exclusive Offer',
+        bg: 'rgba(245,158,11,0.16)',
+        color: '#fcd34d',
+        border: 'rgba(245,158,11,0.42)',
+      };
+    default:
+      return {
+        label: '🔓 Wallet',
+        bg: 'rgba(148,163,184,0.14)',
+        color: '#cbd5e1',
+        border: 'rgba(148,163,184,0.32)',
+      };
+  }
+}
+
+function templateLabel(kind?: string): string {
+  switch (kind) {
+    case 'event_ticket':
+      return '🎫 Event Ticket';
+    case 'membership_pass':
+      return '🪪 Membership Pass';
+    case 'gaming_asset':
+      return '⚔️ Gaming Asset';
+    case 'soulbound_badge':
+      return '🛡️ Soulbound';
+    case 'custom':
+      return '🧩 Custom Move';
+    default:
+      return '🎨 Collectible';
+  }
+}
+
+const FALLBACK_TEMPLATES: Array<{ kind: TemplateKind; title: string; tagline: string }> = [
+  { kind: 'collectible_pfp', title: 'Collectible / PFP', tagline: 'Art, PFPs, traits & DOF accessories' },
+  { kind: 'event_ticket', title: 'Event Ticket', tagline: 'Venue, date, seat, check-in & redeem' },
+  { kind: 'membership_pass', title: 'Membership Pass', tagline: 'Tiers, expiry renewal & points' },
+  { kind: 'gaming_asset', title: 'Gaming Asset', tagline: 'Level, XP, power & equipment slots' },
+  { kind: 'soulbound_badge', title: 'Soulbound Badge', tagline: 'Non-transferable on-chain credential' },
+  { kind: 'custom', title: 'Custom Schema', tagline: 'Define typed Move fields & events' },
+];
+
+/**
+ * Pure Agent-First NFT & Sui Kiosk Studio Drawer.
+ *
+ * Architectural invariant (Layer 4 — Zero Mutating REST):
+ * - Uses ONLY 3 read-only GET endpoints (`/api/nft-studio/{templates,portfolio,marketplace}`)
+ *   to render live Kiosk, NFT, Marketplace, and Move 2024 template catalogs.
+ * - Every single action (preview/launch bespoke Move 2024 contracts, mint, Kiosk lock/place/take,
+ *   manipulate traits/accessories, domain actions like check-in/redeem/renew/level-up/revoke,
+ *   list, delist, purchase, withdraw profits, transfer, burn) dispatches directly to the
+ *   iWallet Orchestrator via `onAskCopilot` so execution runs strictly through MCP tools.
+ */
+export default function NftKioskStudioPanel({
+  onAskCopilot,
+}: NftKioskStudioPanelProps) {
+  const [subTab, setSubTab] = useState<StudioSubTab>('kiosk');
+  const [loading, setLoading] = useState(false);
+
+  // Read-only display state
+  const [portfolio, setPortfolio] = useState<any | null>(null);
+  const [marketplace, setMarketplace] = useState<any | null>(null);
+  const [templateCatalog, setTemplateCatalog] = useState<any | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Generic Move 2024 Contract Designer state
+  const [templateKind, setTemplateKind] = useState<TemplateKind>('event_ticket');
+  const [deploymentMode, setDeploymentMode] = useState<'dedicated_contract' | 'shared_fast'>(
+    'dedicated_contract'
+  );
+  const [collName, setCollName] = useState('');
+  const [collSymbol, setCollSymbol] = useState('');
+  const [collDesc, setCollDesc] = useState('');
+  const [collMaxSupply, setCollMaxSupply] = useState('100');
+  const [collMintPrice, setCollMintPrice] = useState('0');
+  const [collRoyaltyPct, setCollRoyaltyPct] = useState('5');
+  const [collLockDefault, setCollLockDefault] = useState(true);
+  const [collMutable, setCollMutable] = useState(true);
+
+  // Archetype-specific defaults
+  const [eventVenue, setEventVenue] = useState('Landmark Centre');
+  const [eventSeatSection, setEventSeatSection] = useState('VIP');
+  const [passTier, setPassTier] = useState('Founder');
+  const [passPerks, setPassPerks] = useState('VIP Lounge + Early Access');
+  const [gameClass, setGameClass] = useState('Cyber Ronin');
+  const [credentialType, setCredentialType] = useState('Hackathon Winner');
+  const [customFields, setCustomFields] = useState<CustomFieldDraft[]>([
+    { name: 'vault_serial', type: 'string', defaultValue: 'SUI-001' },
+    { name: 'score', type: 'u64', defaultValue: '100' },
+  ]);
+
+  // Mint builder state
+  const [mintCollectionRef, setMintCollectionRef] = useState('');
+  const [mintName, setMintName] = useState('');
+  const [mintTier, setMintTier] = useState('Rare');
+  const [mintTraits, setMintTraits] = useState('rarity=Rare, edition=Genesis');
+  const [mintQty, setMintQty] = useState('1');
+  const [mintLock, setMintLock] = useState(true);
+  const [mintRecipient, setMintRecipient] = useState('');
+
+  // DiceBear Studio & Custom Collection Artwork Selection
+  const [artworkSelection, setArtworkSelection] = useState<NftArtworkSelection | null>(null);
+
+  // Per-NFT inline prompt drawer
+  const [activeNftId, setActiveNftId] = useState<string | null>(null);
+  const [activeAction, setActiveAction] = useState<'list' | 'manipulate' | 'transfer' | 'domain' | null>(null);
+  const [listPriceSui, setListPriceSui] = useState('0.5');
+  const [listExclusiveBuyer, setListExclusiveBuyer] = useState('');
+  const [transferTo, setTransferTo] = useState('');
+  const [editTier, setEditTier] = useState('');
+  const [editTraits, setEditTraits] = useState('');
+  const [accSlot, setAccSlot] = useState('');
+  const [accName, setAccName] = useState('');
+  const [domainParam, setDomainParam] = useState('');
+
+  const dispatchToAgent = useCallback(
+    (prompt: string) => {
+      onAskCopilot?.(prompt);
+    },
+    [onAskCopilot]
+  );
+
+  const loadTemplates = useCallback(async () => {
+    try {
+      const res = await fetch(`${getBackendBaseUrl()}/api/nft-studio/templates`, {
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setTemplateCatalog(data);
+        if (data?.defaultDeploymentMode === 'shared_fast') {
+          setDeploymentMode('shared_fast');
+        }
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  const loadPortfolio = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/nft-studio/portfolio`, {
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPortfolio(data);
+        if (!mintCollectionRef && Array.isArray(data?.collections) && data.collections[0]?.collection_id) {
+          setMintCollectionRef(data.collections[0].collection_id);
+        }
+      }
+    } catch {
+      // ignore offline
+    } finally {
+      setLoading(false);
+    }
+  }, [mintCollectionRef]);
+
+  const loadMarketplace = useCallback(async (search?: string) => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (search?.trim()) qs.set('search', search.trim());
+      const res = await fetch(
+        `${getBackendBaseUrl()}/api/nft-studio/marketplace${qs.toString() ? `?${qs.toString()}` : ''}`,
+        { cache: 'no-store' }
+      );
+      if (res.ok) {
+        setMarketplace(await res.json());
+      }
+    } catch {
+      // ignore offline
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTemplates();
+  }, [loadTemplates]);
+
+  useEffect(() => {
+    if (subTab === 'kiosk' || subTab === 'launch') {
+      void loadPortfolio();
+    } else if (subTab === 'marketplace') {
+      void loadMarketplace(searchQuery);
+    }
+  }, [subTab, loadPortfolio, loadMarketplace, searchQuery]);
+
+  const buildArtworkSpecClause = () => {
+    if (!artworkSelection) return '';
+    if (artworkSelection.mode === 'upload' && artworkSelection.uploadedAssets.length > 0) {
+      return `customImageUrls=${JSON.stringify(artworkSelection.uploadedAssets.map((a) => a.url))}`;
+    }
+    return [
+      `dicebearStyle="${artworkSelection.dicebearStyle}"`,
+      `dicebearSeedPrefix="${artworkSelection.dicebearSeedPrefix}"`,
+      `dicebearPaletteId="${artworkSelection.dicebearPaletteId}"`,
+      `dicebearBackground="${artworkSelection.dicebearBackground}"`,
+      `dicebearFormat="${artworkSelection.dicebearFormat}"`,
+      `dicebearAnimated=${artworkSelection.dicebearAnimated}`,
+    ].join(', ');
+  };
+
+  const buildContractSpecText = () => {
+    const cleanName = collName.trim() || `My ${templateKind.replace(/_/g, ' ')}`;
+    const parts: string[] = [
+      `name="${cleanName}"`,
+      ...(collSymbol.trim() ? [`symbol="${collSymbol.trim().toUpperCase()}"`] : []),
+      `templateKind="${templateKind}"`,
+      `deploymentMode="${deploymentMode}"`,
+      `maxSupply=${Number(collMaxSupply || 0)}`,
+      `mintPriceSui=${Number(collMintPrice || 0)}`,
+    ];
+    if (templateKind !== 'soulbound_badge') {
+      parts.push(`royaltyPct=${Number(collRoyaltyPct || 0)}`);
+      parts.push(`lockInKioskDefault=${collLockDefault}`);
+    } else {
+      parts.push('transferable=false');
+    }
+    parts.push(`mutableMetadata=${collMutable}`);
+    if (collDesc.trim()) parts.push(`description="${collDesc.trim()}"`);
+    const artClause = buildArtworkSpecClause();
+    if (artClause) parts.push(artClause);
+
+    if (templateKind === 'event_ticket') {
+      parts.push(`templateConfig={event_name:"${cleanName}", venue:"${eventVenue}", seat_section:"${eventSeatSection}"}`);
+    } else if (templateKind === 'membership_pass') {
+      parts.push(`templateConfig={membership_tier:"${passTier}", perks:"${passPerks}"}`);
+    } else if (templateKind === 'gaming_asset') {
+      parts.push(`templateConfig={class_name:"${gameClass}"}`);
+    } else if (templateKind === 'soulbound_badge') {
+      parts.push(`templateConfig={credential_type:"${credentialType}"}`);
+    } else if (templateKind === 'custom') {
+      const validFields = customFields.filter((f) => f.name.trim());
+      if (validFields.length > 0) {
+        parts.push(`customFields=${JSON.stringify(validFields)}`);
+      }
+    }
+    return parts.join(', ');
+  };
+
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    background: 'rgba(5,7,12,0.75)',
+    border: '1px solid rgba(255,255,255,0.12)',
+    borderRadius: 8,
+    color: '#f8fafc',
+    fontSize: 11,
+    padding: '6px 8px',
+    outline: 'none',
+  };
+
+  const smallBtnStyle = (bg: string, border: string, color: string): React.CSSProperties => ({
+    background: bg,
+    border: `1px solid ${border}`,
+    color,
+    borderRadius: 8,
+    padding: '5px 9px',
+    fontSize: 10.5,
+    fontWeight: 700,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  });
+
+  const templates = Array.isArray(templateCatalog?.templates) && templateCatalog.templates.length > 0
+    ? templateCatalog.templates
+    : FALLBACK_TEMPLATES;
+
+  const isSoulboundSelected = templateKind === 'soulbound_badge';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
+      {/* Sub-Navigation Bar */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div
+          style={{
+            display: 'inline-flex',
+            background: 'rgba(255,255,255,0.04)',
+            border: '1px solid rgba(255,255,255,0.1)',
+            borderRadius: 10,
+            padding: 3,
+            gap: 3,
+          }}
+        >
+          {(
+            [
+              { id: 'kiosk', label: '🏛️ My Kiosk' },
+              { id: 'marketplace', label: '🛒 Marketplace' },
+              { id: 'launch', label: '🚀 Contract Studio' },
+              { id: 'pulse', label: '📊 Market Pulse' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              style={{
+                borderRadius: 7,
+                padding: '5px 10px',
+                fontSize: 11,
+                fontWeight: 700,
+                border: subTab === t.id ? '1px solid rgba(168,85,247,0.5)' : '1px solid transparent',
+                background: subTab === t.id ? 'rgba(168,85,247,0.2)' : 'transparent',
+                color: subTab === t.id ? '#e9d5ff' : 'rgba(255,255,255,0.58)',
+                cursor: 'pointer',
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() =>
+              dispatchToAgent(
+                `Show me all DiceBear NFT art categories and styles curated for ${templateKind.replace(/_/g, ' ')} so I can pick a style or upload my own NFT collection`
+              )
+            }
+            style={smallBtnStyle(
+              'linear-gradient(135deg, rgba(168,85,247,0.22), rgba(56,189,248,0.18))',
+              'rgba(192,132,252,0.52)',
+              '#f3e8ff'
+            )}
+          >
+            ✦ Ask AI Art Studio
+          </button>
+          <span
+            style={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              color: '#86efac',
+              background: 'rgba(16,185,129,0.12)',
+              border: '1px solid rgba(16,185,129,0.32)',
+              borderRadius: 999,
+              padding: '3px 8px',
+            }}
+          >
+            MCP Agent-First
+          </span>
+          {subTab !== 'pulse' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (subTab === 'marketplace') void loadMarketplace(searchQuery);
+                else void loadPortfolio();
+              }}
+              style={smallBtnStyle('rgba(255,255,255,0.06)', 'rgba(255,255,255,0.14)', '#e2e8f0')}
+            >
+              {loading ? 'Refreshing…' : '↻ Refresh'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* TAB 1: MY KIOSK */}
+      {subTab === 'kiosk' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
+          <div
+            style={{
+              background: 'rgba(168,85,247,0.08)',
+              border: '1px solid rgba(168,85,247,0.28)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#f3e8ff' }}>
+                Personal Sui Kiosk {portfolio?.kiosk?.kioskId ? `(${shortHex(portfolio.kiosk.kioskId)})` : '(Auto-created on first launch/mint)'}
+              </div>
+              <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.65)', marginTop: 2 }}>
+                NFTs: {portfolio?.counts?.totalNfts ?? 0} · Locked: {portfolio?.counts?.locked ?? 0} · Listed:{' '}
+                {portfolio?.counts?.listed ?? 0} · Withdrawable Profits:{' '}
+                <strong style={{ color: '#6ee7b7' }}>{portfolio?.kiosk?.profitsSui ?? 0} SUI</strong>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => dispatchToAgent('Inspect my Sui Kiosk, NFTs, and withdrawable royalties')}
+                style={smallBtnStyle('rgba(56,189,248,0.16)', 'rgba(56,189,248,0.42)', '#bae6fd')}
+              >
+                Ask Agent to Inspect
+              </button>
+              <button
+                type="button"
+                onClick={() => dispatchToAgent('Withdraw all my Sui Kiosk sales profits and NFT collection royalties into my iWallet vault')}
+                style={smallBtnStyle('rgba(16,185,129,0.16)', 'rgba(16,185,129,0.42)', '#6ee7b7')}
+              >
+                💰 Withdraw Profits (MCP)
+              </button>
+            </div>
+          </div>
+
+          {/* Owned NFTs List */}
+          {Array.isArray(portfolio?.nfts) && portfolio.nfts.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {portfolio.nfts.map((nft: any) => {
+                const badge = custodyBadge(nft.custody_state);
+                const isExpanded = activeNftId === nft.nft_id;
+                const kind = nft.template_kind || 'collectible_pfp';
+                const isSoulbound = kind === 'soulbound_badge';
+
+                return (
+                  <div
+                    key={nft.nft_id}
+                    style={{
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      borderRadius: 12,
+                      padding: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minWidth: 0 }}>
+                        <div
+                          style={{
+                            width: 58,
+                            height: 58,
+                            borderRadius: 11,
+                            overflow: 'hidden',
+                            flexShrink: 0,
+                            border: '1px solid rgba(168,85,247,0.35)',
+                            background: 'rgba(9,13,24,0.85)',
+                            boxShadow: '0 4px 12px rgba(0,0,0,0.35)',
+                          }}
+                        >
+                          <img
+                            src={
+                              nft.image_url && !String(nft.image_url).includes('iwallet.sui/nft/')
+                                ? nft.image_url
+                                : getFallbackNftArtworkUrl(nft.name, kind)
+                            }
+                            alt={nft.name}
+                            onError={(e) => {
+                              const target = e.currentTarget;
+                              const fallback = getFallbackNftArtworkUrl(nft.name, kind);
+                              if (target.src !== fallback) target.src = fallback;
+                            }}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12.5, fontWeight: 800, color: '#fff' }}>{nft.name}</span>
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                padding: '2px 7px',
+                                borderRadius: 999,
+                                background: badge.bg,
+                                color: badge.color,
+                                border: `1px solid ${badge.border}`,
+                              }}
+                            >
+                              {badge.label}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                padding: '2px 7px',
+                                borderRadius: 999,
+                                background: 'rgba(59,130,246,0.14)',
+                                color: '#93c5fd',
+                                border: '1px solid rgba(59,130,246,0.34)',
+                              }}
+                            >
+                              {templateLabel(kind)}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.52)', marginTop: 3 }}>
+                            ID: {shortHex(nft.nft_id)} · Edition #{nft.edition} · Tier: {nft.tier} · Type:{' '}
+                            <code style={{ color: '#cbd5e1' }}>{String(nft.nft_type || '').split('::').slice(1).join('::')}</code>
+                          </div>
+                        </div>
+                      </div>
+                      {nft.listedPriceSui ? (
+                        <div style={{ textAlign: 'right', fontSize: 11.5, fontWeight: 800, color: '#6ee7b7' }}>
+                          {nft.listedPriceSui} SUI
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Traits & Custom State pills */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {Object.entries(nft.custom_state_json || {}).map(([k, v]) => (
+                        <span
+                          key={`cs-${k}`}
+                          style={{
+                            fontSize: 9.5,
+                            background: 'rgba(168,85,247,0.14)',
+                            border: '1px solid rgba(168,85,247,0.3)',
+                            color: '#e9d5ff',
+                            borderRadius: 6,
+                            padding: '2px 6px',
+                          }}
+                        >
+                          {k}: {String(v)}
+                        </span>
+                      ))}
+                      {Object.entries(nft.attributes_json || {}).map(([k, v]) => (
+                        <span
+                          key={`at-${k}`}
+                          style={{
+                            fontSize: 9.5,
+                            background: 'rgba(255,255,255,0.06)',
+                            border: '1px solid rgba(255,255,255,0.12)',
+                            color: '#cbd5e1',
+                            borderRadius: 6,
+                            padding: '2px 6px',
+                          }}
+                        >
+                          {k}: {String(v)}
+                        </span>
+                      ))}
+                    </div>
+
+                    {/* Action Row -> Dispatches strictly to Agent MCP tools */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {!isSoulbound && nft.custody_state !== 'KIOSK_LOCKED' && nft.custody_state !== 'LISTED' && (
+                        <button
+                          type="button"
+                          onClick={() => dispatchToAgent(`Lock my NFT "${nft.name}" (${nft.nft_id}) inside my personal Sui Kiosk`)}
+                          style={smallBtnStyle('rgba(168,85,247,0.18)', 'rgba(168,85,247,0.42)', '#e9d5ff')}
+                        >
+                          🔒 Lock in Kiosk
+                        </button>
+                      )}
+                      {!isSoulbound && nft.custody_state === 'WALLET' && (
+                        <button
+                          type="button"
+                          onClick={() => dispatchToAgent(`Place my NFT "${nft.name}" (${nft.nft_id}) in my personal Sui Kiosk`)}
+                          style={smallBtnStyle('rgba(56,189,248,0.14)', 'rgba(56,189,248,0.36)', '#bae6fd')}
+                        >
+                          📦 Place
+                        </button>
+                      )}
+                      {!isSoulbound && nft.custody_state === 'KIOSK_PLACED' && (
+                        <button
+                          type="button"
+                          onClick={() => dispatchToAgent(`Take my unlocked NFT "${nft.name}" (${nft.nft_id}) out of my Sui Kiosk`)}
+                          style={smallBtnStyle('rgba(148,163,184,0.14)', 'rgba(148,163,184,0.32)', '#e2e8f0')}
+                        >
+                          ↩ Take
+                        </button>
+                      )}
+                      {!isSoulbound && nft.custody_state !== 'LISTED' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveNftId(nft.nft_id);
+                            setActiveAction(isExpanded && activeAction === 'list' ? null : 'list');
+                          }}
+                          style={smallBtnStyle('rgba(16,185,129,0.16)', 'rgba(16,185,129,0.42)', '#6ee7b7')}
+                        >
+                          🏷️ List
+                        </button>
+                      )}
+                      {nft.custody_state === 'LISTED' && (
+                        <button
+                          type="button"
+                          onClick={() => dispatchToAgent(`Delist my NFT "${nft.name}" (${nft.nft_id}) from my Sui Kiosk`)}
+                          style={smallBtnStyle('rgba(245,158,11,0.16)', 'rgba(245,158,11,0.42)', '#fcd34d')}
+                        >
+                          ✕ Delist
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveNftId(nft.nft_id);
+                          setActiveAction(isExpanded && activeAction === 'manipulate' ? null : 'manipulate');
+                          setEditTier(nft.tier || '');
+                        }}
+                        style={smallBtnStyle('rgba(59,130,246,0.16)', 'rgba(59,130,246,0.42)', '#bfdbfe')}
+                      >
+                        ✨ Manipulate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveNftId(nft.nft_id);
+                          setActiveAction(isExpanded && activeAction === 'domain' ? null : 'domain');
+                          setDomainParam('');
+                        }}
+                        style={smallBtnStyle('rgba(236,72,153,0.16)', 'rgba(236,72,153,0.42)', '#fbcfe8')}
+                      >
+                        ⚡ Contract Action
+                      </button>
+                      {!isSoulbound && nft.custody_state !== 'KIOSK_LOCKED' && nft.custody_state !== 'LISTED' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveNftId(nft.nft_id);
+                            setActiveAction(isExpanded && activeAction === 'transfer' ? null : 'transfer');
+                          }}
+                          style={smallBtnStyle('rgba(255,255,255,0.06)', 'rgba(255,255,255,0.16)', '#e2e8f0')}
+                        >
+                          ↗ Transfer
+                        </button>
+                      )}
+                      {nft.custody_state !== 'KIOSK_LOCKED' && nft.custody_state !== 'LISTED' && (
+                        <button
+                          type="button"
+                          onClick={() => dispatchToAgent(`Burn my unlocked NFT "${nft.name}" (${nft.nft_id}) permanently`)}
+                          style={smallBtnStyle('rgba(239,68,68,0.14)', 'rgba(239,68,68,0.38)', '#fca5a5')}
+                        >
+                          🔥 Burn
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Inline Action Prompt Composer */}
+                    {isExpanded && activeAction === 'list' && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                        <input
+                          style={{ ...inputStyle, width: 100 }}
+                          value={listPriceSui}
+                          onChange={(e) => setListPriceSui(e.target.value)}
+                          placeholder="Price SUI"
+                        />
+                        <input
+                          style={{ ...inputStyle, flex: 1, minWidth: 140 }}
+                          value={listExclusiveBuyer}
+                          onChange={(e) => setListExclusiveBuyer(e.target.value)}
+                          placeholder="Optional exclusive buyer (@user / .iwallet.sui)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchToAgent(
+                              `List my NFT "${nft.name}" (${nft.nft_id}) in my Sui Kiosk for ${listPriceSui} SUI${
+                                listExclusiveBuyer.trim() ? ` exclusively reserved for ${listExclusiveBuyer.trim()}` : ''
+                              }`
+                            )
+                          }
+                          style={smallBtnStyle('rgba(16,185,129,0.22)', 'rgba(16,185,129,0.5)', '#6ee7b7')}
+                        >
+                          Send to Agent →
+                        </button>
+                      </div>
+                    )}
+
+                    {isExpanded && activeAction === 'manipulate' && (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                        <input style={inputStyle} value={editTier} onChange={(e) => setEditTier(e.target.value)} placeholder="New Tier (e.g. Mythic)" />
+                        <input style={inputStyle} value={editTraits} onChange={(e) => setEditTraits(e.target.value)} placeholder="Traits (power=150, aura=Gold)" />
+                        <input style={inputStyle} value={accSlot} onChange={(e) => setAccSlot(e.target.value)} placeholder="Attach Slot (e.g. weapon)" />
+                        <input style={inputStyle} value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="Accessory Name (e.g. Plasma Blade)" />
+                        <button
+                          type="button"
+                          style={{ ...smallBtnStyle('rgba(59,130,246,0.22)', 'rgba(59,130,246,0.5)', '#bfdbfe'), gridColumn: '1 / -1' }}
+                          onClick={() =>
+                            dispatchToAgent(
+                              `Manipulate my NFT "${nft.name}" (${nft.nft_id}):${editTier ? ` set tier="${editTier}"` : ''}${
+                                editTraits ? ` set traits ${editTraits}` : ''
+                              }${accSlot && accName ? ` attach accessory "${accName}" to slot "${accSlot}"` : ''}`
+                            )
+                          }
+                        >
+                          Manipulate via Agent (MCP) →
+                        </button>
+                      </div>
+                    )}
+
+                    {isExpanded && activeAction === 'domain' && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                        {kind === 'event_ticket' && (
+                          <>
+                            <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute check_in_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>✅ Check In Ticket</button>
+                            <button type="button" style={smallBtnStyle('rgba(168,85,247,0.2)', 'rgba(168,85,247,0.45)', '#e9d5ff')} onClick={() => dispatchToAgent(`Execute redeem_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>🎟️ Redeem Ticket</button>
+                          </>
+                        )}
+                        {kind === 'membership_pass' && (
+                          <>
+                            <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute renew_pass on "${nft.name}" (${nft.nft_id}) for 30 more days`)}>🔄 Renew Pass (+30d)</button>
+                            <button type="button" style={smallBtnStyle('rgba(245,158,11,0.2)', 'rgba(245,158,11,0.45)', '#fcd34d')} onClick={() => dispatchToAgent(`Execute award_points (+100 points) on "${nft.name}" (${nft.nft_id})`)}>⭐ Award +100 Pts</button>
+                          </>
+                        )}
+                        {kind === 'gaming_asset' && (
+                          <>
+                            <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute level_up (+1 level, +20 power) on "${nft.name}" (${nft.nft_id})`)}>⬆️ Level Up</button>
+                            <button type="button" style={smallBtnStyle('rgba(56,189,248,0.2)', 'rgba(56,189,248,0.45)', '#bae6fd')} onClick={() => dispatchToAgent(`Execute grant_xp (+250 XP) on "${nft.name}" (${nft.nft_id})`)}>✨ Grant +250 XP</button>
+                          </>
+                        )}
+                        {kind === 'soulbound_badge' && (
+                          <button type="button" style={smallBtnStyle('rgba(239,68,68,0.2)', 'rgba(239,68,68,0.45)', '#fca5a5')} onClick={() => dispatchToAgent(`Execute revoke_credential on "${nft.name}" (${nft.nft_id}) with reason "${domainParam || 'Revoked by issuer'}"`)}>🚫 Revoke Credential</button>
+                        )}
+                        <input
+                          style={{ ...inputStyle, flex: 1, minWidth: 150 }}
+                          value={domainParam}
+                          onChange={(e) => setDomainParam(e.target.value)}
+                          placeholder="Event payload or custom field (key=value)"
+                        />
+                        <button
+                          type="button"
+                          style={smallBtnStyle('rgba(236,72,153,0.22)', 'rgba(236,72,153,0.5)', '#fbcfe8')}
+                          onClick={() =>
+                            dispatchToAgent(
+                              `Execute emit_custom_event on "${nft.name}" (${nft.nft_id}) with eventKind="CUSTOM_EVENT" and payload="${domainParam || 'verified'}"`
+                            )
+                          }
+                        >
+                          Emit Event →
+                        </button>
+                      </div>
+                    )}
+
+                    {isExpanded && activeAction === 'transfer' && (
+                      <div style={{ display: 'flex', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                        <input
+                          style={{ ...inputStyle, flex: 1 }}
+                          value={transferTo}
+                          onChange={(e) => setTransferTo(e.target.value)}
+                          placeholder="Recipient @username, .iwallet.sui, or 0x..."
+                        />
+                        <button
+                          type="button"
+                          onClick={() => dispatchToAgent(`Transfer my NFT "${nft.name}" (${nft.nft_id}) to ${transferTo.trim()}`)}
+                          style={smallBtnStyle('rgba(56,189,248,0.22)', 'rgba(56,189,248,0.5)', '#bae6fd')}
+                        >
+                          Send via Agent →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ textAlign: 'center', padding: 24, fontSize: 11.5, color: 'rgba(255,255,255,0.55)' }}>
+              No NFTs in your Kiosk yet. Open <strong>Contract Studio</strong> or tell the voice agent: &ldquo;Launch an event ticket contract for Lagos Tech Fest and mint 2 VIP tickets locked in my Kiosk.&rdquo;
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: MARKETPLACE */}
+      {subTab === 'marketplace' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto' }}>
+          <input
+            style={inputStyle}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search active Sui Kiosk listings by name, collection, tier, or trait…"
+          />
+          {Array.isArray(marketplace?.listings) && marketplace.listings.length > 0 ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+              {marketplace.listings.map((item: any) => (
+                <div
+                  key={item.nft_id}
+                  style={{
+                    background: 'rgba(255,255,255,0.03)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: 12,
+                    padding: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: '100%',
+                      aspectRatio: '1 / 1',
+                      borderRadius: 10,
+                      overflow: 'hidden',
+                      border: '1px solid rgba(168,85,247,0.28)',
+                      background: 'rgba(9,13,24,0.85)',
+                    }}
+                  >
+                    <img
+                      src={
+                        item.image_url && !String(item.image_url).includes('iwallet.sui/nft/')
+                          ? item.image_url
+                          : getFallbackNftArtworkUrl(item.name, item.template_kind)
+                      }
+                      alt={item.name}
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        const fallback = getFallbackNftArtworkUrl(item.name, item.template_kind);
+                        if (target.src !== fallback) target.src = fallback;
+                      }}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                    />
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: 6,
+                        left: 6,
+                        fontSize: 9,
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(9,13,24,0.82)',
+                        border: '1px solid rgba(56,189,248,0.4)',
+                        color: '#bae6fd',
+                        backdropFilter: 'blur(6px)',
+                      }}
+                    >
+                      {templateLabel(item.template_kind)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: '#fff' }}>{item.name}</div>
+                  <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.58)' }}>
+                    {item.collectionName} · Royalty {item.royaltyPct}%
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#6ee7b7' }}>
+                    {item.priceSui} SUI {item.priceUsd > 0 ? <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.5)' }}>(~${item.priceUsd})</span> : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatchToAgent(
+                        `Buy listed Kiosk NFT "${item.name}" (${item.nft_id}) for ${item.priceSui} SUI`
+                      )
+                    }
+                    style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7')}
+                  >
+                    ⚡ Buy via ZK Agent (MCP)
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ textAlign: 'center', padding: 24, fontSize: 11.5, color: 'rgba(255,255,255,0.55)' }}>
+              No active Kiosk listings yet. List any transferable NFT from your Kiosk via the AI agent!
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: GENERIC MOVE 2024 CONTRACT LAUNCH STUDIO */}
+      {subTab === 'launch' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
+          {/* 6-Archetype Template Selector */}
+          <div
+            style={{
+              background: 'rgba(255,255,255,0.03)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#f8fafc' }}>
+                1. Generic Move 2024 Contract Template
+              </div>
+              <span style={{ fontSize: 10, color: templateCatalog?.suiCliAvailable ? '#6ee7b7' : '#fcd34d' }}>
+                {templateCatalog?.suiCliAvailable ? '✓ Sui Move 2024 Compiler Ready' : '⚡ Shared Fast Mode Ready'}
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 6 }}>
+              {templates.map((tpl: any) => {
+                const selected = templateKind === tpl.kind;
+                return (
+                  <button
+                    key={tpl.kind}
+                    type="button"
+                    onClick={() => setTemplateKind(tpl.kind as TemplateKind)}
+                    style={{
+                      textAlign: 'left',
+                      padding: '8px 9px',
+                      borderRadius: 9,
+                      cursor: 'pointer',
+                      background: selected ? 'rgba(168,85,247,0.22)' : 'rgba(255,255,255,0.03)',
+                      border: selected ? '1px solid rgba(168,85,247,0.6)' : '1px solid rgba(255,255,255,0.1)',
+                    }}
+                  >
+                    <div style={{ fontSize: 11, fontWeight: 800, color: selected ? '#f3e8ff' : '#e2e8f0' }}>
+                      {templateLabel(tpl.kind)}
+                    </div>
+                    <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.55)', marginTop: 2 }}>
+                      {tpl.tagline}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <input style={inputStyle} value={collName} onChange={(e) => setCollName(e.target.value)} placeholder="Contract / Event Name (e.g. Lagos Tech Fest)" />
+              <input style={inputStyle} value={collSymbol} onChange={(e) => setCollSymbol(e.target.value)} placeholder="Symbol (e.g. LTF26)" />
+              <input style={inputStyle} value={collMaxSupply} onChange={(e) => setCollMaxSupply(e.target.value)} placeholder="Max Supply (0 = open)" />
+              <input style={inputStyle} value={collMintPrice} onChange={(e) => setCollMintPrice(e.target.value)} placeholder="Public Mint Price (SUI)" />
+              {!isSoulboundSelected && (
+                <input style={inputStyle} value={collRoyaltyPct} onChange={(e) => setCollRoyaltyPct(e.target.value)} placeholder="Kiosk Royalty % (0-25)" />
+              )}
+              <select
+                style={inputStyle}
+                value={deploymentMode}
+                onChange={(e) => setDeploymentMode(e.target.value as 'dedicated_contract' | 'shared_fast')}
+              >
+                <option value="dedicated_contract">Dedicated Move 2024 Package (Unique Type)</option>
+                <option value="shared_fast">Shared Fast Mode (nft-protocol)</option>
+              </select>
+            </div>
+
+            {/* Archetype-Specific Fields */}
+            {templateKind === 'event_ticket' && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <input style={inputStyle} value={eventVenue} onChange={(e) => setEventVenue(e.target.value)} placeholder="Venue" />
+                <input style={inputStyle} value={eventSeatSection} onChange={(e) => setEventSeatSection(e.target.value)} placeholder="Default Seat Section (VIP/GA)" />
+              </div>
+            )}
+            {templateKind === 'membership_pass' && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <input style={inputStyle} value={passTier} onChange={(e) => setPassTier(e.target.value)} placeholder="Default Tier (Founder/VIP)" />
+                <input style={inputStyle} value={passPerks} onChange={(e) => setPassPerks(e.target.value)} placeholder="Perks summary" />
+              </div>
+            )}
+            {templateKind === 'gaming_asset' && (
+              <input style={inputStyle} value={gameClass} onChange={(e) => setGameClass(e.target.value)} placeholder="Default Character / Item Class" />
+            )}
+            {templateKind === 'soulbound_badge' && (
+              <input style={inputStyle} value={credentialType} onChange={(e) => setCredentialType(e.target.value)} placeholder="Credential Type (e.g. Hackathon Winner)" />
+            )}
+            {templateKind === 'custom' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: '#cbd5e1' }}>Custom Typed Move Fields</div>
+                {customFields.map((cf, idx) => (
+                  <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 80px 1fr auto', gap: 6 }}>
+                    <input
+                      style={inputStyle}
+                      value={cf.name}
+                      onChange={(e) => {
+                        const copy = [...customFields];
+                        copy[idx] = { ...copy[idx]!, name: e.target.value };
+                        setCustomFields(copy);
+                      }}
+                      placeholder="field_name"
+                    />
+                    <select
+                      style={inputStyle}
+                      value={cf.type}
+                      onChange={(e) => {
+                        const copy = [...customFields];
+                        copy[idx] = { ...copy[idx]!, type: e.target.value as any };
+                        setCustomFields(copy);
+                      }}
+                    >
+                      <option value="string">string</option>
+                      <option value="u64">u64</option>
+                      <option value="bool">bool</option>
+                      <option value="address">address</option>
+                    </select>
+                    <input
+                      style={inputStyle}
+                      value={cf.defaultValue}
+                      onChange={(e) => {
+                        const copy = [...customFields];
+                        copy[idx] = { ...copy[idx]!, defaultValue: e.target.value };
+                        setCustomFields(copy);
+                      }}
+                      placeholder="default"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCustomFields(customFields.filter((_, i) => i !== idx))}
+                      style={smallBtnStyle('rgba(239,68,68,0.14)', 'rgba(239,68,68,0.35)', '#fca5a5')}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCustomFields([...customFields, { name: '', type: 'string', defaultValue: '' }])
+                  }
+                  style={{ ...smallBtnStyle('rgba(255,255,255,0.06)', 'rgba(255,255,255,0.16)', '#e2e8f0'), alignSelf: 'flex-start' }}
+                >
+                  + Add Custom Move Field
+                </button>
+              </div>
+            )}
+
+            <input style={inputStyle} value={collDesc} onChange={(e) => setCollDesc(e.target.value)} placeholder="Description (optional)" />
+
+            <div style={{ display: 'flex', gap: 12, fontSize: 10.5, color: '#cbd5e1', flexWrap: 'wrap' }}>
+              {!isSoulboundSelected && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <input type="checkbox" checked={collLockDefault} onChange={(e) => setCollLockDefault(e.target.checked)} />
+                  Default Kiosk Lock + TransferPolicy
+                </label>
+              )}
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input type="checkbox" checked={collMutable} onChange={(e) => setCollMutable(e.target.checked)} />
+                Mutable Traits &amp; Accessories
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() =>
+                  dispatchToAgent(`Preview and dry-run compile this Move 2024 NFT contract: ${buildContractSpecText()}`)
+                }
+                style={smallBtnStyle('rgba(56,189,248,0.16)', 'rgba(56,189,248,0.45)', '#bae6fd')}
+              >
+                🔍 Preview Move Contract (MCP)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  dispatchToAgent(`Launch this Move 2024 NFT collection contract on Sui: ${buildContractSpecText()}`)
+                }
+                style={smallBtnStyle('rgba(168,85,247,0.24)', 'rgba(168,85,247,0.55)', '#f3e8ff')}
+              >
+                🚀 Launch Contract via Agent (MCP)
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Agentic DiceBear v9.x Artwork Studio & Custom Collection Uploader */}
+          <NftArtStudioCard
+            variant="embedded"
+            templateKind={templateKind}
+            collectionName={collName}
+            onSelectionChange={setArtworkSelection}
+          />
+
+          {/* 3. Mint Builder -> Dispatches to Agent MCP */}
+          <div
+            style={{
+              background: 'rgba(255,255,255,0.03)',
+              border: '1px solid rgba(255,255,255,0.1)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#f8fafc' }}>
+                3. Mint NFTs via Agent (MCP)
+              </div>
+              {artworkSelection && (
+                <span style={{ fontSize: 10, color: '#c4b5fd', fontFamily: 'monospace' }}>
+                  {artworkSelection.mode === 'upload' && artworkSelection.uploadedAssets.length > 0
+                    ? `⬆ ${artworkSelection.uploadedAssets.length} custom image(s) linked`
+                    : `✦ DiceBear 11.x: ${artworkSelection.dicebearStyle} (${artworkSelection.dicebearFormat.toUpperCase()}${
+                        artworkSelection.dicebearAnimated ? ' · ⚡ Animated' : ''
+                      })`}
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <input style={inputStyle} value={mintCollectionRef} onChange={(e) => setMintCollectionRef(e.target.value)} placeholder="Collection name, symbol, or 0x ID" />
+              <input style={inputStyle} value={mintName} onChange={(e) => setMintName(e.target.value)} placeholder="NFT Name (e.g. VIP Ticket #1)" />
+              <input style={inputStyle} value={mintTier} onChange={(e) => setMintTier(e.target.value)} placeholder="Tier / Rarity" />
+              <input style={inputStyle} value={mintQty} onChange={(e) => setMintQty(e.target.value)} placeholder="Quantity (1-10)" />
+            </div>
+            <input style={inputStyle} value={mintTraits} onChange={(e) => setMintTraits(e.target.value)} placeholder="Traits (key=value, key2=value2)" />
+            <input style={inputStyle} value={mintRecipient} onChange={(e) => setMintRecipient(e.target.value)} placeholder="Optional recipient @user / .iwallet.sui / 0x..." />
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: '#cbd5e1' }}>
+              <input type="checkbox" checked={mintLock} onChange={(e) => setMintLock(e.target.checked)} />
+              Lock directly in my Sui Kiosk on mint
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                const artClause = buildArtworkSpecClause();
+                dispatchToAgent(
+                  `Mint ${mintQty || 1} NFT "${mintName.trim() || 'Genesis Edition'}"${
+                    mintCollectionRef.trim() ? ` from collection "${mintCollectionRef.trim()}"` : ''
+                  } with tier="${mintTier}", traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
+                    mintRecipient.trim()
+                      ? `sent to ${mintRecipient.trim()}`
+                      : mintLock
+                        ? 'locked directly in my Sui Kiosk'
+                        : 'placed in my Sui Kiosk'
+                  }`
+                );
+              }}
+              style={{ ...smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7'), alignSelf: 'flex-start' }}
+            >
+              ✨ Mint via Agent (MCP) →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: LIVE SUI NFT MARKET PULSE */}
+      {subTab === 'pulse' && (
+        <SuiMarketIntelTerminal mode="nfts" onAskCopilot={onAskCopilot} />
+      )}
+    </div>
+  );
+}

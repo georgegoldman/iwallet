@@ -1,4 +1,5 @@
 import { backendFetch } from './backendFetch';
+import { formatRelativeDateTime } from './chatTimestamps';
 import { getBackendBaseUrl } from './googleAuth';
 
 export type ChatSearchFilter =
@@ -173,27 +174,7 @@ export function formatSearchDateLabel(
   fallbackTimestamp?: string | null,
   nowMs: number = Date.now()
 ): string {
-  if (typeof createdAtMs === 'number' && Number.isFinite(createdAtMs) && createdAtMs > 0) {
-    const dt = new Date(createdAtMs);
-    const now = new Date(nowMs);
-    const timePart = dt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const startOfDate = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
-    const dayDiff = Math.round((startOfToday - startOfDate) / 86_400_000);
-
-    if (dayDiff === 0) return `Today · ${timePart}`;
-    if (dayDiff === 1) return `Yesterday · ${timePart}`;
-
-    const sameYear = dt.getFullYear() === now.getFullYear();
-    const datePart = dt.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      ...(sameYear ? {} : { year: 'numeric' }),
-    });
-    return `${datePart} · ${timePart}`;
-  }
-  return (fallbackTimestamp || '').trim() || 'Earlier';
+  return formatRelativeDateTime(createdAtMs, fallbackTimestamp, nowMs);
 }
 
 export function buildLocalReceiptSummary(

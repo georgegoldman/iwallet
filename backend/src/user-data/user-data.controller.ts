@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpException,
   OnModuleInit,
@@ -9,17 +10,25 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { getAgentPortfolio } from '../index.js';
+import { client as suiClient, getAgentPortfolio } from '../index.js';
 import { Public } from '../auth/auth.guard.js';
 import { currentUser, requireUser } from '../auth/user-context.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
+import { SupabaseChatDagStore } from '../chat-dag/chat-dag.store.js';
 import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
 import {
   getLatestPolicyFromDb,
   getRecentAssetTransfers,
   getIWalletAgentsForUser,
+  getTransactionTimestampsByDigests,
 } from '../db.js';
+import {
+  enrichPersistedChatMessages,
+  extractDirectMessageTimestampMs,
+  extractMessageTxDigests,
+  hasAnyUndatedMessages,
+} from './message-timestamps.js';
 import {
   getUserAgentVoiceIdentity,
   getUserRecordByAddressOrEmail,
@@ -46,6 +55,63 @@ const parseJson = (s: string | null | undefined, fallback: unknown): unknown => 
   }
 };
 
+// Immutable Sui on-chain checkpoint timestamps cached by tx digest (bounded LRU)
+const onChainDigestTimestampCache = new Map<string, number>();
+const MAX_CACHED_DIGEST_TIMESTAMPS = 500;
+const MAX_RPC_DIGEST_LOOKUPS_PER_REQ = 15;
+
+async function resolveOnChainDigestTimestamps(
+  digests: ReadonlyArray<string>,
+  existingMap: Map<string, number>
+): Promise<void> {
+  const missing: string[] = [];
+  for (const raw of digests) {
+    const d = String(raw || '').trim();
+    if (!d || existingMap.has(d)) continue;
+    const cached = onChainDigestTimestampCache.get(d);
+    if (cached !== undefined) {
+      existingMap.set(d, cached);
+      continue;
+    }
+    if (!missing.includes(d)) missing.push(d);
+    if (missing.length >= MAX_RPC_DIGEST_LOOKUPS_PER_REQ) break;
+  }
+
+  if (missing.length === 0) return;
+
+  await Promise.all(
+    missing.map(async (digest) => {
+      try {
+        const res = await Promise.race([
+          suiClient.getTransaction({ digest }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+        ]);
+        const txObj =
+          res && typeof res === 'object'
+            ? (res as any).Transaction || (res as any).FailedTransaction
+            : null;
+        const rawTs = txObj?.timestampMs;
+        const parsedMs =
+          typeof rawTs === 'number'
+            ? rawTs
+            : typeof rawTs === 'string' && /^\d+$/.test(rawTs)
+              ? Number(rawTs)
+              : NaN;
+        if (Number.isFinite(parsedMs) && parsedMs > 0) {
+          existingMap.set(digest, parsedMs);
+          if (onChainDigestTimestampCache.size >= MAX_CACHED_DIGEST_TIMESTAMPS) {
+            const oldestKey = onChainDigestTimestampCache.keys().next().value;
+            if (oldestKey) onChainDigestTimestampCache.delete(oldestKey);
+          }
+          onChainDigestTimestampCache.set(digest, parsedMs);
+        }
+      } catch {
+        // Non-fatal: skip digests unavailable on current RPC node
+      }
+    })
+  );
+}
+
 /**
  * Off-chain user state routes: /api/user-records, /api/agent-voice-identity, /api/balances.
  */
@@ -53,7 +119,8 @@ const parseJson = (s: string | null | undefined, fallback: unknown): unknown => 
 export class UserDataController implements OnModuleInit {
   constructor(
     @Optional() private readonly vaultGateway?: VaultEventsGateway,
-    @Optional() private readonly chatEventStream?: ChatEventStreamService
+    @Optional() private readonly chatEventStream?: ChatEventStreamService,
+    @Optional() private readonly chatDagStore?: SupabaseChatDagStore
   ) {}
 
   onModuleInit(): void {
@@ -80,6 +147,63 @@ export class UserDataController implements OnModuleInit {
     const lookupAddr = userAddress || record?.user_address || user.agentId || '';
 
     const voice = await getUserAgentVoiceIdentity(lookupAddr, gmail);
+    const parsedMessagesRaw = parseJson(record?.chat_messages_json, []);
+    let messages: Array<Record<string, any>> = Array.isArray(parsedMessagesRaw)
+      ? (parsedMessagesRaw as Array<Record<string, any>>)
+      : [];
+
+    if (messages.length > 0 && hasAnyUndatedMessages(messages)) {
+      try {
+        const roomKey = resolveCanonicalRoomKey({
+          userAddress: lookupAddr,
+          gmail,
+          vaultId: record?.iwallet_identity_id || user.agentId,
+        });
+        const undatedDigests: string[] = [];
+        for (const m of messages) {
+          if (m && typeof m === 'object' && extractDirectMessageTimestampMs(m) === null) {
+            for (const d of extractMessageTxDigests(m)) {
+              if (!undatedDigests.includes(d)) undatedDigests.push(d);
+            }
+          }
+        }
+
+        const [dagNodes, txTimestampsByDigest] = await Promise.all([
+          roomKey && this.chatDagStore
+            ? this.chatDagStore.listRoomTimestampHints(roomKey, 500).catch(() => [])
+            : Promise.resolve([]),
+          undatedDigests.length > 0
+            ? getTransactionTimestampsByDigests(undatedDigests).catch(() => new Map<string, number>())
+            : Promise.resolve(new Map<string, number>()),
+        ]);
+
+        if (undatedDigests.length > 0) {
+          await resolveOnChainDigestTimestamps(undatedDigests, txTimestampsByDigest);
+        }
+
+        const enriched = enrichPersistedChatMessages(messages, {
+          dagNodes,
+          txTimestampsByDigest,
+        });
+        messages = enriched.messages;
+
+        if (enriched.enrichedCount > 0 && record?.user_address) {
+          // Persist recovered `createdAtMs` asynchronously so subsequent loads hit the fast path
+          void saveUserRecordToDb({
+            userAddress: record.user_address,
+            gmailEmail: record.gmail_email || nz(gmail),
+            chatMessagesJson: JSON.stringify(messages),
+          }).catch(() => {
+            // Non-fatal background persistence
+          });
+        }
+      } catch (err) {
+        console.warn(
+          '[UserDataController] legacy message timestamp enrichment skipped:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
 
     return {
       ok: true,
@@ -90,7 +214,7 @@ export class UserDataController implements OnModuleInit {
       agents: lookupAddr ? await getIWalletAgentsForUser(lookupAddr) : [],
       latestPolicyId: await getLatestPolicyFromDb(lookupAddr),
       recentTransfers: await getRecentAssetTransfers(10, lookupAddr),
-      messages: parseJson(record?.chat_messages_json, []),
+      messages,
       latestReceipt: parseJson(record?.latest_receipt_json, null),
       preferences: parseJson(record?.preferences_json, {}),
     };
@@ -295,9 +419,11 @@ export class UserDataController implements OnModuleInit {
   }
 
   @Get('balances')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async getBalances() {
     const user = requireUser();
-    const portfolio = await getAgentPortfolio(user.address);
+    const portfolio = await getAgentPortfolio(user.agentId || user.address || user.gmail);
     return {
       ok: true,
       address: portfolio.identityId || user.address,

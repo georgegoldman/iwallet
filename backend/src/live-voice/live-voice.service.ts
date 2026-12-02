@@ -3,6 +3,7 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import {
+  ActivityHandling,
   Behavior,
   FunctionResponseScheduling,
   GoogleGenAI,
@@ -27,11 +28,19 @@ import {
 } from '../auth/user-context.js';
 import {
   AgentService,
+  TurnCancelledError,
   type ActiveHistoryContextPayload,
+  type AgentTurnResult,
   type PendingConfirmationState,
 } from '../agent/agent.service.js';
-import { classifyTurnDomains } from '../agent/context-engine.js';
+import {
+  classifyTurnDomains,
+  isDirectWalletBalanceQuery,
+  isPureLiveBalanceFastPathEligible,
+  parsePureSuiPriceFastPath,
+} from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
+import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import {
   advanceSharedMemory,
   createInitialSharedMemory,
@@ -39,6 +48,7 @@ import {
   type ImmutableSharedMemoryState,
 } from '../agent/shared-memory.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import {
   isFinancialAdviceRefusal,
   MarketResearchAgentService,
@@ -52,8 +62,18 @@ import {
   normalizeEnvKeyValue,
 } from './gemini-env.js';
 import { getVoicePersonaCatalog } from './voice-persona.js';
+import {
+  sanitizeSinglePersonaText,
+  stripInternalToolNames,
+  stripPrematureCompletionClaims,
+} from '../orchestrator/briefing.js';
+import {
+  OrchestratorService,
+  type OrchestratorPushNotification,
+} from '../orchestrator/orchestrator.service.js';
+import type { UserDecisionKind } from '../orchestrator/types.js';
 
-export { getConfiguredGeminiApiKey, inspectGeminiEnvVars };
+export { getConfiguredGeminiApiKey, inspectGeminiEnvVars, stripPrematureCompletionClaims };
 
 const DEFAULT_FALLBACK_LIVE_MODELS = [
   'gemini-2.5-flash-native-audio-preview-12-2025',
@@ -82,16 +102,32 @@ export interface GeminiLiveSessionLike {
     functionResponses: Array<{
       id?: string;
       name?: string;
+      scheduling?: FunctionResponseScheduling;
+      willContinue?: boolean;
       response: Record<string, unknown>;
     }>;
   }): void;
   close(): void;
 }
 
+const HISTORICAL_BALANCE_QUOTE_RE =
+  /(?:\b(?:you\s+(?:currently\s+)?(?:have|hold)|your\s+(?:current\s+)?(?:wallet|vault|iwallet)?\s*balances?\s+(?:is|are)|balances?\s*[:\-])\b[^.!?]*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:SUI|USDC|DBUSDC|DEEP|WAL|DBTC|[A-Z]{2,10})\b)/i;
+
+const TX_CONFIRMATION_VERB_RE =
+  /\b(?:sent|transferred|swapped|bought|sold|received|minted|launched|deposited|withdrew|swept|placed|canceled)\b/i;
+
+function isHistoricalBalanceQuoteTurn(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  if (TX_CONFIRMATION_VERB_RE.test(clean)) return false;
+  return HISTORICAL_BALANCE_QUOTE_RE.test(clean);
+}
+
 /**
  * Formats recent SQL/Studio conversation history into clean alternating Gemini `user` / `model`
  * turns suitable for `session.sendClientContent({ turns, turnComplete: false })` upon connect,
- * giving Gemini Live native multi-turn recall of prior text and voice sessions.
+ * giving Gemini Live native multi-turn recall of prior text and voice sessions while neutralizing
+ * historical balance numbers so Gemini Live always calls `execute_iwallet_action` for live balances.
  */
 export function buildGeminiLiveSeedTurns(
   history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
@@ -103,9 +139,14 @@ export function buildGeminiLiveSeedTurns(
   for (const item of history.slice(-Math.max(2, maxTurns * 2))) {
     const raw = String(item?.content || '').trim();
     if (!raw) continue;
-    const sanitized = sanitizeForSpeech(raw).slice(0, 320).trim();
-    if (!sanitized) continue;
     const role: 'user' | 'model' = item.role === 'user' ? 'user' : 'model';
+    const userSafeRaw = role === 'model' ? sanitizeUserFacingReply(raw) : raw;
+    const rawSanitized = sanitizeForSpeech(userSafeRaw).slice(0, 320).trim();
+    if (!rawSanitized) continue;
+    const sanitized =
+      role === 'model' && isHistoricalBalanceQuoteTurn(rawSanitized)
+        ? '[historical balance snapshot — call execute_iwallet_action for live Sui balances]'
+        : rawSanitized;
     const prev = merged[merged.length - 1];
     if (prev && prev.role === role) {
       prev.parts[0] = {
@@ -125,31 +166,6 @@ export function buildGeminiLiveSeedTurns(
   }
 
   return merged.slice(-maxTurns);
-}
-
-const PREMATURE_COMPLETION_SENTENCE_RE =
-  /\b(?:(?:that|the|your)\s+[^.!?]{0,48}?\b(?:swap|transfer|order|transaction|trade|launch|mint|buy|sell)\b[^.!?]{0,48}?\b(?:is\s+(?:now\s+|fully\s+)?(?:complete|completed|done|finished|confirmed)|has\s+(?:gone\s+through|been\s+(?:completed|confirmed|executed|placed|sent|swapped))|went\s+through)|(?:you(?:'ve|\s+have)|i(?:'ve|\s+have))\s+(?:successfully\s+)?(?:swapped|sent|transferred|placed|executed|completed|bought|sold|minted|launched)\b|successfully\s+(?:swapped|sent|transferred|placed|executed|completed|bought|sold|minted|launched)|all\s+(?:done|set)\s*(?:!|\.|,|$)|(?:is|are)\s+(?:now\s+|fully\s+)?(?:complete|completed|finished)\s*(?:now)?\s*(?:!|\.|,|$))/i;
-
-/**
- * Strips premature completion claims spoken/transcribed by Gemini Live while a non-blocking
- * on-chain worker or device-side Groth16 ZK proof is still in flight, while preserving honest
- * present-tense acknowledgements (e.g., "Sure thing, I'm initiating that swap for you now.").
- */
-export function stripPrematureCompletionClaims(text: string): string {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return '';
-  const sentences = trimmed
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const kept: string[] = [];
-  for (const sentence of sentences) {
-    if (PREMATURE_COMPLETION_SENTENCE_RE.test(sentence)) {
-      break;
-    }
-    kept.push(sentence);
-  }
-  return kept.join(' ').trim();
 }
 
 export interface ClientSocketLike {
@@ -319,6 +335,77 @@ export function isStalledProcessingPromise(text?: string | null): boolean {
 }
 
 /**
+ * Detects when Gemini Live closed a direct wallet balance voice turn WITHOUT invoking
+ * `execute_iwallet_action` (e.g. answering from stale history or hallucinated numbers).
+ * Forces live on-chain balance recovery and blocks persisting the unverified reply.
+ */
+export function isUnverifiedBalanceVoiceTurn(
+  userText?: string | null,
+  _agentText?: string | null
+): boolean {
+  const cleanUser = String(userText || '').trim();
+  if (!cleanUser) return false;
+  return isDirectWalletBalanceQuery(cleanUser);
+}
+
+const MUTATING_WORKER_INTENT_RE =
+  /\b(?:send|transfer|swap|buy|purchase|sell|launch|mint|burn|lock|place|list|delist|reprice|mutate|manipulate|freeze|attach|detach|deposit|withdraw|sweep|stage|cancel|place|order|limit|confirm|approve|reject|yes|no|set\s+(?:voice|budget|policy)|change\s+(?:voice|accent|persona)|delete|reset|remember|forget|save\s+(?:fact|memory))\b/i;
+
+/**
+ * Computes a canonical single-flight key for delegated specialist worker runs so
+ * concurrent or re-entrant `recoverStalledVoiceTurn()` and `handleFunctionCalls()`
+ * invocations for the same user intent coalesce into one execution and one UI bubble.
+ */
+export function buildWorkerIntentKey(
+  kind: 'wallet' | 'market',
+  requestText?: string | null
+): { key: string; isReadOnlyCacheable: boolean } {
+  const clean = String(requestText || '').trim();
+  const isMutating = MUTATING_WORKER_INTENT_RE.test(clean);
+  if (kind === 'wallet' && !isMutating && isDirectWalletBalanceQuery(clean)) {
+    return { key: 'wallet:live_balance', isReadOnlyCacheable: true };
+  }
+  const normalized = clean
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return {
+    key: `${kind}:${normalized || 'empty'}`,
+    isReadOnlyCacheable: kind === 'market' ? true : !isMutating,
+  };
+}
+
+const INTERJECTION_CANCEL_RE =
+  /^\s*(?:no|nope|nah|stop|wait|hold\s+on|hold\s+up|cancel|abort|never\s*mind|scratch\s+that|actually|don'?t(?:\s+(?:do|send|swap|place|run)\s+(?:that|it))?)\b/i;
+
+const INTERJECTION_CONFIRM_RE =
+  /^\s*(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?)(?:[\s,]+(?:go\s+ahead|do\s+it|send\s+it|confirm|proceed|please))?|(?:go\s+ahead|do\s+it|send\s+it|confirm|proceed)(?:\s+please)?)\s*[.!?]*\s*$/i;
+
+/**
+ * Classifies a spoken user utterance arriving while a mutating voice worker is in flight
+ * (or inside its 3-second cancel window).
+ */
+export function classifyInterjection(text: string): 'cancel' | 'confirm' | 'other' {
+  const clean = String(text || '').trim();
+  if (!clean) return 'other';
+  if (INTERJECTION_CANCEL_RE.test(clean)) return 'cancel';
+  if (INTERJECTION_CONFIRM_RE.test(clean)) return 'confirm';
+  return 'other';
+}
+
+interface CoalescedWorkerOutcome {
+  artifactId: string;
+  replyText: string;
+  spokenReply: string;
+  status: 'ok' | 'pending_device_zk' | 'error' | 'cancelled';
+  safePresentReply?: string;
+  agentLabel?: string;
+  asset?: string;
+  horizon?: string;
+}
+
+/**
  * Formats a concise, speech-safe 2-4 sentence spoken brief from a specialist
  * `MarketResearchReport` without hex hashes or financial-advice refusal disclaimers.
  */
@@ -342,20 +429,190 @@ export function buildSpokenResearchBrief(report: MarketResearchReport): string {
 }
 
 /**
- * Declares the specialist worker agent tools orchestrated by the Gemini Live voice model.
+ * Resolves the configured Gemini Live thinking budget (`0` by default for ultra-low-latency voice).
+ */
+export function resolveGeminiLiveThinkingBudget(
+  raw = process.env.GEMINI_LIVE_THINKING_BUDGET
+): number {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return 0;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.min(8192, Math.floor(parsed));
+}
+
+/**
+ * Resolves the configured Gemini Live VAD silence duration (`450ms` by default for crisp turn-taking).
+ */
+export function resolveGeminiLiveSilenceMs(raw = process.env.GEMINI_LIVE_SILENCE_MS): number {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return 450;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return 450;
+  return Math.max(300, Math.min(1000, Math.round(parsed)));
+}
+
+/**
+ * Produces warm, first-person status copy ("I'm ...") with zero internal jargon
+ * or mentions of agents/orchestrators/specialists.
+ */
+export function buildFriendlyWorkerStatus(calls: ReadonlyArray<FunctionCall>): string {
+  const hasMarket = calls.some((c) => c.name === 'delegate_market_research');
+  const decisionCall = calls.find((c) => c.name === 'user_decision');
+  if (decisionCall && calls.length === 1) {
+    const dec = String((decisionCall.args as Record<string, any> | undefined)?.decision || '')
+      .trim()
+      .toLowerCase();
+    if (dec === 'confirm') return "I'm confirming that and moving forward now…";
+    if (dec === 'modify') return "I'm updating that request for you now…";
+    if (dec === 'cancel') return "I'm cancelling that right now…";
+    if (dec === 'choose') return "I'm applying your choice now…";
+    return "I'm updating your request now…";
+  }
+
+  const firstAction = calls.find(
+    (c) =>
+      c.name !== 'navigate_history_panel' &&
+      c.name !== 'delegate_market_research' &&
+      c.name !== 'task_status'
+  );
+  const rawReq = String(
+    (firstAction?.args as Record<string, any> | undefined)?.request ||
+      (firstAction?.args as Record<string, any> | undefined)?.command ||
+      (firstAction?.args as Record<string, any> | undefined)?.query ||
+      ''
+  ).trim();
+
+  if (hasMarket && !firstAction) {
+    return "I'm scanning live Sui market liquidity and building your outlook…";
+  }
+  if (rawReq) {
+    if (isDirectWalletBalanceQuery(rawReq)) {
+      return "I'm checking your live Sui vault balances now…";
+    }
+    if (parsePureSuiPriceFastPath(rawReq)) {
+      return "I'm checking the live SUI price right now…";
+    }
+    if (/\b(?:history|transactions?|txs?|activity|receipts?)\b/i.test(rawReq)) {
+      return "I'm scanning your recent Sui transactions on-chain…";
+    }
+    if (/\b(?:passkey\s+(?:direct\s+)?send|direct\s+send)\b/i.test(rawReq)) {
+      return "I'm preparing your Passkey direct transfer on Sui…";
+    }
+    if (/\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(rawReq)) {
+      return "I'm verifying your transfer details on Sui…";
+    }
+    if (/\b(?:limit\s+order|cancel\s+(?:my\s+)?orders?)\b/i.test(rawReq)) {
+      return "I'm preparing your DeepBook order on Sui…";
+    }
+    if (/\b(?:order\s*book|l2|open\s+orders?|deepbook\s+pools?)\b/i.test(rawReq)) {
+      return "I'm checking the live DeepBook orderbook on Sui…";
+    }
+    if (/\b(?:swap|convert|exchange|deepbook|quote)\b/i.test(rawReq)) {
+      return "I'm checking live Sui swap routes and pricing…";
+    }
+    if (/\b(?:chart|graph|plot|candlestick|candles?)\b/i.test(rawReq)) {
+      return "I'm building your interactive Sui chart now…";
+    }
+    if (/\b(?:predict|forecast|outlook|analyze|analysis|rsi|macd|tvl|movers?|gainers?)\b/i.test(rawReq)) {
+      return "I'm scanning live Sui DEX liquidity and market data…";
+    }
+    if (/\b(?:launch\s+(?:an?\s+)?nft|nft\s+collection)\b/i.test(rawReq)) {
+      return "I'm launching your NFT collection on Sui right now…";
+    }
+    if (/\b(?:mint\s+(?:an?\s+)?nft)\b/i.test(rawReq)) {
+      return "I'm minting your NFT on Sui right now…";
+    }
+    if (/\b(?:lock\s+.+?\s+kiosk|place\s+.+?\s+kiosk|list\s+.+?\s+kiosk|delist|reprice|mutate|manipulate|freeze\s+metadata|attach\s+accessor|burn\s+.+?\s*nft|kiosk\s+profits?|royalt(?:y|ies))\b/i.test(rawReq)) {
+      return "I'm updating your Sui Kiosk and NFT state on-chain…";
+    }
+    if (/\b(?:nfts?|kiosk|floor\s*price|collections?|sweeps?)\b/i.test(rawReq)) {
+      return "I'm scanning live Sui NFT collections and Kiosk listings…";
+    }
+    if (/\b(?:launch|deploy|bonding\s*curve|meme\s*coin|token\s+feed)\b|\$[a-z]{2,10}\b/i.test(rawReq)) {
+      return "I'm checking the bonding curve on Sui right now…";
+    }
+    if (/\b(?:deposit|receive|top\s*up|fund\s+my|stage|consolidat)\b/i.test(rawReq)) {
+      return "I'm pulling up your vault deposit details now…";
+    }
+    if (/\b(?:voice|accent|british|american|australian|nigerian|masculine|feminine|diction|persona)\b/i.test(rawReq)) {
+      return "I'm updating your voice settings right now…";
+    }
+    if (/\b(?:policy|allowlist|whitelist|spending\s+(?:cap|limit)|budget)\b/i.test(rawReq)) {
+      return "I'm checking your vault policy settings on Sui…";
+    }
+    if (/\b(?:remember|forget|recall|memor(?:y|ies)|facts?|prefer)\b/i.test(rawReq)) {
+      return "I'm updating your saved preferences…";
+    }
+    if (/\b(?:price|worth|market)\b/i.test(rawReq)) {
+      return "I'm checking live Sui market data right now…";
+    }
+  }
+  return "I'm working on your request right now…";
+}
+
+/**
+ * Declares the live tools available to Gemini Live (clean, single-persona descriptions
+ * without internal "agent" / "orchestrator" / "specialist" terminology).
  */
 export function buildLiveVoiceFunctionDeclarations(options?: {
   nonBlocking?: boolean;
+  includeOrchestratorTools?: boolean;
 }): FunctionDeclaration[] {
   const useNonBlocking = options?.nonBlocking !== false;
+  const includeOrchestratorTools = Boolean(options?.includeOrchestratorTools);
   const asyncBehavior = useNonBlocking ? { behavior: Behavior.NON_BLOCKING } : {};
+
+  const orchestratorDeclarations: FunctionDeclaration[] = includeOrchestratorTools
+    ? [
+        {
+          name: 'task_status',
+          description:
+            'Instant status check for active or recent tasks. Answered immediately with zero wait.',
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              taskId: {
+                type: Type.STRING,
+                description: 'Optional task ID; omit to check the latest active task.',
+              },
+            },
+          },
+        },
+        {
+          name: 'user_decision',
+          ...asyncBehavior,
+          description:
+            'Applies the user choice to an active task: cancel, confirm a paused external transfer, modify with new parameters, or choose an option.',
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              decision: {
+                type: Type.STRING,
+                description: 'One of: "cancel", "confirm", "modify", "choose".',
+              },
+              taskId: {
+                type: Type.STRING,
+                description: 'Optional target task ID; omit to apply to the latest active task.',
+              },
+              detail: {
+                type: Type.STRING,
+                description:
+                  'Revised instruction when decision is "modify", or the chosen option when decision is "choose".',
+              },
+            },
+            required: ['decision'],
+          },
+        },
+      ]
+    : [];
 
   return [
     {
       name: 'delegate_market_research',
       ...asyncBehavior,
       description:
-        'Specialist Market Analyst & Probabilistic Prediction Agent. Call for market scans, TA, strategy setups, or probabilistic price predictions from live observations (asset="AUTO" if unnamed).',
+        'Live Sui market scans, technical analysis, strategy setups, and probabilistic price forecasts from live observations (asset="AUTO" if unnamed).',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -383,7 +640,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'execute_iwallet_action',
       ...asyncBehavior,
       description:
-        'Specialist iWallet Execution, DeepBook & Memory Agent. Delegates wallet balances/address, DeepBook V3 swaps/quotes/orderbook/limit/cancel orders, spot price, ECharts visualizations, NFTs, transfers, confirmations ("yes"/"no"), history, bonding curves, voice persona, and memory.',
+        'Executes live Sui wallet operations: balances/address, Dynamic Coin<T> metadata resolution, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, Bluefin/Aftermath Perps funding & risk-guarded positions, Yield/LP & afSUI LST staking (STEAMM/Turbos/Momentum/Kriya/FlowX/Magma), On-Chain Prediction Markets (odds, outcome shares, redeem winnings), Generic Move 2024 NFT Templates, DiceBear 11.x 69-style Art Studio & Custom Uploader (browse_nft_art_styles), and Sui Kiosk Studio (event tickets, membership passes, gaming assets, soulbound badges, custom schemas, preview/launch, mint, Kiosk lock/list/buy, manipulate, check-in/redeem/level-up actions, withdraw profits, transfer, burn), transfers, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -395,6 +652,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
         required: ['request'],
       },
     },
+    ...orchestratorDeclarations,
     {
       name: 'navigate_history_panel',
       description:
@@ -422,6 +680,90 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
   ];
 }
 
+/**
+ * Pure builder for Gemini Live `connect({ config })` options so latency tuning
+ * (`thinkingConfig`, `silenceDurationMs`) and fallback attempts are deterministic and testable.
+ */
+export function buildGeminiLiveConnectConfig(params: {
+  speechLang: string;
+  voiceName: string;
+  systemInstruction: string;
+  customVocabulary: string[];
+  affective: boolean;
+  withTranscriptionHints: boolean;
+  nonBlocking: boolean;
+  tunedVad: boolean;
+  lowLatencyThinking: boolean;
+  includeOrchestratorTools: boolean;
+  thinkingBudget?: number;
+  silenceDurationMs?: number;
+  enableSessionResumption?: boolean;
+  sessionResumptionHandle?: string | null;
+}) {
+  const thinkingBudget = params.thinkingBudget ?? resolveGeminiLiveThinkingBudget();
+  const silenceDurationMs = params.tunedVad
+    ? (params.silenceDurationMs ?? resolveGeminiLiveSilenceMs())
+    : 600;
+
+  return {
+    responseModalities: [Modality.AUDIO],
+    ...(params.affective ? { enableAffectiveDialog: true } : {}),
+    ...(params.lowLatencyThinking ? { thinkingConfig: { thinkingBudget } } : {}),
+    ...(params.enableSessionResumption !== false
+      ? {
+          sessionResumption: params.sessionResumptionHandle
+            ? { handle: params.sessionResumptionHandle }
+            : {},
+        }
+      : {}),
+    speechConfig: {
+      languageCode: params.speechLang,
+      voiceConfig: {
+        prebuiltVoiceConfig: {
+          voiceName: params.voiceName,
+        },
+      },
+    },
+    systemInstruction: params.systemInstruction,
+    inputAudioTranscription: params.withTranscriptionHints
+      ? {
+          languageCodes: [params.speechLang],
+          ...(params.customVocabulary.length > 0
+            ? { customVocabulary: params.customVocabulary }
+            : {}),
+        }
+      : {},
+    outputAudioTranscription: {},
+    realtimeInputConfig: {
+      activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
+      automaticActivityDetection: {
+        disabled: false,
+        ...(params.tunedVad
+          ? {
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+              prefixPaddingMs: 200,
+            }
+          : {}),
+        silenceDurationMs,
+      },
+    },
+    contextWindowCompression: {
+      triggerTokens: '12000',
+      slidingWindow: {
+        targetTokens: '6000',
+      },
+    },
+    tools: [
+      {
+        functionDeclarations: buildLiveVoiceFunctionDeclarations({
+          nonBlocking: params.nonBlocking,
+          includeOrchestratorTools: params.includeOrchestratorTools,
+        }),
+      },
+    ],
+  };
+}
+
 export const LIVE_VOICE_RECOVERY_TTL_MS = 5 * 60 * 1000;
 const MAX_RECOVERY_SNAPSHOTS = 64;
 const MAX_BUFFERED_ARTIFACTS_PER_SESSION = 6;
@@ -431,6 +773,7 @@ export interface LiveVoiceRecoverySnapshot {
   sharedMemory: ImmutableSharedMemoryState;
   pendingConfirmation: PendingConfirmationState | null;
   activeHistoryContext: ActiveHistoryContextPayload | null;
+  sessionResumptionHandle?: string | null;
   missedArtifacts: Array<Record<string, unknown>>;
   updatedAtMs: number;
 }
@@ -486,6 +829,7 @@ export class LiveVoiceRecoveryStore {
       sharedMemory: patch.sharedMemory,
       pendingConfirmation: patch.pendingConfirmation,
       activeHistoryContext: patch.activeHistoryContext,
+      sessionResumptionHandle: patch.sessionResumptionHandle ?? existing?.sessionResumptionHandle ?? null,
       missedArtifacts: missedArtifacts.slice(-MAX_BUFFERED_ARTIFACTS_PER_SESSION),
       updatedAtMs: nowMs,
     };
@@ -513,10 +857,24 @@ export class LiveVoiceRecoveryStore {
   }
 }
 
+interface ActiveStreamingCallState {
+  callId: string;
+  callName: string;
+  startedAtMs: number;
+  streamedInterimCount: number;
+  pacedCheckinCount: number;
+  lastNarrationAtMs: number;
+  lastNarrationText: string;
+  latestOrchestrationText: string;
+  silentWatchdogTimer: ReturnType<typeof setTimeout> | null;
+  pacedCheckinTimer: ReturnType<typeof setTimeout> | null;
+  finished: boolean;
+}
+
 /**
- * Stateful per-connection Voice Orchestrator bridge linking an authenticated browser WebSocket
+ * Stateful per-connection live voice bridge linking an authenticated browser WebSocket
  * to an upstream Gemini Live audio session (`@google/genai`) and routing tool calls across
- * specialist worker agents (`MarketResearchAgentService`, `AgentService` + MCP, and History UI nav).
+ * execution services (`MarketResearchAgentService`, `AgentService` + MCP, and History UI nav).
  */
 export class LiveVoiceSessionBridge {
   private geminiSession: GeminiLiveSessionLike | null = null;
@@ -525,33 +883,463 @@ export class LiveVoiceSessionBridge {
   private turnHandledToolCall = false;
   private closed = false;
   private useNonBlockingTools = true;
+  private streamingToolUpdatesEnabled =
+    String(process.env.GEMINI_LIVE_STREAMING_TOOL_UPDATES || '')
+      .trim()
+      .toLowerCase() !== 'false';
+  private silentToolWatchdogMs = 700;
+  private pacedCheckinIntervalMs = 3500;
+  private turnAudioChunksSent = 0;
   private conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private activeHistoryContext: ActiveHistoryContextPayload | null = null;
   private pendingConfirmation: PendingConfirmationState | null = null;
   private pendingInputTranscript = '';
+  private lastInterimInputTranscript = '';
+  private lastEmittedUserSpeech: { text: string; atMs: number } | null = null;
   private pendingOutputTranscript = '';
   private clientPlaybackSpeaking = false;
   private clientPlaybackEndedAtMs = 0;
+  private bargeInUntilMs = 0;
   private lastModelAudioSentAtMs = 0;
   private recentModelOutputs: Array<{ text: string; atMs: number }> = [];
   private pendingReplayArtifacts: Array<Record<string, unknown>> = [];
+  private readonly handledFunctionCallIds = new Set<string>();
+  private readonly cancelledCallIds = new Set<string>();
+  private readonly workerRuns = new Map<
+    string,
+    {
+      controller: AbortController;
+      releaseController: AbortController;
+      intent: { key: string; isReadOnlyCacheable: boolean };
+      artifactId: string;
+      inCancelWindow: boolean;
+    }
+  >();
+  private readonly activeStreamingCalls = new Map<string, ActiveStreamingCallState>();
+  private speculativeBalance: {
+    startedAtMs: number;
+    promise: Promise<AgentTurnResult | null>;
+  } | null = null;
+  private speculativePrice: {
+    key: string;
+    startedAtMs: number;
+    promise: Promise<AgentTurnResult | null>;
+  } | null = null;
+  private readonly speculativeBalanceTtlMs = 4_000;
+  private cancelWindowMs = 3000;
+  private readonly inFlightWorkers = new Map<string, Promise<CoalescedWorkerOutcome>>();
+  private readonly recentReadOnlyWorkers = new Map<
+    string,
+    { outcome: CoalescedWorkerOutcome; completedAtMs: number }
+  >();
+  private readonly readOnlyCooldownMs = 8_000;
   private readonly sessionCtx: Readonly<AgentExecutionContext>;
   private sharedMemory: ImmutableSharedMemoryState;
+  private unsubscribeOrchestratorUpdates: (() => void) | null = null;
+  private pendingOrchestratorPushes: OrchestratorPushNotification[] = [];
+  private readonly lastSpokenPushByTaskId = new Map<string, number>();
+  private sessionResumptionHandle: string | null = null;
 
   constructor(
     private readonly user: AuthUser,
     private readonly clientWs: ClientSocketLike,
     private readonly agentService: Pick<AgentService, 'runAgentTurn'> &
-      Partial<Pick<AgentService, 'runTurn' | 'ingestLiveVoiceTurn'>>,
+      Partial<
+        Pick<
+          AgentService,
+          'runTurn' | 'ingestLiveVoiceTurn' | 'readLiveBalanceFast' | 'readSuiPriceFast'
+        >
+      >,
     sessionId?: string | null,
     private readonly marketResearch?: Pick<MarketResearchAgentService, 'predictMarketOutlook'>,
-    private readonly recoveryStore?: LiveVoiceRecoveryStore
+    private readonly recoveryStore?: LiveVoiceRecoveryStore,
+    private readonly orchestrator?: OrchestratorService
   ) {
     this.sessionCtx = createExecutionContext({
       user,
       sessionId: sanitizeSessionSegment(sessionId) || `live-${crypto.randomUUID().slice(0, 12)}`,
     });
     this.sharedMemory = createInitialSharedMemory(this.sessionCtx, 'gemini-orchestrator');
+    if (this.orchestrator) {
+      this.unsubscribeOrchestratorUpdates = this.orchestrator.subscribeUpdates(
+        this.user,
+        (notification) => this.onOrchestratorPush(notification)
+      );
+    }
+  }
+
+  private resolveStreamingCallForPush(callId?: string): ActiveStreamingCallState | null {
+    if (callId && this.activeStreamingCalls.has(callId)) {
+      return this.activeStreamingCalls.get(callId) || null;
+    }
+    if (this.activeStreamingCalls.size === 1) {
+      return this.activeStreamingCalls.values().next().value || null;
+    }
+    return null;
+  }
+
+  private sendInterimToolNarration(
+    state: ActiveStreamingCallState,
+    rawText: string,
+    phase: string
+  ): boolean {
+    if (
+      this.closed ||
+      !this.geminiSession ||
+      !this.useNonBlockingTools ||
+      !this.streamingToolUpdatesEnabled ||
+      state.finished ||
+      this.cancelledCallIds.has(state.callId) ||
+      Boolean(this.pendingInputTranscript.trim()) ||
+      state.streamedInterimCount >= 3
+    ) {
+      return false;
+    }
+
+    const cleanText = stripPrematureCompletionClaims(sanitizeSinglePersonaText(rawText));
+    if (!cleanText) return false;
+    const normNew = cleanText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const normPrev = state.lastNarrationText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (normNew && normNew === normPrev) return false;
+
+    try {
+      this.geminiSession.sendToolResponse({
+        functionResponses: [
+          {
+            id: state.callId,
+            name: state.callName,
+            willContinue: true,
+            scheduling: FunctionResponseScheduling.WHEN_IDLE,
+            response: {
+              status: 'in_progress',
+              phase,
+              statusUpdate: cleanText,
+              instruction:
+                'Relay statusUpdate briefly in 1 warm, natural first-person present-tense sentence ("I am ..."). NEVER say "agent", "orchestrator", "specialist", "worker", or "delegating". Do NOT guess results, claim completion, or call any tool again.',
+            },
+          },
+        ],
+      });
+      state.streamedInterimCount += 1;
+      state.lastNarrationAtMs = Date.now();
+      state.lastNarrationText = cleanText;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private startStreamingCallTracking(
+    callId: string,
+    callName: string,
+    initialStatusText: string
+  ): ActiveStreamingCallState {
+    const cleanInitial = sanitizeSinglePersonaText(initialStatusText) || "I'm working on your request right now.";
+    const state: ActiveStreamingCallState = {
+      callId,
+      callName,
+      startedAtMs: Date.now(),
+      streamedInterimCount: 0,
+      pacedCheckinCount: 0,
+      lastNarrationAtMs: 0,
+      lastNarrationText: '',
+      latestOrchestrationText: cleanInitial,
+      silentWatchdogTimer: null,
+      pacedCheckinTimer: null,
+      finished: false,
+    };
+
+    if (this.useNonBlockingTools && this.streamingToolUpdatesEnabled) {
+      if (this.silentToolWatchdogMs > 0) {
+        state.silentWatchdogTimer = setTimeout(() => {
+          state.silentWatchdogTimer = null;
+          if (state.finished || this.closed) return;
+          if (this.turnAudioChunksSent === 0 && state.streamedInterimCount === 0) {
+            this.sendInterimToolNarration(
+              state,
+              state.latestOrchestrationText || cleanInitial,
+              'silent_tool_ack'
+            );
+          }
+        }, this.silentToolWatchdogMs);
+      }
+
+      if (this.pacedCheckinIntervalMs > 0) {
+        const scheduleCheckin = () => {
+          state.pacedCheckinTimer = setTimeout(() => {
+            state.pacedCheckinTimer = null;
+            if (state.finished || this.closed || state.pacedCheckinCount >= 2) return;
+            const nowMs = Date.now();
+            const enoughGap =
+              state.lastNarrationAtMs === 0 ||
+              nowMs - state.lastNarrationAtMs >= Math.floor(this.pacedCheckinIntervalMs * 0.8);
+            if (!this.clientPlaybackSpeaking && !this.pendingInputTranscript.trim() && enoughGap) {
+              const candidate =
+                state.latestOrchestrationText &&
+                state.latestOrchestrationText !== state.lastNarrationText
+                  ? state.latestOrchestrationText
+                  : state.streamedInterimCount === 0
+                    ? cleanInitial
+                    : '';
+              if (candidate && this.sendInterimToolNarration(state, candidate, 'progress_checkin')) {
+                state.pacedCheckinCount += 1;
+              }
+            }
+            if (!state.finished && state.pacedCheckinCount < 2) {
+              scheduleCheckin();
+            }
+          }, this.pacedCheckinIntervalMs);
+        };
+        scheduleCheckin();
+      }
+    }
+
+    this.activeStreamingCalls.set(callId, state);
+    return state;
+  }
+
+  private stopStreamingCallTracking(callId: string): boolean {
+    const state = this.activeStreamingCalls.get(callId);
+    if (!state) return false;
+    state.finished = true;
+    if (state.silentWatchdogTimer) {
+      clearTimeout(state.silentWatchdogTimer);
+      state.silentWatchdogTimer = null;
+    }
+    if (state.pacedCheckinTimer) {
+      clearTimeout(state.pacedCheckinTimer);
+      state.pacedCheckinTimer = null;
+    }
+    this.activeStreamingCalls.delete(callId);
+    return state.streamedInterimCount > 0;
+  }
+
+  private clearAllStreamingCalls(): void {
+    for (const callId of [...this.activeStreamingCalls.keys()]) {
+      this.stopStreamingCallTracking(callId);
+    }
+  }
+
+  private buildSpeculativePriceKey(params: {
+    currency: string;
+    suiAmount?: number;
+    fiatAmount?: number;
+    includeWalletValuation: boolean;
+  }): string {
+    return `${params.currency}|${params.suiAmount ?? ''}|${params.fiatAmount ?? ''}|${params.includeWalletValuation ? '1' : '0'}`;
+  }
+
+  private maybeStartSpeculativeBalanceFetch(transcriptText: string): void {
+    if (this.closed || this.activeWorkerCount > 0) {
+      return;
+    }
+
+    const nowMs = Date.now();
+
+    if (
+      isPureLiveBalanceFastPathEligible(transcriptText) &&
+      typeof this.agentService.readLiveBalanceFast === 'function'
+    ) {
+      if (this.inFlightWorkers.has('wallet:live_balance')) return;
+      if (this.getFreshCachedWorkerOutcome('wallet:live_balance')) return;
+      if (
+        this.speculativeBalance &&
+        nowMs - this.speculativeBalance.startedAtMs < this.speculativeBalanceTtlMs
+      ) {
+        return;
+      }
+
+      const readFn = this.agentService.readLiveBalanceFast.bind(this.agentService);
+      const promise = runWithExecutionContext(this.sessionCtx, () =>
+        readFn(this.sessionCtx, transcriptText, {
+          sharedMemory: this.sharedMemory,
+          persistence: 'client-owned',
+        })
+      ).catch(() => null);
+
+      this.speculativeBalance = { startedAtMs: nowMs, promise };
+      return;
+    }
+
+    // Strictly read-only speculative SUI spot price pre-fetch (zero side effects)
+    if (typeof this.agentService.readSuiPriceFast === 'function') {
+      const purePrice = parsePureSuiPriceFastPath(transcriptText);
+      if (!purePrice) return;
+      const key = this.buildSpeculativePriceKey(purePrice);
+      if (
+        this.speculativePrice &&
+        this.speculativePrice.key === key &&
+        nowMs - this.speculativePrice.startedAtMs < this.speculativeBalanceTtlMs
+      ) {
+        return;
+      }
+      const priceFn = this.agentService.readSuiPriceFast.bind(this.agentService);
+      const promise = runWithExecutionContext(this.sessionCtx, () =>
+        priceFn(this.sessionCtx, transcriptText, {
+          sharedMemory: this.sharedMemory,
+          persistence: 'client-owned',
+          params: purePrice,
+        })
+      ).catch(() => null);
+
+      this.speculativePrice = { key, startedAtMs: nowMs, promise };
+    }
+  }
+
+  private async consumeSpeculativeBalanceIfFresh(
+    requestText: string
+  ): Promise<AgentTurnResult | null> {
+    if (!isPureLiveBalanceFastPathEligible(requestText)) return null;
+    const entry = this.speculativeBalance;
+    if (!entry) return null;
+    this.speculativeBalance = null;
+    if (Date.now() - entry.startedAtMs > this.speculativeBalanceTtlMs) {
+      return null;
+    }
+    const res = await entry.promise;
+    if (!res || !res.reply) return null;
+    return res;
+  }
+
+  private async consumeSpeculativePriceIfFresh(
+    requestText: string
+  ): Promise<AgentTurnResult | null> {
+    const purePrice = parsePureSuiPriceFastPath(requestText);
+    if (!purePrice) return null;
+    const entry = this.speculativePrice;
+    if (!entry) return null;
+    const key = this.buildSpeculativePriceKey(purePrice);
+    if (entry.key !== key) return null;
+    this.speculativePrice = null;
+    if (Date.now() - entry.startedAtMs > this.speculativeBalanceTtlMs) {
+      return null;
+    }
+    const res = await entry.promise;
+    if (!res || !res.reply) return null;
+    return res;
+  }
+
+  private onOrchestratorPush(notification: OrchestratorPushNotification): void {
+    if (this.closed) return;
+    this.sendToClient({
+      type: 'task_update',
+      task: notification.taskUpdate,
+    });
+
+    // Forward Step-2 / async saga artifacts (pendingZkIntents, receipts, charts, pendingOwnerSend)
+    // directly to the browser WS so device Groth16 proving or receipts render immediately.
+    if (notification.artifacts) {
+      const art = notification.artifacts;
+      const pendingZkIntents = Array.isArray(art.pendingZkIntents) ? art.pendingZkIntents : [];
+      if (pendingZkIntents.length > 0) {
+        this.awaitingClientZkProof = true;
+      }
+      if (art.pendingConfirmation !== undefined) {
+        this.pendingConfirmation = art.pendingConfirmation ?? null;
+      }
+      this.sendToClient({
+        type: 'turn_artifacts',
+        artifactId: art.artifactId || `saga_${notification.taskId}`,
+        userText: '',
+        reply: art.reply,
+        steps: art.steps || [],
+        receipts: art.receipts || [],
+        ...(art.charts && art.charts.length > 0 ? { charts: art.charts } : {}),
+        policyId: '',
+        pendingDeposit: null,
+        pendingConfirmation: art.pendingConfirmation ?? null,
+        ...(art.pendingOwnerSend ? { pendingOwnerSend: art.pendingOwnerSend } : {}),
+        pendingZkIntents,
+        updatedVoicePersona: null,
+      });
+    }
+
+    const activeCall = this.resolveStreamingCallForPush(notification.callId);
+    if (activeCall && !activeCall.finished && notification.text) {
+      activeCall.latestOrchestrationText = notification.text;
+      if (notification.narrationPriority === 'immediate') {
+        this.sendInterimToolNarration(activeCall, notification.text, notification.phase);
+        return;
+      }
+    }
+
+    // Queue post-worker spoken updates (final settlement, awaiting_user, saga step advance)
+    if (notification.spoken) {
+      this.pendingOrchestratorPushes.push(notification);
+      this.flushPendingOrchestratorPushes();
+    } else if (
+      !activeCall &&
+      this.geminiSession &&
+      typeof this.geminiSession.sendClientContent === 'function' &&
+      !this.clientPlaybackSpeaking &&
+      !this.pendingInputTranscript.trim()
+    ) {
+      try {
+        this.geminiSession.sendClientContent({
+          turns: [
+            {
+              role: 'user',
+              parts: [{ text: `[Live context update — silent]: ${notification.text}` }],
+            },
+          ],
+          turnComplete: false,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
+  private flushPendingOrchestratorPushes(): void {
+    if (
+      this.closed ||
+      !this.geminiSession ||
+      typeof this.geminiSession.sendClientContent !== 'function' ||
+      this.clientPlaybackSpeaking ||
+      Boolean(this.pendingInputTranscript.trim()) ||
+      this.activeWorkerCount > 0 ||
+      this.pendingOrchestratorPushes.length === 0
+    ) {
+      return;
+    }
+
+    const nowMs = Date.now();
+    const next = this.pendingOrchestratorPushes.shift();
+    if (!next) return;
+
+    const lastAt = this.lastSpokenPushByTaskId.get(next.taskId) || 0;
+    const isSagaAdvance = next.phase === 'saga_advance';
+    if (!isSagaAdvance && nowMs - lastAt < 15_000) {
+      // Rate limit: <= 1 spoken push per task per 15s (deliver as silent context instead)
+      try {
+        this.geminiSession.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[Live update]: ${next.text}` }] }],
+          turnComplete: false,
+        });
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
+    this.lastSpokenPushByTaskId.set(next.taskId, nowMs);
+    try {
+      this.geminiSession.sendClientContent({
+        turns: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `[Live update — inform the user naturally in 1 short first-person sentence ("I ...") without ever saying "agent", "orchestrator", or "specialist"]: ${next.text}`,
+              },
+            ],
+          },
+        ],
+        turnComplete: true,
+      });
+    } catch {
+      // Ignore
+    }
   }
 
   get currentSharedMemory(): ImmutableSharedMemoryState {
@@ -562,10 +1350,79 @@ export class LiveVoiceSessionBridge {
     this.useNonBlockingTools = enabled;
   }
 
+  setCancelWindowMs(ms: number): void {
+    this.cancelWindowMs = Math.max(0, ms);
+  }
+
+  setNarrationTimings(opts: {
+    silentWatchdogMs?: number;
+    pacedCheckinMs?: number;
+    streamingEnabled?: boolean;
+  }): void {
+    if (typeof opts.silentWatchdogMs === 'number') {
+      this.silentToolWatchdogMs = Math.max(0, opts.silentWatchdogMs);
+    }
+    if (typeof opts.pacedCheckinMs === 'number') {
+      this.pacedCheckinIntervalMs = Math.max(0, opts.pacedCheckinMs);
+    }
+    if (typeof opts.streamingEnabled === 'boolean') {
+      this.streamingToolUpdatesEnabled = opts.streamingEnabled;
+    }
+  }
+
+  private abortWorkers(opts: {
+    onlyMutating?: boolean;
+    callIds?: ReadonlyArray<string>;
+    reason: string;
+  }): number {
+    let count = 0;
+    const targetIds = opts.callIds ? new Set(opts.callIds) : null;
+    for (const [id, run] of this.workerRuns.entries()) {
+      if (targetIds && !targetIds.has(id)) continue;
+      if (opts.onlyMutating && run.intent.isReadOnlyCacheable) continue;
+      this.cancelledCallIds.add(id);
+      if (!run.controller.signal.aborted) {
+        try {
+          run.controller.abort(new TurnCancelledError(opts.reason));
+        } catch {
+          // Ignore abort listener errors
+        }
+        count += 1;
+        this.sendToClient({
+          type: 'turn_cancelled',
+          artifactId: run.artifactId,
+          reason: opts.reason,
+        });
+      }
+    }
+    return count;
+  }
+
+  private releaseActiveCancelWindows(): number {
+    let released = 0;
+    for (const run of this.workerRuns.values()) {
+      if (run.inCancelWindow && !run.releaseController.signal.aborted) {
+        run.releaseController.abort();
+        released += 1;
+      }
+    }
+    return released;
+  }
+
+  private hasActiveCancelWindow(): boolean {
+    for (const run of this.workerRuns.values()) {
+      if (run.inCancelWindow && !run.controller.signal.aborted) return true;
+    }
+    return false;
+  }
+
   hydrateFromRecoverySnapshot(snapshot: LiveVoiceRecoverySnapshot): void {
     this.sharedMemory = snapshot.sharedMemory;
     this.pendingConfirmation = snapshot.pendingConfirmation;
     this.activeHistoryContext = snapshot.activeHistoryContext;
+    if (snapshot.sessionResumptionHandle) {
+      this.sessionResumptionHandle = snapshot.sessionResumptionHandle;
+    }
     if (Array.isArray(snapshot.missedArtifacts) && snapshot.missedArtifacts.length > 0) {
       this.pendingReplayArtifacts = [...snapshot.missedArtifacts];
     }
@@ -591,9 +1448,14 @@ export class LiveVoiceSessionBridge {
         sharedMemory: this.sharedMemory,
         pendingConfirmation: this.pendingConfirmation,
         activeHistoryContext: this.activeHistoryContext,
+        sessionResumptionHandle: this.sessionResumptionHandle,
       },
       extraMissedArtifact
     );
+  }
+
+  get currentSessionResumptionHandle(): string | null {
+    return this.sessionResumptionHandle;
   }
 
   seedConversationHistory(
@@ -691,19 +1553,67 @@ export class LiveVoiceSessionBridge {
       return;
     }
 
+    if (msg.type === 'barge_in') {
+      const nowMs = Date.now();
+      if (this.pendingOutputTranscript.trim()) {
+        this.recordModelOutputForEchoFilter(this.pendingOutputTranscript, nowMs);
+        this.pendingOutputTranscript = '';
+      }
+      this.clientPlaybackSpeaking = false;
+      this.clientPlaybackEndedAtMs = nowMs;
+      this.bargeInUntilMs = nowMs + 4000;
+      return;
+    }
+
+    if (msg.type === 'cancel_turn') {
+      const aborted = this.abortWorkers({ onlyMutating: false, reason: 'user_cancel' });
+      const orchCancelled = this.orchestrator ? this.orchestrator.cancel(this.user).cancelled : [];
+      if (aborted === 0 && orchCancelled.length > 0) {
+        this.sendToClient({
+          type: 'turn_cancelled',
+          reason: 'user_cancel',
+        });
+      }
+      this.sendToClient({ type: 'agent_progress_clear' });
+      return;
+    }
+
+    if (msg.type === 'cancel_task') {
+      const taskId = typeof msg.taskId === 'string' ? msg.taskId.trim() : undefined;
+      if (this.orchestrator) {
+        const res = this.orchestrator.cancel(this.user, taskId);
+        this.sendToClient({
+          type: 'task_cancelled',
+          cancelled: res.cancelled,
+          spokenReply: res.spokenReply,
+        });
+      }
+      return;
+    }
+
     if (msg.type === 'playback_state') {
       const speaking = Boolean(msg.speaking);
+      const nowMs = Date.now();
+      if (speaking && nowMs < this.bargeInUntilMs) {
+        // Ignore stale playback_state=true arriving immediately after local barge-in
+        return;
+      }
       if (this.clientPlaybackSpeaking && !speaking) {
-        this.clientPlaybackEndedAtMs = Date.now();
+        this.clientPlaybackEndedAtMs = nowMs;
       }
       this.clientPlaybackSpeaking = speaking;
+      if (!speaking) {
+        this.flushPendingOrchestratorPushes();
+      }
       return;
     }
 
     if (msg.type === 'audio_chunk') {
-      // CRITICAL: Gate realtime mic packets while a toolCall is executing (1008 prevention)
-      // or while client speakers are actively playing AI speech (acoustic echo protection).
-      if (!this.geminiSession || this.activeWorkerCount > 0 || this.clientPlaybackSpeaking) return;
+      // Gate mic PCM during worker execution ONLY under blocking-tool fallback (1008 prevention);
+      // under NON_BLOCKING tools (default), audio flows so the user can interrupt or correct.
+      const blockingWorkerGate = !this.useNonBlockingTools && this.activeWorkerCount > 0;
+      const playbackGate = this.clientPlaybackSpeaking && Date.now() >= this.bargeInUntilMs;
+      if (!this.geminiSession || blockingWorkerGate || playbackGate) return;
       const base64 = typeof msg.data === 'string' ? msg.data : '';
       if (!base64) return;
       try {
@@ -721,7 +1631,9 @@ export class LiveVoiceSessionBridge {
 
     if (msg.type === 'wake_prompt' && typeof msg.text === 'string') {
       const wakeText = msg.text.trim();
-      if (!wakeText || !this.geminiSession || this.activeWorkerCount > 0) return;
+      if (!wakeText || !this.geminiSession || (!this.useNonBlockingTools && this.activeWorkerCount > 0)) {
+        return;
+      }
       try {
         this.geminiSession.sendRealtimeInput({ text: wakeText });
       } catch {
@@ -730,8 +1642,74 @@ export class LiveVoiceSessionBridge {
       return;
     }
 
+    // Unified Text-in-Live Turn: when the user types while Gemini Live is active, run it
+    // right through the active Gemini Live session so text and speech share one brain & voice.
+    if (msg.type === 'user_text_turn' && typeof msg.text === 'string') {
+      const text = msg.text.trim();
+      if (!text) return;
+      if (!this.geminiSession || typeof this.geminiSession.sendClientContent !== 'function') {
+        this.sendToClient({ type: 'text_turn_fallback', text });
+        return;
+      }
+      this.pushHistory('user', text);
+      this.turnHandledToolCall = false;
+      this.pendingInputTranscript = '';
+      this.lastInterimInputTranscript = '';
+      this.pendingOutputTranscript = '';
+      this.sendToClient({
+        type: 'ai_state',
+        state: 'thinking',
+        status: 'Thinking…',
+      });
+      try {
+        this.geminiSession.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text }] }],
+          turnComplete: true,
+        });
+      } catch {
+        this.sendToClient({ type: 'text_turn_fallback', text });
+      }
+      return;
+    }
+
+    // Silent Cross-Modal Sync: when the user uses HTTP /api/chat (e.g. Studio buttons or typing
+    // while mic is muted/standby), mirror the completed turn into Gemini Live's session context.
+    if (
+      msg.type === 'sync_text_turn' &&
+      typeof msg.userText === 'string' &&
+      typeof msg.agentReply === 'string'
+    ) {
+      const uText = msg.userText.trim();
+      const aText = msg.agentReply.trim();
+      if (uText) this.pushHistory('user', uText);
+      if (aText) this.pushHistory('assistant', aText);
+      this.persistRecoverySnapshot();
+      if (
+        uText &&
+        aText &&
+        this.geminiSession &&
+        this.activeWorkerCount === 0 &&
+        typeof this.geminiSession.sendClientContent === 'function'
+      ) {
+        try {
+          this.geminiSession.sendClientContent({
+            turns: [
+              { role: 'user', parts: [{ text: uText.slice(0, 400) }] },
+              { role: 'model', parts: [{ text: sanitizeSinglePersonaText(aText).slice(0, 400) }] },
+            ],
+            turnComplete: false,
+          });
+        } catch {
+          // Non-fatal if upstream stream is temporarily busy
+        }
+      }
+      return;
+    }
+
     if (msg.type === 'audio_stream_end') {
-      if (!this.geminiSession || this.activeWorkerCount > 0) return;
+      // Forward audio_stream_end during non-blocking workers (so muting flushes VAD cleanly);
+      // keep blocking-tool fallback gate intact.
+      if (!this.geminiSession || (!this.useNonBlockingTools && this.activeWorkerCount > 0)) return;
       try {
         this.geminiSession.sendRealtimeInput({ audioStreamEnd: true });
       } catch {
@@ -782,6 +1760,21 @@ export class LiveVoiceSessionBridge {
   async handleGeminiServerMessage(message: LiveServerMessage): Promise<void> {
     if (this.closed) return;
 
+    const resumptionUpdate = (message as any)?.sessionResumptionUpdate;
+    if (resumptionUpdate?.resumable && typeof resumptionUpdate.newHandle === 'string') {
+      this.sessionResumptionHandle = resumptionUpdate.newHandle;
+      this.persistRecoverySnapshot();
+    }
+
+    const goAway = (message as any)?.goAway;
+    if (goAway) {
+      this.persistRecoverySnapshot();
+      this.sendToClient({
+        type: 'status',
+        text: 'Refreshing live voice session…',
+      });
+    }
+
     const sc = message.serverContent;
     if (sc) {
       const nowMs = Date.now();
@@ -799,16 +1792,22 @@ export class LiveVoiceSessionBridge {
           ? this.getActiveRecentAiOutputs(nowMs)
           : [];
         if (!isLikelySelfEchoTranscript(interimIn, echoOutputs)) {
+          if (!this.pendingInputTranscript && !this.lastInterimInputTranscript) {
+            this.turnAudioChunksSent = 0;
+          }
+          this.lastInterimInputTranscript = interimIn.trim();
           this.sendToClient({
             type: 'input_transcript',
-            text: interimIn.trim(),
+            text: this.lastInterimInputTranscript,
             final: false,
           });
+          this.maybeStartSpeculativeBalanceFetch(this.lastInterimInputTranscript);
         }
       }
 
       const finalIn = sanitizeEnglishTranscript(sc.inputTranscription?.text || '');
       if (finalIn) {
+        const hadPendingBefore = Boolean(this.pendingInputTranscript.trim());
         const nextPending =
           this.pendingInputTranscript &&
           !/\s$/.test(this.pendingInputTranscript) &&
@@ -826,6 +1825,7 @@ export class LiveVoiceSessionBridge {
         if (isEcho) {
           if (this.pendingInputTranscript) {
             this.pendingInputTranscript = '';
+            this.lastInterimInputTranscript = '';
             this.sendToClient({
               type: 'input_transcript',
               text: '',
@@ -833,13 +1833,30 @@ export class LiveVoiceSessionBridge {
             });
           }
         } else {
+          if (!hadPendingBefore) {
+            this.turnAudioChunksSent = 0;
+          }
           this.awaitingClientZkProof = false;
           this.pendingInputTranscript = nextPending;
+          this.lastInterimInputTranscript = nextPending.trim();
           this.sendToClient({
             type: 'input_transcript',
             text: this.pendingInputTranscript.trim(),
             final: false,
           });
+          this.maybeStartSpeculativeBalanceFetch(this.pendingInputTranscript.trim());
+          // React immediately to spoken cancel/confirm interjections while a mutating worker is active
+          if (this.activeWorkerCount > 0) {
+            const kind = classifyInterjection(nextPending);
+            if (kind === 'cancel') {
+              this.abortWorkers({ onlyMutating: true, reason: 'user_interjection_cancel' });
+              this.orchestrator?.cancel(this.user);
+            } else if (kind === 'confirm') {
+              this.releaseActiveCancelWindows();
+            } else if (this.hasActiveCancelWindow()) {
+              this.abortWorkers({ onlyMutating: true, reason: 'user_interjection_correction' });
+            }
+          }
         }
       }
 
@@ -854,15 +1871,17 @@ export class LiveVoiceSessionBridge {
         } else {
           this.pendingOutputTranscript += outText;
         }
+        const scrubbedOut = stripInternalToolNames(this.pendingOutputTranscript.trim());
         const safeLiveOut =
           this.activeWorkerCount > 0 || this.awaitingClientZkProof
-            ? stripPrematureCompletionClaims(this.pendingOutputTranscript.trim())
-            : this.pendingOutputTranscript.trim();
+            ? stripPrematureCompletionClaims(scrubbedOut)
+            : scrubbedOut;
         if (safeLiveOut) {
           this.sendToClient({
             type: 'output_transcript',
             text: safeLiveOut,
             final: false,
+            ...(this.activeWorkerCount > 0 ? { workerPending: true } : {}),
           });
         }
       }
@@ -871,6 +1890,7 @@ export class LiveVoiceSessionBridge {
         for (const part of sc.modelTurn.parts) {
           if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/pcm')) {
             this.lastModelAudioSentAtMs = nowMs;
+            this.turnAudioChunksSent += 1;
             this.sendToClient({
               type: 'audio_chunk',
               data: part.inlineData.data,
@@ -883,7 +1903,7 @@ export class LiveVoiceSessionBridge {
       if (sc.turnComplete) {
         // Only check against PRIOR completed/interrupted model outputs here (never retroactively
         // against `pendingOutputTranscript`, which is the AI's reply to this very user turn).
-        const rawUser = this.pendingInputTranscript.trim();
+        const rawUser = (this.pendingInputTranscript.trim() || this.lastInterimInputTranscript.trim());
         const priorOutputsAtComplete = this.recentModelOutputs
           .filter((entry) => entry.atMs >= nowMs - 12_000 && entry.text)
           .map((entry) => entry.text);
@@ -894,7 +1914,7 @@ export class LiveVoiceSessionBridge {
             ? ''
             : rawUser;
         const workerPending = this.activeWorkerCount > 0;
-        const rawCleanAgent = this.pendingOutputTranscript.trim();
+        const rawCleanAgent = stripInternalToolNames(this.pendingOutputTranscript.trim());
         const cleanAgent =
           workerPending || this.awaitingClientZkProof
             ? stripPrematureCompletionClaims(rawCleanAgent)
@@ -902,38 +1922,49 @@ export class LiveVoiceSessionBridge {
         if (rawCleanAgent) {
           this.recordModelOutputForEchoFilter(rawCleanAgent, nowMs);
         }
+        const recentUserSpeechPrompt =
+          this.lastEmittedUserSpeech && nowMs - this.lastEmittedUserSpeech.atMs <= 15_000
+            ? this.lastEmittedUserSpeech.text
+            : '';
         const stalledUserPrompt =
           !this.turnHandledToolCall &&
           !workerPending &&
           isStalledProcessingPromise(cleanAgent)
-            ? cleanUser ||
-              [...this.conversationHistory].reverse().find((m) => m.role === 'user')?.content ||
-              ''
+            ? cleanUser || recentUserSpeechPrompt
             : '';
+        const unverifiedBalancePrompt =
+          !this.turnHandledToolCall &&
+          !workerPending &&
+          isUnverifiedBalanceVoiceTurn(cleanUser, cleanAgent)
+            ? cleanUser
+            : '';
+        const recoveryPrompt = stalledUserPrompt || unverifiedBalancePrompt;
 
-        if (stalledUserPrompt) {
+        if (recoveryPrompt) {
           if (cleanUser) {
-            this.pushHistory('user', cleanUser);
-            this.sendToClient({
-              type: 'input_transcript',
-              text: cleanUser,
-              final: true,
-            });
+            this.emitFinalUserTranscript(cleanUser);
           }
           this.pendingInputTranscript = '';
+          this.lastInterimInputTranscript = '';
           this.pendingOutputTranscript = '';
-          this.turnHandledToolCall = false;
-          await this.recoverStalledVoiceTurn(stalledUserPrompt);
+          this.turnHandledToolCall = true;
+          await this.recoverStalledVoiceTurn(recoveryPrompt);
           return;
         }
 
         if (cleanUser) {
-          this.pushHistory('user', cleanUser);
-          this.sendToClient({
-            type: 'input_transcript',
-            text: cleanUser,
-            final: true,
-          });
+          if (workerPending) {
+            const interj = classifyInterjection(cleanUser);
+            if (interj === 'cancel') {
+              this.abortWorkers({ onlyMutating: true, reason: 'user_interjection_cancel' });
+              this.orchestrator?.cancel(this.user);
+            } else if (interj === 'confirm') {
+              this.releaseActiveCancelWindows();
+            } else if (this.hasActiveCancelWindow()) {
+              this.abortWorkers({ onlyMutating: true, reason: 'user_interjection_correction' });
+            }
+          }
+          this.emitFinalUserTranscript(cleanUser);
         }
         if (cleanAgent) {
           this.pushHistory('assistant', cleanAgent);
@@ -941,18 +1972,33 @@ export class LiveVoiceSessionBridge {
             type: 'output_transcript',
             text: cleanAgent,
             final: true,
+            ...(workerPending ? { workerPending: true } : {}),
           });
         }
         if (!this.turnHandledToolCall && !workerPending && cleanUser && cleanAgent) {
           this.agentService.ingestLiveVoiceTurn?.(this.user, cleanUser, cleanAgent);
         }
         this.turnHandledToolCall = workerPending;
+        if (!workerPending) {
+          this.turnAudioChunksSent = 0;
+        }
         this.pendingInputTranscript = '';
+        this.lastInterimInputTranscript = '';
         this.pendingOutputTranscript = '';
         this.sendToClient({
           type: 'turn_complete',
           ...(workerPending ? { workerPending: true } : {}),
         });
+        this.flushPendingOrchestratorPushes();
+      }
+    }
+
+    const cancelledIds = (message as any)?.toolCallCancellation?.ids;
+    if (Array.isArray(cancelledIds) && cancelledIds.length > 0) {
+      const cleanIds = cancelledIds.map((id: unknown) => String(id || '').trim()).filter(Boolean);
+      if (cleanIds.length > 0) {
+        this.abortWorkers({ callIds: cleanIds, reason: 'user_interrupt' });
+        this.sendToClient({ type: 'agent_progress_clear' });
       }
     }
 
@@ -969,17 +2015,51 @@ export class LiveVoiceSessionBridge {
     }
   }
 
-  private flushPendingUserSpeech(): string {
-    const pendingSpokenUser = this.pendingInputTranscript.trim();
-    if (pendingSpokenUser) {
-      this.sendToClient({
-        type: 'input_transcript',
-        text: pendingSpokenUser,
-        final: true,
-      });
-      this.pendingInputTranscript = '';
+  private emitFinalUserTranscript(
+    rawText: string,
+    opts?: { pushToHistory?: boolean }
+  ): string {
+    const clean = String(rawText || '').trim();
+    this.pendingInputTranscript = '';
+    this.lastInterimInputTranscript = '';
+    if (!clean) return '';
+
+    const nowMs = Date.now();
+    const norm = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const prev = this.lastEmittedUserSpeech;
+    if (prev && nowMs - prev.atMs <= 10_000) {
+      const prevNorm = prev.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (
+        prevNorm === norm ||
+        (norm.length >= 6 && prevNorm.includes(norm)) ||
+        (prevNorm.length >= 6 && norm.includes(prevNorm))
+      ) {
+        return clean;
+      }
     }
-    return pendingSpokenUser;
+
+    this.lastEmittedUserSpeech = { text: clean, atMs: nowMs };
+    if (opts?.pushToHistory !== false) {
+      this.pushHistory('user', clean);
+    }
+    this.sendToClient({
+      type: 'input_transcript',
+      text: clean,
+      final: true,
+    });
+    return clean;
+  }
+
+  private flushPendingUserSpeech(fallbackRequestText?: string): string {
+    const candidate = (
+      this.pendingInputTranscript.trim() ||
+      this.lastInterimInputTranscript.trim() ||
+      String(fallbackRequestText || '').trim()
+    ).trim();
+    if (!candidate) return '';
+    // Do not pre-push to conversationHistory here: handleFunctionCalls appends the completed
+    // (user, assistant) turn after the worker finishes so history passed into AgentService stays clean.
+    return this.emitFinalUserTranscript(candidate, { pushToHistory: false });
   }
 
   private createProgressForwarder(
@@ -1013,8 +2093,13 @@ export class LiveVoiceSessionBridge {
     if (traceSteps.length === 0) return undefined;
     const latest = traceSteps[traceSteps.length - 1]!;
     const lineageSummary = summarizeSharedMemoryLineage(this.sharedMemory);
+    const rawLabel = String(latest.workerLabel || '').trim();
+    const safeWorkerLabel =
+      !rawLabel || /\b(?:agents?|specialists?|workers?|orchestrators?)\b/i.test(rawLabel)
+        ? 'iWallet'
+        : sanitizeSinglePersonaText(rawLabel) || 'iWallet';
     return {
-      workerLabel: latest.workerLabel,
+      workerLabel: safeWorkerLabel,
       elapsedMs: Math.max(...traceSteps.map((s) => s.elapsedMs)),
       stepsCount: traceSteps.length,
       memoryVersion: lineageSummary.versionTag,
@@ -1028,30 +2113,89 @@ export class LiveVoiceSessionBridge {
     };
   }
 
+  private createArtifactId(): string {
+    return `art_${crypto.randomUUID().slice(0, 12)}`;
+  }
+
+  private claimFunctionCallId(callId?: string): boolean {
+    const clean = typeof callId === 'string' ? callId.trim() : '';
+    if (!clean) return true;
+    if (this.handledFunctionCallIds.has(clean)) {
+      return false;
+    }
+    this.handledFunctionCallIds.add(clean);
+    if (this.handledFunctionCallIds.size > 64) {
+      const oldest = this.handledFunctionCallIds.values().next().value;
+      if (oldest) this.handledFunctionCallIds.delete(oldest);
+    }
+    return true;
+  }
+
+  private getFreshCachedWorkerOutcome(
+    intentKey: string,
+    nowMs = Date.now()
+  ): CoalescedWorkerOutcome | null {
+    const entry = this.recentReadOnlyWorkers.get(intentKey);
+    if (!entry) return null;
+    if (nowMs - entry.completedAtMs <= this.readOnlyCooldownMs) {
+      return entry.outcome;
+    }
+    this.recentReadOnlyWorkers.delete(intentKey);
+    return null;
+  }
+
+  private rememberReadOnlyWorkerOutcome(
+    intentKey: string,
+    outcome: CoalescedWorkerOutcome,
+    nowMs = Date.now()
+  ): void {
+    if (outcome.status !== 'ok') return;
+    this.recentReadOnlyWorkers.set(intentKey, { outcome, completedAtMs: nowMs });
+    if (this.recentReadOnlyWorkers.size > 24) {
+      const oldest = this.recentReadOnlyWorkers.keys().next().value;
+      if (oldest) this.recentReadOnlyWorkers.delete(oldest);
+    }
+  }
+
   private async runDelegatedWalletTurn(
     requestText: string,
-    onProgress?: (event: AgentProgressEvent) => void
+    onProgress?: (event: AgentProgressEvent) => void,
+    /**
+     * When provided, this turn is owned by the live browser session (it persists its own copy under the
+     * same stable ids) so the server must not write it a second time. Closed-socket branches persist
+     * explicitly via `ingestLiveVoiceTurn({ turnId })`.
+     */
+    turnId?: string,
+    execOpts?: {
+      signal?: AbortSignal;
+      cancelWindow?: { ms: number; releaseSignal?: AbortSignal };
+    }
   ) {
-    const inputMemory = this.sharedMemory;
     let advancedByWorker: ImmutableSharedMemoryState | null = null;
     const turnOpts = {
       history: this.conversationHistory,
       pendingConfirmation: this.pendingConfirmation,
       activeHistoryContext: this.activeHistoryContext,
-      sharedMemory: inputMemory,
+      sharedMemory: this.sharedMemory,
       onMemoryAdvance: (nextState: ImmutableSharedMemoryState) => {
         advancedByWorker = nextState;
         this.sharedMemory = nextState;
       },
       onProgress,
+      ...(turnId ? { persistence: 'client-owned' as const, turnId } : {}),
+      ...(execOpts?.signal ? { signal: execOpts.signal } : {}),
+      ...(execOpts?.cancelWindow ? { cancelWindow: execOpts.cancelWindow } : {}),
     };
     const turnRes = await runWithExecutionContext(this.sessionCtx, () =>
       typeof this.agentService.runTurn === 'function'
         ? this.agentService.runTurn(this.sessionCtx, requestText, turnOpts)
         : this.agentService.runAgentTurn(requestText, false, turnOpts)
     );
+    if (execOpts?.signal?.aborted) {
+      throw new TurnCancelledError('Wallet worker cancelled');
+    }
     if (!advancedByWorker) {
-      this.sharedMemory = advanceSharedMemory(inputMemory, {
+      this.sharedMemory = advanceSharedMemory(this.sharedMemory, {
         authorAgent: 'wallet-execution-agent',
         summary: turnRes.reply.slice(0, 140),
         observations: [
@@ -1067,22 +2211,77 @@ export class LiveVoiceSessionBridge {
 
   private async recoverStalledVoiceTurn(userPrompt: string): Promise<void> {
     if (this.closed) return;
+    this.emitFinalUserTranscript(userPrompt);
+
+    const isBalanceQuery = isDirectWalletBalanceQuery(userPrompt);
+    const domains = classifyTurnDomains(userPrompt, this.conversationHistory);
+    const useMarketWorker =
+      !isBalanceQuery &&
+      Boolean(this.marketResearch) &&
+      (domains.has('market_forecast') || domains.has('market_intel') || domains.size === 0);
+
+    const intent = buildWorkerIntentKey(useMarketWorker ? 'market' : 'wallet', userPrompt);
+    const existingInFlight = this.inFlightWorkers.get(intent.key);
+    if (existingInFlight) {
+      // Another worker run is already executing this exact intent (e.g. concurrent toolCall) —
+      // join without starting a second OpenAI+MCP call or emitting a duplicate turn_artifacts bubble.
+      await existingInFlight.catch(() => undefined);
+      return;
+    }
+    if (intent.isReadOnlyCacheable && this.getFreshCachedWorkerOutcome(intent.key)) {
+      return;
+    }
+
+    // Supersede any in-flight mutating worker before launching a new stalled-turn recovery
+    this.abortWorkers({ onlyMutating: true, reason: 'superseded' });
+
+    let resolveShared!: (outcome: CoalescedWorkerOutcome) => void;
+    const sharedPromise = new Promise<CoalescedWorkerOutcome>((resolve) => {
+      resolveShared = resolve;
+    });
+    this.inFlightWorkers.set(intent.key, sharedPromise);
+
+    const artifactId = this.createArtifactId();
+    const runKey = `stalled:${artifactId}`;
+    const controller = new AbortController();
+    const releaseController = new AbortController();
+    const workerRun = {
+      controller,
+      releaseController,
+      intent,
+      artifactId,
+      inCancelWindow: false,
+    };
+    this.workerRuns.set(runKey, workerRun);
+
+    let settledOutcome: CoalescedWorkerOutcome = {
+      artifactId,
+      replyText: '',
+      spokenReply: 'Done. Check your screen for details.',
+      status: 'error',
+    };
+
     this.activeWorkerCount += 1;
     const traceCollector: AgentProgressEvent[] = [];
-    const onProgress = this.createProgressForwarder(traceCollector);
+    const baseOnProgress = this.createProgressForwarder(traceCollector);
+    const onProgress = (event: AgentProgressEvent) => {
+      if (event.cancellable && event.status === 'running') {
+        workerRun.inCancelWindow = true;
+      } else if (event.stageId.startsWith('cancel_window') && event.status !== 'running') {
+        workerRun.inCancelWindow = false;
+      }
+      baseOnProgress(event);
+    };
 
     try {
-      const domains = classifyTurnDomains(userPrompt, this.conversationHistory);
-      const useMarketWorker =
-        Boolean(this.marketResearch) &&
-        (domains.has('market_forecast') || domains.has('market_intel') || domains.size === 0);
-
       this.sendToClient({
         type: 'ai_state',
         state: 'thinking',
         status: useMarketWorker
-          ? 'Auto-routing stalled turn → Market Analyst & Prediction Agent…'
-          : 'Auto-routing stalled turn → iWallet Execution Agent…',
+          ? "I'm scanning live Sui market liquidity and building your outlook…"
+          : isBalanceQuery
+            ? "I'm checking your live Sui vault balances now…"
+            : "I'm working on your request right now…",
       });
 
       let replyText = '';
@@ -1090,36 +2289,75 @@ export class LiveVoiceSessionBridge {
       let steps: any[] = [];
       let receipts: any[] = [];
       let charts: EChartsLineChartSpec[] = [];
+      let nftArtStudio: NftArtStudioPayload | null = null;
+      let pendingOwnerSend: any = null;
+      let pendingZkIntents: any[] = [];
+      let asset: string | undefined;
+      let horizon: string | undefined;
 
       if (useMarketWorker) {
         const res = await this.runDelegatedMarketResearch(userPrompt, { asset: 'AUTO' }, onProgress);
+        if (controller.signal.aborted) {
+          throw new TurnCancelledError('Stalled market turn cancelled');
+        }
         replyText = res.reply;
         spokenReply = res.spokenReply;
         steps = res.steps;
         charts = res.charts;
+        asset = res.asset;
+        horizon = res.horizon;
       } else {
-        const turnRes = await this.runDelegatedWalletTurn(userPrompt, onProgress);
+        const speculativeHit = isBalanceQuery
+          ? await this.consumeSpeculativeBalanceIfFresh(userPrompt)
+          : null;
+        const turnRes =
+          speculativeHit ||
+          (await this.runDelegatedWalletTurn(userPrompt, onProgress, artifactId, {
+            signal: controller.signal,
+            cancelWindow:
+              this.cancelWindowMs > 0
+                ? { ms: this.cancelWindowMs, releaseSignal: releaseController.signal }
+                : undefined,
+          }));
+        this.pendingConfirmation = turnRes.pendingConfirmation || null;
+        pendingOwnerSend = turnRes.pendingOwnerSend || null;
+        pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
         replyText = turnRes.reply;
         spokenReply = sanitizeForSpeech(turnRes.reply) || 'Done. Check your screen for details.';
         steps = turnRes.steps || [];
         receipts = turnRes.receipts || [];
         charts = Array.isArray(turnRes.charts) ? turnRes.charts : [];
+        nftArtStudio = turnRes.nftArtStudio ?? null;
+      }
+
+      settledOutcome = {
+        artifactId,
+        replyText,
+        spokenReply,
+        status: 'ok',
+        ...(useMarketWorker ? { asset, horizon } : {}),
+      };
+      if (intent.isReadOnlyCacheable) {
+        this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
       }
 
       this.pushHistory('assistant', replyText);
       const workerTrace = this.buildWorkerTraceSummary(traceCollector);
       const stalledArtifactPayload: Record<string, unknown> = {
         type: 'turn_artifacts',
+        artifactId,
         userText: userPrompt,
         reply: replyText,
         steps,
         receipts,
         ...(charts.length > 0 ? { charts } : {}),
+        ...(nftArtStudio ? { nftArtStudio } : {}),
         ...(workerTrace ? { workerTrace } : {}),
         policyId: '',
         pendingDeposit: null,
         pendingConfirmation: this.pendingConfirmation,
-        pendingZkIntents: [],
+        ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
+        pendingZkIntents,
         updatedVoicePersona: null,
       };
       if (!this.closed && this.clientWs.readyState === WS_OPEN) {
@@ -1132,7 +2370,7 @@ export class LiveVoiceSessionBridge {
             userPrompt,
             replyText,
             this.sessionCtx.sessionId,
-            { steps, receipts, charts }
+            { steps, receipts, charts, nftArtStudio, turnId: artifactId }
           );
         }
       }
@@ -1145,7 +2383,9 @@ export class LiveVoiceSessionBridge {
               role: 'user',
               parts: [
                 {
-                  text: `[Specialist worker result ready for "${userPrompt}"]: ${spokenReply}. Deliver this directly in 2-3 concise sentences without saying "please be patient" or adding disclaimers.`,
+                  text: isBalanceQuery
+                    ? `[Authoritative live Sui chain balances for "${userPrompt}"]: ${spokenReply} State EVERY token symbol and numeric balance above verbatim in 1 concise first-person sentence. NEVER say "agent", "orchestrator", or "specialist", and do NOT call execute_iwallet_action or any tool again — the live balance above is already final.`
+                    : `[Live result ready for "${userPrompt}"]: ${spokenReply}. Deliver this naturally in 2-3 concise first-person sentences without saying "please be patient", "agent", or adding disclaimers, and do NOT call any tool again for this request.`,
                 },
               ],
             },
@@ -1154,20 +2394,49 @@ export class LiveVoiceSessionBridge {
         });
       } else if (this.geminiSession) {
         this.geminiSession.sendRealtimeInput({
-          text: `[Specialist worker result]: ${spokenReply}`,
+          text: `[Live result — do not call any tool again]: ${spokenReply}`,
         });
       } else {
         this.sendToClient({ type: 'turn_complete' });
       }
     } catch (err) {
-      this.sendToClient({ type: 'agent_progress_clear' });
-      this.sendToClient({
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      });
-      this.sendToClient({ type: 'turn_complete' });
+      const isCancelled =
+        controller.signal.aborted ||
+        err instanceof TurnCancelledError ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (isCancelled) {
+        settledOutcome = {
+          artifactId,
+          replyText: '',
+          spokenReply: '',
+          status: 'cancelled',
+        };
+        this.sendToClient({ type: 'agent_progress_clear' });
+      } else {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        settledOutcome = {
+          artifactId,
+          replyText: errMsg,
+          spokenReply: `I ran into an error: ${sanitizeForSpeech(errMsg)}`,
+          status: 'error',
+        };
+        this.sendToClient({ type: 'agent_progress_clear' });
+        this.sendToClient({
+          type: 'error',
+          message: errMsg,
+        });
+        this.sendToClient({ type: 'turn_complete' });
+      }
     } finally {
+      this.workerRuns.delete(runKey);
+      resolveShared(settledOutcome);
+      if (this.inFlightWorkers.get(intent.key) === sharedPromise) {
+        this.inFlightWorkers.delete(intent.key);
+      }
       this.activeWorkerCount = Math.max(0, this.activeWorkerCount - 1);
+      if (this.activeWorkerCount === 0) {
+        this.flushPendingOrchestratorPushes();
+      }
     }
   }
 
@@ -1184,7 +2453,6 @@ export class LiveVoiceSessionBridge {
     horizon: string;
   }> {
     if (this.marketResearch) {
-      const inputMemory = this.sharedMemory;
       let advancedByWorker: ImmutableSharedMemoryState | null = null;
       const report = await runWithExecutionContext(this.sessionCtx, () =>
         this.marketResearch!.predictMarketOutlook({
@@ -1195,7 +2463,7 @@ export class LiveVoiceSessionBridge {
           history: this.conversationHistory,
           includeChart: true,
           includePortfolioContext: Boolean(args.includePortfolioContext),
-          sharedMemory: inputMemory,
+          sharedMemory: this.sharedMemory,
           onMemoryAdvance: (nextState) => {
             advancedByWorker = nextState;
             this.sharedMemory = nextState;
@@ -1204,7 +2472,7 @@ export class LiveVoiceSessionBridge {
         })
       );
       if (!advancedByWorker) {
-        this.sharedMemory = advanceSharedMemory(inputMemory, {
+        this.sharedMemory = advanceSharedMemory(this.sharedMemory, {
           authorAgent: 'market-research-agent',
           summary: `${report.asset} ${report.horizon} ${report.directionalBias} (${report.confidenceScore}% conf)`,
           ...(report.userHoldings ? { walletSnapshot: report.userHoldings } : {}),
@@ -1270,33 +2538,61 @@ export class LiveVoiceSessionBridge {
   private async handleFunctionCalls(calls: FunctionCall[]): Promise<void> {
     if (!this.geminiSession || this.closed) return;
 
-    const hasMarketDelegate = calls.some((c) => c.name === 'delegate_market_research');
-    const hasActionCall = calls.some((c) => c.name !== 'navigate_history_panel' && c.name !== 'delegate_market_research');
+    // Filter out duplicate function call IDs delivered on retried/overlapping frames
+    const uniqueCalls = calls.filter((fc) => this.claimFunctionCallId(fc.id));
+    if (uniqueCalls.length === 0) return;
+
+    const hasMarketDelegate = uniqueCalls.some((c) => c.name === 'delegate_market_research');
+    const hasActionCall = uniqueCalls.some(
+      (c) =>
+        c.name !== 'navigate_history_panel' &&
+        c.name !== 'delegate_market_research' &&
+        c.name !== 'task_status'
+    );
     const schedulingField = this.useNonBlockingTools
       ? { scheduling: FunctionResponseScheduling.WHEN_IDLE }
       : {};
 
+    // Check if ALL delegated calls in this batch are already covered by an active or freshly
+    // completed worker (or instant `task_status`) so we avoid flashing redundant thinking spinners.
+    const allCallsAlreadyCovered = uniqueCalls.every((fc) => {
+      const name = fc.name || '';
+      if (name === 'task_status') return true;
+      if (name === 'navigate_history_panel' || name === 'user_decision') return false;
+      const args = (fc.args && typeof fc.args === 'object' ? fc.args : {}) as Record<string, any>;
+      const req = String(args.request || args.command || args.query || '').trim();
+      if (!req) return false;
+      const intent = buildWorkerIntentKey(
+        name === 'delegate_market_research' ? 'market' : 'wallet',
+        req
+      );
+      return (
+        this.inFlightWorkers.has(intent.key) ||
+        (intent.isReadOnlyCacheable && Boolean(this.getFreshCachedWorkerOutcome(intent.key)))
+      );
+    });
+
     this.activeWorkerCount += 1;
     const traceCollector: AgentProgressEvent[] = [];
     const onProgress = this.createProgressForwarder(traceCollector);
-    this.sendToClient({
-      type: 'ai_state',
-      state: 'thinking',
-      status:
-        hasMarketDelegate && !hasActionCall
-          ? 'Delegating to Market Analyst & Prediction Agent…'
-          : hasMarketDelegate && hasActionCall
-            ? 'Orchestrating iWallet & Market Analyst Agents…'
-            : 'Executing action via OpenAI + MCP tools…',
-    });
+    const friendlyStatus = buildFriendlyWorkerStatus(uniqueCalls);
+    if (!allCallsAlreadyCovered) {
+      this.sendToClient({
+        type: 'ai_state',
+        state: 'thinking',
+        status: friendlyStatus,
+      });
+    }
 
     const functionResponses: Array<{
       id?: string;
       name?: string;
       scheduling?: FunctionResponseScheduling;
+      willContinue?: boolean;
       response: Record<string, unknown>;
     }> = [];
 
+    const batchArtifactId = this.createArtifactId();
     const batchSteps: any[] = [];
     const batchReceipts: any[] = [];
     const batchCharts: EChartsLineChartSpec[] = [];
@@ -1306,13 +2602,82 @@ export class LiveVoiceSessionBridge {
     let batchPolicyId = '';
     let batchPendingDeposit: any = null;
     let batchPendingConfirmation: PendingConfirmationState | null = this.pendingConfirmation;
+    let batchPendingOwnerSend: any = null;
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
+    let batchNftArtStudio: NftArtStudioPayload | null = null;
     let batchSelectedHistoryRow: number | null | undefined = undefined;
     let emitArtifacts = false;
 
+    const pushCoalescedToolResponse = (
+      fc: FunctionCall,
+      name: string,
+      outcome: CoalescedWorkerOutcome
+    ) => {
+      if (outcome.status === 'cancelled') {
+        return;
+      }
+      if (outcome.status === 'pending_device_zk') {
+        functionResponses.push({
+          id: fc.id,
+          name,
+          ...schedulingField,
+          response: {
+            status: 'pending_device_zk',
+            deduplicated: true,
+            completedOnChain: false,
+            memoryVersion: this.sharedMemory.versionTag,
+            spokenReply:
+              outcome.safePresentReply ||
+              outcome.spokenReply ||
+              'Generating your Groth16 ZK proof now.',
+            instruction:
+              'This request is already being processed and displayed to the user. Do NOT repeat the full answer or claim it is complete yet.',
+          },
+        });
+        return;
+      }
+      if (outcome.status === 'error') {
+        functionResponses.push({
+          id: fc.id,
+          name,
+          ...schedulingField,
+          response: {
+            status: 'error',
+            deduplicated: true,
+            spokenReply: outcome.spokenReply,
+          },
+        });
+        return;
+      }
+      functionResponses.push({
+        id: fc.id,
+        name,
+        ...schedulingField,
+        response: {
+          status: 'ok',
+          deduplicated: true,
+          ...(outcome.asset ? { asset: outcome.asset } : {}),
+          ...(outcome.horizon ? { horizon: outcome.horizon } : {}),
+          memoryVersion: this.sharedMemory.versionTag,
+          spokenReply: outcome.spokenReply || 'Done. Check your screen for details.',
+          instruction:
+            'This request was already executed and displayed on screen. Do NOT repeat the full response unless the user asks a follow-up.',
+        },
+      });
+    };
+
+    // Keep client WebSocket alive with periodic heartbeat frames while long-running Move/NFT/DeFi
+    // worker actions execute (prevents proxy/browser idle timeouts during 10-30s on-chain publish).
+    const workerKeepaliveTimer = setInterval(() => {
+      if (!this.closed && this.clientWs.readyState === WS_OPEN) {
+        this.sendToClient({ type: 'pong' });
+      }
+    }, 10_000);
+    workerKeepaliveTimer.unref?.();
+
     try {
-      for (const fc of calls) {
+      for (const fc of uniqueCalls) {
         const name = fc.name || '';
         const args = (fc.args && typeof fc.args === 'object' ? fc.args : {}) as Record<string, any>;
 
@@ -1326,10 +2691,169 @@ export class LiveVoiceSessionBridge {
           continue;
         }
 
-        const spokenPrefix = this.flushPendingUserSpeech();
-        const requestText = String(
-          args.request || args.command || args.query || spokenPrefix || ''
-        ).trim();
+        if (name === 'task_status') {
+          const statusRes = this.orchestrator
+            ? this.orchestrator.status(
+                this.user,
+                typeof args.taskId === 'string' ? args.taskId.trim() : undefined
+              )
+            : {
+                found: false,
+                activeTasks: [],
+                spokenReply:
+                  this.activeWorkerCount > 0
+                    ? 'A task is currently running.'
+                    : 'You have no active tasks right now.',
+              };
+          functionResponses.push({
+            id: fc.id,
+            name,
+            response: {
+              status: 'ok',
+              found: statusRes.found,
+              ...(statusRes.task ? { task: statusRes.task } : {}),
+              activeCount: statusRes.activeTasks.length,
+              spokenReply: statusRes.spokenReply,
+              instruction: 'Relay spokenReply briefly in 1 short sentence.',
+            },
+          });
+          continue;
+        }
+
+        if (name === 'user_decision') {
+          const rawDec = String(args.decision || '').trim().toLowerCase();
+          const decision: UserDecisionKind =
+            rawDec === 'cancel' || rawDec === 'confirm' || rawDec === 'modify' || rawDec === 'choose'
+              ? rawDec
+              : 'cancel';
+          const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : undefined;
+          const detail = typeof args.detail === 'string' ? args.detail.trim() : undefined;
+          this.speculativeBalance = null;
+          this.speculativePrice = null;
+
+          if (this.orchestrator) {
+            const decisionCallId = (fc.id && String(fc.id).trim()) || undefined;
+            const decisionFriendly = buildFriendlyWorkerStatus([fc]);
+            const decisionStream =
+              decisionCallId && decision !== 'cancel'
+                ? this.startStreamingCallTracking(decisionCallId, name, decisionFriendly)
+                : null;
+            const decisionRespIdxBefore = functionResponses.length;
+            const decisionOnProgress = (event: AgentProgressEvent) => {
+              if (
+                decisionStream &&
+                event.status === 'running' &&
+                event.stageId !== 'routing' &&
+                event.stageId !== 'synthesis' &&
+                event.label
+              ) {
+                const cleanStep = sanitizeSinglePersonaText(event.label);
+                if (cleanStep) {
+                  decisionStream.latestOrchestrationText = cleanStep;
+                }
+              }
+              onProgress(event);
+            };
+            try {
+              this.turnHandledToolCall = true;
+              const decRes = await this.orchestrator.decide({
+                user: this.user,
+                sessionId: this.sessionCtx.sessionId,
+                taskId,
+                callId: decisionCallId,
+                decision,
+                detail,
+                sharedMemory: this.sharedMemory,
+                history: this.conversationHistory,
+                pendingConfirmation: this.pendingConfirmation,
+                activeHistoryContext: this.activeHistoryContext,
+                onProgress: decisionOnProgress,
+                onMemoryAdvance: (next) => {
+                  this.sharedMemory = next;
+                },
+              });
+              if (decRes.outcome && !decRes.outcome.usedFallbackToLegacy) {
+                const out = decRes.outcome;
+                this.sharedMemory = out.sharedMemory;
+                this.pendingConfirmation = out.pendingConfirmation;
+                batchPendingConfirmation = out.pendingConfirmation;
+                emitArtifacts = true;
+                batchUserTexts.push(detail || decision);
+                batchReplies.push(out.reply);
+                if (out.steps.length) batchSteps.push(...out.steps);
+                if (out.receipts.length) batchReceipts.push(...out.receipts);
+                if (out.charts.length) batchCharts.push(...out.charts);
+                if (out.nftArtStudio) batchNftArtStudio = out.nftArtStudio;
+                if (out.pendingZkIntents.length) batchZkIntents.push(...out.pendingZkIntents);
+                if (out.policyId) batchPolicyId = out.policyId;
+                if (out.pendingDeposit) batchPendingDeposit = out.pendingDeposit;
+                if (out.pendingOwnerSend) batchPendingOwnerSend = out.pendingOwnerSend;
+                if (out.updatedVoicePersona) batchUpdatedVoicePersona = out.updatedVoicePersona;
+                if (out.historyPanel) batchHistoryPanel = out.historyPanel;
+                if (out.selectedHistoryRow !== undefined) {
+                  batchSelectedHistoryRow = out.selectedHistoryRow;
+                }
+                this.awaitingClientZkProof = out.responseStatus === 'pending_device_zk';
+              }
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: decRes.outcome?.responseStatus || 'ok',
+                  decision: decRes.decision,
+                  ...(decRes.taskId ? { taskId: decRes.taskId } : {}),
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: decRes.spokenReply,
+                  instruction: decRes.instruction,
+                },
+              });
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'error',
+                  spokenReply: `I ran into an error: ${sanitizeForSpeech(errMsg)}`,
+                },
+              });
+            } finally {
+              const hadDecisionInterim =
+                decisionCallId && decisionStream
+                  ? this.stopStreamingCallTracking(decisionCallId)
+                  : false;
+              if (hadDecisionInterim) {
+                for (let idx = decisionRespIdxBefore; idx < functionResponses.length; idx++) {
+                  const fr = functionResponses[idx];
+                  if (fr && fr.id === fc.id) {
+                    (fr as any).willContinue = false;
+                  }
+                }
+              }
+            }
+          } else {
+            functionResponses.push({
+              id: fc.id,
+              name,
+              ...schedulingField,
+              response: {
+                status: 'ok',
+                decision,
+                spokenReply:
+                  decision === 'cancel'
+                    ? 'Cancelled that task.'
+                    : 'Got it, relaying your choice now.',
+              },
+            });
+          }
+          continue;
+        }
+
+        const rawArgsRequest = String(args.request || args.command || args.query || '').trim();
+        const spokenPrefix = this.flushPendingUserSpeech(rawArgsRequest);
+        const requestText = rawArgsRequest || spokenPrefix;
 
         if (!requestText) {
           functionResponses.push({
@@ -1346,191 +2870,699 @@ export class LiveVoiceSessionBridge {
           continue;
         }
 
-        if (name === 'delegate_market_research') {
-          try {
-            this.turnHandledToolCall = true;
-            const researchOut = await this.runDelegatedMarketResearch(requestText, args, onProgress);
-            emitArtifacts = true;
-            batchUserTexts.push(requestText);
-            batchReplies.push(researchOut.reply);
-            batchSteps.push(...researchOut.steps);
-            batchCharts.push(...researchOut.charts);
-            this.pushHistory('user', requestText);
-            this.pushHistory('assistant', researchOut.reply);
+        const isMarketCall = name === 'delegate_market_research';
+        const intent = buildWorkerIntentKey(isMarketCall ? 'market' : 'wallet', requestText);
 
-            functionResponses.push({
-              id: fc.id,
-              name,
-              ...schedulingField,
-              response: {
-                status: 'ok',
-                agent: 'Market Analyst & Prediction Agent',
-                asset: researchOut.asset,
-                horizon: researchOut.horizon,
-                memoryVersion: this.sharedMemory.versionTag,
-                spokenReply: researchOut.spokenReply,
-                instruction:
-                  'Deliver spokenReply warmly as the completed outcome in 2-4 crisp observation-based probabilistic sentences.',
-              },
-            });
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            functionResponses.push({
-              id: fc.id,
-              name,
-              ...schedulingField,
-              response: {
-                status: 'error',
-                spokenReply: `Market research agent error: ${sanitizeForSpeech(errMsg)}`,
-              },
-            });
-          }
+        // Invalidate any speculative read snapshot as soon as a non-matching or mutating action runs
+        if (!intent.isReadOnlyCacheable || intent.key !== 'wallet:live_balance') {
+          this.speculativeBalance = null;
+        }
+        if (!intent.isReadOnlyCacheable || !parsePureSuiPriceFastPath(requestText)) {
+          this.speculativePrice = null;
+        }
+
+        // Single-flight coalescing: join an in-flight worker (or freshly completed read-only run)
+        // for the same intent without spawning a duplicate OpenAI+MCP call or duplicate UI bubble.
+        const existingInFlight = this.inFlightWorkers.get(intent.key);
+        if (existingInFlight) {
+          this.turnHandledToolCall = true;
+          const outcome = await existingInFlight;
+          pushCoalescedToolResponse(fc, name, outcome);
+          continue;
+        }
+        const freshCached = intent.isReadOnlyCacheable
+          ? this.getFreshCachedWorkerOutcome(intent.key)
+          : null;
+        if (freshCached) {
+          this.turnHandledToolCall = true;
+          pushCoalescedToolResponse(fc, name, freshCached);
           continue;
         }
 
-        // Specialist Wallet, Custody & Execution Worker: `execute_iwallet_action`
-        try {
-          this.turnHandledToolCall = true;
-          let turnRes = await this.runDelegatedWalletTurn(requestText, onProgress);
+        // Supersede any in-flight mutating workers so a corrected command wins cleanly
+        // (read-only workers like balance or price checks are never aborted).
+        this.abortWorkers({ onlyMutating: true, reason: 'superseded' });
 
-          if (isFinancialAdviceRefusal(turnRes.reply) && this.marketResearch) {
-            const recovered = await this.runDelegatedMarketResearch(requestText, args, onProgress);
-            turnRes = {
-              ...turnRes,
-              reply: recovered.reply,
-              steps: [...(turnRes.steps || []), ...recovered.steps],
-              charts: [...(turnRes.charts || []), ...recovered.charts],
-            };
+        let resolveShared!: (outcome: CoalescedWorkerOutcome) => void;
+        const sharedPromise = new Promise<CoalescedWorkerOutcome>((resolve) => {
+          resolveShared = resolve;
+        });
+        this.inFlightWorkers.set(intent.key, sharedPromise);
+
+        const callKey = (fc.id && String(fc.id).trim()) || `${batchArtifactId}:${name}`;
+        const controller = new AbortController();
+        const releaseController = new AbortController();
+        const workerRun = {
+          controller,
+          releaseController,
+          intent,
+          artifactId: batchArtifactId,
+          inCancelWindow: false,
+        };
+        this.workerRuns.set(callKey, workerRun);
+        const callFriendlyStatus = buildFriendlyWorkerStatus([fc]);
+        const streamingCallState = fc.id
+          ? this.startStreamingCallTracking(callKey, name, callFriendlyStatus)
+          : null;
+        const responseIdxBefore = functionResponses.length;
+        const workerOnProgress = (event: AgentProgressEvent) => {
+          if (event.cancellable && event.status === 'running') {
+            workerRun.inCancelWindow = true;
+          } else if (event.stageId.startsWith('cancel_window') && event.status !== 'running') {
+            workerRun.inCancelWindow = false;
           }
-
-          this.pendingConfirmation = turnRes.pendingConfirmation || null;
-          batchPendingConfirmation = this.pendingConfirmation;
-          if (turnRes.historyPanel && Array.isArray(turnRes.historyPanel.transactions)) {
-            this.activeHistoryContext = {
-              identityId: String(turnRes.historyPanel.identityId || ''),
-              handle: turnRes.historyPanel.handle ? String(turnRes.historyPanel.handle) : null,
-              suinsName: turnRes.historyPanel.suinsName
-                ? String(turnRes.historyPanel.suinsName)
-                : null,
-              isSelf: Boolean(turnRes.historyPanel.isSelf),
-              selectedRowNumber: turnRes.selectedHistoryRow ?? null,
-              rows: turnRes.historyPanel.transactions.slice(0, 40).map((r: any) => ({
-                rowNumber: Number(r.rowNumber),
-                digest: String(r.digest || ''),
-                category: String(r.category || 'other'),
-                title: String(r.title || ''),
-                subtitle: String(r.subtitle || ''),
-                amountFormatted: r.amountFormatted ? String(r.amountFormatted) : null,
-                timestamp: r.timestamp ? String(r.timestamp) : null,
-                counterpartyHandle: r.counterpartyHandle ? String(r.counterpartyHandle) : null,
-                spokenDetail: r.spokenDetail ? String(r.spokenDetail) : undefined,
-              })),
-            };
-            batchHistoryPanel = turnRes.historyPanel;
-            batchSelectedHistoryRow = turnRes.selectedHistoryRow;
-          } else if (
-            typeof turnRes.selectedHistoryRow === 'number' &&
-            this.activeHistoryContext
+          if (
+            streamingCallState &&
+            event.status === 'running' &&
+            event.stageId !== 'routing' &&
+            event.stageId !== 'synthesis' &&
+            event.label
           ) {
-            this.activeHistoryContext = {
-              ...this.activeHistoryContext,
-              selectedRowNumber: turnRes.selectedHistoryRow,
-            };
-            batchSelectedHistoryRow = turnRes.selectedHistoryRow;
+            const cleanStep = sanitizeSinglePersonaText(event.label);
+            if (cleanStep) {
+              streamingCallState.latestOrchestrationText = cleanStep;
+            }
           }
+          onProgress(event);
+        };
+        const voiceCancelWindow =
+          this.cancelWindowMs > 0
+            ? { ms: this.cancelWindowMs, releaseSignal: releaseController.signal }
+            : undefined;
 
-          emitArtifacts = true;
-          batchUserTexts.push(requestText);
-          batchReplies.push(turnRes.reply);
-          if (Array.isArray(turnRes.steps)) batchSteps.push(...turnRes.steps);
-          if (Array.isArray(turnRes.receipts)) batchReceipts.push(...turnRes.receipts);
-          if (Array.isArray(turnRes.charts)) batchCharts.push(...turnRes.charts);
-          if (Array.isArray(turnRes.pendingZkIntents)) {
-            batchZkIntents.push(...turnRes.pendingZkIntents);
-          }
-          if (turnRes.policyId) batchPolicyId = turnRes.policyId;
-          if (turnRes.pendingDeposit) batchPendingDeposit = turnRes.pendingDeposit;
-          if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
+        let settledOutcome: CoalescedWorkerOutcome = {
+          artifactId: batchArtifactId,
+          replyText: '',
+          spokenReply: 'Done. Check your screen for details.',
+          status: 'error',
+        };
 
-          this.pushHistory('user', requestText);
-          this.pushHistory('assistant', turnRes.reply);
-
-          const hasPendingZkOnly =
-            Array.isArray(turnRes.pendingZkIntents) &&
-            turnRes.pendingZkIntents.length > 0 &&
-            (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
-
-          const cleanSpoken = sanitizeForSpeech(turnRes.reply);
-          if (hasPendingZkOnly) {
-            this.awaitingClientZkProof = true;
-            const firstActionRaw = String(
-              turnRes.pendingZkIntents?.[0]?.action || 'transaction'
-            ).replace(/_/g, ' ');
-            const actionNoun = firstActionRaw.includes('swap')
-              ? 'swap'
-              : firstActionRaw.includes('limit')
-                ? 'limit order'
-                : firstActionRaw.includes('send')
-                  ? 'transfer'
-                  : firstActionRaw;
-            const safePresentReply =
-              stripPrematureCompletionClaims(cleanSpoken) ||
-              `Generating your Groth16 ZK proof and submitting your ${actionNoun} now.`;
-            functionResponses.push({
-              id: fc.id,
-              name,
-              ...schedulingField,
-              response: {
-                status: 'pending_device_zk',
-                completedOnChain: false,
-                memoryVersion: this.sharedMemory.versionTag,
-                spokenReply: safePresentReply,
-                instruction:
-                  'The on-chain transaction has NOT executed yet — the user device is generating the Groth16 ZK proof right now. Briefly inform the user in present tense in 1 short sentence and NEVER claim the swap, transfer, or order is complete, finished, or confirmed yet.',
-              },
-            });
-          } else {
-            this.awaitingClientZkProof = false;
-            functionResponses.push({
-              id: fc.id,
-              name,
-              ...schedulingField,
-              response: {
+        try {
+          // Consume a fresh speculative read-only live balance or SUI price fetch (started while user spoke)
+          // for ~0ms tool wait while staying 100% live from this exact utterance.
+          if (
+            !isMarketCall &&
+            intent.key === 'wallet:live_balance' &&
+            isPureLiveBalanceFastPathEligible(requestText)
+          ) {
+            const speculativeRes = await this.consumeSpeculativeBalanceIfFresh(requestText);
+            if (speculativeRes && !controller.signal.aborted && !this.cancelledCallIds.has(callKey)) {
+              this.turnHandledToolCall = true;
+              emitArtifacts = true;
+              batchUserTexts.push(requestText);
+              batchReplies.push(speculativeRes.reply);
+              if (Array.isArray(speculativeRes.steps)) batchSteps.push(...speculativeRes.steps);
+              if (Array.isArray(speculativeRes.receipts)) batchReceipts.push(...speculativeRes.receipts);
+              this.pushHistory('user', requestText);
+              this.pushHistory('assistant', speculativeRes.reply);
+              const finalSpoken =
+                sanitizeForSpeech(speculativeRes.reply) || 'Done. Check your screen for details.';
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: speculativeRes.reply,
+                spokenReply: finalSpoken,
                 status: 'ok',
-                memoryVersion: this.sharedMemory.versionTag,
-                spokenReply: cleanSpoken || 'Done. Check your screen for details.',
-                instruction:
-                  'Deliver spokenReply warmly and concisely in 1-2 short sentences without reading lists or hex hashes.',
-              },
+              };
+              this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'ok',
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: finalSpoken,
+                  instruction:
+                    'Deliver spokenReply warmly and concisely in 1-2 short first-person sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes or mentioning any internal agents.',
+                },
+              });
+              continue;
+            }
+          }
+
+          if (!isMarketCall && parsePureSuiPriceFastPath(requestText)) {
+            const speculativePriceRes = await this.consumeSpeculativePriceIfFresh(requestText);
+            if (
+              speculativePriceRes &&
+              !controller.signal.aborted &&
+              !this.cancelledCallIds.has(callKey)
+            ) {
+              this.turnHandledToolCall = true;
+              emitArtifacts = true;
+              batchUserTexts.push(requestText);
+              batchReplies.push(speculativePriceRes.reply);
+              if (Array.isArray(speculativePriceRes.steps)) {
+                batchSteps.push(...speculativePriceRes.steps);
+              }
+              if (Array.isArray(speculativePriceRes.receipts)) {
+                batchReceipts.push(...speculativePriceRes.receipts);
+              }
+              this.pushHistory('user', requestText);
+              this.pushHistory('assistant', speculativePriceRes.reply);
+              const finalSpoken =
+                sanitizeForSpeech(speculativePriceRes.reply) || 'Done. Check your screen for details.';
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: speculativePriceRes.reply,
+                spokenReply: finalSpoken,
+                status: 'ok',
+              };
+              this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'ok',
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: finalSpoken,
+                  instruction:
+                    'Deliver spokenReply warmly and concisely in 1-2 short first-person sentences without mentioning any internal agents.',
+                },
+              });
+              continue;
+            }
+          }
+
+          if (this.orchestrator && this.orchestrator.mode === 'shadow') {
+            this.orchestrator.shadowPlan({
+              request: requestText,
+              history: this.conversationHistory,
+              sourceTool: isMarketCall ? 'delegate_market_research' : 'execute_iwallet_action',
             });
           }
-        } catch (err) {
-          const errMsg = err instanceof Error ? err.message : String(err);
-          functionResponses.push({
-            id: fc.id,
-            name,
-            ...schedulingField,
-            response: {
-              status: 'error',
-              spokenReply: `I ran into an error: ${sanitizeForSpeech(errMsg)}`,
-            },
-          });
+
+          if (this.orchestrator && this.orchestrator.mode === 'on') {
+            try {
+              this.turnHandledToolCall = true;
+              const orchOutcome = await this.orchestrator.submit({
+                user: this.user,
+                sessionId: this.sessionCtx.sessionId,
+                request: requestText,
+                sourceTool: isMarketCall ? 'delegate_market_research' : 'execute_iwallet_action',
+                toolArgs: args,
+                artifactId: batchArtifactId,
+                callId: fc.id,
+                sharedMemory: this.sharedMemory,
+                history: this.conversationHistory,
+                pendingConfirmation: this.pendingConfirmation,
+                activeHistoryContext: this.activeHistoryContext,
+                onProgress: workerOnProgress,
+                onMemoryAdvance: (next) => {
+                  this.sharedMemory = next;
+                },
+                signal: controller.signal,
+                cancelWindow: voiceCancelWindow,
+              });
+
+              if (
+                controller.signal.aborted ||
+                this.cancelledCallIds.has(callKey) ||
+                orchOutcome.status === 'cancelled'
+              ) {
+                settledOutcome = {
+                  artifactId: batchArtifactId,
+                  replyText: '',
+                  spokenReply: '',
+                  status: 'cancelled',
+                };
+                continue;
+              }
+
+              if (!orchOutcome.usedFallbackToLegacy) {
+                this.sharedMemory = orchOutcome.sharedMemory;
+                this.pendingConfirmation = orchOutcome.pendingConfirmation;
+                batchPendingConfirmation = this.pendingConfirmation;
+                if (
+                  orchOutcome.historyPanel &&
+                  Array.isArray(orchOutcome.historyPanel.transactions)
+                ) {
+                  this.activeHistoryContext = {
+                    identityId: String(orchOutcome.historyPanel.identityId || ''),
+                    handle: orchOutcome.historyPanel.handle
+                      ? String(orchOutcome.historyPanel.handle)
+                      : null,
+                    suinsName: orchOutcome.historyPanel.suinsName
+                      ? String(orchOutcome.historyPanel.suinsName)
+                      : null,
+                    isSelf: Boolean(orchOutcome.historyPanel.isSelf),
+                    selectedRowNumber: orchOutcome.selectedHistoryRow ?? null,
+                    rows: orchOutcome.historyPanel.transactions.slice(0, 40).map((r: any) => ({
+                      rowNumber: Number(r.rowNumber),
+                      digest: String(r.digest || ''),
+                      category: String(r.category || 'other'),
+                      title: String(r.title || ''),
+                      subtitle: String(r.subtitle || ''),
+                      amountFormatted: r.amountFormatted ? String(r.amountFormatted) : null,
+                      timestamp: r.timestamp ? String(r.timestamp) : null,
+                      counterpartyHandle: r.counterpartyHandle
+                        ? String(r.counterpartyHandle)
+                        : null,
+                      spokenDetail: r.spokenDetail ? String(r.spokenDetail) : undefined,
+                    })),
+                  };
+                  batchHistoryPanel = orchOutcome.historyPanel;
+                  batchSelectedHistoryRow = orchOutcome.selectedHistoryRow;
+                } else if (
+                  typeof orchOutcome.selectedHistoryRow === 'number' &&
+                  this.activeHistoryContext
+                ) {
+                  this.activeHistoryContext = {
+                    ...this.activeHistoryContext,
+                    selectedRowNumber: orchOutcome.selectedHistoryRow,
+                  };
+                  batchSelectedHistoryRow = orchOutcome.selectedHistoryRow;
+                }
+
+                emitArtifacts = true;
+                batchUserTexts.push(requestText);
+                batchReplies.push(orchOutcome.reply);
+                if (orchOutcome.steps.length) batchSteps.push(...orchOutcome.steps);
+                if (orchOutcome.receipts.length) batchReceipts.push(...orchOutcome.receipts);
+                if (orchOutcome.charts.length) batchCharts.push(...orchOutcome.charts);
+                if (orchOutcome.nftArtStudio) batchNftArtStudio = orchOutcome.nftArtStudio;
+                if (orchOutcome.pendingZkIntents.length) {
+                  batchZkIntents.push(...orchOutcome.pendingZkIntents);
+                }
+                if (orchOutcome.policyId) batchPolicyId = orchOutcome.policyId;
+                if (orchOutcome.pendingDeposit) batchPendingDeposit = orchOutcome.pendingDeposit;
+                if (orchOutcome.pendingOwnerSend) {
+                  batchPendingOwnerSend = orchOutcome.pendingOwnerSend;
+                }
+                if (orchOutcome.updatedVoicePersona) {
+                  batchUpdatedVoicePersona = orchOutcome.updatedVoicePersona;
+                }
+
+                this.pushHistory('user', requestText);
+                this.pushHistory('assistant', orchOutcome.reply);
+
+                this.awaitingClientZkProof = orchOutcome.responseStatus === 'pending_device_zk';
+                settledOutcome = {
+                  artifactId: batchArtifactId,
+                  replyText: orchOutcome.reply,
+                  spokenReply: orchOutcome.spokenBrief,
+                  safePresentReply: orchOutcome.spokenBrief,
+                  status:
+                    orchOutcome.responseStatus === 'pending_device_zk'
+                      ? 'pending_device_zk'
+                      : orchOutcome.responseStatus === 'error'
+                        ? 'error'
+                        : 'ok',
+                  agentLabel: orchOutcome.agentLabel,
+                  asset: orchOutcome.asset,
+                  horizon: orchOutcome.horizon,
+                };
+                if (intent.isReadOnlyCacheable && settledOutcome.status === 'ok') {
+                  this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+                }
+
+                functionResponses.push({
+                  id: fc.id,
+                  name,
+                  ...schedulingField,
+                  response: {
+                    status: orchOutcome.responseStatus,
+                    taskId: orchOutcome.taskId,
+                    ...(orchOutcome.responseStatus === 'pending_device_zk' ||
+                    orchOutcome.responseStatus === 'pending_passkey_direct_send'
+                      ? { completedOnChain: false }
+                      : {}),
+                    ...(orchOutcome.asset ? { asset: orchOutcome.asset } : {}),
+                    ...(orchOutcome.horizon ? { horizon: orchOutcome.horizon } : {}),
+                    memoryVersion: this.sharedMemory.versionTag,
+                    spokenReply: orchOutcome.spokenBrief,
+                    instruction: orchOutcome.instruction,
+                  },
+                });
+                continue;
+              }
+            } catch (err) {
+              const isCancelled =
+                controller.signal.aborted ||
+                this.cancelledCallIds.has(callKey) ||
+                err instanceof TurnCancelledError ||
+                (err instanceof Error && err.name === 'AbortError');
+              if (isCancelled) {
+                settledOutcome = {
+                  artifactId: batchArtifactId,
+                  replyText: '',
+                  spokenReply: '',
+                  status: 'cancelled',
+                };
+              } else {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                const spokenErr = `I ran into an error: ${sanitizeForSpeech(errMsg)}`;
+                settledOutcome = {
+                  artifactId: batchArtifactId,
+                  replyText: errMsg,
+                  spokenReply: spokenErr,
+                  status: 'error',
+                };
+                functionResponses.push({
+                  id: fc.id,
+                  name,
+                  ...schedulingField,
+                  response: {
+                    status: 'error',
+                    spokenReply: spokenErr,
+                  },
+                });
+              }
+              continue;
+            }
+          }
+
+          if (isMarketCall) {
+            try {
+              this.turnHandledToolCall = true;
+              const researchOut = await this.runDelegatedMarketResearch(
+                requestText,
+                args,
+                workerOnProgress
+              );
+              if (controller.signal.aborted || this.cancelledCallIds.has(callKey)) {
+                settledOutcome = {
+                  artifactId: batchArtifactId,
+                  replyText: '',
+                  spokenReply: '',
+                  status: 'cancelled',
+                };
+                continue;
+              }
+              emitArtifacts = true;
+              batchUserTexts.push(requestText);
+              batchReplies.push(researchOut.reply);
+              batchSteps.push(...researchOut.steps);
+              batchCharts.push(...researchOut.charts);
+              this.pushHistory('user', requestText);
+              this.pushHistory('assistant', researchOut.reply);
+
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: researchOut.reply,
+                spokenReply: researchOut.spokenReply,
+                status: 'ok',
+                asset: researchOut.asset,
+                horizon: researchOut.horizon,
+              };
+              if (intent.isReadOnlyCacheable) {
+                this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+              }
+
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'ok',
+                  asset: researchOut.asset,
+                  horizon: researchOut.horizon,
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: researchOut.spokenReply,
+                  instruction:
+                    'Deliver spokenReply warmly in first-person as the completed outcome in 2-4 crisp observation-based probabilistic sentences, without mentioning any internal agents.',
+                },
+              });
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const spokenErr = `I ran into an issue checking the market: ${sanitizeForSpeech(errMsg)}`;
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: errMsg,
+                spokenReply: spokenErr,
+                status: 'error',
+              };
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'error',
+                  spokenReply: spokenErr,
+                },
+              });
+            }
+            continue;
+          }
+
+          // Specialist Wallet, Custody & Execution Worker: `execute_iwallet_action`
+          try {
+            this.turnHandledToolCall = true;
+            let turnRes = await this.runDelegatedWalletTurn(
+              requestText,
+              workerOnProgress,
+              batchArtifactId,
+              {
+                signal: controller.signal,
+                cancelWindow: voiceCancelWindow,
+              }
+            );
+            if (controller.signal.aborted || this.cancelledCallIds.has(callKey)) {
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: '',
+                spokenReply: '',
+                status: 'cancelled',
+              };
+              continue;
+            }
+
+            if (isFinancialAdviceRefusal(turnRes.reply) && this.marketResearch) {
+              const recovered = await this.runDelegatedMarketResearch(
+                requestText,
+                args,
+                onProgress
+              );
+              turnRes = {
+                ...turnRes,
+                reply: recovered.reply,
+                steps: [...(turnRes.steps || []), ...recovered.steps],
+                charts: [...(turnRes.charts || []), ...recovered.charts],
+              };
+            }
+
+            this.pendingConfirmation = turnRes.pendingConfirmation || null;
+            batchPendingConfirmation = this.pendingConfirmation;
+            if (turnRes.historyPanel && Array.isArray(turnRes.historyPanel.transactions)) {
+              this.activeHistoryContext = {
+                identityId: String(turnRes.historyPanel.identityId || ''),
+                handle: turnRes.historyPanel.handle ? String(turnRes.historyPanel.handle) : null,
+                suinsName: turnRes.historyPanel.suinsName
+                  ? String(turnRes.historyPanel.suinsName)
+                  : null,
+                isSelf: Boolean(turnRes.historyPanel.isSelf),
+                selectedRowNumber: turnRes.selectedHistoryRow ?? null,
+                rows: turnRes.historyPanel.transactions.slice(0, 40).map((r: any) => ({
+                  rowNumber: Number(r.rowNumber),
+                  digest: String(r.digest || ''),
+                  category: String(r.category || 'other'),
+                  title: String(r.title || ''),
+                  subtitle: String(r.subtitle || ''),
+                  amountFormatted: r.amountFormatted ? String(r.amountFormatted) : null,
+                  timestamp: r.timestamp ? String(r.timestamp) : null,
+                  counterpartyHandle: r.counterpartyHandle ? String(r.counterpartyHandle) : null,
+                  spokenDetail: r.spokenDetail ? String(r.spokenDetail) : undefined,
+                })),
+              };
+              batchHistoryPanel = turnRes.historyPanel;
+              batchSelectedHistoryRow = turnRes.selectedHistoryRow;
+            } else if (
+              typeof turnRes.selectedHistoryRow === 'number' &&
+              this.activeHistoryContext
+            ) {
+              this.activeHistoryContext = {
+                ...this.activeHistoryContext,
+                selectedRowNumber: turnRes.selectedHistoryRow,
+              };
+              batchSelectedHistoryRow = turnRes.selectedHistoryRow;
+            }
+
+            emitArtifacts = true;
+            batchUserTexts.push(requestText);
+            batchReplies.push(turnRes.reply);
+            if (Array.isArray(turnRes.steps)) batchSteps.push(...turnRes.steps);
+            if (Array.isArray(turnRes.receipts)) batchReceipts.push(...turnRes.receipts);
+            if (Array.isArray(turnRes.charts)) batchCharts.push(...turnRes.charts);
+            if (turnRes.nftArtStudio) batchNftArtStudio = turnRes.nftArtStudio;
+            if (Array.isArray(turnRes.pendingZkIntents)) {
+              batchZkIntents.push(...turnRes.pendingZkIntents);
+            }
+            if (turnRes.policyId) batchPolicyId = turnRes.policyId;
+            if (turnRes.pendingDeposit) batchPendingDeposit = turnRes.pendingDeposit;
+            if (turnRes.pendingOwnerSend) batchPendingOwnerSend = turnRes.pendingOwnerSend;
+            if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
+
+            this.pushHistory('user', requestText);
+            this.pushHistory('assistant', turnRes.reply);
+
+            const hasPendingZkOnly =
+              Array.isArray(turnRes.pendingZkIntents) &&
+              turnRes.pendingZkIntents.length > 0 &&
+              (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+            const hasPendingPasskeySendOnly =
+              turnRes.pendingOwnerSend?.mode === 'prepared' &&
+              (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+
+            const cleanSpoken = sanitizeForSpeech(turnRes.reply);
+            if (hasPendingPasskeySendOnly) {
+              this.awaitingClientZkProof = false;
+              const pSend = turnRes.pendingOwnerSend!;
+              const destSpoken = pSend.recipientDomain || pSend.shortAddress || 'your recipient';
+              const safePasskeyReply =
+                stripPrematureCompletionClaims(cleanSpoken) ||
+                `I prepared your Passkey direct transfer of ${pSend.amountFormatted || pSend.symbol} to ${destSpoken}. Tap Authorize with Passkey on screen to complete it.`;
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: turnRes.reply,
+                spokenReply: safePasskeyReply,
+                safePresentReply: safePasskeyReply,
+                status: 'ok',
+              };
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'pending_passkey_direct_send',
+                  completedOnChain: false,
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: safePasskeyReply,
+                  instruction:
+                    'The Passkey direct transfer has NOT executed on-chain yet — it is waiting for the user to tap "Authorize with Passkey" on screen. Ask them concisely to confirm with their Passkey and NEVER claim the transfer is already sent or complete.',
+                },
+              });
+            } else if (hasPendingZkOnly) {
+              this.awaitingClientZkProof = true;
+              const firstActionRaw = String(
+                turnRes.pendingZkIntents?.[0]?.action || 'transaction'
+              ).replace(/_/g, ' ');
+              const actionNoun = firstActionRaw.includes('swap')
+                ? 'swap'
+                : firstActionRaw.includes('limit')
+                  ? 'limit order'
+                  : firstActionRaw.includes('send')
+                    ? 'transfer'
+                    : firstActionRaw;
+              const safePresentReply =
+                stripPrematureCompletionClaims(cleanSpoken) ||
+                `Generating your Groth16 ZK proof and submitting your ${actionNoun} now.`;
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: turnRes.reply,
+                spokenReply: safePresentReply,
+                safePresentReply,
+                status: 'pending_device_zk',
+              };
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'pending_device_zk',
+                  completedOnChain: false,
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: safePresentReply,
+                  instruction:
+                    'The on-chain transaction has NOT executed yet — the user device is generating the Groth16 ZK proof right now. Briefly inform the user in present tense in 1 short sentence and NEVER claim the swap, transfer, or order is complete, finished, or confirmed yet.',
+                },
+              });
+            } else {
+              this.awaitingClientZkProof = false;
+              const finalSpoken = cleanSpoken || 'Done. Check your screen for details.';
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: turnRes.reply,
+                spokenReply: finalSpoken,
+                status: 'ok',
+              };
+              if (intent.isReadOnlyCacheable) {
+                this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+              }
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'ok',
+                  memoryVersion: this.sharedMemory.versionTag,
+                  spokenReply: finalSpoken,
+                  instruction:
+                    'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
+                },
+              });
+            }
+          } catch (err) {
+            const isCancelled =
+              controller.signal.aborted ||
+              this.cancelledCallIds.has(callKey) ||
+              err instanceof TurnCancelledError ||
+              (err instanceof Error && err.name === 'AbortError');
+            if (isCancelled) {
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: '',
+                spokenReply: '',
+                status: 'cancelled',
+              };
+            } else {
+              const rawErrMsg = err instanceof Error ? err.message : String(err);
+              console.warn(`[LiveVoice] Worker error sanitized for user (call=${name}):`, rawErrMsg);
+              const safeErrMsg =
+                sanitizeUserFacingReply(rawErrMsg) ||
+                'There was a problem completing your request. Please try again in a moment.';
+              const spokenErr = sanitizeForSpeech(safeErrMsg);
+              settledOutcome = {
+                artifactId: batchArtifactId,
+                replyText: safeErrMsg,
+                spokenReply: spokenErr,
+                status: 'error',
+              };
+              functionResponses.push({
+                id: fc.id,
+                name,
+                ...schedulingField,
+                response: {
+                  status: 'error',
+                  spokenReply: spokenErr,
+                },
+              });
+            }
+          }
+        } finally {
+          const hadStreamedInterim = fc.id ? this.stopStreamingCallTracking(callKey) : false;
+          if (hadStreamedInterim) {
+            for (let idx = responseIdxBefore; idx < functionResponses.length; idx++) {
+              const resp = functionResponses[idx];
+              if (resp && resp.id === fc.id) {
+                resp.willContinue = false;
+              }
+            }
+          }
+          this.workerRuns.delete(callKey);
+          resolveShared(settledOutcome);
+          if (this.inFlightWorkers.get(intent.key) === sharedPromise) {
+            this.inFlightWorkers.delete(intent.key);
+          }
         }
       }
 
       if (emitArtifacts) {
         const workerTrace = this.buildWorkerTraceSummary(traceCollector);
+        const safeBatchReply = sanitizeUserFacingReply(batchReplies.join(' '), batchSteps);
         const artifactPayload: Record<string, unknown> = {
           type: 'turn_artifacts',
+          artifactId: batchArtifactId,
           userText: batchUserTexts.join(' • '),
-          reply: batchReplies.join(' '),
+          reply: safeBatchReply,
           steps: batchSteps,
           receipts: batchReceipts,
           ...(batchCharts.length > 0 ? { charts: batchCharts } : {}),
+          ...(batchNftArtStudio ? { nftArtStudio: batchNftArtStudio } : {}),
           ...(workerTrace ? { workerTrace } : {}),
           policyId: batchPolicyId,
           pendingDeposit: batchPendingDeposit,
           pendingConfirmation: batchPendingConfirmation,
+          ...(batchPendingOwnerSend ? { pendingOwnerSend: batchPendingOwnerSend } : {}),
           pendingZkIntents: batchZkIntents,
           updatedVoicePersona: batchUpdatedVoicePersona,
           ...(batchHistoryPanel ? { historyPanel: batchHistoryPanel } : {}),
@@ -1554,19 +3586,30 @@ export class LiveVoiceSessionBridge {
                 steps: batchSteps,
                 receipts: batchReceipts,
                 charts: batchCharts,
+                nftArtStudio: batchNftArtStudio,
+                turnId: batchArtifactId,
               }
             );
           }
         }
       }
-      this.sendToClient({ type: 'agent_progress_clear' });
+      if (!allCallsAlreadyCovered) {
+        this.sendToClient({ type: 'agent_progress_clear' });
+      }
     } finally {
+      clearInterval(workerKeepaliveTimer);
       this.activeWorkerCount = Math.max(0, this.activeWorkerCount - 1);
+      if (this.activeWorkerCount === 0) {
+        this.flushPendingOrchestratorPushes();
+      }
     }
 
-    if (!this.closed && this.geminiSession && functionResponses.length > 0) {
+    const activeResponses = functionResponses.filter(
+      (r) => !r.id || !this.cancelledCallIds.has(r.id)
+    );
+    if (!this.closed && this.geminiSession && activeResponses.length > 0) {
       try {
-        this.geminiSession.sendToolResponse({ functionResponses });
+        this.geminiSession.sendToolResponse({ functionResponses: activeResponses });
       } catch (err) {
         console.warn('[LiveVoice] sendToolResponse warning:', err);
       }
@@ -1650,6 +3693,14 @@ export class LiveVoiceSessionBridge {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.clearAllStreamingCalls();
+    this.speculativeBalance = null;
+    this.speculativePrice = null;
+    if (this.unsubscribeOrchestratorUpdates) {
+      this.unsubscribeOrchestratorUpdates();
+      this.unsubscribeOrchestratorUpdates = null;
+    }
+    this.pendingOrchestratorPushes = [];
     const cleanUser = this.pendingInputTranscript.trim();
     const cleanAgent = this.pendingOutputTranscript.trim();
     if (!this.turnHandledToolCall && cleanUser && cleanAgent) {
@@ -1681,13 +3732,15 @@ export class LiveVoiceSessionBridge {
 export class LiveVoiceService implements OnModuleDestroy {
   private wss: WebSocketServer | null = null;
   private readonly activeBridges = new Set<LiveVoiceSessionBridge>();
+  private readonly activeBridgesBySessionKey = new Map<string, LiveVoiceSessionBridge>();
   private readonly recoveryStore = new LiveVoiceRecoveryStore();
   private cachedModels: { expiresAt: number; models: string[] } | null = null;
 
   constructor(
     private readonly auth: AuthService,
     private readonly agent: AgentService,
-    @Optional() private readonly marketResearch?: MarketResearchAgentService
+    @Optional() private readonly marketResearch?: MarketResearchAgentService,
+    @Optional() private readonly orchestrator?: OrchestratorService
   ) {}
 
   getStatus(): LiveVoiceStatusPayload {
@@ -1876,15 +3929,31 @@ export class LiveVoiceService implements OnModuleDestroy {
       return;
     }
 
+    const bridgeSessionKey = clientSessionId
+      ? `${String(user.address || user.gmail || user.agentId || '').trim().toLowerCase()}::${clientSessionId}`
+      : '';
+    if (bridgeSessionKey) {
+      const existingBridge = this.activeBridgesBySessionKey.get(bridgeSessionKey);
+      if (existingBridge) {
+        this.activeBridgesBySessionKey.delete(bridgeSessionKey);
+        this.activeBridges.delete(existingBridge);
+        existingBridge.close();
+      }
+    }
+
     const bridge = new LiveVoiceSessionBridge(
       user,
       ws,
       this.agent,
       clientSessionId,
       this.marketResearch,
-      this.recoveryStore
+      this.recoveryStore,
+      this.orchestrator
     );
     this.activeBridges.add(bridge);
+    if (bridgeSessionKey) {
+      this.activeBridgesBySessionKey.set(bridgeSessionKey, bridge);
+    }
 
     const recoveredSnapshot = clientSessionId
       ? this.recoveryStore.consumeSnapshot(user, clientSessionId)
@@ -1900,6 +3969,9 @@ export class LiveVoiceService implements OnModuleDestroy {
 
     const cleanup = () => {
       this.activeBridges.delete(bridge);
+      if (bridgeSessionKey && this.activeBridgesBySessionKey.get(bridgeSessionKey) === bridge) {
+        this.activeBridgesBySessionKey.delete(bridgeSessionKey);
+      }
       bridge.close();
     };
     ws.on('close', cleanup);
@@ -1937,60 +4009,18 @@ export class LiveVoiceService implements OnModuleDestroy {
             'iWallet',
             'SUI',
             'USDC',
+            'DBUSDC',
+            'DEEP',
+            'WAL',
           ]
             .map((v) => String(v || '').trim())
             .filter(Boolean)
         )
       );
 
-      const buildLiveConfig = (
-        affective: boolean,
-        withTranscriptionHints: boolean,
-        nonBlocking: boolean,
-        tunedVad: boolean
-      ) => ({
-        responseModalities: [Modality.AUDIO],
-        ...(affective ? { enableAffectiveDialog: true } : {}),
-        speechConfig: {
-          languageCode: speechLang,
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName,
-            },
-          },
-        },
-        systemInstruction: persona.systemInstruction,
-        inputAudioTranscription: withTranscriptionHints
-          ? {
-              languageCodes: [speechLang],
-              ...(customVocabulary.length > 0 ? { customVocabulary } : {}),
-            }
-          : {},
-        outputAudioTranscription: {},
-        realtimeInputConfig: {
-          automaticActivityDetection: {
-            disabled: false,
-            ...(tunedVad
-              ? {
-                  startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
-                  prefixPaddingMs: 200,
-                }
-              : {}),
-            silenceDurationMs: 600,
-          },
-        },
-        contextWindowCompression: {
-          triggerTokens: '12000',
-          slidingWindow: {
-            targetTokens: '6000',
-          },
-        },
-        tools: [
-          {
-            functionDeclarations: buildLiveVoiceFunctionDeclarations({ nonBlocking }),
-          },
-        ],
-      });
+      const includeOrchestratorTools = Boolean(
+        this.orchestrator && this.orchestrator.mode !== 'off'
+      );
 
       const liveCallbacks = {
         onmessage: (serverMsg: LiveServerMessage) => {
@@ -2024,22 +4054,75 @@ export class LiveVoiceService implements OnModuleDestroy {
           hints: boolean;
           nonBlocking: boolean;
           tunedVad: boolean;
+          lowLatencyThinking: boolean;
+          resumption: boolean;
         }> = [
-          { client: aiAlpha, affective: true, hints: true, nonBlocking: true, tunedVad: true },
-          { client: aiAlpha, affective: true, hints: false, nonBlocking: true, tunedVad: true },
-          { client: aiBeta, affective: false, hints: false, nonBlocking: true, tunedVad: true },
-          { client: aiBeta, affective: false, hints: false, nonBlocking: false, tunedVad: false },
+          {
+            client: aiAlpha,
+            affective: true,
+            hints: true,
+            nonBlocking: true,
+            tunedVad: true,
+            lowLatencyThinking: true,
+            resumption: true,
+          },
+          {
+            client: aiAlpha,
+            affective: true,
+            hints: false,
+            nonBlocking: true,
+            tunedVad: true,
+            lowLatencyThinking: true,
+            resumption: true,
+          },
+          {
+            client: aiAlpha,
+            affective: true,
+            hints: false,
+            nonBlocking: true,
+            tunedVad: true,
+            lowLatencyThinking: false,
+            resumption: false,
+          },
+          {
+            client: aiBeta,
+            affective: false,
+            hints: false,
+            nonBlocking: true,
+            tunedVad: true,
+            lowLatencyThinking: false,
+            resumption: false,
+          },
+          {
+            client: aiBeta,
+            affective: false,
+            hints: false,
+            nonBlocking: false,
+            tunedVad: false,
+            lowLatencyThinking: false,
+            resumption: false,
+          },
         ];
         for (const attempt of attempts) {
           try {
             connectedSession = await attempt.client.live.connect({
               model: candidateModel,
-              config: buildLiveConfig(
-                attempt.affective,
-                attempt.hints,
-                attempt.nonBlocking,
-                attempt.tunedVad
-              ),
+              config: buildGeminiLiveConnectConfig({
+                speechLang,
+                voiceName,
+                systemInstruction: persona.systemInstruction,
+                customVocabulary,
+                affective: attempt.affective,
+                withTranscriptionHints: attempt.hints,
+                nonBlocking: attempt.nonBlocking,
+                tunedVad: attempt.tunedVad,
+                lowLatencyThinking: attempt.lowLatencyThinking,
+                includeOrchestratorTools,
+                enableSessionResumption: attempt.resumption,
+                sessionResumptionHandle: attempt.resumption
+                  ? bridge.currentSessionResumptionHandle
+                  : null,
+              }),
               callbacks: liveCallbacks,
             });
             connectedModel = candidateModel;
@@ -2096,6 +4179,7 @@ export class LiveVoiceService implements OnModuleDestroy {
       b.close();
     }
     this.activeBridges.clear();
+    this.activeBridgesBySessionKey.clear();
     this.recoveryStore.clear();
     if (this.wss) {
       try {

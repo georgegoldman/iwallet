@@ -49,6 +49,24 @@ export function isInternalMetaFactKey(factKey: string): boolean {
     k.includes(':meta_')
   );
 }
+
+const TRANSIENT_BALANCE_KEY_RE =
+  /(?:^|[:_-])(?:current_)?(?:wallet_|vault_|account_|sui_|usdc_|dbusdc_|token_)?(?:balance|balances|holdings|portfolio_value|sui_amount|usdc_amount)(?:$|[:_-])/i;
+const TRANSIENT_BALANCE_VALUE_RE =
+  /\b(?:currently\s+(?:has|have|holds?)|wallet\s+(?:has|holds?|balance)|vault\s+(?:has|holds?|balance)|balance\s+(?:is|was|of|:)|holds?\s+(?:about\s+)?)\s*[\d,.]+\s*(?:sui|usdc|dbusdc|deep|wal|dbtc)\b/i;
+
+/**
+ * Returns true when a memory fact attempts to store transient on-chain wallet balances.
+ * Balances must ALWAYS come live from the Sui blockchain, never from long-term memory.
+ */
+export function isTransientBalanceFact(factKey: string, factValue: string): boolean {
+  const k = String(factKey || '').trim().toLowerCase();
+  const v = String(factValue || '').trim();
+  if (k.startsWith('trading_rule:') || k.startsWith('goal:') || k.startsWith('preference:')) {
+    return TRANSIENT_BALANCE_KEY_RE.test(k);
+  }
+  return TRANSIENT_BALANCE_KEY_RE.test(k) || TRANSIENT_BALANCE_VALUE_RE.test(v);
+}
 const BLOCKED_SECRET_FILE_RE =
   /(?:^|[\/\\])(?:\.env(?:\..+)?|.*\.iwallet-key\.json|.*\.(?:pem|key|p12|pfx|keystore|seed|mnemonic))$/i;
 const ALLOWED_INGEST_EXT_RE = /\.(?:txt|md|markdown|csv|json|tsv)$/i;
@@ -326,7 +344,7 @@ export function formatMemoryPromptBlock(params: {
 }): string {
   const { scope, semanticMemories } = params;
   const visibleFacts = params.facts
-    .filter((f) => !isInternalMetaFactKey(f.factKey))
+    .filter((f) => !isInternalMetaFactKey(f.factKey) && !isTransientBalanceFact(f.factKey, f.factValue))
     .sort((a, b) => {
       const aBrief = a.factKey === LEARNED_USER_BRIEF_FACT_KEY ? 1 : 0;
       const bBrief = b.factKey === LEARNED_USER_BRIEF_FACT_KEY ? 1 : 0;
@@ -340,6 +358,7 @@ export function formatMemoryPromptBlock(params: {
 
   const lines: string[] = [
     `\nAGENT PERSONAL MEMORY (STRICTLY BOUND TO AGENT ${scope.agentIdentityId} => USER ${scope.userKey}):`,
+    'NOTE: Memory holds durable preferences, contacts & rules only — NEVER use memory for wallet balances; always query live Sui chain state.',
   ];
 
   if (visibleFacts.length > 0) {
@@ -720,7 +739,8 @@ export async function ingestCompletedTurnMemory(params: {
       if (!f?.factKey || !f?.factValue) continue;
       if (
         containsSensitiveSecretMaterial(f.factKey) ||
-        containsSensitiveSecretMaterial(f.factValue)
+        containsSensitiveSecretMaterial(f.factValue) ||
+        isTransientBalanceFact(f.factKey, f.factValue)
       ) {
         continue;
       }
@@ -761,7 +781,13 @@ export async function ingestCompletedTurnMemory(params: {
 
     for (const m of (parsed.semanticMemories || []).slice(0, 2)) {
       const content = String(m?.content || '').trim();
-      if (content.length < 12 || containsSensitiveSecretMaterial(content)) continue;
+      if (
+        content.length < 12 ||
+        containsSensitiveSecretMaterial(content) ||
+        TRANSIENT_BALANCE_VALUE_RE.test(content)
+      ) {
+        continue;
+      }
       const vec = await embedMemoryText(content);
       const mergedTags = Array.from(
         new Set([...(Array.isArray(m.tags) ? m.tags : []), ...extractRelatedEntityTags(content)])
@@ -1151,7 +1177,8 @@ export async function distillConversationHistoryBatch(params: {
       if (
         isInternalMetaFactKey(f.factKey) ||
         containsSensitiveSecretMaterial(f.factKey) ||
-        containsSensitiveSecretMaterial(f.factValue)
+        containsSensitiveSecretMaterial(f.factValue) ||
+        isTransientBalanceFact(f.factKey, f.factValue)
       ) {
         continue;
       }
@@ -1195,7 +1222,13 @@ export async function distillConversationHistoryBatch(params: {
 
     for (const m of (distilled?.semanticMemories || []).slice(0, 2)) {
       const content = String(m?.content || '').trim();
-      if (content.length < 12 || containsSensitiveSecretMaterial(content)) continue;
+      if (
+        content.length < 12 ||
+        containsSensitiveSecretMaterial(content) ||
+        TRANSIENT_BALANCE_VALUE_RE.test(content)
+      ) {
+        continue;
+      }
       const mergedTags = Array.from(
         new Set([...(Array.isArray(m.tags) ? m.tags : []), ...extractRelatedEntityTags(content)])
       ).slice(0, 10);

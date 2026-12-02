@@ -77,6 +77,12 @@ check_status() {
   f_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
   s_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4789/health || echo 000)"
   echo "Backend  http://127.0.0.1:3001/health -> HTTP $b_http (log: $BACKEND_LOG)"
+  if [[ "$b_http" == "200" ]]; then
+    health_json="$(curl -sf http://127.0.0.1:3001/health || true)"
+    if echo "$health_json" | grep -q '"stale":true'; then
+      echo "  !! BACKEND RUNNING STALE CODE - dist/ is newer than the running process. Restart it (Ctrl+C then: pnpm --dir backend run dev)."
+    fi
+  fi
   echo "Frontend http://127.0.0.1:3000        -> HTTP $f_http (log: $FRONTEND_LOG)"
   echo "Signer   http://127.0.0.1:4789/health -> HTTP $s_http (log: $SIGNER_LOG)"
   if [[ "$s_http" == "200" ]]; then
