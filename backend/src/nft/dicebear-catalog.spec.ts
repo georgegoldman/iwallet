@@ -54,6 +54,8 @@ describe('DiceBear v11.x NFT Art Studio Catalog (69 Styles · 22 Animated) & Sto
     });
     assert.ok(animatedSvgUrl.startsWith('https://api.dicebear.com/11.x/gaze-3d/svg?'));
     assert.ok(animatedSvgUrl.includes('seed=Lagos-Tech-Fest-VIP-%231'));
+    assert.ok(!animatedSvgUrl.includes('%2C'), 'Multi-stop backgroundColor must use repeated params, never %2C');
+    assert.ok(animatedSvgUrl.includes('backgroundColor=1b1035&backgroundColor=0f172a'));
     assert.ok(animatedSvgUrl.includes('backgroundColorFill=linear'));
     assert.ok(animatedSvgUrl.includes('animation=true'));
 

@@ -128,6 +128,34 @@ function isTransientChatErrorMessage(m: Record<string, any> | null | undefined):
   return role === 'agent' && TRANSIENT_CLIENT_ERROR_RE.test(text);
 }
 
+function stripRepeatedContiguousBlocks(
+  list: Array<Record<string, any>>,
+  blockSize = 4
+): Array<Record<string, any>> {
+  if (list.length < blockSize * 2) return list;
+  const blockSig = (m: Record<string, any>) =>
+    `${String(m.role || '').trim().toLowerCase()}::${String(m.timestamp || '').trim()}::${String(m.text || '').trim()}`;
+  const seenBlocks = new Set<string>();
+  const out: Array<Record<string, any>> = [];
+  let i = 0;
+  while (i < list.length) {
+    if (i + blockSize <= list.length) {
+      const key = list
+        .slice(i, i + blockSize)
+        .map(blockSig)
+        .join('||');
+      if (seenBlocks.has(key)) {
+        i += 1;
+        continue;
+      }
+      seenBlocks.add(key);
+    }
+    out.push(list[i]!);
+    i += 1;
+  }
+  return out;
+}
+
 /**
  * Non-destructively merges `chat_messages_json` arrays so an empty `[]` or partial client
  * state during reload/reconnect races NEVER wipes existing SQL conversation history.
@@ -138,8 +166,12 @@ export function mergeChatMessagesJson(
   incomingRaw?: string | null,
   maxMessages = 600
 ): string | null {
-  const existingList = safeParseJsonArray(existingRaw).filter((m) => !isTransientChatErrorMessage(m));
-  const incomingList = safeParseJsonArray(incomingRaw).filter((m) => !isTransientChatErrorMessage(m));
+  const existingList = stripRepeatedContiguousBlocks(
+    safeParseJsonArray(existingRaw).filter((m) => !isTransientChatErrorMessage(m))
+  );
+  const incomingList = stripRepeatedContiguousBlocks(
+    safeParseJsonArray(incomingRaw).filter((m) => !isTransientChatErrorMessage(m))
+  );
 
   if (existingList.length === 0 && incomingList.length === 0) {
     return existingRaw && existingRaw.trim() === '[]' ? '[]' : null;
@@ -152,17 +184,85 @@ export function mergeChatMessagesJson(
     `${String(m.role || '').trim().toLowerCase()}::${String(m.text || '').trim()}`;
   const SAME_TURN_UUID_COALESCE_WINDOW_MS = 120_000;
 
-  const merged: Array<Record<string, any>> = existingList.map((m) => ({ ...m }));
+  const existingMerged: Array<Record<string, any>> = existingList.map((m) => ({ ...m }));
+  const existingLen = existingMerged.length;
   const indexById = new Map<string, number>();
-  merged.forEach((m, idx) => {
+  existingMerged.forEach((m, idx) => {
     if (typeof m.id === 'string' && m.id.trim()) {
       indexById.set(m.id.trim(), idx);
     }
   });
 
+  const matchedExistingIndices = new Set<number>();
   let searchFrom = 0;
 
-  for (const inc of incomingList) {
+  const tryMatchExisting = (
+    inc: Record<string, any>,
+    incId: string,
+    incMs: number | null,
+    targetSig: string
+  ): number => {
+    if (incId && indexById.has(incId)) {
+      const byId = indexById.get(incId)!;
+      if (!matchedExistingIndices.has(byId)) return byId;
+    }
+
+    const canCoalesce = (cand: Record<string, any>): boolean => {
+      if (msgSig(cand) !== targetSig) return false;
+      const candidateId =
+        typeof cand.id === 'string' && cand.id.trim() ? cand.id.trim() : '';
+      if (incId && candidateId && incId !== candidateId) {
+        // Server (`appendChatTurnToUserRecordInDb`) and client (`createChatMsgId`) generate
+        // distinct UUIDs for the exact same turn. Coalesce when their timestamps fall within
+        // the same 2-minute turn window while keeping distinct repeated prompts hours apart.
+        const candMs = parseTimestampMs(cand.createdAtMs, cand.timestamp);
+        const isSameTurnWindow =
+          incMs !== null &&
+          candMs !== null &&
+          Math.abs(incMs - candMs) <= SAME_TURN_UUID_COALESCE_WINDOW_MS;
+        return isSameTurnWindow;
+      }
+      return true;
+    };
+
+    // Prefer monotonic forward scan from `searchFrom` (never jumping past existingLen on misses!)
+    for (let i = searchFrom; i < existingLen; i++) {
+      if (matchedExistingIndices.has(i)) continue;
+      if (canCoalesce(existingMerged[i]!)) return i;
+    }
+    // Fallback scan earlier unmatched entries only when timestamps or display clocks align
+    // (prevents shifted/truncated client caches from duplicating older legacy history)
+    const incTsStr = typeof inc.timestamp === 'string' ? inc.timestamp.trim() : '';
+    for (let i = 0; i < searchFrom; i++) {
+      if (matchedExistingIndices.has(i)) continue;
+      const cand = existingMerged[i]!;
+      if (!canCoalesce(cand)) continue;
+      const candMs = parseTimestampMs(cand.createdAtMs, cand.timestamp);
+      if (incMs !== null && candMs !== null) {
+        if (Math.abs(incMs - candMs) <= SAME_TURN_UUID_COALESCE_WINDOW_MS) return i;
+      } else {
+        const candTsStr = typeof cand.timestamp === 'string' ? cand.timestamp.trim() : '';
+        if (incTsStr && candTsStr && incTsStr === candTsStr) return i;
+        if (!incId && !cand.id) return i;
+      }
+    }
+    return -1;
+  };
+
+  interface UnmatchedIncoming {
+    incPos: number;
+    prevMatchedExistingIdx: number;
+    entry: Record<string, any>;
+    createdAtMs: number | null;
+  }
+  const unmatched: UnmatchedIncoming[] = [];
+  let firstMatchedIncPos = -1;
+  let firstMatchedExistingIdx = -1;
+  let lastMatchedIncPos = -1;
+  let lastMatchedExistingIdx = -1;
+
+  for (let incPos = 0; incPos < incomingList.length; incPos++) {
+    const inc = incomingList[incPos]!;
     const incText = String(inc.text || '').trim();
     const incRole = String(inc.role || '').trim();
     if (!incText || !incRole) continue;
@@ -172,36 +272,19 @@ export function mergeChatMessagesJson(
 
     const incId = typeof inc.id === 'string' && inc.id.trim() ? inc.id.trim() : '';
     const incMs = parseTimestampMs(inc.createdAtMs, inc.timestamp);
-    let matchedIdx = incId && indexById.has(incId) ? indexById.get(incId)! : -1;
+    const targetSig = msgSig(inc);
+    const matchedIdx = tryMatchExisting(inc, incId, incMs, targetSig);
 
-    if (matchedIdx < 0) {
-      const targetSig = msgSig(inc);
-      for (let i = searchFrom; i < merged.length; i++) {
-        if (msgSig(merged[i]!) !== targetSig) continue;
-        const candidateId =
-          typeof merged[i]!.id === 'string' && merged[i]!.id.trim()
-            ? merged[i]!.id.trim()
-            : '';
-        if (incId && candidateId && incId !== candidateId) {
-          // Server (`appendChatTurnToUserRecordInDb`) and client (`createChatMsgId`) generate
-          // distinct UUIDs for the exact same turn. Coalesce when their timestamps fall within
-          // the same 2-minute turn window while keeping distinct repeated prompts hours apart.
-          const candMs = parseTimestampMs(merged[i]!.createdAtMs, merged[i]!.timestamp);
-          const isSameTurnWindow =
-            incMs !== null &&
-            candMs !== null &&
-            Math.abs(incMs - candMs) <= SAME_TURN_UUID_COALESCE_WINDOW_MS;
-          if (!isSameTurnWindow) {
-            continue;
-          }
-        }
-        matchedIdx = i;
-        break;
-      }
-    }
+    const validArtStudio =
+      inc.nftArtStudio &&
+      typeof inc.nftArtStudio === 'object' &&
+      (inc.nftArtStudio as Record<string, any>).kind === 'nft_art_studio'
+        ? inc.nftArtStudio
+        : undefined;
 
-    const matchedEntry = matchedIdx >= 0 ? merged[matchedIdx] : undefined;
+    const matchedEntry = matchedIdx >= 0 ? existingMerged[matchedIdx] : undefined;
     if (matchedIdx >= 0 && matchedEntry) {
+      matchedExistingIndices.add(matchedIdx);
       const resolvedId =
         (typeof matchedEntry.id === 'string' && matchedEntry.id.trim()) || incId || undefined;
       const resolvedCreatedAtMs =
@@ -214,7 +297,7 @@ export function mergeChatMessagesJson(
           : hasExplicitCalendarDate(inc.timestamp)
             ? inc.timestamp
             : matchedEntry.timestamp || inc.timestamp;
-      merged[matchedIdx] = {
+      existingMerged[matchedIdx] = {
         ...matchedEntry,
         ...(resolvedId ? { id: resolvedId } : {}),
         ...(resolvedCreatedAtMs !== undefined ? { createdAtMs: resolvedCreatedAtMs } : {}),
@@ -224,8 +307,16 @@ export function mergeChatMessagesJson(
         ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
         ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
         ...(Array.isArray(inc.charts) && inc.charts.length > 0 ? { charts: inc.charts } : {}),
+        ...(validArtStudio ? { nftArtStudio: validArtStudio } : {}),
+        ...(inc.workerTrace ? { workerTrace: inc.workerTrace } : {}),
       };
       if (resolvedId) indexById.set(resolvedId, matchedIdx);
+      if (firstMatchedIncPos < 0) {
+        firstMatchedIncPos = incPos;
+        firstMatchedExistingIdx = matchedIdx;
+      }
+      lastMatchedIncPos = incPos;
+      lastMatchedExistingIdx = matchedIdx;
       searchFrom = Math.max(searchFrom, matchedIdx + 1);
     } else {
       const incCreatedAtMs = parseTimestampMs(inc.createdAtMs, inc.timestamp) ?? undefined;
@@ -240,12 +331,65 @@ export function mergeChatMessagesJson(
         ...(Array.isArray(inc.steps) && inc.steps.length > 0 ? { steps: inc.steps } : {}),
         ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
         ...(Array.isArray(inc.charts) && inc.charts.length > 0 ? { charts: inc.charts } : {}),
+        ...(validArtStudio ? { nftArtStudio: validArtStudio } : {}),
+        ...(inc.workerTrace ? { workerTrace: inc.workerTrace } : {}),
       };
-      merged.push(cleanEntry);
-      if (incId) indexById.set(incId, merged.length - 1);
-      searchFrom = merged.length;
+      unmatched.push({
+        incPos,
+        prevMatchedExistingIdx: lastMatchedExistingIdx,
+        entry: cleanEntry,
+        createdAtMs: incCreatedAtMs ?? null,
+      });
     }
   }
+
+  // Place unmatched items without EVER appending evicted stale prefixes onto the tail of newer history:
+  // - Prefix items before `firstMatchedIncPos` when `existing` is already at capacity and starts at 0
+  //   were previously evicted by `.slice(-maxMessages)` -> drop them.
+  // - Mid-stream unmatched items stay right after their preceding matched anchor instead of jumping to the tail.
+  // - Tail items (after `lastMatchedIncPos`, or when nothing matched) append at the end.
+  const prependItems: Array<Record<string, any>> = [];
+  const insertAfterByIdx = new Map<number, Array<Record<string, any>>>();
+  const appendItems: Array<Record<string, any>> = [];
+  const existingWasEvictedAtFront = existingLen >= maxMessages && firstMatchedExistingIdx === 0;
+  const legacyBlockSig = (m: Record<string, any>) =>
+    `${String(m.role || '').trim().toLowerCase()}::${String(m.timestamp || '').trim()}::${String(m.text || '').trim()}`;
+  const existingLegacySigs = new Set<string>(existingMerged.map(legacyBlockSig));
+  const existingHasDatedEntries = existingMerged.some(
+    (m) => parseTimestampMs(m.createdAtMs, m.timestamp) !== null
+  );
+
+  for (const u of unmatched) {
+    // Guard against stale browser tabs re-syncing undated ID-less legacy copies after newer dated turns
+    if (
+      !u.entry.id &&
+      u.createdAtMs === null &&
+      existingHasDatedEntries &&
+      existingLegacySigs.has(legacyBlockSig(u.entry))
+    ) {
+      continue;
+    }
+    if (firstMatchedIncPos >= 0 && u.incPos < firstMatchedIncPos) {
+      if (existingWasEvictedAtFront) {
+        continue;
+      }
+      prependItems.push(u.entry);
+    } else if (lastMatchedIncPos >= 0 && u.incPos < lastMatchedIncPos && u.prevMatchedExistingIdx >= 0) {
+      const bucket = insertAfterByIdx.get(u.prevMatchedExistingIdx) || [];
+      bucket.push(u.entry);
+      insertAfterByIdx.set(u.prevMatchedExistingIdx, bucket);
+    } else {
+      appendItems.push(u.entry);
+    }
+  }
+
+  const merged: Array<Record<string, any>> = [...prependItems];
+  for (let i = 0; i < existingLen; i++) {
+    merged.push(existingMerged[i]!);
+    const inserts = insertAfterByIdx.get(i);
+    if (inserts) merged.push(...inserts);
+  }
+  merged.push(...appendItems);
 
   return JSON.stringify(collapseTurnEchoes(merged).slice(-maxMessages));
 }
@@ -486,6 +630,39 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
   });
 }
 
+const MAX_RECENT_RAM_USERS = 250;
+const MAX_RECENT_RAM_TURNS_PER_USER = 48;
+const recentChatTurnsRamCache = new Map<
+  string,
+  Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }>
+>();
+
+function appendRecentChatTurnsToRam(
+  keys: Array<string | null | undefined>,
+  entries: Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }>
+): void {
+  const validKeys = Array.from(
+    new Set(keys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean))
+  );
+  const cleanEntries = entries.filter((e) => e.content.trim().length > 0);
+  if (validKeys.length === 0 || cleanEntries.length === 0) return;
+
+  for (const key of validKeys) {
+    const prev = recentChatTurnsRamCache.get(key) || [];
+    const next = [...prev, ...cleanEntries].slice(-MAX_RECENT_RAM_TURNS_PER_USER);
+    recentChatTurnsRamCache.delete(key);
+    if (recentChatTurnsRamCache.size >= MAX_RECENT_RAM_USERS) {
+      const oldest = recentChatTurnsRamCache.keys().next().value;
+      if (oldest) recentChatTurnsRamCache.delete(oldest);
+    }
+    recentChatTurnsRamCache.set(key, next);
+  }
+}
+
+export function isSupabaseChatMessagesWriteEnabled(): boolean {
+  return (process.env.CHAT_MESSAGES_SUPABASE_WRITE_ENABLED || 'false').trim().toLowerCase() === 'true';
+}
+
 export async function appendChatTurnToUserRecordInDb(params: {
   userAddress?: string | null;
   gmail?: string | null;
@@ -557,6 +734,19 @@ export async function appendChatTurnToUserRecordInDb(params: {
         ? { nftArtStudio: params.nftArtStudio }
         : {}),
     });
+  }
+
+  appendRecentChatTurnsToRam(
+    [targetAddr, addr, mail ? `gmail:${mail}` : null, mail],
+    newEntries.map((m) => ({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: String(m.text || '').trim(),
+      ...(typeof m.timestamp === 'string' ? { timestamp: m.timestamp } : {}),
+    }))
+  );
+
+  if (!isSupabaseChatMessagesWriteEnabled()) {
+    return;
   }
 
   await saveUserRecordToDb({
@@ -665,14 +855,21 @@ export async function getRecentChatHistoryFromDb(
 ): Promise<Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }>> {
   const addr = userAddress?.trim().toLowerCase() || '';
   const mail = gmail?.trim().toLowerCase() || '';
+  const cached =
+    (addr ? recentChatTurnsRamCache.get(addr) : undefined) ||
+    (mail ? recentChatTurnsRamCache.get(mail) || recentChatTurnsRamCache.get(`gmail:${mail}`) : undefined);
+  if (cached && cached.length > 0) {
+    return cached.slice(-Math.max(1, limit));
+  }
+
   const rec =
     (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
     (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
   if (!rec?.chat_messages_json) return [];
 
   const rawMsgs = safeParseJsonArray(rec.chat_messages_json);
-  return rawMsgs
-    .slice(-Math.max(1, limit))
+  const parsed = rawMsgs
+    .slice(-MAX_RECENT_RAM_TURNS_PER_USER)
     .map((m) => {
       const role: 'user' | 'assistant' =
         String(m.role || '').toLowerCase() === 'user' ? 'user' : 'assistant';
@@ -681,6 +878,11 @@ export async function getRecentChatHistoryFromDb(
       return { role, content, ...(timestamp ? { timestamp } : {}) };
     })
     .filter((m) => m.content.length > 0);
+
+  if (parsed.length > 0) {
+    appendRecentChatTurnsToRam([rec.user_address, addr, mail, mail ? `gmail:${mail}` : null], parsed);
+  }
+  return parsed.slice(-Math.max(1, limit));
 }
 
 export async function updateUserRecordUsernameInDb(params: {

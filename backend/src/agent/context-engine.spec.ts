@@ -18,6 +18,7 @@ import {
   pruneMemoryForTurnBudget,
 } from './context-window.js';
 import { normalizeUserVoicePersona } from '../live-voice/voice-persona.js';
+import { sanitizeSelectedNftArtwork } from './agent.service.js';
 import { advanceSharedMemory, createInitialSharedMemory } from './shared-memory.js';
 import { MCP_TOOLS } from '../mcp/tools/index.js';
 import { executeTransferCoin } from '../mcp/tools/transfer-coin.tool.js';
@@ -664,5 +665,50 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
     assert.equal(isPureLiveBalanceFastPathEligible('What is my balance in USD?'), false);
     assert.equal(isPureLiveBalanceFastPathEligible('What is my balance and vault address?'), false);
     assert.equal(isPureLiveBalanceFastPathEligible('Check my balance and send 1 SUI to @david'), false);
+  });
+
+  it('injects silently synced selected_nft_artwork (DiceBear or custom uploads) into the autonomous NFT context packet', () => {
+    const dicebearArt = sanitizeSelectedNftArtwork({
+      mode: 'dicebear',
+      collectionName: 'Car Racing Lagos',
+      dicebearStyle: 'voxel-art',
+      dicebearSeedPrefix: 'car-racing-lagos',
+      dicebearPaletteId: 'obsidian_violet',
+      dicebearBackground: '0f172a,1e1b4b',
+      dicebearFormat: 'svg',
+      dicebearAnimated: true,
+    });
+    assert.ok(dicebearArt);
+
+    const dicebearPacket = assembleAgentContextPacket({
+      agentCallName: 'Goldman',
+      agentPronunciation: 'Goldman',
+      suinsName: 'georgegoldman.iwallet.sui',
+      identityId: '0x6592',
+      custodyMode: 'agent-seal',
+      parentDomain: 'iwallet.sui',
+      voicePersona: normalizeUserVoicePersona(null),
+      domains: new Set(['nft']),
+      groundedAliases: [],
+      memoryPromptBlock: '',
+      selectedNftArtwork: dicebearArt,
+    });
+    assert.match(dicebearPacket, /selected_nft_artwork:/);
+    assert.match(dicebearPacket, /"dicebearStyle":"voxel-art"/);
+    assert.match(dicebearPacket, /without reopening browse_nft_art_styles/i);
+
+    const uploadArt = sanitizeSelectedNftArtwork({
+      mode: 'upload',
+      collectionName: 'Car Racing Lagos',
+      customImageUrls: [
+        'https://cdn.example.com/car-1.png',
+        'javascript:alert(1)',
+        'https://cdn.example.com/car-2.png',
+      ],
+    });
+    assert.deepEqual(uploadArt?.customImageUrls, [
+      'https://cdn.example.com/car-1.png',
+      'https://cdn.example.com/car-2.png',
+    ]);
   });
 });

@@ -1,5 +1,9 @@
 import type OpenAI from 'openai';
-import type { ActiveHistoryContextPayload, PendingConfirmationState } from './agent.service.js';
+import type {
+  ActiveHistoryContextPayload,
+  PendingConfirmationState,
+  SelectedNftArtworkPayload,
+} from './agent.service.js';
 import type { ToolExecutionStep } from './receipts.js';
 import {
   projectSharedMemoryContextSlice,
@@ -498,6 +502,7 @@ export interface AgentContextPacketInput {
   } | null;
   pendingConfirmation?: PendingConfirmationState | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
   sharedMemory?: ImmutableSharedMemoryState | null;
 }
 
@@ -597,6 +602,33 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     );
   }
 
+  if (input.selectedNftArtwork) {
+    const art = input.selectedNftArtwork;
+    contextLines.push(
+      `selected_nft_artwork: ${JSON.stringify(
+        art.mode === 'upload' && art.customImageUrls?.length
+          ? {
+              mode: 'upload',
+              uploadedCount: art.customImageUrls.length,
+              customImageUrls: art.customImageUrls,
+              ...(art.collectionName ? { collectionName: art.collectionName } : {}),
+              ...(art.templateKind ? { templateKind: art.templateKind } : {}),
+            }
+          : {
+              mode: 'dicebear',
+              dicebearStyle: art.dicebearStyle,
+              dicebearSeedPrefix: art.dicebearSeedPrefix,
+              dicebearPaletteId: art.dicebearPaletteId,
+              dicebearBackground: art.dicebearBackground,
+              dicebearFormat: art.dicebearFormat || 'svg',
+              dicebearAnimated: Boolean(art.dicebearAnimated),
+              ...(art.collectionName ? { collectionName: art.collectionName } : {}),
+              ...(art.templateKind ? { templateKind: art.templateKind } : {}),
+            }
+      )}\n  -> User has ALREADY selected/uploaded this NFT artwork live in the Studio card. When launching or minting, pass these exact parameters (customImageUrls OR dicebearStyle/dicebearSeedPrefix/dicebearPaletteId/dicebearBackground/dicebearFormat/dicebearAnimated) directly into launch_nft_collection / mint_nft without reopening browse_nft_art_styles or asking them to click any button.`
+    );
+  }
+
   return [
     `You are ${name}${pronNote}, autonomous Sui iWallet agent${handle ? ` (${handle})` : ''}.`,
     dictionDirective,
@@ -611,7 +643,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Creation & Art Studio: When the user wants to design, create, or launch a new NFT collection/drop and has NOT already chosen a dicebearStyle or uploaded customImageUrls, ALWAYS call browse_nft_art_styles immediately (with inferred templateKind & collectionName) so the interactive DiceBear 11.x (69 styles across 7 categories, 22 animated) & Custom Upload Studio renders live on screen alongside a concise reply.',
+          '- NFT Creation & Art Studio: When the user wants to design, create, or launch a new NFT collection/drop and has NOT already chosen a dicebearStyle, uploaded customImageUrls, or populated selected_nft_artwork, ALWAYS call browse_nft_art_styles immediately (with inferred templateKind & collectionName) so the interactive DiceBear 11.x (69 styles across 7 categories, 22 animated) & Custom Upload Studio renders live on screen alongside a concise reply. Once selected_nft_artwork is present, autonomously launch/mint with that exact selection when the user says to proceed — never ask them to click a Launch/Mint button.',
           '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
         ]
       : []),

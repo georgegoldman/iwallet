@@ -4,6 +4,7 @@ import type {
   ActiveHistoryContextPayload,
   AgentTurnResult,
   PendingConfirmationState,
+  SelectedNftArtworkPayload,
 } from '../agent/agent.service.js';
 import type { ImmutableSharedMemoryState } from '../agent/shared-memory.js';
 import type { AgentProgressEvent, MarketResearchReport } from '../market-research/market-research.service.js';
@@ -193,6 +194,7 @@ export interface OrchestratorSubmitInput {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   pendingConfirmation?: PendingConfirmationState | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
   onProgress?: (event: AgentProgressEvent) => void;
   onMemoryAdvance?: (nextState: ImmutableSharedMemoryState) => void;
   onTaskUpdate?: (update: PublicTaskUpdate) => void;
@@ -242,6 +244,7 @@ export interface UserDecisionInput {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   pendingConfirmation?: PendingConfirmationState | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
   onProgress?: (event: AgentProgressEvent) => void;
   onMemoryAdvance?: (nextState: ImmutableSharedMemoryState) => void;
   onTaskUpdate?: (update: PublicTaskUpdate) => void;
@@ -255,6 +258,7 @@ export interface SpecialistRunContext {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   pendingConfirmation?: PendingConfirmationState | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
   artifactId?: string;
   riskGuardApproved: boolean;
   onProgress?: (event: AgentProgressEvent) => void;

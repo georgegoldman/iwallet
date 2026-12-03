@@ -28,10 +28,12 @@ import {
 } from '../auth/user-context.js';
 import {
   AgentService,
+  sanitizeSelectedNftArtwork,
   TurnCancelledError,
   type ActiveHistoryContextPayload,
   type AgentTurnResult,
   type PendingConfirmationState,
+  type SelectedNftArtworkPayload,
 } from '../agent/agent.service.js';
 import {
   classifyTurnDomains,
@@ -773,6 +775,7 @@ export interface LiveVoiceRecoverySnapshot {
   sharedMemory: ImmutableSharedMemoryState;
   pendingConfirmation: PendingConfirmationState | null;
   activeHistoryContext: ActiveHistoryContextPayload | null;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
   sessionResumptionHandle?: string | null;
   missedArtifacts: Array<Record<string, unknown>>;
   updatedAtMs: number;
@@ -829,6 +832,7 @@ export class LiveVoiceRecoveryStore {
       sharedMemory: patch.sharedMemory,
       pendingConfirmation: patch.pendingConfirmation,
       activeHistoryContext: patch.activeHistoryContext,
+      selectedNftArtwork: patch.selectedNftArtwork ?? existing?.selectedNftArtwork ?? null,
       sessionResumptionHandle: patch.sessionResumptionHandle ?? existing?.sessionResumptionHandle ?? null,
       missedArtifacts: missedArtifacts.slice(-MAX_BUFFERED_ARTIFACTS_PER_SESSION),
       updatedAtMs: nowMs,
@@ -892,6 +896,8 @@ export class LiveVoiceSessionBridge {
   private turnAudioChunksSent = 0;
   private conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private activeHistoryContext: ActiveHistoryContextPayload | null = null;
+  private selectedNftArtwork: SelectedNftArtworkPayload | null = null;
+  private lastSyncedArtworkSig = '';
   private pendingConfirmation: PendingConfirmationState | null = null;
   private pendingInputTranscript = '';
   private lastInterimInputTranscript = '';
@@ -1420,6 +1426,9 @@ export class LiveVoiceSessionBridge {
     this.sharedMemory = snapshot.sharedMemory;
     this.pendingConfirmation = snapshot.pendingConfirmation;
     this.activeHistoryContext = snapshot.activeHistoryContext;
+    if (snapshot.selectedNftArtwork) {
+      this.selectedNftArtwork = snapshot.selectedNftArtwork;
+    }
     if (snapshot.sessionResumptionHandle) {
       this.sessionResumptionHandle = snapshot.sessionResumptionHandle;
     }
@@ -1448,6 +1457,7 @@ export class LiveVoiceSessionBridge {
         sharedMemory: this.sharedMemory,
         pendingConfirmation: this.pendingConfirmation,
         activeHistoryContext: this.activeHistoryContext,
+        selectedNftArtwork: this.selectedNftArtwork,
         sessionResumptionHandle: this.sessionResumptionHandle,
       },
       extraMissedArtifact
@@ -1549,6 +1559,40 @@ export class LiveVoiceSessionBridge {
       }
       if ('pendingConfirmation' in msg) {
         this.pendingConfirmation = msg.pendingConfirmation || null;
+      }
+      if ('selectedNftArtwork' in msg) {
+        const cleanArt = sanitizeSelectedNftArtwork(msg.selectedNftArtwork);
+        this.selectedNftArtwork = cleanArt;
+        const sig = cleanArt ? JSON.stringify(cleanArt) : '';
+        if (
+          cleanArt &&
+          sig !== this.lastSyncedArtworkSig &&
+          this.geminiSession &&
+          typeof this.geminiSession.sendClientContent === 'function'
+        ) {
+          this.lastSyncedArtworkSig = sig;
+          const summary =
+            cleanArt.mode === 'upload' && cleanArt.customImageUrls?.length
+              ? `User uploaded ${cleanArt.customImageUrls.length} custom NFT image(s) in the Art Studio card.`
+              : `User selected DiceBear style "${cleanArt.dicebearStyle}" (palette "${cleanArt.dicebearPaletteId || 'default'}", ${cleanArt.dicebearAnimated ? 'animated ' : ''}${cleanArt.dicebearFormat || 'svg'}) in the Art Studio card.`;
+          try {
+            this.geminiSession.sendClientContent({
+              turns: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: `[SILENT UI CONTEXT UPDATE — DO NOT SPEAK UNTIL USER TALKS]: ${summary} When the user asks to launch, create, or mint, call execute_iwallet_action immediately without asking them to click any button.`,
+                    },
+                  ],
+                },
+              ],
+              turnComplete: false,
+            });
+          } catch {
+            // Non-fatal if preview model ignores silent context update
+          }
+        }
       }
       return;
     }
@@ -2176,6 +2220,7 @@ export class LiveVoiceSessionBridge {
       history: this.conversationHistory,
       pendingConfirmation: this.pendingConfirmation,
       activeHistoryContext: this.activeHistoryContext,
+      selectedNftArtwork: this.selectedNftArtwork,
       sharedMemory: this.sharedMemory,
       onMemoryAdvance: (nextState: ImmutableSharedMemoryState) => {
         advancedByWorker = nextState;
@@ -2767,6 +2812,7 @@ export class LiveVoiceSessionBridge {
                 history: this.conversationHistory,
                 pendingConfirmation: this.pendingConfirmation,
                 activeHistoryContext: this.activeHistoryContext,
+                selectedNftArtwork: this.selectedNftArtwork,
                 onProgress: decisionOnProgress,
                 onMemoryAdvance: (next) => {
                   this.sharedMemory = next;
@@ -3067,6 +3113,7 @@ export class LiveVoiceSessionBridge {
                 history: this.conversationHistory,
                 pendingConfirmation: this.pendingConfirmation,
                 activeHistoryContext: this.activeHistoryContext,
+                selectedNftArtwork: this.selectedNftArtwork,
                 onProgress: workerOnProgress,
                 onMemoryAdvance: (next) => {
                   this.sharedMemory = next;
@@ -4022,11 +4069,18 @@ export class LiveVoiceService implements OnModuleDestroy {
         this.orchestrator && this.orchestrator.mode !== 'off'
       );
 
-      const liveCallbacks = {
+      const LIVE_CONNECT_ATTEMPT_TIMEOUT_MS = 7_000;
+      let attachedSessionId = 0;
+      let nextAttemptId = 0;
+
+      const makeAttemptCallbacks = (attemptId: number) => ({
         onmessage: (serverMsg: LiveServerMessage) => {
+          if (attachedSessionId !== attemptId) return;
           void bridge.handleGeminiServerMessage(serverMsg);
         },
         onerror: (errEvt: any) => {
+          // Only surface errors for the winning attached session; intermediate fallback attempts are retried
+          if (attachedSessionId !== attemptId) return;
           const msg =
             errEvt?.message ||
             errEvt?.error?.message ||
@@ -4036,6 +4090,8 @@ export class LiveVoiceService implements OnModuleDestroy {
           }
         },
         onclose: (closeEvt: any) => {
+          // Do NOT close the client WebSocket when an intermediate fallback attempt rejects config before setupComplete
+          if (attachedSessionId !== attemptId) return;
           if (ws.readyState === WS_OPEN) {
             ws.close(
               1000,
@@ -4044,10 +4100,11 @@ export class LiveVoiceService implements OnModuleDestroy {
           }
           cleanup();
         },
-      };
+      });
 
       let connectedNonBlocking = true;
       for (const candidateModel of candidateModels.slice(0, 3)) {
+        if (ws.readyState !== WS_OPEN) break;
         const attempts: Array<{
           client: GoogleGenAI;
           affective: boolean;
@@ -4104,8 +4161,12 @@ export class LiveVoiceService implements OnModuleDestroy {
           },
         ];
         for (const attempt of attempts) {
+          if (ws.readyState !== WS_OPEN) break;
+          const attemptId = ++nextAttemptId;
+          let attemptTimer: ReturnType<typeof setTimeout> | null = null;
+          let timedOut = false;
           try {
-            connectedSession = await attempt.client.live.connect({
+            const connectPromise = attempt.client.live.connect({
               model: candidateModel,
               config: buildGeminiLiveConnectConfig({
                 speechLang,
@@ -4123,12 +4184,36 @@ export class LiveVoiceService implements OnModuleDestroy {
                   ? bridge.currentSessionResumptionHandle
                   : null,
               }),
-              callbacks: liveCallbacks,
+              callbacks: makeAttemptCallbacks(attemptId),
             });
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              attemptTimer = setTimeout(() => {
+                timedOut = true;
+                reject(new Error(`Gemini Live connect attempt timed out after ${LIVE_CONNECT_ATTEMPT_TIMEOUT_MS}ms`));
+              }, LIVE_CONNECT_ATTEMPT_TIMEOUT_MS);
+            });
+            // Prevent unhandled rejection / stray open session if connect resolves after timeout
+            void connectPromise.then(
+              (lateSession) => {
+                if (timedOut) {
+                  try {
+                    lateSession.close();
+                  } catch {
+                    // Ignore
+                  }
+                }
+              },
+              () => {}
+            );
+            const session = await Promise.race([connectPromise, timeoutPromise]);
+            if (attemptTimer) clearTimeout(attemptTimer);
+            attachedSessionId = attemptId;
+            connectedSession = session;
             connectedModel = candidateModel;
             connectedNonBlocking = attempt.nonBlocking;
             break;
           } catch (connectErr) {
+            if (attemptTimer) clearTimeout(attemptTimer);
             lastConnectError = connectErr;
           }
         }

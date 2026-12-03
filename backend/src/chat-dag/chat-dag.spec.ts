@@ -461,6 +461,29 @@ test('Stream deduplicates replayed events idempotently by content hash', async (
     assert.equal(first.filter((r) => r.inserted).length, 2);
     assert.equal(replay.filter((r) => r.inserted).length, 0);
     assert.equal(harness.nodes.size, 2);
+
+    // ID-less legacy messages shifted in index across client_sync vs backfill must NOT mint duplicate legacy_* nodes
+    const legacyFirst = await stream.emitAndWait({
+      type: 'CLIENT_MESSAGES_SYNCED',
+      roomKey: '0xbob-legacy',
+      source: 'backfill',
+      messages: [
+        { role: 'user', text: '1 00 to 67.', timestamp: '01:31 PM' },
+        { role: 'agent', text: 'Could you clarify?', timestamp: '01:31 PM' },
+      ],
+    });
+    const legacyShifted = await stream.emitAndWait({
+      type: 'CLIENT_MESSAGES_SYNCED',
+      roomKey: '0xbob-legacy',
+      source: 'client_sync',
+      messages: [
+        { role: 'user', text: 'Earlier message', timestamp: '01:20 PM' },
+        { role: 'user', text: '1 00 to 67.', timestamp: '01:31 PM' },
+        { role: 'agent', text: 'Could you clarify?', timestamp: '01:31 PM' },
+      ],
+    });
+    assert.equal(legacyFirst.filter((r) => r.inserted).length, 2);
+    assert.equal(legacyShifted.filter((r) => r.inserted).length, 1);
   } finally {
     stream.onModuleDestroy();
     indexer.onModuleDestroy();

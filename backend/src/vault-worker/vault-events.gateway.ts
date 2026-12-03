@@ -336,6 +336,7 @@ export class VaultEventsGateway implements OnModuleDestroy {
     address?: string | null;
     identityId?: string | null;
     source?: string;
+    originSessionId?: string | null;
     updatedAt?: string;
   }): void {
     const targetGmail = String(params.gmail || '').trim().toLowerCase();
@@ -346,6 +347,7 @@ export class VaultEventsGateway implements OnModuleDestroy {
     const frame = JSON.stringify({
       type: 'chat_updated',
       source: params.source || 'sync',
+      ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
       updatedAt: params.updatedAt || new Date().toISOString(),
     });
 

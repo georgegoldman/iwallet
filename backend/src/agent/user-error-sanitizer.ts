@@ -176,6 +176,32 @@ export interface UnwrappedToolErrorResult {
 }
 
 /**
+ * Detects a structured JSON tool result that succeeded (e.g. federated MCP responses carrying
+ * `"ok": true` or `"status": "REQUIRES_CLIENT_ZK_PROOF"` alongside `"_mcp": { "server": "iwallet-...-mcp" }`)
+ * so `_mcp` / server metadata inside successful tool observations is NEVER misclassified as a leaked error.
+ */
+export function isSuccessfulToolJsonResult(raw?: string | null): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (parsed.ok === false || parsed.isError === true) return false;
+    if (typeof parsed.errorCode === 'string' && parsed.errorCode.trim()) return false;
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return false;
+    if (String(parsed.status || '').toLowerCase() === 'error') return false;
+    return (
+      parsed.ok === true ||
+      Boolean(parsed._mcp && typeof parsed._mcp === 'object') ||
+      typeof parsed.status === 'string' ||
+      typeof parsed.kind === 'string'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Safely inspects a tool step's raw `result` (plain text OR structured MCP JSON envelope)
  * and produces a clean user-facing reply when a deterministic error override applies.
  */
@@ -184,6 +210,11 @@ export function unwrapUserActionableToolError(
 ): UnwrappedToolErrorResult {
   const raw = String(step.result || '').trim();
   if (!raw) return { handled: false };
+
+  // Never misclassify a successful JSON tool payload (including federated `_mcp` metadata) as an error!
+  if (isSuccessfulToolJsonResult(raw)) {
+    return { handled: false };
+  }
 
   const env = parseStructuredMcpError(raw);
   const effectiveTool = env?.tool || step.tool;
@@ -336,6 +367,7 @@ function inferToolNameFromContext(
   if (Array.isArray(steps) && steps.length > 0) {
     for (let i = steps.length - 1; i >= 0; i--) {
       const s = steps[i]!;
+      if (isSuccessfulToolJsonResult(s.result)) continue;
       const parsed = parseStructuredMcpError(s.result);
       if (parsed?.ok === false || (s.result && INTERNAL_TECHNICAL_LEAK_RE.test(s.result))) {
         return parsed?.tool || s.tool;

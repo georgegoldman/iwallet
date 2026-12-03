@@ -16,7 +16,7 @@ import OnChainEChartsLineCard, {
   type EChartsLineChartSpecClient,
 } from './OnChainEChartsLineCard';
 import NftArtStudioCard from './NftArtStudioCard';
-import type { NftArtStudioPayloadClient } from '../lib/dicebearCatalog';
+import type { NftArtStudioPayloadClient, NftArtworkSelection } from '../lib/dicebearCatalog';
 import { splitTextWithHighlights } from '../lib/chatSearch';
 import { sanitizeAgentDisplayText } from '../lib/sanitizeDisplayText';
 import {
@@ -74,7 +74,7 @@ export interface SpatialConversationStageProps {
   viewingHistoricalWindow?: boolean;
   onReturnToLatest?: () => void;
   onCancelLiveTurn?: () => void;
-  onDispatchPrompt?: (prompt: string) => void;
+  onNftArtworkSelectionChange?: (selection: NftArtworkSelection) => void;
   renderTurnReceipts?: (
     receipts: any[],
     turnKey?: string,
@@ -362,7 +362,7 @@ interface SpatialTurnRowProps {
   highlightQuery: string;
   registerNode: (turnKey: string, el: HTMLDivElement | null) => void;
   onTickScroll: () => void;
-  onDispatchPrompt?: (prompt: string) => void;
+  onNftArtworkSelectionChange?: (selection: NftArtworkSelection) => void;
   renderTurnReceipts?: (
     receipts: any[],
     turnKey?: string,
@@ -383,7 +383,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   highlightQuery,
   registerNode,
   onTickScroll,
-  onDispatchPrompt,
+  onNftArtworkSelectionChange,
   renderTurnReceipts,
 }: SpatialTurnRowProps) {
   const [isHovered, setIsHovered] = useState(false);
@@ -532,7 +532,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
             variant="inline"
             initialPayload={turnArtStudio}
             isMobile={isMobile}
-            onDispatchPrompt={onDispatchPrompt}
+            onSelectionChange={onNftArtworkSelectionChange}
           />
         </div>
       )}
@@ -659,7 +659,7 @@ const SpatialConversationStage = React.memo(
         viewingHistoricalWindow = false,
         onReturnToLatest,
         onCancelLiveTurn,
-        onDispatchPrompt,
+        onNftArtworkSelectionChange,
         renderTurnReceipts,
         renderActiveOverlayCards,
       },
@@ -1380,7 +1380,7 @@ const SpatialConversationStage = React.memo(
                     highlightQuery={isSearchMatchTurn || isActiveSearchTurn ? searchQuery : ''}
                     registerNode={registerTurnNode}
                     onTickScroll={scheduleInstantScrollToBottom}
-                    onDispatchPrompt={onDispatchPrompt}
+                    onNftArtworkSelectionChange={onNftArtworkSelectionChange}
                     renderTurnReceipts={renderTurnReceipts}
                   />
                 </React.Fragment>

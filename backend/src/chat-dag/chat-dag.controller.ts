@@ -1,7 +1,8 @@
-import { Controller, Get, HttpCode, HttpException, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, HttpException, Optional, Post, Query } from '@nestjs/common';
 import { requireUser, type AuthUser } from '../auth/user-context.js';
 import { embedMemoryText } from '../memory/embedding.service.js';
 import { getUserRecordByAddressOrEmail, type UserRecord } from '../user_data.js';
+import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import {
   isHashLikeQuery,
   normalizeChatSearchFilter,
@@ -11,7 +12,15 @@ import { SupabaseChatDagStore } from './chat-dag.store.js';
 import { ChatEventStreamService } from './chat-event-stream.service.js';
 import { ChatIngestQueueService } from './chat-ingest-queue.service.js';
 import { ChatSearchIndexerService } from './chat-search-indexer.service.js';
+import {
+  MemWalChatSyncService,
+  type PortableChatDagSegment,
+} from './memwal-chat-sync.service.js';
 import type { ChatDagNode } from './chat-dag.types.js';
+
+export function isSupabaseChatDagEnabled(): boolean {
+  return (process.env.CHAT_DAG_SUPABASE_ENABLED || 'false').trim().toLowerCase() === 'true';
+}
 
 const SEARCH_EMBED_TIMEOUT_MS = 1400;
 
@@ -82,7 +91,9 @@ export class ChatDagController {
     private readonly store: SupabaseChatDagStore,
     private readonly stream: ChatEventStreamService,
     private readonly queue: ChatIngestQueueService,
-    private readonly indexer: ChatSearchIndexerService
+    private readonly indexer: ChatSearchIndexerService,
+    private readonly memwalSync: MemWalChatSyncService,
+    @Optional() private readonly vaultGateway?: VaultEventsGateway
   ) {}
 
   private async ensureBackfilledIfEmpty(
@@ -135,6 +146,16 @@ export class ChatDagController {
         return {
           ok: true,
           schemaReady: false,
+          results: [],
+          counts: { all: 0, transactions: 0, transfers: 0, swaps: 0, launches: 0, charts: 0 },
+        };
+      }
+
+      if (!isSupabaseChatDagEnabled()) {
+        return {
+          ok: true,
+          schemaReady: false,
+          mode: 'local_memwal',
           results: [],
           counts: { all: 0, transactions: 0, transfers: 0, swaps: 0, launches: 0, charts: 0 },
         };
@@ -234,6 +255,18 @@ export class ChatDagController {
         };
       }
 
+      if (!isSupabaseChatDagEnabled()) {
+        return {
+          ok: true,
+          schemaReady: false,
+          mode: 'local_memwal',
+          messages: [],
+          focusNodeId: null,
+          hasOlder: false,
+          hasNewer: false,
+        };
+      }
+
       const schema = await this.store.checkSchemaReady();
       if (!schema.schemaReady) {
         return {
@@ -287,6 +320,15 @@ export class ChatDagController {
     try {
       const user = requireUser();
       const { roomKey, record, vaultId } = await resolveUserRoom(user);
+      if (!isSupabaseChatDagEnabled()) {
+        return {
+          ok: true,
+          schemaReady: false,
+          mode: 'local_memwal',
+          ingestedCount: 0,
+          indexedCount: 0,
+        };
+      }
       const schema = await this.store.checkSchemaReady();
       if (!schema.schemaReady || !roomKey) {
         return {
@@ -340,6 +382,17 @@ export class ChatDagController {
     try {
       const user = requireUser();
       const { roomKey } = await resolveUserRoom(user);
+      if (!isSupabaseChatDagEnabled()) {
+        return {
+          ok: true,
+          schemaReady: false,
+          mode: 'local_memwal',
+          roomKey: roomKey || null,
+          nodeCount: 0,
+          indexedCount: 0,
+          queue: { pending: 0, processing: 0, done: 0, deadLetter: 0 },
+        };
+      }
       const schema = await this.store.checkSchemaReady();
       if (!schema.schemaReady || !roomKey) {
         return {
@@ -373,5 +426,110 @@ export class ChatDagController {
         500
       );
     }
+  }
+
+  @Post('memwal/push')
+  @HttpCode(200)
+  async pushMemWalSegments(
+    @Body() body: Record<string, any>,
+    @Headers('x-session-id') originSessionId?: string
+  ) {
+    try {
+      const user = requireUser();
+      const { roomKey, record, vaultId } = await resolveUserRoom(user);
+      if (!roomKey) {
+        throw new HttpException({ ok: false, error: 'Unable to resolve canonical user room.' }, 400);
+      }
+
+      const rawSegments = Array.isArray(body?.segments) ? body.segments : [];
+      const segments: PortableChatDagSegment[] = rawSegments
+        .filter((s: any) => s && typeof s === 'object' && Array.isArray(s.nodes) && s.nodes.length > 0)
+        .slice(0, 20)
+        .map((s: any) => ({
+          segmentId: String(s.segmentId || '').slice(0, 64),
+          roomKey,
+          minClock: Number(s.minClock || 0),
+          maxClock: Number(s.maxClock || 0),
+          createdAtMs: Number(s.createdAtMs || Date.now()),
+          nodes: s.nodes,
+          edges: Array.isArray(s.edges) ? s.edges : [],
+        }));
+
+      if (segments.length === 0) {
+        return { ok: true, acceptedSegments: [] };
+      }
+
+      const pushed = await this.memwalSync.pushSegments({
+        roomKey,
+        userAddress: record?.user_address || user.address || null,
+        userGmail: user.gmail || record?.gmail_email || null,
+        record,
+        segments,
+      });
+
+      if (pushed.acceptedSegments.length > 0) {
+        this.vaultGateway?.notifyUserChatUpdated({
+          gmail: user.gmail || record?.gmail_email || null,
+          address: record?.user_address || user.address || null,
+          identityId: vaultId,
+          source: 'memwal_sync',
+          originSessionId: originSessionId?.trim() || null,
+        });
+      }
+
+      return {
+        ok: true,
+        accountId: pushed.accountId,
+        namespace: pushed.namespace,
+        acceptedSegments: pushed.acceptedSegments,
+      };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        500
+      );
+    }
+  }
+
+  @Post('memwal/pull')
+  @HttpCode(200)
+  async pullMemWalSegmentsPost(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const { roomKey, record } = await resolveUserRoom(user);
+      if (!roomKey) {
+        return { ok: true, provisioned: false, segments: [], nextCursor: null };
+      }
+      const cursor = typeof body?.cursor === 'string' && body.cursor.trim() ? body.cursor.trim() : null;
+      const knownSegmentIds = Array.isArray(body?.knownSegmentIds)
+        ? body.knownSegmentIds.map((s: unknown) => String(s)).slice(0, 600)
+        : [];
+
+      const pulled = await this.memwalSync.pullSegments({
+        roomKey,
+        userAddress: record?.user_address || user.address || null,
+        userGmail: user.gmail || record?.gmail_email || null,
+        record,
+        cursor,
+        knownSegmentIds,
+      });
+
+      return {
+        ok: true,
+        ...pulled,
+      };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        500
+      );
+    }
+  }
+
+  @Get('memwal/pull')
+  async pullMemWalSegmentsGet(@Query('cursor') cursorRaw?: string) {
+    return this.pullMemWalSegmentsPost({ cursor: cursorRaw });
   }
 }

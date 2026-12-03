@@ -307,6 +307,7 @@ export interface SchedulerRunInput {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   pendingConfirmation?: any;
   activeHistoryContext?: any;
+  selectedNftArtwork?: any;
   blackboard: OrchestratorBlackboard;
   policyMaxAmount?: number | null;
   onProgress?: (event: any) => void;
@@ -393,6 +394,7 @@ export class OrchestratorScheduler {
             history: input.history,
             pendingConfirmation: input.pendingConfirmation,
             activeHistoryContext: input.activeHistoryContext,
+            selectedNftArtwork: input.selectedNftArtwork,
             artifactId: input.artifactId,
             riskGuardApproved: false,
             onProgress: input.onProgress,
@@ -952,6 +954,7 @@ export class OrchestratorScheduler {
         history: input.history,
         pendingConfirmation: input.pendingConfirmation,
         activeHistoryContext: input.activeHistoryContext,
+        selectedNftArtwork: input.selectedNftArtwork,
         artifactId: input.artifactId,
         riskGuardApproved,
         onProgress: input.onProgress,

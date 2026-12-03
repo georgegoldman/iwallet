@@ -298,6 +298,73 @@ export interface ActiveHistoryContextPayload {
   rows: ActiveHistoryRowContextItem[];
 }
 
+export interface SelectedNftArtworkPayload {
+  mode: 'dicebear' | 'upload';
+  collectionName?: string | null;
+  templateKind?: string | null;
+  dicebearStyle?: string | null;
+  dicebearCategory?: string | null;
+  dicebearSeedPrefix?: string | null;
+  dicebearPaletteId?: string | null;
+  dicebearBackground?: string | null;
+  dicebearFormat?: 'svg' | 'png' | null;
+  dicebearAnimated?: boolean;
+  customImageUrls?: string[];
+}
+
+export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, any>;
+  const mode: 'dicebear' | 'upload' = r.mode === 'upload' ? 'upload' : 'dicebear';
+  const customImageUrls = Array.isArray(r.customImageUrls)
+    ? r.customImageUrls
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => /^https?:\/\//i.test(u))
+        .slice(0, 20)
+    : [];
+  const dicebearStyle =
+    typeof r.dicebearStyle === 'string' && r.dicebearStyle.trim()
+      ? r.dicebearStyle.trim().slice(0, 48)
+      : null;
+  if (mode === 'upload' && customImageUrls.length === 0) {
+    return null;
+  }
+  if (mode === 'dicebear' && !dicebearStyle) {
+    return null;
+  }
+  return {
+    mode,
+    collectionName:
+      typeof r.collectionName === 'string' && r.collectionName.trim()
+        ? r.collectionName.trim().slice(0, 80)
+        : null,
+    templateKind:
+      typeof r.templateKind === 'string' && r.templateKind.trim()
+        ? r.templateKind.trim().slice(0, 40)
+        : null,
+    dicebearStyle,
+    dicebearCategory:
+      typeof r.dicebearCategory === 'string' && r.dicebearCategory.trim()
+        ? r.dicebearCategory.trim().slice(0, 40)
+        : null,
+    dicebearSeedPrefix:
+      typeof r.dicebearSeedPrefix === 'string' && r.dicebearSeedPrefix.trim()
+        ? r.dicebearSeedPrefix.trim().slice(0, 80)
+        : null,
+    dicebearPaletteId:
+      typeof r.dicebearPaletteId === 'string' && r.dicebearPaletteId.trim()
+        ? r.dicebearPaletteId.trim().slice(0, 40)
+        : null,
+    dicebearBackground:
+      typeof r.dicebearBackground === 'string' && r.dicebearBackground.trim()
+        ? r.dicebearBackground.trim().slice(0, 48)
+        : null,
+    dicebearFormat: r.dicebearFormat === 'png' ? 'png' : 'svg',
+    dicebearAnimated: Boolean(r.dicebearAnimated),
+    ...(customImageUrls.length > 0 ? { customImageUrls } : {}),
+  };
+}
+
 export interface AgentTurnOptions {
   useSystemTts?: boolean;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -316,6 +383,7 @@ export interface AgentTurnOptions {
     createdAtMs?: number;
   } | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
   sharedMemory?: ImmutableSharedMemoryState | null;
   onMemoryAdvance?: (nextState: ImmutableSharedMemoryState) => void;
   onProgress?: (event: AgentProgressEvent) => void;
@@ -796,6 +864,7 @@ export class AgentService {
     sessionDigest?: string | null;
     pendingConfirmation: PendingConfirmationState | null;
     activeHistoryContext: ActiveHistoryContextPayload | null | undefined;
+    selectedNftArtwork?: SelectedNftArtworkPayload | null;
     sharedMemory?: ImmutableSharedMemoryState | null;
   }): Promise<string> {
     const { ctx, userInput, domains, recalledFacts, memoryPromptBlock } = params;
@@ -855,6 +924,7 @@ export class AgentService {
       latestToken,
       pendingConfirmation: params.pendingConfirmation,
       activeHistoryContext: params.activeHistoryContext,
+      selectedNftArtwork: params.selectedNftArtwork,
       sharedMemory: params.sharedMemory,
     });
   }
@@ -2115,6 +2185,7 @@ export class AgentService {
         sessionDigest: smartWindow.sessionDigest,
         pendingConfirmation: activePending,
         activeHistoryContext: activeHistoryCtx,
+        selectedNftArtwork: options?.selectedNftArtwork ?? null,
         sharedMemory: options?.sharedMemory,
       });
 

@@ -57,7 +57,11 @@ export class ChatSearchIndexerService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    if (this.deps.disableBackgroundLoop || process.env.NODE_ENV === 'test') return;
+    const supabaseDagEnabled =
+      (process.env.CHAT_DAG_SUPABASE_ENABLED || 'false').trim().toLowerCase() === 'true';
+    if (this.deps.disableBackgroundLoop || process.env.NODE_ENV === 'test' || !supabaseDagEnabled) {
+      return;
+    }
     this.pollTimer = setInterval(() => {
       this.nudge();
     }, SAFETY_POLL_INTERVAL_MS);
@@ -116,6 +120,11 @@ export class ChatSearchIndexerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async drainOnce(): Promise<number> {
+    const supabaseDagEnabled =
+      this.deps.disableBackgroundLoop === true ||
+      (process.env.CHAT_DAG_SUPABASE_ENABLED || 'false').trim().toLowerCase() === 'true';
+    if (!supabaseDagEnabled) return 0;
+
     const schema = await this.store.checkSchemaReady();
     if (!schema.schemaReady) return 0;
 

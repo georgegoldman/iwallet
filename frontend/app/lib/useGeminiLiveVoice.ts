@@ -5,6 +5,7 @@ import { ensureBackendSessionToken } from './backendFetch';
 import { getBackendBaseUrl } from './googleAuth';
 import { getOrCreateTabSessionId } from './sessionStore';
 import type { ActiveHistoryContextPayload, HistoryFilterTab } from './historyVoiceCommands';
+import type { SelectedNftArtworkClient } from './dicebearCatalog';
 import {
   formatLiveVoiceUnavailableMessage,
   formatLiveWebSocketFailureMessage,
@@ -205,6 +206,7 @@ export interface UseGeminiLiveVoiceOptions {
   wakeIdentity?: WakeWordIdentity | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
   pendingConfirmation?: any | null;
+  selectedNftArtwork?: SelectedNftArtworkClient | null;
   onAiStateChange: (state: 'idle' | 'listening' | 'thinking' | 'speaking') => void;
   onStatusText: (text: string) => void;
   onInputTranscript: (text: string, isFinal: boolean) => void;
@@ -224,6 +226,7 @@ export interface UseGeminiLiveVoiceOptions {
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000; // 2 minutes of silence -> turn off mic duplex feed
+const WS_CONNECT_HANDSHAKE_TIMEOUT_MS = 18_000; // Guard against silent WS hang leaving `isConnecting` stuck true
 
 export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const [liveAvailable, setLiveAvailable] = useState<boolean | null>(null);
@@ -251,6 +254,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
   const wsRef = useRef<WebSocket | null>(null);
   const connectPromiseRef = useRef<Promise<boolean> | null>(null);
+  const abortConnectHandshakeRef = useRef<(() => void) | null>(null);
   const isSessionReadyRef = useRef<boolean>(false);
   const isLiveActiveRef = useRef<boolean>(false);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -449,7 +453,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     syncPlaybackStateToServer,
   ]);
 
-  // Sync visible History panel & pending confirmation context whenever they change during a connected session
+  const selectedNftArtworkKey = JSON.stringify(options.selectedNftArtwork || null);
+
+  // Sync visible History panel, pending confirmation, & inline NFT Art Studio selection whenever they change during a connected session
   useEffect(() => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -459,12 +465,19 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           type: 'client_context',
           activeHistoryContext: options.activeHistoryContext || null,
           pendingConfirmation: options.pendingConfirmation || null,
+          selectedNftArtwork: options.selectedNftArtwork || null,
         })
       );
     } catch {
       // Ignore
     }
-  }, [isSessionReady, isLiveActive, options.activeHistoryContext, options.pendingConfirmation]);
+  }, [
+    isSessionReady,
+    isLiveActive,
+    options.activeHistoryContext,
+    options.pendingConfirmation,
+    selectedNftArtworkKey,
+  ]);
 
   const ensurePlaybackContext = useCallback(() => {
     if (typeof window === 'undefined') return null;
@@ -561,6 +574,12 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     lastSentPlaybackSpeakingRef.current = false;
     lastServerMessageAtRef.current = 0;
     echoGateRef.current = createInitialEchoGateState();
+
+    if (abortConnectHandshakeRef.current) {
+      const abortFn = abortConnectHandshakeRef.current;
+      abortConnectHandshakeRef.current = null;
+      abortFn();
+    }
 
     if (wsRef.current) {
       const ws = wsRef.current;
@@ -888,23 +907,37 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         optsRef.current.onAiStateChange('idle');
         optsRef.current.onStatusText('Connecting Gemini Live voice…');
 
-        const tabSessionId = getOrCreateTabSessionId();
-        const wsQs = new URLSearchParams({ sessionId: tabSessionId });
-        if (token) {
-          wsQs.set('token', token);
-        }
-        const wsUrl = `${resolveLiveWebSocketBaseUrl()}/ws/live-voice?${wsQs.toString()}`;
-        const ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
+        try {
+          const tabSessionId = getOrCreateTabSessionId();
+          const wsQs = new URLSearchParams({ sessionId: tabSessionId });
+          if (token) {
+            wsQs.set('token', token);
+          }
+          const wsUrl = `${resolveLiveWebSocketBaseUrl()}/ws/live-voice?${wsQs.toString()}`;
+          const ws = new WebSocket(wsUrl);
+          wsRef.current = ws;
 
-        let receivedServerError = false;
-        const readyOk = await new Promise<boolean>((resolve) => {
-          let settled = false;
-          const finish = (ok: boolean) => {
-            if (settled) return;
-            settled = true;
-            resolve(ok);
-          };
+          let receivedServerError = false;
+          const readyOk = await new Promise<boolean>((resolve) => {
+            let settled = false;
+            let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+            const finish = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              if (handshakeTimer) {
+                clearTimeout(handshakeTimer);
+                handshakeTimer = null;
+              }
+              if (abortConnectHandshakeRef.current === abortHandshake) {
+                abortConnectHandshakeRef.current = null;
+              }
+              resolve(ok);
+            };
+            const abortHandshake = () => finish(false);
+            abortConnectHandshakeRef.current = abortHandshake;
+            handshakeTimer = setTimeout(() => {
+              finish(false);
+            }, WS_CONNECT_HANDSHAKE_TIMEOUT_MS);
 
           ws.onmessage = (evt) => {
             lastServerMessageAtRef.current = Date.now();
@@ -943,6 +976,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                   type: 'client_context',
                   activeHistoryContext: optsRef.current.activeHistoryContext || null,
                   pendingConfirmation: optsRef.current.pendingConfirmation || null,
+                  selectedNftArtwork: optsRef.current.selectedNftArtwork || null,
                 })
               );
 
@@ -1217,28 +1251,38 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           };
         });
 
-        if (!readyOk) {
-          if (!receivedServerError && !connectOpts?.silentErrors) {
-            setLiveError((prev) =>
-              prev ||
-              formatLiveWebSocketFailureMessage({
-                wsBase: resolveLiveWebSocketBaseUrl(),
-                isLocalHost,
-                windowOrigin: typeof window !== 'undefined' ? window.location.origin : null,
-              })
-            );
+          if (!readyOk) {
+            if (!receivedServerError && !connectOpts?.silentErrors) {
+              setLiveError((prev) =>
+                prev ||
+                formatLiveWebSocketFailureMessage({
+                  wsBase: resolveLiveWebSocketBaseUrl(),
+                  isLocalHost,
+                  windowOrigin: typeof window !== 'undefined' ? window.location.origin : null,
+                })
+              );
+            }
+            teardownSocketPipeline();
+            optsRef.current.onAiStateChange('idle');
+            return false;
+          }
+
+          clearHeartbeatTimers();
+          pingIntervalRef.current = setInterval(() => {
+            sendPingProbe();
+          }, WS_HEARTBEAT_INTERVAL_MS);
+
+          return true;
+        } catch (wsErr) {
+          if (!connectOpts?.silentErrors) {
+            setLiveError(wsErr instanceof Error ? wsErr.message : 'Unable to connect Gemini Live voice.');
           }
           teardownSocketPipeline();
           optsRef.current.onAiStateChange('idle');
           return false;
+        } finally {
+          setIsConnecting(false);
         }
-
-        clearHeartbeatTimers();
-        pingIntervalRef.current = setInterval(() => {
-          sendPingProbe();
-        }, WS_HEARTBEAT_INTERVAL_MS);
-
-        return true;
       })();
 
       connectPromiseRef.current = runConnect;

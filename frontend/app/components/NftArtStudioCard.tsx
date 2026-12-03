@@ -25,14 +25,13 @@ import {
 } from '../lib/dicebearCatalog';
 
 export interface NftArtStudioCardProps {
-  /** `inline` renders inside AI Chat/Voice Stage with direct agent launch/mint actions; `embedded` integrates inside Contract Studio drawer. */
+  /** `inline` renders inside AI Chat/Voice Stage as a live artwork selector/uploader synced to the autonomous agent; `embedded` integrates inside Contract Studio drawer. */
   variant?: 'inline' | 'embedded';
   initialPayload?: NftArtStudioPayloadClient | null;
   templateKind?: NftTemplateKindClient;
   collectionName?: string;
   isMobile?: boolean;
   onSelectionChange?: (selection: NftArtworkSelection) => void;
-  onDispatchPrompt?: (prompt: string) => void;
 }
 
 const MAX_CLIENT_UPLOAD_FILES = 20;
@@ -74,7 +73,6 @@ export default function NftArtStudioCard({
   collectionName: propCollectionName,
   isMobile = false,
   onSelectionChange,
-  onDispatchPrompt,
 }: NftArtStudioCardProps) {
   const effectiveTemplate: NftTemplateKindClient =
     propTemplateKind || initialPayload?.templateKind || 'collectible_pfp';
@@ -107,12 +105,6 @@ export default function NftArtStudioCard({
   );
   const [seedNonce, setSeedNonce] = useState<number>(0);
 
-  // Inline quick-launch fields
-  const [inlineName, setInlineName] = useState<string>(
-    initialPayload?.collectionName || propCollectionName || ''
-  );
-  const [inlineQty, setInlineQty] = useState<number>(initialPayload?.quantity || 4);
-
   // Custom Collection Uploader state
   const [uploadedAssets, setUploadedAssets] = useState<UploadedArtAssetClient[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -134,10 +126,10 @@ export default function NftArtStudioCard({
 
   const effectiveSeed = useMemo(() => {
     const clean = sanitizeSeedClient(
-      seedPrefix || inlineName || propCollectionName || activeStyleDesc.sampleSeed
+      seedPrefix || propCollectionName || initialPayload?.collectionName || activeStyleDesc.sampleSeed
     );
     return seedNonce > 0 ? `${clean}-v${seedNonce}` : clean;
-  }, [seedPrefix, inlineName, propCollectionName, activeStyleDesc.sampleSeed, seedNonce]);
+  }, [seedPrefix, propCollectionName, initialPayload?.collectionName, activeStyleDesc.sampleSeed, seedNonce]);
 
   const visibleStyles = useMemo(() => {
     const q = styleSearch.trim().toLowerCase();
@@ -179,11 +171,13 @@ export default function NftArtStudioCard({
     [selectedStyle, effectiveSeed, format, liveMotion, activePalette]
   );
 
-  // Notify parent embedded studio whenever artwork selection changes
+  // Notify parent (inline autonomous agent context OR embedded Contract Studio) whenever artwork selection changes
   useEffect(() => {
     if (!onSelectionChange) return;
     onSelectionChange({
       mode,
+      collectionName: propCollectionName || initialPayload?.collectionName || undefined,
+      templateKind: effectiveTemplate,
       dicebearStyle: selectedStyle,
       dicebearCategory: activeStyleDesc.categoryId,
       dicebearSeedPrefix: effectiveSeed,
@@ -199,6 +193,9 @@ export default function NftArtStudioCard({
     });
   }, [
     mode,
+    propCollectionName,
+    initialPayload?.collectionName,
+    effectiveTemplate,
     selectedStyle,
     activeStyleDesc.categoryId,
     activeStyleDesc.animated,
@@ -310,41 +307,6 @@ export default function NftArtStudioCard({
 
   const removeUploadedAsset = (idx: number) => {
     setUploadedAssets((prev) => prev.filter((_, i) => i !== idx));
-  };
-
-  const buildAgentArtworkClause = () => {
-    if (mode === 'upload' && uploadedAssets.length > 0) {
-      const urls = uploadedAssets.map((a) => a.url);
-      return `customImageUrls=${JSON.stringify(urls)}`;
-    }
-    return [
-      `dicebearStyle="${selectedStyle}"`,
-      `dicebearSeedPrefix="${effectiveSeed}"`,
-      `dicebearPaletteId="${activePalette.id}"`,
-      `dicebearBackground="${activePalette.backgroundColor}"`,
-      `dicebearFormat="${format}"`,
-      `dicebearAnimated=${Boolean(activeStyleDesc.animated && format === 'svg' && liveMotion)}`,
-    ].join(', ');
-  };
-
-  const handleDispatchLaunch = () => {
-    if (!onDispatchPrompt) return;
-    const cleanCollName =
-      inlineName.trim() || propCollectionName?.trim() || `${activeStyleDesc.name} Genesis`;
-    onDispatchPrompt(
-      `Launch an NFT collection named "${cleanCollName}" using templateKind="${effectiveTemplate}" with ${buildAgentArtworkClause()}, and mint ${Math.max(
-        1,
-        Math.min(10, inlineQty)
-      )} edition${inlineQty > 1 ? 's' : ''} locked in my Sui Kiosk`
-    );
-  };
-
-  const handleDispatchMintOnly = () => {
-    if (!onDispatchPrompt) return;
-    const cleanName = inlineName.trim() || propCollectionName?.trim() || activeStyleDesc.name;
-    onDispatchPrompt(
-      `Mint ${Math.max(1, Math.min(10, inlineQty))} NFT${inlineQty > 1 ? 's' : ''} named "${cleanName}" with ${buildAgentArtworkClause()} locked in my Sui Kiosk`
-    );
   };
 
   const activeCategoryMeta =
@@ -1429,101 +1391,64 @@ export default function NftArtStudioCard({
         </div>
       )}
 
-      {/* Inline Agentic Handoff Bar (Chat / Voice Stage only) */}
-      {variant === 'inline' && onDispatchPrompt && (
+      {/* Silent Autonomous Sync Indicator (Chat / Voice Stage only — no manual Launch/Mint buttons) */}
+      {variant === 'inline' && (
         <div
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
             alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
             gap: 8,
-            paddingTop: 9,
-            borderTop: '1px solid rgba(255, 255, 255, 0.09)',
+            paddingTop: 8,
+            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+            fontSize: 10.5,
+            color: 'rgba(203, 213, 225, 0.78)',
           }}
         >
-          <input
-            value={inlineName}
-            onChange={(e) => setInlineName(e.target.value)}
-            placeholder="Collection / NFT Name (optional)"
-            style={{
-              flex: '1 1 150px',
-              background: 'rgba(5, 8, 16, 0.72)',
-              border: '1px solid rgba(255,255,255,0.14)',
-              borderRadius: 9,
-              color: '#f8fafc',
-              fontSize: 11,
-              padding: '6px 9px',
-              outline: 'none',
-            }}
-          />
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span style={{ fontSize: 10, color: 'rgba(203,213,225,0.72)' }}>Editions:</span>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={inlineQty}
-              onChange={(e) => setInlineQty(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span
+              aria-hidden="true"
               style={{
-                width: 52,
-                background: 'rgba(5, 8, 16, 0.72)',
-                border: '1px solid rgba(255,255,255,0.14)',
-                borderRadius: 9,
-                color: '#f8fafc',
-                fontSize: 11,
-                padding: '6px 7px',
-                outline: 'none',
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background:
+                  mode === 'upload' && uploadedAssets.length === 0 ? '#fbbf24' : '#34d399',
+                boxShadow:
+                  mode === 'upload' && uploadedAssets.length === 0
+                    ? '0 0 8px rgba(251, 191, 36, 0.7)'
+                    : '0 0 8px rgba(52, 211, 153, 0.75)',
+                flexShrink: 0,
               }}
             />
-          </div>
-
-          <button
-            type="button"
-            disabled={uploading || (mode === 'upload' && uploadedAssets.length === 0)}
-            onClick={handleDispatchLaunch}
-            style={{
-              background:
-                uploading || (mode === 'upload' && uploadedAssets.length === 0)
-                  ? 'rgba(148,163,184,0.16)'
-                  : 'linear-gradient(135deg, rgba(168,85,247,0.88), rgba(56,189,248,0.82))',
-              border: '1px solid rgba(216, 180, 254, 0.65)',
-              color: '#ffffff',
-              borderRadius: 9,
-              padding: '7px 13px',
-              fontSize: 11,
-              fontWeight: 800,
-              cursor:
-                uploading || (mode === 'upload' && uploadedAssets.length === 0)
-                  ? 'not-allowed'
-                  : 'pointer',
-              boxShadow: '0 4px 16px rgba(168,85,247,0.34)',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            🚀 Launch &amp; Mint with Selected Art →
-          </button>
-
-          <button
-            type="button"
-            disabled={uploading || (mode === 'upload' && uploadedAssets.length === 0)}
-            onClick={handleDispatchMintOnly}
-            style={{
-              background: 'rgba(16, 185, 129, 0.16)',
-              border: '1px solid rgba(16, 185, 129, 0.44)',
-              color: '#6ee7b7',
-              borderRadius: 9,
-              padding: '7px 11px',
-              fontSize: 11,
-              fontWeight: 700,
-              cursor:
-                uploading || (mode === 'upload' && uploadedAssets.length === 0)
-                  ? 'not-allowed'
-                  : 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            ✨ Mint Only
-          </button>
+            {mode === 'upload' ? (
+              uploadedAssets.length > 0 ? (
+                <span>
+                  <strong style={{ color: '#a7f3d0' }}>
+                    {uploadedAssets.length} custom image{uploadedAssets.length > 1 ? 's' : ''} synced
+                  </strong>{' '}
+                  with your agent
+                </span>
+              ) : (
+                <span style={{ color: '#fde68a' }}>
+                  Upload your collection images above — they sync straight to your agent
+                </span>
+              )
+            ) : (
+              <span>
+                <strong style={{ color: '#e9d5ff' }}>{activeStyleDesc.name}</strong>{' '}
+                <span style={{ color: 'rgba(148, 163, 184, 0.85)' }}>
+                  ({format.toUpperCase()}
+                  {activeStyleDesc.animated && format === 'svg' && liveMotion ? ' · Animated' : ''})
+                </span>{' '}
+                synced with your agent
+              </span>
+            )}
+          </span>
+          <span style={{ fontSize: 10, color: 'rgba(148, 163, 184, 0.75)' }}>
+            Tell your agent whenever you&apos;re ready to proceed
+          </span>
         </div>
       )}
     </div>

@@ -3,6 +3,7 @@ import { fetchActivePolicyFromChain } from '../index.js';
 import { requireExecutionContext } from '../auth/user-context.js';
 import {
   AgentService,
+  sanitizeSelectedNftArtwork,
   type ActiveHistoryContextPayload,
 } from '../agent/agent.service.js';
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
@@ -61,7 +62,8 @@ export class AgentController {
   @HttpCode(200)
   async chat(@Body() body: Record<string, any>) {
     try {
-      const { message, history, pendingConfirmation, activeHistoryContext } = body ?? {};
+      const { message, history, pendingConfirmation, activeHistoryContext, selectedNftArtwork } =
+        body ?? {};
       if (!message || !String(message).trim()) {
         throw new HttpException({ error: 'Message is required' }, 400);
       }
@@ -144,6 +146,7 @@ export class AgentController {
                 })),
             }
           : null;
+      const cleanSelectedNftArtwork = sanitizeSelectedNftArtwork(selectedNftArtwork);
       const ctx = requireExecutionContext();
       console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);
       const result = await this.agent.runTurn(ctx, String(message), {
@@ -151,6 +154,7 @@ export class AgentController {
         history: cleanHistory,
         pendingConfirmation: cleanPendingConfirmation,
         activeHistoryContext: cleanActiveHistoryContext,
+        selectedNftArtwork: cleanSelectedNftArtwork,
       });
       console.log(`🤖 [Agent]: ${result.reply}\n`);
 

@@ -231,6 +231,38 @@ describe('Machine-Local ZK Vault & Loopback Signer', () => {
       assert.equal(resolveLoopbackMachineSignerUrl('https://evil.example:4789'), null);
       assert.equal(resolveLoopbackMachineSignerUrl('http://192.168.1.50:4789'), null);
       assert.equal(resolveLoopbackMachineSignerUrl(baseUrl), baseUrl);
+
+      // 9. Mirrors local chat_dag_nodes, chat_dag_edges, and chat_search_index to machine chat-dag dir
+      const roomKey = '0xc85c90080ea3eccc713304952ba152bd802f70ba5e4cd95201205a91bf4a2668';
+      const upsertRes = await fetch(`${baseUrl}/chat-dag/upsert`, {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          roomKey,
+          nodes: [{ nodeId: 'n1', roomKey, role: 'user', lamportClock: 1, contentText: 'Hello local DAG' }],
+          edges: [],
+          searchDocs: [{ nodeId: 'n1', roomKey, contentText: 'Hello local DAG' }],
+          syncMeta: { maxLamportClock: 1, syncedSegmentIds: ['seg_1'] },
+        }),
+      });
+      assert.equal(upsertRes.status, 200);
+      const upsertJson = (await upsertRes.json()) as any;
+      assert.equal(upsertJson.ok, true);
+      assert.equal(upsertJson.nodeCount, 1);
+
+      const snapRes = await fetch(
+        `${baseUrl}/chat-dag/snapshot?roomKey=${encodeURIComponent(roomKey)}`,
+        { headers: { Origin: 'http://localhost:3000' } }
+      );
+      assert.equal(snapRes.status, 200);
+      const snapJson = (await snapRes.json()) as any;
+      assert.equal(snapJson.ok, true);
+      assert.equal(snapJson.found, true);
+      assert.equal(snapJson.snapshot.chat_dag_nodes.length, 1);
+      assert.equal(snapJson.snapshot.chat_search_index.length, 1);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });

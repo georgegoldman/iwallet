@@ -10,10 +10,16 @@ import {
   normalizeCommitmentHex,
   saveSecretToMachineVault,
 } from './vault-store.js';
+import {
+  getMachineChatDagDir,
+  loadMachineChatDagSnapshot,
+  upsertMachineChatDagSnapshot,
+} from './chat-dag-store.js';
 
 export const DEFAULT_LOCAL_SIGNER_PORT = 4789;
 export const LOCAL_SIGNER_HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 128 * 1024;
+const MAX_CHAT_DAG_BODY_BYTES = 8 * 1024 * 1024;
 
 export const DEFAULT_ALLOWED_SIGNER_ORIGINS = [
   'http://localhost:3000',
@@ -43,7 +49,10 @@ function sendJson(res: ServerResponse, statusCode: number, body: Record<string, 
   res.end(payload);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, any>> {
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES
+): Promise<Record<string, any>> {
   const contentType = String(req.headers['content-type'] || '').toLowerCase();
   if (!contentType.includes('application/json')) {
     throw new Error('INVALID_CONTENT_TYPE: Expected application/json.');
@@ -53,8 +62,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, any>> 
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > MAX_BODY_BYTES) {
-      throw new Error('PAYLOAD_TOO_LARGE: Request body exceeds 128 KB limit.');
+    if (total > maxBytes) {
+      throw new Error(`PAYLOAD_TOO_LARGE: Request body exceeds ${Math.round(maxBytes / 1024)} KB limit.`);
     }
     chunks.push(buf);
   }
@@ -111,6 +120,7 @@ export function createLocalSignerServer(options?: CreateLocalSignerOptions): htt
           service: 'iwallet-local-signer',
           host: LOCAL_SIGNER_HOST,
           vaultDir,
+          chatDagDir: getMachineChatDagDir(vaultDir),
           keyCount: entries.length,
           commitments: entries.map((e) => e.identityHashHex),
         });
@@ -255,6 +265,41 @@ export function createLocalSignerServer(options?: CreateLocalSignerOptions): htt
           nonceHex: `0x${nonceClean.toLowerCase()}`,
           proofBytesHex: `0x${Buffer.from(proofBytes).toString('hex')}`,
           publicInputsBytesHex: `0x${Buffer.from(publicInputsBytes).toString('hex')}`,
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/chat-dag/snapshot') {
+        const roomKey = url.searchParams.get('roomKey') || '';
+        const loaded = loadMachineChatDagSnapshot(roomKey, vaultDir);
+        sendJson(res, 200, {
+          ok: true,
+          found: loaded.found,
+          chatDagDir: loaded.chatDagDir,
+          snapshot: loaded.snapshot,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/chat-dag/upsert') {
+        const body = await readJsonBody(req, MAX_CHAT_DAG_BODY_BYTES);
+        const saved = upsertMachineChatDagSnapshot(
+          {
+            roomKey: String(body.roomKey || ''),
+            nodes: Array.isArray(body.nodes) ? body.nodes : [],
+            edges: Array.isArray(body.edges) ? body.edges : [],
+            queue: Array.isArray(body.queue) ? body.queue : [],
+            searchDocs: Array.isArray(body.searchDocs) ? body.searchDocs : [],
+            syncMeta: body.syncMeta && typeof body.syncMeta === 'object' ? body.syncMeta : null,
+          },
+          vaultDir
+        );
+        sendJson(res, 200, {
+          ok: true,
+          chatDagDir: saved.chatDagDir,
+          nodeCount: saved.nodeCount,
+          edgeCount: saved.edgeCount,
+          searchDocCount: saved.searchDocCount,
         });
         return;
       }

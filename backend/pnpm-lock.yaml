@@ -17,6 +17,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.1
         version: 1.32.1(zod@4.6.7)
+      '@mysten-incubation/memwal':
+        specifier: 0.1.14
+        version: 0.1.14(@mysten/seal@1.5.4(@mysten/sui@2.36.0(typescript@6.0.3)))(@mysten/sui@2.36.0(typescript@6.0.3))(zod@4.6.7)
       '@mysten/deepbook-v3':
         specifier: ^2.13.0
         version: 2.13.0(@mysten/sui@2.36.0(typescript@6.0.3))(debug@4.4.3)
@@ -625,6 +628,23 @@ packages:
       '@cfworker/json-schema':
         optional: true
 
+  '@mysten-incubation/memwal@0.1.14':
+    resolution: {integrity: sha512-8TLVZwaZSnaprlLbKPpM9rsqLa7iLlmgWa33SgFQIt0PH0Lge+HyhmhPTbdbDHDTbTSEM61DjjZnN+iY1g9MKg==}
+    engines: {node: '>=20.0.0'}
+    peerDependencies:
+      '@mysten/seal': '>=1.1.0'
+      '@mysten/sui': '>=2.5.0'
+      '@mysten/walrus': '>=1.0.3'
+      ai: '>=4.0.0'
+      zod: ^3.23.0 || ^4.0.0
+    peerDependenciesMeta:
+      '@mysten/walrus':
+        optional: true
+      ai:
+        optional: true
+      zod:
+        optional: true
+
   '@mysten/bcs@2.1.2':
     resolution: {integrity: sha512-fv6lyuZMTHN0xRlu4GYiV/UXUrdJDOHbXm1KfZYEU0sy/t+22yTrTVtWnAQv1Km7eyB3qHhwIrAG2aem4JMocw==}
 
@@ -857,6 +877,9 @@ packages:
   '@noble/curves@2.4.0':
     resolution: {integrity: sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew==}
     engines: {node: '>= 20.19.0'}
+
+  '@noble/ed25519@2.3.0':
+    resolution: {integrity: sha512-M7dvXL2B92/M7dw9+gzuydL8qn/jiqNHaoR3Q+cb1q1GHV7uwE17WCyFMG+Y+TZb5izcaXk5TdJRrDUxHXL78A==}
 
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
@@ -3594,6 +3617,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@mysten-incubation/memwal@0.1.14(@mysten/seal@1.5.4(@mysten/sui@2.36.0(typescript@6.0.3)))(@mysten/sui@2.36.0(typescript@6.0.3))(zod@4.6.7)':
+    dependencies:
+      '@mysten/seal': 1.5.4(@mysten/sui@2.36.0(typescript@6.0.3))
+      '@mysten/sui': 2.36.0(typescript@6.0.3)
+      '@noble/ed25519': 2.3.0
+      '@noble/hashes': 2.4.0
+    optionalDependencies:
+      zod: 4.6.7
+
   '@mysten/bcs@2.1.2':
     dependencies:
       '@mysten/utils': 0.4.1
@@ -3811,6 +3843,8 @@ snapshots:
   '@noble/curves@2.4.0':
     dependencies:
       '@noble/hashes': 2.4.0
+
+  '@noble/ed25519@2.3.0': {}
 
   '@noble/hashes@1.8.0': {}
 

@@ -523,6 +523,35 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(realWalletLow.isInternal, undefined);
     assert.equal(realWalletLow.reply, 'Your vault holds 0.5 SUI, which is below 5 SUI.');
     assert.doesNotMatch(realWalletLow.reply || '', /\{|INSUFFICIENT_IWALLET_BALANCE/);
+
+    // Successful federated MCP payloads carrying `_mcp` metadata MUST NOT be misclassified as errors!
+    const okArtStudio = unwrapUserActionableToolError({
+      tool: 'browse_nft_art_styles',
+      result: JSON.stringify({
+        ok: true,
+        status: 'art_studio_ready',
+        kind: 'nft_art_studio',
+        collectionName: 'Car Racing Lagos',
+        _mcp: {
+          server: 'iwallet-wallet-kiosk-launch-mcp',
+          tool: 'browse_nft_art_styles',
+        },
+      }),
+    });
+    assert.equal(okArtStudio.handled, false);
+
+    const pendingZkLaunch = unwrapUserActionableToolError({
+      tool: 'launch_nft_collection',
+      result: JSON.stringify({
+        status: 'REQUIRES_CLIENT_ZK_PROOF',
+        intentId: 'zk-intent-123',
+        _mcp: {
+          server: 'iwallet-wallet-kiosk-launch-mcp',
+          tool: 'launch_nft_collection',
+        },
+      }),
+    });
+    assert.equal(pendingZkLaunch.handled, false);
   });
 
   it('calculates vault gas share above 0.05 SUI allowance, renders single-PTB init launch, and enforces vault balance & device pause', async () => {

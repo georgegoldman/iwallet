@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Header,
+  Headers,
   HttpCode,
   HttpException,
   OnModuleInit,
@@ -33,10 +34,12 @@ import {
   getUserAgentVoiceIdentity,
   getUserRecordByAddressOrEmail,
   isAgentCallNameAvailable,
+  isSupabaseChatMessagesWriteEnabled,
   saveUserAgentVoiceIdentity,
   saveUserRecordToDb,
   verifyUserSuinsOnChain,
 } from '../user_data.js';
+import { isSupabaseChatDagEnabled } from '../chat-dag/chat-dag.controller.js';
 import { PLATFORM_SUINS_PARENT_DOMAIN, isVerifiedPasskeyBinding } from '../iwallet_zk.js';
 import { listOnChainPlatformUsers } from '../suins_match.js';
 
@@ -169,7 +172,7 @@ export class UserDataController implements OnModuleInit {
         }
 
         const [dagNodes, txTimestampsByDigest] = await Promise.all([
-          roomKey && this.chatDagStore
+          roomKey && this.chatDagStore && isSupabaseChatDagEnabled()
             ? this.chatDagStore.listRoomTimestampHints(roomKey, 500).catch(() => [])
             : Promise.resolve([]),
           undatedDigests.length > 0
@@ -187,8 +190,8 @@ export class UserDataController implements OnModuleInit {
         });
         messages = enriched.messages;
 
-        if (enriched.enrichedCount > 0 && record?.user_address) {
-          // Persist recovered `createdAtMs` asynchronously so subsequent loads hit the fast path
+        if (enriched.enrichedCount > 0 && record?.user_address && isSupabaseChatMessagesWriteEnabled()) {
+          // Persist recovered `createdAtMs` asynchronously only when Supabase chat writes are explicitly enabled
           void saveUserRecordToDb({
             userAddress: record.user_address,
             gmailEmail: record.gmail_email || nz(gmail),
@@ -222,7 +225,10 @@ export class UserDataController implements OnModuleInit {
 
   @Post('user-records')
   @HttpCode(200)
-  async saveUserRecords(@Body() body: Record<string, any>) {
+  async saveUserRecords(
+    @Body() body: Record<string, any>,
+    @Headers('x-session-id') originSessionIdHeader?: string
+  ) {
     try {
       // Records are only ever written for the authenticated caller (body identity fields are ignored)
       const user = requireUser();
@@ -278,6 +284,8 @@ export class UserDataController implements OnModuleInit {
           ? null
           : nz(requestedAuthMode);
 
+      const persistChatToSupabase = isSupabaseChatMessagesWriteEnabled();
+
       await saveUserRecordToDb({
         userAddress,
         gmailEmail: nz(gmail),
@@ -290,7 +298,7 @@ export class UserDataController implements OnModuleInit {
         activePolicyId: nz(str(body.activePolicyId)),
         maxBudgetSui: nz(str(body.maxBudgetSui)),
         gasStationTxDigest: nz(str(body.gasStationTxDigest)),
-        chatMessagesJson: nz(jsonString(body.messages)),
+        chatMessagesJson: persistChatToSupabase ? nz(jsonString(body.messages)) : null,
         latestReceiptJson: body.latestReceipt ? nz(jsonString(body.latestReceipt)) : null,
         clearLatestReceipt: 'latestReceipt' in body && body.latestReceipt === null,
         preferencesJson:
@@ -310,32 +318,75 @@ export class UserDataController implements OnModuleInit {
         }
       }
 
-      if (Array.isArray(body.messages) && body.messages.length > 0) {
-        const roomKey = resolveCanonicalRoomKey({
-          userAddress,
-          gmail,
-          vaultId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId,
-        });
-        if (roomKey && this.chatEventStream) {
-          this.chatEventStream.emit({
-            type: 'CLIENT_MESSAGES_SYNCED',
-            roomKey,
+      const updatedRecord = await getUserRecordByAddressOrEmail(userAddress);
+
+      if (persistChatToSupabase && Array.isArray(body.messages) && body.messages.length > 0) {
+        const prevMessagesRaw = existingRec?.chat_messages_json || '';
+        const nextMessagesRaw = updatedRecord?.chat_messages_json || '';
+        const messagesChanged = prevMessagesRaw !== nextMessagesRaw;
+
+        if (messagesChanged) {
+          // Only ingest genuinely new messages into the Chat DAG stream (instead of re-ingesting
+          // all 600 historical rows on every client sync save).
+          const prevParsed = parseJson(prevMessagesRaw, []);
+          const nextParsed = parseJson(nextMessagesRaw, []);
+          const prevIds = new Set<string>();
+          const prevSigs = new Map<string, number>();
+          if (Array.isArray(prevParsed)) {
+            for (const m of prevParsed) {
+              if (!m || typeof m !== 'object') continue;
+              const id = typeof m.id === 'string' && m.id.trim() ? m.id.trim() : '';
+              if (id) prevIds.add(id);
+              const sig = `${String(m.role || '').toLowerCase()}::${String(m.text || '').trim()}`;
+              prevSigs.set(sig, (prevSigs.get(sig) ?? 0) + 1);
+            }
+          }
+          const deltaMessages: Array<Record<string, any>> = [];
+          if (Array.isArray(nextParsed)) {
+            for (const m of nextParsed) {
+              if (!m || typeof m !== 'object') continue;
+              const id = typeof m.id === 'string' && m.id.trim() ? m.id.trim() : '';
+              if (id && prevIds.has(id)) continue;
+              const sig = `${String(m.role || '').toLowerCase()}::${String(m.text || '').trim()}`;
+              const rem = prevSigs.get(sig) ?? 0;
+              if (!id && rem > 0) {
+                prevSigs.set(sig, rem - 1);
+                continue;
+              }
+              deltaMessages.push(m);
+            }
+          }
+
+          const roomKey = resolveCanonicalRoomKey({
             userAddress,
-            userGmail: nz(gmail),
-            vaultId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId || null,
+            gmail,
+            vaultId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId,
+          });
+          if (roomKey && this.chatEventStream && deltaMessages.length > 0) {
+            this.chatEventStream.emit({
+              type: 'CLIENT_MESSAGES_SYNCED',
+              roomKey,
+              userAddress,
+              userGmail: nz(gmail),
+              vaultId:
+                str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId || null,
+              source: 'client_sync',
+              messages: deltaMessages,
+            });
+          }
+          const originSessionId = nz(str(originSessionIdHeader));
+          this.vaultGateway?.notifyUserChatUpdated({
+            gmail,
+            address: userAddress,
+            identityId:
+              str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId,
             source: 'client_sync',
-            messages: body.messages,
+            originSessionId,
           });
         }
-        this.vaultGateway?.notifyUserChatUpdated({
-          gmail,
-          address: userAddress,
-          identityId: str(body.iwalletIdentityId) || existingRec?.iwallet_identity_id || user.agentId,
-          source: 'client_sync',
-        });
       }
 
-      return { ok: true, userRecord: await getUserRecordByAddressOrEmail(userAddress) };
+      return { ok: true, userRecord: updatedRecord };
     } catch (err) {
       if (err instanceof HttpException) throw err;
       throw new HttpException(

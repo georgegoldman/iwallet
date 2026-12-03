@@ -185,3 +185,73 @@ export async function proveIntentWithLocalMachineSigner(
     source: 'machine-vault',
   };
 }
+
+export interface LocalMachineChatDagSnapshot {
+  roomKey: string;
+  chat_dag_nodes: Array<Record<string, any>>;
+  chat_dag_edges: Array<Record<string, any>>;
+  chat_ingest_queue: Array<Record<string, any>>;
+  chat_search_index: Array<Record<string, any>>;
+  syncMeta: Record<string, any> | null;
+}
+
+/**
+ * Best-effort reads `~/.iwallet/chat-dag/` from the local machine daemon (`127.0.0.1:4789`).
+ * Silently returns `null` when the daemon is not running (e.g. mobile or web-only device).
+ */
+export async function loadChatDagFromLocalMachineDaemon(
+  roomKey: string,
+  signerUrl: string = DEFAULT_LOCAL_SIGNER_URL
+): Promise<LocalMachineChatDagSnapshot | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function' || !roomKey.trim()) {
+    return null;
+  }
+  try {
+    const res = await fetchWithTimeout(
+      `${signerUrl}/chat-dag/snapshot?roomKey=${encodeURIComponent(roomKey.trim().toLowerCase())}`,
+      { method: 'GET' },
+      950
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, any>;
+    if (!data?.ok || !data?.found || !data?.snapshot) return null;
+    return data.snapshot as LocalMachineChatDagSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort mirrors local IndexedDB `chat_dag_nodes`, `chat_dag_edges`, and `chat_search_index`
+ * into `~/.iwallet/chat-dag/` when the local machine daemon (`127.0.0.1:4789`) is running.
+ */
+export async function mirrorChatDagToLocalMachineDaemon(
+  snapshot: {
+    roomKey: string;
+    nodes: Array<Record<string, any>>;
+    edges: Array<Record<string, any>>;
+    searchDocs?: Array<Record<string, any>>;
+    syncMeta?: Record<string, any> | null;
+  },
+  signerUrl: string = DEFAULT_LOCAL_SIGNER_URL
+): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function' || !snapshot.roomKey.trim()) {
+    return false;
+  }
+  try {
+    const res = await fetchWithTimeout(
+      `${signerUrl}/chat-dag/upsert`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(snapshot),
+      },
+      3500
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as Record<string, any>;
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  }
+}

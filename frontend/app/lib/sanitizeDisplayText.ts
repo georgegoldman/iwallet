@@ -35,7 +35,9 @@ export function sanitizeAgentDisplayText(raw: string): string {
         parsed &&
         typeof parsed === 'object' &&
         !Array.isArray(parsed) &&
-        (parsed.ok === false || typeof parsed.errorCode === 'string' || parsed._mcp)
+        (parsed.ok === false ||
+          typeof parsed.errorCode === 'string' ||
+          (parsed._mcp && (parsed.ok === false || typeof parsed.error === 'string')))
       ) {
         const toolHint = String(parsed._mcp?.tool || parsed.error || trimmed);
         return friendlyMessageForLeakedTool(toolHint);

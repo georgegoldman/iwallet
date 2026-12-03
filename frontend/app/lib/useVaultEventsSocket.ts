@@ -93,7 +93,11 @@ export interface UseVaultEventsSocketOptions {
   identityId: string | null;
   onSnapshot?: (snapshot: VaultBalanceSnapshotPayload) => void;
   onVaultEvent?: (event: VaultLiveSocketEvent) => void;
-  onChatUpdated?: (payload: { updatedAt?: string; source?: string }) => void;
+  onChatUpdated?: (payload: {
+    updatedAt?: string;
+    source?: string;
+    originSessionId?: string;
+  }) => void;
 }
 
 function resolveBackendWebSocketBaseUrl(): string {
@@ -228,6 +232,8 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
             onChatUpdatedRef.current?.({
               updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : undefined,
               source: typeof msg.source === 'string' ? msg.source : undefined,
+              originSessionId:
+                typeof msg.originSessionId === 'string' ? msg.originSessionId : undefined,
             });
           }
         } catch {

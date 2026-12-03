@@ -24,8 +24,6 @@ import SpatialConversationStage, {
 import ChatSearchOverlay, { type ChatSearchOverlayHandle } from './ChatSearchOverlay';
 import {
   countChatSearchCategories,
-  fetchChatDagWindow,
-  fetchServerChatSearch,
   mergeLocalAndServerSearchHits,
   searchChatMessages,
   shortDigest,
@@ -34,13 +32,29 @@ import {
   type ServerChatSearchHit,
 } from '../lib/chatSearch';
 import {
+  getLocalChatDagEngine,
+  resolveLocalRoomKey,
+} from '../lib/localChatDagStore';
+import {
+  loadChatDagFromLocalMachineDaemon,
+  mirrorChatDagToLocalMachineDaemon,
+} from '../lib/localSignerClient';
+import {
+  pullChatDagSegmentsFromMemWal,
+  pushChatDagSegmentsToMemWal,
+} from '../lib/memwalChatSyncClient';
+import {
   formatReceiptDateTime,
   formatTooltipFullDateTime,
   hasExplicitCalendarDate,
   resolveMessageTimestampMs,
 } from '../lib/chatTimestamps';
 import type { EChartsLineChartSpecClient } from './OnChainEChartsLineCard';
-import type { NftArtStudioPayloadClient } from '../lib/dicebearCatalog';
+import type {
+  NftArtStudioPayloadClient,
+  NftArtworkSelection,
+  SelectedNftArtworkClient,
+} from '../lib/dicebearCatalog';
 import FrostedGrainBackdrop from './FrostedGrainBackdrop';
 import { useResetIsolationBoundary } from '../providers';
 import { useSessionStore } from '../lib/sessionStore';
@@ -1759,8 +1773,6 @@ const ComposerBar = React.memo(function ComposerBar({
 
                 <button
                   type="button"
-                  disabled={prewarming}
-                  aria-disabled={prewarming}
                   aria-pressed={showDuplexOrb ? isLiveMuted : false}
                   aria-label={
                     showDuplexOrb
@@ -1770,7 +1782,6 @@ const ComposerBar = React.memo(function ComposerBar({
                       : 'Start Gemini Live voice'
                   }
                   onClick={() => {
-                    if (prewarming) return;
                     if (showDuplexOrb && onToggleMute) {
                       onToggleMute();
                       return;
@@ -1787,34 +1798,30 @@ const ComposerBar = React.memo(function ComposerBar({
                       ? isLiveMuted
                         ? 'radial-gradient(circle, rgba(245, 158, 11, 0.2) 0%, rgba(120, 53, 15, 0.34) 64%, rgba(12, 7, 4, 0.92) 100%)'
                         : 'radial-gradient(circle, rgba(99, 102, 241, 0.16) 0%, rgba(255, 110, 32, 0.14) 58%, rgba(12, 7, 4, 0.88) 100%)'
-                      : prewarming
-                        ? 'rgba(255, 255, 255, 0.06)'
-                        : canSendComposer
-                          ? 'rgba(255, 255, 255, 0.09)'
-                          : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                      : canSendComposer
+                        ? 'rgba(255, 255, 255, 0.09)'
+                        : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
                     border: showDuplexOrb
                       ? isLiveMuted
                         ? '1.5px solid rgba(251, 191, 36, 0.82)'
                         : '1px solid rgba(253, 186, 116, 0.45)'
-                      : prewarming
-                        ? '1px solid rgba(255, 214, 165, 0.18)'
-                        : canSendComposer
-                          ? '1px solid rgba(255, 214, 165, 0.26)'
-                          : '1px solid rgba(255, 214, 165, 0.55)',
+                      : canSendComposer
+                        ? '1px solid rgba(255, 214, 165, 0.26)'
+                        : '1px solid rgba(255, 214, 165, 0.55)',
                     boxShadow: showDuplexOrb
                       ? isLiveMuted
                         ? '0 0 16px rgba(245, 158, 11, 0.42)'
                         : '0 0 12px rgba(255, 148, 41, 0.24)'
-                      : !canSendComposer && !prewarming
+                      : !canSendComposer
                         ? '0 0 24px rgba(255, 122, 0, 0.58)'
                         : 'none',
-                    color: prewarming ? 'rgba(255, 247, 237, 0.55)' : '#ffffff',
-                    opacity: prewarming ? 0.46 : 1,
+                    color: '#ffffff',
+                    opacity: 1,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    cursor: prewarming ? 'not-allowed' : 'pointer',
-                    pointerEvents: prewarming ? 'none' : 'auto',
+                    cursor: 'pointer',
+                    pointerEvents: 'auto',
                     flexShrink: 0,
                     position: 'relative',
                     overflow: 'hidden',
@@ -1823,7 +1830,7 @@ const ComposerBar = React.memo(function ComposerBar({
                   }}
                   title={
                     prewarming
-                      ? 'Connecting Gemini Live… (microphone disabled while connecting)'
+                      ? 'Preparing Gemini Live… Click to start voice now'
                       : showDuplexOrb
                         ? isLiveMuted
                           ? 'Microphone muted — click to unmute (assistant keeps working)'
@@ -2150,6 +2157,42 @@ export default function TransactStudio({
     exactMatch: boolean;
   } | null>(null);
   const [pendingOwnerSend, setPendingOwnerSend] = useState<PendingOwnerSendState | null>(null);
+  const [selectedNftArtwork, setSelectedNftArtwork] = useState<SelectedNftArtworkClient | null>(null);
+  const selectedNftArtworkRef = useRef<SelectedNftArtworkClient | null>(null);
+  selectedNftArtworkRef.current = selectedNftArtwork;
+
+  const handleNftArtworkSelectionChange = useCallback((sel: NftArtworkSelection) => {
+    const customImageUrls =
+      sel.mode === 'upload'
+        ? sel.uploadedAssets.map((a) => a.url).filter(Boolean)
+        : [];
+    const next: SelectedNftArtworkClient | null =
+      sel.mode === 'upload'
+        ? customImageUrls.length > 0
+          ? {
+              mode: 'upload',
+              collectionName: sel.collectionName || null,
+              templateKind: sel.templateKind || null,
+              customImageUrls,
+            }
+          : null
+        : {
+            mode: 'dicebear',
+            collectionName: sel.collectionName || null,
+            templateKind: sel.templateKind || null,
+            dicebearStyle: sel.dicebearStyle,
+            dicebearCategory: sel.dicebearCategory,
+            dicebearSeedPrefix: sel.dicebearSeedPrefix,
+            dicebearPaletteId: sel.dicebearPaletteId,
+            dicebearBackground: sel.dicebearBackground,
+            dicebearFormat: sel.dicebearFormat,
+            dicebearAnimated: sel.dicebearAnimated,
+          };
+    setSelectedNftArtwork((prev) => {
+      if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+      return next;
+    });
+  }, []);
   const [ownerSendBusy, setOwnerSendBusy] = useState(false);
   const [ownerSendError, setOwnerSendError] = useState<string | null>(null);
   const [provingIntentId, setProvingIntentId] = useState<string | null>(null);
@@ -2892,51 +2935,130 @@ export default function TransactStudio({
       return { merged: serverMsgs, serverMatchesMerged: true };
     }
 
+    const SERVER_MAX_MESSAGES = 600;
+    const SAME_TURN_WINDOW_MS = 120_000;
     const sig = (m: ChatMessage) =>
       `${String(m.role || '').toLowerCase()}::${String(m.text || '').trim()}`;
-    const merged: ChatMessage[] = serverMsgs.map((m) => ({ ...m }));
+    const serverCopy: ChatMessage[] = serverMsgs.map((m) => ({ ...m }));
+    const serverLen = serverCopy.length;
     const matchedIndices = new Set<number>();
     let searchFrom = 0;
 
-    for (const item of cleanLocal) {
-      let idx = -1;
+    const findMatch = (item: ChatMessage): number => {
       if (item.id) {
-        idx = merged.findIndex((srv, i) => !matchedIndices.has(i) && srv.id === item.id);
+        const byId = serverCopy.findIndex((srv, i) => !matchedIndices.has(i) && srv.id === item.id);
+        if (byId >= 0) return byId;
       }
-      if (idx < 0) {
-        const target = sig(item);
-        for (let i = searchFrom; i < merged.length; i++) {
-          if (!matchedIndices.has(i) && sig(merged[i]!) === target) {
-            idx = i;
-            break;
-          }
+      const target = sig(item);
+      const canCoalesce = (srv: ChatMessage): boolean => {
+        if (sig(srv) !== target) return false;
+        if (item.id && srv.id && item.id !== srv.id) {
+          return (
+            typeof item.createdAtMs === 'number' &&
+            typeof srv.createdAtMs === 'number' &&
+            Math.abs(item.createdAtMs - srv.createdAtMs) <= SAME_TURN_WINDOW_MS
+          );
+        }
+        return true;
+      };
+      // Monotonic forward scan (never jumping past serverLen on misses!)
+      for (let i = searchFrom; i < serverLen; i++) {
+        if (!matchedIndices.has(i) && canCoalesce(serverCopy[i]!)) return i;
+      }
+      // Fallback earlier scan for shifted/truncated legacy slices
+      const itemTs = typeof item.timestamp === 'string' ? item.timestamp.trim() : '';
+      for (let i = 0; i < searchFrom; i++) {
+        if (matchedIndices.has(i)) continue;
+        const srv = serverCopy[i]!;
+        if (!canCoalesce(srv)) continue;
+        if (typeof item.createdAtMs === 'number' && typeof srv.createdAtMs === 'number') {
+          if (Math.abs(item.createdAtMs - srv.createdAtMs) <= SAME_TURN_WINDOW_MS) return i;
+        } else {
+          const srvTs = typeof srv.timestamp === 'string' ? srv.timestamp.trim() : '';
+          if (itemTs && srvTs && itemTs === srvTs) return i;
+          if (!item.id && !srv.id) return i;
         }
       }
+      return -1;
+    };
+
+    const unmatched: Array<{
+      localPos: number;
+      prevMatchedServerIdx: number;
+      item: ChatMessage;
+    }> = [];
+    let firstMatchedLocalPos = -1;
+    let firstMatchedServerIdx = -1;
+    let lastMatchedLocalPos = -1;
+    let lastMatchedServerIdx = -1;
+
+    for (let localPos = 0; localPos < cleanLocal.length; localPos++) {
+      const item = cleanLocal[localPos]!;
+      const idx = findMatch(item);
       if (idx >= 0) {
         matchedIndices.add(idx);
-        const srvTs = merged[idx]!.timestamp;
+        const srvTs = serverCopy[idx]!.timestamp;
         const locTs = item.timestamp;
         const preferredTimestamp = hasExplicitCalendarDate(srvTs)
           ? srvTs
           : hasExplicitCalendarDate(locTs)
             ? locTs
             : srvTs || locTs;
-        merged[idx] = {
-          ...merged[idx]!,
-          id: merged[idx]!.id || item.id,
-          createdAtMs: merged[idx]!.createdAtMs ?? item.createdAtMs,
+        serverCopy[idx] = {
+          ...serverCopy[idx]!,
+          id: serverCopy[idx]!.id || item.id,
+          createdAtMs: serverCopy[idx]!.createdAtMs ?? item.createdAtMs,
           timestamp: preferredTimestamp,
-          steps: item.steps?.length ? item.steps : merged[idx]!.steps,
-          receipts: item.receipts?.length ? item.receipts : merged[idx]!.receipts,
-          charts: item.charts?.length ? item.charts : merged[idx]!.charts,
-          nftArtStudio: item.nftArtStudio || merged[idx]!.nftArtStudio,
+          steps: item.steps?.length ? item.steps : serverCopy[idx]!.steps,
+          receipts: item.receipts?.length ? item.receipts : serverCopy[idx]!.receipts,
+          charts: item.charts?.length ? item.charts : serverCopy[idx]!.charts,
+          nftArtStudio: item.nftArtStudio || serverCopy[idx]!.nftArtStudio,
         };
+        if (firstMatchedLocalPos < 0) {
+          firstMatchedLocalPos = localPos;
+          firstMatchedServerIdx = idx;
+        }
+        lastMatchedLocalPos = localPos;
+        lastMatchedServerIdx = idx;
         searchFrom = Math.max(searchFrom, idx + 1);
       } else {
-        merged.push(item);
-        searchFrom = merged.length;
+        unmatched.push({
+          localPos,
+          prevMatchedServerIdx: lastMatchedServerIdx,
+          item,
+        });
       }
     }
+
+    const prependItems: ChatMessage[] = [];
+    const insertAfterByIdx = new Map<number, ChatMessage[]>();
+    const appendItems: ChatMessage[] = [];
+    const serverEvictedAtFront = serverLen >= SERVER_MAX_MESSAGES && firstMatchedServerIdx === 0;
+
+    for (const u of unmatched) {
+      if (firstMatchedLocalPos >= 0 && u.localPos < firstMatchedLocalPos) {
+        if (serverEvictedAtFront) continue;
+        prependItems.push(u.item);
+      } else if (
+        lastMatchedLocalPos >= 0 &&
+        u.localPos < lastMatchedLocalPos &&
+        u.prevMatchedServerIdx >= 0
+      ) {
+        const bucket = insertAfterByIdx.get(u.prevMatchedServerIdx) || [];
+        bucket.push(u.item);
+        insertAfterByIdx.set(u.prevMatchedServerIdx, bucket);
+      } else {
+        appendItems.push(u.item);
+      }
+    }
+
+    const merged: ChatMessage[] = [...prependItems];
+    for (let i = 0; i < serverLen; i++) {
+      merged.push(serverCopy[i]!);
+      const inserts = insertAfterByIdx.get(i);
+      if (inserts) merged.push(...inserts);
+    }
+    merged.push(...appendItems);
 
     const collapsed = collapseTurnEchoes(merged) as ChatMessage[];
     merged.length = 0;
@@ -2950,7 +3072,8 @@ export default function TransactStudio({
           m.createdAtMs === serverMsgs[idx]!.createdAtMs &&
           Boolean(m.steps?.length) === Boolean(serverMsgs[idx]!.steps?.length) &&
           Boolean(m.receipts?.length) === Boolean(serverMsgs[idx]!.receipts?.length) &&
-          Boolean(m.charts?.length) === Boolean(serverMsgs[idx]!.charts?.length)
+          Boolean(m.charts?.length) === Boolean(serverMsgs[idx]!.charts?.length) &&
+          Boolean(m.nftArtStudio) === Boolean(serverMsgs[idx]!.nftArtStudio)
       );
 
     return { merged, serverMatchesMerged };
@@ -3528,12 +3651,26 @@ export default function TransactStudio({
     maxBudgetSui: maxBudgetSui || '0.5',
   };
 
+  const localChatRoomKey = React.useMemo(
+    () =>
+      resolveLocalRoomKey({
+        userAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
+        vaultId: effectiveUserAddress,
+        gmail: effectiveGmail,
+      }),
+    [verifiedPasskeyOwner, authSession?.passkeyAddress, effectiveUserAddress, effectiveGmail]
+  );
+
+  const memWalPullInFlightRef = useRef<boolean>(false);
+  const memWalPushInFlightRef = useRef<boolean>(false);
+
   const buildSerializedUserRecord = useCallback(
     (
-      msgs: ChatMessage[],
+      _msgs?: ChatMessage[],
       override?: { callName?: string; pron?: string; policyId?: string }
     ): string => {
       const st = latestRecordStateRef.current;
+      // Chat messages live locally in IndexedDB + ~/.iwallet/chat-dag + MemWal (zero per-turn Supabase Disk IO).
       return JSON.stringify({
         userAddress: st.verifiedPasskeyOwner || st.effectiveUserAddress || '',
         gmail: st.effectiveGmail || '',
@@ -3546,7 +3683,6 @@ export default function TransactStudio({
         activePolicyId: override?.policyId ?? st.syncedPolicyId ?? '',
         maxBudgetSui: st.maxBudgetSui || '0.5',
         gasStationTxDigest: st.gasStationTxDigest || '',
-        messages: sanitizeHydratedMessages(msgs),
         latestReceipt: null,
       });
     },
@@ -3569,10 +3705,121 @@ export default function TransactStudio({
     );
   }, []);
 
+  const syncFromLocalDeviceAndMemWal = useCallback(
+    async (reason?: string) => {
+      if (typeof window === 'undefined' || !localChatRoomKey) return;
+      const engine = getLocalChatDagEngine();
+
+      // 1. Hydrate immediately from local device IndexedDB (`chat_dag_nodes`)
+      try {
+        const localMsgs = await engine.reconstructRoomMessages(localChatRoomKey, {
+          maxMessages: 600,
+        });
+        if (localMsgs.length > 0) {
+          const sanitizedLocal = sanitizeHydratedMessages(localMsgs as ChatMessage[]);
+          setMessages((prev) => mergeClientAndServerMessages(sanitizedLocal, prev).merged);
+        }
+      } catch {
+        // Non-fatal
+      }
+
+      // 2. On initial mount, also hydrate from `~/.iwallet/chat-dag/` if local machine daemon (:4789) is running
+      if (reason === 'mount') {
+        try {
+          const daemonSnap = await loadChatDagFromLocalMachineDaemon(localChatRoomKey);
+          if (daemonSnap && Array.isArray(daemonSnap.chat_dag_nodes) && daemonSnap.chat_dag_nodes.length > 0) {
+            const imported = await engine.ingestPortableSegments({
+              roomKey: localChatRoomKey,
+              source: 'daemon_mirror',
+              segments: [
+                {
+                  segmentId: 'daemon_local_snapshot',
+                  roomKey: localChatRoomKey,
+                  minClock: 0,
+                  maxClock: Number(daemonSnap.syncMeta?.maxLamportClock || 0),
+                  createdAtMs: Date.now(),
+                  nodes: daemonSnap.chat_dag_nodes as any,
+                  edges: (daemonSnap.chat_dag_edges || []) as any,
+                },
+              ],
+            });
+            if (imported.insertedNodes > 0) {
+              const hydratedFromDaemon = await engine.reconstructRoomMessages(localChatRoomKey, {
+                maxMessages: 600,
+              });
+              const sanitizedDaemon = sanitizeHydratedMessages(hydratedFromDaemon as ChatMessage[]);
+              setMessages((prev) => mergeClientAndServerMessages(sanitizedDaemon, prev).merged);
+            }
+          }
+        } catch {
+          // Silently ignore if local daemon is not running
+        }
+      }
+
+      // 3. Silently pull any cross-device DAG checkpoints from MemWal / Walrus behind the scenes
+      if (!memWalPullInFlightRef.current && !reauthRequired) {
+        memWalPullInFlightRef.current = true;
+        try {
+          const meta = await engine.getSyncMeta(localChatRoomKey);
+          const pulled = await pullChatDagSegmentsFromMemWal({
+            cursor: meta.lastMemWalCursor,
+            knownSegmentIds: meta.syncedSegmentIds,
+          });
+          if (pulled?.ok && Array.isArray(pulled.segments) && pulled.segments.length > 0) {
+            const ingested = await engine.ingestPortableSegments({
+              roomKey: localChatRoomKey,
+              segments: pulled.segments,
+              source: 'memwal_restore',
+              nextMemWalCursor: pulled.nextCursor,
+            });
+            if (ingested.insertedNodes > 0) {
+              const refreshed = await engine.reconstructRoomMessages(localChatRoomKey, {
+                maxMessages: 600,
+              });
+              const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
+              setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
+              // Mirror newly restored cross-device turns into `~/.iwallet/chat-dag/` if daemon is active
+              const snap = await engine.exportRoomSnapshot(localChatRoomKey);
+              void mirrorChatDagToLocalMachineDaemon({
+                roomKey: snap.roomKey,
+                nodes: snap.nodes,
+                edges: snap.edges,
+                searchDocs: snap.searchDocs,
+                syncMeta: snap.syncMeta,
+              });
+            }
+          } else if (pulled?.nextCursor) {
+            await engine.updateSyncMeta(localChatRoomKey, {
+              lastMemWalCursor: pulled.nextCursor,
+              lastMemWalPullAtMs: Date.now(),
+            });
+          }
+        } catch {
+          // Silent background sync — never interrupt user
+        } finally {
+          memWalPullInFlightRef.current = false;
+        }
+      }
+    },
+    [localChatRoomKey, reauthRequired]
+  );
+
   const syncChatFromUserRecords = useCallback(
     async (reason?: string) => {
       if (typeof window === 'undefined') return;
       if (!effectiveUserAddress && !effectiveGmail) return;
+
+      // Always sync local IndexedDB + ~/.iwallet/chat-dag + MemWal cross-device checkpoints
+      void syncFromLocalDeviceAndMemWal(reason);
+
+      // Avoid hitting Supabase `/api/user-records` on tab focus/online/memwal_sync once profile hydrated
+      if (
+        userRecordsHydratedRef.current &&
+        (reason === 'focus' || reason === 'online' || reason === 'memwal-updated')
+      ) {
+        return;
+      }
+
       if (syncingUserRecordsRef.current) {
         syncUserRecordsQueuedRef.current = true;
         return;
@@ -3626,7 +3873,7 @@ export default function TransactStudio({
           });
         }
 
-        const { merged, serverMatchesMerged } = mergeClientAndServerMessages(
+        const { merged } = mergeClientAndServerMessages(
           data.messages,
           messagesRef.current
         );
@@ -3635,17 +3882,33 @@ export default function TransactStudio({
           (effectiveUserAddress && effectiveUserAddress.startsWith('0x')) ||
           effectiveGmail
         ) {
-          if (!data.latestReceipt && serverMatchesMerged) {
-            lastSyncedUserRecordRef.current = buildSerializedUserRecord(merged, {
-              callName: nextCallName,
-              pron: nextPron,
-              policyId: nextPolicy,
-            });
-          }
+          lastSyncedUserRecordRef.current = buildSerializedUserRecord(merged, {
+            callName: nextCallName,
+            pron: nextPron,
+            policyId: nextPolicy,
+          });
         }
 
+        // One-time read-only seed: migrate any pre-existing Supabase `user_records` chat history
+        // into Local IndexedDB (`chat_dag_*`) + `~/.iwallet/chat-dag/` + silent MemWal backup
         if (Array.isArray(data.messages) && data.messages.length > 0) {
           setMessages((prev) => mergeClientAndServerMessages(data.messages, prev).merged);
+          if (localChatRoomKey) {
+            const engine = getLocalChatDagEngine();
+            const meta = await engine.getSyncMeta(localChatRoomKey);
+            if (!meta.seededFromLegacyServer) {
+              await engine.ingestMessages({
+                roomKey: localChatRoomKey,
+                userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+                userGmail: effectiveGmail,
+                vaultId: effectiveUserAddress,
+                sessionId: sessionStoreSessionId,
+                source: 'legacy_seed',
+                messages: sanitizeHydratedMessages(data.messages),
+                enqueueMemWalSync: true,
+              });
+            }
+          }
         }
         if (reason === 'mount') {
           setLatestReceipt(null);
@@ -3669,10 +3932,19 @@ export default function TransactStudio({
         }
       }
     },
-    [effectiveUserAddress, effectiveGmail, buildSerializedUserRecord, promptGoogleReauth]
+    [
+      effectiveUserAddress,
+      verifiedPasskeyOwner,
+      effectiveGmail,
+      localChatRoomKey,
+      sessionStoreSessionId,
+      syncFromLocalDeviceAndMemWal,
+      buildSerializedUserRecord,
+      promptGoogleReauth,
+    ]
   );
 
-  // Hydrate saved user record, balance, messages, and latest receipt from the backend store
+  // Hydrate saved user record, balance, and local + MemWal chat DAG on mount
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!effectiveUserAddress && !effectiveGmail) return;
@@ -3684,7 +3956,7 @@ export default function TransactStudio({
     void syncChatFromUserRecords('mount');
   }, [effectiveUserAddress, effectiveGmail, syncChatFromUserRecords]);
 
-  // Re-pull shared cross-device chat history whenever tab regains focus, visibility, or network
+  // Re-pull cross-device MemWal checkpoints whenever tab regains focus, visibility, or network (0 Supabase IO)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!authChecked || !authSession || reauthRequired) return;
@@ -3692,10 +3964,10 @@ export default function TransactStudio({
 
     const handleVisibleOrFocus = () => {
       if (document.visibilityState === 'hidden') return;
-      void syncChatFromUserRecords('focus');
+      void syncFromLocalDeviceAndMemWal('focus');
     };
     const handleOnline = () => {
-      void syncChatFromUserRecords('online');
+      void syncFromLocalDeviceAndMemWal('online');
     };
 
     document.addEventListener('visibilitychange', handleVisibleOrFocus);
@@ -3706,16 +3978,15 @@ export default function TransactStudio({
       window.removeEventListener('focus', handleVisibleOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [authChecked, authSession, reauthRequired, effectiveUserAddress, effectiveGmail, syncChatFromUserRecords]);
+  }, [authChecked, authSession, reauthRequired, effectiveUserAddress, effectiveGmail, syncFromLocalDeviceAndMemWal]);
 
-  // Persist user record & messages when changed by local user actions (supports pre-onboarding Gmail history too)
+  // Persist non-chat profile metadata ONLY when profile settings change (never on chat turns)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!effectiveUserAddress && !effectiveGmail) return;
-    if ((!userRecordsHydratedRef.current && messages.length === 0) || reauthRequired) return;
-    if (messages.length === 0) return;
+    if (!userRecordsHydratedRef.current || reauthRequired) return;
 
-    const serialized = buildSerializedUserRecord(messages);
+    const serialized = buildSerializedUserRecord();
     if (serialized === lastSyncedUserRecordRef.current) return;
 
     let cancelled = false;
@@ -3731,7 +4002,7 @@ export default function TransactStudio({
             lastSyncedUserRecordRef.current = '';
             persistRetryCountRef.current = 0;
             promptGoogleReauth(
-              'Your sign-in session expired on this device. Tap Continue with Google to keep syncing your messages.'
+              'Your sign-in session expired on this device. Tap Continue with Google to keep syncing your account.'
             );
             return;
           }
@@ -3775,7 +4046,6 @@ export default function TransactStudio({
     authSession?.gasStationTxDigest,
     syncedPolicyId,
     maxBudgetSui,
-    messages,
     latestReceipt,
     reauthRequired,
     persistRetryNonce,
@@ -3783,34 +4053,113 @@ export default function TransactStudio({
     promptGoogleReauth,
   ]);
 
-  // Flush any unsynced messages to `/api/user-records` via keepalive before page refresh/unload
+  // Write every chat update locally (`chat_dag_nodes`, `chat_dag_edges`, `chat_ingest_queue`, `chat_search_index`),
+  // mirror to `~/.iwallet/chat-dag/`, and silently flush checkpoints to MemWal / Walrus in the background
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const flushUnsyncedMessagesOnUnload = () => {
-      if (reauthRequired) return;
-      if (!effectiveUserAddress && !effectiveGmail) return;
-      const currentMsgs = messagesRef.current;
-      if (!Array.isArray(currentMsgs) || currentMsgs.length === 0) return;
-      const serialized = buildSerializedUserRecord(currentMsgs);
-      if (serialized === lastSyncedUserRecordRef.current) return;
-      try {
-        void backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: serialized,
-          keepalive: true,
-        });
-      } catch {
-        // ignore unload fetch errors
-      }
-    };
-    window.addEventListener('beforeunload', flushUnsyncedMessagesOnUnload);
-    window.addEventListener('pagehide', flushUnsyncedMessagesOnUnload);
+    if (!localChatRoomKey || messages.length === 0) return;
+
+    let cancelled = false;
+    const engine = getLocalChatDagEngine();
+    const cleanMessages = sanitizeHydratedMessages(messages);
+
+    void engine
+      .ingestMessages({
+        roomKey: localChatRoomKey,
+        userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+        userGmail: effectiveGmail,
+        vaultId: effectiveUserAddress,
+        sessionId: sessionStoreSessionId,
+        source: 'live',
+        messages: cleanMessages,
+      })
+      .catch(() => {});
+
+    const daemonTimer = setTimeout(() => {
+      if (cancelled) return;
+      void engine
+        .exportRoomSnapshot(localChatRoomKey)
+        .then((snap) =>
+          mirrorChatDagToLocalMachineDaemon({
+            roomKey: snap.roomKey,
+            nodes: snap.nodes,
+            edges: snap.edges,
+            searchDocs: snap.searchDocs,
+            syncMeta: snap.syncMeta,
+          })
+        )
+        .catch(() => {});
+    }, 1100);
+
+    const memwalTimer = setTimeout(() => {
+      if (cancelled || reauthRequired || memWalPushInFlightRef.current) return;
+      memWalPushInFlightRef.current = true;
+      void (async () => {
+        try {
+          const batches = await engine.buildPendingMemWalSegments(localChatRoomKey);
+          if (batches.length === 0) return;
+          for (const batch of batches) {
+            if (cancelled) break;
+            const pushed = await pushChatDagSegmentsToMemWal({
+              segments: [batch.segment],
+            });
+            if (pushed?.ok) {
+              await engine.ackMemWalSegmentBatch({
+                roomKey: localChatRoomKey,
+                jobIds: batch.jobIds,
+                segmentId: batch.segment.segmentId,
+              });
+            } else {
+              break;
+            }
+          }
+        } catch {
+          // Silent background retry on next turn or focus
+        } finally {
+          memWalPushInFlightRef.current = false;
+        }
+      })();
+    }, 2200);
+
     return () => {
-      window.removeEventListener('beforeunload', flushUnsyncedMessagesOnUnload);
-      window.removeEventListener('pagehide', flushUnsyncedMessagesOnUnload);
+      cancelled = true;
+      clearTimeout(daemonTimer);
+      clearTimeout(memwalTimer);
     };
-  }, [effectiveUserAddress, effectiveGmail, reauthRequired, buildSerializedUserRecord]);
+  }, [
+    messages,
+    localChatRoomKey,
+    verifiedPasskeyOwner,
+    effectiveUserAddress,
+    effectiveGmail,
+    sessionStoreSessionId,
+    reauthRequired,
+  ]);
+
+  // Flush any unsynced local MemWal segments via keepalive before page refresh/unload (zero Supabase IO)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !localChatRoomKey) return;
+    const flushUnsyncedSegmentsOnUnload = () => {
+      if (reauthRequired) return;
+      const engine = getLocalChatDagEngine();
+      void engine
+        .buildPendingMemWalSegments(localChatRoomKey)
+        .then((batches) => {
+          if (batches.length === 0) return;
+          void pushChatDagSegmentsToMemWal({
+            segments: batches.slice(0, 4).map((b) => b.segment),
+            keepalive: true,
+          });
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('beforeunload', flushUnsyncedSegmentsOnUnload);
+    window.addEventListener('pagehide', flushUnsyncedSegmentsOnUnload);
+    return () => {
+      window.removeEventListener('beforeunload', flushUnsyncedSegmentsOnUnload);
+      window.removeEventListener('pagehide', flushUnsyncedSegmentsOnUnload);
+    };
+  }, [localChatRoomKey, reauthRequired]);
 
   // Load persisted Google OAuth + Passkey + IIdentityV2 session from localStorage & verify on-chain
   useEffect(() => {
@@ -5958,8 +6307,12 @@ export default function TransactStudio({
     enabled: Boolean(authChecked && authSession && !reauthRequired),
     identityId: verifiedIdentityId,
     onSnapshot: applyLiveVaultSnapshot,
-    onChatUpdated: () => {
-      void syncChatFromUserRecords('ws-chat-updated');
+    onChatUpdated: (payload) => {
+      // Ignore our own tab's sync echo so saving segments cannot trigger a self-sync loop
+      if (payload?.originSessionId && payload.originSessionId === sessionStoreSessionId) {
+        return;
+      }
+      void syncFromLocalDeviceAndMemWal('ws-chat-updated');
     },
     onVaultEvent: (evt) => {
       if (
@@ -6523,6 +6876,7 @@ export default function TransactStudio({
           message: effectiveText,
           history: recentHistory,
           pendingConfirmation: activePendingConfirm || undefined,
+          selectedNftArtwork: selectedNftArtworkRef.current || undefined,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
         }),
@@ -6941,6 +7295,7 @@ export default function TransactStudio({
     wakeIdentity: wakeIdentityMemo,
     activeHistoryContext: null,
     pendingConfirmation,
+    selectedNftArtwork,
     onAiStateChange: (nextState) => {
       setAiState(nextState);
     },
@@ -7372,9 +7727,6 @@ export default function TransactStudio({
       });
       return;
     }
-    if (isLiveConnecting && !isSessionReady) {
-      return;
-    }
     const ok = await startLiveSession();
     if (ok) {
       setAudioPermission('granted');
@@ -7669,28 +8021,25 @@ export default function TransactStudio({
     }
   }, [authSession, isSettingsView]);
 
-  // Debounced server DAG index query (`GET /api/chat/search`) when search is active
+  // Query local device `chat_search_index` (`iwallet-chat-dag-v1` IndexedDB) when search is active
   useEffect(() => {
-    if (!chatSearchOpen || !authSession || isSettingsView) return;
+    if (!chatSearchOpen || !authSession || isSettingsView || !localChatRoomKey) return;
 
     const hasInput = Boolean(chatSearchQuery.trim()) || chatSearchFilter !== 'all';
-    const controller = new AbortController();
-    const delayMs = chatSearchQuery.trim() ? 140 : 40;
+    let cancelled = false;
+    const delayMs = chatSearchQuery.trim() ? 35 : 10;
 
     const timer = setTimeout(() => {
       if (hasInput) setServerSearchLoading(true);
-      void fetchServerChatSearch({
-        query: chatSearchQuery,
-        filter: chatSearchFilter,
-        limit: 40,
-        signal: controller.signal,
-      })
+      void getLocalChatDagEngine()
+        .searchIndex({
+          roomKey: localChatRoomKey,
+          query: chatSearchQuery,
+          filter: chatSearchFilter,
+          limit: 50,
+        })
         .then((res) => {
-          if (controller.signal.aborted) return;
-          if (!res) {
-            setServerSearchReady(false);
-            return;
-          }
+          if (cancelled) return;
           setServerSearchReady(Boolean(res.schemaReady));
           if (res.counts) setServerSearchCounts(res.counts);
           if (res.schemaReady && hasInput) {
@@ -7700,20 +8049,20 @@ export default function TransactStudio({
           }
         })
         .finally(() => {
-          if (!controller.signal.aborted) setServerSearchLoading(false);
+          if (!cancelled) setServerSearchLoading(false);
         });
     }, delayMs);
 
     return () => {
+      cancelled = true;
       clearTimeout(timer);
-      controller.abort();
     };
-  }, [chatSearchOpen, authSession, isSettingsView, chatSearchQuery, chatSearchFilter]);
+  }, [chatSearchOpen, authSession, isSettingsView, localChatRoomKey, chatSearchQuery, chatSearchFilter, messages.length]);
 
   const handlePrefetchArchiveHit = useCallback(
     (index: number) => {
       const hit = chatSearchResults[index];
-      if (!hit || !hit.isHistoricalArchive || !hit.nodeId) return;
+      if (!hit || !hit.isHistoricalArchive || !hit.nodeId || !localChatRoomKey) return;
       const nodeId = hit.nodeId;
       if (
         archiveWindowCacheRef.current.has(nodeId) ||
@@ -7722,10 +8071,16 @@ export default function TransactStudio({
         return;
       }
       archivePrefetchInFlightRef.current.add(nodeId);
-      void fetchChatDagWindow({ aroundNodeId: nodeId, before: 20, after: 20 })
+      void getLocalChatDagEngine()
+        .getDagWindow({
+          roomKey: localChatRoomKey,
+          aroundNodeId: nodeId,
+          before: 20,
+          after: 20,
+        })
         .then((win) => {
           if (win?.schemaReady && Array.isArray(win.messages) && win.messages.length > 0) {
-            const sanitized = sanitizeHydratedMessages(win.messages);
+            const sanitized = sanitizeHydratedMessages(win.messages as ChatMessage[]);
             if (archiveWindowCacheRef.current.size >= 24) {
               const oldestKey = archiveWindowCacheRef.current.keys().next().value;
               if (oldestKey) archiveWindowCacheRef.current.delete(oldestKey);
@@ -7740,7 +8095,7 @@ export default function TransactStudio({
           archivePrefetchInFlightRef.current.delete(nodeId);
         });
     },
-    [chatSearchResults]
+    [chatSearchResults, localChatRoomKey]
   );
 
   const jumpToSearchResultAt = useCallback(
@@ -7757,7 +8112,7 @@ export default function TransactStudio({
       setChatSearchActiveIdx(index);
       if (collapseTray) setChatSearchTrayOpen(false);
 
-      if (hit.isHistoricalArchive && hit.nodeId) {
+      if (hit.isHistoricalArchive && hit.nodeId && localChatRoomKey) {
         const cached = archiveWindowCacheRef.current.get(hit.nodeId);
         if (cached) {
           setHistoricalWindowMessages(cached.messages);
@@ -7767,13 +8122,14 @@ export default function TransactStudio({
         }
         setLoadingArchiveWindow(true);
         try {
-          const win = await fetchChatDagWindow({
+          const win = await getLocalChatDagEngine().getDagWindow({
+            roomKey: localChatRoomKey,
             aroundNodeId: hit.nodeId,
             before: 20,
             after: 20,
           });
           if (win?.schemaReady && Array.isArray(win.messages) && win.messages.length > 0) {
-            const sanitized = sanitizeHydratedMessages(win.messages);
+            const sanitized = sanitizeHydratedMessages(win.messages as ChatMessage[]);
             const focusId = win.focusNodeId || hit.nodeId;
             archiveWindowCacheRef.current.set(hit.nodeId, {
               focusNodeId: focusId,
@@ -7795,7 +8151,7 @@ export default function TransactStudio({
       setChatSearchJumpTurnKey(hit.turnKey);
       setChatSearchJumpNonce((n) => n + 1);
     },
-    [chatSearchResults, historicalWindowMessages]
+    [chatSearchResults, historicalWindowMessages, localChatRoomKey]
   );
 
   const handleStepSearchResult = useCallback(
@@ -12277,9 +12633,7 @@ export default function TransactStudio({
             viewingHistoricalWindow={Boolean(historicalWindowMessages)}
             onReturnToLatest={handleReturnToLatestFromStage}
             onCancelLiveTurn={stableCancelLiveTurn}
-            onDispatchPrompt={(prompt) => {
-              void sendVoiceOrChatPrompt(prompt);
-            }}
+            onNftArtworkSelectionChange={handleNftArtworkSelectionChange}
             renderTurnReceipts={renderTurnReceiptsCallback}
             renderActiveOverlayCards={renderActiveOverlayCardsCallback}
             />

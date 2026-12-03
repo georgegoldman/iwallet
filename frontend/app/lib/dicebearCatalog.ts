@@ -1,5 +1,22 @@
+import { normalizeBackendOrigin } from './backendUrl';
+
 export const DICEBEAR_API_VERSION = '11.x';
 export const DICEBEAR_BASE_URL = `https://api.dicebear.com/${DICEBEAR_API_VERSION}`;
+
+function resolveDiceBearPreviewBaseUrl(): string {
+  const envOrigin = normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL || '');
+  if (envOrigin) {
+    return `${envOrigin.replace(/\/$/, '')}/api/nft-studio/art/dicebear`;
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return `${window.location.protocol}//${host}:3001/api/nft-studio/art/dicebear`;
+    }
+    return '/api/nft-studio/art/dicebear';
+  }
+  return DICEBEAR_BASE_URL;
+}
 
 export type DiceBearFormat = 'svg' | 'png';
 export type DiceBearBackgroundFill = 'solid' | 'linear' | 'radial';
@@ -135,6 +152,8 @@ export interface UploadedArtAssetClient {
 
 export interface NftArtworkSelection {
   mode: 'dicebear' | 'upload';
+  collectionName?: string;
+  templateKind?: NftTemplateKindClient;
   dicebearStyle: DiceBearStyleSlug;
   dicebearCategory: DiceBearCategoryId;
   dicebearSeedPrefix: string;
@@ -144,6 +163,20 @@ export interface NftArtworkSelection {
   dicebearAnimated: boolean;
   previewUrls: string[];
   uploadedAssets: UploadedArtAssetClient[];
+}
+
+export interface SelectedNftArtworkClient {
+  mode: 'dicebear' | 'upload';
+  collectionName?: string | null;
+  templateKind?: string | null;
+  dicebearStyle?: string | null;
+  dicebearCategory?: string | null;
+  dicebearSeedPrefix?: string | null;
+  dicebearPaletteId?: string | null;
+  dicebearBackground?: string | null;
+  dicebearFormat?: DiceBearFormat | null;
+  dicebearAnimated?: boolean;
+  customImageUrls?: string[];
 }
 
 export interface NftArtStudioPayloadClient {
@@ -451,7 +484,9 @@ export function buildDiceBearUrlClient(opts: {
       .map((h) => h.trim().replace(/^#/, ''))
       .filter((h) => /^[0-9a-fA-F]{6}$/.test(h));
     if (cleanHex.length > 0) {
-      params.set('backgroundColor', cleanHex.join(','));
+      for (const hex of cleanHex) {
+        params.append('backgroundColor', hex);
+      }
       if (cleanHex.length >= 2 && (bgFill === 'linear' || bgFill === 'radial')) {
         params.set('backgroundColorFill', bgFill);
       }
@@ -460,7 +495,7 @@ export function buildDiceBearUrlClient(opts: {
   if (format === 'svg' && styleDesc.animated && opts.animated !== false) {
     params.set('animation', 'true');
   }
-  return `${DICEBEAR_BASE_URL}/${opts.style}/${format}?${params.toString()}`;
+  return `${resolveDiceBearPreviewBaseUrl()}/${opts.style}/${format}?${params.toString()}`;
 }
 
 export function buildDiceBearEditionBatchClient(opts: {

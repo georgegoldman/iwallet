@@ -41,6 +41,7 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
   private readonly stream$ = new Subject<StreamEnvelope>();
   private streamSub: Subscription | null = null;
   private vaultUnsub: (() => void) | null = null;
+  private isTestInstance = false;
 
   constructor(
     private readonly store: SupabaseChatDagStore,
@@ -55,15 +56,23 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
     store: ChatDagStorePort,
     indexer: ChatSearchIndexerService
   ): ChatEventStreamService {
-    return new ChatEventStreamService(
+    const svc = new ChatEventStreamService(
       store as unknown as SupabaseChatDagStore,
       indexer,
       undefined,
       undefined
     );
+    svc.isTestInstance = true;
+    return svc;
+  }
+
+  private isSupabasePipelineEnabled(): boolean {
+    if (this.isTestInstance) return true;
+    return (process.env.CHAT_DAG_SUPABASE_ENABLED || 'false').trim().toLowerCase() === 'true';
   }
 
   onModuleInit(): void {
+    if (!this.isSupabasePipelineEnabled()) return;
     if (this.vaultListener && !this.vaultUnsub) {
       this.vaultUnsub = this.vaultListener.subscribe((evt) => {
         void this.handleVaultSystemEvent(evt);
@@ -119,12 +128,14 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
 
   /** Non-blocking fire-and-forget stream ingress (used on hot API/WS paths). */
   emit(event: ChatIngestionEvent): void {
+    if (!this.isSupabasePipelineEnabled()) return;
     if (!event.roomKey || !event.roomKey.trim()) return;
     this.stream$.next({ event });
   }
 
   /** Awaits DAG persistence + queue outbox commit (used by backfill & deterministic tests). */
   emitAndWait(event: ChatIngestionEvent): Promise<IngestDagNodeResult[]> {
+    if (!this.isSupabasePipelineEnabled()) return Promise.resolve([]);
     if (!event.roomKey || !event.roomKey.trim()) return Promise.resolve([]);
     return new Promise((resolve, reject) => {
       this.stream$.next({ event, resolve, reject });
@@ -346,6 +357,7 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
       if (res.queued) anyQueued = true;
     } else if (event.type === 'CLIENT_MESSAGES_SYNCED') {
       let prevNodeId: string | undefined;
+      const legacyOccurrenceCounter = new Map<string, number>();
       for (let idx = 0; idx < event.messages.length; idx += 1) {
         const m = event.messages[idx];
         if (!m || typeof m !== 'object') continue;
@@ -363,17 +375,28 @@ export class ChatEventStreamService implements OnModuleInit, OnModuleDestroy {
         });
         const digests = extractReceiptDigests(txOnlyReceipts);
         const rawId = typeof m.id === 'string' && m.id.trim() ? m.id.trim() : '';
-        const createdAtMs =
-          typeof m.createdAtMs === 'number' && Number.isFinite(m.createdAtMs)
-            ? m.createdAtMs
-            : Date.now() - (event.messages.length - idx) * 1000;
+        const hasExplicitMs = typeof m.createdAtMs === 'number' && Number.isFinite(m.createdAtMs);
+        const createdAtMs = hasExplicitMs
+          ? (m.createdAtMs as number)
+          : Date.now() - (event.messages.length - idx) * 1000;
+        const displayTs = typeof m.timestamp === 'string' ? m.timestamp.trim() : '';
+
+        // Position-independent ordinal key for ID-less legacy messages so array window shifts
+        // NEVER mint new `legacy_*` nodes or duplicate rows in `chat_dag_nodes` / `chat_ingest_queue`.
+        let stableOrdinalKey = rawId;
+        if (!stableOrdinalKey) {
+          const baseKey = `${role}::${text}::${hasExplicitMs ? `ms:${m.createdAtMs}` : `ts:${displayTs}`}`;
+          const occ = legacyOccurrenceCounter.get(baseKey) ?? 0;
+          legacyOccurrenceCounter.set(baseKey, occ + 1);
+          stableOrdinalKey = hasExplicitMs ? `ms:${m.createdAtMs}#${occ}` : `ts:${displayTs}#${occ}`;
+        }
 
         const contentHash = computeDagContentHash({
           role,
           nodeKind,
           contentText: text,
           txDigests: digests,
-          ordinalKey: rawId || `${event.source}:${idx}`,
+          ordinalKey: stableOrdinalKey,
         });
         const nodeId = rawId || `legacy_${contentHash.slice(0, 20)}`;
 

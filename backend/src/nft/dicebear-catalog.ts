@@ -477,7 +477,9 @@ export function buildDiceBearUrl(opts: {
       .map((h) => h.trim().replace(/^#/, ''))
       .filter((h) => /^[0-9a-fA-F]{6}$/.test(h));
     if (cleanHexList.length > 0) {
-      params.set('backgroundColor', cleanHexList.join(','));
+      for (const hex of cleanHexList) {
+        params.append('backgroundColor', hex);
+      }
       if (cleanHexList.length >= 2 && (bgFill === 'linear' || bgFill === 'radial')) {
         params.set('backgroundColorFill', bgFill);
       }

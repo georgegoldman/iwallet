@@ -274,6 +274,7 @@ export class SpecialistRegistry {
         history: ctx.history,
         pendingConfirmation: ctx.pendingConfirmation ?? undefined,
         activeHistoryContext: ctx.activeHistoryContext ?? undefined,
+        selectedNftArtwork: ctx.selectedNftArtwork ?? undefined,
         sharedMemory: ctx.slice.sharedMemory,
         onMemoryAdvance: (next) => {
           advancedMemory = next;
