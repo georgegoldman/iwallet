@@ -98,10 +98,35 @@ export const MIST_PER_SUI = 1_000_000_000n;
 export const MAX_ROYALTY_BPS = 2500;
 export const MAX_BATCH_MINT = 10;
 export const MIN_PUBLISH_GAS_MIST = 110_000_000n; // 0.11 SUI realistic minimum for Move 2024 NFT package publish
-export const DEDICATED_PUBLISH_AUTO_PREFUND_MIN_VAULT_MIST = 1_200_000_000n; // 1.2 SUI minimum vault balance before auto-prefunding a 3-module publish
-export const DEDICATED_PUBLISH_FOLLOWUP_RESERVE_MIST = 35_000_000n; // 0.035 SUI reserve for Tx 2 (setup_display_v2) + Tx 3 (create_collection)
+export const DEDICATED_PUBLISH_AUTO_PREFUND_MIN_VAULT_MIST = 1_200_000_000n; // 1.2 SUI minimum vault balance before auto-prefunding a dedicated publish
+export const DEDICATED_PUBLISH_FOLLOWUP_RESERVE_MIST = 40_000_000n; // 0.04 SUI reserve for Tx 2 (setup_display_v2) + Tx 3 (create_collection) + Tx 4 (genesis Edition #1 mint)
 export const IDEAL_PUBLISH_GAS_MIST = 150_000_000n; // 0.15 SUI preferred headroom
 export const PUBLISH_GAS_HEADROOM_MIST = 5_000_000n; // 0.005 SUI safety buffer for Kiosk + boot tx
+
+/**
+ * Mysten Labs canonical `@mysten/kiosk` TransferPolicy rules packages (`kiosk_lock_rule`).
+ * Using Mysten's canonical package ensures full interoperability with Suiscan, SuiVision,
+ * TradePort, and `@mysten/kiosk` on both Sui Mainnet and Testnet.
+ */
+export const MYSTEN_KIOSK_RULES_PACKAGE_IDS = {
+  mainnet: '0x434b5bd8f6a7b05fede0ff46c6e511d71ea326ed38056e3bcd681d2d7c2a7879',
+  testnet: '0xbd8fc1947cf119350184107a3087e2dc27efefa0dd82e25a1f699069fe81a585',
+} as const;
+
+export function resolveSuiNetworkName(): 'mainnet' | 'testnet' {
+  const net = String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase();
+  return net === 'mainnet' ? 'mainnet' : 'testnet';
+}
+
+export function resolveCanonicalKioskRulesPackageId(): string {
+  const envOverride = (process.env.SUI_KIOSK_RULES_PACKAGE_ID || '').trim();
+  if (/^0x[0-9a-fA-F]{1,64}$/.test(envOverride)) return envOverride;
+  return MYSTEN_KIOSK_RULES_PACKAGE_IDS[resolveSuiNetworkName()];
+}
+
+export function getSuiscanBaseUrl(): string {
+  return `https://suiscan.xyz/${resolveSuiNetworkName()}`;
+}
 
 export function computeAdaptivePublishGasBudget(
   availableMist: bigint
@@ -149,7 +174,7 @@ export function isSchemaVersionAtLeast(
 }
 
 /**
- * Encodes an NFT artwork or website URL argument for the target Move contract ABI:
+ * Encodes an NFT artwork or website URL argument for the target Move module schema:
  * - v2.3+: `vector<u8>` passed straight into `url::new_unsafe_from_bytes(...)` (exact Sui `create-nft` standard)
  * - v2.0–v2.2: `String` (`0x1::string::String`)
  */
@@ -294,13 +319,17 @@ export function detectNftMediaMeta(
 }
 
 export function buildSuiscanCollectionUrl(nftType: string): string {
-  return `https://suiscan.xyz/testnet/collection/${encodeURIComponent(String(nftType || '').trim())}`;
+  return `${getSuiscanBaseUrl()}/collection/${encodeURIComponent(String(nftType || '').trim())}`;
+}
+
+export function buildSuiscanNewNftsUrl(): string {
+  return `${getSuiscanBaseUrl()}/nfts/new-nfts`;
 }
 
 /**
  * Registers Sui Object Display V2 (`0x2::display_registry` at shared object `0xd`) directly as
  * top-level PTB commands (`new_with_publisher` -> `set` -> `share`), matching verified
- * Suiscan-indexed Display V2 collections (`image_url` -> `{url}` for Sui `create-nft` `url: Url`).
+ * Suiscan-indexed Display V2 collections (`image_url` -> `{url}` for Sui `create-nft` `url: sui::url::Url`).
  */
 export function appendDirectDisplayV2Registration(
   tx: Transaction,
@@ -326,7 +355,6 @@ export function appendDirectDisplayV2Registration(
     ['name', '{name}'],
     ['description', '{description}'],
     ['image_url', imgTemplate],
-    ['thumbnail_url', imgTemplate],
     ...(params.collectionName?.trim()
       ? ([['collection', params.collectionName.trim()]] as Array<[string, string]>)
       : []),
@@ -356,8 +384,10 @@ export interface LaunchCollectionInput {
   name: string;
   symbol?: string;
   description?: string;
+  /** Primary collection/NFT artwork image URL (backed on-chain by `url: sui::url::Url`). */
+  url?: string;
+  /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
   imageUrl?: string;
-  bannerUrl?: string;
   projectUrl?: string;
   website?: string;
   dicebearStyle?: string;
@@ -386,6 +416,12 @@ export interface LaunchCollectionInput {
   royaltyBps?: number;
   lockInKioskDefault?: boolean;
   mutableMetadata?: boolean;
+  /**
+   * When true (default for dedicated Move package launches), automatically mints Genesis
+   * Edition #1 immediately after launch (Gas Station sponsored) so Suiscan indexes the
+   * collection on `/nfts/collections` and Edition #1 on `/nfts/new-nfts` right away.
+   */
+  autoMintGenesis?: boolean;
 }
 
 export interface PreviewContractInput extends NftTemplateCompileRequest {
@@ -411,7 +447,7 @@ export interface ExecuteNftActionInput {
   params?: Record<string, any>;
 }
 
-export interface CollectionAbi {
+export interface CollectionMoveConfig {
   packageId: string;
   moduleName: string;
   structName: string;
@@ -424,7 +460,7 @@ export interface CollectionAbi {
   schemaVersion: string;
 }
 
-export function resolveCollectionAbi(coll: NftCollectionRecord): CollectionAbi {
+export function resolveCollectionMoveConfig(coll: NftCollectionRecord): CollectionMoveConfig {
   const parts = String(coll.nft_type || '').split('::');
   const moduleName = (coll.module_name || parts[1] || 'collection').trim();
   const structName = (coll.struct_name || parts[2] || 'IWalletNft').trim();
@@ -455,8 +491,10 @@ export function resolveCollectionAbi(coll: NftCollectionRecord): CollectionAbi {
 export interface UpdateCollectionInput {
   collectionRef: string;
   description?: string;
+  /** Primary collection artwork URL (backed on-chain by `NftCollection.cover_url`). */
+  url?: string;
+  /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
   imageUrl?: string;
-  bannerUrl?: string;
   maxSupply?: number;
   mintPriceSui?: number;
   royaltyPct?: number;
@@ -469,6 +507,9 @@ export interface MintNftInput {
   collectionRef?: string;
   name?: string;
   description?: string;
+  /** Primary NFT image URL (backed on-chain by `url: sui::url::Url`). */
+  url?: string;
+  /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
   imageUrl?: string;
   dicebearStyle?: string;
   dicebearSeedPrefix?: string;
@@ -504,6 +545,9 @@ export interface ManipulateNftInput {
   nftRef: string;
   name?: string;
   description?: string;
+  /** Primary NFT image URL (backed on-chain by `url: sui::url::Url`). */
+  url?: string;
+  /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
   imageUrl?: string;
   dicebearStyle?: string;
   dicebearSeed?: string;
@@ -1613,14 +1657,15 @@ export class NftKioskService {
 
     let artworkSpec: NftArtworkSpec;
     let imageUrl: string;
+    const explicitInputUrl = (input.url || input.imageUrl || '').trim();
     if (cleanedCustomUrls.length > 0) {
-      imageUrl = (input.imageUrl || cleanedCustomUrls[0]!).trim();
+      imageUrl = (explicitInputUrl || cleanedCustomUrls[0]!).trim();
       artworkSpec = {
         source: 'uploaded',
         customImageUrls: cleanedCustomUrls,
       };
-    } else if (input.imageUrl?.trim() && !requestedDicebearStyle && !hasExpressionAnim) {
-      imageUrl = input.imageUrl.trim();
+    } else if (explicitInputUrl && !requestedDicebearStyle && !hasExpressionAnim) {
+      imageUrl = explicitInputUrl;
       artworkSpec = {
         source: 'external',
       };
@@ -1665,7 +1710,7 @@ export class NftKioskService {
         ...(resolvedExprCustomFrames ? { expressionCustomFrames: resolvedExprCustomFrames } : {}),
       };
     }
-    const bannerUrl = (input.bannerUrl || '').trim();
+    const bannerUrl = '';
 
     const [vault, cliCheck] = await Promise.all([
       this.resolveUserVault(user),
@@ -1780,7 +1825,7 @@ export class NftKioskService {
     let upgradeCapId: string | null = null;
     let deploymentMode: NftDeploymentMode = 'shared_fast';
     let contractManifest: Record<string, any> = {
-      schemaVersion: '2.4',
+      schemaVersion: '2.5',
       templateKind,
       transferable,
       customFields: [...descriptor.builtInFields, ...(input.customFields || [])],
@@ -1816,8 +1861,7 @@ export class NftKioskService {
           name: cleanName,
           symbol: cleanSymbol,
           description,
-          imageUrl,
-          bannerUrl,
+          url: imageUrl,
           projectUrl: resolvedProjectUrl,
           maxSupply,
           mintPriceMist,
@@ -1978,18 +2022,34 @@ export class NftKioskService {
               };
             }
 
-            // Tx 3 (100% Gas Station sponsored, ~0.008 SUI): attach royalty & kiosk-lock
-            // TransferPolicy rules and create the shared NftCollection + CollectionAdminCap.
+            // Tx 3 (100% Gas Station sponsored, ~0.008 SUI): attach royalty_rule (+ Mysten's
+            // canonical `@mysten/kiosk` kiosk_lock_rule when lockInKioskDefault is enabled)
+            // and create the shared NftCollection + CollectionAdminCap.
             const bootTx = new Transaction();
+            const dedicatedUsesV25 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 5);
+            const canonicalKioskRulesPkg = resolveCanonicalKioskRulesPackageId();
+            let attachedKioskLockRulePkg: string | null = null;
             if (transferable && transferPolicyId && policyCapId) {
               bootTx.moveCall({
                 target: `${packageId}::royalty_rule::add`,
                 arguments: [bootTx.object(transferPolicyId), bootTx.object(policyCapId)],
               });
-              bootTx.moveCall({
-                target: `${packageId}::kiosk_lock_rule::add`,
-                arguments: [bootTx.object(transferPolicyId), bootTx.object(policyCapId)],
-              });
+              if (dedicatedUsesV25) {
+                if (lockInKioskDefault) {
+                  bootTx.moveCall({
+                    target: `${canonicalKioskRulesPkg}::kiosk_lock_rule::add`,
+                    typeArguments: [nftType],
+                    arguments: [bootTx.object(transferPolicyId), bootTx.object(policyCapId)],
+                  });
+                  attachedKioskLockRulePkg = canonicalKioskRulesPkg;
+                }
+              } else {
+                bootTx.moveCall({
+                  target: `${packageId}::kiosk_lock_rule::add`,
+                  arguments: [bootTx.object(transferPolicyId), bootTx.object(policyCapId)],
+                });
+                attachedKioskLockRulePkg = packageId;
+              }
             }
             const dedicatedUsesV24 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 4);
             const [adminCap] = bootTx.moveCall({
@@ -2033,6 +2093,7 @@ export class NftKioskService {
             contractManifest = {
               ...contractManifest,
               bootstrapTxDigest: bootRes.digest,
+              ...(attachedKioskLockRulePkg ? { kioskLockRulePackageId: attachedKioskLockRulePkg } : {}),
             };
             lastBootErr = null;
             break;
@@ -2223,7 +2284,72 @@ export class NftKioskService {
       }),
     ]);
 
+    // Auto-mint Genesis Edition #1 for dedicated Move package launches (unless opted out) so
+    // Suiscan immediately indexes the collection on `/nfts/collections` and Edition #1 on
+    // `/nfts/new-nfts` (Suiscan never lists collections with 0 minted NFTs).
+    const shouldAutoMintGenesis =
+      (input.autoMintGenesis ?? deploymentMode === 'dedicated_contract') &&
+      (maxSupply === 0 || maxSupply >= 1);
+
+    let genesisMintResult: {
+      nft: PlatformNftRecord | null;
+      digest: string | null;
+      nftSuiscanUrl: string | null;
+      error?: string;
+    } | null = null;
+    let finalCollection = saved;
+
+    if (shouldAutoMintGenesis) {
+      try {
+        const mintedGenesis: any = await this.mintNft(user, {
+          collectionRef: saved.collection_id,
+          name: `${cleanName} #1`,
+          description,
+          url: explicitInputUrl || undefined,
+          customImageUrls: cleanedCustomUrls.length > 0 ? cleanedCustomUrls : undefined,
+          dicebearStyle: artworkSpec.dicebearStyle,
+          dicebearSeedPrefix: artworkSpec.dicebearSeedPrefix,
+          dicebearEditionSeeds:
+            Array.isArray(input.dicebearEditionSeeds) && input.dicebearEditionSeeds.length > 0
+              ? [input.dicebearEditionSeeds[0]!]
+              : undefined,
+          dicebearBackground: artworkSpec.dicebearBackground,
+          dicebearFormat: artworkSpec.dicebearFormat,
+          dicebearAnimated: artworkSpec.dicebearAnimated,
+          expressionPreset: artworkSpec.expressionPreset,
+          expressionMotion: artworkSpec.expressionMotion,
+          expressionSpeed: artworkSpec.expressionSpeed,
+          expressionCustomFrames: artworkSpec.expressionCustomFrames,
+          projectUrl: resolvedProjectUrl,
+          website: resolvedProjectUrl,
+          tier: 'Genesis',
+          quantity: 1,
+          lockInKiosk: lockInKioskDefault,
+        });
+        if (mintedGenesis?.status === 'minted') {
+          const firstGenesis = mintedGenesis.nfts?.[0] || null;
+          genesisMintResult = {
+            nft: firstGenesis,
+            digest: mintedGenesis.digest || null,
+            nftSuiscanUrl: mintedGenesis.nftSuiscanUrl || null,
+          };
+          finalCollection = {
+            ...saved,
+            minted_count: saved.minted_count + (mintedGenesis.mintedCount || 1),
+          };
+        }
+      } catch (genesisErr) {
+        const errMsg = genesisErr instanceof Error ? genesisErr.message : String(genesisErr);
+        console.warn(
+          `[NftKioskService] Genesis Edition #1 auto-mint skipped for "${cleanName}" (${saved.collection_id}): ${errMsg}`
+        );
+        genesisMintResult = { nft: null, digest: null, nftSuiscanUrl: null, error: errMsg };
+      }
+    }
+
+    const suiscanBase = getSuiscanBaseUrl();
     const collectionSuiscanUrl = buildSuiscanCollectionUrl(nftType);
+    const newNftsSuiscanUrl = buildSuiscanNewNftsUrl();
     return {
       status: 'launched' as const,
       singlePtb: deploymentMode === 'shared_fast',
@@ -2234,13 +2360,20 @@ export class NftKioskService {
       transferable,
       displayV2Registered: Boolean(contractManifest.displayV2Registered),
       website: resolvedProjectUrl,
-      collection: saved,
+      collection: finalCollection,
       kioskId: kioskIdForRecord,
       digest: execDigest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execDigest}`,
+      suiscanUrl: `${suiscanBase}/tx/${execDigest}`,
       collectionUrl: collectionSuiscanUrl,
       collectionSuiscanUrl,
-      collectionObjectUrl: `https://suiscan.xyz/testnet/object/${saved.collection_id}`,
+      newNftsSuiscanUrl,
+      collectionObjectUrl: `${suiscanBase}/object/${finalCollection.collection_id}`,
+      ...(genesisMintResult?.nft ? { genesisNft: genesisMintResult.nft } : {}),
+      ...(genesisMintResult?.digest ? { genesisMintDigest: genesisMintResult.digest } : {}),
+      ...(genesisMintResult?.nftSuiscanUrl
+        ? { genesisNftSuiscanUrl: genesisMintResult.nftSuiscanUrl }
+        : {}),
+      ...(genesisMintResult?.error ? { genesisMintError: genesisMintResult.error } : {}),
       ...gasShareFields(execGasMeta),
     };
   }
@@ -2261,8 +2394,9 @@ export class NftKioskService {
     assertCollectionOwnership(coll, vault.identityId, user);
 
     const nextDesc = input.description !== undefined ? input.description.trim() : coll.description;
-    const nextImg = input.imageUrl !== undefined ? input.imageUrl.trim() : coll.image_url;
-    const nextBanner = input.bannerUrl !== undefined ? input.bannerUrl.trim() : coll.banner_url;
+    const rawUpdateUrl = input.url !== undefined ? input.url : input.imageUrl;
+    const nextImg = rawUpdateUrl !== undefined ? rawUpdateUrl.trim() : coll.image_url;
+    const nextBanner = coll.banner_url;
     const nextMaxSupply =
       input.maxSupply !== undefined ? Math.max(0, Math.floor(Number(input.maxSupply))) : coll.max_supply;
     const nextMintPriceMist =
@@ -2285,11 +2419,11 @@ export class NftKioskService {
       input.lockInKioskDefault !== undefined ? Boolean(input.lockInKioskDefault) : coll.lock_in_kiosk_default;
     const nextPaused = input.mintPaused !== undefined ? Boolean(input.mintPaused) : coll.mint_paused;
 
-    const abi = resolveCollectionAbi(coll);
-    const usesV24 = isSchemaVersionAtLeast(abi.schemaVersion, 2, 4);
+    const moveCfg = resolveCollectionMoveConfig(coll);
+    const usesV24 = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 4);
     const tx = new Transaction();
     tx.moveCall({
-      target: `${abi.packageId}::${abi.moduleName}::update_collection`,
+      target: `${moveCfg.packageId}::${moveCfg.moduleName}::update_collection`,
       arguments: usesV24
         ? [
             tx.object(coll.collection_id),
@@ -2355,7 +2489,7 @@ export class NftKioskService {
       status: 'updated',
       collection: updated || coll,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
       ...gasShareFields(execRes.gasMeta),
     };
   }
@@ -2498,7 +2632,7 @@ export class NftKioskService {
       recipientLabel = resolved.label;
     }
 
-    const abi = resolveCollectionAbi(coll);
+    const moveCfg = resolveCollectionMoveConfig(coll);
     const collArtSpec = (coll.contract_manifest_json?.artworkSpec || {}) as Partial<NftArtworkSpec>;
     const inputCustomUrls = Array.isArray(input.customImageUrls)
       ? input.customImageUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
@@ -2512,7 +2646,7 @@ export class NftKioskService {
     const resolvedDicebearStyle =
       explicitDicebearStyle ||
       inheritedDicebearStyle ||
-      recommendDiceBearStylesForTemplate(abi.templateKind)[0] ||
+      recommendDiceBearStylesForTemplate(moveCfg.templateKind)[0] ||
       'adventurer';
     const resolvedFormat: DiceBearFormat =
       input.dicebearFormat === 'png'
@@ -2589,8 +2723,9 @@ export class NftKioskService {
             : (editionNum - 1) % effectiveCustomUrls.length;
         return effectiveCustomUrls[pickIdx]!;
       }
-      if (input.imageUrl?.trim() && !explicitDicebearStyle && !hasExpressionAnim && pickedEditionSeeds.length === 0) {
-        return input.imageUrl.trim();
+      const explicitMintUrl = (input.url || input.imageUrl || '').trim();
+      if (explicitMintUrl && !explicitDicebearStyle && !hasExpressionAnim && pickedEditionSeeds.length === 0) {
+        return explicitMintUrl;
       }
       const editionSeed =
         pickedEditionSeeds.length > 0
@@ -2623,17 +2758,17 @@ export class NftKioskService {
     // creator royalties and index cleanly on Suiscan Collections & NFTs) while respecting
     // explicit `lockInKiosk: false` or `placeInKiosk: true` overrides.
     const shouldLockInKiosk =
-      abi.transferable &&
+      moveCfg.transferable &&
       !recipientAddr &&
       !input.placeInKiosk &&
       (input.lockInKiosk !== undefined
         ? Boolean(input.lockInKiosk)
         : Boolean(coll.lock_in_kiosk_default));
     const shouldPlaceInKiosk =
-      abi.transferable && !recipientAddr && !shouldLockInKiosk && Boolean(input.placeInKiosk);
-    const isModernSchema = isSchemaVersionAtLeast(abi.schemaVersion, 2, 1);
-    const isV23OrNewer = isSchemaVersionAtLeast(abi.schemaVersion, 2, 3);
-    const hasWebsiteField = isSchemaVersionAtLeast(abi.schemaVersion, 2, 4);
+      moveCfg.transferable && !recipientAddr && !shouldLockInKiosk && Boolean(input.placeInKiosk);
+    const isModernSchema = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 1);
+    const isV23OrNewer = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 3);
+    const hasWebsiteField = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 4);
     const isLegacyV20 = !isModernSchema;
     const supportsMoveNativeMint = Boolean(
       isModernSchema && coll.contract_manifest_json?.supportsMoveNativeMint === true
@@ -2643,12 +2778,12 @@ export class NftKioskService {
     // Ensure Sui Display V2 (`0xd`) is committed in an earlier transaction BEFORE the first mint
     // via direct `0x2::display_registry` PTB commands so Suiscan classifies the type as `"NFT"`.
     let needsDisplayV2Registration = Boolean(
-      abi.deploymentMode === 'dedicated_contract' &&
+      moveCfg.deploymentMode === 'dedicated_contract' &&
         coll.publisher_id &&
         coll.contract_manifest_json?.displayV2Registered === false
     );
     if (needsDisplayV2Registration && coll.publisher_id) {
-      const displayImgField: 'url' | 'image_url' = isSchemaVersionAtLeast(abi.schemaVersion, 2, 2)
+      const displayImgField: 'url' | 'image_url' = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 2)
         ? 'url'
         : 'image_url';
       const resolvedDisplayProjectUrl = resolveDefaultNftProjectUrl(
@@ -2657,12 +2792,12 @@ export class NftKioskService {
       const appendDisplaySetup = (targetTx: Transaction) => {
         if (hasWebsiteField) {
           targetTx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::setup_display_v2`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::setup_display_v2`,
             arguments: [targetTx.object('0xd'), targetTx.object(coll.publisher_id!)],
           });
         } else {
           appendDirectDisplayV2Registration(targetTx, {
-            nftType: abi.nftType,
+            nftType: moveCfg.nftType,
             publisherId: coll.publisher_id!,
             ownerAddress: gasStationAddress,
             imageFieldName: displayImgField,
@@ -2736,14 +2871,14 @@ export class NftKioskService {
       mintedNames.push(itemName);
       mintedImageUrls.push(editionImgUrl);
 
-      const urlArg = encodeMoveUrlArg(tx, editionImgUrl, abi.schemaVersion);
-      const websiteArgs = hasWebsiteField ? [encodeMoveUrlArg(tx, projUrl, abi.schemaVersion)] : [];
+      const urlArg = encodeMoveUrlArg(tx, editionImgUrl, moveCfg.schemaVersion);
+      const websiteArgs = hasWebsiteField ? [encodeMoveUrlArg(tx, projUrl, moveCfg.schemaVersion)] : [];
 
-      if (!abi.transferable && abi.deploymentMode === 'dedicated_contract') {
+      if (!moveCfg.transferable && moveCfg.deploymentMode === 'dedicated_contract') {
         if (!isCreator) {
           if (!isV23OrNewer) {
             throw new Error(
-              `Soulbound collection "${coll.name}" was deployed on schema v${abi.schemaVersion} and only supports creator issuance. Launch a fresh v2.4 soulbound collection to enable public community minting.`
+              `Soulbound collection "${coll.name}" was deployed on schema v${moveCfg.schemaVersion} and only supports creator issuance. Launch a fresh v2.5 soulbound collection to enable public community minting.`
             );
           }
           const payCoin =
@@ -2755,7 +2890,7 @@ export class NftKioskService {
                   arguments: [],
                 });
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::mint_public_soulbound`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_public_soulbound`,
             arguments: [
               tx.object(coll.collection_id),
               tx.pure.address(recipientAddr || vault.identityId),
@@ -2775,7 +2910,7 @@ export class NftKioskService {
           continue;
         }
         tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_soulbound_to`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_soulbound_to`,
           arguments: isModernSchema
             ? [
                 tx.object(coll.collection_id),
@@ -2808,9 +2943,9 @@ export class NftKioskService {
         continue;
       }
 
-      if (isCreator && supportsMoveNativeMint && abi.transferable && shouldLockInKiosk) {
+      if (isCreator && supportsMoveNativeMint && moveCfg.transferable && shouldLockInKiosk) {
         tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_to_kiosk`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_to_kiosk`,
           arguments: [
             tx.object(coll.collection_id),
             tx.object(coll.admin_cap_id),
@@ -2832,9 +2967,9 @@ export class NftKioskService {
         continue;
       }
 
-      if (isCreator && supportsMoveNativeMint && abi.transferable && !shouldPlaceInKiosk) {
+      if (isCreator && supportsMoveNativeMint && moveCfg.transferable && !shouldPlaceInKiosk) {
         tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_to_address`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_to_address`,
           arguments: [
             tx.object(coll.collection_id),
             tx.object(coll.admin_cap_id),
@@ -2858,7 +2993,7 @@ export class NftKioskService {
         !isCreator &&
         isV23OrNewer &&
         supportsMoveNativeMint &&
-        abi.transferable &&
+        moveCfg.transferable &&
         shouldLockInKiosk
       ) {
         const payCoin =
@@ -2870,7 +3005,7 @@ export class NftKioskService {
                 arguments: [],
               });
         tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_public_to_kiosk`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_public_to_kiosk`,
           arguments: [
             tx.object(coll.collection_id),
             tx.object(kioskRes.kiosk.kiosk_id),
@@ -2896,7 +3031,7 @@ export class NftKioskService {
         !isCreator &&
         isV23OrNewer &&
         supportsMoveNativeMint &&
-        abi.transferable &&
+        moveCfg.transferable &&
         !shouldPlaceInKiosk
       ) {
         const payCoin =
@@ -2908,7 +3043,7 @@ export class NftKioskService {
                 arguments: [],
               });
         tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_public_to_address`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_public_to_address`,
           arguments: [
             tx.object(coll.collection_id),
             tx.pure.address(recipientAddr || gasStationAddress),
@@ -2931,7 +3066,7 @@ export class NftKioskService {
       let nftArg: any;
       if (isCreator) {
         [nftArg] = tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_nft`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_nft`,
           arguments: isModernSchema
             ? [
                 tx.object(coll.collection_id),
@@ -2969,7 +3104,7 @@ export class NftKioskService {
                 arguments: [],
               });
         [nftArg] = tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::mint_public`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_public`,
           arguments: isModernSchema
             ? [
                 tx.object(coll.collection_id),
@@ -3002,7 +3137,7 @@ export class NftKioskService {
       if (shouldLockInKiosk) {
         tx.moveCall({
           target: '0x2::kiosk::lock',
-          typeArguments: [abi.nftType],
+          typeArguments: [moveCfg.nftType],
           arguments: [
             tx.object(kioskRes.kiosk.kiosk_id),
             tx.object(kioskRes.kiosk.kiosk_cap_id),
@@ -3013,7 +3148,7 @@ export class NftKioskService {
       } else if (shouldPlaceInKiosk) {
         tx.moveCall({
           target: '0x2::kiosk::place',
-          typeArguments: [abi.nftType],
+          typeArguments: [moveCfg.nftType],
           arguments: [
             tx.object(kioskRes.kiosk.kiosk_id),
             tx.object(kioskRes.kiosk.kiosk_cap_id),
@@ -3048,8 +3183,8 @@ export class NftKioskService {
 
     const createdNfts = execRes.createdObjects.filter(
       (o) =>
-        o.objectType === abi.nftType ||
-        o.objectType.endsWith(`::${abi.moduleName}::${abi.structName}`) ||
+        o.objectType === moveCfg.nftType ||
+        o.objectType.endsWith(`::${moveCfg.moduleName}::${moveCfg.structName}`) ||
         o.objectType.includes('::collection::IWalletNft')
     );
 
@@ -3071,7 +3206,7 @@ export class NftKioskService {
       const saved = await upsertPlatformNftInDb({
         nftId: obj.objectId,
         collectionId: coll.collection_id,
-        nftType: abi.nftType,
+        nftType: moveCfg.nftType,
         ownerIdentityId: recipientAddr || vault.identityId,
         ownerAddress: recipientAddr || vault.ownerAddress,
         ownerGmail: recipientAddr ? null : vault.gmail,
@@ -3086,7 +3221,7 @@ export class NftKioskService {
         attributes: attrs,
         accessories: [],
         metadataFrozen: !coll.mutable_metadata,
-        templateKind: abi.templateKind,
+        templateKind: moveCfg.templateKind,
         customState: initialCustomState,
         lastTxDigest: execRes.digest,
       });
@@ -3143,7 +3278,8 @@ export class NftKioskService {
       }),
     ]);
 
-    const collectionSuiscanUrl = buildSuiscanCollectionUrl(abi.nftType);
+    const suiscanBase = getSuiscanBaseUrl();
+    const collectionSuiscanUrl = buildSuiscanCollectionUrl(moveCfg.nftType);
     const firstNftId = savedNfts[0]?.nft_id || null;
     return {
       status: 'minted',
@@ -3153,7 +3289,7 @@ export class NftKioskService {
         collectionId: coll.collection_id,
         name: coll.name,
         symbol: coll.symbol,
-        nftType: abi.nftType,
+        nftType: moveCfg.nftType,
         royaltyBps: coll.royalty_bps,
         collectionSuiscanUrl,
       },
@@ -3163,16 +3299,17 @@ export class NftKioskService {
       mintedCount: savedNfts.length,
       nfts: savedNfts,
       nftId: firstNftId,
-      nftType: abi.nftType,
+      nftType: moveCfg.nftType,
       website: projUrl,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${suiscanBase}/tx/${execRes.digest}`,
       collectionSuiscanUrl,
-      ...(firstNftId ? { nftSuiscanUrl: `https://suiscan.xyz/testnet/object/${firstNftId}` } : {}),
+      newNftsSuiscanUrl: buildSuiscanNewNftsUrl(),
+      ...(firstNftId ? { nftSuiscanUrl: `${suiscanBase}/object/${firstNftId}` } : {}),
       ...(needsDisplayV2Registration ? { displayV2RegisteredNow: true } : {}),
       ...(isLegacyV20
         ? {
-            legacyCollectionWarning: `Collection "${coll.name}" uses an immutable legacy v2.0 package (${abi.packageId}) deployed before the Sui create-nft url:Url + website:Url + Display V2 fix. Launch a fresh v2.4 collection for full Suiscan NFT card and image rendering.`,
+            legacyCollectionWarning: `Collection "${coll.name}" uses an immutable legacy v2.0 package (${moveCfg.packageId}) deployed before the Sui Mainnet Display V2 & modular Move standard. Launch a fresh v2.5 collection for full Suiscan NFT indexing.`,
           }
         : {}),
       ...gasShareFields(execRes.gasMeta),
@@ -3211,7 +3348,7 @@ export class NftKioskService {
     const enrichedNfts = nfts.map((n) => ({
       ...n,
       website: resolveDefaultNftProjectUrl(n.project_url),
-      suiscanUrl: `https://suiscan.xyz/testnet/object/${n.nft_id}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/object/${n.nft_id}`,
       collectionSuiscanUrl: buildSuiscanCollectionUrl(n.nft_type),
       listedPriceSui: n.listed_price_mist ? mistToSuiNumber(n.listed_price_mist) : null,
       listedPriceUsd:
@@ -3232,7 +3369,7 @@ export class NftKioskService {
             profitsSui: mistToSuiNumber(kioskProfitsMist),
             profitsUsd:
               suiPriceUsd > 0 ? Number((mistToSuiNumber(kioskProfitsMist) * suiPriceUsd).toFixed(2)) : 0,
-            suiscanUrl: `https://suiscan.xyz/testnet/object/${kiosk.kiosk_id}`,
+            suiscanUrl: `${getSuiscanBaseUrl()}/object/${kiosk.kiosk_id}`,
           }
         : null,
       counts: {
@@ -3285,7 +3422,7 @@ export class NftKioskService {
     const enrichedCollections = allCollections
       .filter((c) => /^0x[0-9a-fA-F]{40,}$/.test(String(c.collection_id || '').trim()))
       .map((c) => {
-        const abi = resolveCollectionAbi(c);
+        const moveCfg = resolveCollectionMoveConfig(c);
         const creatorInfo =
           userHandleByIdentity.get(String(c.creator_identity_id || '').toLowerCase()) ||
           userHandleByIdentity.get(String(c.creator_address || '').toLowerCase()) ||
@@ -3297,11 +3434,11 @@ export class NftKioskService {
         const mintPriceSui = mistToSuiNumber(c.mint_price_mist);
         return {
           ...c,
-          templateKind: abi.templateKind,
-          transferable: abi.transferable,
-          deploymentMode: abi.deploymentMode,
-          schemaVersion: abi.schemaVersion,
-          isLegacyV20: abi.schemaVersion === '2.0',
+          templateKind: moveCfg.templateKind,
+          transferable: moveCfg.transferable,
+          deploymentMode: moveCfg.deploymentMode,
+          schemaVersion: moveCfg.schemaVersion,
+          isLegacyV20: moveCfg.schemaVersion === '2.0',
           creatorHandle: creatorInfo?.handle || null,
           creatorDomain: creatorInfo?.domain || null,
           mintPriceSui,
@@ -3312,7 +3449,7 @@ export class NftKioskService {
           publicMintOpen: !c.mint_paused && !soldOut,
           artworkSpec: (c.contract_manifest_json?.artworkSpec || null) as Partial<NftArtworkSpec> | null,
           website: resolveDefaultNftProjectUrl(c.contract_manifest_json?.projectUrl),
-          collectionSuiscanUrl: buildSuiscanCollectionUrl(abi.nftType),
+          collectionSuiscanUrl: buildSuiscanCollectionUrl(moveCfg.nftType),
         };
       })
       .filter((c) => {
@@ -3382,7 +3519,7 @@ export class NftKioskService {
       throw new Error(`NFT "${nft.name}" is currently listed for sale. Delist it first.`);
     }
     const parentColl = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-    if (parentColl && !resolveCollectionAbi(parentColl).transferable) {
+    if (parentColl && !resolveCollectionMoveConfig(parentColl).transferable) {
       throw new Error(
         `SOULBOUND_NON_TRANSFERABLE: "${nft.name}" is a non-transferable soulbound credential and cannot be placed or locked in a Sui Kiosk.`
       );
@@ -3534,7 +3671,7 @@ export class NftKioskService {
       nft: updated || nft,
       kioskId: kiosk.kiosk_id,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -3568,12 +3705,13 @@ export class NftKioskService {
     if (!coll) {
       throw new Error(`Parent collection (${nft.collection_id}) was not found.`);
     }
-    const abi = resolveCollectionAbi(coll);
+    const moveCfg = resolveCollectionMoveConfig(coll);
 
     const normalizedMutDicebearStyle = normalizeDiceBearStyle(input.dicebearStyle);
+    const rawMutUrl = input.url !== undefined ? input.url : input.imageUrl;
     const resolvedMutImageUrl =
-      input.imageUrl !== undefined
-        ? input.imageUrl.trim()
+      rawMutUrl !== undefined
+        ? rawMutUrl.trim()
         : normalizedMutDicebearStyle
           ? buildDiceBearUrl({
               style: normalizedMutDicebearStyle,
@@ -3649,13 +3787,13 @@ export class NftKioskService {
       input.tier !== undefined
     ) {
       tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::mutate_metadata`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::mutate_metadata`,
         arguments: [
           nftMutArg,
           tx.object(coll.collection_id),
           tx.pure.string(nextName),
           tx.pure.string(nextDesc),
-          encodeMoveUrlArg(tx, nextImg, abi.schemaVersion),
+          encodeMoveUrlArg(tx, nextImg, moveCfg.schemaVersion),
           tx.pure.string(nextTier),
         ],
       });
@@ -3666,7 +3804,7 @@ export class NftKioskService {
     const attrsToSet = normalizeAttributesMap(input.setAttributes);
     for (const [k, v] of Object.entries(attrsToSet)) {
       tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::set_attribute`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::set_attribute`,
         arguments: [
           nftMutArg,
           tx.object(coll.collection_id),
@@ -3683,7 +3821,7 @@ export class NftKioskService {
         const k = String(rawKey || '').trim();
         if (!k) continue;
         tx.moveCall({
-          target: `${abi.packageId}::${abi.moduleName}::remove_attribute`,
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::remove_attribute`,
           arguments: [nftMutArg, tx.object(coll.collection_id), tx.pure.string(k)],
         });
         delete nextAttrs[k];
@@ -3701,7 +3839,7 @@ export class NftKioskService {
       const accImg = (input.attachAccessory.imageUrl || '').trim();
       const accBonus = (input.attachAccessory.bonus || '').trim();
       tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::attach_accessory`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::attach_accessory`,
         arguments: [
           nftMutArg,
           tx.object(coll.collection_id),
@@ -3721,11 +3859,11 @@ export class NftKioskService {
     if (input.detachAccessorySlot?.trim()) {
       const slot = input.detachAccessorySlot.trim();
       const [detached] = tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::detach_accessory`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::detach_accessory`,
         arguments: [nftMutArg, tx.object(coll.collection_id), tx.pure.string(slot)],
       });
       tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::burn_accessory`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::burn_accessory`,
         arguments: [detached],
       });
       nextAccessories = nextAccessories.filter((a) => a.slot.toLowerCase() !== slot.toLowerCase());
@@ -3735,7 +3873,7 @@ export class NftKioskService {
     let nextFrozen = nft.metadata_frozen;
     if (input.freezeMetadata) {
       tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::freeze_metadata`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::freeze_metadata`,
         arguments: [nftMutArg],
       });
       nextFrozen = true;
@@ -3794,7 +3932,7 @@ export class NftKioskService {
       changes,
       nft: updated || nft,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -3816,7 +3954,7 @@ export class NftKioskService {
     if (!coll) {
       throw new Error(`Parent collection for NFT "${nft.name}" was not found.`);
     }
-    const abi = resolveCollectionAbi(coll);
+    const moveCfg = resolveCollectionMoveConfig(coll);
     const params = input.params || {};
 
     const adminActions = new Set([
@@ -3855,7 +3993,7 @@ export class NftKioskService {
       }
       [nftMutArg] = tx.moveCall({
         target: '0x2::kiosk::borrow_mut',
-        typeArguments: [abi.nftType],
+        typeArguments: [moveCfg.nftType],
         arguments: [
           tx.object(kioskRecord.kiosk_id),
           tx.object(kioskRecord.kiosk_cap_id),
@@ -3869,12 +4007,12 @@ export class NftKioskService {
     const nextState: Record<string, any> = { ...(nft.custom_state_json || {}) };
     const nextAttrs: Record<string, string> = { ...(nft.attributes_json || {}) };
     let summaryDetail = '';
-    const isDedicated = abi.deploymentMode === 'dedicated_contract';
+    const isDedicated = moveCfg.deploymentMode === 'dedicated_contract';
     const nowMs = BigInt(Math.floor(Number(params.timestampMs || Date.now())));
 
     const setAttrFallback = (k: string, v: string) => {
       tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::set_attribute`,
+        target: `${moveCfg.packageId}::${moveCfg.moduleName}::set_attribute`,
         arguments: [nftMutArg, tx.object(coll.collection_id), tx.pure.string(k), tx.pure.string(v)],
       });
       nextAttrs[k] = v;
@@ -3882,9 +4020,9 @@ export class NftKioskService {
 
     switch (input.action) {
       case 'check_in_ticket': {
-        if (isDedicated && abi.templateKind === 'event_ticket') {
+        if (isDedicated && moveCfg.templateKind === 'event_ticket') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::check_in_ticket`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::check_in_ticket`,
             arguments: [nftMutArg, tx.object(coll.collection_id), tx.object(coll.admin_cap_id), tx.pure.u64(nowMs)],
           });
         } else {
@@ -3896,9 +4034,9 @@ export class NftKioskService {
         break;
       }
       case 'redeem_ticket': {
-        if (isDedicated && abi.templateKind === 'event_ticket') {
+        if (isDedicated && moveCfg.templateKind === 'event_ticket') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::redeem_ticket`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::redeem_ticket`,
             arguments: [nftMutArg, tx.object(coll.collection_id), tx.object(coll.admin_cap_id), tx.pure.u64(nowMs)],
           });
         } else {
@@ -3912,9 +4050,9 @@ export class NftKioskService {
       case 'update_seat': {
         const sec = String(params.seatSection || params.seat_section || 'VIP').trim();
         const num = String(params.seatNumber || params.seat_number || '1').trim();
-        if (isDedicated && abi.templateKind === 'event_ticket') {
+        if (isDedicated && moveCfg.templateKind === 'event_ticket') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::update_seat`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::update_seat`,
             arguments: [
               nftMutArg,
               tx.object(coll.collection_id),
@@ -3936,9 +4074,9 @@ export class NftKioskService {
         const expMs = BigInt(
           Math.floor(Number(params.newExpiresAtMs || params.expiresAtMs || Date.now() + 30 * 86_400_000))
         );
-        if (isDedicated && abi.templateKind === 'membership_pass') {
+        if (isDedicated && moveCfg.templateKind === 'membership_pass') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::renew_pass`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::renew_pass`,
             arguments: [nftMutArg, tx.object(coll.collection_id), tx.object(coll.admin_cap_id), tx.pure.u64(expMs)],
           });
         } else {
@@ -3952,9 +4090,9 @@ export class NftKioskService {
       case 'upgrade_tier': {
         const newTier = String(params.newTier || params.tier || 'VIP').trim();
         const newPerks = String(params.newPerks || params.perks || `${newTier} Perks`).trim();
-        if (isDedicated && abi.templateKind === 'membership_pass') {
+        if (isDedicated && moveCfg.templateKind === 'membership_pass') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::upgrade_tier`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::upgrade_tier`,
             arguments: [
               nftMutArg,
               tx.object(coll.collection_id),
@@ -3974,9 +4112,9 @@ export class NftKioskService {
       }
       case 'award_points': {
         const delta = Math.max(1, Math.floor(Number(params.pointsDelta || params.points || 10)));
-        if (isDedicated && abi.templateKind === 'membership_pass') {
+        if (isDedicated && moveCfg.templateKind === 'membership_pass') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::award_points`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::award_points`,
             arguments: [
               nftMutArg,
               tx.object(coll.collection_id),
@@ -3993,9 +4131,9 @@ export class NftKioskService {
       }
       case 'set_pass_active': {
         const active = params.active !== false;
-        if (isDedicated && abi.templateKind === 'membership_pass') {
+        if (isDedicated && moveCfg.templateKind === 'membership_pass') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::set_pass_active`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::set_pass_active`,
             arguments: [nftMutArg, tx.object(coll.collection_id), tx.object(coll.admin_cap_id), tx.pure.bool(active)],
           });
         } else {
@@ -4008,9 +4146,9 @@ export class NftKioskService {
       case 'level_up': {
         const levelsGained = Math.max(1, Math.floor(Number(params.levelsGained || 1)));
         const powerGain = Math.max(0, Math.floor(Number(params.powerGain ?? 15)));
-        if (isDedicated && abi.templateKind === 'gaming_asset') {
+        if (isDedicated && moveCfg.templateKind === 'gaming_asset') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::level_up`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::level_up`,
             arguments: [
               nftMutArg,
               tx.object(coll.collection_id),
@@ -4029,9 +4167,9 @@ export class NftKioskService {
       }
       case 'grant_xp': {
         const xp = Math.max(1, Math.floor(Number(params.xpAmount || params.xp || 50)));
-        if (isDedicated && abi.templateKind === 'gaming_asset') {
+        if (isDedicated && moveCfg.templateKind === 'gaming_asset') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::grant_xp`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::grant_xp`,
             arguments: [nftMutArg, tx.object(coll.collection_id), tx.pure.u64(BigInt(xp))],
           });
         } else {
@@ -4045,9 +4183,9 @@ export class NftKioskService {
         const power = Math.max(0, Math.floor(Number(params.power ?? nextState.power ?? 100)));
         const rarity = String(params.rarity || nextState.rarity || 'Rare').trim();
         const className = String(params.className || params.class_name || nextState.class_name || 'Adventurer').trim();
-        if (isDedicated && abi.templateKind === 'gaming_asset') {
+        if (isDedicated && moveCfg.templateKind === 'gaming_asset') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::update_combat_stats`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::update_combat_stats`,
             arguments: [
               nftMutArg,
               tx.object(coll.collection_id),
@@ -4069,9 +4207,9 @@ export class NftKioskService {
       }
       case 'revoke_credential': {
         const reason = String(params.reason || 'Revoked by issuer').trim();
-        if (isDedicated && abi.templateKind === 'soulbound_badge') {
+        if (isDedicated && moveCfg.templateKind === 'soulbound_badge') {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::revoke_credential`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::revoke_credential`,
             arguments: [nftMutArg, tx.object(coll.collection_id), tx.object(coll.admin_cap_id), tx.pure.string(reason)],
           });
         } else {
@@ -4093,8 +4231,8 @@ export class NftKioskService {
           throw new Error('Provide at least one field in params.fields to update.');
         }
         for (const [k, rawVal] of entries) {
-          const cfSpec = abi.customFields.find((f) => f.name === k && f.mutable !== false);
-          if (isDedicated && cfSpec && (abi.templateKind === 'custom' || abi.templateKind === 'collectible_pfp')) {
+          const cfSpec = moveCfg.customFields.find((f) => f.name === k && f.mutable !== false);
+          if (isDedicated && cfSpec && (moveCfg.templateKind === 'custom' || moveCfg.templateKind === 'collectible_pfp')) {
             const arg =
               cfSpec.type === 'u64'
                 ? tx.pure.u64(BigInt(Math.max(0, Math.floor(Number(rawVal || 0)))))
@@ -4104,7 +4242,7 @@ export class NftKioskService {
                     ? tx.pure.address(String(rawVal || '0x0'))
                     : tx.pure.string(String(rawVal ?? ''));
             tx.moveCall({
-              target: `${abi.packageId}::${abi.moduleName}::set_field_${k}`,
+              target: `${moveCfg.packageId}::${moveCfg.moduleName}::set_field_${k}`,
               arguments: [nftMutArg, tx.object(coll.collection_id), arg],
             });
           } else {
@@ -4121,7 +4259,7 @@ export class NftKioskService {
           typeof params.payload === 'string' ? params.payload : JSON.stringify(params.payload ?? {});
         if (isDedicated) {
           tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::emit_custom_event`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::emit_custom_event`,
             arguments: [nftMutArg, tx.pure.string(eventKind), tx.pure.string(payload)],
           });
         } else {
@@ -4186,7 +4324,7 @@ export class NftKioskService {
       customState: nextState,
       nft: updated || nft,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -4217,7 +4355,7 @@ export class NftKioskService {
     const kioskRes = await this.ensureUserKiosk(user);
     const kiosk = kioskRes.kiosk;
     const coll = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-    if (coll && !resolveCollectionAbi(coll).transferable) {
+    if (coll && !resolveCollectionMoveConfig(coll).transferable) {
       throw new Error(
         `SOULBOUND_NON_TRANSFERABLE: "${nft.name}" is a non-transferable soulbound credential and cannot be listed for sale in a Sui Kiosk.`
       );
@@ -4362,7 +4500,7 @@ export class NftKioskService {
       exclusiveBuyer: exclusiveBuyerLabel,
       purchaseCapId: purchaseCapCreated?.objectId || null,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -4452,7 +4590,7 @@ export class NftKioskService {
       nft: updated || nft,
       kioskId: kiosk.kiosk_id,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -4573,6 +4711,12 @@ export class NftKioskService {
       const lockAfterBuy = coll ? coll.lock_in_kiosk_default : false;
 
       if (coll) {
+        const collMoveCfg = resolveCollectionMoveConfig(coll);
+        const usesV25 = isSchemaVersionAtLeast(collMoveCfg.schemaVersion, 2, 5);
+        const kioskLockRulePkg = String(
+          coll.contract_manifest_json?.kioskLockRulePackageId || ''
+        ).trim();
+
         tx.moveCall({
           target: `${coll.package_id}::royalty_rule::pay`,
           arguments: [
@@ -4606,15 +4750,25 @@ export class NftKioskService {
           });
         }
 
-        tx.moveCall({
-          target: `${coll.package_id}::kiosk_lock_rule::prove`,
-          arguments: [
-            transferRequest,
-            tx.object(coll.collection_id),
-            tx.object(buyerKiosk.kiosk_id),
-            tx.object(buyerKiosk.kiosk_cap_id),
-          ],
-        });
+        if (usesV25) {
+          if (lockAfterBuy && kioskLockRulePkg) {
+            tx.moveCall({
+              target: `${kioskLockRulePkg}::kiosk_lock_rule::prove`,
+              typeArguments: [nft.nft_type],
+              arguments: [transferRequest, tx.object(buyerKiosk.kiosk_id)],
+            });
+          }
+        } else {
+          tx.moveCall({
+            target: `${coll.package_id}::kiosk_lock_rule::prove`,
+            arguments: [
+              transferRequest,
+              tx.object(coll.collection_id),
+              tx.object(buyerKiosk.kiosk_id),
+              tx.object(buyerKiosk.kiosk_cap_id),
+            ],
+          });
+        }
 
         tx.moveCall({
           target: '0x2::transfer_policy::confirm_request',
@@ -4715,7 +4869,7 @@ export class NftKioskService {
         royaltySui: mistToSuiNumber(royaltyMist),
         totalPaidSui: mistToSuiNumber(totalMist),
         digest: execRes.digest,
-        suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+        suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
       };
     });
   }
@@ -4766,12 +4920,12 @@ export class NftKioskService {
 
       for (const coll of targetCollections) {
         assertCollectionOwnership(coll, vault.identityId, user);
-        const abi = resolveCollectionAbi(coll);
+        const moveCfg = resolveCollectionMoveConfig(coll);
         const availMist = await this.readCollectionRoyaltyMist(coll.collection_id);
         const takeMist = amountMistOpt > 0n ? (amountMistOpt < availMist ? amountMistOpt : availMist) : availMist;
         if (takeMist > 0n) {
           const [royaltyCoin] = tx.moveCall({
-            target: `${abi.packageId}::${abi.moduleName}::withdraw_collection_proceeds`,
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::withdraw_collection_proceeds`,
             arguments: [
               tx.object(coll.collection_id),
               tx.object(coll.admin_cap_id),
@@ -4838,7 +4992,7 @@ export class NftKioskService {
       sources,
       depositedToIdentityId: vault.identityId,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -4869,7 +5023,7 @@ export class NftKioskService {
       throw new Error(`NFT "${nft.name}" has been burned.`);
     }
     const parentColl = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-    if (parentColl && !resolveCollectionAbi(parentColl).transferable) {
+    if (parentColl && !resolveCollectionMoveConfig(parentColl).transferable) {
       throw new Error(
         `SOULBOUND_NON_TRANSFERABLE: "${nft.name}" is a non-transferable soulbound credential and cannot be transferred.`
       );
@@ -4949,7 +5103,7 @@ export class NftKioskService {
       recipientAddress: recipient.address,
       recipientLabel: recipient.label,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 
@@ -4978,9 +5132,9 @@ export class NftKioskService {
     }
 
     const coll = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-    const abi = coll ? resolveCollectionAbi(coll) : null;
-    const pkgId = abi?.packageId || (await this.resolveProtocolConfig()).packageId;
-    const modName = abi?.moduleName || 'collection';
+    const moveCfg = coll ? resolveCollectionMoveConfig(coll) : null;
+    const pkgId = moveCfg?.packageId || (await this.resolveProtocolConfig()).packageId;
+    const modName = moveCfg?.moduleName || 'collection';
 
     const tx = new Transaction();
     let nftArg: any;
@@ -5051,7 +5205,7 @@ export class NftKioskService {
       status: 'burned',
       nft: updated || nft,
       digest: execRes.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
     };
   }
 }

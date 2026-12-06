@@ -1069,7 +1069,7 @@ public struct AccessorySlot has copy, drop, store {
     slot: String,
 }
 
-/// Shared on-chain NFT Collection registry & royalty treasury (`has key` only — never transferred).
+/// Shared on-chain NFT Collection registry & royalty treasury (key-only — never transferred).
 public struct NftCollection has key {
     id: UID,
     creator: address,

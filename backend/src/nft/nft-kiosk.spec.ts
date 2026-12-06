@@ -638,9 +638,9 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(publishShare.vaultShareMist, 1_113_000_000n);
     assert.equal(publishShare.sponsoredMist, 50_000_000n);
 
-    // 3. Rendered v2.4 contract emits ONE canonical Publisher + TransferPolicy in main::init
-    //    (never a duplicate/burned iw_launch Publisher), Sui create-nft `url: Url` + `website: Url` core fields,
-    //    `NftCollection.url: Url` (no `banner_url`), and Suiscan Display V2 keys registered directly via 0x2::display_registry PTB.
+    // 3. Rendered v2.5 mainnet-standard contract emits ONE canonical Publisher + TransferPolicy in main::init,
+    //    Sui create-nft `url: Url` + `website: Url` core fields, key-only `NftCollection` with `cover_url: String`,
+    //    isolated `accessory::NftAccessory`, NO custom `kiosk_lock_rule` module, and Display V2 `image_url` -> `{url}`.
     const rendered = renderNftContractFromTemplate({
       name: 'Car Racing Lagos',
       symbol: 'CRL',
@@ -651,7 +651,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
         name: 'Car Racing Lagos',
         symbol: 'CRL',
         description: 'Racing community drop',
-        imageUrl: 'https://api.dicebear.com/11.x/adventurer/svg?seed=crl',
+        url: 'https://api.dicebear.com/11.x/adventurer/svg?seed=crl',
         projectUrl: 'https://paywithiwallet.vercel.app/',
         maxSupply: 100,
         mintPriceMist: 0,
@@ -660,8 +660,12 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
         mutableMetadata: true,
       },
     });
-    assert.equal(rendered.manifest.schemaVersion, '2.4');
+    assert.equal(rendered.manifest.schemaVersion, '2.5');
     assert.equal(rendered.launchModuleSource, null);
+    assert.equal(rendered.kioskLockRuleSource, null);
+    assert.match(rendered.accessoryModuleSource, /public struct NftAccessory has key, store/);
+    assert.equal(rendered.mainMoveSource.includes('public struct NftAccessory '), false);
+    assert.match(rendered.mainMoveSource, /public struct NftCollection has key \{/);
     assert.match(rendered.mainMoveSource, /public struct Attribute has copy, drop, store/);
     assert.match(rendered.mainMoveSource, /token_id: u64/);
     assert.match(rendered.mainMoveSource, /url: Url/);
@@ -675,7 +679,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.match(rendered.mainMoveSource, /public fun description\(nft: &CarRacingLagosNft\): &String/);
     assert.match(rendered.mainMoveSource, /public fun url\(nft: &CarRacingLagosNft\): &Url/);
     assert.match(rendered.mainMoveSource, /public fun website\(nft: &CarRacingLagosNft\): &Url/);
-    assert.match(rendered.mainMoveSource, /public fun collection_url\(collection: &NftCollection\): &Url/);
+    assert.match(rendered.mainMoveSource, /public fun collection_url\(collection: &NftCollection\): &String/);
     assert.match(rendered.mainMoveSource, /media_type: String/);
     assert.match(rendered.mainMoveSource, /animated: bool/);
     assert.match(rendered.mainMoveSource, /animation_url: String/);
@@ -685,8 +689,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.deepEqual(rendered.manifest.displayV2Fields, [
       'name',
       'description',
-      'url',
-      'thumbnail_url',
+      'image_url',
       'collection',
       'collection_description',
       'creator',
@@ -730,7 +733,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
       .filter((c: any) => c.$kind === 'MoveCall')
       .map((c: any) => `${c.MoveCall.package}::${c.MoveCall.module}::${c.MoveCall.function}`);
     assert.ok(moveTargets.some((t) => t.endsWith('::display_registry::new_with_publisher')));
-    assert.ok(moveTargets.filter((t) => t.endsWith('::display_registry::set')).length === 9);
+    assert.ok(moveTargets.filter((t) => t.endsWith('::display_registry::set')).length === 8);
     assert.ok(moveTargets.some((t) => t.endsWith('::display_registry::share')));
     // Ensure legacy https://iwallet.sui was upgraded to https://paywithiwallet.vercel.app/ in Display V2
     const pureStrings = (dispData.inputs as any[])

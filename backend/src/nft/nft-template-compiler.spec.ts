@@ -15,6 +15,7 @@ import { NFT_TEMPLATE_KINDS } from './nft-template-registry.js';
 
 test('Move identifier & custom field validators reject reserved keywords, collisions, and injection payloads', () => {
   assert.throws(() => assertValidMoveModuleName('module'), /INVALID_MOVE_IDENTIFIER/);
+  assert.throws(() => assertValidMoveModuleName('accessory'), /INVALID_MOVE_IDENTIFIER/);
   assert.throws(() => assertValidMoveModuleName('royalty_rule'), /INVALID_MOVE_IDENTIFIER/);
   assert.throws(() => assertValidMoveModuleName('bad; abort 0;'), /INVALID_MOVE_IDENTIFIER/);
   assert.throws(() => assertValidMoveStructName('bad_lowercase', 'BAD'), /INVALID_MOVE_IDENTIFIER/);
@@ -85,12 +86,18 @@ test('Real Sui CLI compiles ALL 6 Move 2024 NFT archetypes + custom typed schema
         : {}),
     });
 
-    assert.ok(compiled.modules.length >= (compiled.transferable ? 3 : 1), `${kind} should emit compiled bytecode modules`);
+    assert.ok(compiled.modules.length >= (compiled.transferable ? 3 : 2), `${kind} should emit compiled bytecode modules`);
     assert.ok(compiled.dependencies.length >= 2, `${kind} should resolve MoveStdlib + Sui deps`);
     assert.ok(compiled.mainMoveSource.includes('display_registry::new_with_publisher'), `${kind} must use Sui 1.85 Display V2`);
     assert.equal(compiled.mainMoveSource.includes('sui::display::new_with_fields'), false, `${kind} must NEVER use deprecated Display V1`);
     assert.equal(compiled.launchModuleSource, null, `${kind} must NEVER emit a duplicate iw_launch Publisher module`);
-    assert.equal(compiled.manifest.schemaVersion, '2.4');
+    assert.equal(compiled.kioskLockRuleSource, null, `${kind} v2.5 must NEVER emit a custom kiosk_lock_rule module (uses Mysten canonical @mysten/kiosk)`);
+    assert.ok(compiled.accessoryModuleSource.includes('public struct NftAccessory has key, store'), `${kind} must isolate NftAccessory into accessory module`);
+    assert.equal(compiled.mainMoveSource.includes('public struct NftAccessory '), false, `${kind} main NFT module must not declare sibling NftAccessory key+store struct`);
+    assert.ok(compiled.mainMoveSource.includes('public struct NftCollection has key {'), `${kind} NftCollection must be key-only (no store)`);
+    assert.equal(compiled.manifest.schemaVersion, '2.5');
+    assert.ok(compiled.manifest.displayV2Fields.includes('image_url'), `${kind} Display V2 must register standard image_url key`);
+    assert.equal(compiled.manifest.displayV2Fields.includes('url'), false, `${kind} Display V2 must NOT use non-standard url key`);
     assert.ok(compiled.mainMoveSource.includes('public struct Attribute has copy, drop, store'));
     assert.ok(compiled.mainMoveSource.includes('url: Url'));
     assert.ok(compiled.mainMoveSource.includes('website: Url'));
@@ -100,8 +107,8 @@ test('Real Sui CLI compiles ALL 6 Move 2024 NFT archetypes + custom typed schema
     assert.ok(compiled.mainMoveSource.includes('website: url::new_unsafe_from_bytes(website)'));
     assert.ok(compiled.mainMoveSource.includes('public fun url(nft: &'));
     assert.ok(compiled.mainMoveSource.includes('public fun website(nft: &'));
-    assert.ok(compiled.mainMoveSource.includes('public fun collection_url(collection: &NftCollection): &Url'));
-    assert.equal(compiled.mainMoveSource.includes('banner_url'), false, `${kind} v2.4 NftCollection must omit banner_url`);
+    assert.ok(compiled.mainMoveSource.includes('public fun collection_url(collection: &NftCollection): &String'));
+    assert.equal(compiled.mainMoveSource.includes('banner_url'), false, `${kind} v2.5 NftCollection must omit banner_url`);
     assert.ok(compiled.mainMoveSource.includes('media_type: String'));
     assert.ok(compiled.mainMoveSource.includes('animated: bool'));
     assert.ok(compiled.mainMoveSource.includes('animation_url: String'));
@@ -122,7 +129,7 @@ test('Real Sui CLI compiles ALL 6 Move 2024 NFT archetypes + custom typed schema
       assert.ok(compiled.mainMoveSource.includes('public fun mint_public_to_kiosk'));
       assert.ok(compiled.mainMoveSource.includes('public fun mint_public_to_address'));
       assert.ok(compiled.royaltyRuleSource);
-      assert.ok(compiled.kioskLockRuleSource);
+      assert.equal(compiled.kioskLockRuleSource, null);
     }
   }
 

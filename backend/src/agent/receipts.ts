@@ -975,9 +975,16 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
       step.tool === 'burn_nft') &&
     parsed.digest
   ) {
+    const suiscanBase =
+      String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() === 'mainnet'
+        ? 'https://suiscan.xyz/mainnet'
+        : 'https://suiscan.xyz/testnet';
     const digest = String(parsed.digest);
-    const txUrl = String(parsed.suiscanUrl || `https://suiscan.xyz/testnet/tx/${digest}`);
-    const nftObj = parsed.nft || (Array.isArray(parsed.nfts) ? parsed.nfts[0] : null);
+    const txUrl = String(parsed.suiscanUrl || `${suiscanBase}/tx/${digest}`);
+    const nftObj =
+      parsed.nft ||
+      parsed.genesisNft ||
+      (Array.isArray(parsed.nfts) ? parsed.nfts[0] : null);
     const collObj = parsed.collection || null;
     const nftId = String(parsed.nftId || nftObj?.nft_id || '');
     const collId = String(collObj?.collection_id || collObj?.collectionId || nftObj?.collection_id || '');
@@ -987,7 +994,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const collectionSuiscanUrl = String(
       parsed.collectionSuiscanUrl ||
         collObj?.collectionSuiscanUrl ||
-        (nftType ? `https://suiscan.xyz/testnet/collection/${encodeURIComponent(nftType)}` : '')
+        (nftType ? `${suiscanBase}/collection/${encodeURIComponent(nftType)}` : '')
     ).trim();
     const kioskId = String(parsed.kioskId || parsed.buyerKioskId || nftObj?.kiosk_id || '');
     const nftName = String(nftObj?.name || args.name || args.nftRef || 'Sui NFT');
@@ -1003,47 +1010,53 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     }
     if (nftId) {
       objects.push({
-        label: 'NFT on Suiscan',
+        label: step.tool === 'launch_nft_collection' ? 'Genesis Edition #1 (Suiscan)' : 'NFT on Suiscan',
         id: nftId,
-        suiscanUrl: `https://suiscan.xyz/testnet/object/${nftId}`,
+        suiscanUrl: `${suiscanBase}/object/${nftId}`,
       });
     }
     if (collId) {
       objects.push({
-        label: 'Collection Object',
+        label: 'Collection Registry Object',
         id: collId,
-        suiscanUrl: `https://suiscan.xyz/testnet/object/${collId}`,
+        suiscanUrl: `${suiscanBase}/object/${collId}`,
       });
     }
     if (kioskId) {
       objects.push({
         label: 'Sui Kiosk',
         id: kioskId,
-        suiscanUrl: `https://suiscan.xyz/testnet/object/${kioskId}`,
+        suiscanUrl: `${suiscanBase}/object/${kioskId}`,
       });
     }
     if (parsed.purchaseCapId) {
       objects.push({
         label: 'Exclusive PurchaseCap',
         id: String(parsed.purchaseCapId),
-        suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.purchaseCapId}`,
+        suiscanUrl: `${suiscanBase}/object/${parsed.purchaseCapId}`,
       });
     }
 
+    const netLabel =
+      String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() === 'mainnet'
+        ? 'Sui Mainnet'
+        : 'Sui Testnet';
     const receiptTitleMap: Record<string, { title: string; subtitle: string; type: ExecutionReceipt['type'] }> = {
       launch_nft_collection: {
         title: `NFT Collection Launched — ${collName}`,
-        subtitle: `Display V2 + TransferPolicy Royalty & Kiosk Lock active on Sui Testnet`,
+        subtitle: parsed.genesisNft
+          ? `Display V2 + Genesis Edition #1 minted on ${netLabel} (live on Suiscan Collections & New NFTs)`
+          : `Display V2 + TransferPolicy Royalty active on ${netLabel}`,
         type: 'LAUNCH',
       },
       mint_nft: {
         title: `NFT Minted — ${nftName}${parsed.mintedCount > 1 ? ` (×${parsed.mintedCount})` : ''}`,
-        subtitle: `Minted on Sui Testnet (${String(parsed.custodyState || 'KIOSK_LOCKED')})`,
+        subtitle: `Minted on ${netLabel} (${String(parsed.custodyState || 'KIOSK_LOCKED')})`,
         type: 'NFT',
       },
       update_nft_collection: {
         title: `Collection Updated — ${collName}`,
-        subtitle: `Updated on-chain collection settings on Sui Testnet`,
+        subtitle: `Updated on-chain collection settings on ${netLabel}`,
         type: 'NFT',
       },
       lock_or_place_nft_in_kiosk: {
