@@ -3,8 +3,8 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { VolumetricSmokeBackdrop } from './LandingEnergyMorph';
 import IWalletLogo from './IWalletLogo';
+import LiquidCurveNav from '../doc/LiquidCurveNav';
 import {
   getStoredGoogleSession,
   startGoogleOAuthRedirect,
@@ -16,16 +16,6 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [isMobile, setIsMobile] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
-  );
-
-  useEffect(() => {
-    const syncViewport = () => setIsMobile(window.innerWidth <= 768);
-    syncViewport();
-    window.addEventListener('resize', syncViewport);
-    return () => window.removeEventListener('resize', syncViewport);
-  }, []);
 
   useEffect(() => {
     const existing = getStoredGoogleSession();
@@ -55,7 +45,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#080503',
+          background: '#0a0a0a',
         }}
       />
     );
@@ -73,62 +63,52 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        color: '#fff7ed',
-        backgroundColor: '#160601',
+        color: '#f5f5f5',
+        backgroundColor: '#0a0a0a',
       }}
     >
-      {/* Ambient Warm Studio Backdrop (zero blur/WebGL tax on mobile) */}
+      {/* Signature subtle monochrome grain + radial studio glow matching Home & Docs */}
       <div
-        style={
-          isMobile
-            ? {
-                position: 'absolute',
-                inset: 0,
-                background:
-                  'radial-gradient(ellipse 85% 60% at 50% 24%, rgba(214, 78, 16, 0.34) 0%, rgba(44, 14, 4, 0.9) 55%, #0c0402 100%)',
-                pointerEvents: 'none',
-                zIndex: 0,
-              }
-            : {
-                position: 'absolute',
-                inset: '-10%',
-                backgroundImage: `url('/no-pressure-bg.jpg')`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center center',
-                filter: 'blur(54px) saturate(1.15) brightness(0.68)',
-                transform: 'scale(1.08)',
-                pointerEvents: 'none',
-                zIndex: 0,
-              }
-        }
+        aria-hidden="true"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          pointerEvents: 'none',
+          opacity: 0.04,
+          backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.7) 0.55px, transparent 0.55px)',
+          backgroundSize: '3px 3px',
+          zIndex: 1,
+        }}
       />
       <div
+        aria-hidden="true"
         style={{
           position: 'absolute',
           inset: 0,
           background:
-            'radial-gradient(circle at 50% 36%, rgba(255, 115, 24, 0.16) 0%, rgba(20, 6, 2, 0.78) 62%, rgba(8, 3, 1, 0.94) 100%)',
+            'radial-gradient(ellipse 68% 50% at 50% 34%, rgba(255, 255, 255, 0.055) 0%, rgba(16, 16, 16, 0.4) 55%, #0a0a0a 100%)',
           pointerEvents: 'none',
-          zIndex: 1,
+          zIndex: 0,
         }}
       />
-      {!isMobile && <VolumetricSmokeBackdrop />}
 
-      {/* Top Navigation */}
+      {/* Consistent Right-Edge Liquid Curve Navigation */}
+      <LiquidCurveNav />
+
+      {/* Minimal Editorial Top Header (right edge stays uncluttered for mobile ≡ / desktop curve nav) */}
       <header
-        className="luma-header"
         style={{
           width: '100%',
-          maxWidth: 1180,
+          maxWidth: 1060,
           margin: '0 auto',
-          padding: '22px 28px',
+          padding: '20px 68px 0 24px',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
           boxSizing: 'border-box',
           position: 'relative',
           zIndex: 20,
-          gap: 10,
+          gap: 12,
         }}
       >
         <Link
@@ -136,50 +116,29 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 8,
+            gap: 10,
+            minHeight: 36,
             textDecoration: 'none',
-            background: 'rgba(14, 6, 2, 0.36)',
-            border: '1px solid rgba(255, 255, 255, 0.2)',
-            color: '#fff7ed',
-            padding: '6px 14px 6px 8px',
-            borderRadius: 999,
+            color: '#f5f5f5',
             fontSize: 13,
             fontWeight: 500,
-            backdropFilter: isMobile ? 'none' : 'blur(16px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(16px)',
+            letterSpacing: '-0.01em',
           }}
         >
-          <span style={{ opacity: 0.78 }}>←</span>
-          <IWalletLogo variant="badge" shape="circle" size={20} />
+          <span style={{ color: '#7c7c7c' }}>←</span>
+          <IWalletLogo variant="mark" size={14} />
           <span>iWallet</span>
-        </Link>
-
-        <Link
-          href={isSignup ? '/login' : '/signup'}
-          style={{
-            background: 'rgba(255, 255, 255, 0.12)',
-            border: '1px solid rgba(255, 255, 255, 0.28)',
-            color: '#fff7ed',
-            padding: '8px 16px',
-            borderRadius: 999,
-            fontSize: 12.5,
-            fontWeight: 600,
-            textDecoration: 'none',
-            backdropFilter: isMobile ? 'none' : 'blur(14px)',
-          }}
-        >
-          {isSignup ? 'Log in' : 'Sign up'}
         </Link>
       </header>
 
-      {/* Center Frosted Auth Card */}
+      {/* Center Editorial Auth Panel */}
       <main
         style={{
           flex: 1,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: '12px 16px calc(32px + env(safe-area-inset-bottom, 0px))',
+          padding: '24px 20px calc(44px + env(safe-area-inset-bottom, 0px))',
           position: 'relative',
           zIndex: 15,
         }}
@@ -187,50 +146,66 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         <div
           style={{
             width: '100%',
-            maxWidth: 400,
-            background: isMobile
-              ? 'linear-gradient(180deg, rgba(24, 11, 6, 0.96) 0%, rgba(11, 5, 2, 0.98) 100%)'
-              : 'linear-gradient(180deg, rgba(28, 13, 7, 0.84) 0%, rgba(12, 5, 2, 0.92) 100%)',
-            border: '1px solid rgba(255, 194, 140, 0.26)',
-            borderRadius: 26,
-            padding: 'clamp(26px, 6vw, 34px) clamp(20px, 5vw, 28px)',
-            boxShadow: isMobile
-              ? '0 14px 36px rgba(0, 0, 0, 0.55)'
-              : '0 28px 90px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
-            backdropFilter: isMobile ? 'none' : 'blur(26px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(26px)',
+            maxWidth: 420,
+            background: '#0e0e0e',
+            border: '1px solid #1f1f1f',
+            borderRadius: 4,
+            padding: 'clamp(30px, 6vw, 42px) clamp(24px, 5vw, 36px)',
+            boxShadow: '0 32px 96px rgba(0, 0, 0, 0.72)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 22,
+            gap: 24,
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
-            <IWalletLogo variant="badge" shape="rounded" size={48} title="iWallet" />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 500,
+                letterSpacing: '0.12em',
+                textTransform: 'uppercase',
+                color: '#666666',
+              }}
+            >
+              {isSignup ? 'Sui Testnet · Onboarding' : 'Sui Testnet · Access'}
+            </span>
             <h1
               style={{
                 margin: 0,
-                fontSize: 'clamp(23px, 6vw, 28px)',
-                fontWeight: 600,
-                letterSpacing: '-0.025em',
-                color: '#fff7ed',
-                lineHeight: 1.2,
-                textAlign: 'center',
+                fontFamily: "'Newsreader', Georgia, 'Times New Roman', serif",
+                fontSize: 'clamp(28px, 6vw, 34px)',
+                fontWeight: 400,
+                letterSpacing: '-0.02em',
+                color: '#f5f5f5',
+                lineHeight: 1.18,
               }}
             >
               {isSignup ? 'Create your iWallet' : 'Welcome back'}
             </h1>
+            <p
+              style={{
+                margin: 0,
+                fontSize: 13.5,
+                lineHeight: 1.6,
+                color: '#8f8f8f',
+              }}
+            >
+              {isSignup
+                ? 'Connect with Google to claim your @username.iwallet.sui vault and Passkey guardrails.'
+                : 'Sign in with Google to resume your voice studio, balances, and on-chain history.'}
+            </p>
           </div>
 
           {errorMsg && (
             <div
               style={{
-                background: 'rgba(244, 63, 94, 0.14)',
-                border: '1px solid rgba(244, 63, 94, 0.38)',
-                borderRadius: 12,
+                background: 'rgba(244, 63, 94, 0.1)',
+                border: '1px solid rgba(244, 63, 94, 0.35)',
+                borderRadius: 2,
                 padding: '10px 12px',
-                fontSize: 12,
+                fontSize: 12.5,
                 color: '#fda4af',
-                lineHeight: 1.45,
+                lineHeight: 1.5,
               }}
             >
               {errorMsg}
@@ -238,7 +213,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           )}
 
           {/* Provider Buttons */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <button
               type="button"
               disabled={submitting}
@@ -250,18 +225,18 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 justifyContent: 'center',
                 gap: 11,
                 padding: '13px 18px',
-                borderRadius: 14,
-                background: submitting ? 'rgba(255, 255, 255, 0.82)' : '#ffffff',
-                border: '1px solid rgba(255, 255, 255, 0.95)',
-                color: '#111827',
-                fontSize: 14,
-                fontWeight: 600,
+                borderRadius: 2,
+                background: submitting ? '#d4d4d4' : '#ffffff',
+                border: '1px solid #ffffff',
+                color: '#0a0a0a',
+                fontSize: 13.5,
+                fontWeight: 500,
+                letterSpacing: '-0.01em',
                 cursor: submitting ? 'wait' : 'pointer',
-                boxShadow: '0 10px 28px rgba(0, 0, 0, 0.32)',
-                transition: 'transform 0.14s ease, box-shadow 0.14s ease',
+                transition: 'background 0.16s ease, transform 0.16s ease',
               }}
             >
-              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
                 <path
                   fill="#EA4335"
                   d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
@@ -300,29 +275,29 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 justifyContent: 'center',
                 gap: 10,
                 padding: '12px 18px',
-                borderRadius: 14,
-                background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid rgba(255, 255, 255, 0.13)',
-                color: 'rgba(255, 247, 237, 0.48)',
-                fontSize: 13.5,
-                fontWeight: 600,
+                borderRadius: 2,
+                background: '#141414',
+                border: '1px solid #242424',
+                color: '#666666',
+                fontSize: 13,
+                fontWeight: 500,
                 cursor: 'not-allowed',
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09l.01-.01zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
               </svg>
               <span>{isSignup ? 'Sign up with Apple' : 'Continue with Apple'}</span>
               <span
                 style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: '2px 7px',
-                  borderRadius: 999,
-                  background: 'rgba(255, 186, 120, 0.14)',
-                  border: '1px solid rgba(255, 186, 120, 0.28)',
-                  color: '#fed7aa',
-                  letterSpacing: '0.04em',
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  padding: '2px 6px',
+                  borderRadius: 2,
+                  background: '#1b1b1b',
+                  border: '1px solid #2c2c2c',
+                  color: '#888888',
+                  letterSpacing: '0.08em',
                   textTransform: 'uppercase',
                 }}
               >
@@ -333,30 +308,60 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
 
           <div
             style={{
-              borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-              paddingTop: 14,
+              borderTop: '1px solid #1a1a1a',
+              paddingTop: 16,
               display: 'flex',
-              justifyContent: 'center',
+              justifyContent: 'space-between',
               alignItems: 'center',
-              textAlign: 'center',
+              fontSize: 12.5,
+              color: '#7c7c7c',
             }}
           >
-            <div style={{ fontSize: 13, color: 'rgba(255, 247, 237, 0.72)' }}>
-              {isSignup ? 'Already have an account? ' : "Don't have an account? "}
-              <Link
-                href={isSignup ? '/login' : '/signup'}
-                style={{
-                  color: '#ffb366',
-                  fontWeight: 600,
-                  textDecoration: 'none',
-                }}
-              >
-                {isSignup ? 'Log in' : 'Sign up'}
-              </Link>
-            </div>
+            <span>{isSignup ? 'Already have an account?' : "Don't have an account?"}</span>
+            <Link
+              href={isSignup ? '/login' : '/signup'}
+              style={{
+                color: '#f5f5f5',
+                fontWeight: 500,
+                textDecoration: 'none',
+              }}
+            >
+              {isSignup ? 'Log in' : 'Sign up'}
+            </Link>
           </div>
         </div>
       </main>
+
+      {/* Minimal Editorial Hairline Footer */}
+      <footer
+        style={{
+          width: '100%',
+          maxWidth: 1060,
+          margin: '0 auto',
+          padding: '0 28px 24px',
+          position: 'relative',
+          zIndex: 10,
+        }}
+      >
+        <div
+          style={{
+            borderTop: '1px solid #1a1a1a',
+            paddingTop: 16,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: 10.5,
+            letterSpacing: '0.08em',
+            textTransform: 'uppercase',
+            color: '#4f4f4f',
+          }}
+        >
+          <span>iWallet · Autonomous Sui Finance</span>
+          <Link href="/" style={{ color: '#7c7c7c', textDecoration: 'none' }}>
+            Home ↗
+          </Link>
+        </div>
+      </footer>
     </div>
   );
 }

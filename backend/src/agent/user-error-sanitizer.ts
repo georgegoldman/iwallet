@@ -392,6 +392,258 @@ function inferToolNameFromContext(
   return '';
 }
 
+function shortDestDisplay(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (clean.endsWith('.sui')) {
+    const label = clean.split('.')[0];
+    return clean.includes('.iwallet.sui') && label ? `@${label}` : clean;
+  }
+  if (/^0x[a-f0-9]{12,}$/i.test(clean)) {
+    return `${clean.slice(0, 6)}…${clean.slice(-4)}`;
+  }
+  return clean;
+}
+
+function cleanAmountWithAsset(amountHuman?: unknown, asset?: unknown): string {
+  const amt = String(amountHuman ?? '').trim();
+  const sym = String(asset ?? '').trim().toUpperCase();
+  if (!amt && !sym) return '';
+  if (!amt) return sym;
+  if (!sym) return amt;
+  if (amt.toUpperCase().endsWith(sym)) return amt;
+  return `${amt} ${sym}`;
+}
+
+/**
+ * Maps any `PendingZkIntent` (including internal `nft_gas_share` intents carrying `actionPayload.method`)
+ * into a concise human noun phrase suitable for natural speech and chat updates.
+ */
+export function describeZkActionConversationalNoun(
+  intent?: Record<string, any> | null
+): string {
+  const action = String(intent?.action || '').trim().toLowerCase();
+  const payload =
+    intent?.actionPayload && typeof intent.actionPayload === 'object'
+      ? (intent.actionPayload as Record<string, any>)
+      : {};
+  const method = String(payload.method || '').trim();
+
+  if (action === 'nft_gas_share') {
+    if (method === 'launchCollection') return 'NFT collection';
+    if (method === 'mintNft') return 'NFT mint';
+    if (method === 'listNftInKiosk') return 'NFT listing';
+    if (method === 'delistNftFromKiosk') return 'NFT listing update';
+    if (method === 'purchaseNftFromKiosk') return 'NFT purchase';
+    if (method === 'withdrawProfits') return 'earnings withdrawal';
+    if (method === 'transferNft') return 'NFT transfer';
+    if (method === 'burnNft') return 'NFT burn';
+    return 'NFT update';
+  }
+  if (action === 'send_asset' || action.includes('send') || action.includes('transfer')) {
+    return 'transfer';
+  }
+  if (action === 'deepbook_swap' || action.includes('swap')) {
+    return 'swap';
+  }
+  if (action === 'deepbook_limit_order' || action.includes('limit')) {
+    return 'limit order';
+  }
+  if (action === 'launch_and_tunnel') {
+    return 'token launch';
+  }
+  if (action === 'buy_from_curve') {
+    return 'token purchase';
+  }
+  if (action === 'sell_to_curve') {
+    return 'token sale';
+  }
+  if (action === 'purchase_kiosk_nft') {
+    return 'NFT purchase';
+  }
+  if (action === 'mint_paid_nft') {
+    return 'NFT mint';
+  }
+  if (action === 'prediction_buy_shares') {
+    return 'prediction';
+  }
+  if (action === 'atomic_ptb_bundle') {
+    return 'request';
+  }
+  return 'request';
+}
+
+/**
+ * Produces a warm, natural, conversational first-person reply while a user request
+ * is finishing in the background — without cryptographic or blockchain plumbing jargon.
+ */
+export function describePendingZkIntentConversational(
+  intent?: Record<string, any> | null
+): string {
+  const action = String(intent?.action || '').trim().toLowerCase();
+  const payload =
+    intent?.actionPayload && typeof intent.actionPayload === 'object'
+      ? (intent.actionPayload as Record<string, any>)
+      : {};
+  const method = String(payload.method || '').trim();
+  const input =
+    payload.input && typeof payload.input === 'object'
+      ? (payload.input as Record<string, any>)
+      : {};
+
+  if (action === 'nft_gas_share') {
+    const itemName = String(input.name || payload.collectionName || '').trim();
+    if (method === 'launchCollection') {
+      return itemName
+        ? `I'm creating your "${itemName}" NFT collection right now — hang tight!`
+        : "I'm creating your NFT collection right now — hang tight!";
+    }
+    if (method === 'mintNft') {
+      return itemName
+        ? `I'm minting "${itemName}" for you right now — just a moment.`
+        : "I'm minting your NFT right now — just a moment.";
+    }
+    if (method === 'listNftInKiosk') {
+      return "I'm putting your NFT up for sale right now — just a moment.";
+    }
+    if (method === 'delistNftFromKiosk') {
+      return "I'm taking your NFT off the market right now — just a moment.";
+    }
+    if (method === 'purchaseNftFromKiosk') {
+      return "I'm grabbing that NFT for you right now — just a moment.";
+    }
+    if (method === 'withdrawProfits') {
+      return "I'm moving your NFT sales earnings to your wallet right now.";
+    }
+    if (method === 'transferNft') {
+      return "I'm sending your NFT over right now — just a moment.";
+    }
+    if (method === 'burnNft') {
+      return "I'm removing that NFT for you right now.";
+    }
+    return "I'm updating your NFT right now — just a moment.";
+  }
+
+  if (action === 'send_asset') {
+    const amtPhrase = cleanAmountWithAsset(intent?.amountHuman ?? intent?.amount, intent?.asset);
+    const dest = shortDestDisplay(
+      intent?.suinsRecipient || payload.recipientSuinsName || intent?.recipient
+    );
+    if (amtPhrase && dest) {
+      return `I'm sending ${amtPhrase} to ${dest} right now — just a moment.`;
+    }
+    if (amtPhrase) {
+      return `I'm sending ${amtPhrase} right now — just a moment.`;
+    }
+    return "I'm sending that over for you right now — just a moment.";
+  }
+
+  if (action === 'deepbook_swap') {
+    const fromSym = String(payload.fromAsset || intent?.asset || '').trim().toUpperCase();
+    const toSym = String(payload.toAsset || '').trim().toUpperCase();
+    const amt = payload.amount ?? intent?.amountHuman ?? '';
+    const amtFrom = cleanAmountWithAsset(amt, fromSym);
+    if (amtFrom && toSym) {
+      return `I'm swapping ${amtFrom} for ${toSym} right now — just a moment.`;
+    }
+    return "I'm handling your swap right now — just a moment.";
+  }
+
+  if (action === 'deepbook_limit_order') {
+    const side = payload.side ? `${String(payload.side).toLowerCase()} ` : '';
+    return `I'm placing your ${side}limit order right now — just a moment.`;
+  }
+
+  if (action === 'launch_and_tunnel') {
+    const rawSym = String(payload.tokenSymbol || '').trim().replace(/^\$/, '').toUpperCase();
+    return rawSym
+      ? `I'm launching $${rawSym} for you right now — hang tight!`
+      : "I'm launching your new token right now — hang tight!";
+  }
+
+  if (action === 'buy_from_curve') {
+    const rawSym = String(payload.tokenSymbol || '').trim().replace(/^\$/, '').toUpperCase();
+    return rawSym
+      ? `I'm buying $${rawSym} for you right now — just a moment.`
+      : "I'm completing your token purchase right now — just a moment.";
+  }
+
+  if (action === 'sell_to_curve') {
+    const rawSym = String(payload.tokenSymbol || '').trim().replace(/^\$/, '').toUpperCase();
+    return rawSym
+      ? `I'm selling $${rawSym} for you right now — just a moment.`
+      : "I'm completing your token sale right now — just a moment.";
+  }
+
+  if (action === 'purchase_kiosk_nft') {
+    return "I'm grabbing that NFT for you right now — just a moment.";
+  }
+
+  if (action === 'mint_paid_nft') {
+    return "I'm minting your NFT right now — just a moment.";
+  }
+
+  if (action === 'prediction_buy_shares') {
+    return "I'm placing your prediction right now — just a moment.";
+  }
+
+  if (action === 'atomic_ptb_bundle') {
+    const count = Array.isArray(intent?.legsSummary)
+      ? intent.legsSummary.length
+      : Array.isArray(payload.legsSummary)
+        ? payload.legsSummary.length
+        : 0;
+    return count >= 2
+      ? `I'm taking care of all ${count} steps for you right now — hang tight!`
+      : "I'm taking care of everything for you right now — hang tight!";
+  }
+
+  return "I'm working on that for you right now — just a moment.";
+}
+
+function scrubConversationalJargon(text: string): string {
+  let out = text;
+
+  // Rewrite robotic "Generating your Groth16 ZK proof and submitting your <x>..." templates
+  if (/^(?:i'm\s+|i\s+am\s+)?generating\s+(?:your\s+|a\s+)?(?:bn254\s+)?(?:groth16\s+)?(?:zk[- ]?(?:snark\s+)?)?proof\b/i.test(out)) {
+    if (/nft[_ ]gas[_ ]share/i.test(out) || /nft\s+collection/i.test(out)) {
+      return "I'm getting your NFT ready right now — hang tight!";
+    }
+    const sendMatch = out.match(/transfer\s+of\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+sui|\s+on-chain|\s+now|\.{1,3}|$)/i);
+    if (sendMatch) {
+      return `I'm sending ${sendMatch[1].trim()} to ${sendMatch[2].trim()} right now — just a moment.`;
+    }
+    const swapMatch = out.match(/swap(?:\s+of\s+(.+?))?(?:\s+on\s+deepbook|\s+on\s+sui|\s+on-chain|\s+now|\.{1,3}|$)/i);
+    if (swapMatch && /swap/i.test(out)) {
+      return swapMatch[1]
+        ? `I'm swapping ${swapMatch[1].trim()} right now — just a moment.`
+        : "I'm handling your swap right now — just a moment.";
+    }
+    return "I'm working on that for you right now — just a moment.";
+  }
+
+  // Rewrite "Executed nft gas share (...) autonomously via Groth16 ZK proof."
+  if (/^executed\s+nft[_ ]gas[_ ]share\b/i.test(out)) {
+    return 'All set — your NFT update is complete!';
+  }
+  const execSendMatch = out.match(/^executed\s+send[_ ]asset\s*\(([^)]+)\)/i);
+  if (execSendMatch) {
+    return `Done — sent ${execSendMatch[1].trim()}.`;
+  }
+
+  // Strip trailing cryptographic plumbing clauses from otherwise friendly sentences
+  out = out
+    .replace(
+      /\s+(?:autonomously\s+)?via\s+(?:your\s+)?(?:device\s+)?(?:bn254\s+)?(?:groth16\s+)?(?:zero[- ]knowledge|zk(?:[- ]snark)?)\s+(?:proofs?|keys?)(?=[.!,;:]|$)/gi,
+      ''
+    )
+    .replace(/\bnft[_ ]gas[_ ]share\b/gi, 'NFT update')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return out;
+}
+
 /**
  * Final defense-in-depth sanitizer applied right before any assistant reply is returned to
  * HTTP `/api/chat`, Gemini Live `turn_artifacts` / `spokenReply`, or error handlers.
@@ -412,7 +664,7 @@ export function sanitizeUserFacingReply(
     }
     const clean = stripTechnicalErrorPrefixes(env.error);
     if (clean && !clean.startsWith('{') && !INTERNAL_TECHNICAL_LEAK_RE.test(clean)) {
-      return clean;
+      return scrubConversationalJargon(clean);
     }
     return buildFriendlyErrorForTool(inferredTool);
   }
@@ -422,5 +674,5 @@ export function sanitizeUserFacingReply(
     return buildFriendlyErrorForTool(inferredTool);
   }
 
-  return trimmed;
+  return scrubConversationalJargon(trimmed);
 }

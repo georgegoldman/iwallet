@@ -3,21 +3,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import NftAvatarDeckModal from './NftAvatarDeckModal';
 import {
   ANIMATED_DICEBEAR_STYLES,
   buildDiceBearEditionBatchClient,
+  buildDiceBearExpressionPreviewUrlClient,
   buildDiceBearUrlClient,
   DICEBEAR_API_VERSION,
   DICEBEAR_CATEGORIES,
   DICEBEAR_PALETTES,
   DICEBEAR_STYLES,
+  EXPRESSION_ANIMATION_PRESETS_CLIENT,
+  EXPRESSION_SUPPORTED_STYLES_CLIENT,
   getDiceBearPalette,
   getDiceBearStyle,
   recommendDiceBearStylesForTemplate,
   sanitizeSeedClient,
+  supportsFaceExpressionAnimationClient,
   type DiceBearCategoryId,
   type DiceBearFormat,
   type DiceBearStyleSlug,
+  type ExpressionAnimationPresetId,
+  type ExpressionMotionMode,
   type NftArtStudioPayloadClient,
   type NftArtworkSelection,
   type NftTemplateKindClient,
@@ -30,7 +37,15 @@ export interface NftArtStudioCardProps {
   initialPayload?: NftArtStudioPayloadClient | null;
   templateKind?: NftTemplateKindClient;
   collectionName?: string;
+  /** Number of NFT units the user is minting (enables exact per-unit avatar picking inside the full-screen 3D deck). */
+  mintQuantity?: number;
+  onMintQuantityChange?: (qty: number) => void;
+  /** Optional context pill displayed in the full-screen avatar deck header. */
+  headerContextLabel?: string;
   isMobile?: boolean;
+  /** True only when this inline card was opened in the active session (prevents hydrated historical cards from hijacking selection on page load). */
+  isActiveSessionCard?: boolean;
+  onUserActivate?: () => void;
   onSelectionChange?: (selection: NftArtworkSelection) => void;
 }
 
@@ -71,9 +86,15 @@ export default function NftArtStudioCard({
   initialPayload,
   templateKind: propTemplateKind,
   collectionName: propCollectionName,
+  mintQuantity: propMintQuantity,
+  onMintQuantityChange,
+  headerContextLabel,
   isMobile = false,
+  isActiveSessionCard = false,
+  onUserActivate,
   onSelectionChange,
 }: NftArtStudioCardProps) {
+  const [userActivated, setUserActivated] = useState(false);
   const effectiveTemplate: NftTemplateKindClient =
     propTemplateKind || initialPayload?.templateKind || 'collectible_pfp';
 
@@ -88,7 +109,7 @@ export default function NftArtStudioCard({
 
   const [mode, setMode] = useState<'dicebear' | 'upload'>(initialPayload?.mode || 'dicebear');
   const [activeCategory, setActiveCategory] = useState<
-    DiceBearCategoryId | 'recommended' | 'animated'
+    DiceBearCategoryId | 'recommended' | 'animated' | 'expressive'
   >(initialPayload?.selectedCategoryId || 'recommended');
   const [styleSearch, setStyleSearch] = useState('');
   const [selectedStyle, setSelectedStyle] = useState<DiceBearStyleSlug>(
@@ -104,6 +125,24 @@ export default function NftArtStudioCard({
     initialPayload?.seedPrefix || propCollectionName || 'iwallet-genesis'
   );
   const [seedNonce, setSeedNonce] = useState<number>(0);
+
+  // Full-screen 3D stacked avatar deck viewer & per-unit mint picker state
+  const [deckOpen, setDeckOpen] = useState<boolean>(false);
+  const [localMintQty, setLocalMintQty] = useState<number>(
+    Math.max(1, Math.min(10, Math.floor(Number(propMintQuantity ?? initialPayload?.quantity ?? 1) || 1)))
+  );
+  const effectiveMintQty = Math.max(
+    1,
+    Math.min(10, Math.floor(Number(propMintQuantity ?? localMintQty) || 1))
+  );
+  const [selectedUnitPicks, setSelectedUnitPicks] = useState<Array<string | null>>([]);
+
+  // Static Face Expression Animator state (configured live inside the full-screen 3D viewer)
+  const [expressionPreset, setExpressionPreset] = useState<ExpressionAnimationPresetId | null>(null);
+  const [expressionMotion, setExpressionMotion] = useState<ExpressionMotionMode>('still');
+  const [expressionSpeed, setExpressionSpeed] = useState<number>(1);
+  const [useCustomFrames, setUseCustomFrames] = useState<boolean>(false);
+  const [customFrames, setCustomFrames] = useState<Array<Record<string, string>>>([]);
 
   // Custom Collection Uploader state
   const [uploadedAssets, setUploadedAssets] = useState<UploadedArtAssetClient[]>([]);
@@ -123,6 +162,35 @@ export default function NftArtStudioCard({
 
   const activePalette = useMemo(() => getDiceBearPalette(paletteId), [paletteId]);
   const activeStyleDesc = useMemo(() => getDiceBearStyle(selectedStyle), [selectedStyle]);
+  const styleSupportsExpr = useMemo(
+    () => supportsFaceExpressionAnimationClient(selectedStyle),
+    [selectedStyle]
+  );
+
+  // Reset custom per-style expression frames & per-unit picks when switching styles; keep preset across supported face styles
+  useEffect(() => {
+    setUseCustomFrames(false);
+    setCustomFrames([]);
+    setSelectedUnitPicks([]);
+    if (!supportsFaceExpressionAnimationClient(selectedStyle)) {
+      setExpressionPreset(null);
+    }
+  }, [selectedStyle]);
+
+  // Clear per-unit picks when switching between DiceBear and Upload mode
+  useEffect(() => {
+    setSelectedUnitPicks([]);
+  }, [mode]);
+
+  const effectiveCustomFrames = useMemo(
+    () => (useCustomFrames && customFrames.length >= 2 ? customFrames : undefined),
+    [useCustomFrames, customFrames]
+  );
+  const activeExprPreset = styleSupportsExpr ? expressionPreset : null;
+  const hasActiveExpressionAnim =
+    styleSupportsExpr &&
+    format === 'svg' &&
+    Boolean(activeExprPreset || effectiveCustomFrames);
 
   const effectiveSeed = useMemo(() => {
     const clean = sanitizeSeedClient(
@@ -130,6 +198,26 @@ export default function NftArtStudioCard({
     );
     return seedNonce > 0 ? `${clean}-v${seedNonce}` : clean;
   }, [seedPrefix, propCollectionName, initialPayload?.collectionName, activeStyleDesc.sampleSeed, seedNonce]);
+
+  const activePickedSeeds = useMemo(
+    () =>
+      mode === 'dicebear'
+        ? selectedUnitPicks
+            .slice(0, effectiveMintQty)
+            .filter((v): v is string => Boolean(v && v.trim()))
+        : [],
+    [mode, selectedUnitPicks, effectiveMintQty]
+  );
+
+  const activePickedUploadUrls = useMemo(
+    () =>
+      mode === 'upload'
+        ? selectedUnitPicks
+            .slice(0, effectiveMintQty)
+            .filter((v): v is string => Boolean(v && /^https?:\/\//i.test(v)))
+        : [],
+    [mode, selectedUnitPicks, effectiveMintQty]
+  );
 
   const visibleStyles = useMemo(() => {
     const q = styleSearch.trim().toLowerCase();
@@ -141,6 +229,8 @@ export default function NftArtStudioCard({
           s.tagline.toLowerCase().includes(q) ||
           s.creator.toLowerCase().includes(q) ||
           (q === 'animated' && s.animated) ||
+          ((q === 'expression' || q === 'expressions' || q === 'face' || q === 'faces') &&
+            EXPRESSION_SUPPORTED_STYLES_CLIENT.has(s.slug)) ||
           s.vibeTags.some((t) => t.toLowerCase().includes(q))
       );
     }
@@ -152,6 +242,9 @@ export default function NftArtStudioCard({
     }
     if (activeCategory === 'animated') {
       return ANIMATED_DICEBEAR_STYLES;
+    }
+    if (activeCategory === 'expressive') {
+      return DICEBEAR_STYLES.filter((s) => EXPRESSION_SUPPORTED_STYLES_CLIENT.has(s.slug));
     }
     return DICEBEAR_STYLES.filter((s) => s.categoryId === activeCategory);
   }, [activeCategory, recommendedStyles, styleSearch]);
@@ -167,13 +260,29 @@ export default function NftArtStudioCard({
         paletteId: activePalette.id,
         backgroundColor: activePalette.backgroundColor,
         backgroundFill: activePalette.backgroundFill,
+        expressionPreset: hasActiveExpressionAnim ? activeExprPreset : null,
+        expressionMotion: hasActiveExpressionAnim ? expressionMotion : undefined,
+        expressionSpeed: hasActiveExpressionAnim ? expressionSpeed : undefined,
+        expressionCustomFrames: hasActiveExpressionAnim ? effectiveCustomFrames : undefined,
       }),
-    [selectedStyle, effectiveSeed, format, liveMotion, activePalette]
+    [
+      selectedStyle,
+      effectiveSeed,
+      format,
+      liveMotion,
+      activePalette,
+      hasActiveExpressionAnim,
+      activeExprPreset,
+      expressionMotion,
+      expressionSpeed,
+      effectiveCustomFrames,
+    ]
   );
 
   // Notify parent (inline autonomous agent context OR embedded Contract Studio) whenever artwork selection changes
   useEffect(() => {
     if (!onSelectionChange) return;
+    if (variant === 'inline' && !isActiveSessionCard && !userActivated) return;
     onSelectionChange({
       mode,
       collectionName: propCollectionName || initialPayload?.collectionName || undefined,
@@ -181,15 +290,27 @@ export default function NftArtStudioCard({
       dicebearStyle: selectedStyle,
       dicebearCategory: activeStyleDesc.categoryId,
       dicebearSeedPrefix: effectiveSeed,
+      ...(activePickedSeeds.length > 0 ? { dicebearEditionSeeds: activePickedSeeds } : {}),
       dicebearPaletteId: activePalette.id,
       dicebearBackground: activePalette.backgroundColor,
       dicebearFormat: format,
-      dicebearAnimated: Boolean(activeStyleDesc.animated && format === 'svg' && liveMotion),
+      dicebearAnimated: Boolean(
+        hasActiveExpressionAnim || (activeStyleDesc.animated && format === 'svg' && liveMotion)
+      ),
+      expressionPreset: hasActiveExpressionAnim ? activeExprPreset : null,
+      expressionMotion: hasActiveExpressionAnim ? expressionMotion : undefined,
+      expressionSpeed: hasActiveExpressionAnim ? expressionSpeed : undefined,
+      expressionCustomFrames: hasActiveExpressionAnim ? effectiveCustomFrames : undefined,
       previewUrls:
         mode === 'upload' && uploadedAssets.length > 0
-          ? uploadedAssets.map((a) => a.url)
+          ? activePickedUploadUrls.length > 0
+            ? activePickedUploadUrls
+            : uploadedAssets.map((a) => a.url)
           : editionPreviews,
       uploadedAssets,
+      ...(activePickedUploadUrls.length > 0
+        ? { selectedCustomImageUrls: activePickedUploadUrls }
+        : {}),
     });
   }, [
     mode,
@@ -200,12 +321,22 @@ export default function NftArtStudioCard({
     activeStyleDesc.categoryId,
     activeStyleDesc.animated,
     effectiveSeed,
+    activePickedSeeds,
+    activePickedUploadUrls,
     activePalette.id,
     activePalette.backgroundColor,
     format,
     liveMotion,
+    hasActiveExpressionAnim,
+    activeExprPreset,
+    expressionMotion,
+    expressionSpeed,
+    effectiveCustomFrames,
     editionPreviews,
     uploadedAssets,
+    variant,
+    isActiveSessionCard,
+    userActivated,
     onSelectionChange,
   ]);
 
@@ -310,13 +441,25 @@ export default function NftArtStudioCard({
   };
 
   const activeCategoryMeta =
-    activeCategory === 'recommended' || activeCategory === 'animated'
+    activeCategory === 'recommended' ||
+    activeCategory === 'animated' ||
+    activeCategory === 'expressive'
       ? null
       : DICEBEAR_CATEGORIES.find((c) => c.id === activeCategory) || null;
+
+  const markCardInteractive = useCallback(() => {
+    if (!userActivated) {
+      setUserActivated(true);
+    }
+    onUserActivate?.();
+  }, [userActivated, onUserActivate]);
 
   return (
     <div
       data-interactive-chart="true"
+      onPointerDownCapture={markCardInteractive}
+      onChangeCapture={markCardInteractive}
+      onDropCapture={markCardInteractive}
       style={{
         position: 'relative',
         width: '100%',
@@ -593,6 +736,50 @@ export default function NftArtStudioCard({
                 </span>
               </button>
 
+              {/* Smart Pill 3: Expressive Faces (29 static face styles with Expression Animator) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setStyleSearch('');
+                  setActiveCategory('expressive');
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '5px 10px',
+                  borderRadius: 10,
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  background:
+                    !styleSearch && activeCategory === 'expressive'
+                      ? 'linear-gradient(135deg, rgba(217,70,239,0.28), rgba(168,85,247,0.26))'
+                      : 'rgba(255,255,255,0.04)',
+                  border:
+                    !styleSearch && activeCategory === 'expressive'
+                      ? '1px solid rgba(232,121,249,0.68)'
+                      : '1px solid rgba(255,255,255,0.1)',
+                  color: !styleSearch && activeCategory === 'expressive' ? '#fae8ff' : '#cbd5e1',
+                  flexShrink: 0,
+                }}
+              >
+                <span>🎭</span>
+                <span>Face FX</span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    opacity: 0.78,
+                    background: 'rgba(0,0,0,0.32)',
+                    padding: '1px 5px',
+                    borderRadius: 999,
+                  }}
+                >
+                  {EXPRESSION_SUPPORTED_STYLES_CLIENT.size}
+                </span>
+              </button>
+
               {/* All 7 Curated Categories */}
               {DICEBEAR_CATEGORIES.map((cat) => {
                 const count = DICEBEAR_STYLES.filter((s) => s.categoryId === cat.id).length;
@@ -674,6 +861,12 @@ export default function NftArtStudioCard({
                 Native DiceBear 11.x CSS-animated SVGs that move live on Sui Display V2 &amp; wallets.
               </div>
             )}
+            {activeCategory === 'expressive' && !styleSearch && (
+              <div style={{ fontSize: 10.5, color: 'rgba(240,171,252,0.92)' }}>
+                🎭 <strong style={{ color: '#fae8ff' }}>Expressive Static Faces ({EXPRESSION_SUPPORTED_STYLES_CLIENT.size}):</strong>{' '}
+                Pick any static character below, then animate real DiceBear facial expressions (wink, blink, talk, shock → LOL, heart-eyes, or custom frame combos) into a live animated SVG NFT!
+              </div>
+            )}
           </div>
 
           {/* Level 2: Instant Search + Styles Grid inside Selected Category */}
@@ -703,7 +896,9 @@ export default function NftArtStudioCard({
                     ? 'Choose Style · Agent Curated Picks'
                     : activeCategory === 'animated'
                       ? `Choose Animated Style (${visibleStyles.length})`
-                      : `Choose Style in ${activeCategoryMeta?.name} (${visibleStyles.length})`}
+                      : activeCategory === 'expressive'
+                        ? `Choose Static Face to Animate (${visibleStyles.length})`
+                        : `Choose Style in ${activeCategoryMeta?.name} (${visibleStyles.length})`}
               </span>
 
               <div style={{ position: 'relative', minWidth: isMobile ? '100%' : 210 }}>
@@ -752,36 +947,59 @@ export default function NftArtStudioCard({
                   display: 'grid',
                   gridTemplateColumns: isMobile
                     ? 'repeat(2, minmax(0, 1fr))'
-                    : 'repeat(auto-fill, minmax(114px, 1fr))',
-                  gap: 8,
-                  maxHeight: 340,
+                    : 'repeat(auto-fill, minmax(160px, 1fr))',
+                  gap: 11,
+                  maxHeight: 540,
                   overflowY: 'auto',
-                  paddingRight: 2,
+                  paddingRight: 4,
                 }}
               >
                 {visibleStyles.map((styleItem) => {
                   const isSelected = selectedStyle === styleItem.slug;
                   const isHover = hoveredStyle === styleItem.slug;
                   const isPick = recommendedSet.has(styleItem.slug);
-                  const stylePreviewUrl = buildDiceBearUrlClient({
-                    style: styleItem.slug,
-                    seed: `${effectiveSeed}-${styleItem.slug}`,
-                    format,
-                    animated: liveMotion && (isSelected || isHover || activeCategory === 'animated'),
-                    paletteId: isSelected ? activePalette.id : styleItem.defaultPaletteId,
-                  });
+                  const canExprAnimate = EXPRESSION_SUPPORTED_STYLES_CLIENT.has(styleItem.slug);
+                  const stylePreviewUrl =
+                    isSelected && hasActiveExpressionAnim
+                      ? buildDiceBearExpressionPreviewUrlClient({
+                          style: styleItem.slug,
+                          seed: `${effectiveSeed}-${styleItem.slug}`,
+                          preset: activeExprPreset,
+                          customFrames: effectiveCustomFrames,
+                          motion: expressionMotion,
+                          speed: expressionSpeed,
+                          paletteId: activePalette.id,
+                          backgroundColor: activePalette.backgroundColor,
+                          backgroundFill: activePalette.backgroundFill,
+                        })
+                      : buildDiceBearUrlClient({
+                          style: styleItem.slug,
+                          seed: `${effectiveSeed}-${styleItem.slug}`,
+                          format,
+                          animated: liveMotion && (isSelected || isHover || activeCategory === 'animated'),
+                          paletteId: isSelected ? activePalette.id : styleItem.defaultPaletteId,
+                        });
+
+                  const selectThisStyle = () => {
+                    setSelectedStyle(styleItem.slug);
+                    if (
+                      paletteId === 'obsidian_violet' ||
+                      styleItem.defaultPaletteId === 'clean_pastel'
+                    ) {
+                      setPaletteId(styleItem.defaultPaletteId);
+                    }
+                  };
 
                   return (
-                    <button
+                    <div
                       key={styleItem.slug}
-                      type="button"
-                      onClick={() => {
-                        setSelectedStyle(styleItem.slug);
-                        if (
-                          paletteId === 'obsidian_violet' ||
-                          styleItem.defaultPaletteId === 'clean_pastel'
-                        ) {
-                          setPaletteId(styleItem.defaultPaletteId);
+                      role="button"
+                      tabIndex={0}
+                      onClick={selectThisStyle}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          selectThisStyle();
                         }
                       }}
                       onMouseEnter={() => setHoveredStyle(styleItem.slug)}
@@ -792,23 +1010,23 @@ export default function NftArtStudioCard({
                         flexDirection: 'column',
                         alignItems: 'stretch',
                         textAlign: 'left',
-                        padding: 7,
-                        borderRadius: 12,
+                        padding: 10,
+                        borderRadius: 15,
                         cursor: 'pointer',
                         background: isSelected
-                          ? 'linear-gradient(155deg, rgba(168,85,247,0.22), rgba(56,189,248,0.14))'
+                          ? 'linear-gradient(155deg, rgba(168,85,247,0.24), rgba(56,189,248,0.16))'
                           : isHover
-                            ? 'rgba(255,255,255,0.06)'
-                            : 'rgba(255,255,255,0.025)',
+                            ? 'rgba(255,255,255,0.065)'
+                            : 'rgba(255,255,255,0.028)',
                         border: isSelected
-                          ? '1px solid rgba(192,132,252,0.85)'
+                          ? '1.5px solid rgba(192,132,252,0.88)'
                           : isHover
-                            ? '1px solid rgba(168,85,247,0.45)'
-                            : '1px solid rgba(255,255,255,0.09)',
-                        boxShadow: isSelected ? '0 0 20px rgba(168,85,247,0.28)' : 'none',
-                        transform: isHover ? 'translateY(-1px)' : 'none',
-                        transition: 'all 0.16s ease',
-                        gap: 5,
+                            ? '1px solid rgba(168,85,247,0.48)'
+                            : '1px solid rgba(255,255,255,0.1)',
+                        boxShadow: isSelected ? '0 0 24px rgba(168,85,247,0.32)' : 'none',
+                        transform: isHover ? 'translateY(-2px)' : 'none',
+                        transition: 'all 0.18s ease',
+                        gap: 8,
                       }}
                     >
                       <div
@@ -816,7 +1034,7 @@ export default function NftArtStudioCard({
                           position: 'relative',
                           width: '100%',
                           aspectRatio: '1 / 1',
-                          borderRadius: 9,
+                          borderRadius: 11,
                           overflow: 'hidden',
                           background: 'rgba(9, 13, 24, 0.72)',
                           border: '1px solid rgba(255,255,255,0.08)',
@@ -833,37 +1051,55 @@ export default function NftArtStudioCard({
                             display: 'block',
                           }}
                         />
-                        {styleItem.animated && (
+                        {styleItem.animated ? (
                           <span
                             style={{
                               position: 'absolute',
-                              bottom: 4,
-                              left: 4,
-                              fontSize: 8,
+                              bottom: 6,
+                              left: 6,
+                              fontSize: 9,
                               fontWeight: 800,
-                              padding: '1.5px 5px',
+                              padding: '2px 6px',
                               borderRadius: 999,
-                              background: 'rgba(8, 47, 73, 0.86)',
-                              border: '1px solid rgba(56,189,248,0.58)',
+                              background: 'rgba(8, 47, 73, 0.88)',
+                              border: '1px solid rgba(56,189,248,0.6)',
                               color: '#7dd3fc',
                               backdropFilter: 'blur(6px)',
                             }}
                           >
                             ⚡ ANIM
                           </span>
-                        )}
+                        ) : canExprAnimate ? (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              bottom: 6,
+                              left: 6,
+                              fontSize: 9,
+                              fontWeight: 800,
+                              padding: '2px 6px',
+                              borderRadius: 999,
+                              background: 'rgba(74, 4, 78, 0.86)',
+                              border: '1px solid rgba(232,121,249,0.6)',
+                              color: '#f5d0fe',
+                              backdropFilter: 'blur(6px)',
+                            }}
+                          >
+                            🎭 EXPR
+                          </span>
+                        ) : null}
                         {isPick && (
                           <span
                             style={{
                               position: 'absolute',
-                              top: 4,
-                              left: 4,
-                              fontSize: 8.5,
+                              top: 6,
+                              left: 6,
+                              fontSize: 9,
                               fontWeight: 800,
-                              padding: '2px 5px',
+                              padding: '2px 6px',
                               borderRadius: 999,
-                              background: 'rgba(15, 11, 28, 0.82)',
-                              border: '1px solid rgba(251,191,36,0.55)',
+                              background: 'rgba(15, 11, 28, 0.84)',
+                              border: '1px solid rgba(251,191,36,0.58)',
                               color: '#fde68a',
                               backdropFilter: 'blur(6px)',
                             }}
@@ -875,19 +1111,19 @@ export default function NftArtStudioCard({
                           <span
                             style={{
                               position: 'absolute',
-                              top: 4,
-                              right: 4,
-                              width: 18,
-                              height: 18,
+                              top: 6,
+                              right: 6,
+                              width: 22,
+                              height: 22,
                               borderRadius: '50%',
                               background: 'linear-gradient(135deg, #a855f7, #38bdf8)',
                               color: '#fff',
-                              fontSize: 10,
+                              fontSize: 11,
                               fontWeight: 900,
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
-                              boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+                              boxShadow: '0 2px 10px rgba(0,0,0,0.48)',
                             }}
                           >
                             ✓
@@ -895,33 +1131,70 @@ export default function NftArtStudioCard({
                         )}
                       </div>
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                        <div
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: 800,
+                              color: isSelected ? '#ffffff' : '#f1f5f9',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {styleItem.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 9.5,
+                              color: 'rgba(148,163,184,0.86)',
+                              lineHeight: 1.25,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {styleItem.creator} · {styleItem.license}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          title={`View ${styleItem.name} avatars`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectThisStyle();
+                            setDeckOpen(true);
+                          }}
                           style={{
-                            fontSize: 11,
+                            flexShrink: 0,
+                            padding: '4px 9px',
+                            borderRadius: 8,
+                            fontSize: 10.5,
                             fontWeight: 800,
-                            color: isSelected ? '#ffffff' : '#e2e8f0',
+                            cursor: 'pointer',
+                            background: isSelected
+                              ? 'linear-gradient(135deg, rgba(168,85,247,0.45), rgba(56,189,248,0.38))'
+                              : 'rgba(255,255,255,0.08)',
+                            border: isSelected
+                              ? '1px solid rgba(192,132,252,0.85)'
+                              : '1px solid rgba(255,255,255,0.18)',
+                            color: '#ffffff',
                             whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
                           }}
                         >
-                          {styleItem.name}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 9,
-                            color: 'rgba(148,163,184,0.85)',
-                            lineHeight: 1.25,
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {styleItem.creator} · {styleItem.license}
-                        </div>
+                          👁 View
+                        </button>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -939,185 +1212,83 @@ export default function NftArtStudioCard({
             )}
           </div>
 
-          {/* Level 3: Live Deterministic Edition Preview Strip & Customization */}
+          {/* Slim Selected Style Bar (NO inline avatar strip below — full-screen 3D Deck opens via View) */}
           <div
             style={{
-              background: 'rgba(5, 8, 16, 0.62)',
+              background: 'rgba(5, 8, 16, 0.56)',
               border: '1px solid rgba(255, 255, 255, 0.09)',
-              borderRadius: 12,
-              padding: 10,
+              borderRadius: 11,
+              padding: '8px 10px',
               display: 'flex',
-              flexDirection: 'column',
-              gap: 9,
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
             }}
           >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 11, fontWeight: 800, color: '#e9d5ff' }}>
-                  Live Edition Series · {activeStyleDesc.name}
-                </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, fontWeight: 800, color: '#e9d5ff' }}>
+                Selected: {activeStyleDesc.name}
+              </span>
+              {hasActiveExpressionAnim && (
                 <span
                   style={{
                     fontSize: 9.5,
-                    fontFamily: 'monospace',
-                    color: '#6ee7b7',
-                    background: 'rgba(16,185,129,0.12)',
-                    border: '1px solid rgba(16,185,129,0.32)',
+                    fontWeight: 800,
+                    padding: '2px 7px',
                     borderRadius: 999,
-                    padding: '1px 6px',
+                    background: 'rgba(217,70,239,0.2)',
+                    border: '1px solid rgba(232,121,249,0.52)',
+                    color: '#f5d0fe',
                   }}
                 >
-                  Unique Per Edition
+                  🎭{' '}
+                  {useCustomFrames
+                    ? `Custom ${customFrames.length}-Frame FX`
+                    : EXPRESSION_ANIMATION_PRESETS_CLIENT.find((p) => p.id === activeExprPreset)
+                        ?.name || 'Face FX'}
                 </span>
-                <span style={{ fontSize: 9.5, color: 'rgba(148,163,184,0.82)' }}>
-                  {activeStyleDesc.creator} · {activeStyleDesc.license}
-                </span>
-              </div>
-
-              {/* Live Motion Toggle + SVG / PNG Format Toggle */}
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                {activeStyleDesc.animated && format === 'svg' && (
-                  <button
-                    type="button"
-                    onClick={() => setLiveMotion((m) => !m)}
-                    title="Toggle DiceBear 11.x built-in SVG animation"
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: 6,
-                      fontSize: 9.5,
-                      fontWeight: 800,
-                      fontFamily: 'monospace',
-                      cursor: 'pointer',
-                      background: liveMotion
-                        ? 'rgba(16,185,129,0.22)'
-                        : 'rgba(255,255,255,0.05)',
-                      border: liveMotion
-                        ? '1px solid rgba(52,211,153,0.55)'
-                        : '1px solid rgba(255,255,255,0.14)',
-                      color: liveMotion ? '#6ee7b7' : 'rgba(203,213,225,0.65)',
-                    }}
-                  >
-                    ⚡ Motion {liveMotion ? 'ON' : 'OFF'}
-                  </button>
-                )}
-                {(['svg', 'png'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => setFormat(fmt)}
-                    style={{
-                      padding: '2px 7px',
-                      borderRadius: 6,
-                      fontSize: 9.5,
-                      fontWeight: 800,
-                      fontFamily: 'monospace',
-                      textTransform: 'uppercase',
-                      cursor: 'pointer',
-                      background: format === fmt ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.04)',
-                      border:
-                        format === fmt
-                          ? '1px solid rgba(56,189,248,0.55)'
-                          : '1px solid rgba(255,255,255,0.1)',
-                      color: format === fmt ? '#bae6fd' : 'rgba(203,213,225,0.6)',
-                    }}
-                  >
-                    {fmt}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 4 Deterministic Live Edition Cards */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 7 }}>
-              {editionPreviews.map((url, idx) => (
-                <div
-                  key={`${url}-${idx}`}
+              )}
+              {activePickedSeeds.length > 0 && (
+                <span
                   style={{
-                    position: 'relative',
-                    aspectRatio: '1 / 1',
-                    borderRadius: 10,
-                    overflow: 'hidden',
-                    border: '1px solid rgba(168,85,247,0.32)',
-                    background: 'rgba(15,23,42,0.8)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(16,185,129,0.18)',
+                    border: '1px solid rgba(52,211,153,0.48)',
+                    color: '#6ee7b7',
                   }}
                 >
-                  <img
-                    src={url}
-                    alt={`Edition #${idx + 1}`}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                  />
-                  <span
-                    style={{
-                      position: 'absolute',
-                      bottom: 4,
-                      right: 4,
-                      fontSize: 9,
-                      fontFamily: 'monospace',
-                      fontWeight: 800,
-                      padding: '1px 5px',
-                      borderRadius: 5,
-                      background: 'rgba(5, 8, 16, 0.82)',
-                      color: '#e2e8f0',
-                      border: '1px solid rgba(255,255,255,0.14)',
-                    }}
-                  >
-                    #{idx + 1}
+                  <span>
+                    ✓ {activePickedSeeds.length}/{effectiveMintQty} Unit Avatar
+                    {activePickedSeeds.length > 1 ? 's' : ''} Picked
                   </span>
-                </div>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUnitPicks([])}
+                    title="Reset per-unit picks"
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#fca5a5',
+                      cursor: 'pointer',
+                      fontSize: 10,
+                      padding: 0,
+                    }}
+                  >
+                    ✕
+                  </button>
+                </span>
+              )}
             </div>
 
-            {/* Seed Input + Shuffle + Backdrop Swatches */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 180px' }}>
-                <input
-                  value={seedPrefix}
-                  onChange={(e) => {
-                    setSeedPrefix(e.target.value);
-                    setSeedNonce(0);
-                  }}
-                  placeholder="Collection seed prefix (e.g. lagos-tech-fest)"
-                  style={{
-                    flex: 1,
-                    background: 'rgba(15, 23, 42, 0.72)',
-                    border: '1px solid rgba(255,255,255,0.14)',
-                    borderRadius: 8,
-                    color: '#f8fafc',
-                    fontSize: 11,
-                    padding: '5px 8px',
-                    outline: 'none',
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setSeedNonce((n) => n + 1)}
-                  title="Generate fresh deterministic seeds"
-                  style={{
-                    background: 'rgba(168,85,247,0.18)',
-                    border: '1px solid rgba(168,85,247,0.42)',
-                    color: '#e9d5ff',
-                    borderRadius: 8,
-                    padding: '5px 9px',
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  🎲 Shuffle
-                </button>
-              </div>
-
-              {/* Backdrop Gradient Swatches */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 {DICEBEAR_PALETTES.map((pal) => {
                   const active = pal.id === activePalette.id;
                   return (
@@ -1127,14 +1298,14 @@ export default function NftArtStudioCard({
                       title={pal.label}
                       onClick={() => setPaletteId(pal.id)}
                       style={{
-                        width: 20,
-                        height: 20,
+                        width: 17,
+                        height: 17,
                         borderRadius: '50%',
                         background: pal.swatchCss,
                         border: active
                           ? '2px solid #f8fafc'
                           : '1px solid rgba(255,255,255,0.22)',
-                        boxShadow: active ? '0 0 10px rgba(168,85,247,0.7)' : 'none',
+                        boxShadow: active ? '0 0 8px rgba(168,85,247,0.7)' : 'none',
                         cursor: 'pointer',
                         padding: 0,
                       }}
@@ -1142,6 +1313,24 @@ export default function NftArtStudioCard({
                   );
                 })}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setDeckOpen(true)}
+                style={{
+                  padding: '5px 11px',
+                  borderRadius: 9,
+                  fontSize: 10.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  background:
+                    'linear-gradient(135deg, rgba(168,85,247,0.34), rgba(56,189,248,0.26))',
+                  border: '1px solid rgba(192,132,252,0.68)',
+                  color: '#ffffff',
+                }}
+              >
+                👁 View &amp; Pick Avatars
+              </button>
             </div>
           </div>
         </div>
@@ -1253,21 +1442,47 @@ export default function NftArtStudioCard({
               >
                 <span>
                   <strong style={{ color: '#6ee7b7' }}>✓ {uploadedAssets.length} hosted</strong> · Mapped 1:1 to minted editions (#1–#{uploadedAssets.length})
+                  {activePickedUploadUrls.length > 0 && (
+                    <strong style={{ color: '#c4b5fd', marginLeft: 6 }}>
+                      · {activePickedUploadUrls.length}/{effectiveMintQty} Unit Picked
+                    </strong>
+                  )}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setUploadedAssets([])}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#fca5a5',
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Clear All
-                </button>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => setDeckOpen(true)}
+                    style={{
+                      background: 'rgba(168,85,247,0.22)',
+                      border: '1px solid rgba(192,132,252,0.58)',
+                      color: '#f3e8ff',
+                      borderRadius: 7,
+                      padding: '3px 9px',
+                      fontSize: 10,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    👁 View &amp; Pick Per Unit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUploadedAssets([]);
+                      setSelectedUnitPicks([]);
+                    }}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#fca5a5',
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Clear All
+                  </button>
+                </div>
               </div>
 
               <div
@@ -1440,7 +1655,18 @@ export default function NftArtStudioCard({
                 <strong style={{ color: '#e9d5ff' }}>{activeStyleDesc.name}</strong>{' '}
                 <span style={{ color: 'rgba(148, 163, 184, 0.85)' }}>
                   ({format.toUpperCase()}
-                  {activeStyleDesc.animated && format === 'svg' && liveMotion ? ' · Animated' : ''})
+                  {hasActiveExpressionAnim
+                    ? useCustomFrames
+                      ? ' · 🎭 Custom Face FX'
+                      : ` · 🎭 ${
+                          EXPRESSION_ANIMATION_PRESETS_CLIENT.find(
+                            (p) => p.id === activeExprPreset
+                          )?.name || 'Face FX'
+                        }`
+                    : activeStyleDesc.animated && format === 'svg' && liveMotion
+                      ? ' · Animated'
+                      : ''}
+                  )
                 </span>{' '}
                 synced with your agent
               </span>
@@ -1451,6 +1677,46 @@ export default function NftArtStudioCard({
           </span>
         </div>
       )}
+
+      {/* Full-Screen 3D Vertical Stacked Avatar Deck Viewer & Per-Unit Picker */}
+      <NftAvatarDeckModal
+        open={deckOpen}
+        onClose={() => setDeckOpen(false)}
+        mode={mode}
+        styleSlug={selectedStyle}
+        collectionName={propCollectionName || initialPayload?.collectionName}
+        seedPrefix={seedPrefix}
+        onSeedPrefixChange={(val) => {
+          setSeedPrefix(val);
+          setSeedNonce(0);
+        }}
+        paletteId={paletteId}
+        onPaletteIdChange={setPaletteId}
+        format={format}
+        onFormatChange={setFormat}
+        liveMotion={liveMotion}
+        onLiveMotionChange={setLiveMotion}
+        expressionPreset={activeExprPreset}
+        onExpressionPresetChange={setExpressionPreset}
+        expressionMotion={expressionMotion}
+        onExpressionMotionChange={setExpressionMotion}
+        expressionSpeed={expressionSpeed}
+        onExpressionSpeedChange={setExpressionSpeed}
+        useCustomFrames={useCustomFrames}
+        onUseCustomFramesChange={setUseCustomFrames}
+        customFrames={customFrames}
+        onCustomFramesChange={setCustomFrames}
+        uploadedAssets={uploadedAssets}
+        mintQuantity={effectiveMintQty}
+        onMintQuantityChange={(qty) => {
+          setLocalMintQty(qty);
+          onMintQuantityChange?.(qty);
+        }}
+        selectedUnitPicks={selectedUnitPicks}
+        onSelectedUnitPicksChange={setSelectedUnitPicks}
+        headerContextLabel={headerContextLabel}
+        isMobile={isMobile}
+      />
     </div>
   );
 }

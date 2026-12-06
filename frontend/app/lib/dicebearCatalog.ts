@@ -18,6 +18,146 @@ function resolveDiceBearPreviewBaseUrl(): string {
   return DICEBEAR_BASE_URL;
 }
 
+export function resolveDiceBearExpressionBaseUrl(): string {
+  const envOrigin = normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL || '');
+  if (envOrigin) {
+    return `${envOrigin.replace(/\/$/, '')}/api/nft-studio/art/dicebear-expression`;
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return `${window.location.protocol}//${host}:3001/api/nft-studio/art/dicebear-expression`;
+    }
+    return '/api/nft-studio/art/dicebear-expression';
+  }
+  return `${DICEBEAR_BASE_URL}`;
+}
+
+export type ExpressionAnimationPresetId =
+  | 'wink_smile'
+  | 'blink_chill'
+  | 'talk_sing'
+  | 'surprised_laugh'
+  | 'love_struck'
+  | 'cool_vibe'
+  | 'mood_swing';
+
+export type ExpressionMotionMode = 'groove' | 'nod' | 'bounce' | 'still';
+
+export interface ExpressionPresetClient {
+  id: ExpressionAnimationPresetId;
+  name: string;
+  emoji: string;
+  tagline: string;
+  defaultMotion: ExpressionMotionMode;
+}
+
+export interface StyleExpressionTraitClient {
+  param: string;
+  label: string;
+  options: Array<{ value: string; label: string }>;
+}
+
+export const EXPRESSION_ANIMATION_PRESETS_CLIENT: ExpressionPresetClient[] = [
+  {
+    id: 'wink_smile',
+    name: 'Wink & Smile',
+    emoji: '😉',
+    tagline: 'Warm smile into a cheeky wink and twinkle',
+    defaultMotion: 'groove',
+  },
+  {
+    id: 'blink_chill',
+    name: 'Natural Blink',
+    emoji: '👀',
+    tagline: 'Lifelike idle gaze with crisp eye blinks',
+    defaultMotion: 'groove',
+  },
+  {
+    id: 'talk_sing',
+    name: 'Talk & Vibe',
+    emoji: '🗣️',
+    tagline: 'Animated lip-sync mouth movement with expressive brows',
+    defaultMotion: 'nod',
+  },
+  {
+    id: 'surprised_laugh',
+    name: 'Shock → LOL',
+    emoji: '😮',
+    tagline: 'Wide-eyed shock bursting into a laugh',
+    defaultMotion: 'bounce',
+  },
+  {
+    id: 'love_struck',
+    name: 'Heart-Eyes',
+    emoji: '😍',
+    tagline: 'Turns heart-eyed / starstruck with a happy grin',
+    defaultMotion: 'bounce',
+  },
+  {
+    id: 'cool_vibe',
+    name: 'Cool & Sassy',
+    emoji: '😎',
+    tagline: 'Confident smirk, shades & cheeky wink',
+    defaultMotion: 'groove',
+  },
+  {
+    id: 'mood_swing',
+    name: 'Mood Swing',
+    emoji: '🎭',
+    tagline: '4-mood rollercoaster (happy → shock → fierce → LOL)',
+    defaultMotion: 'nod',
+  },
+];
+
+export const EXPRESSION_MOTION_MODES_CLIENT: Array<{
+  id: ExpressionMotionMode;
+  label: string;
+  emoji: string;
+}> = [
+  { id: 'groove', label: 'Groove', emoji: '🌊' },
+  { id: 'nod', label: 'Head Nod', emoji: '🎵' },
+  { id: 'bounce', label: 'Bounce', emoji: '⚡' },
+  { id: 'still', label: 'Face Only', emoji: '🎯' },
+];
+
+export const EXPRESSION_SUPPORTED_STYLES_CLIENT = new Set<DiceBearStyleSlug>([
+  'avataaars',
+  'avataaars-neutral',
+  'adventurer',
+  'adventurer-neutral',
+  'lorelei',
+  'lorelei-neutral',
+  'micah',
+  'big-smile',
+  'fun-emoji',
+  'open-peeps',
+  'bottts',
+  'bottts-neutral',
+  'pixel-art',
+  'pixel-art-neutral',
+  'notionists',
+  'notionists-neutral',
+  'personas',
+  'toon-head',
+  'dylan',
+  'miniavs',
+  'big-ears',
+  'big-ears-neutral',
+  'croodles',
+  'croodles-neutral',
+  'jonna',
+  'jonna-kids',
+  'line-face',
+  'shape-face',
+  'initial-face',
+]);
+
+export function supportsFaceExpressionAnimationClient(style?: string | null): boolean {
+  if (!style) return false;
+  return EXPRESSION_SUPPORTED_STYLES_CLIENT.has(style as DiceBearStyleSlug);
+}
+
 export type DiceBearFormat = 'svg' | 'png';
 export type DiceBearBackgroundFill = 'solid' | 'linear' | 'radial';
 
@@ -157,12 +297,20 @@ export interface NftArtworkSelection {
   dicebearStyle: DiceBearStyleSlug;
   dicebearCategory: DiceBearCategoryId;
   dicebearSeedPrefix: string;
+  /** Exact user-selected DiceBear seeds per unit NFT when minting (Unit #1, Unit #2, ...). */
+  dicebearEditionSeeds?: string[];
   dicebearPaletteId: string;
   dicebearBackground: string;
   dicebearFormat: DiceBearFormat;
   dicebearAnimated: boolean;
+  expressionPreset?: ExpressionAnimationPresetId | null;
+  expressionMotion?: ExpressionMotionMode;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
   previewUrls: string[];
   uploadedAssets: UploadedArtAssetClient[];
+  /** Exact user-selected uploaded image URLs per unit NFT when minting from uploaded collection. */
+  selectedCustomImageUrls?: string[];
 }
 
 export interface SelectedNftArtworkClient {
@@ -172,10 +320,15 @@ export interface SelectedNftArtworkClient {
   dicebearStyle?: string | null;
   dicebearCategory?: string | null;
   dicebearSeedPrefix?: string | null;
+  dicebearEditionSeeds?: string[];
   dicebearPaletteId?: string | null;
   dicebearBackground?: string | null;
   dicebearFormat?: DiceBearFormat | null;
   dicebearAnimated?: boolean;
+  expressionPreset?: ExpressionAnimationPresetId | null;
+  expressionMotion?: ExpressionMotionMode | null;
+  expressionSpeed?: number | null;
+  expressionCustomFrames?: Array<Record<string, string>>;
   customImageUrls?: string[];
 }
 
@@ -494,8 +647,54 @@ export function buildDiceBearUrlClient(opts: {
   }
   if (format === 'svg' && styleDesc.animated && opts.animated !== false) {
     params.set('animation', 'true');
+    params.set('animationSpeed', '3');
   }
   return `${resolveDiceBearPreviewBaseUrl()}/${opts.style}/${format}?${params.toString()}`;
+}
+
+export function buildDiceBearExpressionPreviewUrlClient(opts: {
+  style: DiceBearStyleSlug;
+  seed: string;
+  preset?: ExpressionAnimationPresetId | null;
+  customFrames?: Array<Record<string, string>> | null;
+  motion?: ExpressionMotionMode;
+  speed?: number;
+  paletteId?: string;
+  backgroundColor?: string;
+  backgroundFill?: DiceBearBackgroundFill;
+}): string {
+  const palette = opts.paletteId ? getDiceBearPalette(opts.paletteId) : undefined;
+  const bg = (opts.backgroundColor ?? palette?.backgroundColor ?? '').trim();
+  const bgFill: DiceBearBackgroundFill = opts.backgroundFill ?? palette?.backgroundFill ?? 'linear';
+  const params = new URLSearchParams();
+  params.set('seed', sanitizeSeedClient(opts.seed));
+  if (opts.preset) {
+    params.set('preset', opts.preset);
+  }
+  if (opts.motion) {
+    params.set('motion', opts.motion);
+  }
+  if (typeof opts.speed === 'number' && Number.isFinite(opts.speed)) {
+    params.set('speed', String(Number(opts.speed.toFixed(2))));
+  }
+  if (Array.isArray(opts.customFrames) && opts.customFrames.length >= 2) {
+    params.set('frames', JSON.stringify(opts.customFrames));
+  }
+  if (bg && bg !== 'transparent') {
+    const cleanHex = bg
+      .split(',')
+      .map((h) => h.trim().replace(/^#/, ''))
+      .filter((h) => /^[0-9a-fA-F]{6}$/.test(h));
+    if (cleanHex.length > 0) {
+      for (const hex of cleanHex) {
+        params.append('backgroundColor', hex);
+      }
+      if (cleanHex.length >= 2 && (bgFill === 'linear' || bgFill === 'radial')) {
+        params.set('backgroundColorFill', bgFill);
+      }
+    }
+  }
+  return `${resolveDiceBearExpressionBaseUrl()}/${opts.style}.svg?${params.toString()}`;
 }
 
 export function buildDiceBearEditionBatchClient(opts: {
@@ -507,20 +706,53 @@ export function buildDiceBearEditionBatchClient(opts: {
   paletteId?: string;
   backgroundColor?: string;
   backgroundFill?: DiceBearBackgroundFill;
+  expressionPreset?: ExpressionAnimationPresetId | null;
+  expressionMotion?: ExpressionMotionMode;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>> | null;
 }): string[] {
   const total = Math.max(1, Math.min(10, Math.floor(opts.count || 4)));
   const prefix = sanitizeSeedClient(opts.seedPrefix, 'iwallet');
-  return Array.from({ length: total }, (_, idx) =>
-    buildDiceBearUrlClient({
+  const hasExpr =
+    opts.format !== 'png' &&
+    Boolean(opts.expressionPreset || (opts.expressionCustomFrames && opts.expressionCustomFrames.length >= 2));
+
+  return Array.from({ length: total }, (_, idx) => {
+    const seed = `${prefix}-ed-${idx + 1}`;
+    if (hasExpr) {
+      return buildDiceBearExpressionPreviewUrlClient({
+        style: opts.style,
+        seed,
+        preset: opts.expressionPreset,
+        customFrames: opts.expressionCustomFrames,
+        motion: opts.expressionMotion,
+        speed: opts.expressionSpeed,
+        paletteId: opts.paletteId,
+        backgroundColor: opts.backgroundColor,
+        backgroundFill: opts.backgroundFill,
+      });
+    }
+    return buildDiceBearUrlClient({
       style: opts.style,
-      seed: `${prefix}-ed-${idx + 1}`,
+      seed,
       format: opts.format,
       animated: opts.animated,
       paletteId: opts.paletteId,
       backgroundColor: opts.backgroundColor,
       backgroundFill: opts.backgroundFill,
-    })
-  );
+    });
+  });
+}
+
+export function resolveDiceBearDisplayUrl(rawUrl?: string | null): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  const dicebearPrefix = `${DICEBEAR_BASE_URL}/`;
+  if (clean.startsWith(dicebearPrefix)) {
+    const rest = clean.slice(dicebearPrefix.length);
+    return `${resolveDiceBearPreviewBaseUrl()}/${rest}`;
+  }
+  return clean;
 }
 
 export function getFallbackNftArtworkUrl(name?: string, templateKind?: string): string {

@@ -7,7 +7,6 @@ use sui::sui::SUI;
 use sui::test_scenario as ts;
 use sui::transfer_policy::{Self, TransferPolicy, TransferPolicyCap};
 use nft_protocol::collection::{Self, CollectionAdminCap, IWalletNft, NftCollection};
-use nft_protocol::kiosk_lock_rule;
 use nft_protocol::royalty_rule;
 
 const ADMIN: address = @0xA;
@@ -24,7 +23,6 @@ fun setup_protocol(scenario: &mut ts::Scenario) {
         let mut policy = ts::take_shared<TransferPolicy<IWalletNft>>(scenario);
         let policy_cap = ts::take_from_sender<TransferPolicyCap<IWalletNft>>(scenario);
         royalty_rule::add(&mut policy, &policy_cap);
-        kiosk_lock_rule::add(&mut policy, &policy_cap);
         ts::return_to_sender(scenario, policy_cap);
         ts::return_shared(policy);
     };
@@ -47,8 +45,7 @@ fun test_full_nft_kiosk_lifecycle_lock_manipulate_list_buy_and_withdraw() {
             b"Cyber Sui".to_string(),
             b"CSUI".to_string(),
             b"Cyberpunk collectibles on Sui".to_string(),
-            b"https://iwallet.sui/csui.png".to_string(),
-            b"https://iwallet.sui/csui-banner.png".to_string(),
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=csui-cover".to_string(),
             100,
             100_000_000, // 0.1 SUI public mint
             500,         // 5% royalty
@@ -74,14 +71,22 @@ fun test_full_nft_kiosk_lifecycle_lock_manipulate_list_buy_and_withdraw() {
             &admin_cap,
             b"Cyber Sui #1".to_string(),
             b"Genesis edition".to_string(),
-            b"https://iwallet.sui/csui-1.png".to_string(),
-            b"https://iwallet.sui".to_string(),
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=csui-1",
+            b"https://paywithiwallet.vercel.app/",
             b"Rare".to_string(),
+            b"image/svg+xml".to_string(),
+            false,
+            b"".to_string(),
             vector[b"power".to_string()],
             vector[b"80".to_string()],
             ts::ctx(&mut scenario),
         );
         nft_id = object::id(&nft);
+        assert!(collection::name(&nft) == &b"Cyber Sui #1".to_string(), 100);
+        assert!(collection::description(&nft) == &b"Genesis edition".to_string(), 101);
+        let _u = collection::url(&nft);
+        let _w = collection::website(&nft);
+        let _cu = collection::collection_url(&coll);
 
         kiosk::lock(&mut creator_kiosk, &creator_kiosk_cap, &policy, nft);
         assert!(kiosk::is_locked(&creator_kiosk, nft_id), 0);
@@ -93,7 +98,7 @@ fun test_full_nft_kiosk_lifecycle_lock_manipulate_list_buy_and_withdraw() {
             &coll,
             b"Cyber Sui #1 Evolved".to_string(),
             b"Upgraded inside Kiosk".to_string(),
-            b"https://iwallet.sui/csui-1-evolved.png".to_string(),
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=csui-1-evolved",
             b"Mythic".to_string(),
         );
         collection::set_attribute(nft_mut, &coll, b"power".to_string(), b"120".to_string());
@@ -103,7 +108,7 @@ fun test_full_nft_kiosk_lifecycle_lock_manipulate_list_buy_and_withdraw() {
             &coll,
             b"weapon".to_string(),
             b"Plasma Sword".to_string(),
-            b"https://iwallet.sui/sword.png".to_string(),
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=sword".to_string(),
             b"+25 ATK".to_string(),
             ts::ctx(&mut scenario),
         );
@@ -140,7 +145,6 @@ fun test_full_nft_kiosk_lifecycle_lock_manipulate_list_buy_and_withdraw() {
         let (item, mut request) = kiosk::purchase<IWalletNft>(&mut creator_kiosk, nft_id, price_coin);
         royalty_rule::pay(&item, &mut request, &mut coll, royalty_coin);
         kiosk::lock(&mut buyer_kiosk, &buyer_cap, &policy, item);
-        kiosk_lock_rule::prove(&mut request, &coll, &buyer_kiosk, &buyer_cap);
         transfer_policy::confirm_request(&policy, request);
 
         assert!(kiosk::is_locked(&buyer_kiosk, nft_id), 3);
@@ -222,8 +226,7 @@ fun test_frozen_nft_cannot_be_mutated() {
             b"Immutable Art".to_string(),
             b"IART".to_string(),
             b"Frozen test".to_string(),
-            b"https://iwallet.sui/iart.png".to_string(),
-            b"".to_string(),
+            b"https://api.dicebear.com/11.x/adventurer/svg?seed=iart".to_string(),
             10,
             0,
             0,
@@ -244,9 +247,12 @@ fun test_frozen_nft_cannot_be_mutated() {
             &admin_cap,
             b"Art #1".to_string(),
             b"Desc".to_string(),
-            b"https://iwallet.sui/1.png".to_string(),
-            b"".to_string(),
+            b"https://api.dicebear.com/11.x/adventurer/svg?seed=art-1",
+            b"https://paywithiwallet.vercel.app/",
             b"Common".to_string(),
+            b"image/svg+xml".to_string(),
+            false,
+            b"".to_string(),
             vector[],
             vector[],
             ts::ctx(&mut scenario),
@@ -279,8 +285,7 @@ fun test_unlocked_place_take_and_burn() {
             b"Open Passes".to_string(),
             b"PASS".to_string(),
             b"Unlocked passes".to_string(),
-            b"https://iwallet.sui/pass.png".to_string(),
-            b"".to_string(),
+            b"https://api.dicebear.com/11.x/glass/svg?seed=pass".to_string(),
             0,
             0,
             0,
@@ -303,9 +308,12 @@ fun test_unlocked_place_take_and_burn() {
             &admin_cap,
             b"Pass #1".to_string(),
             b"Unlocked pass".to_string(),
-            b"https://iwallet.sui/pass-1.png".to_string(),
-            b"".to_string(),
+            b"https://api.dicebear.com/11.x/glass/svg?seed=pass-1",
+            b"https://paywithiwallet.vercel.app/",
             b"Standard".to_string(),
+            b"image/svg+xml".to_string(),
+            false,
+            b"".to_string(),
             vector[],
             vector[],
             ts::ctx(&mut scenario),
@@ -319,6 +327,81 @@ fun test_unlocked_place_take_and_burn() {
 
         ts::return_to_sender(&scenario, creator_kiosk_cap);
         ts::return_shared(creator_kiosk);
+        ts::return_to_sender(&scenario, admin_cap);
+        ts::return_shared(coll);
+    };
+
+    ts::end(scenario);
+}
+
+#[test]
+fun test_public_mint_by_other_user_and_creator_proceeds() {
+    let mut scenario = ts::begin(ADMIN);
+    setup_protocol(&mut scenario);
+
+    // 1. CREATOR launches a public collection with 0.25 SUI public mint price
+    ts::next_tx(&mut scenario, CREATOR);
+    {
+        let admin_cap = collection::create_collection(
+            CREATOR,
+            b"Community Racers".to_string(),
+            b"RACE".to_string(),
+            b"Anyone on iWallet can customize and mint a racer".to_string(),
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=cover".to_string(),
+            50,
+            250_000_000, // 0.25 SUI public mint
+            500,
+            true,
+            true,
+            ts::ctx(&mut scenario),
+        );
+        transfer::public_transfer(admin_cap, CREATOR);
+    };
+
+    // 2. BUYER (a different user!) mints directly from CREATOR's collection into BUYER's Kiosk
+    ts::next_tx(&mut scenario, BUYER);
+    {
+        let (mut buyer_kiosk, buyer_cap) = kiosk::new(ts::ctx(&mut scenario));
+        let mut coll = ts::take_shared<NftCollection>(&scenario);
+        let policy = ts::take_shared<TransferPolicy<IWalletNft>>(&scenario);
+        let payment = coin::mint_for_testing<SUI>(250_000_000, ts::ctx(&mut scenario));
+
+        collection::mint_public_to_kiosk(
+            &mut coll,
+            &mut buyer_kiosk,
+            &buyer_cap,
+            &policy,
+            b"Buyer Custom Racer #1".to_string(),
+            b"Customized to buyer taste".to_string(),
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=buyer-custom-1",
+            b"https://paywithiwallet.vercel.app/",
+            b"Epic".to_string(),
+            b"image/svg+xml".to_string(),
+            true,
+            b"https://api.dicebear.com/11.x/voxel-bot/svg?seed=buyer-custom-1".to_string(),
+            vector[b"driver".to_string()],
+            vector[b"Buyer".to_string()],
+            payment,
+            ts::ctx(&mut scenario),
+        );
+
+        assert!(collection::minted_count(&coll) == 1, 200);
+        assert!(collection::royalty_balance_value(&coll) == 250_000_000, 201);
+
+        transfer::public_share_object(buyer_kiosk);
+        transfer::public_transfer(buyer_cap, BUYER);
+        ts::return_shared(policy);
+        ts::return_shared(coll);
+    };
+
+    // 3. CREATOR withdraws the 0.25 SUI public mint proceeds
+    ts::next_tx(&mut scenario, CREATOR);
+    {
+        let mut coll = ts::take_shared<NftCollection>(&scenario);
+        let admin_cap = ts::take_from_sender<CollectionAdminCap>(&scenario);
+        let proceeds = collection::withdraw_collection_proceeds(&mut coll, &admin_cap, 0, ts::ctx(&mut scenario));
+        assert!(proceeds.value() == 250_000_000, 202);
+        coin::burn_for_testing(proceeds);
         ts::return_to_sender(&scenario, admin_cap);
         ts::return_shared(coll);
     };

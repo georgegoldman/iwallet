@@ -1,3 +1,4 @@
+pub mod avatar_rig;
 pub mod bridge;
 
 const MAX_VERTICES: usize = 16384;

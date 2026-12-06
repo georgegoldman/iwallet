@@ -7,7 +7,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: 'cover',
-  themeColor: '#120501',
+  themeColor: '#0a0a0a',
 };
 
 export const metadata = {
@@ -32,6 +32,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..600,0..1,-50..200"
         />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
+        />
         <style>{`
           *, *::before, *::after {
             box-sizing: border-box;
@@ -46,24 +50,24 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }
           .luma-center-scroll {
             scrollbar-width: thin;
-            scrollbar-color: rgba(255, 138, 43, 0.35) transparent;
+            scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
           }
           .luma-center-scroll::-webkit-scrollbar {
             width: 6px;
           }
           .luma-center-scroll::-webkit-scrollbar-thumb {
-            background: rgba(255, 138, 43, 0.35);
+            background: rgba(255, 255, 255, 0.22);
             border-radius: 999px;
           }
           .luma-modal-card {
             scrollbar-width: thin;
-            scrollbar-color: rgba(255, 247, 237, 0.16) transparent;
+            scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
           }
           .luma-modal-card::-webkit-scrollbar {
             width: 5px;
           }
           .luma-modal-card::-webkit-scrollbar-thumb {
-            background: rgba(255, 247, 237, 0.16);
+            background: rgba(255, 255, 255, 0.16);
             border-radius: 999px;
           }
           @media (max-width: 768px) {
@@ -164,7 +168,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }
         `}</style>
       </head>
-      <body style={{ margin: 0, background: '#120501', color: '#ffffff', fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif' }}>
+      <body style={{ margin: 0, background: '#0a0a0a', color: '#f5f5f5', fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif' }}>
         <Providers>{children}</Providers>
       </body>
     </html>

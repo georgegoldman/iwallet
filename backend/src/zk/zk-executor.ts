@@ -947,6 +947,7 @@ export async function executePendingZkIntentOnServer(
       const gasProofCtx = {
         proof: clientProof,
         ...(lockedMist > 0n ? { lockedVaultGasShareMist: lockedMist } : {}),
+        ...(p.gasPrefundMode ? { gasPrefundMode: true } : {}),
       };
       toolArgs = methodInput;
       if (method === 'launchCollection') {

@@ -1683,6 +1683,7 @@ export async function updateNftCollectionInDb(
     royalty_bps: number;
     lock_in_kiosk_default: boolean;
     mint_paused: boolean;
+    contract_manifest_json: Record<string, any>;
     tx_digest: string | null;
   }>
 ): Promise<NftCollectionRecord | null> {

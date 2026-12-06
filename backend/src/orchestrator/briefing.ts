@@ -486,7 +486,7 @@ export function formatOrchestrationNarration(input: OrchestrationNarrationInput)
     }
 
     case 'awaiting_device':
-      return cleanDetail || "I'm generating your proof to submit that now.";
+      return cleanDetail || "I'm finishing that up for you right now.";
 
     case 'awaiting_user':
       return cleanDetail || 'Please let me know how you would like to proceed.';
@@ -561,9 +561,9 @@ export function buildStateGatedBrief(input: BriefInput): BriefOutput {
         };
       }
       return {
-        spokenBrief: safe || `Generating your Groth16 ZK proof and submitting your ${noun} now.`,
+        spokenBrief: safe || `I'm submitting your ${noun} right now — just a moment.`,
         instruction:
-          'The on-chain transaction has NOT executed yet — the user device is generating the Groth16 ZK proof right now. Briefly inform the user in present tense in 1 short sentence and NEVER claim the swap, transfer, or order is complete, finished, or confirmed yet.',
+          'This request is still in progress and has NOT finished yet. Let the user know warmly in 1 short present-tense sentence without technical jargon (never say ZK proof or Groth16), and NEVER claim the swap, transfer, or order is complete, finished, or confirmed yet.',
       };
     }
 

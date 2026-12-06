@@ -42,31 +42,31 @@ const FrostedGrainBackdrop = React.memo(function FrostedGrainBackdrop({
       const bright = n > 0.5 ? 255 : 18;
       const alpha = Math.floor(Math.abs(n - 0.5) * 28);
       data[i] = bright;
-      data[i + 1] = bright > 128 ? 242 : 10;
-      data[i + 2] = bright > 128 ? 228 : 6;
+      data[i + 1] = bright;
+      data[i + 2] = bright;
       data[i + 3] = alpha;
     }
     ctx.putImageData(imgData, 0, 0);
 
-    // Fine dark espresso & charcoal dust specks
+    // Fine charcoal dust specks
     for (let i = 0; i < 150; i++) {
       const x = rand() * size;
       const y = rand() * size;
       const r = 0.45 + rand() * 1.1;
-      const alpha = 0.08 + rand() * 0.22;
-      ctx.fillStyle = `rgba(14, 6, 3, ${alpha.toFixed(3)})`;
+      const alpha = 0.08 + rand() * 0.2;
+      ctx.fillStyle = `rgba(6, 6, 6, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(x, y, r, r * (0.65 + rand() * 0.7), rand() * Math.PI, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Subtle warm ivory etched-glass micro-flecks
+    // Subtle monochrome etched-glass micro-flecks
     for (let i = 0; i < 72; i++) {
       const x = rand() * size;
       const y = rand() * size;
       const r = 0.35 + rand() * 0.85;
-      const alpha = 0.05 + rand() * 0.14;
-      ctx.fillStyle = `rgba(255, 244, 230, ${alpha.toFixed(3)})`;
+      const alpha = 0.04 + rand() * 0.1;
+      ctx.fillStyle = `rgba(245, 245, 245, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
@@ -92,18 +92,15 @@ const FrostedGrainBackdrop = React.memo(function FrostedGrainBackdrop({
           : 'opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.42s',
       }}
     >
-      {/* LAYER 1: Pre-Diffused Warm Terracotta / Obsidian Silhouette (No real-time GPU blur pass) */}
+      {/* LAYER 1: Pre-Diffused Monochrome Obsidian Editorial Canvas (matching Home & Docs) */}
       <div
         style={{
           position: 'absolute',
           inset: 0,
           background: [
-            'radial-gradient(ellipse 68% 54% at 48% 36%, rgba(255, 194, 138, 0.34) 0%, rgba(226, 98, 28, 0.26) 36%, rgba(132, 42, 10, 0.14) 64%, transparent 86%)',
-            'radial-gradient(circle 48% at 12% 10%, rgba(255, 234, 210, 0.18) 0%, rgba(255, 178, 122, 0.07) 48%, transparent 76%)',
-            'radial-gradient(circle 50% at 88% 12%, rgba(255, 232, 206, 0.16) 0%, rgba(255, 166, 102, 0.06) 50%, transparent 78%)',
-            'radial-gradient(ellipse 46% 28% at 50% 14%, rgba(12, 4, 2, 0.56) 0%, rgba(24, 8, 3, 0.28) 54%, transparent 82%)',
-            'radial-gradient(ellipse 92% 54% at 50% 94%, rgba(5, 2, 1, 0.96) 0%, rgba(10, 4, 2, 0.84) 50%, rgba(18, 7, 3, 0.42) 76%, transparent 100%)',
-            'linear-gradient(180deg, #321307 0%, #210c04 42%, #0a0402 78%, #050201 100%)',
+            'radial-gradient(ellipse 68% 48% at 50% 24%, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.02) 42%, transparent 78%)',
+            'radial-gradient(ellipse 92% 54% at 50% 96%, rgba(5, 5, 5, 0.96) 0%, rgba(10, 10, 10, 0.82) 52%, transparent 100%)',
+            'linear-gradient(180deg, #111111 0%, #0a0a0a 46%, #080808 82%, #050505 100%)',
           ].join(', '),
         }}
       />

@@ -875,7 +875,7 @@ export class AccountController {
           ok: true,
           status: 'REQUIRES_CLIENT_ZK_PROOF',
           pendingZkIntent: parsed.pendingZkIntent,
-          message: parsed.message || 'Generating Groth16 ZK proof on your device...',
+          message: parsed.message || "I'm sending that over right now — just a moment.",
         };
       }
 

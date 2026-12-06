@@ -75,18 +75,25 @@ const CORE_NFT_FIELD_NAMES = new Set([
   'id',
   'collection_id',
   'collection_name',
+  'token_id',
   'edition',
   'name',
   'description',
+  'url',
+  'website',
   'image_url',
   'project_url',
   'creator',
   'tier',
+  'media_type',
+  'animated',
+  'animation_url',
   'attributes',
   'metadata_frozen',
 ]);
 
 const RESERVED_STRUCT_NAMES = new Set([
+  'Attribute',
   'NftCollection',
   'CollectionAdminCap',
   'AccessorySlot',
@@ -110,17 +117,19 @@ const COMPILE_TIMEOUT_MS = 45_000;
 const COMPILE_CACHE_MAX_ENTRIES = 32;
 
 /**
- * Collection settings baked into the contract so the whole launch (TransferPolicy + royalty &
- * kiosk-lock rules + NftCollection) runs inside the package's `init` during publish. This makes a
- * collection launch ONE atomic PTB, since Sui forbids calling a package published in the same tx.
+ * Collection launch configuration passed to the template compiler (e.g., to embed the canonical
+ * literal `project_url` into Sui Display V2 while keeping a single canonical `Publisher` in the
+ * main NFT module for full Suiscan & ecosystem NFT indexing compatibility).
  */
 export interface NftLaunchInitConfig {
   creator: string;
   name: string;
   symbol: string;
   description: string;
-  imageUrl: string;
-  bannerUrl: string;
+  url?: string;
+  /** @deprecated Prefer `url` (retained for backward compatibility). */
+  imageUrl?: string;
+  projectUrl?: string;
   maxSupply: number | bigint;
   mintPriceMist: number | bigint | string;
   royaltyBps: number;
@@ -130,6 +139,24 @@ export interface NftLaunchInitConfig {
 
 export const NFT_LAUNCH_MODULE_NAME = 'iw_launch';
 
+export const DEFAULT_NFT_WEBSITE_URL = 'https://paywithiwallet.vercel.app/';
+
+export function resolveDefaultNftProjectUrl(override?: string | null): string {
+  const isUsablePublicWebsite = (raw?: string | null): string | null => {
+    const clean = String(raw || '').trim();
+    if (!/^https?:\/\//i.test(clean)) return null;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(clean)) return null;
+    if (/^https?:\/\/iwallet\.sui(\/|$)/i.test(clean)) return null;
+    return clean;
+  };
+  return (
+    isUsablePublicWebsite(override) ||
+    isUsablePublicWebsite(process.env.PUBLIC_APP_URL) ||
+    isUsablePublicWebsite(process.env.FRONTEND_URL) ||
+    DEFAULT_NFT_WEBSITE_URL
+  );
+}
+
 export interface NftTemplateCompileRequest {
   name: string;
   symbol?: string;
@@ -137,10 +164,11 @@ export interface NftTemplateCompileRequest {
   moduleName?: string;
   structName?: string;
   transferable?: boolean;
+  projectUrl?: string;
   customFields?: NftCustomFieldSpec[];
   customEvents?: string[];
   templateConfig?: Record<string, unknown>;
-  /** When set, setup runs in the package `init` (single-PTB launch). */
+  /** Optional launch metadata (used for literal Display V2 project_url and validation). */
   launchConfig?: NftLaunchInitConfig;
 }
 
@@ -154,7 +182,9 @@ export interface RenderedNftContract {
   customFields: NftCustomFieldSpec[];
   moveToml: string;
   mainMoveSource: string;
+  accessoryModuleSource: string;
   royaltyRuleSource: string | null;
+  /** Always null in v2.5+: Kiosk lock enforcement uses Mysten's canonical `@mysten/kiosk` `kiosk_lock_rule`. */
   kioskLockRuleSource: string | null;
   launchModuleSource: string | null;
   sourceSha256: string;
@@ -162,7 +192,7 @@ export interface RenderedNftContract {
 }
 
 export interface NftContractManifest {
-  schemaVersion: '2.0';
+  schemaVersion: '2.5';
   templateKind: NftTemplateKind;
   packageName: string;
   moduleName: string;
@@ -173,8 +203,10 @@ export interface NftContractManifest {
   supportedActions: string[];
   emittedEvents: string[];
   sourceSha256: string;
-  /** True when TransferPolicy, rules and NftCollection are created by the package `init`. */
+  /** True when post-publish bootstrap creates Display V2 + TransferPolicy rules + NftCollection. */
   initLaunch?: boolean;
+  /** True when the Move module provides Move-native `mint_to_kiosk` and `mint_to_address` helpers. */
+  supportsMoveNativeMint?: boolean;
 }
 
 export interface CompiledNftContract extends RenderedNftContract {
@@ -206,7 +238,12 @@ export function sanitizeMoveModuleName(raw: string, fallbackPrefix = 'nft_coll')
   if (!/^[a-z]/.test(candidate)) {
     candidate = `c_${candidate}`.slice(0, 34);
   }
-  if (MOVE_RESERVED_KEYWORDS.has(candidate) || candidate === 'royalty_rule' || candidate === 'kiosk_lock_rule') {
+  if (
+    MOVE_RESERVED_KEYWORDS.has(candidate) ||
+    candidate === 'accessory' ||
+    candidate === 'royalty_rule' ||
+    candidate === 'kiosk_lock_rule'
+  ) {
     candidate = `${candidate}_nft`.slice(0, 36);
   }
   return candidate;
@@ -221,6 +258,7 @@ export function assertValidMoveModuleName(name: string): string {
   }
   if (
     MOVE_RESERVED_KEYWORDS.has(trimmed) ||
+    trimmed === 'accessory' ||
     trimmed === 'royalty_rule' ||
     trimmed === 'kiosk_lock_rule'
   ) {
@@ -243,6 +281,9 @@ export function sanitizeMoveStructName(raw: string, fallbackSuffix = 'Nft'): str
     .slice(0, 28);
   if (!pascal || !/^[A-Z]/.test(pascal)) {
     pascal = `IWallet${fallbackSuffix}`;
+  }
+  if (!/nft/i.test(pascal)) {
+    pascal = `${pascal.slice(0, 28)}Nft`;
   }
   if (RESERVED_STRUCT_NAMES.has(pascal)) {
     pascal = `${pascal}${fallbackSuffix}`.slice(0, 34);
@@ -707,41 +748,44 @@ export function renderNftContractFromTemplate(
     .map((f) => `        ${f.name}: _,`)
     .join('\n');
 
+  const literalProjectUrl = resolveDefaultNftProjectUrl(
+    req.projectUrl || req.launchConfig?.projectUrl
+  );
+  const literalCollectionName = (req.name || req.launchConfig?.name || structName).trim() || structName;
+  const literalCollectionDescription =
+    (req.launchConfig?.description || '').trim() || `${literalCollectionName} on iWallet`;
+  // Strictly clean standard Sui Mainnet Object Display V2 fields (empirically verified 100%
+  // indexed on Suiscan /nfts/collections & /nfts/new-nfts): Display key `image_url` resolves
+  // `{url}` from Sui's official `create-nft` `url: sui::url::Url` struct field.
   const displayLines: string[] = [
     `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('name')}, ${toMoveHexStringExpr('{name}')});`,
     `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('description')}, ${toMoveHexStringExpr('{description}')});`,
-    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('image_url')}, ${toMoveHexStringExpr('{image_url}')});`,
-    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('project_url')}, ${toMoveHexStringExpr('{project_url}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('image_url')}, ${toMoveHexStringExpr('{url}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('collection')}, ${toMoveHexStringExpr(literalCollectionName)});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('collection_description')}, ${toMoveHexStringExpr(literalCollectionDescription)});`,
     `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('creator')}, ${toMoveHexStringExpr('{creator}')});`,
-    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('collection')}, ${toMoveHexStringExpr('{collection_name}')});`,
-    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('edition')}, ${toMoveHexStringExpr('#{edition}')});`,
-    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('tier')}, ${toMoveHexStringExpr('{tier}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('link')}, ${toMoveHexStringExpr('{website}')});`,
+    `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr('project_url')}, ${toMoveHexStringExpr(literalProjectUrl)});`,
   ];
   const displayFieldNames = [
     'name',
     'description',
     'image_url',
-    'project_url',
-    'creator',
     'collection',
-    'edition',
-    'tier',
+    'collection_description',
+    'creator',
+    'link',
+    'project_url',
   ];
-  for (const f of customFields) {
-    if (f.includeInDisplay === false) continue;
-    displayFieldNames.push(f.name);
-    displayLines.push(
-      `    display_registry::set(&mut disp, &cap, ${toMoveHexStringExpr(f.name)}, ${toMoveHexStringExpr(`{${f.name}}`)});`
-    );
-  }
 
   const archetypeExtra = buildArchetypeMethods(templateKind, structName, customFields);
 
-  const policyImport = transferable ? `use sui::transfer_policy;\n` : '';
-  const hasInitLaunch = Boolean(req.launchConfig);
-  if (hasInitLaunch && moduleName === NFT_LAUNCH_MODULE_NAME) {
+  const policyImport = transferable
+    ? `use sui::kiosk::{Self, Kiosk, KioskOwnerCap};\nuse sui::transfer_policy::{Self, TransferPolicy};\n`
+    : '';
+  if (req.launchConfig && moduleName === NFT_LAUNCH_MODULE_NAME) {
     throw new Error(
-      `INVALID_MOVE_IDENTIFIER: module name "${moduleName}" is reserved for the launch initializer.`
+      `INVALID_MOVE_IDENTIFIER: module name "${moduleName}" is reserved.`
     );
   }
   const policyInit = transferable
@@ -749,15 +793,161 @@ export function renderNftContractFromTemplate(
     transfer::public_share_object(policy);
     transfer::public_transfer(policy_cap, ctx.sender());`
     : '';
-  // With a single-PTB launch, the Publisher / TransferPolicy / NftCollection are created by the
-  // dedicated `iw_launch` module init instead (it can import the rule modules without a cycle).
-  const mainInitBlock = hasInitLaunch
-    ? ''
-    : `fun init(otw: ${otwName}, ctx: &mut TxContext) {
+  // Always claim ONE single canonical Publisher in the main NFT module (and create TransferPolicy
+  // directly with that same Publisher). Never emit a secondary/burned Publisher in a helper module,
+  // matching standard Sui Move 2024 NFT packages indexed cleanly by Suiscan and Sui wallets.
+  const mainInitBlock = `fun init(otw: ${otwName}, ctx: &mut TxContext) {
     let publisher = package::claim(otw, ctx);
 ${policyInit}
     transfer::public_transfer(publisher, ctx.sender());
 }`;
+
+  const transferableNativeMintHelpers = transferable
+    ? `
+/// Move-native creator mint that locks the NFT directly into a Sui Kiosk inside the module call.
+public fun mint_to_kiosk(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    kiosk: &mut Kiosk,
+    kiosk_cap: &KioskOwnerCap,
+    policy: &TransferPolicy<${structName}>,
+    name: String,
+    description: String,
+    url: vector<u8>,
+    website: vector<u8>,
+    tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    ctx: &mut TxContext,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    let nft = mint_internal(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        ctx,
+    );
+    kiosk::lock(kiosk, kiosk_cap, policy, nft);
+}
+
+/// Move-native creator mint that transfers the NFT directly to \`recipient\` inside the module call.
+public fun mint_to_address(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    recipient: address,
+    name: String,
+    description: String,
+    url: vector<u8>,
+    website: vector<u8>,
+    tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    ctx: &mut TxContext,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    let nft = mint_internal(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        ctx,
+    );
+    transfer::public_transfer(nft, recipient);
+}
+
+/// Move-native public mint for ANY user to mint from this collection and lock directly into their Sui Kiosk.
+public fun mint_public_to_kiosk(
+    collection: &mut NftCollection,
+    kiosk: &mut Kiosk,
+    kiosk_cap: &KioskOwnerCap,
+    policy: &TransferPolicy<${structName}>,
+    name: String,
+    description: String,
+    url: vector<u8>,
+    website: vector<u8>,
+    tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    payment: Coin<SUI>,
+    ctx: &mut TxContext,
+) {
+    let nft = mint_public(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        payment,
+        ctx,
+    );
+    kiosk::lock(kiosk, kiosk_cap, policy, nft);
+}
+
+/// Move-native public mint for ANY user to mint from this collection directly to \`recipient\`.
+public fun mint_public_to_address(
+    collection: &mut NftCollection,
+    recipient: address,
+    name: String,
+    description: String,
+    url: vector<u8>,
+    website: vector<u8>,
+    tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    payment: Coin<SUI>,
+    ctx: &mut TxContext,
+) {
+    let nft = mint_public(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        payment,
+        ctx,
+    );
+    transfer::public_transfer(nft, recipient);
+}`
+    : '';
 
   const soulboundMintHelper = !transferable
     ? `
@@ -768,15 +958,74 @@ public fun mint_soulbound_to(
     recipient: address,
     name: String,
     description: String,
-    image_url: String,
-    project_url: String,
+    url: vector<u8>,
+    website: vector<u8>,
     tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
     attr_keys: vector<String>,
     attr_values: vector<String>,
     ctx: &mut TxContext,
 ) {
     assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
-    let mut nft = mint_internal(collection, name, description, image_url, project_url, tier, attr_keys, attr_values, ctx);
+    let mut nft = mint_internal(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        ctx,
+    );
+    ${customFields.some((f) => f.name === 'recipient' && f.type === 'address') ? 'nft.recipient = recipient;' : ''}
+    transfer::transfer(nft, recipient);
+}
+
+/// Public soulbound mint allowing ANY platform user to mint a customized soulbound credential.
+public fun mint_public_soulbound(
+    collection: &mut NftCollection,
+    recipient: address,
+    name: String,
+    description: String,
+    url: vector<u8>,
+    website: vector<u8>,
+    tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
+    attr_keys: vector<String>,
+    attr_values: vector<String>,
+    payment: Coin<SUI>,
+    ctx: &mut TxContext,
+) {
+    assert!(!collection.mint_paused, EMintPaused);
+    assert!(payment.value() >= collection.mint_price_mist, EInsufficientPayment);
+    let paid = payment.value();
+    if (paid > 0) {
+        balance::join(&mut collection.royalty_balance, coin::into_balance(payment));
+    } else {
+        payment.destroy_zero();
+    };
+    let mut nft = mint_internal(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        ctx,
+    );
     ${customFields.some((f) => f.name === 'recipient' && f.type === 'address') ? 'nft.recipient = recipient;' : ''}
     transfer::transfer(nft, recipient);
 }`
@@ -793,7 +1042,8 @@ use sui::dynamic_object_field as dof;
 use sui::event;
 use sui::package::{Self, Publisher};
 use sui::sui::SUI;
-${policyImport}use sui::vec_map::{Self, VecMap};
+${policyImport}use sui::url::{Self, Url};
+use ${packageName}::accessory::{Self, NftAccessory};
 
 // ── Errors ──
 const ENotCollectionAdmin: u64 = 1;
@@ -819,14 +1069,14 @@ public struct AccessorySlot has copy, drop, store {
     slot: String,
 }
 
-public struct NftCollection has key, store {
+/// Shared on-chain NFT Collection registry & royalty treasury (`has key` only — never transferred).
+public struct NftCollection has key {
     id: UID,
     creator: address,
     name: String,
     symbol: String,
     description: String,
-    image_url: String,
-    banner_url: String,
+    cover_url: String,
     max_supply: u64,
     minted_count: u64,
     mint_price_mist: u64,
@@ -842,28 +1092,28 @@ public struct CollectionAdminCap has key, store {
     collection_id: ID,
 }
 
-public struct ${structName} ${structAbilities} {
-    id: UID,
-    collection_id: ID,
-    collection_name: String,
-    edition: u64,
-    name: String,
-    description: String,
-    image_url: String,
-    project_url: String,
-    creator: address,
-    tier: String,
-    attributes: VecMap<String, String>,
-    metadata_frozen: bool,
-${extraStructFieldDecls}
+public struct Attribute has copy, drop, store {
+    trait_type: String,
+    value: String,
 }
 
-public struct NftAccessory has key, store {
+public struct ${structName} ${structAbilities} {
     id: UID,
-    slot: String,
     name: String,
-    image_url: String,
-    bonus: String,
+    description: String,
+    url: Url,
+    collection_id: ID,
+    collection_name: String,
+    token_id: u64,
+    website: Url,
+    creator: address,
+    tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
+    attributes: vector<Attribute>,
+    metadata_frozen: bool,
+${extraStructFieldDecls}
 }
 
 // ── Events ──
@@ -956,8 +1206,7 @@ public fun create_collection(
     name: String,
     symbol: String,
     description: String,
-    image_url: String,
-    banner_url: String,
+    url: String,
     max_supply: u64,
     mint_price_mist: u64,
     royalty_bps: u16,
@@ -972,8 +1221,7 @@ public fun create_collection(
         name,
         symbol,
         description,
-        image_url,
-        banner_url,
+        cover_url: url,
         max_supply,
         minted_count: 0,
         mint_price_mist,
@@ -995,7 +1243,7 @@ public fun create_collection(
         lock_in_kiosk_default,
         mutable_metadata,
     });
-    transfer::public_share_object(collection);
+    transfer::share_object(collection);
     CollectionAdminCap {
         id: object::new(ctx),
         collection_id,
@@ -1006,8 +1254,7 @@ public fun update_collection(
     collection: &mut NftCollection,
     cap: &CollectionAdminCap,
     description: String,
-    image_url: String,
-    banner_url: String,
+    url: String,
     max_supply: u64,
     mint_price_mist: u64,
     royalty_bps: u16,
@@ -1018,8 +1265,7 @@ public fun update_collection(
     assert!(royalty_bps <= MAX_ROYALTY_BPS, ERoyaltyTooHigh);
     assert!(max_supply == 0 || max_supply >= collection.minted_count, EInvalidMaxSupply);
     collection.description = description;
-    collection.image_url = image_url;
-    collection.banner_url = banner_url;
+    collection.cover_url = url;
     collection.max_supply = max_supply;
     collection.mint_price_mist = mint_price_mist;
     collection.royalty_bps = royalty_bps;
@@ -1039,9 +1285,12 @@ fun mint_internal(
     collection: &mut NftCollection,
     name: String,
     description: String,
-    image_url: String,
-    project_url: String,
+    url: vector<u8>,
+    website: vector<u8>,
     tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
     attr_keys: vector<String>,
     attr_values: vector<String>,
     ctx: &mut TxContext,
@@ -1049,34 +1298,46 @@ fun mint_internal(
     assert!(collection.max_supply == 0 || collection.minted_count < collection.max_supply, EMaxSupplyReached);
     assert!(attr_keys.length() == attr_values.length(), EAttributeLengthMismatch);
     collection.minted_count = collection.minted_count + 1;
-    let edition = collection.minted_count;
+    let token_id = collection.minted_count;
 
-    let mut attributes = vec_map::empty<String, String>();
+    let mut attributes: vector<Attribute> = vector[];
     let mut i = 0;
     let len = attr_keys.length();
     while (i < len) {
         let k = *attr_keys.borrow(i);
         let v = *attr_values.borrow(i);
-        if (attributes.contains(&k)) {
-            let slot = attributes.get_mut(&k);
-            *slot = v;
-        } else {
-            attributes.insert(k, v);
+        let mut j = 0;
+        let mut updated = false;
+        let attr_len = attributes.length();
+        while (j < attr_len) {
+            let existing = attributes.borrow_mut(j);
+            if (existing.trait_type == k) {
+                existing.value = v;
+                updated = true;
+                break
+            };
+            j = j + 1;
+        };
+        if (!updated) {
+            attributes.push_back(Attribute { trait_type: k, value: v });
         };
         i = i + 1;
     };
 
     let nft = ${structName} {
         id: object::new(ctx),
-        collection_id: object::id(collection),
-        collection_name: collection.name,
-        edition,
         name,
         description,
-        image_url,
-        project_url,
+        url: url::new_unsafe_from_bytes(url),
+        website: url::new_unsafe_from_bytes(website),
+        collection_id: object::id(collection),
+        collection_name: collection.name,
+        token_id,
         creator: collection.creator,
         tier,
+        media_type,
+        animated,
+        animation_url,
         attributes,
         metadata_frozen: !collection.mutable_metadata,
 ${extraStructFieldInits}
@@ -1085,7 +1346,7 @@ ${extraStructFieldInits}
     event::emit(NftMintedEvent {
         nft_id: object::id(&nft),
         collection_id: object::id(collection),
-        edition,
+        edition: token_id,
         name: nft.name,
         creator: collection.creator,
         minted_by: ctx.sender(),
@@ -1098,24 +1359,43 @@ public fun mint_nft(
     cap: &CollectionAdminCap,
     name: String,
     description: String,
-    image_url: String,
-    project_url: String,
+    url: vector<u8>,
+    website: vector<u8>,
     tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
     attr_keys: vector<String>,
     attr_values: vector<String>,
     ctx: &mut TxContext,
 ): ${structName} {
     assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
-    mint_internal(collection, name, description, image_url, project_url, tier, attr_keys, attr_values, ctx)
+    mint_internal(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        ctx,
+    )
 }
 
 public fun mint_public(
     collection: &mut NftCollection,
     name: String,
     description: String,
-    image_url: String,
-    project_url: String,
+    url: vector<u8>,
+    website: vector<u8>,
     tier: String,
+    media_type: String,
+    animated: bool,
+    animation_url: String,
     attr_keys: vector<String>,
     attr_values: vector<String>,
     payment: Coin<SUI>,
@@ -1129,8 +1409,22 @@ public fun mint_public(
     } else {
         payment.destroy_zero();
     };
-    mint_internal(collection, name, description, image_url, project_url, tier, attr_keys, attr_values, ctx)
+    mint_internal(
+        collection,
+        name,
+        description,
+        url,
+        website,
+        tier,
+        media_type,
+        animated,
+        animation_url,
+        attr_keys,
+        attr_values,
+        ctx,
+    )
 }
+${transferableNativeMintHelpers}
 ${soulboundMintHelper}
 
 public fun mutate_metadata(
@@ -1138,14 +1432,14 @@ public fun mutate_metadata(
     collection: &NftCollection,
     new_name: String,
     new_description: String,
-    new_image_url: String,
+    new_url: vector<u8>,
     new_tier: String,
 ) {
     assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
     assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
     nft.name = new_name;
     nft.description = new_description;
-    nft.image_url = new_image_url;
+    nft.url = url::new_unsafe_from_bytes(new_url);
     nft.tier = new_tier;
     event::emit(NftMutatedEvent {
         nft_id: object::id(nft),
@@ -1164,12 +1458,17 @@ public fun set_attribute(
 ) {
     assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
     assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
-    if (nft.attributes.contains(&key)) {
-        let existing = nft.attributes.get_mut(&key);
-        *existing = value;
-    } else {
-        nft.attributes.insert(key, value);
+    let mut i = 0;
+    let len = nft.attributes.length();
+    while (i < len) {
+        let existing = nft.attributes.borrow_mut(i);
+        if (existing.trait_type == key) {
+            existing.value = value;
+            return
+        };
+        i = i + 1;
     };
+    nft.attributes.push_back(Attribute { trait_type: key, value });
 }
 
 public fun remove_attribute(
@@ -1179,8 +1478,14 @@ public fun remove_attribute(
 ) {
     assert!(nft.collection_id == object::id(collection), ECollectionMismatch);
     assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
-    if (nft.attributes.contains(&key)) {
-        let (_, _) = nft.attributes.remove(&key);
+    let mut i = 0;
+    let len = nft.attributes.length();
+    while (i < len) {
+        if (nft.attributes.borrow(i).trait_type == key) {
+            nft.attributes.swap_remove(i);
+            return
+        };
+        i = i + 1;
     };
 }
 
@@ -1197,11 +1502,11 @@ public fun attach_accessory(
     assert!(!nft.metadata_frozen && collection.mutable_metadata, EMetadataImmutable);
     let key = AccessorySlot { slot };
     assert!(!dof::exists(&nft.id, key), EAccessorySlotOccupied);
-    let acc = NftAccessory { id: object::new(ctx), slot, name, image_url, bonus };
+    let acc = accessory::new(slot, name, image_url, bonus, ctx);
     event::emit(NftAccessoryEvent {
         nft_id: object::id(nft),
-        slot: acc.slot,
-        accessory_name: acc.name,
+        slot: *accessory::slot(&acc),
+        accessory_name: *accessory::name(&acc),
         attached: true,
     });
     dof::add(&mut nft.id, key, acc);
@@ -1219,16 +1524,15 @@ public fun detach_accessory(
     let acc: NftAccessory = dof::remove(&mut nft.id, key);
     event::emit(NftAccessoryEvent {
         nft_id: object::id(nft),
-        slot: acc.slot,
-        accessory_name: acc.name,
+        slot: *accessory::slot(&acc),
+        accessory_name: *accessory::name(&acc),
         attached: false,
     });
     acc
 }
 
 public fun burn_accessory(acc: NftAccessory) {
-    let NftAccessory { id, slot: _, name: _, image_url: _, bonus: _ } = acc;
-    id.delete();
+    accessory::burn(acc);
 }
 
 public fun freeze_metadata(nft: &mut ${structName}) {
@@ -1260,20 +1564,23 @@ public fun burn_nft(nft: ${structName}) {
     let nft_id = object::id(&nft);
     let ${structName} {
         id,
-        collection_id,
-        collection_name: _,
-        edition,
         name: _,
         description: _,
-        image_url: _,
-        project_url: _,
+        url: _,
+        website: _,
+        collection_id,
+        collection_name: _,
+        token_id,
         creator: _,
         tier: _,
+        media_type: _,
+        animated: _,
+        animation_url: _,
         attributes: _,
         metadata_frozen: _,
 ${extraStructFieldUnpacks}
     } = nft;
-    event::emit(NftBurnedEvent { nft_id, collection_id, edition });
+    event::emit(NftBurnedEvent { nft_id, collection_id, edition: token_id });
     id.delete();
 }
 
@@ -1309,9 +1616,51 @@ public fun withdraw_collection_proceeds(
     coin::from_balance(withdrawn, ctx)
 }
 
+public fun name(nft: &${structName}): &String { &nft.name }
+public fun description(nft: &${structName}): &String { &nft.description }
+public fun url(nft: &${structName}): &Url { &nft.url }
+public fun website(nft: &${structName}): &Url { &nft.website }
+public fun collection_url(collection: &NftCollection): &String { &collection.cover_url }
 public fun collection_id(nft: &${structName}): ID { nft.collection_id }
 public fun royalty_bps(collection: &NftCollection): u16 { collection.royalty_bps }
 public fun lock_in_kiosk_default(collection: &NftCollection): bool { collection.lock_in_kiosk_default }
+`;
+
+  // Composable child accessories live in their own isolated module (`${packageName}::accessory`),
+  // matching verified Sui Mainnet multi-asset collections so the main NFT module defines ONLY ONE
+  // transferable artwork struct (`${structName}`) for clean Suiscan & ecosystem indexing.
+  const accessoryModuleSource = `module ${packageName}::accessory;
+
+use std::string::String;
+
+/// Composable child accessory attachable to a mutable NFT via dynamic object fields.
+public struct NftAccessory has key, store {
+    id: UID,
+    slot: String,
+    name: String,
+    image_url: String,
+    bonus: String,
+}
+
+public fun new(
+    slot: String,
+    name: String,
+    image_url: String,
+    bonus: String,
+    ctx: &mut TxContext,
+): NftAccessory {
+    NftAccessory { id: object::new(ctx), slot, name, image_url, bonus }
+}
+
+public fun slot(acc: &NftAccessory): &String { &acc.slot }
+public fun name(acc: &NftAccessory): &String { &acc.name }
+public fun image_url(acc: &NftAccessory): &String { &acc.image_url }
+public fun bonus(acc: &NftAccessory): &String { &acc.bonus }
+
+public fun burn(acc: NftAccessory) {
+    let NftAccessory { id, slot: _, name: _, image_url: _, bonus: _ } = acc;
+    id.delete();
+}
 `;
 
   const royaltyRuleSource = transferable
@@ -1360,44 +1709,10 @@ public fun pay(
 `
     : null;
 
-  const kioskLockRuleSource = transferable
-    ? `module ${packageName}::kiosk_lock_rule;
-
-use sui::kiosk::{Self, Kiosk, KioskOwnerCap};
-use sui::transfer_policy::{Self, TransferPolicy, TransferPolicyCap, TransferRequest};
-use ${packageName}::${moduleName}::{Self, ${structName}, NftCollection};
-
-const EItemNotInKiosk: u64 = 200;
-const EItemNotLocked: u64 = 201;
-const ECollectionMismatch: u64 = 202;
-
-public struct Rule has drop {}
-public struct Config has store, drop {}
-
-public fun add(
-    policy: &mut TransferPolicy<${structName}>,
-    cap: &TransferPolicyCap<${structName}>,
-) {
-    transfer_policy::add_rule(Rule {}, policy, cap, Config {});
-}
-
-public fun prove(
-    request: &mut TransferRequest<${structName}>,
-    collection: &NftCollection,
-    buyer_kiosk: &Kiosk,
-    buyer_cap: &KioskOwnerCap,
-) {
-    let item_id = transfer_policy::item(request);
-    assert!(kiosk::has_item_with_type<${structName}>(buyer_kiosk, item_id), EItemNotInKiosk);
-    let item_ref = kiosk::borrow<${structName}>(buyer_kiosk, buyer_cap, item_id);
-    assert!(${moduleName}::collection_id(item_ref) == object::id(collection), ECollectionMismatch);
-    if (${moduleName}::lock_in_kiosk_default(collection)) {
-        assert!(kiosk::is_locked(buyer_kiosk, item_id), EItemNotLocked);
-    };
-    transfer_policy::add_receipt(Rule {}, request);
-}
-`
-    : null;
+  // Mainnet/Testnet production standard: Kiosk lock enforcement uses Mysten's canonical
+  // `@mysten/kiosk` `kiosk_lock_rule` package rather than a bespoke per-package rule module,
+  // ensuring full compatibility with Suiscan, SuiVision, TradePort, and Mysten Kiosk SDK.
+  const kioskLockRuleSource: string | null = null;
 
   const moveToml = `[package]
 name = "${packageName}"
@@ -1409,72 +1724,28 @@ edition = "2024"
 ${packageName} = "0x0"
 `;
 
-  let launchModuleSource: string | null = null;
+  // Validate optional launchConfig fields without emitting a duplicate Publisher helper module.
+  // Collection creation + TransferPolicy rules + Display V2 run atomically in the post-publish
+  // bootstrap transaction so the published package has ONE canonical Publisher & TransferPolicy.
+  const launchModuleSource: string | null = null;
   if (req.launchConfig) {
     const lc = req.launchConfig;
     const creator = String(lc.creator || '').trim().toLowerCase();
     if (!/^0x[0-9a-f]{1,64}$/.test(creator)) {
       throw new Error(`INVALID_MOVE_IDENTIFIER: launch creator "${lc.creator}" is not a valid Sui address.`);
     }
-    const toU64 = (v: number | bigint | string, label: string): string => {
-      const n = BigInt(String(v ?? '0').trim() || '0');
-      if (n < 0n || n > 18_446_744_073_709_551_615n) {
-        throw new Error(`INVALID_MOVE_IDENTIFIER: launch ${label} is out of u64 range.`);
-      }
-      return `${n.toString()}u64`;
-    };
+    const maxSup = BigInt(String(lc.maxSupply ?? '0').trim() || '0');
+    const mintPrice = BigInt(String(lc.mintPriceMist ?? '0').trim() || '0');
+    if (maxSup < 0n || maxSup > 18_446_744_073_709_551_615n) {
+      throw new Error('INVALID_MOVE_IDENTIFIER: launch maxSupply is out of u64 range.');
+    }
+    if (mintPrice < 0n || mintPrice > 18_446_744_073_709_551_615n) {
+      throw new Error('INVALID_MOVE_IDENTIFIER: launch mintPriceMist is out of u64 range.');
+    }
     const royalty = Math.round(Number(lc.royaltyBps ?? 0));
     if (!Number.isFinite(royalty) || royalty < 0 || royalty > 2500) {
       throw new Error('INVALID_MOVE_IDENTIFIER: launch royaltyBps must be between 0 and 2500.');
     }
-    const launchOtw = NFT_LAUNCH_MODULE_NAME.toUpperCase();
-    const rulesImports = transferable
-      ? `use sui::transfer_policy;
-use ${packageName}::royalty_rule;
-use ${packageName}::kiosk_lock_rule;
-use ${packageName}::${moduleName}::${structName};
-`
-      : '';
-    const rulesInit = transferable
-      ? `    let (mut policy, policy_cap) = transfer_policy::new<${structName}>(&publisher, ctx);
-    royalty_rule::add(&mut policy, &policy_cap);
-    kiosk_lock_rule::add(&mut policy, &policy_cap);
-    transfer::public_share_object(policy);
-    transfer::public_transfer(policy_cap, ctx.sender());
-`
-      : '';
-    launchModuleSource = `#[allow(lint(self_transfer, share_owned), unused_use)]
-module ${packageName}::${NFT_LAUNCH_MODULE_NAME};
-
-use std::string;
-use sui::package;
-${rulesImports}use ${packageName}::${moduleName};
-
-/// One-Time Witness used to claim the package Publisher during the single-PTB launch.
-public struct ${launchOtw} has drop {}
-
-/// Runs automatically when the package is published: creates the TransferPolicy (+ royalty &
-/// kiosk-lock rules for transferable types) and the NftCollection with the creator's settings.
-fun init(otw: ${launchOtw}, ctx: &mut TxContext) {
-    let publisher = package::claim(otw, ctx);
-${rulesInit}    let admin_cap = ${moduleName}::create_collection(
-        @${creator},
-        ${toMoveHexStringExpr(lc.name)},
-        ${toMoveHexStringExpr(lc.symbol)},
-        ${toMoveHexStringExpr(lc.description)},
-        ${toMoveHexStringExpr(lc.imageUrl)},
-        ${toMoveHexStringExpr(lc.bannerUrl)},
-        ${toU64(lc.maxSupply, 'maxSupply')},
-        ${toU64(lc.mintPriceMist, 'mintPriceMist')},
-        ${royalty}u16,
-        ${lc.lockInKioskDefault ? 'true' : 'false'},
-        ${lc.mutableMetadata ? 'true' : 'false'},
-        ctx,
-    );
-    transfer::public_transfer(admin_cap, ctx.sender());
-    transfer::public_transfer(publisher, ctx.sender());
-}
-`;
   }
 
   const sourceSha256 = crypto
@@ -1483,6 +1754,7 @@ ${rulesInit}    let admin_cap = ${moduleName}::create_collection(
       JSON.stringify({
         moveToml,
         mainMoveSource,
+        accessoryModuleSource,
         royaltyRuleSource,
         kioskLockRuleSource,
         launchModuleSource,
@@ -1491,7 +1763,7 @@ ${rulesInit}    let admin_cap = ${moduleName}::create_collection(
     .digest('hex');
 
   const manifest: NftContractManifest = {
-    schemaVersion: '2.0',
+    schemaVersion: '2.5',
     templateKind,
     packageName,
     moduleName,
@@ -1505,7 +1777,7 @@ ${rulesInit}    let admin_cap = ${moduleName}::create_collection(
       ...(req.customEvents || []).map((e) => String(e).trim()).filter(Boolean),
     ],
     sourceSha256,
-    ...(launchModuleSource ? { initLaunch: true } : {}),
+    supportsMoveNativeMint: transferable,
   };
 
   return {
@@ -1518,6 +1790,7 @@ ${rulesInit}    let admin_cap = ${moduleName}::create_collection(
     customFields,
     moveToml,
     mainMoveSource,
+    accessoryModuleSource,
     royaltyRuleSource,
     kioskLockRuleSource,
     launchModuleSource,
@@ -1635,6 +1908,11 @@ export async function compileNftTemplateContract(
       await fs.writeFile(
         path.join(sourcesDir, `${rendered.moduleName}.move`),
         rendered.mainMoveSource,
+        'utf8'
+      );
+      await fs.writeFile(
+        path.join(sourcesDir, 'accessory.move'),
+        rendered.accessoryModuleSource,
         'utf8'
       );
       if (rendered.royaltyRuleSource) {

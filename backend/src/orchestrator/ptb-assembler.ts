@@ -1068,7 +1068,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         custodyMode: 'user-machine',
         pendingZkBundle,
         pendingZkIntentCompat,
-        message: `Executing ${params.legs.length} steps atomically in one Sui transaction via ${proofRequests.length} device ZK proof${proofRequests.length === 1 ? '' : 's'}.`,
+        message: `Taking care of all ${params.legs.length} steps together right now.`,
       };
     }
   }

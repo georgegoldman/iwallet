@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import IWalletLogo from '../components/IWalletLogo';
+import { getStoredGoogleSession } from '../lib/googleAuth';
+import LiquidCurveNav from './LiquidCurveNav';
 import ParticleBridgeHero, { type ParticleBridgeHeroHandle } from './ParticleBridgeHero';
 
 interface MatrixColumn {
@@ -12,10 +14,11 @@ interface MatrixColumn {
 
 interface DocMotionStageProps {
   matrixColumns: MatrixColumn[];
+  isHome?: boolean;
   children: React.ReactNode;
 }
 
-export default function DocMotionStage({ matrixColumns, children }: DocMotionStageProps) {
+export default function DocMotionStage({ matrixColumns, isHome = false, children }: DocMotionStageProps) {
   const heroRef = useRef<ParticleBridgeHeroHandle | null>(null);
   const coalesceRef = useRef<number>(0);
   const wasmReadyRef = useRef<boolean>(false);
@@ -25,6 +28,20 @@ export default function DocMotionStage({ matrixColumns, children }: DocMotionSta
   const [revealed, setRevealed] = useState(false);
   const [preloaderMounted, setPreloaderMounted] = useState(true);
   const [cycleId, setCycleId] = useState(0);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
+  useEffect(() => {
+    const syncAuth = () => {
+      setIsAuthenticated(Boolean(getStoredGoogleSession()));
+    };
+    syncAuth();
+    window.addEventListener('iwallet-session-changed', syncAuth);
+    window.addEventListener('storage', syncAuth);
+    return () => {
+      window.removeEventListener('iwallet-session-changed', syncAuth);
+      window.removeEventListener('storage', syncAuth);
+    };
+  }, []);
 
   const handleWasmReady = useCallback(() => {
     wasmReadyRef.current = true;
@@ -171,17 +188,20 @@ export default function DocMotionStage({ matrixColumns, children }: DocMotionSta
         </div>
       )}
 
+      {/* Iconic Right-Edge Liquid Curve Nav (Desktop) / Top-Right Clean Full-Screen Nav (Mobile) */}
+      {!isAuthenticated && <LiquidCurveNav />}
+
       {/* Minimal Header */}
       <header className="doc-topbar" style={{ opacity: revealed ? 1 : 0.35, transition: 'opacity 0.7s ease' }}>
         <Link href="/" className="doc-brand">
           <IWalletLogo variant="mark" size={14} />
           <span>iWallet</span>
-          <span className="doc-brand-sep">/</span>
-          <span className="doc-brand-tag">Docs</span>
         </Link>
-        <Link href="/" className="doc-back-link">
-          ← Back to Studio
-        </Link>
+        {isAuthenticated && !isHome ? (
+          <Link href="/" className="doc-back-link">
+            ← Back to Studio
+          </Link>
+        ) : null}
       </header>
 
       {/* Three.js + Rust WASM 3D Particle Physics Canvas */}
@@ -202,7 +222,7 @@ export default function DocMotionStage({ matrixColumns, children }: DocMotionSta
             <br />
             and autonomous finance
           </h1>
-          <Link href="/" className="doc-primary-cta">
+          <Link href={isAuthenticated ? '/' : '/login'} className="doc-primary-cta">
             Open iWallet Studio
           </Link>
         </div>
@@ -225,7 +245,7 @@ export default function DocMotionStage({ matrixColumns, children }: DocMotionSta
         </nav>
 
         <div className="doc-hairline-footer">
-          <span>iWallet Intelligent Wallet · Sui Testnet Manual</span>
+          <span>iWallet Intelligent Wallet · Sui Testnet</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
             <button
               type="button"

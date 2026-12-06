@@ -309,7 +309,7 @@ export function VaultSendAssetsCard({
       if (res.status === 'REQUIRES_CLIENT_ZK_PROOF' && res.pendingZkIntent) {
         onPendingZkIntent?.(res.pendingZkIntent);
         setSuccessInfo({
-          text: 'Generating Groth16 ZK proof on your device and broadcasting on Sui Testnet…',
+          text: "Sending that over right now — just a moment…",
         });
         setAmountInput('');
         setSendAll(false);
@@ -320,7 +320,7 @@ export function VaultSendAssetsCard({
         res.result?.amountFormatted || `${amountInput.trim()} ${selectedBalance.symbol}`;
       const destLabel =
         resolvedRecipient?.displayLabel || resolvedRecipient?.shortAddress || resolvedSendTarget;
-      const summary = `Sent ${amtFmt} to ${destLabel} via Groth16 ZK Proof.`;
+      const summary = `Sent ${amtFmt} to ${destLabel}.`;
       setSuccessInfo({ text: `✓ ${summary}`, txUrl });
       setAmountInput('');
       setSendAll(false);

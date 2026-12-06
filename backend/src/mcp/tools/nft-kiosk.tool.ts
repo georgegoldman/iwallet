@@ -172,13 +172,35 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       symbol: z.string().optional().describe('Short uppercase symbol (e.g., "LTFVIP")'),
       description: z.string().optional().describe('Collection or event description'),
       imageUrl: z.string().optional().describe('Optional explicit collection cover artwork URL'),
-      bannerUrl: z.string().optional().describe('Optional banner image URL'),
+      bannerUrl: z.string().optional().describe('Optional legacy banner image URL (kept for backward compatibility)'),
+      projectUrl: z.string().optional().describe('Optional collection website / project URL (defaults to https://paywithiwallet.vercel.app/)'),
+      website: z.string().optional().describe('Optional NFT website URL alias (defaults to https://paywithiwallet.vercel.app/)'),
       dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles, e.g., "voxel-bot", "gaze-3d", "glass", "planets", "cats", "adventurer") for deterministic artwork'),
       dicebearSeedPrefix: z.string().optional().describe('Seed prefix for deterministic per-edition DiceBear artwork (e.g., "lagos-tech-fest")'),
       dicebearBackground: z.string().optional().describe('DiceBear backgroundColor hex list without # (e.g., "1b1035,0f172a" or "transparent")'),
       dicebearPaletteId: z.string().optional().describe('Named gradient palette preset (obsidian_violet, sui_cyan, solar_amber, emerald_matrix, nebula_rose, clean_pastel, transparent)'),
       dicebearFormat: z.enum(['svg', 'png']).optional().describe('DiceBear artwork format (svg default or png)'),
       dicebearAnimated: z.boolean().optional().describe('Enable DiceBear 11.x CSS SVG animation (default true for the 22 animated styles when format=svg)'),
+      expressionPreset: z
+        .enum(['wink_smile', 'blink_chill', 'talk_sing', 'surprised_laugh', 'love_struck', 'cool_vibe', 'mood_swing'])
+        .optional()
+        .describe('Animate static DiceBear face avatars (e.g. avataaars, adventurer, lorelei, fun-emoji, open-peeps, bottts, toon-head, dylan, pixel-art) by cycling real facial expressions into a single animated SVG'),
+      expressionMotion: z
+        .enum(['groove', 'nod', 'bounce', 'still'])
+        .optional()
+        .describe('Head motion layer combined with facial expression frames (groove, nod, bounce, or still)'),
+      expressionSpeed: z
+        .number()
+        .min(0.4)
+        .max(2.5)
+        .optional()
+        .describe('Expression animation playback speed multiplier (0.4x to 2.5x, default 1.0)'),
+      expressionCustomFrames: z
+        .array(z.record(z.string(), z.string()))
+        .min(2)
+        .max(6)
+        .optional()
+        .describe('Optional custom DiceBear 11.x expression frames (e.g. [{ eyesVariant: "default", mouthVariant: "smile" }, { eyesVariant: "wink", mouthVariant: "twinkle" }])'),
       customImageUrls: z.array(z.string()).optional().describe('Optional array of user-uploaded HTTPS image URLs for custom collection artwork'),
       templateKind: z
         .enum(NFT_TEMPLATE_KINDS)
@@ -233,7 +255,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Mints 1 to 10 on-chain NFTs from ANY deployed generic template collection (auto-creating a Genesis collection if omitted), optionally locking or placing them directly into the user Sui Kiosk in one atomic PTB, or minting soulbound/gifted NFTs straight to a recipient.',
+      'Mints 1 to 10 customized on-chain NFTs from ANY collection launched on iWallet (either the caller own collection OR another platform user open public collection — automatically paying any public mintPriceSui from the minter iWallet vault into the creator collection proceeds), letting the minter customize name, description, tier, traits, and artwork (DiceBear or custom uploads) to their taste, and locking/placing straight into their own Sui Kiosk.',
     schema: {
       collectionRef: z.string().optional().describe('Collection name, symbol, or 0x object ID'),
       name: z.string().optional().describe('NFT display name'),
@@ -241,12 +263,38 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       imageUrl: z.string().optional().describe('Optional explicit single artwork image URL'),
       dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles); generates unique deterministic artwork for each minted edition (#1, #2, ...)'),
       dicebearSeedPrefix: z.string().optional().describe('Seed prefix for unique per-edition DiceBear artwork'),
+      dicebearEditionSeeds: z
+        .array(z.string())
+        .max(10)
+        .optional()
+        .describe('Exact user-selected DiceBear avatar seed per minted unit NFT (index 0 -> Unit #1, index 1 -> Unit #2, etc.)'),
       dicebearBackground: z.string().optional().describe('DiceBear backgroundColor hex list (e.g. "0c4a6e,0f172a")'),
       dicebearPaletteId: z.string().optional().describe('Named backdrop gradient palette preset'),
       dicebearFormat: z.enum(['svg', 'png']).optional().describe('DiceBear artwork format (svg default or png)'),
       dicebearAnimated: z.boolean().optional().describe('Enable DiceBear 11.x built-in SVG animation on animated styles (default true)'),
+      expressionPreset: z
+        .enum(['wink_smile', 'blink_chill', 'talk_sing', 'surprised_laugh', 'love_struck', 'cool_vibe', 'mood_swing', 'none'])
+        .optional()
+        .describe('Animate static DiceBear face expressions (wink_smile, blink_chill, talk_sing, surprised_laugh, love_struck, cool_vibe, mood_swing, or none to disable)'),
+      expressionMotion: z
+        .enum(['groove', 'nod', 'bounce', 'still'])
+        .optional()
+        .describe('Head motion layer combined with facial expression frames'),
+      expressionSpeed: z
+        .number()
+        .min(0.4)
+        .max(2.5)
+        .optional()
+        .describe('Expression animation speed multiplier (0.4x to 2.5x)'),
+      expressionCustomFrames: z
+        .array(z.record(z.string(), z.string()))
+        .min(2)
+        .max(6)
+        .optional()
+        .describe('Optional custom DiceBear 11.x expression frame sequence (2 to 6 frames)'),
       customImageUrls: z.array(z.string()).optional().describe('Optional uploaded HTTPS image URLs mapped across batch-minted editions (#1, #2, ...)'),
-      projectUrl: z.string().optional().describe('Optional project link URL'),
+      projectUrl: z.string().optional().describe('Optional NFT website / project URL (defaults to https://paywithiwallet.vercel.app/)'),
+      website: z.string().optional().describe('Optional NFT website URL passed into the on-chain website: Url field (defaults to https://paywithiwallet.vercel.app/)'),
       tier: z.string().default('Standard').describe('Tier or rarity label'),
       attributes: z.array(attributeEntrySchema).optional().describe('Optional on-chain traits [{ key, value }]'),
       customState: z.record(z.string(), z.any()).optional().describe('Optional template-specific initial state (seat, venue, perks, etc.)'),

@@ -74,6 +74,8 @@ export interface SpatialConversationStageProps {
   viewingHistoricalWindow?: boolean;
   onReturnToLatest?: () => void;
   onCancelLiveTurn?: () => void;
+  activeArtStudioTurnKey?: string | null;
+  onActivateArtStudioTurn?: (turnKey: string) => void;
   onNftArtworkSelectionChange?: (selection: NftArtworkSelection) => void;
   renderTurnReceipts?: (
     receipts: any[],
@@ -291,8 +293,8 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
           flex: 1,
           height: 1,
           background: divider.isToday
-            ? 'linear-gradient(90deg, transparent 0%, rgba(253, 186, 116, 0.34) 100%)'
-            : 'linear-gradient(90deg, transparent 0%, rgba(255, 247, 237, 0.16) 100%)',
+            ? 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.24) 100%)'
+            : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.1) 100%)',
         }}
       />
       <span
@@ -309,28 +311,28 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
           textTransform: 'uppercase',
           whiteSpace: 'nowrap',
           background: divider.isToday
-            ? 'rgba(255, 148, 41, 0.16)'
-            : 'rgba(18, 9, 4, 0.42)',
+            ? 'rgba(255, 255, 255, 0.08)'
+            : 'rgba(14, 14, 14, 0.72)',
           border: divider.isToday
-            ? '1px solid rgba(253, 186, 116, 0.42)'
-            : '1px solid rgba(255, 247, 237, 0.14)',
+            ? '1px solid rgba(255, 255, 255, 0.24)'
+            : '1px solid rgba(255, 255, 255, 0.1)',
           color: divider.isToday
-            ? '#fed7aa'
+            ? '#f5f5f5'
             : divider.isYesterday
-              ? 'rgba(255, 247, 237, 0.8)'
-              : 'rgba(255, 247, 237, 0.66)',
-          boxShadow: divider.isToday ? '0 2px 14px rgba(255, 138, 43, 0.16)' : undefined,
+              ? '#a3a3a3'
+              : '#737373',
+          boxShadow: divider.isToday ? '0 2px 14px rgba(0, 0, 0, 0.35)' : undefined,
         }}
       >
         {divider.isToday && (
           <span
             aria-hidden="true"
             style={{
-              width: 6,
-              height: 6,
+              width: 5,
+              height: 5,
               borderRadius: '50%',
-              background: '#fbbf24',
-              boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+              background: '#ffffff',
+              boxShadow: '0 0 8px rgba(255, 255, 255, 0.7)',
               flexShrink: 0,
             }}
           />
@@ -342,8 +344,8 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
           flex: 1,
           height: 1,
           background: divider.isToday
-            ? 'linear-gradient(90deg, rgba(253, 186, 116, 0.34) 0%, transparent 100%)'
-            : 'linear-gradient(90deg, rgba(255, 247, 237, 0.16) 0%, transparent 100%)',
+            ? 'linear-gradient(90deg, rgba(255, 255, 255, 0.24) 0%, transparent 100%)'
+            : 'linear-gradient(90deg, rgba(255, 255, 255, 0.1) 0%, transparent 100%)',
         }}
       />
     </div>
@@ -362,6 +364,8 @@ interface SpatialTurnRowProps {
   highlightQuery: string;
   registerNode: (turnKey: string, el: HTMLDivElement | null) => void;
   onTickScroll: () => void;
+  isActiveArtStudioTurn?: boolean;
+  onActivateArtStudioTurn?: (turnKey: string) => void;
   onNftArtworkSelectionChange?: (selection: NftArtworkSelection) => void;
   renderTurnReceipts?: (
     receipts: any[],
@@ -383,6 +387,8 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   highlightQuery,
   registerNode,
   onTickScroll,
+  isActiveArtStudioTurn = false,
+  onActivateArtStudioTurn,
   onNftArtworkSelectionChange,
   renderTurnReceipts,
 }: SpatialTurnRowProps) {
@@ -406,7 +412,15 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
     !isUser && msg.nftArtStudio && msg.nftArtStudio.kind === 'nft_art_studio'
       ? msg.nftArtStudio
       : null;
-  const hasWideWidget = Boolean(turnCharts || turnArtStudio);
+  const hasNftGallery =
+    !isUser &&
+    Array.isArray(msg.receipts) &&
+    msg.receipts.some(
+      (r: any) =>
+        (Array.isArray(r?.previewItems) && r.previewItems.length > 0) ||
+        (Array.isArray(r?.previewImageUrls) && r.previewImageUrls.length > 0)
+    );
+  const hasWideWidget = Boolean(turnCharts || turnArtStudio || hasNftGallery);
 
   const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -457,14 +471,14 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         padding: isActiveSearchTurn ? '10px 14px' : isSearchMatchTurn ? '6px 10px' : undefined,
         borderRadius: isActiveSearchTurn || isSearchMatchTurn ? 16 : undefined,
         background: isActiveSearchTurn
-          ? 'rgba(255, 148, 41, 0.13)'
+          ? 'rgba(255, 255, 255, 0.09)'
           : isSearchMatchTurn
-            ? 'rgba(255, 148, 41, 0.05)'
+            ? 'rgba(255, 255, 255, 0.04)'
             : undefined,
         border: isActiveSearchTurn
-          ? '1px solid rgba(251, 191, 36, 0.52)'
+          ? '1px solid rgba(255, 255, 255, 0.36)'
           : isSearchMatchTurn
-            ? '1px solid rgba(253, 186, 116, 0.18)'
+            ? '1px solid rgba(255, 255, 255, 0.14)'
             : undefined,
         transition: 'background 0.18s ease, border-color 0.18s ease',
         animation: isPulsingTurn
@@ -479,7 +493,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
           fontSize: 10.5,
           fontFamily: 'monospace',
           letterSpacing: '0.12em',
-          color: isUser ? 'rgba(255, 247, 237, 0.52)' : 'rgba(253, 186, 116, 0.78)',
+          color: isUser ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.65)',
           textTransform: 'uppercase',
         }}
       >
@@ -532,6 +546,10 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
             variant="inline"
             initialPayload={turnArtStudio}
             isMobile={isMobile}
+            isActiveSessionCard={isActiveArtStudioTurn}
+            onUserActivate={
+              onActivateArtStudioTurn ? () => onActivateArtStudioTurn(turnKey) : undefined
+            }
             onSelectionChange={onNftArtworkSelectionChange}
           />
         </div>
@@ -659,6 +677,8 @@ const SpatialConversationStage = React.memo(
         viewingHistoricalWindow = false,
         onReturnToLatest,
         onCancelLiveTurn,
+        activeArtStudioTurnKey = null,
+        onActivateArtStudioTurn,
         onNftArtworkSelectionChange,
         renderTurnReceipts,
         renderActiveOverlayCards,
@@ -1114,13 +1134,13 @@ const SpatialConversationStage = React.memo(
         }
         @keyframes spatialSearchFocusPulse {
           0% {
-            box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55), 0 0 28px rgba(255, 138, 43, 0.35);
+            box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.42), 0 0 24px rgba(255, 255, 255, 0.18);
           }
           55% {
-            box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.14), 0 0 34px rgba(255, 138, 43, 0.25);
+            box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.1), 0 0 28px rgba(255, 255, 255, 0.12);
           }
           100% {
-            box-shadow: 0 0 0 0 rgba(251, 191, 36, 0), 0 0 18px rgba(255, 138, 43, 0.14);
+            box-shadow: 0 0 0 0 rgba(255, 255, 255, 0), 0 0 14px rgba(255, 255, 255, 0.06);
           }
         }
         .spatial-scroll-stream::-webkit-scrollbar {
@@ -1164,9 +1184,9 @@ const SpatialConversationStage = React.memo(
                 gap: 6,
                 padding: '4px 12px',
                 borderRadius: 999,
-                background: 'rgba(255, 148, 41, 0.14)',
-                border: '1px solid rgba(253, 186, 116, 0.34)',
-                color: '#fed7aa',
+                background: 'rgba(255, 255, 255, 0.07)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                color: '#f5f5f5',
                 fontSize: 10.5,
                 fontFamily: 'monospace',
                 letterSpacing: '0.09em',
@@ -1176,11 +1196,11 @@ const SpatialConversationStage = React.memo(
               <span
                 aria-hidden="true"
                 style={{
-                  width: 6,
-                  height: 6,
+                  width: 5,
+                  height: 5,
                   borderRadius: '50%',
-                  background: '#fbbf24',
-                  boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+                  background: '#ffffff',
+                  boxShadow: '0 0 8px rgba(255, 255, 255, 0.7)',
                 }}
               />
               <span>{todayDivider.label}</span>
@@ -1233,32 +1253,30 @@ const SpatialConversationStage = React.memo(
               textTransform: 'uppercase',
               whiteSpace: 'nowrap',
               background: stickyDivider.isToday
-                ? 'rgba(26, 12, 4, 0.88)'
-                : 'rgba(18, 9, 4, 0.84)',
+                ? 'rgba(18, 18, 18, 0.92)'
+                : 'rgba(14, 14, 14, 0.88)',
               border: stickyDivider.isToday
-                ? '1px solid rgba(253, 186, 116, 0.48)'
-                : '1px solid rgba(255, 247, 237, 0.2)',
+                ? '1px solid rgba(255, 255, 255, 0.28)'
+                : '1px solid rgba(255, 255, 255, 0.14)',
               color: stickyDivider.isToday
-                ? '#fed7aa'
+                ? '#f5f5f5'
                 : stickyDivider.isYesterday
-                  ? 'rgba(255, 247, 237, 0.88)'
-                  : 'rgba(255, 247, 237, 0.78)',
+                  ? '#d4d4d4'
+                  : '#a3a3a3',
               backdropFilter: isMobile ? 'none' : 'blur(14px)',
               WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
-              boxShadow: stickyDivider.isToday
-                ? '0 4px 18px rgba(0, 0, 0, 0.36), 0 0 14px rgba(255, 138, 43, 0.18)'
-                : '0 4px 16px rgba(0, 0, 0, 0.34)',
+              boxShadow: '0 4px 18px rgba(0, 0, 0, 0.45)',
             }}
           >
             {stickyDivider.isToday && (
               <span
                 aria-hidden="true"
                 style={{
-                  width: 6,
-                  height: 6,
+                  width: 5,
+                  height: 5,
                   borderRadius: '50%',
-                  background: '#fbbf24',
-                  boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+                  background: '#ffffff',
+                  boxShadow: '0 0 8px rgba(255, 255, 255, 0.7)',
                   flexShrink: 0,
                 }}
               />
@@ -1380,6 +1398,10 @@ const SpatialConversationStage = React.memo(
                     highlightQuery={isSearchMatchTurn || isActiveSearchTurn ? searchQuery : ''}
                     registerNode={registerTurnNode}
                     onTickScroll={scheduleInstantScrollToBottom}
+                    isActiveArtStudioTurn={Boolean(
+                      activeArtStudioTurnKey && activeArtStudioTurnKey === turnKey
+                    )}
+                    onActivateArtStudioTurn={onActivateArtStudioTurn}
                     onNftArtworkSelectionChange={onNftArtworkSelectionChange}
                     renderTurnReceipts={renderTurnReceipts}
                   />
@@ -1827,9 +1849,9 @@ const SpatialConversationStage = React.memo(
             gap: 6,
             padding: '6px 13px',
             borderRadius: 999,
-            background: isMobile ? 'rgba(16, 8, 4, 0.96)' : 'rgba(18, 9, 4, 0.88)',
-            border: '1px solid rgba(255, 148, 41, 0.44)',
-            color: '#fed7aa',
+            background: isMobile ? 'rgba(14, 14, 14, 0.96)' : 'rgba(16, 16, 16, 0.9)',
+            border: '1px solid rgba(255, 255, 255, 0.22)',
+            color: '#f5f5f5',
             fontSize: 11.5,
             fontWeight: 600,
             letterSpacing: '0.01em',

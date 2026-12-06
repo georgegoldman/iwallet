@@ -8,6 +8,7 @@ import {
   executePendingZkIntentOnServer,
 } from '../zk/zk-executor.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
+import { describeZkActionConversationalNoun } from '../agent/user-error-sanitizer.js';
 import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
 import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
 import { settlementBus } from '../orchestrator/settlement-bus.js';
@@ -52,7 +53,8 @@ export class IWalletController {
       });
 
       const summaryText =
-        receipt?.title || `Executed ${execRes.action.replace(/_/g, ' ')} via Groth16 ZK proof.`;
+        receipt?.title ||
+        `Completed your ${describeZkActionConversationalNoun({ action: execRes.action, actionPayload: execRes.toolArgs })}.`;
 
       if (receipt && this.chatEventStream) {
         const roomKey = resolveCanonicalRoomKey({
@@ -155,7 +157,7 @@ export class IWalletController {
       const summaryText =
         receipt?.title ||
         execRes.result?.summary ||
-        'Executed atomic cross-agent PTB via Groth16 ZK proofs.';
+        'All set — completed your multi-step request.';
 
       if (receipt && this.chatEventStream) {
         const roomKey = resolveCanonicalRoomKey({

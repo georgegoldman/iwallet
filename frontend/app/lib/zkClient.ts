@@ -106,6 +106,7 @@ export interface PendingZkIntentClient {
     | 'deepbook_limit_order'
     | 'purchase_kiosk_nft'
     | 'mint_paid_nft'
+    | 'nft_gas_share'
     | 'prediction_buy_shares'
     | 'atomic_ptb_bundle';
   agentName: string;
@@ -243,10 +244,25 @@ export function serializeProofToLEBrowser(proof: {
   return out;
 }
 
+async function loadDynamicZkModule<T>(loader: () => Promise<T>, label: string): Promise<T> {
+  try {
+    return await loader();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'ChunkLoadError' || /Loading chunk .* failed|Failed to fetch dynamically imported module/i.test(msg)) {
+      throw new Error(
+        `App bundle refreshed since this tab opened (${label}). Please refresh the page and click Try again.`
+      );
+    }
+    throw err;
+  }
+}
+
 let cachedPoseidon: any = null;
 async function getBrowserPoseidon() {
   if (!cachedPoseidon) {
-    const mod = await import('circomlibjs');
+    const mod = await loadDynamicZkModule(() => import('circomlibjs'), 'circomlibjs');
     cachedPoseidon = await mod.buildPoseidon();
   }
   return cachedPoseidon;
@@ -1011,11 +1027,21 @@ export async function provePendingZkIntentOnDevice(params: {
     );
   }
 
-  const poseidon = await getBrowserPoseidon();
-  const wBigInt = localSecret.w
-    ? BigInt(localSecret.w)
-    : (poseidon.F.toObject(poseidon([BigInt(localSecret.zk_secret), BigInt(localSecret.salt)])) as bigint);
-  const idHashField = poseidon.F.toObject(poseidon([wBigInt])) as bigint;
+  // Reuse precomputed `(w, identityHashDec)` saved in IndexedDB so proving never needs to
+  // download the ~9.3 MB `circomlibjs` chunk; `snarkjs.groth16.fullProve` + `verify` still
+  // cryptographically enforce `Poseidon(w) == identity_hash` inside the circuit.
+  let wBigInt: bigint;
+  let idHashField: bigint;
+  if (localSecret.w && localSecret.identityHashDec) {
+    wBigInt = BigInt(localSecret.w);
+    idHashField = BigInt(localSecret.identityHashDec);
+  } else {
+    const poseidon = await getBrowserPoseidon();
+    wBigInt = localSecret.w
+      ? BigInt(localSecret.w)
+      : (poseidon.F.toObject(poseidon([BigInt(localSecret.zk_secret), BigInt(localSecret.salt)])) as bigint);
+    idHashField = poseidon.F.toObject(poseidon([wBigInt])) as bigint;
+  }
   const identityHashLE = fieldToBytes32LE(idHashField);
   const localIdHex = '0x' + bytesToHex(identityHashLE);
   if (localIdHex.toLowerCase() !== intent.identityHashHex.toLowerCase()) {
@@ -1029,7 +1055,7 @@ export async function provePendingZkIntentOnDevice(params: {
     intent_hash: intentField.toString(),
   };
 
-  const snarkjs = await import('snarkjs');
+  const snarkjs = await loadDynamicZkModule(() => import('snarkjs'), 'snarkjs');
   const { proof, publicSignals } = await snarkjs.groth16.fullProve(
     circuitInput,
     DEFAULT_CIRCUIT_WASM_URL,

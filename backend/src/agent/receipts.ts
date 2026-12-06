@@ -4,6 +4,15 @@ export interface ToolExecutionStep {
   result: string;
 }
 
+export interface NftPreviewItem {
+  id: string;
+  name: string;
+  imageUrl: string;
+  edition?: number;
+  suiscanUrl?: string;
+  priceSui?: number | null;
+}
+
 export interface ExecutionReceipt {
   type:
     | 'LAUNCH'
@@ -29,6 +38,7 @@ export interface ExecutionReceipt {
   transactions: Array<{ label: string; digest: string; suiscanUrl: string }>;
   objects: Array<{ label: string; id: string; suiscanUrl?: string }>;
   previewImageUrls?: string[];
+  previewItems?: NftPreviewItem[];
 }
 
 /**
@@ -971,23 +981,38 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const collObj = parsed.collection || null;
     const nftId = String(parsed.nftId || nftObj?.nft_id || '');
     const collId = String(collObj?.collection_id || collObj?.collectionId || nftObj?.collection_id || '');
+    const nftType = String(
+      parsed.nftType || collObj?.nft_type || collObj?.nftType || nftObj?.nft_type || ''
+    ).trim();
+    const collectionSuiscanUrl = String(
+      parsed.collectionSuiscanUrl ||
+        collObj?.collectionSuiscanUrl ||
+        (nftType ? `https://suiscan.xyz/testnet/collection/${encodeURIComponent(nftType)}` : '')
+    ).trim();
     const kioskId = String(parsed.kioskId || parsed.buyerKioskId || nftObj?.kiosk_id || '');
     const nftName = String(nftObj?.name || args.name || args.nftRef || 'Sui NFT');
     const collName = String(collObj?.name || args.name || args.collectionRef || 'NFT Collection');
 
     const objects: Array<{ label: string; id: string; suiscanUrl?: string }> = [];
-    if (collId) {
+    if (collectionSuiscanUrl) {
       objects.push({
-        label: 'NftCollection Object',
-        id: collId,
-        suiscanUrl: `https://suiscan.xyz/testnet/object/${collId}`,
+        label: 'NFT Collection (Suiscan)',
+        id: nftType || collName,
+        suiscanUrl: collectionSuiscanUrl,
       });
     }
     if (nftId) {
       objects.push({
-        label: 'IWalletNft Object',
+        label: 'NFT on Suiscan',
         id: nftId,
         suiscanUrl: `https://suiscan.xyz/testnet/object/${nftId}`,
+      });
+    }
+    if (collId) {
+      objects.push({
+        label: 'Collection Object',
+        id: collId,
+        suiscanUrl: `https://suiscan.xyz/testnet/object/${collId}`,
       });
     }
     if (kioskId) {
@@ -1117,19 +1142,40 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
           : [meta.subtitle];
 
     const previewImageUrls: string[] = [];
+    const previewItems: NftPreviewItem[] = [];
     if (Array.isArray(parsed.nfts)) {
       for (const item of parsed.nfts) {
         const u = String(item?.image_url || item?.imageUrl || '').trim();
-        if (u && /^https?:\/\//i.test(u) && !previewImageUrls.includes(u)) {
-          previewImageUrls.push(u);
+        if (u && /^https?:\/\//i.test(u)) {
+          if (!previewImageUrls.includes(u)) previewImageUrls.push(u);
+          const id = String(item?.nft_id || item?.nftId || '').trim();
+          previewItems.push({
+            id: id || `ed-${previewItems.length + 1}`,
+            name: String(item?.name || nftName),
+            imageUrl: u,
+            ...(typeof item?.edition === 'number' ? { edition: item.edition } : {}),
+            ...(id ? { suiscanUrl: `https://suiscan.xyz/testnet/object/${id}` } : {}),
+          });
         }
       }
     }
     const singlePreview = String(
       nftObj?.image_url || nftObj?.imageUrl || collObj?.image_url || collObj?.imageUrl || ''
     ).trim();
-    if (singlePreview && /^https?:\/\//i.test(singlePreview) && !previewImageUrls.includes(singlePreview)) {
-      previewImageUrls.push(singlePreview);
+    if (singlePreview && /^https?:\/\//i.test(singlePreview)) {
+      if (!previewImageUrls.includes(singlePreview)) {
+        previewImageUrls.push(singlePreview);
+      }
+      if (previewItems.length === 0) {
+        const targetId = nftId || collId;
+        previewItems.push({
+          id: targetId || 'preview-1',
+          name: nftObj?.name ? String(nftObj.name) : collName,
+          imageUrl: singlePreview,
+          ...(typeof nftObj?.edition === 'number' ? { edition: nftObj.edition } : {}),
+          ...(targetId ? { suiscanUrl: `https://suiscan.xyz/testnet/object/${targetId}` } : {}),
+        });
+      }
     }
 
     return {
@@ -1142,8 +1188,87 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
       metrics,
       transactions: [{ label: `${step.tool.replace(/_/g, ' ')} Tx`, digest, suiscanUrl: txUrl }],
       objects,
-      ...(previewImageUrls.length > 0 ? { previewImageUrls: previewImageUrls.slice(0, 6) } : {}),
+      ...(previewImageUrls.length > 0 ? { previewImageUrls: previewImageUrls.slice(0, 12) } : {}),
+      ...(previewItems.length > 0 ? { previewItems: previewItems.slice(0, 12) } : {}),
     };
+  }
+
+  if (step.tool === 'manage_my_kiosk' || step.tool === 'browse_nft_marketplace') {
+    const rawItems: any[] =
+      step.tool === 'manage_my_kiosk'
+        ? Array.isArray(parsed.nfts)
+          ? parsed.nfts
+          : []
+        : Array.isArray(parsed.listings)
+          ? parsed.listings
+          : [];
+    const previewItems: NftPreviewItem[] = [];
+    const previewImageUrls: string[] = [];
+    let latestDigest = '';
+    for (const item of rawItems) {
+      const u = String(item?.image_url || item?.imageUrl || '').trim();
+      if (!u || !/^https?:\/\//i.test(u)) continue;
+      if (!previewImageUrls.includes(u)) previewImageUrls.push(u);
+      const id = String(item?.nft_id || item?.nftId || '').trim();
+      if (!latestDigest && typeof item?.last_tx_digest === 'string' && item.last_tx_digest.trim()) {
+        latestDigest = item.last_tx_digest.trim();
+      }
+      previewItems.push({
+        id: id || `nft-${previewItems.length + 1}`,
+        name: String(item?.name || 'Sui NFT'),
+        imageUrl: u,
+        ...(typeof item?.edition === 'number' ? { edition: item.edition } : {}),
+        ...(id ? { suiscanUrl: `https://suiscan.xyz/testnet/object/${id}` } : {}),
+        ...(typeof item?.listedPriceSui === 'number'
+          ? { priceSui: item.listedPriceSui }
+          : typeof item?.priceSui === 'number'
+            ? { priceSui: item.priceSui }
+            : {}),
+      });
+    }
+    if (previewItems.length > 0) {
+      const kioskId = String(parsed.kiosk?.kioskId || '').trim();
+      return {
+        type: 'NFT',
+        title:
+          step.tool === 'manage_my_kiosk'
+            ? `Your NFT Gallery (${rawItems.length})`
+            : `Marketplace Listings (${rawItems.length})`,
+        subtitle:
+          step.tool === 'manage_my_kiosk'
+            ? `${rawItems.length} NFT${rawItems.length === 1 ? '' : 's'} in your collection`
+            : 'Live listings on Sui Testnet',
+        status: 'CONFIRMED',
+        timestamp: now,
+        summarySteps: [`Loaded ${rawItems.length} NFT${rawItems.length === 1 ? '' : 's'}`],
+        metrics: [
+          { label: 'Items', value: String(rawItems.length) },
+          ...(typeof parsed.counts?.collections === 'number'
+            ? [{ label: 'Collections', value: String(parsed.counts.collections) }]
+            : []),
+        ],
+        transactions: latestDigest
+          ? [
+              {
+                label: 'Latest Mint Tx',
+                digest: latestDigest,
+                suiscanUrl: `https://suiscan.xyz/testnet/tx/${latestDigest}`,
+              },
+            ]
+          : [],
+        objects: kioskId
+          ? [
+              {
+                label: 'Your Sui Kiosk',
+                id: kioskId,
+                suiscanUrl: `https://suiscan.xyz/testnet/object/${kioskId}`,
+              },
+            ]
+          : [],
+        previewImageUrls: previewImageUrls.slice(0, 12),
+        previewItems: previewItems.slice(0, 12),
+      };
+    }
   }
 
   if (

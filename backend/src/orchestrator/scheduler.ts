@@ -1,5 +1,6 @@
 import {
   classifyTurnDomains,
+  parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
@@ -147,13 +148,22 @@ const FIAT_CODES_SET = new Set([
 export function detectReadOnlyFastLane(
   request: string,
   history?: Array<{ role: 'user' | 'assistant'; content: string }>,
-  sourceTool?: string
+  sourceTool?: string,
+  selectedNftArtwork?: any
 ): FastLaneMatch | null {
   if (sourceTool === 'delegate_market_research') {
     return {
       specialist: 'market',
       capability: 'predict_market_outlook',
       domain: 'market_forecast',
+    };
+  }
+
+  if (parseOpenNftArtStudioFastPath(request, selectedNftArtwork)) {
+    return {
+      specialist: 'nft',
+      capability: 'browse_nft_art_styles',
+      domain: 'nft',
     };
   }
 
@@ -361,7 +371,12 @@ export class OrchestratorScheduler {
   }
 
   async run(input: SchedulerRunInput): Promise<SchedulerRunOutput> {
-    const fastLane = detectReadOnlyFastLane(input.request, input.history, input.sourceTool);
+    const fastLane = detectReadOnlyFastLane(
+      input.request,
+      input.history,
+      input.sourceTool,
+      input.selectedNftArtwork
+    );
     let speculativePromise: Promise<TaskResult> | null = null;
     let speculativeAbort: AbortController | null = null;
     let speculativeTask: PlannedTaskSpec | null = null;

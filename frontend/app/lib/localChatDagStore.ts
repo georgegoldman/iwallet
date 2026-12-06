@@ -424,13 +424,16 @@ export function extractLocalSearchDocument(
   };
 }
 
-export function mapLocalDagNodeToChatMessage(node: Omit<LocalChatDagNode, 'pk'>): Record<string, any> {
+export function mapLocalDagNodeToChatMessage(
+  node: Omit<LocalChatDagNode, 'pk'>,
+  opts?: { omitSyntheticTimestamp?: boolean }
+): Record<string, any> {
   return {
     id: node.nodeId,
     lamportClock: node.lamportClock,
     parentIds: node.parentIds,
     nodeKind: node.nodeKind,
-    createdAtMs: node.createdAtMs,
+    ...(opts?.omitSyntheticTimestamp ? {} : { createdAtMs: node.createdAtMs }),
     role: node.role === 'user' ? 'user' : 'agent',
     text: node.contentText,
     timestamp: node.displayTimestamp || undefined,
@@ -834,12 +837,82 @@ function stripPk<T extends { pk: string }>(obj: T): Omit<T, 'pk'> {
   return rest;
 }
 
-function sortDagNodesDeterministic<T extends { lamportClock: number; createdAtMs: number; nodeId: string }>(
-  nodes: T[]
-): T[] {
+function hasExplicitCalendarDateLabel(ts?: string | null): boolean {
+  if (!ts) return false;
+  return (
+    /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(ts) ||
+    /\d{4}-\d{2}-\d{2}/.test(ts)
+  );
+}
+
+/**
+ * Detects undated `legacy_rec_*` records that received synthetic batch timestamps
+ * (`Date.now() + idx * 10`) within a single migration burst, so they never masquerade
+ * as newer calendar days (e.g. "Yesterday") or pull older turns out of sequence.
+ */
+function findSyntheticLegacySeedNodeIds<
+  T extends { createdAtMs: number; nodeId: string; displayTimestamp?: string | null },
+>(nodes: T[]): Set<string> {
+  const candidates = nodes
+    .filter(
+      (n) =>
+        n.nodeId.startsWith('legacy_rec_') &&
+        !hasExplicitCalendarDateLabel(n.displayTimestamp) &&
+        Number.isFinite(n.createdAtMs) &&
+        n.createdAtMs > 0
+    )
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+  const synthetic = new Set<string>();
+  let cluster: T[] = [];
+  const flush = () => {
+    if (cluster.length >= 4) {
+      const span = cluster[cluster.length - 1]!.createdAtMs - cluster[0]!.createdAtMs;
+      // Synthetic migration batches stamp messages ~10ms apart (well under 150ms/msg average);
+      // real user/agent voice turns take ~1s+ per message so they are never stripped.
+      if (span <= cluster.length * 150) {
+        for (const item of cluster) synthetic.add(item.nodeId);
+      }
+    }
+    cluster = [];
+  };
+
+  for (const node of candidates) {
+    if (
+      cluster.length === 0 ||
+      node.createdAtMs - cluster[cluster.length - 1]!.createdAtMs <= 600
+    ) {
+      cluster.push(node);
+    } else {
+      flush();
+      cluster.push(node);
+    }
+  }
+  flush();
+  return synthetic;
+}
+
+function resolveChronologicalSortMs(
+  node: {
+    lamportClock: number;
+    createdAtMs: number;
+    nodeId: string;
+  },
+  syntheticSeedIds: Set<string>
+): number {
+  if (syntheticSeedIds.has(node.nodeId)) return 0;
+  return Number.isFinite(node.createdAtMs) && node.createdAtMs > 0 ? node.createdAtMs : 0;
+}
+
+function sortDagNodesDeterministic<
+  T extends { lamportClock: number; createdAtMs: number; nodeId: string; displayTimestamp?: string | null },
+>(nodes: T[], syntheticSeedIds?: Set<string>): T[] {
+  const synthetic = syntheticSeedIds ?? findSyntheticLegacySeedNodeIds(nodes);
   return [...nodes].sort((a, b) => {
+    const aMs = resolveChronologicalSortMs(a, synthetic);
+    const bMs = resolveChronologicalSortMs(b, synthetic);
+    if (aMs !== bMs) return aMs - bMs;
     if (a.lamportClock !== b.lamportClock) return a.lamportClock - b.lamportClock;
-    if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
     return a.nodeId.localeCompare(b.nodeId);
   });
 }
@@ -1446,12 +1519,17 @@ export class LocalChatDagEngine {
     if (!roomKey) return [];
     const nodes = await this.driver.getRoomNodes(roomKey.trim().toLowerCase());
     if (nodes.length === 0) return [];
-    const ordered = sortDagNodesDeterministic(nodes);
+    const syntheticSeedIds = findSyntheticLegacySeedNodeIds(nodes);
+    const ordered = sortDagNodesDeterministic(nodes, syntheticSeedIds);
     const sliced =
       opts?.maxMessages && opts.maxMessages > 0 && ordered.length > opts.maxMessages
         ? ordered.slice(-opts.maxMessages)
         : ordered;
-    return sliced.map((n) => mapLocalDagNodeToChatMessage(stripPk(n)));
+    return sliced.map((n) =>
+      mapLocalDagNodeToChatMessage(stripPk(n), {
+        omitSyntheticTimestamp: syntheticSeedIds.has(n.nodeId),
+      })
+    );
   }
 
   /**

@@ -8,7 +8,10 @@ import {
   liveTurnUserId,
   type LiveChatMessage,
 } from './liveTurnReducer';
-import { sanitizeAgentDisplayText } from './sanitizeDisplayText';
+import {
+  describePendingZkIntentUi,
+  sanitizeAgentDisplayText,
+} from './sanitizeDisplayText';
 
 const ART = 'art_abc123def456';
 const T0 = 1_796_140_000_000;
@@ -158,4 +161,36 @@ test('sanitizeAgentDisplayText converts leaked raw MCP JSON & Sui gas errors int
   // Normal natural prose passes through untouched
   const normal = 'Your NFT collection "Car Racing Lagos" is live on Sui.';
   assert.equal(sanitizeAgentDisplayText(normal), normal);
+
+  // Robotic ZK/internal-slug prose is rewritten into warm conversational copy
+  const robotic = 'Generating your Groth16 ZK proof and submitting your nft gas share on-chain now...';
+  const cleanedRobotic = sanitizeAgentDisplayText(robotic);
+  assert.doesNotMatch(cleanedRobotic, /groth16|zk|proof|gas share|on-chain/i);
+
+  const cleanedTrailing = sanitizeAgentDisplayText(
+    'Swapped 5 SUI for ~18.42 USDC on DeepBook via Groth16 ZK proof.'
+  );
+  assert.equal(cleanedTrailing, 'Swapped 5 SUI for ~18.42 USDC on DeepBook.');
+
+  // Pending intent UI helper avoids duplicate "1.129 SUI SUI", "nft gas share", and ZK jargon
+  const launchUi = describePendingZkIntentUi({
+    action: 'nft_gas_share',
+    amountHuman: '1.129 SUI',
+    asset: 'SUI',
+    actionPayload: { method: 'launchCollection', input: { name: 'Car Racing Lagos' } },
+  });
+  assert.doesNotMatch(launchUi.preparingLabel, /proof|groth16|zk|gas share|SUI SUI/i);
+  assert.doesNotMatch(launchUi.preparedDoneLabel, /proof|groth16|zk/i);
+  assert.doesNotMatch(launchUi.submittingLabel, /proof|groth16|zk|gas share/i);
+  assert.doesNotMatch(launchUi.bannerLabel, /proof|groth16|zk|gas share|SUI SUI/i);
+  assert.match(launchUi.completedReply({}), /Car Racing Lagos/);
+
+  const sendUi = describePendingZkIntentUi({
+    action: 'send_asset',
+    amountHuman: '1.129 SUI',
+    asset: 'SUI',
+    suinsRecipient: 'david.iwallet.sui',
+  });
+  assert.doesNotMatch(sendUi.bannerLabel, /SUI SUI|groth16|zk|proof/i);
+  assert.match(sendUi.bannerLabel, /1\.129 SUI to @david/);
 });

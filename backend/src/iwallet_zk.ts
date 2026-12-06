@@ -12,6 +12,7 @@ import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { PasskeyPublicKey } from '@mysten/sui/keypairs/passkey';
 import { client } from './index.js';
 import {
+  appendGasStationSuiFunding,
   gasStationKeypair as agentKeypair,
   gasStationAddress as agentAddress,
   sponsorAndSignTransaction,
@@ -4247,7 +4248,7 @@ export async function prepareZkIntentForAction(params: {
     status: 'REQUIRES_CLIENT_ZK_PROOF',
     custodyMode: 'user-machine',
     pendingZkIntent,
-    message: `Executing ${prep.amountFormatted} (${params.action}) autonomously via your device ZK key.`,
+    message: "I'm working on that for you right now — just a moment.",
   };
 }
 
@@ -4368,7 +4369,14 @@ export async function withdrawWithIWalletZkProof(params: {
         })
       : await buildIWalletZkWithdrawalInTx(tx, withdrawArgs);
 
-    appendTransferFragment(tx, { withdrawnCoin, recipientAddress: recipient });
+    const isGasStationSuiTopUp =
+      recipient.toLowerCase() === agentAddress.toLowerCase() &&
+      /^0x0*2::sui::SUI$/i.test(resolvedAsset.coinType);
+    if (isGasStationSuiTopUp) {
+      appendGasStationSuiFunding(tx, withdrawnCoin);
+    } else {
+      appendTransferFragment(tx, { withdrawnCoin, recipientAddress: recipient });
+    }
 
     const res = await sponsorAndSignTransaction(tx, {
       include: {

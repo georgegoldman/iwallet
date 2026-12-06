@@ -640,7 +640,7 @@ export class OrchestratorService implements OnModuleDestroy {
         finalStatus === 'awaiting_device'
           ? isPasskeyPending
             ? 'Waiting for Passkey authorization'
-            : 'Generating Groth16 ZK proof on device'
+            : 'Finishing up your request'
           : finalStatus === 'awaiting_user'
             ? 'Waiting for your confirmation'
             : finalStatus,
@@ -1118,7 +1118,7 @@ export class OrchestratorService implements OnModuleDestroy {
           finalStatus === 'awaiting_device'
             ? step2HasPendingPasskey
               ? 'Waiting for Passkey authorization'
-              : 'Generating Groth16 ZK proof on device'
+              : 'Finishing up your request'
             : finalStatus,
         pendingIntentIds: step2IntentIds.length > 0 ? step2IntentIds : undefined,
         pendingSendTicket: step2SendTicket,

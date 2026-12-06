@@ -18,7 +18,7 @@ export default function TransactRedirectPage() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: '#080503',
+        background: '#0a0a0a',
       }}
     />
   );

@@ -21,6 +21,7 @@ import SpatialConversationStage, {
   sanitizeAgentDisplayText,
   type SpatialConversationStageHandle,
 } from './SpatialConversationStage';
+import { describePendingZkIntentUi } from '../lib/sanitizeDisplayText';
 import ChatSearchOverlay, { type ChatSearchOverlayHandle } from './ChatSearchOverlay';
 import {
   countChatSearchCategories,
@@ -285,6 +286,26 @@ interface ExecutionReceipt {
   transactions: Array<{ label: string; digest: string; suiscanUrl: string }>;
   objects: Array<{ label: string; id: string; suiscanUrl?: string }>;
   previewImageUrls?: string[];
+  previewItems?: Array<{
+    id: string;
+    name: string;
+    imageUrl: string;
+    edition?: number;
+    suiscanUrl?: string;
+    priceSui?: number | null;
+  }>;
+}
+
+function resolveDisplayArtworkUrl(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  const dicebearPrefix = 'https://api.dicebear.com/11.x/';
+  if (clean.startsWith(dicebearPrefix)) {
+    const rest = clean.slice(dicebearPrefix.length);
+    const base = getBackendBaseUrl().replace(/\/$/, '');
+    return base ? `${base}/api/nft-studio/art/dicebear/${rest}` : `/api/nft-studio/art/dicebear/${rest}`;
+  }
+  return clean;
 }
 
 interface AgentPortfolioData {
@@ -471,8 +492,8 @@ const ReceiptCard = React.memo(function ReceiptCard({
         maxWidth: 600,
         boxSizing: 'border-box',
         marginTop: 6,
-        background: 'rgba(18, 9, 4, 0.94)',
-        border: '1px solid rgba(255, 138, 43, 0.38)',
+        background: 'rgba(14, 14, 14, 0.96)',
+        border: '1px solid rgba(255, 255, 255, 0.18)',
         borderRadius: 20,
         padding: '15px 17px',
         textAlign: 'left',
@@ -585,13 +606,13 @@ const ReceiptCard = React.memo(function ReceiptCard({
             marginBottom: 8,
           }}
         >
-          {receipt.previewImageUrls.slice(0, 6).map((imgUrl, pIdx) => (
+          {receipt.previewImageUrls.slice(0, 10).map((imgUrl, pIdx) => (
             <div
               key={`${imgUrl}-${pIdx}`}
               style={{
-                width: 56,
-                height: 56,
-                borderRadius: 10,
+                width: 72,
+                height: 72,
+                borderRadius: 12,
                 overflow: 'hidden',
                 border: '1px solid rgba(168, 85, 247, 0.42)',
                 background: 'rgba(10, 14, 24, 0.85)',
@@ -600,7 +621,7 @@ const ReceiptCard = React.memo(function ReceiptCard({
               }}
             >
               <img
-                src={imgUrl}
+                src={resolveDisplayArtworkUrl(imgUrl)}
                 alt={`NFT Artwork ${pIdx + 1}`}
                 style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
               />
@@ -1127,11 +1148,11 @@ const ComposerBar = React.memo(function ComposerBar({
         flexShrink: 0,
         zIndex: 35,
         background:
-          'linear-gradient(180deg, rgba(24, 10, 4, 0.92) 0%, rgba(10, 4, 1, 0.98) 100%)',
-        border: '1px solid rgba(255, 165, 90, 0.2)',
+          'linear-gradient(180deg, rgba(16, 16, 16, 0.95) 0%, rgba(10, 10, 10, 0.99) 100%)',
+        border: '1px solid rgba(255, 255, 255, 0.14)',
         borderRadius: 26,
         padding: '16px 16px 13px',
-        boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65)',
+        boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72)',
         display: 'flex',
         flexDirection: 'column',
         gap: 13,
@@ -1148,8 +1169,8 @@ const ComposerBar = React.memo(function ComposerBar({
             left: 0,
             right: 0,
             bottom: 'calc(100% + 10px)',
-            background: 'linear-gradient(180deg, rgba(22, 11, 5, 0.97) 0%, rgba(10, 5, 2, 0.99) 100%)',
-            border: '1px solid rgba(255, 165, 90, 0.35)',
+            background: 'linear-gradient(180deg, rgba(18, 18, 18, 0.98) 0%, rgba(10, 10, 10, 0.99) 100%)',
+            border: '1px solid rgba(255, 255, 255, 0.18)',
             borderRadius: 18,
             padding: 10,
             boxShadow: '0 22px 60px rgba(0, 0, 0, 0.78)',
@@ -1170,7 +1191,7 @@ const ComposerBar = React.memo(function ComposerBar({
               padding: '2px 6px 4px',
               borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
               fontSize: 10.5,
-              color: '#fdba74',
+              color: '#d4d4d4',
               fontWeight: 700,
               letterSpacing: '0.06em',
             }}
@@ -1531,8 +1552,8 @@ const ComposerBar = React.memo(function ComposerBar({
                 : 'rgba(255, 255, 255, 0.08)',
               border: attachedFile
                 ? '1px solid rgba(52, 211, 153, 0.48)'
-                : '1px solid rgba(255, 214, 165, 0.22)',
-              color: attachedFile ? '#6ee7b7' : 'rgba(255, 247, 237, 0.88)',
+                : '1px solid rgba(255, 255, 255, 0.16)',
+              color: attachedFile ? '#6ee7b7' : '#e5e5e5',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -1796,26 +1817,30 @@ const ComposerBar = React.memo(function ComposerBar({
                     borderRadius: '50%',
                     background: showDuplexOrb
                       ? isLiveMuted
-                        ? 'radial-gradient(circle, rgba(245, 158, 11, 0.2) 0%, rgba(120, 53, 15, 0.34) 64%, rgba(12, 7, 4, 0.92) 100%)'
-                        : 'radial-gradient(circle, rgba(99, 102, 241, 0.16) 0%, rgba(255, 110, 32, 0.14) 58%, rgba(12, 7, 4, 0.88) 100%)'
+                        ? 'radial-gradient(circle, rgba(245, 158, 11, 0.2) 0%, rgba(45, 32, 16, 0.42) 64%, rgba(10, 10, 10, 0.95) 100%)'
+                        : 'radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, rgba(38, 38, 38, 0.45) 58%, rgba(10, 10, 10, 0.92) 100%)'
                       : canSendComposer
-                        ? 'rgba(255, 255, 255, 0.09)'
-                        : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                        ? 'rgba(255, 255, 255, 0.08)'
+                        : '#ffffff',
                     border: showDuplexOrb
                       ? isLiveMuted
-                        ? '1.5px solid rgba(251, 191, 36, 0.82)'
-                        : '1px solid rgba(253, 186, 116, 0.45)'
+                        ? '1.5px solid rgba(251, 191, 36, 0.72)'
+                        : '1px solid rgba(255, 255, 255, 0.35)'
                       : canSendComposer
-                        ? '1px solid rgba(255, 214, 165, 0.26)'
-                        : '1px solid rgba(255, 214, 165, 0.55)',
+                        ? '1px solid rgba(255, 255, 255, 0.16)'
+                        : '1px solid #ffffff',
+                    color: showDuplexOrb
+                      ? '#f5f5f5'
+                      : canSendComposer
+                        ? '#e5e5e5'
+                        : '#0a0a0a',
                     boxShadow: showDuplexOrb
                       ? isLiveMuted
-                        ? '0 0 16px rgba(245, 158, 11, 0.42)'
-                        : '0 0 12px rgba(255, 148, 41, 0.24)'
+                        ? '0 0 16px rgba(245, 158, 11, 0.35)'
+                        : '0 0 14px rgba(255, 255, 255, 0.16)'
                       : !canSendComposer
-                        ? '0 0 24px rgba(255, 122, 0, 0.58)'
+                        ? '0 0 20px rgba(255, 255, 255, 0.22)'
                         : 'none',
-                    color: '#ffffff',
                     opacity: 1,
                     display: 'flex',
                     alignItems: 'center',
@@ -1935,10 +1960,10 @@ const ComposerBar = React.memo(function ComposerBar({
                 width: 48,
                 height: 48,
                 borderRadius: '50%',
-                background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-                border: '1px solid rgba(255, 214, 165, 0.55)',
-                boxShadow: '0 0 22px rgba(255, 122, 0, 0.55)',
-                color: '#ffffff',
+                background: '#ffffff',
+                border: '1px solid #ffffff',
+                boxShadow: '0 0 20px rgba(255, 255, 255, 0.22)',
+                color: '#0a0a0a',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2158,13 +2183,17 @@ export default function TransactStudio({
   } | null>(null);
   const [pendingOwnerSend, setPendingOwnerSend] = useState<PendingOwnerSendState | null>(null);
   const [selectedNftArtwork, setSelectedNftArtwork] = useState<SelectedNftArtworkClient | null>(null);
+  const [activeArtStudioTurnKey, setActiveArtStudioTurnKey] = useState<string | null>(null);
   const selectedNftArtworkRef = useRef<SelectedNftArtworkClient | null>(null);
   selectedNftArtworkRef.current = selectedNftArtwork;
 
   const handleNftArtworkSelectionChange = useCallback((sel: NftArtworkSelection) => {
     const customImageUrls =
       sel.mode === 'upload'
-        ? sel.uploadedAssets.map((a) => a.url).filter(Boolean)
+        ? (sel.selectedCustomImageUrls && sel.selectedCustomImageUrls.length > 0
+            ? sel.selectedCustomImageUrls
+            : sel.uploadedAssets.map((a) => a.url)
+          ).filter(Boolean)
         : [];
     const next: SelectedNftArtworkClient | null =
       sel.mode === 'upload'
@@ -2183,10 +2212,19 @@ export default function TransactStudio({
             dicebearStyle: sel.dicebearStyle,
             dicebearCategory: sel.dicebearCategory,
             dicebearSeedPrefix: sel.dicebearSeedPrefix,
+            ...(sel.dicebearEditionSeeds?.length
+              ? { dicebearEditionSeeds: sel.dicebearEditionSeeds }
+              : {}),
             dicebearPaletteId: sel.dicebearPaletteId,
             dicebearBackground: sel.dicebearBackground,
             dicebearFormat: sel.dicebearFormat,
             dicebearAnimated: sel.dicebearAnimated,
+            ...(sel.expressionPreset ? { expressionPreset: sel.expressionPreset } : {}),
+            ...(sel.expressionMotion ? { expressionMotion: sel.expressionMotion } : {}),
+            ...(typeof sel.expressionSpeed === 'number' ? { expressionSpeed: sel.expressionSpeed } : {}),
+            ...(sel.expressionCustomFrames?.length
+              ? { expressionCustomFrames: sel.expressionCustomFrames }
+              : {}),
           };
     setSelectedNftArtwork((prev) => {
       if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
@@ -2952,12 +2990,16 @@ export default function TransactStudio({
       const target = sig(item);
       const canCoalesce = (srv: ChatMessage): boolean => {
         if (sig(srv) !== target) return false;
-        if (item.id && srv.id && item.id !== srv.id) {
-          return (
-            typeof item.createdAtMs === 'number' &&
-            typeof srv.createdAtMs === 'number' &&
-            Math.abs(item.createdAtMs - srv.createdAtMs) <= SAME_TURN_WINDOW_MS
-          );
+        // Never coalesce two messages with authentic timestamps more than 2 minutes apart by text alone
+        if (
+          typeof item.createdAtMs === 'number' &&
+          item.createdAtMs > 0 &&
+          typeof srv.createdAtMs === 'number' &&
+          srv.createdAtMs > 0
+        ) {
+          if (Math.abs(item.createdAtMs - srv.createdAtMs) > SAME_TURN_WINDOW_MS) {
+            return false;
+          }
         }
         return true;
       };
@@ -3018,8 +3060,11 @@ export default function TransactStudio({
           firstMatchedLocalPos = localPos;
           firstMatchedServerIdx = idx;
         }
-        lastMatchedLocalPos = localPos;
-        lastMatchedServerIdx = idx;
+        // Only advance anchor monotonically forward so an older backfilled message never drags newer days backward
+        if (idx >= lastMatchedServerIdx) {
+          lastMatchedLocalPos = localPos;
+          lastMatchedServerIdx = idx;
+        }
         searchFrom = Math.max(searchFrom, idx + 1);
       } else {
         unmatched.push({
@@ -3034,9 +3079,23 @@ export default function TransactStudio({
     const insertAfterByIdx = new Map<number, ChatMessage[]>();
     const appendItems: ChatMessage[] = [];
     const serverEvictedAtFront = serverLen >= SERVER_MAX_MESSAGES && firstMatchedServerIdx === 0;
+    let maxServerMs = 0;
+    for (let i = 0; i < serverLen; i++) {
+      const ms = serverCopy[i]!.createdAtMs;
+      if (typeof ms === 'number' && Number.isFinite(ms) && ms > maxServerMs) {
+        maxServerMs = ms;
+      }
+    }
 
     for (const u of unmatched) {
-      if (firstMatchedLocalPos >= 0 && u.localPos < firstMatchedLocalPos) {
+      const itemMs =
+        typeof u.item.createdAtMs === 'number' && Number.isFinite(u.item.createdAtMs)
+          ? u.item.createdAtMs
+          : 0;
+      const isStrictlyNewerThanServer = maxServerMs > 0 && itemMs > maxServerMs;
+      if (isStrictlyNewerThanServer) {
+        appendItems.push(u.item);
+      } else if (firstMatchedLocalPos >= 0 && u.localPos < firstMatchedLocalPos) {
         if (serverEvictedAtFront) continue;
         prependItems.push(u.item);
       } else if (
@@ -3052,6 +3111,12 @@ export default function TransactStudio({
       }
     }
 
+    appendItems.sort((a, b) => {
+      const aMs = typeof a.createdAtMs === 'number' && a.createdAtMs > 0 ? a.createdAtMs : 0;
+      const bMs = typeof b.createdAtMs === 'number' && b.createdAtMs > 0 ? b.createdAtMs : 0;
+      return aMs - bMs;
+    });
+
     const merged: ChatMessage[] = [...prependItems];
     for (let i = 0; i < serverLen; i++) {
       merged.push(serverCopy[i]!);
@@ -3061,8 +3126,25 @@ export default function TransactStudio({
     merged.push(...appendItems);
 
     const collapsed = collapseTurnEchoes(merged) as ChatMessage[];
+    // Enforce monotonic chronological ordering across dated messages while keeping undated legacy
+    // records anchored beside their original neighbors so older days (e.g. Nov 29) can never appear
+    // after newer days or Today's conversation.
+    let runningChronoMs = 0;
+    const chronologicallyOrdered = collapsed
+      .map((msg, origIdx) => {
+        const ms =
+          typeof msg.createdAtMs === 'number' && Number.isFinite(msg.createdAtMs) && msg.createdAtMs > 0
+            ? msg.createdAtMs
+            : 0;
+        const sortMs = ms > 0 ? ms : runningChronoMs;
+        if (ms > runningChronoMs) runningChronoMs = ms;
+        return { msg, origIdx, sortMs };
+      })
+      .sort((a, b) => (a.sortMs !== b.sortMs ? a.sortMs - b.sortMs : a.origIdx - b.origIdx))
+      .map((entry) => entry.msg);
+
     merged.length = 0;
-    merged.push(...collapsed);
+    merged.push(...chronologicallyOrdered);
 
     const serverMatchesMerged =
       merged.length === serverMsgs.length &&
@@ -3713,7 +3795,7 @@ export default function TransactStudio({
       // 1. Hydrate immediately from local device IndexedDB (`chat_dag_nodes`)
       try {
         const localMsgs = await engine.reconstructRoomMessages(localChatRoomKey, {
-          maxMessages: 600,
+          maxMessages: 2000,
         });
         if (localMsgs.length > 0) {
           const sanitizedLocal = sanitizeHydratedMessages(localMsgs as ChatMessage[]);
@@ -3745,7 +3827,7 @@ export default function TransactStudio({
             });
             if (imported.insertedNodes > 0) {
               const hydratedFromDaemon = await engine.reconstructRoomMessages(localChatRoomKey, {
-                maxMessages: 600,
+                maxMessages: 2000,
               });
               const sanitizedDaemon = sanitizeHydratedMessages(hydratedFromDaemon as ChatMessage[]);
               setMessages((prev) => mergeClientAndServerMessages(sanitizedDaemon, prev).merged);
@@ -3774,7 +3856,7 @@ export default function TransactStudio({
             });
             if (ingested.insertedNodes > 0) {
               const refreshed = await engine.reconstructRoomMessages(localChatRoomKey, {
-                maxMessages: 600,
+                maxMessages: 2000,
               });
               const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
               setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
@@ -5404,10 +5486,11 @@ export default function TransactStudio({
     attemptedAutoProveIdsRef.current.add(intent.intentId);
     const zkRunId = `zk-${intent.intentId}`;
     const proveStartedAt = Date.now();
+    const uiCopy = describePendingZkIntentUi(intent);
     setProvingIntentId(intent.intentId);
     setProvingStage('proving');
     setIntentProveError(null);
-    setVoiceStatus('Generating your proof on this device…');
+    setVoiceStatus(uiCopy.preparingLabel);
     setLiveProgressRun({
       workerLabel: 'iWallet',
       startedAtMs: proveStartedAt,
@@ -5417,7 +5500,7 @@ export default function TransactStudio({
           worker: 'wallet-execution-agent',
           workerLabel: 'iWallet',
           stageId: 'zk_prove',
-          label: 'Generating your proof on this device…',
+          label: uiCopy.preparingLabel,
           status: 'running',
           startedAtMs: proveStartedAt,
           elapsedMs: 0,
@@ -5433,7 +5516,7 @@ export default function TransactStudio({
       const markSubmittingOnSui = () => {
         const submitStartedAt = Date.now();
         setProvingStage('submitting');
-        setVoiceStatus('Submitting your transaction on Sui…');
+        setVoiceStatus(uiCopy.submittingLabel);
         setLiveProgressRun({
           workerLabel: 'iWallet',
           startedAtMs: proveStartedAt,
@@ -5443,7 +5526,7 @@ export default function TransactStudio({
               worker: 'wallet-execution-agent',
               workerLabel: 'iWallet',
               stageId: 'zk_prove',
-              label: 'Proof generated on this device',
+              label: uiCopy.preparedDoneLabel,
               status: 'done',
               startedAtMs: proveStartedAt,
               elapsedMs: Math.max(0, submitStartedAt - proveStartedAt),
@@ -5453,7 +5536,7 @@ export default function TransactStudio({
               worker: 'wallet-execution-agent',
               workerLabel: 'iWallet',
               stageId: 'zk_submit',
-              label: 'Submitting your transaction on Sui…',
+              label: uiCopy.submittingLabel,
               status: 'running',
               startedAtMs: submitStartedAt,
               elapsedMs: Math.max(0, submitStartedAt - proveStartedAt),
@@ -5501,8 +5584,8 @@ export default function TransactStudio({
                     : intent.action === 'send_asset'
                       ? 'TRANSFER'
                       : 'OTHER',
-              title: `${intent.action.replace(/_/g, ' ').toUpperCase()} Receipt`,
-              subtitle: 'Executed via Groth16 ZK Proof',
+              title: `${uiCopy.cardTitle} Receipt`,
+              subtitle: 'Confirmed',
               status: 'CONFIRMED',
               timestamp: new Date().toISOString(),
               summarySteps: [],
@@ -5526,32 +5609,7 @@ export default function TransactStudio({
       if (resolvedReceipt) {
         setLatestReceipt(resolvedReceipt);
       }
-      const amountDisplay = String(intent.amountHuman || '').trim();
-      const assetTicker = String(intent.asset || '').trim();
-      const formattedAmount =
-        assetTicker && !amountDisplay.toUpperCase().endsWith(assetTicker.toUpperCase())
-          ? `${amountDisplay} ${assetTicker}`
-          : amountDisplay;
-
-      let successMsg = `Executed ${intent.action.replace(/_/g, ' ')} (${formattedAmount}) autonomously via Groth16 ZK proof.`;
-      if (intent.action === 'atomic_ptb_bundle') {
-        successMsg =
-          typeof rawResult.summary === 'string' && rawResult.summary.trim()
-            ? rawResult.summary.trim()
-            : intent.bundleSummary ||
-              `Executed ${intent.legsSummary?.length || 2} actions atomically in 1 Sui PTB via Groth16 ZK proofs.`;
-      } else if (intent.action === 'deepbook_swap' && (rawResult.fromAsset || rawResult.toAsset)) {
-        const fromSym = String(rawResult.fromAsset || assetTicker || 'SUI').toUpperCase();
-        const toSym = String(rawResult.toAsset || 'USDC').toUpperCase();
-        const inAmt = rawResult.inputAmount ?? amountDisplay;
-        const estOut = rawResult.estimatedOutput;
-        successMsg = estOut
-          ? `Swapped ${inAmt} ${fromSym} for ~${estOut} ${toSym} on DeepBook via Groth16 ZK proof.`
-          : `Swapped ${inAmt} ${fromSym} for ${toSym} on DeepBook via Groth16 ZK proof.`;
-      } else if (intent.action === 'deepbook_limit_order' && rawResult.poolKey) {
-        const side = String(rawResult.side || 'BUY').toUpperCase();
-        successMsg = `Placed DeepBook ${side} limit order on ${rawResult.poolKey} (${rawResult.quantity ?? formattedAmount} @ ${rawResult.price ?? 'limit'}) via Groth16 ZK proof.`;
-      }
+      const successMsg = uiCopy.completedReply(rawResult);
 
       const finalReceipts = resolvedReceipt ? [resolvedReceipt] : undefined;
       setMessages((prev) => {
@@ -6521,9 +6579,7 @@ export default function TransactStudio({
     setLaunching(true);
     setActiveDrawer('none');
     setAiState('thinking');
-    setVoiceStatus(
-      `Agent executing [txn1, txn2]: ZK Groth16 -> Check iWallet Balance -> Pull ${fundingAmountSui} SUI -> Launch $${tokenSymbol}...`
-    );
+    setVoiceStatus(`Launching $${tokenSymbol} (${tokenName}) right now…`);
     setMessages((prev) => [
       ...prev,
       {
@@ -6587,10 +6643,17 @@ export default function TransactStudio({
         if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
         }
+        const launchMsgId = createChatMsgId();
+        if (nftArtStudio) {
+          setActiveArtStudioTurnKey(launchMsgId);
+        } else if (recs.some((r) => r.type === 'LAUNCH')) {
+          setSelectedNftArtwork(null);
+          setActiveArtStudioTurnKey(null);
+        }
         setMessages((prev) => [
           ...prev,
           {
-            id: createChatMsgId(),
+            id: launchMsgId,
             createdAtMs: Date.now(),
             role: 'agent',
             text: data.reply,
@@ -6947,10 +7010,17 @@ export default function TransactStudio({
           setPendingConfirmation(null);
           setPendingOwnerSend(null);
         }
+        const chatAgentMsgId = createChatMsgId();
+        if (nftArtStudio) {
+          setActiveArtStudioTurnKey(chatAgentMsgId);
+        } else if (recs.some((r) => r.type === 'LAUNCH')) {
+          setSelectedNftArtwork(null);
+          setActiveArtStudioTurnKey(null);
+        }
         setMessages((prev) => [
           ...prev,
           {
-            id: createChatMsgId(),
+            id: chatAgentMsgId,
             createdAtMs: Date.now(),
             role: 'agent',
             text: sanitizeAgentDisplayText(String(data.reply || '')),
@@ -7437,6 +7507,14 @@ export default function TransactStudio({
           ? (payload.nftArtStudio as NftArtStudioPayloadClient)
           : undefined;
 
+      const liveFallbackMsgId = createChatMsgId();
+      if (nftArtStudio) {
+        setActiveArtStudioTurnKey(incomingArtifactId ? `${incomingArtifactId}:a` : liveFallbackMsgId);
+      } else if (recs.some((r) => r.type === 'LAUNCH')) {
+        setSelectedNftArtwork(null);
+        setActiveArtStudioTurnKey(null);
+      }
+
       const firstPendingZkId =
         Array.isArray(payload.pendingZkIntents) && payload.pendingZkIntents.length > 0
           ? String(payload.pendingZkIntents[0]?.intentId || '') || undefined
@@ -7584,7 +7662,7 @@ export default function TransactStudio({
           return [
             ...prev,
             {
-              id: createChatMsgId(),
+              id: liveFallbackMsgId,
               createdAtMs: nowMs,
               role: 'agent',
               text: payload.reply,
@@ -7842,9 +7920,53 @@ export default function TransactStudio({
             isCurve: rec.type === 'LAUNCH' || rec.type === 'BUY' || rec.type === 'SELL',
           }))
       );
-      if (txLinks.length === 0) return null;
+
+      const galleryItems: Array<{
+        key: string;
+        name: string;
+        imageUrl: string;
+        edition?: number;
+        suiscanUrl?: string;
+        priceSui?: number | null;
+      }> = [];
+      const seenImgKeys = new Set<string>();
+      for (const rec of recs) {
+        if (Array.isArray(rec.previewItems) && rec.previewItems.length > 0) {
+          for (const item of rec.previewItems) {
+            const k = item.id || item.imageUrl;
+            if (!item.imageUrl || seenImgKeys.has(k)) continue;
+            seenImgKeys.add(k);
+            galleryItems.push({
+              key: k,
+              name: item.name,
+              imageUrl: resolveDisplayArtworkUrl(item.imageUrl),
+              edition: item.edition,
+              suiscanUrl: item.suiscanUrl,
+              priceSui: item.priceSui,
+            });
+          }
+        } else if (Array.isArray(rec.previewImageUrls) && rec.previewImageUrls.length > 0) {
+          const objLinks = (rec.objects || []).filter((o) =>
+            /nft/i.test(String(o.label || '')) && !/collection/i.test(String(o.label || ''))
+          );
+          rec.previewImageUrls.forEach((rawImg, idx) => {
+            if (!rawImg || seenImgKeys.has(rawImg)) return;
+            seenImgKeys.add(rawImg);
+            galleryItems.push({
+              key: `${rawImg}-${idx}`,
+              name: rec.previewImageUrls!.length > 1 ? `Edition #${idx + 1}` : rec.title.replace(/^[^—]+—\s*/, ''),
+              imageUrl: resolveDisplayArtworkUrl(rawImg),
+              edition: idx + 1,
+              suiscanUrl: objLinks[idx]?.suiscanUrl || objLinks[0]?.suiscanUrl,
+            });
+          });
+        }
+      }
+
+      if (txLinks.length === 0 && galleryItems.length === 0) return null;
       const hasCurve = txLinks.some((t) => t.isCurve);
-      const resolvedKey = turnKey || txLinks[0]?.digest || txLinks[0]?.url || 'receipt';
+      const resolvedKey =
+        turnKey || txLinks[0]?.digest || txLinks[0]?.url || galleryItems[0]?.key || 'receipt';
       const isExpanded = Boolean(expandedReceiptTurnKeys[resolvedKey]);
       const primaryDigest = txLinks[0]?.digest || '';
 
@@ -7854,11 +7976,128 @@ export default function TransactStudio({
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'flex-start',
-            gap: 8,
+            gap: 10,
             width: '100%',
-            marginTop: 2,
+            marginTop: 4,
           }}
         >
+          {galleryItems.length > 0 && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns:
+                  galleryItems.length === 1
+                    ? 'minmax(140px, 180px)'
+                    : 'repeat(auto-fill, minmax(112px, 1fr))',
+                gap: 10,
+                width: '100%',
+                maxWidth: galleryItems.length === 1 ? 180 : 620,
+              }}
+            >
+              {galleryItems.slice(0, 12).map((item) => {
+                const CardTag: any = item.suiscanUrl ? 'a' : 'div';
+                return (
+                  <CardTag
+                    key={item.key}
+                    {...(item.suiscanUrl
+                      ? {
+                          href: item.suiscanUrl,
+                          target: '_blank',
+                          rel: 'noreferrer',
+                          title: `${item.name} — View on Suiscan`,
+                        }
+                      : {})}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      borderRadius: 14,
+                      overflow: 'hidden',
+                      background: 'rgba(14, 18, 30, 0.88)',
+                      border: '1px solid rgba(168, 85, 247, 0.36)',
+                      boxShadow: '0 8px 22px rgba(0, 0, 0, 0.42)',
+                      textDecoration: 'none',
+                      color: '#fff7ed',
+                    }}
+                  >
+                    <div
+                      style={{
+                        position: 'relative',
+                        width: '100%',
+                        aspectRatio: '1 / 1',
+                        background: 'rgba(8, 12, 22, 0.92)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <img
+                        src={item.imageUrl}
+                        alt={item.name}
+                        loading="lazy"
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          display: 'block',
+                        }}
+                      />
+                      {typeof item.edition === 'number' && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: 6,
+                            right: 6,
+                            padding: '2px 6px',
+                            borderRadius: 999,
+                            fontSize: 9.5,
+                            fontFamily: 'monospace',
+                            fontWeight: 700,
+                            background: 'rgba(8, 12, 22, 0.82)',
+                            border: '1px solid rgba(255, 255, 255, 0.16)',
+                            color: '#e2e8f0',
+                          }}
+                        >
+                          #{item.edition}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 4,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          color: '#f8fafc',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {item.name.replace(/#1\s+#(\d+)/, '#$1')}
+                      </span>
+                      {typeof item.priceSui === 'number' && item.priceSui > 0 && (
+                        <span
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 700,
+                            color: '#6ee7b7',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.priceSui} SUI
+                        </span>
+                      )}
+                    </div>
+                  </CardTag>
+                );
+              })}
+            </div>
+          )}
           <div
             style={{
               display: 'flex',
@@ -8512,8 +8751,10 @@ export default function TransactStudio({
     handleAuthorizeChatOwnerSend,
     aiState,
     pendingZkIntents,
+    liveProgressRun,
     isMobile,
     provingIntentId,
+    provingStage,
     intentProveError,
     localZkSecretStatus,
     authSession,
@@ -8794,7 +9035,7 @@ export default function TransactStudio({
       !localZkSecretStatus.hasLocalSecret &&
       authSession?.custodyMode !== 'agent-seal';
 
-    // Seamless autonomous proving pill (zero confirmation buttons, zero permission checkboxes)
+    // Seamless background progress pill (suppress duplicate in main chat when liveProgressRun card is already visible)
     if (!needsLocalKey && !intentProveError) {
       const activeIntent = pendingZkIntents[0];
       const isAtomicBundle = activeIntent.action === 'atomic_ptb_bundle';
@@ -8803,14 +9044,10 @@ export default function TransactStudio({
         : Array.isArray(activeIntent.actionPayload?.legsSummary)
           ? (activeIntent.actionPayload.legsSummary as string[])
           : [];
-      const proofCount = Array.isArray(activeIntent.proofRequests)
-        ? activeIntent.proofRequests.length
-        : Number(activeIntent.actionPayload?.proofCount || 1);
-      const summaryLabel = isAtomicBundle
-        ? `${bundleLegs.length || 2} steps · ${proofCount} ZK proof${proofCount === 1 ? '' : 's'} → 1 atomic PTB`
-        : activeIntent.action === 'deepbook_swap' && activeIntent.actionPayload?.toAsset
-          ? `${activeIntent.actionPayload.amount ?? activeIntent.amountHuman} ${activeIntent.actionPayload.fromAsset || activeIntent.asset} → ${activeIntent.actionPayload.toAsset}`
-          : `${activeIntent.amountHuman} ${activeIntent.asset}`.trim();
+      if (!compact && Boolean(liveProgressRun) && !(isAtomicBundle && bundleLegs.length > 0)) {
+        return null;
+      }
+      const activeUi = describePendingZkIntentUi(activeIntent);
       return (
         <div
           className="iwallet-zk-banner"
@@ -8835,10 +9072,10 @@ export default function TransactStudio({
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 600 }}>
-              ⚡ Executing autonomously via ZK proof ({summaryLabel})…
+              {provingStage === 'submitting' ? activeUi.submittingLabel : activeUi.bannerLabel}
             </span>
             <span style={{ fontSize: 11, color: 'rgba(167, 243, 208, 0.72)' }}>
-              {isAtomicBundle ? 'Single atomic tx' : 'No approval required'}
+              {isAtomicBundle ? 'All in one go' : 'Just a moment'}
             </span>
           </div>
           {isAtomicBundle && bundleLegs.length > 0 && (
@@ -8861,8 +9098,8 @@ export default function TransactStudio({
     }
 
     const headerBadgeLabel = needsLocalKey
-      ? `🔑 ZK KEY NEEDED ON THIS DEVICE (${pendingZkIntents.length})`
-      : `⚠️ ZK EXECUTION RETRY (${pendingZkIntents.length})`;
+      ? `🔑 DEVICE KEY NEEDED (${pendingZkIntents.length})`
+      : `⚠️ NEEDS ANOTHER TRY (${pendingZkIntents.length})`;
 
     const focusRecoveryControl = () => {
       setShowRecoveryPasteBox(true);
@@ -9208,14 +9445,7 @@ export default function TransactStudio({
                     overflowWrap: 'anywhere',
                   }}
                 >
-                  {intent.action.replace(/_/g, ' ').toUpperCase()}:{' '}
-                  {intent.asset &&
-                  String(intent.amountHuman || '')
-                    .trim()
-                    .toUpperCase()
-                    .endsWith(String(intent.asset).trim().toUpperCase())
-                    ? intent.amountHuman
-                    : `${intent.amountHuman} ${intent.asset}`}
+                  {describePendingZkIntentUi(intent).cardTitle}
                 </span>
                 <span
                   style={{
@@ -9240,9 +9470,7 @@ export default function TransactStudio({
                 {intent.action === 'atomic_ptb_bundle' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <span style={{ fontWeight: 600, color: '#fde68a' }}>
-                      Combined Atomic PTB ({(intent.legsSummary || []).length || 2} legs ·{' '}
-                      {Array.isArray(intent.proofRequests) ? intent.proofRequests.length : 1} ZK proof
-                      {(intent.proofRequests?.length ?? 1) === 1 ? '' : 's'})
+                      Multi-step request ({(intent.legsSummary || []).length || 2} steps)
                     </span>
                     {Array.isArray(intent.legsSummary) && intent.legsSummary.length > 0 && (
                       <ul style={{ margin: 0, paddingLeft: 16 }}>
@@ -9316,9 +9544,9 @@ export default function TransactStudio({
                     <span>
                       {isProving
                         ? provingStage === 'submitting'
-                          ? 'Submitting on Sui…'
-                          : 'Generating proof…'
-                        : 'Retry'}
+                          ? 'Finishing up…'
+                          : 'Getting ready…'
+                        : 'Try again'}
                     </span>
                   </button>
                 )}
@@ -9364,7 +9592,7 @@ export default function TransactStudio({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#080503',
+          background: '#0a0a0a',
         }}
       >
         <style>{`
@@ -9375,12 +9603,12 @@ export default function TransactStudio({
         `}</style>
         <div
           style={{
-            width: 44,
-            height: 44,
+            width: 38,
+            height: 38,
             borderRadius: '50%',
-            border: '2.5px solid rgba(255, 148, 41, 0.18)',
-            borderTopColor: '#ff9429',
-            animation: 'iwalletSpinOuter 0.9s linear infinite',
+            border: '2px solid rgba(255, 255, 255, 0.14)',
+            borderTopColor: '#ffffff',
+            animation: 'iwalletSpinOuter 0.85s linear infinite',
           }}
         />
       </div>
@@ -9405,23 +9633,19 @@ export default function TransactStudio({
       style={{
         minHeight: '100dvh',
         height: '100dvh',
-        backgroundColor: '#090200',
+        backgroundColor: '#0a0a0a',
         backgroundImage:
           studioView === 'settings'
-            ? 'radial-gradient(circle at 50% 0%, rgba(255, 115, 0, 0.24) 0%, rgba(16, 6, 2, 0.98) 42%, #060200 100%)'
+            ? 'radial-gradient(ellipse 68% 42% at 50% 0%, rgba(255, 255, 255, 0.05) 0%, #0a0a0a 48%, #060606 100%)'
             : studioView === 'chat'
-            ? 'radial-gradient(circle at 50% 0%, rgba(255, 115, 0, 0.36) 0%, rgba(16, 5, 1, 0.96) 38%, #070200 100%)'
+            ? 'radial-gradient(ellipse 72% 45% at 50% 0%, rgba(255, 255, 255, 0.06) 0%, #0a0a0a 45%, #060606 100%)'
             : studioView === 'voice'
-            ? 'radial-gradient(circle at 50% 24%, #ff7b00 0%, #d44600 32%, #290901 66%, #080200 96%)'
-            : 'linear-gradient(180deg, #f36800 0%, #b83700 34%, #250801 66%, #0a0300 100%)',
+            ? 'radial-gradient(circle at 50% 34%, rgba(255, 255, 255, 0.085) 0%, rgba(20, 20, 20, 0.92) 38%, #0a0a0a 72%, #050505 100%)'
+            : 'radial-gradient(ellipse 75% 50% at 50% 18%, rgba(255, 255, 255, 0.065) 0%, #0c0c0c 46%, #080808 80%, #050505 100%)',
         boxShadow: isMobile
           ? 'none'
-          : studioView === 'chat'
-            ? 'inset 0 0 85px rgba(255, 102, 0, 0.65), inset 0 20px 60px rgba(255, 136, 0, 0.35)'
-            : studioView === 'settings'
-            ? 'inset 0 0 65px rgba(255, 110, 0, 0.2)'
-            : 'inset 0 0 55px rgba(255, 110, 0, 0.25)',
-        color: '#fff7ed',
+          : 'inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 0 80px rgba(0, 0, 0, 0.72)',
+        color: '#f5f5f5',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
@@ -9460,8 +9684,8 @@ export default function TransactStudio({
               width: 38,
               height: 38,
               borderRadius: '50%',
-              background: 'rgba(0, 0, 0, 0.88)',
-              border: '1px solid rgba(255, 120, 74, 0.3)',
+              background: 'rgba(14, 14, 14, 0.92)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -9482,9 +9706,9 @@ export default function TransactStudio({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                background: 'rgba(255, 247, 237, 0.08)',
-                border: '1px solid rgba(255, 247, 237, 0.2)',
-                color: '#fed7aa',
+                background: 'rgba(255, 255, 255, 0.06)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                color: '#f5f5f5',
                 padding: isMobile ? '7px 11px' : '7px 14px',
                 borderRadius: 999,
                 fontSize: 12,
@@ -9513,28 +9737,6 @@ export default function TransactStudio({
             minWidth: 0,
           }}
         >
-          {!authSession && (
-            <Link
-              href="/doc"
-              className="luma-docs-pill"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                background: 'rgba(15, 23, 42, 0.5)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                color: 'rgba(255, 247, 237, 0.86)',
-                padding: '8px 13px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 500,
-                textDecoration: 'none',
-                backdropFilter: 'blur(8px)',
-              }}
-              title="iWallet User Guide & Documentation"
-            >
-              Docs
-            </Link>
-          )}
           {authSession && !isSettingsView && (
             <button
               type="button"
@@ -9556,12 +9758,12 @@ export default function TransactStudio({
                 padding: isMobile ? '0 9px' : '0 12px',
                 borderRadius: 999,
                 background: chatSearchOpen
-                  ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(224, 79, 0, 0.26) 100%)'
-                  : 'rgba(18, 9, 4, 0.56)',
+                  ? 'rgba(255, 255, 255, 0.14)'
+                  : 'rgba(16, 16, 16, 0.72)',
                 border: chatSearchOpen
-                  ? '1px solid rgba(253, 186, 116, 0.58)'
-                  : '1px solid rgba(255, 255, 255, 0.18)',
-                color: chatSearchOpen ? '#fff7ed' : 'rgba(255, 247, 237, 0.86)',
+                  ? '1px solid rgba(255, 255, 255, 0.42)'
+                  : '1px solid rgba(255, 255, 255, 0.14)',
+                color: chatSearchOpen ? '#ffffff' : '#d4d4d4',
                 cursor: 'pointer',
                 backdropFilter: 'blur(10px)',
                 WebkitBackdropFilter: 'blur(10px)',
@@ -9580,7 +9782,7 @@ export default function TransactStudio({
                   style={{
                     fontSize: 10.5,
                     fontFamily: 'monospace',
-                    color: chatSearchOpen ? '#fed7aa' : 'rgba(255, 247, 237, 0.56)',
+                    color: chatSearchOpen ? '#ffffff' : '#888888',
                     letterSpacing: '0.02em',
                   }}
                 >
@@ -9608,15 +9810,15 @@ export default function TransactStudio({
               gap: 8,
               background: authSession
                 ? isSettingsView
-                  ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.24) 0%, rgba(15, 23, 42, 0.88) 100%)'
-                  : 'linear-gradient(135deg, rgba(16, 185, 129, 0.18) 0%, rgba(15, 23, 42, 0.82) 100%)'
-                : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                  ? 'rgba(255, 255, 255, 0.12)'
+                  : 'rgba(16, 16, 16, 0.86)'
+                : '#ffffff',
               border: authSession
                 ? isSettingsView
-                  ? '1px solid rgba(253, 186, 116, 0.55)'
-                  : '1px solid rgba(52, 211, 153, 0.42)'
-                : '1px solid rgba(255, 214, 165, 0.55)',
-              color: '#fff7ed',
+                  ? '1px solid rgba(255, 255, 255, 0.34)'
+                  : '1px solid rgba(255, 255, 255, 0.16)'
+                : '1px solid #ffffff',
+              color: authSession ? '#f5f5f5' : '#0a0a0a',
               padding: authSession ? '6px 14px 6px 8px' : '8px 14px',
               borderRadius: 999,
               fontSize: 12,
@@ -9625,9 +9827,7 @@ export default function TransactStudio({
               maxWidth: isMobile ? (isSettingsView ? 148 : 205) : 320,
               minWidth: 0,
               backdropFilter: 'blur(8px)',
-              boxShadow: authSession
-                ? '0 8px 24px rgba(16, 185, 129, 0.18)'
-                : '0 8px 24px rgba(255, 122, 0, 0.35)',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.42)',
             }}
             title={
               authSession
@@ -9819,7 +10019,7 @@ export default function TransactStudio({
             {/* Top Settings Identity Banner */}
             <div
               style={{
-                background: 'rgba(18, 10, 5, 0.72)',
+                background: 'rgba(14, 14, 14, 0.88)',
                 border: '1px solid rgba(255, 186, 120, 0.22)',
                 borderRadius: 22,
                 padding: isMobile ? '16px 18px' : '20px 24px',
@@ -9933,7 +10133,7 @@ export default function TransactStudio({
                   flexDirection: isCompactSettings ? 'row' : 'column',
                   gap: 6,
                   overflowX: isCompactSettings ? 'auto' : 'visible',
-                  background: 'rgba(18, 10, 5, 0.62)',
+                  background: 'rgba(14, 14, 14, 0.86)',
                   border: '1px solid rgba(255, 255, 255, 0.1)',
                   borderRadius: 18,
                   padding: 8,
@@ -9986,16 +10186,16 @@ export default function TransactStudio({
                         padding: isCompactSettings ? '9px 14px' : '11px 13px',
                         borderRadius: 12,
                         border: active
-                          ? '1px solid rgba(253, 186, 116, 0.42)'
+                          ? '1px solid rgba(255, 255, 255, 0.28)'
                           : showSecurityKeyNeeded
                             ? '1px solid rgba(251, 191, 36, 0.32)'
                             : '1px solid transparent',
                         background: active
-                          ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.22), rgba(16, 185, 129, 0.12))'
+                          ? 'rgba(255, 255, 255, 0.1)'
                           : showSecurityKeyNeeded
                             ? 'rgba(245, 158, 11, 0.08)'
                             : 'transparent',
-                        color: active ? '#fff7ed' : 'rgba(255, 247, 237, 0.72)',
+                        color: active ? '#ffffff' : '#a3a3a3',
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
@@ -10061,7 +10261,7 @@ export default function TransactStudio({
                 {settingsTab === 'profile' && (
                   <div
                     style={{
-                      background: 'rgba(18, 10, 5, 0.76)',
+                      background: 'rgba(14, 14, 14, 0.9)',
                       border: '1px solid rgba(52, 211, 153, 0.32)',
                       borderRadius: 20,
                       padding: isMobile ? 18 : 24,
@@ -11379,7 +11579,7 @@ export default function TransactStudio({
                 {settingsTab === 'memory' && (
                   <div
                     style={{
-                      background: 'rgba(18, 10, 5, 0.72)',
+                      background: 'rgba(14, 14, 14, 0.88)',
                       border: '1px solid rgba(255, 186, 120, 0.22)',
                       borderRadius: 20,
                       padding: isMobile ? 16 : 22,
@@ -11424,7 +11624,7 @@ export default function TransactStudio({
                       style={{
                         background: !hasLocalKey && !isLegacySeal
                           ? 'rgba(245, 158, 11, 0.08)'
-                          : 'rgba(18, 10, 5, 0.72)',
+                          : 'rgba(14, 14, 14, 0.88)',
                         border: !hasLocalKey && !isLegacySeal
                           ? '1px solid rgba(251, 191, 36, 0.42)'
                           : '1px solid rgba(255, 255, 255, 0.12)',
@@ -11723,7 +11923,7 @@ export default function TransactStudio({
                     <div
                       key="export-zk-card"
                       style={{
-                        background: 'rgba(18, 10, 5, 0.72)',
+                        background: 'rgba(14, 14, 14, 0.88)',
                         border: hasLocalKey
                           ? '1px solid rgba(52, 211, 153, 0.34)'
                           : '1px solid rgba(255, 255, 255, 0.1)',
@@ -11932,7 +12132,7 @@ export default function TransactStudio({
                     <div
                       key="reset-zk-card"
                       style={{
-                        background: 'rgba(18, 10, 5, 0.72)',
+                        background: 'rgba(14, 14, 14, 0.88)',
                         border: '1px solid rgba(253, 186, 116, 0.34)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
@@ -12392,7 +12592,7 @@ export default function TransactStudio({
                       {/* Sign-In Methods & Account Actions */}
                     <div
                       style={{
-                        background: 'rgba(18, 10, 5, 0.72)',
+                        background: 'rgba(14, 14, 14, 0.88)',
                         border: '1px solid rgba(255, 255, 255, 0.12)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
@@ -12633,6 +12833,8 @@ export default function TransactStudio({
             viewingHistoricalWindow={Boolean(historicalWindowMessages)}
             onReturnToLatest={handleReturnToLatestFromStage}
             onCancelLiveTurn={stableCancelLiveTurn}
+            activeArtStudioTurnKey={activeArtStudioTurnKey}
+            onActivateArtStudioTurn={setActiveArtStudioTurnKey}
             onNftArtworkSelectionChange={handleNftArtworkSelectionChange}
             renderTurnReceipts={renderTurnReceiptsCallback}
             renderActiveOverlayCards={renderActiveOverlayCardsCallback}
@@ -13105,7 +13307,7 @@ export default function TransactStudio({
                 }}
               >
                 <span style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1' }}>
-                  Send Funds from iWallet (Groth16 ZK Proof)
+                  Send from iWallet
                 </span>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <select

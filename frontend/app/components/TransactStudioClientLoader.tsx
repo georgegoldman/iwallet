@@ -13,7 +13,7 @@ function StudioBootShell() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: '#080503',
+        background: '#0a0a0a',
       }}
     >
       <style>{`
@@ -24,12 +24,12 @@ function StudioBootShell() {
       `}</style>
       <div
         style={{
-          width: 44,
-          height: 44,
+          width: 38,
+          height: 38,
           borderRadius: '50%',
-          border: '2.5px solid rgba(255, 148, 41, 0.18)',
-          borderTopColor: '#ff9429',
-          animation: 'iwalletStudioSpin 0.9s linear infinite',
+          border: '2px solid rgba(255, 255, 255, 0.14)',
+          borderTopColor: '#ffffff',
+          animation: 'iwalletStudioSpin 0.85s linear infinite',
         }}
       />
     </div>

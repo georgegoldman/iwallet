@@ -39,10 +39,14 @@ import {
   classifyTurnDomains,
   isDirectWalletBalanceQuery,
   isPureLiveBalanceFastPathEligible,
+  parseOpenNftArtStudioFastPath,
   parsePureSuiPriceFastPath,
 } from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
-import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
+import {
+  describeZkActionConversationalNoun,
+  sanitizeUserFacingReply,
+} from '../agent/user-error-sanitizer.js';
 import {
   advanceSharedMemory,
   createInitialSharedMemory,
@@ -518,6 +522,9 @@ export function buildFriendlyWorkerStatus(calls: ReadonlyArray<FunctionCall>): s
     }
     if (/\b(?:predict|forecast|outlook|analyze|analysis|rsi|macd|tvl|movers?|gainers?)\b/i.test(rawReq)) {
       return "I'm scanning live Sui DEX liquidity and market data…";
+    }
+    if (parseOpenNftArtStudioFastPath(rawReq)) {
+      return "I'm opening the NFT Artwork Studio for you now…";
     }
     if (/\b(?:launch\s+(?:an?\s+)?nft|nft\s+collection)\b/i.test(rawReq)) {
       return "I'm launching your NFT collection on Sui right now…";
@@ -2675,7 +2682,7 @@ export class LiveVoiceSessionBridge {
             spokenReply:
               outcome.safePresentReply ||
               outcome.spokenReply ||
-              'Generating your Groth16 ZK proof now.',
+              "I'm working on that for you right now.",
             instruction:
               'This request is already being processed and displayed to the user. Do NOT repeat the full answer or claim it is complete yet.',
           },
@@ -3480,19 +3487,12 @@ export class LiveVoiceSessionBridge {
               });
             } else if (hasPendingZkOnly) {
               this.awaitingClientZkProof = true;
-              const firstActionRaw = String(
-                turnRes.pendingZkIntents?.[0]?.action || 'transaction'
-              ).replace(/_/g, ' ');
-              const actionNoun = firstActionRaw.includes('swap')
-                ? 'swap'
-                : firstActionRaw.includes('limit')
-                  ? 'limit order'
-                  : firstActionRaw.includes('send')
-                    ? 'transfer'
-                    : firstActionRaw;
+              const actionNoun = describeZkActionConversationalNoun(
+                turnRes.pendingZkIntents?.[0] || null
+              );
               const safePresentReply =
                 stripPrematureCompletionClaims(cleanSpoken) ||
-                `Generating your Groth16 ZK proof and submitting your ${actionNoun} now.`;
+                `I'm submitting your ${actionNoun} right now — just a moment.`;
               settledOutcome = {
                 artifactId: batchArtifactId,
                 replyText: turnRes.reply,
@@ -3510,7 +3510,7 @@ export class LiveVoiceSessionBridge {
                   memoryVersion: this.sharedMemory.versionTag,
                   spokenReply: safePresentReply,
                   instruction:
-                    'The on-chain transaction has NOT executed yet — the user device is generating the Groth16 ZK proof right now. Briefly inform the user in present tense in 1 short sentence and NEVER claim the swap, transfer, or order is complete, finished, or confirmed yet.',
+                    'This request is still in progress and has NOT finished yet. Let the user know warmly in 1 short present-tense sentence without technical jargon (never say ZK proof, Groth16, or gas share), and NEVER claim the swap, transfer, or action is complete, finished, or confirmed yet.',
                 },
               });
             } else {

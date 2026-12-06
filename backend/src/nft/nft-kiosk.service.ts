@@ -2,13 +2,20 @@ import { Injectable } from '@nestjs/common';
 import { Transaction } from '@mysten/sui/transactions';
 import type { AuthUser } from '../auth/user-context.js';
 import {
+  appendGasStationSuiFunding,
+  computeVaultGasPrefundMist,
   computeVaultGasShareMist,
   estimateSponsoredGasBudgetMist,
   GAS_SPONSOR_ALLOWANCE_MIST,
   gasStationAddress,
   gasStationClient,
+  measureTxGasUnconstrainedMist,
+  MIN_PREFUND_SPONSOR_GAS_MIST,
+  PREFUND_TX_GAS_BUDGET_MIST,
+  readGasStationSelectablePool,
   sponsorAndSignTransaction,
   ZK_GAS_SHARE_WITHDRAW_OVERHEAD_MIST,
+  type UnconstrainedGasMeasurement,
 } from '../gas-station/gas-station.service.js';
 import {
   appendReturnCoinToVaultAddress,
@@ -23,13 +30,15 @@ import {
   tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
 } from '../iwallet_zk.js';
-import { resolvePlatformRecipient } from '../suins_match.js';
+import { listOnChainPlatformUsers, resolvePlatformRecipient } from '../suins_match.js';
 import { fetchRealtimeSuiPrice } from '../price/sui-price.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
 import {
   checkSuiCliAvailability,
   compileNftTemplateContract,
+  DEFAULT_NFT_WEBSITE_URL,
   renderNftContractFromTemplate,
+  resolveDefaultNftProjectUrl,
   type NftTemplateCompileRequest,
 } from './nft-template-compiler.js';
 import {
@@ -47,10 +56,20 @@ import {
   normalizeDiceBearStyle,
   recommendDiceBearStylesForTemplate,
   sanitizeSeed,
+  type DiceBearBackgroundFill,
   type DiceBearCategoryId,
   type DiceBearFormat,
+  type DiceBearStyleSlug,
   type NftArtworkSpec,
 } from './dicebear-catalog.js';
+import {
+  clampExpressionSpeed,
+  normalizeExpressionMotion,
+  normalizeExpressionPreset,
+  renderDiceBearExpressionSvg,
+  supportsFaceExpressionAnimation,
+} from './dicebear-expression-animator.js';
+import { nftArtworkStorageSingleton } from './nft-artwork-storage.service.js';
 import {
   getNftCollectionByIdOrName,
   getPlatformNftByIdOrName,
@@ -78,7 +97,9 @@ import {
 export const MIST_PER_SUI = 1_000_000_000n;
 export const MAX_ROYALTY_BPS = 2500;
 export const MAX_BATCH_MINT = 10;
-export const MIN_PUBLISH_GAS_MIST = 110_000_000n; // 0.11 SUI realistic minimum for 3-module Move 2024 NFT package publish
+export const MIN_PUBLISH_GAS_MIST = 110_000_000n; // 0.11 SUI realistic minimum for Move 2024 NFT package publish
+export const DEDICATED_PUBLISH_AUTO_PREFUND_MIN_VAULT_MIST = 1_200_000_000n; // 1.2 SUI minimum vault balance before auto-prefunding a 3-module publish
+export const DEDICATED_PUBLISH_FOLLOWUP_RESERVE_MIST = 35_000_000n; // 0.035 SUI reserve for Tx 2 (setup_display_v2) + Tx 3 (create_collection)
 export const IDEAL_PUBLISH_GAS_MIST = 150_000_000n; // 0.15 SUI preferred headroom
 export const PUBLISH_GAS_HEADROOM_MIST = 5_000_000n; // 0.005 SUI safety buffer for Kiosk + boot tx
 
@@ -108,6 +129,36 @@ export interface NftProtocolConfig {
   packageId: string;
   transferPolicyId: string;
   nftType: string;
+  schemaVersion?: string;
+}
+
+export function parseSchemaVersionTuple(schemaVersion?: string): [number, number] {
+  const parts = String(schemaVersion || '2.0').trim().split('.');
+  const major = Number.parseInt(parts[0] || '2', 10);
+  const minor = Number.parseInt(parts[1] || '0', 10);
+  return [Number.isFinite(major) ? major : 2, Number.isFinite(minor) ? minor : 0];
+}
+
+export function isSchemaVersionAtLeast(
+  schemaVersion: string | undefined,
+  minMajor: number,
+  minMinor: number
+): boolean {
+  const [major, minor] = parseSchemaVersionTuple(schemaVersion);
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
+/**
+ * Encodes an NFT artwork or website URL argument for the target Move contract ABI:
+ * - v2.3+: `vector<u8>` passed straight into `url::new_unsafe_from_bytes(...)` (exact Sui `create-nft` standard)
+ * - v2.0–v2.2: `String` (`0x1::string::String`)
+ */
+export function encodeMoveUrlArg(tx: Transaction, urlValue: string, schemaVersion?: string) {
+  const clean = String(urlValue || '').trim();
+  if (isSchemaVersionAtLeast(schemaVersion, 2, 3)) {
+    return tx.pure.vector('u8', Array.from(Buffer.from(clean, 'utf8')));
+  }
+  return tx.pure.string(clean);
 }
 
 export function suiToMist(suiAmount: number | string | undefined | null): bigint {
@@ -193,18 +244,133 @@ export function assertNftOwnership(
   }
 }
 
+export function detectNftMediaMeta(
+  imageUrl: string,
+  preferredAnimated?: boolean
+): { mediaType: string; animated: boolean; animationUrl: string } {
+  const url = String(imageUrl || '').trim();
+  const lower = url.toLowerCase();
+  const isSvg =
+    lower.includes('/svg?') ||
+    lower.endsWith('.svg') ||
+    lower.startsWith('data:image/svg+xml');
+  const isGif = lower.includes('.gif') || lower.startsWith('data:image/gif');
+  const isPng =
+    lower.includes('/png?') ||
+    lower.endsWith('.png') ||
+    lower.startsWith('data:image/png');
+  const isWebp = lower.includes('.webp') || lower.startsWith('data:image/webp');
+  const isJpeg =
+    lower.includes('.jpg') ||
+    lower.includes('.jpeg') ||
+    lower.startsWith('data:image/jpeg');
+
+  const mediaType = isSvg
+    ? 'image/svg+xml'
+    : isPng
+      ? 'image/png'
+      : isWebp
+        ? 'image/webp'
+        : isGif
+          ? 'image/gif'
+          : isJpeg
+            ? 'image/jpeg'
+            : '';
+
+  const hasAnimQuery = /[?&]animation=true(?:&|$)/i.test(url);
+  const animated = isGif
+    ? true
+    : isSvg
+      ? preferredAnimated !== undefined
+        ? Boolean(preferredAnimated) && (hasAnimQuery || !lower.includes('api.dicebear.com'))
+        : hasAnimQuery
+      : false;
+
+  return {
+    mediaType,
+    animated,
+    animationUrl: animated ? url : '',
+  };
+}
+
+export function buildSuiscanCollectionUrl(nftType: string): string {
+  return `https://suiscan.xyz/testnet/collection/${encodeURIComponent(String(nftType || '').trim())}`;
+}
+
+/**
+ * Registers Sui Object Display V2 (`0x2::display_registry` at shared object `0xd`) directly as
+ * top-level PTB commands (`new_with_publisher` -> `set` -> `share`), matching verified
+ * Suiscan-indexed Display V2 collections (`image_url` -> `{url}` for Sui `create-nft` `url: Url`).
+ */
+export function appendDirectDisplayV2Registration(
+  tx: Transaction,
+  params: {
+    nftType: string;
+    publisherId: string;
+    ownerAddress: string;
+    imageFieldName?: 'url' | 'image_url';
+    collectionName?: string | null;
+    collectionDescription?: string | null;
+    projectUrl?: string | null;
+    includeWebsiteLink?: boolean;
+  }
+): void {
+  const imgTemplate = `{${params.imageFieldName || 'url'}}`;
+  const resolvedProjectUrl = resolveDefaultNftProjectUrl(params.projectUrl);
+  const [dispObj, dispCap] = tx.moveCall({
+    target: '0x2::display_registry::new_with_publisher',
+    typeArguments: [params.nftType],
+    arguments: [tx.object('0xd'), tx.object(params.publisherId)],
+  });
+  const entries: Array<[string, string]> = [
+    ['name', '{name}'],
+    ['description', '{description}'],
+    ['image_url', imgTemplate],
+    ['thumbnail_url', imgTemplate],
+    ...(params.collectionName?.trim()
+      ? ([['collection', params.collectionName.trim()]] as Array<[string, string]>)
+      : []),
+    ...(params.collectionDescription?.trim()
+      ? ([['collection_description', params.collectionDescription.trim()]] as Array<[string, string]>)
+      : []),
+    ['creator', '{creator}'],
+    ...(params.includeWebsiteLink ? ([['link', '{website}']] as Array<[string, string]>) : []),
+    ['project_url', resolvedProjectUrl],
+  ];
+  for (const [k, v] of entries) {
+    tx.moveCall({
+      target: '0x2::display_registry::set',
+      typeArguments: [params.nftType],
+      arguments: [dispObj, dispCap, tx.pure.string(k), tx.pure.string(v)],
+    });
+  }
+  tx.moveCall({
+    target: '0x2::display_registry::share',
+    typeArguments: [params.nftType],
+    arguments: [dispObj],
+  });
+  tx.transferObjects([dispCap], tx.pure.address(params.ownerAddress));
+}
+
 export interface LaunchCollectionInput {
   name: string;
   symbol?: string;
   description?: string;
   imageUrl?: string;
   bannerUrl?: string;
+  projectUrl?: string;
+  website?: string;
   dicebearStyle?: string;
   dicebearSeedPrefix?: string;
+  dicebearEditionSeeds?: string[];
   dicebearBackground?: string;
   dicebearPaletteId?: string;
   dicebearFormat?: DiceBearFormat;
   dicebearAnimated?: boolean;
+  expressionPreset?: string;
+  expressionMotion?: string;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
   customImageUrls?: string[];
   templateKind?: NftTemplateKind;
   deploymentMode?: NftDeploymentMode;
@@ -255,6 +421,7 @@ export interface CollectionAbi {
   templateKind: NftTemplateKind;
   customFields: NftCustomFieldSpec[];
   deploymentMode: NftDeploymentMode;
+  schemaVersion: string;
 }
 
 export function resolveCollectionAbi(coll: NftCollectionRecord): CollectionAbi {
@@ -281,6 +448,7 @@ export function resolveCollectionAbi(coll: NftCollectionRecord): CollectionAbi {
     templateKind,
     customFields: Array.isArray(manifest.customFields) ? manifest.customFields : [],
     deploymentMode: (coll.deployment_mode || 'shared_fast') as NftDeploymentMode,
+    schemaVersion: String(manifest.schemaVersion || '2.0'),
   };
 }
 
@@ -304,12 +472,18 @@ export interface MintNftInput {
   imageUrl?: string;
   dicebearStyle?: string;
   dicebearSeedPrefix?: string;
+  dicebearEditionSeeds?: string[];
   dicebearBackground?: string;
   dicebearPaletteId?: string;
   dicebearFormat?: DiceBearFormat;
   dicebearAnimated?: boolean;
+  expressionPreset?: string;
+  expressionMotion?: string;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
   customImageUrls?: string[];
   projectUrl?: string;
+  website?: string;
   tier?: string;
   attributes?: Record<string, unknown> | Array<{ key: string; value: string }>;
   customState?: Record<string, unknown>;
@@ -374,6 +548,8 @@ export interface VaultGasProofContext {
   proof: ClientProofSubmission;
   /** Exact MIST amount proven on device (prevents EIntentMismatch from minor simulation jitter). */
   lockedVaultGasShareMist?: bigint;
+  /** True when the proof was generated for the 2-step vault gas pre-fund -> sponsored action flow. */
+  gasPrefundMode?: boolean;
 }
 
 type SponsoredExecutionOutcome =
@@ -421,6 +597,7 @@ export interface NftKioskRuntimeDeps {
     budgetMist: bigint;
     availableMist: bigint;
   }>;
+  measureGasUnconstrainedMist?: (tx: Transaction) => Promise<UnconstrainedGasMeasurement>;
   appendVaultGasShare?: (
     tx: Transaction,
     params: {
@@ -480,16 +657,68 @@ export class NftKioskService {
     this.deps = deps;
   }
 
+  /**
+   * Composes a multi-frame DiceBear 11.x face expression SVG and persists it to durable
+   * public HTTPS storage (`nft-artwork` Supabase bucket / fallback) so on-chain `url: Url`
+   * and Sui Display V2 `image_url="{url}"` render the animated expression natively everywhere.
+   */
+  private async renderAndHostExpressionAvatarUrl(
+    user: AuthUser,
+    opts: {
+      style: DiceBearStyleSlug;
+      seed: string;
+      preset?: string | null;
+      motion?: string | null;
+      speed?: number | null;
+      customFrames?: Array<Record<string, string>> | null;
+      backgroundColor?: string;
+      backgroundFill?: DiceBearBackgroundFill;
+    }
+  ): Promise<string | null> {
+    if (this.deps.executeTx) {
+      return null;
+    }
+    try {
+      const rendered = await renderDiceBearExpressionSvg({
+        style: opts.style,
+        seed: opts.seed,
+        preset: opts.preset || 'wink_smile',
+        customFrames: opts.customFrames,
+        motion: opts.motion || 'still',
+        speed: opts.speed ?? 1,
+        backgroundColor: opts.backgroundColor,
+        backgroundFill: opts.backgroundFill,
+      });
+      const safeName = sanitizeSeed(`${opts.seed}-${rendered.preset}`, 'expr-avatar');
+      const uploaded = await nftArtworkStorageSingleton.uploadBatch(user, [
+        {
+          filename: `${safeName}.svg`,
+          mimeType: 'image/svg+xml',
+          dataBase64: Buffer.from(rendered.svg, 'utf8').toString('base64'),
+        },
+      ]);
+      return uploaded.assets[0]?.url || null;
+    } catch (err) {
+      console.warn(
+        `[NftKioskService] Expression SVG render/upload failed for ${opts.style}/${opts.seed}; falling back to standard DiceBear URL:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      return null;
+    }
+  }
+
   async resolveProtocolConfig(): Promise<NftProtocolConfig> {
     if (this.deps.resolveProtocolConfig) {
       return this.deps.resolveProtocolConfig();
     }
-    const [dbPkg, dbPolicy] = await Promise.all([
+    const [dbPkg, dbPolicy, dbSchemaVersion] = await Promise.all([
       getProtocolObjectId('nft_protocol_package_id', ''),
       getProtocolObjectId('nft_transfer_policy_id', ''),
+      getProtocolObjectId('nft_protocol_schema_version', ''),
     ]);
     const packageId = (process.env.NFT_PROTOCOL_PACKAGE_ID || dbPkg || '').trim();
     const transferPolicyId = (process.env.NFT_TRANSFER_POLICY_ID || dbPolicy || '').trim();
+    const schemaVersion = (process.env.NFT_PROTOCOL_SCHEMA_VERSION || dbSchemaVersion || '2.2').trim();
     if (!packageId || !transferPolicyId) {
       throw new Error(
         'NFT_PROTOCOL_NOT_DEPLOYED: nft_protocol Move package is not published on Sui Testnet yet. Fund the Gas Station wallet with Testnet SUI and run `pnpm --dir backend run publish:nft-protocol`, or set NFT_PROTOCOL_PACKAGE_ID and NFT_TRANSFER_POLICY_ID in backend/.env.'
@@ -499,6 +728,7 @@ export class NftKioskService {
       packageId,
       transferPolicyId,
       nftType: `${packageId}::collection::IWalletNft`,
+      schemaVersion,
     };
   }
 
@@ -524,8 +754,13 @@ export class NftKioskService {
   /**
    * Executes a sponsored NFT/Kiosk PTB under the platform fee rule:
    * - Gas Station sponsors up to `GAS_SPONSOR_ALLOWANCE_MIST` (0.05 SUI) per action.
-   * - If measured gas exceeds 0.05 SUI, withdraws the remainder (`E + overhead - 0.05 SUI`)
-   *   from the user's `IIdentityV2` vault to `gasStationAddress` INSIDE the same atomic PTB.
+   * - If measured gas exceeds 0.05 SUI and the Gas Station holds enough upfront SUI, withdraws the
+   *   remainder (`E + overhead - 0.05 SUI`) from the user's `IIdentityV2` vault directly into the
+   *   Gas Station's unified Address Balance (`0x2::coin::send_funds`) INSIDE the same atomic PTB.
+   * - If the Gas Station currently holds less than the upfront `gasBudget` (e.g. `< 1.3 SUI` for a
+   *   Move publish) while still holding `>= 0.012 SUI`, automatically runs a 2-step flow with ONE
+   *   user ZK approval: PTB 1 withdraws the exact needed gas from the user's vault into Gas Station
+   *   Address Balance (`0x2::coin::send_funds`), then PTB 2 executes the sponsored main action.
    * - Uses local machine signer automatically when available, or returns `REQUIRES_CLIENT_ZK_PROOF`
    *   (`action: 'nft_gas_share'`) for device-proved pause/resume.
    */
@@ -545,6 +780,7 @@ export class NftKioskService {
       gasProofCtx?: VaultGasProofContext;
       alreadyStagedSuiInTx?: boolean;
       gasBudgetMist?: bigint;
+      followUpGasReserveMist?: bigint;
     }
   ): Promise<SponsoredExecutionOutcome> {
     const zeroMeta: VaultGasShareExecutionMeta = {
@@ -562,6 +798,7 @@ export class NftKioskService {
     }
 
     let estimate: { estimatedMist: bigint; budgetMist: bigint; availableMist: bigint } | null = null;
+    let lowGasStationErr: Error | null = null;
     try {
       estimate = this.deps.estimateGasMist
         ? await this.deps.estimateGasMist(tx)
@@ -569,12 +806,220 @@ export class NftKioskService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/GAS_STATION_LOW_SUI/i.test(msg)) {
-        console.warn(`[NftKioskService] ${msg}`);
-        throw err;
+        lowGasStationErr = err instanceof Error ? err : new Error(msg);
+      } else {
+        // Simulation failed for a Move abort or transient RPC issue; execute with default budget so
+        // the real on-chain error surfaces cleanly in server diagnostics.
+        console.warn(`[NftKioskService] Gas estimation skipped (${opts.action}): ${msg}`);
       }
-      // Simulation failed for a Move abort or transient RPC issue; execute with default budget so
-      // the real on-chain error surfaces cleanly in server diagnostics.
-      console.warn(`[NftKioskService] Gas estimation skipped (${opts.action}): ${msg}`);
+    }
+
+    // Auto-prefund path: Gas Station cannot cover upfront gasBudget alone, so measure true gas
+    // unconstrained (`checksEnabled: false`), pre-fund Gas Station Address Balance from the user's
+    // iWallet vault in PTB 1 (~0.015 SUI sponsor gas), then execute the sponsored main PTB immediately.
+    if (lowGasStationErr) {
+      let measured: UnconstrainedGasMeasurement | null = null;
+      try {
+        measured = this.deps.measureGasUnconstrainedMist
+          ? await this.deps.measureGasUnconstrainedMist(tx)
+          : !this.deps.estimateGasMist
+            ? await measureTxGasUnconstrainedMist(tx)
+            : null;
+      } catch (measureErr) {
+        console.warn(
+          `[NftKioskService] Unconstrained gas simulation failed (${opts.action}): ${
+            measureErr instanceof Error ? measureErr.message : String(measureErr)
+          }`
+        );
+      }
+
+      if (!measured) {
+        console.warn(`[NftKioskService] ${lowGasStationErr.message}`);
+        throw lowGasStationErr;
+      }
+
+      const prefundCalc = computeVaultGasPrefundMist({
+        estimatedMist: measured.estimatedMist,
+        budgetMist: measured.budgetMist,
+        availableMist: measured.availableMist,
+        followUpReserveMist: opts.followUpGasReserveMist,
+      });
+
+      if (!prefundCalc.canSponsorPrefundTx || prefundCalc.prefundMist <= 0n) {
+        console.warn(`[NftKioskService] ${lowGasStationErr.message}`);
+        throw lowGasStationErr;
+      }
+
+      let prefundMist = prefundCalc.prefundMist;
+      if (
+        opts.gasProofCtx?.lockedVaultGasShareMist &&
+        opts.gasProofCtx.lockedVaultGasShareMist > 0n
+      ) {
+        const locked = opts.gasProofCtx.lockedVaultGasShareMist;
+        const diff = locked > prefundMist ? locked - prefundMist : prefundMist - locked;
+        if (opts.gasProofCtx.gasPrefundMode || diff <= 100_000_000n) {
+          prefundMist = locked;
+        }
+      }
+
+      if (opts.vault.suiBalanceMist < prefundMist) {
+        throw new Error(
+          `INSUFFICIENT_IWALLET_BALANCE: Your iWallet needs ${mistToSuiNumber(
+            prefundMist
+          )} SUI to cover network fees for this action, but your vault holds ${mistToSuiNumber(
+            opts.vault.suiBalanceMist
+          )} SUI.`
+        );
+      }
+
+      const prefundTx = new Transaction();
+      if (this.deps.appendVaultGasShare) {
+        const appended = await this.deps.appendVaultGasShare(prefundTx, {
+          vault: opts.vault,
+          vaultShareMist: prefundMist,
+          recipientAddress: gasStationAddress,
+          gasProof: opts.gasProofCtx?.proof,
+          alreadyStagedSuiInTx: false,
+          resumePayload: {
+            ...(opts.resumePayload || {}),
+            vaultGasShareMist: prefundMist.toString(),
+            gasPrefundMode: true,
+          },
+        });
+        if ('status' in appended && appended.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+          return appended;
+        }
+      } else {
+        const agent = await resolveIWalletAgent(opts.vault.agentName);
+        const custodyMode = getAgentCustodyMode(agent);
+        let effectiveGasProof = opts.gasProofCtx?.proof;
+
+        if (!effectiveGasProof && custodyMode === 'user-machine') {
+          const localProof = await tryProveIntentViaLocalMachineSigner({
+            agentName: agent.name,
+            asset: 'SUI',
+            amountInBaseUnits: prefundMist,
+            recipientAddress: gasStationAddress,
+          });
+          if (localProof) {
+            effectiveGasProof = localProof;
+          } else {
+            return prepareZkIntentForAction({
+              action: 'nft_gas_share',
+              agentName: agent.name,
+              asset: 'SUI',
+              amountInBaseUnits: prefundMist,
+              recipientAddress: gasStationAddress,
+              actionPayload: {
+                ...(opts.resumePayload || {}),
+                vaultGasShareMist: prefundMist.toString(),
+                gasPrefundMode: true,
+              },
+            });
+          }
+        }
+
+        const zkRes = effectiveGasProof
+          ? await assembleIWalletZkWithdrawalWithClientProof(prefundTx, {
+              agentName: agent.name,
+              asset: 'SUI',
+              amountInBaseUnits: prefundMist,
+              recipientAddress: gasStationAddress,
+              skipStaging: false,
+              ...effectiveGasProof,
+            })
+          : await buildIWalletZkWithdrawalInTx(prefundTx, {
+              agentName: agent.name,
+              asset: 'SUI',
+              amountInBaseUnits: prefundMist,
+              recipientAddress: gasStationAddress,
+              skipStaging: false,
+            });
+        appendGasStationSuiFunding(prefundTx, zkRes.withdrawnCoin);
+      }
+
+      const prefundBudget =
+        measured.availableMist < PREFUND_TX_GAS_BUDGET_MIST
+          ? measured.availableMist
+          : PREFUND_TX_GAS_BUDGET_MIST;
+
+      console.log(
+        `[NftKioskService] Gas (${opts.action}): Gas Station low (${mistToSuiNumber(
+          measured.availableMist
+        )} SUI < ${mistToSuiNumber(measured.budgetMist)} SUI needed) -> auto-prefunding ${mistToSuiNumber(
+          prefundMist
+        )} SUI from iWallet into Gas Station Address Balance (PTB 1 budget ${mistToSuiNumber(
+          prefundBudget
+        )} SUI)`
+      );
+
+      const prefundExec = await this.executeSponsoredTx(prefundTx, {
+        gasBudgetMist: prefundBudget,
+        skipEstimate: true,
+      });
+
+      console.log(
+        `[NftKioskService] Gas (${opts.action}): prefund settled (${prefundExec.digest}) -> executing sponsored main PTB (budget ${mistToSuiNumber(
+          measured.budgetMist
+        )} SUI)`
+      );
+
+      let mainExec: { digest: string; createdObjects: Array<{ objectId: string; objectType: string }> };
+      try {
+        mainExec = await this.executeSponsoredTx(tx, {
+          gasBudgetMist: measured.budgetMist,
+          skipEstimate: true,
+        });
+      } catch (mainErr) {
+        const mainMsg = mainErr instanceof Error ? mainErr.message : String(mainErr);
+        if (!this.deps.executeTx && /GAS_STATION_LOW_SUI/i.test(mainMsg)) {
+          // Brief backoff in case fullnode balance indexing lags behind prefund finality
+          await new Promise((r) => setTimeout(r, 900));
+          mainExec = await this.executeSponsoredTx(tx, {
+            gasBudgetMist: measured.budgetMist,
+            skipEstimate: true,
+          });
+        } else {
+          throw mainErr;
+        }
+      }
+
+      await recordVaultTransaction({
+        txDigest: prefundExec.digest,
+        identityId: opts.vault.identityId,
+        userAddress: user.address || null,
+        userGmail: user.gmail || null,
+        protocol: 'gas',
+        action: 'nft_gas_share',
+        category: 'nft',
+        direction: 'OUT',
+        assetSymbol: 'SUI',
+        coinType: SUI_COIN_TYPE,
+        amountRaw: prefundMist,
+        amountFormatted: `${mistToSuiNumber(prefundMist)} SUI`,
+        counterpartyAddress: gasStationAddress,
+        summary: `Pre-funded ${mistToSuiNumber(prefundMist)} SUI network fee for ${opts.action}`,
+        metadata: {
+          parentAction: opts.action,
+          mainTxDigest: mainExec.digest,
+          prefundMode: true,
+          estimatedGasMist: measured.estimatedMist.toString(),
+          sponsoredGasMist: prefundCalc.sponsoredMist.toString(),
+          vaultGasShareMist: prefundMist.toString(),
+        },
+      }).catch(() => {});
+
+      return {
+        status: 'executed',
+        ...mainExec,
+        gasMeta: {
+          vaultGasShareMist: prefundMist,
+          vaultGasShareSui: mistToSuiNumber(prefundMist),
+          sponsoredGasMist: prefundCalc.sponsoredMist,
+          sponsoredGasSui: mistToSuiNumber(prefundCalc.sponsoredMist),
+          estimatedGasMist: measured.estimatedMist,
+        },
+      };
     }
 
     if (!estimate) {
@@ -588,7 +1033,7 @@ export class NftKioskService {
     const share = computeVaultGasShareMist({ estimatedMist: estimate.estimatedMist });
 
     // Action fits within the 0.05 SUI Gas Station allowance -> completely free for the user's vault!
-    if (share.vaultShareMist <= 0n) {
+    if (share.vaultShareMist <= 0n && !opts.gasProofCtx?.gasPrefundMode) {
       const finalBudget =
         opts.gasBudgetMist && opts.gasBudgetMist > estimate.budgetMist
           ? opts.gasBudgetMist
@@ -616,8 +1061,8 @@ export class NftKioskService {
     }
 
     // Action exceeds 0.05 SUI -> user's iWallet vault reimburses the difference inside the SAME PTB.
-    // On device-proved resume, honor the exact proven MIST amount (within sanity bounds) to avoid
-    // EIntentMismatch from minor gas fluctuation between pause and resume.
+    // On device-proved resume, honor the exact proven MIST amount (within sanity bounds, or always
+    // when resuming a `gasPrefundMode` proof after the sponsor was topped up) to avoid EIntentMismatch.
     let vaultShareMist = share.vaultShareMist;
     if (
       opts.gasProofCtx?.lockedVaultGasShareMist &&
@@ -625,7 +1070,7 @@ export class NftKioskService {
     ) {
       const locked = opts.gasProofCtx.lockedVaultGasShareMist;
       const diff = locked > share.vaultShareMist ? locked - share.vaultShareMist : share.vaultShareMist - locked;
-      if (diff <= 50_000_000n) {
+      if (opts.gasProofCtx.gasPrefundMode || diff <= 50_000_000n) {
         vaultShareMist = locked;
       }
     }
@@ -697,7 +1142,7 @@ export class NftKioskService {
             recipientAddress: gasStationAddress,
             skipStaging: Boolean(opts.alreadyStagedSuiInTx),
           });
-      tx.transferObjects([zkRes.withdrawnCoin], tx.pure.address(gasStationAddress));
+      appendGasStationSuiFunding(tx, zkRes.withdrawnCoin);
     }
 
     // Re-measure the combined PTB (action + vault gas-share withdrawal) so the gas cap is exact
@@ -1153,6 +1598,19 @@ export class NftKioskService {
     const resolvedSeedPrefix = sanitizeSeed(input.dicebearSeedPrefix || cleanName, cleanSymbol.toLowerCase());
     const resolvedBackground = (input.dicebearBackground || palette.backgroundColor).trim();
 
+    const resolvedExprPreset = normalizeExpressionPreset(input.expressionPreset);
+    const resolvedExprCustomFrames =
+      Array.isArray(input.expressionCustomFrames) && input.expressionCustomFrames.length >= 2
+        ? input.expressionCustomFrames.slice(0, 6)
+        : undefined;
+    const hasExpressionAnim = Boolean(resolvedExprPreset || resolvedExprCustomFrames);
+    const resolvedExprMotion = hasExpressionAnim
+      ? normalizeExpressionMotion(input.expressionMotion)
+      : undefined;
+    const resolvedExprSpeed = hasExpressionAnim
+      ? clampExpressionSpeed(input.expressionSpeed)
+      : undefined;
+
     let artworkSpec: NftArtworkSpec;
     let imageUrl: string;
     if (cleanedCustomUrls.length > 0) {
@@ -1161,31 +1619,50 @@ export class NftKioskService {
         source: 'uploaded',
         customImageUrls: cleanedCustomUrls,
       };
-    } else if (input.imageUrl?.trim() && !requestedDicebearStyle) {
+    } else if (input.imageUrl?.trim() && !requestedDicebearStyle && !hasExpressionAnim) {
       imageUrl = input.imageUrl.trim();
       artworkSpec = {
         source: 'external',
       };
     } else {
-      const resolvedAnimated = input.dicebearAnimated !== false;
-      imageUrl = buildDiceBearUrl({
-        style: resolvedDicebearStyle,
-        seed: `${resolvedSeedPrefix}-cover`,
-        format: resolvedFormat,
-        animated: resolvedAnimated,
-        backgroundColor: resolvedBackground,
-        backgroundFill: palette.backgroundFill,
-      });
+      const effectiveFormat: DiceBearFormat = hasExpressionAnim ? 'svg' : resolvedFormat;
+      const resolvedAnimated = hasExpressionAnim ? true : input.dicebearAnimated !== false;
+      const hostedExprCover = hasExpressionAnim
+        ? await this.renderAndHostExpressionAvatarUrl(user, {
+            style: resolvedDicebearStyle,
+            seed: `${resolvedSeedPrefix}-cover`,
+            preset: resolvedExprPreset,
+            motion: resolvedExprMotion,
+            speed: resolvedExprSpeed,
+            customFrames: resolvedExprCustomFrames,
+            backgroundColor: resolvedBackground,
+            backgroundFill: palette.backgroundFill,
+          })
+        : null;
+      imageUrl =
+        hostedExprCover ||
+        buildDiceBearUrl({
+          style: resolvedDicebearStyle,
+          seed: `${resolvedSeedPrefix}-cover`,
+          format: effectiveFormat,
+          animated: resolvedAnimated,
+          backgroundColor: resolvedBackground,
+          backgroundFill: palette.backgroundFill,
+        });
       artworkSpec = {
         source: 'dicebear',
         dicebearVersion: '11.x',
         dicebearStyle: resolvedDicebearStyle,
         dicebearCategory: styleDescriptor?.categoryId,
-        dicebearFormat: resolvedFormat,
+        dicebearFormat: effectiveFormat,
         dicebearAnimated: resolvedAnimated,
         dicebearSeedPrefix: resolvedSeedPrefix,
         dicebearBackground: resolvedBackground,
         dicebearBackgroundFill: palette.backgroundFill,
+        ...(resolvedExprPreset ? { expressionPreset: resolvedExprPreset } : {}),
+        ...(resolvedExprMotion ? { expressionMotion: resolvedExprMotion } : {}),
+        ...(resolvedExprSpeed !== undefined ? { expressionSpeed: resolvedExprSpeed } : {}),
+        ...(resolvedExprCustomFrames ? { expressionCustomFrames: resolvedExprCustomFrames } : {}),
       };
     }
     const bannerUrl = (input.bannerUrl || '').trim();
@@ -1195,59 +1672,80 @@ export class NftKioskService {
       checkSuiCliAvailability(),
     ]);
 
-    const wantsDedicated =
+    let wantsDedicated =
       input.deploymentMode === 'dedicated_contract' ||
       (input.deploymentMode !== 'shared_fast' &&
         !this.deps.executeTx &&
         cliCheck.available);
+    const canFallbackToSharedFast =
+      input.deploymentMode === undefined &&
+      templateKind === 'collectible_pfp' &&
+      transferable &&
+      (!input.customFields || input.customFields.length === 0) &&
+      (!input.customEvents || input.customEvents.length === 0) &&
+      !input.moduleName?.trim() &&
+      !input.structName?.trim();
 
-    const readTotalGasStationBalanceMist = async (): Promise<bigint> => {
-      try {
-        const [coinsRes, balRes] = await Promise.all([
-          gasStationClient.listCoins({
-            owner: gasStationAddress,
-            coinType: SUI_COIN_TYPE,
-          }),
-          gasStationClient.getBalance({
-            owner: gasStationAddress,
-            coinType: SUI_COIN_TYPE,
-          }),
-        ]);
-        const sortedCoins = [...(coinsRes.objects || [])].sort((a, b) => {
-          const balA = BigInt(a.balance || '0');
-          const balB = BigInt(b.balance || '0');
-          return balB > balA ? 1 : balB < balA ? -1 : 0;
-        });
-        // Matches gas-station multi-coin payment pooling (up to 5 coins)
-        const pooledTop5 = sortedCoins
-          .slice(0, 5)
-          .reduce((acc, c) => acc + BigInt(c.balance || '0'), 0n);
-        // `getBalance` also includes the Sui address balance (e.g. faucet deposits), which the
-        // Gas Station can spend for gas via the address-balance fallback in selectGasCoinInMist.
-        const totalBalance = BigInt(balRes.balance?.balance || '0');
-        return totalBalance > pooledTop5 ? totalBalance : pooledTop5;
-      } catch {
-        return IDEAL_PUBLISH_GAS_MIST;
-      }
-    };
-
-    // Pre-flight Gas Station SUI check BEFORE creating Kiosk or compiling Move bytecode
+    // Pre-flight Gas Station SUI check BEFORE creating Kiosk or compiling Move bytecode.
+    // When the Gas Station holds < MIN_PUBLISH_GAS_MIST (e.g. 0.02–0.05 SUI) but still holds
+    // >= MIN_PREFUND_SPONSOR_GAS_MIST (0.012 SUI) to sponsor a tiny vault pre-fund PTB and the
+    // creator's iWallet vault has enough SUI, keep `wantsDedicated = true` so
+    // `executeWithVaultGasShare` automatically pre-funds + publishes with ONE ZK approval.
     if (wantsDedicated && !this.deps.executeTx) {
-      const preflightMist = await readTotalGasStationBalanceMist();
+      let preflightMist = IDEAL_PUBLISH_GAS_MIST;
+      let selectableMist = IDEAL_PUBLISH_GAS_MIST;
+      try {
+        const pool = await readGasStationSelectablePool();
+        preflightMist = pool.totalBalanceMist;
+        selectableMist = pool.availableMist;
+      } catch {
+        preflightMist = IDEAL_PUBLISH_GAS_MIST;
+        selectableMist = IDEAL_PUBLISH_GAS_MIST;
+      }
       const preflightBudget = computeAdaptivePublishGasBudget(preflightMist);
       if (!preflightBudget.ok) {
-        console.warn(
-          `[NftKioskService] GAS_STATION_LOW_SUI: Testnet Gas Station (${gasStationAddress}) holds ${mistToSuiNumber(
-            preflightMist
-          )} SUI, below ${mistToSuiNumber(
-            MIN_PUBLISH_GAS_MIST
-          )} SUI needed for dedicated Move 2024 NFT package publish. Top up at https://faucet.sui.io.`
-        );
-        throw new Error(
-          `GAS_STATION_LOW_SUI: Testnet Gas Station holds ${mistToSuiNumber(
-            preflightMist
-          )} SUI, below ${mistToSuiNumber(MIN_PUBLISH_GAS_MIST)} SUI minimum for Move publish.`
-        );
+        const minVaultForAutoPrefund = canFallbackToSharedFast
+          ? DEDICATED_PUBLISH_AUTO_PREFUND_MIN_VAULT_MIST
+          : MIN_PUBLISH_GAS_MIST;
+        const canAutoPrefundDedicated =
+          selectableMist >= MIN_PREFUND_SPONSOR_GAS_MIST &&
+          vault.suiBalanceMist >= minVaultForAutoPrefund;
+
+        if (canAutoPrefundDedicated) {
+          console.log(
+            `[NftKioskService] Gas Station holds ${mistToSuiNumber(
+              preflightMist
+            )} SUI (selectable ${mistToSuiNumber(
+              selectableMist
+            )} SUI >= ${mistToSuiNumber(
+              MIN_PREFUND_SPONSOR_GAS_MIST
+            )} SUI) and user's iWallet holds ${mistToSuiNumber(
+              vault.suiBalanceMist
+            )} SUI -> keeping dedicated Move 2024 contract publish via automatic vault gas pre-fund.`
+          );
+        } else if (canFallbackToSharedFast) {
+          console.warn(
+            `[NftKioskService] Gas Station holds ${mistToSuiNumber(
+              preflightMist
+            )} SUI (< ${mistToSuiNumber(
+              MIN_PUBLISH_GAS_MIST
+            )} SUI for standalone package publish); auto-falling back to shared_fast nft-protocol so the creator can launch immediately.`
+          );
+          wantsDedicated = false;
+        } else {
+          console.warn(
+            `[NftKioskService] GAS_STATION_LOW_SUI: Testnet Gas Station (${gasStationAddress}) holds ${mistToSuiNumber(
+              preflightMist
+            )} SUI, below ${mistToSuiNumber(
+              MIN_PUBLISH_GAS_MIST
+            )} SUI needed for dedicated Move 2024 NFT package publish. Top up at https://faucet.sui.io.`
+          );
+          throw new Error(
+            `GAS_STATION_LOW_SUI: Testnet Gas Station holds ${mistToSuiNumber(
+              preflightMist
+            )} SUI, below ${mistToSuiNumber(MIN_PUBLISH_GAS_MIST)} SUI minimum for Move publish.`
+          );
+        }
       }
     }
 
@@ -1271,6 +1769,7 @@ export class NftKioskService {
       tx.transferObjects([kioskCap], tx.pure.address(gasStationAddress));
     };
 
+    const resolvedProjectUrl = resolveDefaultNftProjectUrl(input.website || input.projectUrl);
     let packageId = '';
     let moduleName = 'collection';
     let structName = 'IWalletNft';
@@ -1281,7 +1780,7 @@ export class NftKioskService {
     let upgradeCapId: string | null = null;
     let deploymentMode: NftDeploymentMode = 'shared_fast';
     let contractManifest: Record<string, any> = {
-      schemaVersion: '2.0',
+      schemaVersion: '2.4',
       templateKind,
       transferable,
       customFields: [...descriptor.builtInFields, ...(input.customFields || [])],
@@ -1289,6 +1788,9 @@ export class NftKioskService {
       emittedEvents: descriptor.emittedEvents,
       templateConfig: input.templateConfig || {},
       artworkSpec,
+      projectUrl: resolvedProjectUrl,
+      supportsMoveNativeMint: transferable,
+      displayV2Registered: true,
     };
     let createdCollectionId = '';
     let createdAdminCapId = '';
@@ -1305,6 +1807,7 @@ export class NftKioskService {
         moduleName: input.moduleName,
         structName: input.structName,
         transferable,
+        projectUrl: resolvedProjectUrl,
         customFields: input.customFields,
         customEvents: input.customEvents,
         templateConfig: input.templateConfig,
@@ -1315,6 +1818,7 @@ export class NftKioskService {
           description,
           imageUrl,
           bannerUrl,
+          projectUrl: resolvedProjectUrl,
           maxSupply,
           mintPriceMist,
           royaltyBps,
@@ -1329,12 +1833,12 @@ export class NftKioskService {
         ...compiled.manifest,
         templateConfig: input.templateConfig || {},
         artworkSpec,
-        // Registered automatically inside the first mint's PTB (DisplayRegistry `0xd` cannot be accessed inside `init`)
+        projectUrl: resolvedProjectUrl,
         displayV2Registered: false,
       };
 
-      // ONE SINGLE ATOMIC PTB: Kiosk (if needed) + Publish (iw_launch::init sets up TransferPolicy,
-      // royalty_rule, kiosk_lock_rule & NftCollection) + Vault gas-share withdrawal (> 0.05 SUI).
+      // Tx 1 (user-approved when >0.05 SUI): Kiosk (if needed) + Publish clean single-Publisher
+      // Move 2024 package (init claims canonical Publisher + TransferPolicy<T>) + Vault gas share.
       const launchTx = new Transaction();
       if (needsKioskInPtb) {
         appendCreateKioskCalls(launchTx);
@@ -1360,6 +1864,7 @@ export class NftKioskService {
             action: 'launch_nft_collection',
             resumePayload: { method: 'launchCollection', input },
             gasProofCtx,
+            followUpGasReserveMist: DEDICATED_PUBLISH_FOLLOWUP_RESERVE_MIST,
           }),
         'launch_nft_collection_single_ptb'
       );
@@ -1386,16 +1891,10 @@ export class NftKioskService {
       const upgradeCapObj = launchRes.createdObjects.find((o) =>
         o.objectType.includes('::package::UpgradeCap')
       );
-      const createdCollection = launchRes.createdObjects.find((o) =>
-        o.objectType.includes(`::${moduleName}::NftCollection`)
-      );
-      const createdAdminCap = launchRes.createdObjects.find((o) =>
-        o.objectType.includes(`::${moduleName}::CollectionAdminCap`)
-      );
 
-      if (!publishedPkg || !publisherObj || !createdCollection || !createdAdminCap) {
+      if (!publishedPkg || !publisherObj) {
         throw new Error(
-          'Dedicated NFT contract launch succeeded on-chain but Package/Publisher/NftCollection IDs were not found.'
+          'Dedicated NFT contract publish succeeded on-chain but Package/Publisher IDs were not found.'
         );
       }
 
@@ -1424,9 +1923,135 @@ export class NftKioskService {
       policyCapId = policyCapObj?.objectId || null;
       upgradeCapId = upgradeCapObj?.objectId || null;
       nftType = `${packageId}::${moduleName}::${structName}`;
-      createdCollectionId = createdCollection.objectId;
-      createdAdminCapId = createdAdminCap.objectId;
       execDigest = launchRes.digest;
+
+      // Tx 2 (100% Gas Station sponsored, ~0.004 SUI): register Display V2 (`0xd`) cleanly in its
+      // own standalone transaction BEFORE rules, collection creation, and edition #1 minting.
+      let bootCreatedCollection = launchRes.createdObjects.find((o) =>
+        o.objectType.includes(`::${moduleName}::NftCollection`)
+      );
+      let bootCreatedAdminCap = launchRes.createdObjects.find((o) =>
+        o.objectType.includes(`::${moduleName}::CollectionAdminCap`)
+      );
+
+      if (!bootCreatedCollection || !bootCreatedAdminCap) {
+        let lastBootErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            if (attempt > 0) {
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+            if (!contractManifest.displayV2Registered) {
+              const dispTx = new Transaction();
+              if (isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 4)) {
+                dispTx.moveCall({
+                  target: `${packageId}::${moduleName}::setup_display_v2`,
+                  arguments: [dispTx.object('0xd'), dispTx.object(publisherId)],
+                });
+              } else {
+                appendDirectDisplayV2Registration(dispTx, {
+                  nftType,
+                  publisherId,
+                  ownerAddress: gasStationAddress,
+                  imageFieldName: 'url',
+                  collectionName: cleanName,
+                  collectionDescription: description,
+                  projectUrl: resolvedProjectUrl,
+                  includeWebsiteLink: false,
+                });
+              }
+              const dispRes = await this.executeSponsoredTx(dispTx);
+              const dispObj = dispRes.createdObjects.find(
+                (o) =>
+                  o.objectType.includes('::display_registry::Display<') &&
+                  !o.objectType.includes('DisplayCap<')
+              );
+              const dispCapObj = dispRes.createdObjects.find((o) =>
+                o.objectType.includes('::display_registry::DisplayCap<')
+              );
+              contractManifest = {
+                ...contractManifest,
+                displayV2Registered: true,
+                displayTxDigest: dispRes.digest,
+                ...(dispObj ? { displayId: dispObj.objectId } : {}),
+                ...(dispCapObj ? { displayCapId: dispCapObj.objectId } : {}),
+              };
+            }
+
+            // Tx 3 (100% Gas Station sponsored, ~0.008 SUI): attach royalty & kiosk-lock
+            // TransferPolicy rules and create the shared NftCollection + CollectionAdminCap.
+            const bootTx = new Transaction();
+            if (transferable && transferPolicyId && policyCapId) {
+              bootTx.moveCall({
+                target: `${packageId}::royalty_rule::add`,
+                arguments: [bootTx.object(transferPolicyId), bootTx.object(policyCapId)],
+              });
+              bootTx.moveCall({
+                target: `${packageId}::kiosk_lock_rule::add`,
+                arguments: [bootTx.object(transferPolicyId), bootTx.object(policyCapId)],
+              });
+            }
+            const dedicatedUsesV24 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 4);
+            const [adminCap] = bootTx.moveCall({
+              target: `${packageId}::${moduleName}::create_collection`,
+              arguments: dedicatedUsesV24
+                ? [
+                    bootTx.pure.address(vault.identityId),
+                    bootTx.pure.string(cleanName),
+                    bootTx.pure.string(cleanSymbol),
+                    bootTx.pure.string(description),
+                    bootTx.pure.string(imageUrl),
+                    bootTx.pure.u64(BigInt(maxSupply)),
+                    bootTx.pure.u64(mintPriceMist),
+                    bootTx.pure.u16(royaltyBps),
+                    bootTx.pure.bool(lockInKioskDefault),
+                    bootTx.pure.bool(mutableMetadata),
+                  ]
+                : [
+                    bootTx.pure.address(vault.identityId),
+                    bootTx.pure.string(cleanName),
+                    bootTx.pure.string(cleanSymbol),
+                    bootTx.pure.string(description),
+                    bootTx.pure.string(imageUrl),
+                    bootTx.pure.string(bannerUrl),
+                    bootTx.pure.u64(BigInt(maxSupply)),
+                    bootTx.pure.u64(mintPriceMist),
+                    bootTx.pure.u16(royaltyBps),
+                    bootTx.pure.bool(lockInKioskDefault),
+                    bootTx.pure.bool(mutableMetadata),
+                  ],
+            });
+            bootTx.transferObjects([adminCap], bootTx.pure.address(gasStationAddress));
+
+            const bootRes = await this.executeSponsoredTx(bootTx);
+            bootCreatedCollection = bootRes.createdObjects.find((o) =>
+              o.objectType.includes(`::${moduleName}::NftCollection`)
+            );
+            bootCreatedAdminCap = bootRes.createdObjects.find((o) =>
+              o.objectType.includes(`::${moduleName}::CollectionAdminCap`)
+            );
+            contractManifest = {
+              ...contractManifest,
+              bootstrapTxDigest: bootRes.digest,
+            };
+            lastBootErr = null;
+            break;
+          } catch (bootErr) {
+            lastBootErr = bootErr;
+          }
+        }
+        if (lastBootErr) {
+          throw lastBootErr instanceof Error ? lastBootErr : new Error(String(lastBootErr));
+        }
+      }
+
+      if (!bootCreatedCollection || !bootCreatedAdminCap) {
+        throw new Error(
+          'Dedicated NFT contract bootstrap succeeded on-chain but NftCollection/CollectionAdminCap IDs were not found.'
+        );
+      }
+      createdCollectionId = bootCreatedCollection.objectId;
+      createdAdminCapId = bootCreatedAdminCap.objectId;
     } else {
       // Shared Fast Mode (pre-published nft-protocol fallback), also fused with Kiosk creation in ONE PTB
       const proto = await this.resolveProtocolConfig();
@@ -1435,6 +2060,13 @@ export class NftKioskService {
       structName = 'IWalletNft';
       nftType = proto.nftType;
       transferPolicyId = proto.transferPolicyId;
+      const sharedSchemaVersion = proto.schemaVersion || '2.2';
+      const sharedUsesV24 = isSchemaVersionAtLeast(sharedSchemaVersion, 2, 4);
+      contractManifest = {
+        ...contractManifest,
+        schemaVersion: sharedSchemaVersion,
+        projectUrl: resolvedProjectUrl,
+      };
 
       const tx = new Transaction();
       if (needsKioskInPtb) {
@@ -1442,19 +2074,32 @@ export class NftKioskService {
       }
       const [adminCap] = tx.moveCall({
         target: `${proto.packageId}::collection::create_collection`,
-        arguments: [
-          tx.pure.address(vault.identityId),
-          tx.pure.string(cleanName),
-          tx.pure.string(cleanSymbol),
-          tx.pure.string(description),
-          tx.pure.string(imageUrl),
-          tx.pure.string(bannerUrl),
-          tx.pure.u64(BigInt(maxSupply)),
-          tx.pure.u64(mintPriceMist),
-          tx.pure.u16(royaltyBps),
-          tx.pure.bool(lockInKioskDefault),
-          tx.pure.bool(mutableMetadata),
-        ],
+        arguments: sharedUsesV24
+          ? [
+              tx.pure.address(vault.identityId),
+              tx.pure.string(cleanName),
+              tx.pure.string(cleanSymbol),
+              tx.pure.string(description),
+              tx.pure.string(imageUrl),
+              tx.pure.u64(BigInt(maxSupply)),
+              tx.pure.u64(mintPriceMist),
+              tx.pure.u16(royaltyBps),
+              tx.pure.bool(lockInKioskDefault),
+              tx.pure.bool(mutableMetadata),
+            ]
+          : [
+              tx.pure.address(vault.identityId),
+              tx.pure.string(cleanName),
+              tx.pure.string(cleanSymbol),
+              tx.pure.string(description),
+              tx.pure.string(imageUrl),
+              tx.pure.string(bannerUrl),
+              tx.pure.u64(BigInt(maxSupply)),
+              tx.pure.u64(mintPriceMist),
+              tx.pure.u16(royaltyBps),
+              tx.pure.bool(lockInKioskDefault),
+              tx.pure.bool(mutableMetadata),
+            ],
       });
       tx.transferObjects([adminCap], tx.pure.address(gasStationAddress));
       attachIWalletTraceLink(tx, vault.identityId, 'nft', 'launch_nft_collection', cleanSymbol);
@@ -1578,19 +2223,24 @@ export class NftKioskService {
       }),
     ]);
 
+    const collectionSuiscanUrl = buildSuiscanCollectionUrl(nftType);
     return {
       status: 'launched' as const,
-      singlePtb: true,
+      singlePtb: deploymentMode === 'shared_fast',
       templateKind,
       deploymentMode,
       packageId,
       nftType,
       transferable,
+      displayV2Registered: Boolean(contractManifest.displayV2Registered),
+      website: resolvedProjectUrl,
       collection: saved,
       kioskId: kioskIdForRecord,
       digest: execDigest,
       suiscanUrl: `https://suiscan.xyz/testnet/tx/${execDigest}`,
-      collectionUrl: `https://suiscan.xyz/testnet/object/${saved.collection_id}`,
+      collectionUrl: collectionSuiscanUrl,
+      collectionSuiscanUrl,
+      collectionObjectUrl: `https://suiscan.xyz/testnet/object/${saved.collection_id}`,
       ...gasShareFields(execGasMeta),
     };
   }
@@ -1636,21 +2286,34 @@ export class NftKioskService {
     const nextPaused = input.mintPaused !== undefined ? Boolean(input.mintPaused) : coll.mint_paused;
 
     const abi = resolveCollectionAbi(coll);
+    const usesV24 = isSchemaVersionAtLeast(abi.schemaVersion, 2, 4);
     const tx = new Transaction();
     tx.moveCall({
       target: `${abi.packageId}::${abi.moduleName}::update_collection`,
-      arguments: [
-        tx.object(coll.collection_id),
-        tx.object(coll.admin_cap_id),
-        tx.pure.string(nextDesc),
-        tx.pure.string(nextImg),
-        tx.pure.string(nextBanner),
-        tx.pure.u64(BigInt(nextMaxSupply)),
-        tx.pure.u64(nextMintPriceMist),
-        tx.pure.u16(nextRoyaltyBps),
-        tx.pure.bool(nextLockDefault),
-        tx.pure.bool(nextPaused),
-      ],
+      arguments: usesV24
+        ? [
+            tx.object(coll.collection_id),
+            tx.object(coll.admin_cap_id),
+            tx.pure.string(nextDesc),
+            tx.pure.string(nextImg),
+            tx.pure.u64(BigInt(nextMaxSupply)),
+            tx.pure.u64(nextMintPriceMist),
+            tx.pure.u16(nextRoyaltyBps),
+            tx.pure.bool(nextLockDefault),
+            tx.pure.bool(nextPaused),
+          ]
+        : [
+            tx.object(coll.collection_id),
+            tx.object(coll.admin_cap_id),
+            tx.pure.string(nextDesc),
+            tx.pure.string(nextImg),
+            tx.pure.string(nextBanner),
+            tx.pure.u64(BigInt(nextMaxSupply)),
+            tx.pure.u64(nextMintPriceMist),
+            tx.pure.u16(nextRoyaltyBps),
+            tx.pure.bool(nextLockDefault),
+            tx.pure.bool(nextPaused),
+          ],
     });
     attachIWalletTraceLink(tx, vault.identityId, 'nft', 'update_nft_collection', coll.symbol);
 
@@ -1722,9 +2385,13 @@ export class NftKioskService {
         );
       }
     } else {
-      const owned = await listNftCollectionsFromDb({ creatorIdentityId: vault.identityId, limit: 1 });
-      if (owned.length > 0) {
-        coll = owned[0]!;
+      const owned = await listNftCollectionsFromDb({ creatorIdentityId: vault.identityId, limit: 20 });
+      // Prefer healthy v2.1+/v2.2 single-Publisher collections over legacy v2.0 iw_launch contracts
+      const modernOwned = owned.filter(
+        (c) => String(c.contract_manifest_json?.schemaVersion || '2.0') !== '2.0'
+      );
+      if (modernOwned.length > 0) {
+        coll = modernOwned[0]!;
       } else {
         const autoLaunch = await this.launchCollection(user, {
           name: `${vault.agentName} Genesis`,
@@ -1737,6 +2404,10 @@ export class NftKioskService {
           dicebearPaletteId: input.dicebearPaletteId,
           dicebearFormat: input.dicebearFormat,
           dicebearAnimated: input.dicebearAnimated,
+          expressionPreset: input.expressionPreset,
+          expressionMotion: input.expressionMotion,
+          expressionSpeed: input.expressionSpeed,
+          expressionCustomFrames: input.expressionCustomFrames,
           customImageUrls: input.customImageUrls,
           royaltyBps: 500,
           lockInKioskDefault: input.lockInKiosk !== false,
@@ -1804,9 +2475,19 @@ export class NftKioskService {
     const attrs = normalizeAttributesMap(input.attributes);
     const attrKeys = Object.keys(attrs);
     const attrValues = attrKeys.map((k) => attrs[k]!);
-    const baseName = (input.name || `${coll.name} #${coll.minted_count + 1}`).trim();
+    const baseName = (
+      input.name
+        ? qty > 1
+          ? input.name.replace(/\s*#\d+\s*$/, '')
+          : input.name
+        : qty === 1
+          ? `${coll.name} #${coll.minted_count + 1}`
+          : coll.name
+    ).trim();
     const desc = (input.description || coll.description || `${coll.name} collectible`).trim();
-    const projUrl = (input.projectUrl || 'https://iwallet.sui').trim();
+    const projUrl = resolveDefaultNftProjectUrl(
+      input.website || input.projectUrl || coll.contract_manifest_json?.projectUrl || DEFAULT_NFT_WEBSITE_URL
+    );
     const tier = (input.tier || 'Standard').trim();
 
     let recipientAddr: string | null = null;
@@ -1849,8 +2530,42 @@ export class NftKioskService {
       resolvedPalette.backgroundColor
     ).trim();
     const resolvedBgFill = collArtSpec.dicebearBackgroundFill || resolvedPalette.backgroundFill;
-    const resolvedAnimated =
-      input.dicebearAnimated !== undefined
+    const explicitExprOff =
+      typeof input.expressionPreset === 'string' &&
+      ['none', 'off', 'static'].includes(input.expressionPreset.trim().toLowerCase());
+    const explicitExprPreset = explicitExprOff
+      ? null
+      : normalizeExpressionPreset(input.expressionPreset);
+    const explicitExprCustomFrames =
+      !explicitExprOff &&
+      Array.isArray(input.expressionCustomFrames) &&
+      input.expressionCustomFrames.length >= 2
+        ? input.expressionCustomFrames.slice(0, 6)
+        : undefined;
+    const canInheritExpr =
+      !explicitExprOff &&
+      (!explicitDicebearStyle ||
+        (supportsFaceExpressionAnimation(resolvedDicebearStyle) && !styleDesc?.animated));
+    const effectiveExprPreset =
+      explicitExprPreset ||
+      (canInheritExpr ? normalizeExpressionPreset(collArtSpec.expressionPreset) : null);
+    const effectiveExprCustomFrames =
+      explicitExprCustomFrames ||
+      (canInheritExpr &&
+      Array.isArray(collArtSpec.expressionCustomFrames) &&
+      collArtSpec.expressionCustomFrames.length >= 2
+        ? collArtSpec.expressionCustomFrames.slice(0, 6)
+        : undefined);
+    const hasExpressionAnim = Boolean(effectiveExprPreset || effectiveExprCustomFrames);
+    const effectiveExprMotion = hasExpressionAnim
+      ? normalizeExpressionMotion(input.expressionMotion ?? collArtSpec.expressionMotion)
+      : undefined;
+    const effectiveExprSpeed = hasExpressionAnim
+      ? clampExpressionSpeed(input.expressionSpeed ?? collArtSpec.expressionSpeed)
+      : undefined;
+    const resolvedAnimated = hasExpressionAnim
+      ? true
+      : input.dicebearAnimated !== undefined
         ? Boolean(input.dicebearAnimated)
         : collArtSpec.dicebearAnimated !== undefined
           ? Boolean(collArtSpec.dicebearAnimated)
@@ -1859,8 +2574,14 @@ export class NftKioskService {
       input.dicebearSeedPrefix || collArtSpec.dicebearSeedPrefix || input.name || coll.name,
       coll.symbol.toLowerCase()
     );
+    const pickedEditionSeeds = Array.isArray(input.dicebearEditionSeeds)
+      ? input.dicebearEditionSeeds
+          .map((s) => sanitizeSeed(String(s || ''), ''))
+          .filter(Boolean)
+          .slice(0, MAX_BATCH_MINT)
+      : [];
 
-    const resolveEditionImageUrl = (batchIdx: number, editionNum: number): string => {
+    const resolveEditionImageUrl = async (batchIdx: number, editionNum: number): Promise<string> => {
       if (effectiveCustomUrls.length > 0) {
         const pickIdx =
           inputCustomUrls.length > 0
@@ -1868,38 +2589,120 @@ export class NftKioskService {
             : (editionNum - 1) % effectiveCustomUrls.length;
         return effectiveCustomUrls[pickIdx]!;
       }
-      if (input.imageUrl?.trim() && !explicitDicebearStyle) {
+      if (input.imageUrl?.trim() && !explicitDicebearStyle && !hasExpressionAnim && pickedEditionSeeds.length === 0) {
         return input.imageUrl.trim();
+      }
+      const editionSeed =
+        pickedEditionSeeds.length > 0
+          ? pickedEditionSeeds[batchIdx % pickedEditionSeeds.length]!
+          : `${resolvedSeedPrefix}-ed-${editionNum}`;
+      if (hasExpressionAnim) {
+        const hostedExpr = await this.renderAndHostExpressionAvatarUrl(user, {
+          style: resolvedDicebearStyle,
+          seed: editionSeed,
+          preset: effectiveExprPreset,
+          motion: effectiveExprMotion,
+          speed: effectiveExprSpeed,
+          customFrames: effectiveExprCustomFrames,
+          backgroundColor: resolvedBg,
+          backgroundFill: resolvedBgFill,
+        });
+        if (hostedExpr) return hostedExpr;
       }
       return buildDiceBearUrl({
         style: resolvedDicebearStyle,
-        seed: `${resolvedSeedPrefix}-ed-${editionNum}`,
-        format: resolvedFormat,
+        seed: editionSeed,
+        format: hasExpressionAnim ? 'svg' : resolvedFormat,
         animated: resolvedAnimated,
         backgroundColor: resolvedBg,
         backgroundFill: resolvedBgFill,
       });
     };
 
+    // Honor collection's `lock_in_kiosk_default` by default (Sui Kiosk-locked NFTs enforce
+    // creator royalties and index cleanly on Suiscan Collections & NFTs) while respecting
+    // explicit `lockInKiosk: false` or `placeInKiosk: true` overrides.
     const shouldLockInKiosk =
       abi.transferable &&
       !recipientAddr &&
-      (input.lockInKiosk !== undefined ? Boolean(input.lockInKiosk) : coll.lock_in_kiosk_default);
+      !input.placeInKiosk &&
+      (input.lockInKiosk !== undefined
+        ? Boolean(input.lockInKiosk)
+        : Boolean(coll.lock_in_kiosk_default));
     const shouldPlaceInKiosk =
-      abi.transferable && !recipientAddr && !shouldLockInKiosk && input.placeInKiosk !== false;
+      abi.transferable && !recipientAddr && !shouldLockInKiosk && Boolean(input.placeInKiosk);
+    const isModernSchema = isSchemaVersionAtLeast(abi.schemaVersion, 2, 1);
+    const isV23OrNewer = isSchemaVersionAtLeast(abi.schemaVersion, 2, 3);
+    const hasWebsiteField = isSchemaVersionAtLeast(abi.schemaVersion, 2, 4);
+    const isLegacyV20 = !isModernSchema;
+    const supportsMoveNativeMint = Boolean(
+      isModernSchema && coll.contract_manifest_json?.supportsMoveNativeMint === true
+    );
 
     const tx = new Transaction();
-    // Register Sui Display V2 (`0xd`) inside the first mint's PTB for single-PTB dedicated launches
-    const needsDisplayV2Registration = Boolean(
+    // Ensure Sui Display V2 (`0xd`) is committed in an earlier transaction BEFORE the first mint
+    // via direct `0x2::display_registry` PTB commands so Suiscan classifies the type as `"NFT"`.
+    let needsDisplayV2Registration = Boolean(
       abi.deploymentMode === 'dedicated_contract' &&
         coll.publisher_id &&
         coll.contract_manifest_json?.displayV2Registered === false
     );
     if (needsDisplayV2Registration && coll.publisher_id) {
-      tx.moveCall({
-        target: `${abi.packageId}::${abi.moduleName}::setup_display_v2`,
-        arguments: [tx.object('0xd'), tx.object(coll.publisher_id)],
-      });
+      const displayImgField: 'url' | 'image_url' = isSchemaVersionAtLeast(abi.schemaVersion, 2, 2)
+        ? 'url'
+        : 'image_url';
+      const resolvedDisplayProjectUrl = resolveDefaultNftProjectUrl(
+        coll.contract_manifest_json?.projectUrl || projUrl
+      );
+      const appendDisplaySetup = (targetTx: Transaction) => {
+        if (hasWebsiteField) {
+          targetTx.moveCall({
+            target: `${abi.packageId}::${abi.moduleName}::setup_display_v2`,
+            arguments: [targetTx.object('0xd'), targetTx.object(coll.publisher_id!)],
+          });
+        } else {
+          appendDirectDisplayV2Registration(targetTx, {
+            nftType: abi.nftType,
+            publisherId: coll.publisher_id!,
+            ownerAddress: gasStationAddress,
+            imageFieldName: displayImgField,
+            collectionName: coll.name,
+            collectionDescription: coll.description,
+            projectUrl: resolvedDisplayProjectUrl,
+            includeWebsiteLink: false,
+          });
+        }
+      };
+      if (!this.deps.executeTx) {
+        try {
+          const preDispTx = new Transaction();
+          appendDisplaySetup(preDispTx);
+          await this.executeSponsoredTx(preDispTx);
+          await updateNftCollectionInDb(coll.collection_id, {
+            contract_manifest_json: {
+              ...(coll.contract_manifest_json || {}),
+              displayV2Registered: true,
+            },
+          });
+          needsDisplayV2Registration = false;
+        } catch (preDispErr) {
+          const msg = preDispErr instanceof Error ? preDispErr.message : String(preDispErr);
+          // If Display<T> already exists in DisplayRegistry (`0xd`), mark registered and proceed cleanly
+          if (/already|exists|EDuplicate|display_registry/i.test(msg)) {
+            await updateNftCollectionInDb(coll.collection_id, {
+              contract_manifest_json: {
+                ...(coll.contract_manifest_json || {}),
+                displayV2Registered: true,
+              },
+            });
+            needsDisplayV2Registration = false;
+          } else {
+            appendDisplaySetup(tx);
+          }
+        }
+      } else {
+        appendDisplaySetup(tx);
+      }
     }
 
     let paymentSourceCoin: any = null;
@@ -1919,29 +2722,207 @@ export class NftKioskService {
       paymentSourceCoin = zkRes.withdrawnCoin;
     }
 
+    const preResolvedEditionUrls = await Promise.all(
+      Array.from({ length: qty }, (_, i) => resolveEditionImageUrl(i, coll.minted_count + i + 1))
+    );
+
     const mintedNames: string[] = [];
     const mintedImageUrls: string[] = [];
     for (let i = 0; i < qty; i += 1) {
       const editionNum = coll.minted_count + i + 1;
       const itemName = qty === 1 ? baseName : `${baseName} #${editionNum}`;
-      const editionImgUrl = resolveEditionImageUrl(i, editionNum);
+      const editionImgUrl = preResolvedEditionUrls[i]!;
+      const mediaMeta = detectNftMediaMeta(editionImgUrl, resolvedAnimated);
       mintedNames.push(itemName);
       mintedImageUrls.push(editionImgUrl);
 
+      const urlArg = encodeMoveUrlArg(tx, editionImgUrl, abi.schemaVersion);
+      const websiteArgs = hasWebsiteField ? [encodeMoveUrlArg(tx, projUrl, abi.schemaVersion)] : [];
+
       if (!abi.transferable && abi.deploymentMode === 'dedicated_contract') {
+        if (!isCreator) {
+          if (!isV23OrNewer) {
+            throw new Error(
+              `Soulbound collection "${coll.name}" was deployed on schema v${abi.schemaVersion} and only supports creator issuance. Launch a fresh v2.4 soulbound collection to enable public community minting.`
+            );
+          }
+          const payCoin =
+            mintPriceMist > 0n && paymentSourceCoin
+              ? tx.splitCoins(paymentSourceCoin, [tx.pure.u64(mintPriceMist)])[0]
+              : tx.moveCall({
+                  target: '0x2::coin::zero',
+                  typeArguments: [SUI_COIN_TYPE],
+                  arguments: [],
+                });
+          tx.moveCall({
+            target: `${abi.packageId}::${abi.moduleName}::mint_public_soulbound`,
+            arguments: [
+              tx.object(coll.collection_id),
+              tx.pure.address(recipientAddr || vault.identityId),
+              tx.pure.string(itemName),
+              tx.pure.string(desc),
+              urlArg,
+              ...websiteArgs,
+              tx.pure.string(tier),
+              tx.pure.string(mediaMeta.mediaType),
+              tx.pure.bool(mediaMeta.animated),
+              tx.pure.string(mediaMeta.animationUrl),
+              tx.pure.vector('string', attrKeys),
+              tx.pure.vector('string', attrValues),
+              payCoin,
+            ],
+          });
+          continue;
+        }
         tx.moveCall({
           target: `${abi.packageId}::${abi.moduleName}::mint_soulbound_to`,
+          arguments: isModernSchema
+            ? [
+                tx.object(coll.collection_id),
+                tx.object(coll.admin_cap_id),
+                tx.pure.address(recipientAddr || vault.identityId),
+                tx.pure.string(itemName),
+                tx.pure.string(desc),
+                urlArg,
+                ...websiteArgs,
+                tx.pure.string(tier),
+                tx.pure.string(mediaMeta.mediaType),
+                tx.pure.bool(mediaMeta.animated),
+                tx.pure.string(mediaMeta.animationUrl),
+                tx.pure.vector('string', attrKeys),
+                tx.pure.vector('string', attrValues),
+              ]
+            : [
+                tx.object(coll.collection_id),
+                tx.object(coll.admin_cap_id),
+                tx.pure.address(recipientAddr || vault.identityId),
+                tx.pure.string(itemName),
+                tx.pure.string(desc),
+                urlArg,
+                tx.pure.string(projUrl),
+                tx.pure.string(tier),
+                tx.pure.vector('string', attrKeys),
+                tx.pure.vector('string', attrValues),
+              ],
+        });
+        continue;
+      }
+
+      if (isCreator && supportsMoveNativeMint && abi.transferable && shouldLockInKiosk) {
+        tx.moveCall({
+          target: `${abi.packageId}::${abi.moduleName}::mint_to_kiosk`,
           arguments: [
             tx.object(coll.collection_id),
             tx.object(coll.admin_cap_id),
-            tx.pure.address(recipientAddr || vault.identityId),
+            tx.object(kioskRes.kiosk.kiosk_id),
+            tx.object(kioskRes.kiosk.kiosk_cap_id),
+            tx.object(coll.transfer_policy_id),
             tx.pure.string(itemName),
             tx.pure.string(desc),
-            tx.pure.string(editionImgUrl),
-            tx.pure.string(projUrl),
+            urlArg,
+            ...websiteArgs,
             tx.pure.string(tier),
+            tx.pure.string(mediaMeta.mediaType),
+            tx.pure.bool(mediaMeta.animated),
+            tx.pure.string(mediaMeta.animationUrl),
             tx.pure.vector('string', attrKeys),
             tx.pure.vector('string', attrValues),
+          ],
+        });
+        continue;
+      }
+
+      if (isCreator && supportsMoveNativeMint && abi.transferable && !shouldPlaceInKiosk) {
+        tx.moveCall({
+          target: `${abi.packageId}::${abi.moduleName}::mint_to_address`,
+          arguments: [
+            tx.object(coll.collection_id),
+            tx.object(coll.admin_cap_id),
+            tx.pure.address(recipientAddr || gasStationAddress),
+            tx.pure.string(itemName),
+            tx.pure.string(desc),
+            urlArg,
+            ...websiteArgs,
+            tx.pure.string(tier),
+            tx.pure.string(mediaMeta.mediaType),
+            tx.pure.bool(mediaMeta.animated),
+            tx.pure.string(mediaMeta.animationUrl),
+            tx.pure.vector('string', attrKeys),
+            tx.pure.vector('string', attrValues),
+          ],
+        });
+        continue;
+      }
+
+      if (
+        !isCreator &&
+        isV23OrNewer &&
+        supportsMoveNativeMint &&
+        abi.transferable &&
+        shouldLockInKiosk
+      ) {
+        const payCoin =
+          mintPriceMist > 0n && paymentSourceCoin
+            ? tx.splitCoins(paymentSourceCoin, [tx.pure.u64(mintPriceMist)])[0]
+            : tx.moveCall({
+                target: '0x2::coin::zero',
+                typeArguments: [SUI_COIN_TYPE],
+                arguments: [],
+              });
+        tx.moveCall({
+          target: `${abi.packageId}::${abi.moduleName}::mint_public_to_kiosk`,
+          arguments: [
+            tx.object(coll.collection_id),
+            tx.object(kioskRes.kiosk.kiosk_id),
+            tx.object(kioskRes.kiosk.kiosk_cap_id),
+            tx.object(coll.transfer_policy_id),
+            tx.pure.string(itemName),
+            tx.pure.string(desc),
+            urlArg,
+            ...websiteArgs,
+            tx.pure.string(tier),
+            tx.pure.string(mediaMeta.mediaType),
+            tx.pure.bool(mediaMeta.animated),
+            tx.pure.string(mediaMeta.animationUrl),
+            tx.pure.vector('string', attrKeys),
+            tx.pure.vector('string', attrValues),
+            payCoin,
+          ],
+        });
+        continue;
+      }
+
+      if (
+        !isCreator &&
+        isV23OrNewer &&
+        supportsMoveNativeMint &&
+        abi.transferable &&
+        !shouldPlaceInKiosk
+      ) {
+        const payCoin =
+          mintPriceMist > 0n && paymentSourceCoin
+            ? tx.splitCoins(paymentSourceCoin, [tx.pure.u64(mintPriceMist)])[0]
+            : tx.moveCall({
+                target: '0x2::coin::zero',
+                typeArguments: [SUI_COIN_TYPE],
+                arguments: [],
+              });
+        tx.moveCall({
+          target: `${abi.packageId}::${abi.moduleName}::mint_public_to_address`,
+          arguments: [
+            tx.object(coll.collection_id),
+            tx.pure.address(recipientAddr || gasStationAddress),
+            tx.pure.string(itemName),
+            tx.pure.string(desc),
+            urlArg,
+            ...websiteArgs,
+            tx.pure.string(tier),
+            tx.pure.string(mediaMeta.mediaType),
+            tx.pure.bool(mediaMeta.animated),
+            tx.pure.string(mediaMeta.animationUrl),
+            tx.pure.vector('string', attrKeys),
+            tx.pure.vector('string', attrValues),
+            payCoin,
           ],
         });
         continue;
@@ -1951,17 +2932,32 @@ export class NftKioskService {
       if (isCreator) {
         [nftArg] = tx.moveCall({
           target: `${abi.packageId}::${abi.moduleName}::mint_nft`,
-          arguments: [
-            tx.object(coll.collection_id),
-            tx.object(coll.admin_cap_id),
-            tx.pure.string(itemName),
-            tx.pure.string(desc),
-            tx.pure.string(editionImgUrl),
-            tx.pure.string(projUrl),
-            tx.pure.string(tier),
-            tx.pure.vector('string', attrKeys),
-            tx.pure.vector('string', attrValues),
-          ],
+          arguments: isModernSchema
+            ? [
+                tx.object(coll.collection_id),
+                tx.object(coll.admin_cap_id),
+                tx.pure.string(itemName),
+                tx.pure.string(desc),
+                urlArg,
+                ...websiteArgs,
+                tx.pure.string(tier),
+                tx.pure.string(mediaMeta.mediaType),
+                tx.pure.bool(mediaMeta.animated),
+                tx.pure.string(mediaMeta.animationUrl),
+                tx.pure.vector('string', attrKeys),
+                tx.pure.vector('string', attrValues),
+              ]
+            : [
+                tx.object(coll.collection_id),
+                tx.object(coll.admin_cap_id),
+                tx.pure.string(itemName),
+                tx.pure.string(desc),
+                urlArg,
+                tx.pure.string(projUrl),
+                tx.pure.string(tier),
+                tx.pure.vector('string', attrKeys),
+                tx.pure.vector('string', attrValues),
+              ],
         });
       } else {
         const payCoin =
@@ -1974,17 +2970,32 @@ export class NftKioskService {
               });
         [nftArg] = tx.moveCall({
           target: `${abi.packageId}::${abi.moduleName}::mint_public`,
-          arguments: [
-            tx.object(coll.collection_id),
-            tx.pure.string(itemName),
-            tx.pure.string(desc),
-            tx.pure.string(editionImgUrl),
-            tx.pure.string(projUrl),
-            tx.pure.string(tier),
-            tx.pure.vector('string', attrKeys),
-            tx.pure.vector('string', attrValues),
-            payCoin,
-          ],
+          arguments: isModernSchema
+            ? [
+                tx.object(coll.collection_id),
+                tx.pure.string(itemName),
+                tx.pure.string(desc),
+                urlArg,
+                ...websiteArgs,
+                tx.pure.string(tier),
+                tx.pure.string(mediaMeta.mediaType),
+                tx.pure.bool(mediaMeta.animated),
+                tx.pure.string(mediaMeta.animationUrl),
+                tx.pure.vector('string', attrKeys),
+                tx.pure.vector('string', attrValues),
+                payCoin,
+              ]
+            : [
+                tx.object(coll.collection_id),
+                tx.pure.string(itemName),
+                tx.pure.string(desc),
+                urlArg,
+                tx.pure.string(projUrl),
+                tx.pure.string(tier),
+                tx.pure.vector('string', attrKeys),
+                tx.pure.vector('string', attrValues),
+                payCoin,
+              ],
         });
       }
 
@@ -2068,7 +3079,7 @@ export class NftKioskService {
         custodyState,
         name: mintedNames[i] || `${coll.name} #${edition}`,
         description: desc,
-        imageUrl: mintedImageUrls[i] || resolveEditionImageUrl(i, edition),
+        imageUrl: mintedImageUrls[i] || (await resolveEditionImageUrl(i, edition)),
         projectUrl: projUrl,
         tier,
         edition,
@@ -2132,23 +3143,38 @@ export class NftKioskService {
       }),
     ]);
 
+    const collectionSuiscanUrl = buildSuiscanCollectionUrl(abi.nftType);
+    const firstNftId = savedNfts[0]?.nft_id || null;
     return {
       status: 'minted',
+      mintMode: isCreator ? 'creator_mint' : 'public_mint',
+      publicMintPaidSui: mistToSuiNumber(totalPaymentMist),
       collection: {
         collectionId: coll.collection_id,
         name: coll.name,
         symbol: coll.symbol,
+        nftType: abi.nftType,
         royaltyBps: coll.royalty_bps,
+        collectionSuiscanUrl,
       },
       custodyState,
       kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes.kiosk.kiosk_id : null,
       recipient: recipientLabel || vault.agentName,
       mintedCount: savedNfts.length,
       nfts: savedNfts,
-      nftId: savedNfts[0]?.nft_id || null,
+      nftId: firstNftId,
+      nftType: abi.nftType,
+      website: projUrl,
       digest: execRes.digest,
       suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+      collectionSuiscanUrl,
+      ...(firstNftId ? { nftSuiscanUrl: `https://suiscan.xyz/testnet/object/${firstNftId}` } : {}),
       ...(needsDisplayV2Registration ? { displayV2RegisteredNow: true } : {}),
+      ...(isLegacyV20
+        ? {
+            legacyCollectionWarning: `Collection "${coll.name}" uses an immutable legacy v2.0 package (${abi.packageId}) deployed before the Sui create-nft url:Url + website:Url + Display V2 fix. Launch a fresh v2.4 collection for full Suiscan NFT card and image rendering.`,
+          }
+        : {}),
       ...gasShareFields(execRes.gasMeta),
     };
   }
@@ -2176,12 +3202,17 @@ export class NftKioskService {
           royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
           royaltyBalanceMist: royaltyMist.toString(),
           royaltyBalanceSui: mistToSuiNumber(royaltyMist),
+          website: resolveDefaultNftProjectUrl(c.contract_manifest_json?.projectUrl),
+          collectionSuiscanUrl: buildSuiscanCollectionUrl(c.nft_type),
         };
       })
     );
 
     const enrichedNfts = nfts.map((n) => ({
       ...n,
+      website: resolveDefaultNftProjectUrl(n.project_url),
+      suiscanUrl: `https://suiscan.xyz/testnet/object/${n.nft_id}`,
+      collectionSuiscanUrl: buildSuiscanCollectionUrl(n.nft_type),
       listedPriceSui: n.listed_price_mist ? mistToSuiNumber(n.listed_price_mist) : null,
       listedPriceUsd:
         n.listed_price_mist && suiPriceUsd > 0
@@ -2229,18 +3260,74 @@ export class NftKioskService {
       collectionId = found?.collection_id;
     }
 
-    const [listings, collections, activity, suiPriceUsd] = await Promise.all([
+    const [listings, allCollections, activity, suiPriceUsd, platformUsers] = await Promise.all([
       listMarketplaceListingsFromDb({
         collectionId,
         search: opts?.search,
         limit: opts?.limit ?? 50,
       }),
-      listNftCollectionsFromDb({ limit: 40 }),
+      listNftCollectionsFromDb({ limit: 60 }),
       listNftMarketplaceActivity(25),
       this.getSuiUsdPrice(),
+      listOnChainPlatformUsers().catch(() => []),
     ]);
 
-    const collMap = new Map(collections.map((c) => [c.collection_id.toLowerCase(), c]));
+    const userHandleByIdentity = new Map<string, { handle: string; domain: string }>();
+    for (const u of platformUsers) {
+      if (u.identityId) {
+        userHandleByIdentity.set(u.identityId.toLowerCase(), { handle: u.handle, domain: u.domain });
+      }
+    }
+
+    const collMap = new Map(allCollections.map((c) => [c.collection_id.toLowerCase(), c]));
+    const searchNeedle = (opts?.search || '').trim().toLowerCase();
+
+    const enrichedCollections = allCollections
+      .filter((c) => /^0x[0-9a-fA-F]{40,}$/.test(String(c.collection_id || '').trim()))
+      .map((c) => {
+        const abi = resolveCollectionAbi(c);
+        const creatorInfo =
+          userHandleByIdentity.get(String(c.creator_identity_id || '').toLowerCase()) ||
+          userHandleByIdentity.get(String(c.creator_address || '').toLowerCase()) ||
+          null;
+        const maxSup = Number(c.max_supply || 0);
+        const minted = Number(c.minted_count || 0);
+        const remainingSupply = maxSup > 0 ? Math.max(0, maxSup - minted) : null;
+        const soldOut = maxSup > 0 && minted >= maxSup;
+        const mintPriceSui = mistToSuiNumber(c.mint_price_mist);
+        return {
+          ...c,
+          templateKind: abi.templateKind,
+          transferable: abi.transferable,
+          deploymentMode: abi.deploymentMode,
+          schemaVersion: abi.schemaVersion,
+          isLegacyV20: abi.schemaVersion === '2.0',
+          creatorHandle: creatorInfo?.handle || null,
+          creatorDomain: creatorInfo?.domain || null,
+          mintPriceSui,
+          mintPriceUsd: suiPriceUsd > 0 ? Number((mintPriceSui * suiPriceUsd).toFixed(2)) : 0,
+          royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
+          remainingSupply,
+          soldOut,
+          publicMintOpen: !c.mint_paused && !soldOut,
+          artworkSpec: (c.contract_manifest_json?.artworkSpec || null) as Partial<NftArtworkSpec> | null,
+          website: resolveDefaultNftProjectUrl(c.contract_manifest_json?.projectUrl),
+          collectionSuiscanUrl: buildSuiscanCollectionUrl(abi.nftType),
+        };
+      })
+      .filter((c) => {
+        if (collectionId && c.collection_id.toLowerCase() !== collectionId.toLowerCase()) {
+          return false;
+        }
+        if (!searchNeedle) return true;
+        return (
+          c.name.toLowerCase().includes(searchNeedle) ||
+          c.symbol.toLowerCase().includes(searchNeedle) ||
+          (c.description || '').toLowerCase().includes(searchNeedle) ||
+          c.templateKind.toLowerCase().includes(searchNeedle) ||
+          (c.creatorHandle || '').toLowerCase().includes(searchNeedle)
+        );
+      });
 
     const enrichedListings = listings.map((n) => {
       const c = n.collection_id ? collMap.get(n.collection_id.toLowerCase()) : null;
@@ -2265,13 +3352,10 @@ export class NftKioskService {
     return {
       suiPriceUsd,
       listingsCount: enrichedListings.length,
-      collectionsCount: collections.length,
+      collectionsCount: enrichedCollections.length,
+      openCollectionsCount: enrichedCollections.filter((c) => c.publicMintOpen).length,
       listings: enrichedListings,
-      collections: collections.map((c) => ({
-        ...c,
-        mintPriceSui: mistToSuiNumber(c.mint_price_mist),
-        royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
-      })),
+      collections: enrichedCollections,
       recentActivity: activity,
     };
   }
@@ -2571,7 +3655,7 @@ export class NftKioskService {
           tx.object(coll.collection_id),
           tx.pure.string(nextName),
           tx.pure.string(nextDesc),
-          tx.pure.string(nextImg),
+          encodeMoveUrlArg(tx, nextImg, abi.schemaVersion),
           tx.pure.string(nextTier),
         ],
       });

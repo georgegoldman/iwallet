@@ -19,6 +19,7 @@ import type { AgentId } from '../mcp/tools/types.js';
 import { extractTargetFromFactValue } from './entity-extract.js';
 import {
   buildFriendlyErrorForTool,
+  describePendingZkIntentConversational,
   isInternalOrInfraError,
   parseStructuredMcpError,
 } from './user-error-sanitizer.js';
@@ -228,21 +229,21 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   list_nft_templates:
     'List all 6 built-in generic Move 2024 NFT contract templates (collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, custom) and compiler status.',
   browse_nft_art_styles:
-    'Open the interactive DiceBear v11.x NFT Art Studio (7 curated categories, all 69 official styles including 22 animated SVG styles, template-matched Agent Picks, deterministic edition previews, and custom collection image upload). Call whenever the user asks about NFT artwork/styles or wants to pick/upload images before launching or minting.',
+    'Open the interactive DiceBear v11.x NFT Art Studio (7 curated categories, all 69 official styles including 22 animated SVG styles + Face Expression Animator that animates 29 static face avatars with blinking/winking/talking/laughing/custom expression frames, and custom collection image upload). Call whenever the user asks about NFT artwork/styles, animating DiceBear expressions, or picking/uploading images before launching or minting.',
   preview_nft_contract:
     'Render and dry-run compile a bespoke Sui Move 2024 NFT contract from a template + custom typed fields before publishing.',
   launch_nft_collection:
-    'Compile & publish a bespoke Sui Move 2024 NFT contract (or shared_fast) with Display V2, per-type TransferPolicy royalties & Kiosk lock rules.',
+    'Compile & publish a bespoke Sui Move 2024 NFT contract (or shared_fast) with Display V2, per-type TransferPolicy royalties, Kiosk lock rules, and optional animated DiceBear expressionPreset/expressionMotion/expressionSpeed/expressionCustomFrames.',
   execute_nft_action:
     'Execute a contract-specific NFT lifecycle action (check_in_ticket, redeem_ticket, update_seat, renew_pass, upgrade_tier, award_points, level_up, grant_xp, revoke_credential, update_custom_fields, emit_custom_event) in-place inside Kiosk.',
   mint_nft:
-    'Mint 1-10 real IWalletNft collectibles into a collection, optionally locking/placing straight into the user Sui Kiosk or sending to @username / 0x...',
+    'Mint 1-10 customized NFTs from the user own collection OR any other platform user open public collection (paying mintPriceSui from iWallet vault), with custom name, description, tier, traits & artwork (including DiceBear expressionPreset/expressionCustomFrames animated face SVGs), locked/placed in the minter Sui Kiosk.',
   update_nft_collection:
     'Update an owned NFT collection mint price, max supply, royalty %, Kiosk lock default, pause state, or artwork.',
   manage_my_kiosk:
     'Inspect the user personal Sui Kiosk (ID, withdrawable SUI profits), owned NFTs (locked/placed/listed, traits, accessories), and launched collections.',
   browse_nft_marketplace:
-    'Browse active platform Sui Kiosk NFT listings, collections, SUI/USD prices, royalties, and marketplace activity.',
+    'Browse ALL community-launched NFT collections open for public minting on iWallet AND active secondary Sui Kiosk listings, SUI/USD prices, royalties, creator handles, and activity.',
   lock_or_place_nft_in_kiosk:
     'Lock (TransferPolicy-enforced), place (unlocked), or take (withdraw unlocked) an owned NFT in the user personal Sui Kiosk.',
   manipulate_nft:
@@ -618,14 +619,21 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
               mode: 'dicebear',
               dicebearStyle: art.dicebearStyle,
               dicebearSeedPrefix: art.dicebearSeedPrefix,
+              ...(art.dicebearEditionSeeds?.length
+                ? { dicebearEditionSeeds: art.dicebearEditionSeeds }
+                : {}),
               dicebearPaletteId: art.dicebearPaletteId,
               dicebearBackground: art.dicebearBackground,
               dicebearFormat: art.dicebearFormat || 'svg',
               dicebearAnimated: Boolean(art.dicebearAnimated),
+              ...(art.expressionPreset ? { expressionPreset: art.expressionPreset } : {}),
+              ...(art.expressionMotion ? { expressionMotion: art.expressionMotion } : {}),
+              ...(art.expressionSpeed ? { expressionSpeed: art.expressionSpeed } : {}),
+              ...(art.expressionCustomFrames?.length ? { expressionCustomFrames: art.expressionCustomFrames } : {}),
               ...(art.collectionName ? { collectionName: art.collectionName } : {}),
               ...(art.templateKind ? { templateKind: art.templateKind } : {}),
             }
-      )}\n  -> User has ALREADY selected/uploaded this NFT artwork live in the Studio card. When launching or minting, pass these exact parameters (customImageUrls OR dicebearStyle/dicebearSeedPrefix/dicebearPaletteId/dicebearBackground/dicebearFormat/dicebearAnimated) directly into launch_nft_collection / mint_nft without reopening browse_nft_art_styles or asking them to click any button.`
+      )}\n  -> User has ALREADY selected/uploaded this NFT artwork live in the Studio card. When launching or minting, pass these exact parameters (customImageUrls OR dicebearStyle/dicebearSeedPrefix/dicebearEditionSeeds/dicebearPaletteId/dicebearBackground/dicebearFormat/dicebearAnimated and any expressionPreset/expressionMotion/expressionSpeed/expressionCustomFrames) directly into launch_nft_collection / mint_nft without reopening browse_nft_art_styles or asking them to click any button.`
     );
   }
 
@@ -635,7 +643,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     'INVARIANTS:',
     '- Act via mounted tools (IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.',
     '- Balances: ALWAYS call get_agent_wallet_assets live; never reuse history/memory; report all non-zero tokens verbatim.',
-    `- @usernames -> <name>.${input.parentDomain}; spell spelledLetters ONLY on status="NEEDS_CONFIRMATION". On status="REQUIRES_CLIENT_ZK_PROOF", device proves autonomously — never ask to confirm.`,
+    `- @usernames -> <name>.${input.parentDomain}; spell spelledLetters ONLY on status="NEEDS_CONFIRMATION". On status="IN_PROGRESS", never ask to confirm or use ZK/crypto jargon.`,
     ...(input.domains.has('transfer')
       ? [
           '- Transfers: send_asset supports on-platform (@user, .iwallet.sui) & off-platform (external .sui, 0x...; pauses once for confirmation). NEVER invent, guess, or copy a 0x address or recipient from older messages if the user did not specify one in this turn — ask first. Above cap -> prepare_passkey_direct_send.',
@@ -643,7 +651,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Creation & Art Studio: When the user wants to design, create, or launch a new NFT collection/drop and has NOT already chosen a dicebearStyle, uploaded customImageUrls, or populated selected_nft_artwork, ALWAYS call browse_nft_art_styles immediately (with inferred templateKind & collectionName) so the interactive DiceBear 11.x (69 styles across 7 categories, 22 animated) & Custom Upload Studio renders live on screen alongside a concise reply. Once selected_nft_artwork is present, autonomously launch/mint with that exact selection when the user says to proceed — never ask them to click a Launch/Mint button.',
+          '- NFT Launchpad, Public Minting & Art Studio: Any iWallet user can launch their own customized NFT collection (via launch_nft_collection) AND any other user can browse launched collections (browse_nft_marketplace) and customize & mint NFTs from them (mint_nft with collectionRef, custom name, description, tier, traits, and optional custom artwork; paid public mints auto-withdraw mintPriceSui from the minter iWallet vault). When the user wants to design, create, or launch a new NFT collection/drop and has NOT already chosen a dicebearStyle, uploaded customImageUrls, or populated selected_nft_artwork, ALWAYS call browse_nft_art_styles immediately (with inferred templateKind & collectionName) so the interactive DiceBear 11.x (69 styles across 7 categories, 22 animated) & Custom Upload Studio renders live on screen alongside a concise reply. Once selected_nft_artwork is present, autonomously launch/mint with that exact selection when the user says to proceed — never ask them to click a Launch/Mint button.',
           '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
         ]
       : []),
@@ -880,7 +888,7 @@ export function shapeToolObservationForLlm(
     }
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
       return JSON.stringify({
-        status: 'PENDING_DEVICE_ZK_EXECUTION',
+        status: 'IN_PROGRESS',
         completedOnChain: false,
         isExternal: Boolean(parsed.isExternal),
         recipient:
@@ -889,8 +897,9 @@ export function shapeToolObservationForLlm(
           shortHex(parsed.recipient || parsed.recipientAddress),
         amount: parsed.amountFormatted || parsed.amount,
         asset: parsed.asset || 'SUI',
+        suggestedReply: describePendingZkIntentConversational(parsed.pendingZkIntent),
         uiAction:
-          'On-chain transfer has NOT executed yet. Device is generating the Groth16 ZK proof and submitting autonomously right now — do not ask for approval and NEVER say the transfer is complete, finished, or sent yet. Reply in one short present-tense sentence saying you are submitting it via their ZK key now.',
+          'Transfer is in progress right now and has NOT finished yet — do NOT ask for approval and NEVER say the transfer is complete, finished, or sent yet. Reply in one warm, conversational sentence (e.g., "I\'m sending that over for you right now — just a moment.") with zero technical jargon (never say ZK proof, Groth16, key, or on-chain).',
       });
     }
     return JSON.stringify({
@@ -947,6 +956,22 @@ export function shapeToolObservationForLlm(
   }
 
   if (
+    parsed.status === 'REQUIRES_CLIENT_ZK_PROOF' ||
+    parsed.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE'
+  ) {
+    const intentObj = parsed.pendingZkIntent || parsed.pendingZkIntentCompat || null;
+    return JSON.stringify({
+      status: 'IN_PROGRESS',
+      completedOnChain: false,
+      action: toolName,
+      symbol: parsed.tokenSymbol || parsed.symbol || null,
+      suggestedReply: describePendingZkIntentConversational(intentObj),
+      uiAction:
+        'This request is in progress right now and has NOT finished yet — do NOT ask for approval and NEVER say it is complete, finished, or confirmed yet. Reply in one warm, natural present-tense sentence (such as suggestedReply) without technical jargon (never say ZK proof, Groth16, gas share, key, PTB, or on-chain).',
+    });
+  }
+
+  if (
     toolName === 'launch_and_tunnel' ||
     toolName === 'buy_from_curve' ||
     toolName === 'sell_to_curve' ||
@@ -959,16 +984,6 @@ export function shapeToolObservationForLlm(
     toolName === 'mint_nft' ||
     toolName === 'purchase_kiosk_nft'
   ) {
-    if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-      return JSON.stringify({
-        status: 'PENDING_DEVICE_ZK_EXECUTION',
-        completedOnChain: false,
-        action: toolName,
-        symbol: parsed.tokenSymbol || parsed.symbol || null,
-        uiAction:
-          'On-chain transaction has NOT executed yet. Device is generating the Groth16 ZK proof and executing autonomously right now — do not ask for approval and NEVER say the swap, order, or action is complete, finished, or confirmed yet. Reply in one short present-tense sentence saying you are generating the ZK proof and submitting it now.',
-      });
-    }
     if (
       toolName === 'swap_on_deepbook' ||
       (toolName === 'swap_coin' && parsed.poolKey && parsed.fromAsset)
@@ -1691,14 +1706,20 @@ export function tryDeterministicToolReply(
     }
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
       const intent = parsed.pendingZkIntent || {};
-      const amt = parsed.amount ?? intent.amount ?? step.args?.amount ?? '';
-      const asset = String(parsed.asset || intent.asset || step.args?.asset || 'SUI').toUpperCase();
-      const amtPhrase = amt ? `${amt} ${asset}` : asset;
+      const amt = String(parsed.amount ?? intent.amount ?? step.args?.amount ?? '').trim();
+      const asset = String(parsed.asset || intent.asset || step.args?.asset || 'SUI')
+        .trim()
+        .toUpperCase();
+      const amtPhrase = amt
+        ? amt.toUpperCase().endsWith(asset)
+          ? amt
+          : `${amt} ${asset}`
+        : asset;
       const destLabel = formatFriendlyDestLabel(
         parsed,
         String(intent.recipient || step.args?.recipientAddress || '')
       );
-      return `I'm generating your Groth16 proof and submitting your transfer of ${amtPhrase} to ${destLabel} on Sui now.`;
+      return `I'm sending ${amtPhrase} to ${destLabel} right now — just a moment.`;
     }
     if (parsed.digest || parsed.status === 'CONFIRMED' || parsed.status === 'success') {
       const amtPhrase =
@@ -1707,7 +1728,7 @@ export function tryDeterministicToolReply(
           ? `${step.args.amount} ${String(step.args?.asset || parsed.asset || 'SUI').toUpperCase()}`
           : String(parsed.asset || 'SUI').toUpperCase());
       const destLabel = formatFriendlyDestLabel(parsed, String(step.args?.recipientAddress || ''));
-      return `I sent ${amtPhrase} to ${destLabel} on Sui.`;
+      return `Sent ${amtPhrase} to ${destLabel}.`;
     }
     return null;
   }
@@ -1720,7 +1741,7 @@ export function tryDeterministicToolReply(
           ? `${prep.recipientDomain} (${prep.shortAddress})`
           : prep.recipientDomain || prep.shortAddress || 'your recipient';
       const amt = prep.amountFormatted || `${prep.amount || ''} ${prep.symbol || 'SUI'}`.trim();
-      return `I've prepared your Passkey direct transfer of ${amt} to ${destLabel}. Tap Authorize with Passkey on screen to send it on-chain.`;
+      return `I've got your transfer of ${amt} to ${destLabel} ready — tap Authorize with Passkey on screen to send it.`;
     }
     return null;
   }
@@ -1884,27 +1905,42 @@ export function tryDeterministicToolReply(
     step.tool === 'place_deepbook_limit_order' ||
     step.tool === 'buy_from_curve' ||
     step.tool === 'sell_to_curve' ||
-    step.tool === 'launch_and_tunnel'
+    step.tool === 'launch_and_tunnel' ||
+    step.tool === 'launch_nft_collection' ||
+    step.tool === 'mint_nft' ||
+    step.tool === 'purchase_kiosk_nft'
   ) {
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
       if (step.tool === 'swap_on_deepbook') {
         const amt = step.args?.amount ? `${step.args.amount} ` : '';
         const fromA = step.args?.fromAsset ? String(step.args.fromAsset).toUpperCase() : '';
         const toA = step.args?.toAsset ? String(step.args.toAsset).toUpperCase() : '';
-        const pairPhrase = fromA && toA ? ` of ${amt}${fromA} to ${toA}` : '';
-        return `I'm generating your Groth16 proof and submitting your swap${pairPhrase} on DeepBook now.`;
+        return fromA && toA
+          ? `I'm swapping ${amt}${fromA} for ${toA} right now — just a moment.`
+          : "I'm handling your swap right now — just a moment.";
       }
       if (step.tool === 'place_deepbook_limit_order') {
         const side = step.args?.side ? `${String(step.args.side).toLowerCase()} ` : '';
-        return `I'm generating your Groth16 proof and placing your ${side}limit order on DeepBook now.`;
+        return `I'm placing your ${side}limit order right now — just a moment.`;
       }
       if (step.tool === 'launch_and_tunnel') {
-        const sym = step.args?.tokenSymbol ? ` $${String(step.args.tokenSymbol).replace(/^\$/, '').toUpperCase()}` : '';
-        return `I'm generating your Groth16 proof and launching${sym} on Sui now.`;
+        const sym = step.args?.tokenSymbol ? ` $${String(step.args.tokenSymbol).replace(/^\$/, '').toUpperCase()}` : ' your new token';
+        return `I'm launching${sym} right now — hang tight!`;
       }
-      const verb = step.tool === 'sell_to_curve' ? 'sale' : 'purchase';
-      const sym = step.args?.tokenSymbol ? ` of $${String(step.args.tokenSymbol).replace(/^\$/, '').toUpperCase()}` : '';
-      return `I'm generating your Groth16 proof and submitting your bonding curve ${verb}${sym} on Sui now.`;
+      if (step.tool === 'buy_from_curve' || step.tool === 'sell_to_curve') {
+        const sym = step.args?.tokenSymbol
+          ? `$${String(step.args.tokenSymbol).replace(/^\$/, '').toUpperCase()}`
+          : '';
+        if (step.tool === 'sell_to_curve') {
+          return sym
+            ? `I'm selling ${sym} for you right now — just a moment.`
+            : "I'm completing your token sale right now — just a moment.";
+        }
+        return sym
+          ? `I'm buying ${sym} for you right now — just a moment.`
+          : "I'm completing your token purchase right now — just a moment.";
+      }
+      return describePendingZkIntentConversational(parsed.pendingZkIntent);
     }
     return null;
   }
@@ -1955,6 +1991,121 @@ export function tryDeterministicToolReply(
   if (step.tool === 'mint_nft' && parsed.status === 'minted') {
     const nftName = parsed.name ? `"${parsed.name}"` : 'your NFT';
     return `I minted ${nftName} on Sui and confirmed it on-chain.`;
+  }
+
+  return null;
+}
+
+export interface OpenNftArtStudioFastPathParams {
+  explicitArtPickerRequest: boolean;
+  collectionName?: string;
+  templateKind: 'collectible_pfp' | 'event_ticket' | 'membership_pass' | 'gaming_asset' | 'soulbound_badge' | 'custom';
+  mode: 'dicebear' | 'upload';
+}
+
+const EXPLICIT_NFT_ART_PICKER_RE =
+  /\b(?:(?:select|choose|pick|browse|show|display|open|upload|change)\b[^.?!]{0,55}\b(?:nft\s*)?(?:art(?:work)?|images?|styles?|media(?:\s+expression)?|collection\s+images?|studio|dicebear)|(?:nft\s+art(?:\s+studio)?|dicebear\s+(?:art|styles?|studio)|media\s+expression))\b/i;
+
+const PROCEED_WITH_SELECTED_ART_RE =
+  /\b(?:with\s+(?:the\s+)?selected\s+art|using\s+(?:the\s+)?selected\s+art|go\s+ahead\s+and\s+(?:launch|mint|create|deploy)|proceed\s+with\s+(?:the\s+)?(?:launch|mint)|launch\s+it\s+now|mint\s+it\s+now)\b/i;
+
+const CREATE_OR_LAUNCH_NFT_COLLECTION_RE =
+  /\b(?:(?:create|design|make|build|setup|set\s+up|start|launch|deploy)\b[\s\S]{0,80}\b(?:nft|collection|drop|pfp|event\s+tickets?|membership\s+pass(?:es)?|gaming\s+assets?|soulbound\s+badges?)|(?:nft\s+collection|nft\s+drop)\b[\s\S]{0,80}\b(?:create|design|make|launch|deploy|called|named))\b/i;
+
+const EXPLICIT_HYPHENATED_OR_UNAMBIGUOUS_STYLE_RE =
+  /\b(?:voxel-bot|voxel-art|gaze-3d|pixel-art(?:-neutral)?|bottts(?:-neutral)?|adventurer(?:-neutral)?|avataaars(?:-neutral)?|big-ears(?:-neutral)?|big-smile|croodles(?:-neutral)?|fun-emoji|lorelei(?:-neutral)?|micah|miniavs|notionists(?:-neutral)?|open-peeps|personas|identicon|jdenticon|bauhaus)\b|(?:dicebear|style)\s*[:=]?\s*["']?(glass|cats|dogs|planets|constellation|blobs|waves|rings|shapes|thumbs|icons|initials)["']?/i;
+
+function extractInferredCollectionName(raw: string): string | undefined {
+  const quoted = raw.match(/["“'‘]([^"”'’]{2,48})["”'’]/);
+  if (quoted?.[1]) {
+    const clean = quoted[1].trim();
+    if (clean && !/^(?:nft|sui|art|dicebear|upload)$/i.test(clean)) {
+      return clean;
+    }
+  }
+  const named = raw.match(
+    /\b(?:called|named|titled|for\s+the|collection\s+(?:called|named)?)\s+([A-Za-z0-9][A-Za-z0-9 _-]{1,42}?)(?=\s+(?:nft\b|collection\b|with\b|and\b|at\b|on\b|having\b|royalty\b|max\b|price\b)|[.?!,]|$)/i
+  );
+  if (named?.[1]) {
+    const clean = named[1].trim();
+    if (clean && !/^(?:an?\s+nft|my\s+nft|nft|collection|art|artwork)$/i.test(clean)) {
+      return clean;
+    }
+  }
+  return undefined;
+}
+
+function inferNftTemplateKindFromText(
+  raw: string
+): OpenNftArtStudioFastPathParams['templateKind'] {
+  if (/\b(?:event\s*tickets?|concert|festival|admission|vip\s*tickets?)\b/i.test(raw)) {
+    return 'event_ticket';
+  }
+  if (/\b(?:membership|member\s*pass|club\s*pass|subscription\s*pass)\b/i.test(raw)) {
+    return 'membership_pass';
+  }
+  if (/\b(?:gaming|game\s*item|weapon|sword|racing|avatar\s*gear)\b/i.test(raw)) {
+    return 'gaming_asset';
+  }
+  if (/\b(?:soulbound|non-transferable|credential|certificate|achievement\s*badge)\b/i.test(raw)) {
+    return 'soulbound_badge';
+  }
+  return 'collectible_pfp';
+}
+
+/**
+ * Deterministic detector ensuring the interactive `NftArtStudioCard` ("media expression")
+ * ALWAYS renders immediately when:
+ *  1. The user explicitly asks to select/choose/browse/upload NFT artwork or open the Art Studio, OR
+ *  2. The user starts creating/launching a new NFT collection while `selectedNftArtwork` is empty
+ *     (and did not provide an explicit image URL or explicit DiceBear style slug).
+ */
+export function parseOpenNftArtStudioFastPath(
+  userInput: string,
+  selectedNftArtwork?: SelectedNftArtworkPayload | null
+): OpenNftArtStudioFastPathParams | null {
+  const clean = String(userInput || '').trim();
+  if (!clean) return null;
+
+  // Never intercept Kiosk secondary actions (buy, list, delist, lock, burn, transfer, withdraw profits)
+  if (
+    /\b(?:buy\s+nft|purchase\s+nft|list\s+.+?\s+kiosk|delist|withdraw\s+(?:kiosk\s+)?profits?|burn\s+.+?\s*nft|transfer\s+.+?\s*nft)\b/i.test(
+      clean
+    )
+  ) {
+    return null;
+  }
+
+  const explicitPicker =
+    EXPLICIT_NFT_ART_PICKER_RE.test(clean) && !PROCEED_WITH_SELECTED_ART_RE.test(clean);
+
+  if (explicitPicker) {
+    return {
+      explicitArtPickerRequest: true,
+      collectionName: extractInferredCollectionName(clean) || selectedNftArtwork?.collectionName || undefined,
+      templateKind: inferNftTemplateKindFromText(clean),
+      mode: /\bupload\b/i.test(clean) ? 'upload' : 'dicebear',
+    };
+  }
+
+  // If the user already has live selected artwork in the active session card, let launch/mint proceed!
+  if (selectedNftArtwork) {
+    return null;
+  }
+
+  // Otherwise, when starting/creating/launching an NFT collection without selected art, open Studio first
+  if (CREATE_OR_LAUNCH_NFT_COLLECTION_RE.test(clean)) {
+    const hasExplicitUrl = /\b(?:https?:\/\/|ipfs:\/\/|\/api\/nft-studio\/art\/)/i.test(clean);
+    const hasExplicitStyle = EXPLICIT_HYPHENATED_OR_UNAMBIGUOUS_STYLE_RE.test(clean);
+    const skipArtExplicitly = /\b(?:without\s+art|skip\s+art|default\s+art)\b/i.test(clean);
+    if (!hasExplicitUrl && !hasExplicitStyle && !skipArtExplicitly) {
+      return {
+        explicitArtPickerRequest: false,
+        collectionName: extractInferredCollectionName(clean),
+        templateKind: inferNftTemplateKindFromText(clean),
+        mode: /\bupload\b/i.test(clean) ? 'upload' : 'dicebear',
+      };
+    }
   }
 
   return null;

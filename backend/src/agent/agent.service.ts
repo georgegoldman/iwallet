@@ -16,6 +16,7 @@ import {
 } from '../deepbook/deepbook.service.js';
 import { formatToolProgressLabel } from '../orchestrator/briefing.js';
 import {
+  describePendingZkIntentConversational,
   sanitizeUserFacingReply,
   unwrapUserActionableToolError,
 } from './user-error-sanitizer.js';
@@ -50,7 +51,10 @@ import { McpService, type McpUserSession } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
-import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
+import {
+  buildNftArtStudioPayload,
+  type NftArtStudioPayload,
+} from '../nft/dicebear-catalog.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
 import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
@@ -61,6 +65,7 @@ import {
   groundEntitiesFromMemory,
   isDirectWalletBalanceQuery,
   isPureLiveBalanceFastPathEligible,
+  parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
@@ -69,6 +74,7 @@ import {
   shapeToolObservationForLlm,
   shouldRecallMemoryForTurn,
   tryDeterministicToolReply,
+  type OpenNftArtStudioFastPathParams,
   type PureDeepBookReadFastPath,
   type PureSuiPriceFastPathParams,
   type TurnDomain,
@@ -305,10 +311,15 @@ export interface SelectedNftArtworkPayload {
   dicebearStyle?: string | null;
   dicebearCategory?: string | null;
   dicebearSeedPrefix?: string | null;
+  dicebearEditionSeeds?: string[];
   dicebearPaletteId?: string | null;
   dicebearBackground?: string | null;
   dicebearFormat?: 'svg' | 'png' | null;
   dicebearAnimated?: boolean;
+  expressionPreset?: string | null;
+  expressionMotion?: string | null;
+  expressionSpeed?: number | null;
+  expressionCustomFrames?: Array<Record<string, string>>;
   customImageUrls?: string[];
 }
 
@@ -332,6 +343,44 @@ export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayl
   if (mode === 'dicebear' && !dicebearStyle) {
     return null;
   }
+  const dicebearEditionSeeds = Array.isArray(r.dicebearEditionSeeds)
+    ? r.dicebearEditionSeeds
+        .map((s: unknown) =>
+          typeof s === 'string' ? s.trim().replace(/[^a-zA-Z0-9._\-#]/g, '').slice(0, 64) : ''
+        )
+        .filter(Boolean)
+        .slice(0, 10)
+    : [];
+  const expressionPreset =
+    typeof r.expressionPreset === 'string' && r.expressionPreset.trim()
+      ? r.expressionPreset.trim().slice(0, 32)
+      : null;
+  const expressionMotion =
+    typeof r.expressionMotion === 'string' && r.expressionMotion.trim()
+      ? r.expressionMotion.trim().slice(0, 24)
+      : null;
+  const parsedSpeed = Number(r.expressionSpeed);
+  const expressionSpeed =
+    Number.isFinite(parsedSpeed) && parsedSpeed >= 0.4 && parsedSpeed <= 2.5
+      ? Number(parsedSpeed.toFixed(2))
+      : null;
+  const expressionCustomFrames = Array.isArray(r.expressionCustomFrames)
+    ? r.expressionCustomFrames
+        .slice(0, 6)
+        .map((frame: unknown) => {
+          if (!frame || typeof frame !== 'object') return null;
+          const cleanFrame: Record<string, string> = {};
+          for (const [k, v] of Object.entries(frame as Record<string, unknown>)) {
+            const key = String(k || '').trim();
+            const val = String(v || '').trim();
+            if (/^[a-zA-Z0-9_]{2,36}$/.test(key) && /^[a-zA-Z0-9_-]{1,40}$/.test(val)) {
+              cleanFrame[key] = val;
+            }
+          }
+          return Object.keys(cleanFrame).length > 0 ? cleanFrame : null;
+        })
+        .filter((f: Record<string, string> | null): f is Record<string, string> => Boolean(f))
+    : [];
   return {
     mode,
     collectionName:
@@ -351,6 +400,7 @@ export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayl
       typeof r.dicebearSeedPrefix === 'string' && r.dicebearSeedPrefix.trim()
         ? r.dicebearSeedPrefix.trim().slice(0, 80)
         : null,
+    ...(dicebearEditionSeeds.length > 0 ? { dicebearEditionSeeds } : {}),
     dicebearPaletteId:
       typeof r.dicebearPaletteId === 'string' && r.dicebearPaletteId.trim()
         ? r.dicebearPaletteId.trim().slice(0, 40)
@@ -360,7 +410,11 @@ export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayl
         ? r.dicebearBackground.trim().slice(0, 48)
         : null,
     dicebearFormat: r.dicebearFormat === 'png' ? 'png' : 'svg',
-    dicebearAnimated: Boolean(r.dicebearAnimated),
+    dicebearAnimated: Boolean(r.dicebearAnimated || expressionPreset || expressionCustomFrames.length >= 2),
+    ...(expressionPreset ? { expressionPreset } : {}),
+    ...(expressionMotion ? { expressionMotion } : {}),
+    ...(expressionSpeed !== null ? { expressionSpeed } : {}),
+    ...(expressionCustomFrames.length >= 2 ? { expressionCustomFrames } : {}),
     ...(customImageUrls.length > 0 ? { customImageUrls } : {}),
   };
 }
@@ -1105,20 +1159,14 @@ export class AgentService {
     if (
       pendingZkIntents.length > 0 &&
       receipts.length === 0 &&
-      /\b(?:complete|completed|finished|all\s+set|all\s+done|done\s+now|has\s+gone\s+through|went\s+through|successfully\s+(?:swapped|sent|placed|bought|sold|executed|launched|transferred)|swap\s+is\s+(?:fully\s+)?(?:complete|done|confirmed))\b/i.test(
+      (/\b(?:complete|completed|finished|all\s+set|all\s+done|done\s+now|has\s+gone\s+through|went\s+through|successfully\s+(?:swapped|sent|placed|bought|sold|executed|launched|transferred|minted|created)|swap\s+is\s+(?:fully\s+)?(?:complete|done|confirmed))\b/i.test(
         reply
-      )
+      ) ||
+        /\b(?:groth16|zk[- ]?(?:proof|snark|key)|zero[- ]knowledge|nft[_ ]gas[_ ]share|atomic[_ ]ptb|executing\s+autonomously)\b/i.test(
+          reply
+        ))
     ) {
-      const firstIntent = pendingZkIntents[0] || {};
-      const actionRaw = String(firstIntent.action || 'transaction').replace(/_/g, ' ');
-      const actionNoun = actionRaw.includes('swap')
-        ? 'swap'
-        : actionRaw.includes('limit')
-          ? 'limit order'
-          : actionRaw.includes('send')
-            ? 'transfer'
-            : actionRaw;
-      reply = `Generating your Groth16 ZK proof and submitting your ${actionNoun} on-chain now...`;
+      reply = describePendingZkIntentConversational(pendingZkIntents[0] || {});
     }
 
     if (
@@ -1133,7 +1181,7 @@ export class AgentService {
         pendingOwnerSend.shortAddress ||
         pendingOwnerSend.recipientDisplay ||
         'your recipient';
-      reply = `Prepared your Passkey direct transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel}. Tap "Authorize with Passkey" on screen to send it on-chain.`;
+      reply = `I've got your transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel} ready — tap "Authorize with Passkey" on screen to send it.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -1255,6 +1303,90 @@ export class AgentService {
         riskGuardApproved,
         blackboardSliceContext,
       },
+    });
+  }
+
+  /**
+   * Zero-LLM instant NFT Artwork Studio renderer (`browse_nft_art_styles`).
+   * Guarantees the interactive 69-style DiceBear v11.x & Custom Image Upload card displays
+   * immediately whenever the user starts creating an NFT collection without selected artwork
+   * or explicitly asks to select/upload NFT art.
+   */
+  async openNftArtStudioFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    params: OpenNftArtStudioFastPathParams,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal'
+    >
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    if (options?.signal?.aborted) {
+      throw new TurnCancelledError('NFT Artwork Studio cancelled by user');
+    }
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'NFT Studio',
+        options?.sharedMemory?.versionTag
+      );
+      emit('tool_exec', 'running', "I'm opening the NFT Artwork Studio…");
+
+      const args = {
+        templateKind: params.templateKind,
+        mode: params.mode,
+        ...(params.collectionName ? { collectionName: params.collectionName } : {}),
+      };
+      const studioPayload = buildNftArtStudioPayload(args);
+      const step: ToolExecutionStep = {
+        tool: 'browse_nft_art_styles',
+        args,
+        result: JSON.stringify({
+          ok: true,
+          status: 'art_studio_ready',
+          ...studioPayload,
+        }),
+      };
+
+      const label = params.collectionName ? ` for "${params.collectionName}"` : '';
+      const reply =
+        params.mode === 'upload'
+          ? `I've opened the NFT Artwork Studio${label} in upload mode — drop your collection images below (or switch to any of the 69 DiceBear styles), then tell me when you're ready to launch.`
+          : `I've opened the NFT Artwork Studio${label} below — pick any of the 69 DiceBear styles (including 22 animated styles) or upload your own images, then tell me when you're ready to launch.`;
+
+      emit('tool_exec', 'done', 'NFT Artwork Studio ready');
+
+      const finalized = await this.finalizeTurnResponse({
+        ctx,
+        userInput,
+        steps: [step],
+        initialReply: reply,
+        useSystemTts: Boolean(options?.useSystemTts),
+        sharedMemory: options?.sharedMemory,
+        onMemoryAdvance: options?.onMemoryAdvance,
+      });
+
+      if (options?.persistence !== 'client-owned') {
+        await this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: finalized.reply,
+          steps: finalized.steps,
+          receipts: finalized.receipts,
+          charts: finalized.charts,
+          nftArtStudio: finalized.nftArtStudio ?? studioPayload,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return {
+        ...finalized,
+        nftArtStudio: finalized.nftArtStudio ?? studioPayload,
+      };
     });
   }
 
@@ -1938,6 +2070,22 @@ export class AgentService {
 
     // Zero-LLM direct read fast paths on live MCP instances (skips OpenAI + pgvector on pure reads)
     if (!options?.pendingConfirmation && this.mcp instanceof McpService && !isTestRunnerProcess()) {
+      const openArtStudio =
+        !options?.specialist || options.specialist.agentId === 'nft'
+          ? parseOpenNftArtStudioFastPath(userInput, options?.selectedNftArtwork)
+          : null;
+      if (openArtStudio) {
+        return this.openNftArtStudioFast(ctx, userInput, openArtStudio, {
+          useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
+          onProgress: options?.onProgress,
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+          signal,
+        });
+      }
+
       const purePrice =
         !options?.specialist || options.specialist.agentId === 'market'
           ? parsePureSuiPriceFastPath(userInput)
@@ -2099,7 +2247,10 @@ export class AgentService {
         try {
           const parsed = JSON.parse(rawText);
           if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-            initialReply = `Confirmed ${activePending.spelledLetters ? `${activePending.spelledLetters} — ` : ''}${confirmLabel}. Generating your Groth16 ZK proof and submitting ${activePending.amount ? `${activePending.amount} ` : ''}${activePending.asset || 'SUI'} autonomously now...`;
+            const amtPart = activePending.amount
+              ? `${activePending.amount} ${activePending.asset || 'SUI'}`
+              : activePending.asset || 'SUI';
+            initialReply = `Got it — I'm sending ${amtPart} to ${confirmLabel} right now.`;
           } else if (parsed?.digest) {
             initialReply = `Sent ${parsed.amountFormatted || `${activePending.amount} ${activePending.asset}`} to ${confirmLabel}.`;
           } else if (parsed?.status === 'NEEDS_CONFIRMATION' && parsed?.instruction) {

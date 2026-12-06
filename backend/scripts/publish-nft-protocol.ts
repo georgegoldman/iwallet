@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Transaction } from '@mysten/sui/transactions';
 import {
+  estimateSponsoredGasBudgetMist,
   gasStationAddress,
   gasStationClient,
   sponsorAndSignTransaction,
@@ -36,9 +37,10 @@ async function main() {
   const [upgradeCap] = pubTx.publish({ modules, dependencies });
   pubTx.transferObjects([upgradeCap], pubTx.pure.address(gasStationAddress));
 
+  const pubEstimate = await estimateSponsoredGasBudgetMist(pubTx);
   const pubRes = await sponsorAndSignTransaction(pubTx, {
     include: { effects: true, objectTypes: true },
-    gasBudgetMist: 250_000_000n,
+    gasBudgetMist: pubEstimate.budgetMist,
   });
   if (pubRes.$kind === 'FailedTransaction') {
     throw new Error(`Publish failed: ${pubRes.FailedTransaction.status.error?.message}`);
@@ -83,24 +85,31 @@ async function main() {
   console.log('  publisherId:   ', publisherId);
   console.log('  upgradeCapId:  ', upgradeCapId);
 
-  console.log('Bootstrapping Display V2 (0xd) + royalty_rule + kiosk_lock_rule...');
+  console.log('Registering Display V2 (0xd) via collection::setup_display_v2...');
+  const dispTx = new Transaction();
+  dispTx.moveCall({
+    target: `${packageId}::collection::setup_display_v2`,
+    arguments: [dispTx.object('0xd'), dispTx.object(publisherId)],
+  });
+  const dispRes = await sponsorAndSignTransaction(dispTx, {
+    include: { effects: true, objectTypes: true },
+    gasBudgetMist: 30_000_000n,
+  });
+  if (dispRes.$kind === 'FailedTransaction') {
+    throw new Error(`Display V2 registration failed: ${dispRes.FailedTransaction.status.error?.message}`);
+  }
+  await gasStationClient.waitForTransaction({ result: dispRes });
+
+  console.log('Attaching royalty_rule to TransferPolicy...');
   const bootTx = new Transaction();
   bootTx.moveCall({
-    target: `${packageId}::collection::setup_display_v2`,
-    arguments: [bootTx.object('0xd'), bootTx.object(publisherId)],
-  });
-  bootTx.moveCall({
     target: `${packageId}::royalty_rule::add`,
-    arguments: [bootTx.object(policyId), bootTx.object(policyCapId)],
-  });
-  bootTx.moveCall({
-    target: `${packageId}::kiosk_lock_rule::add`,
     arguments: [bootTx.object(policyId), bootTx.object(policyCapId)],
   });
 
   const bootRes = await sponsorAndSignTransaction(bootTx, {
     include: { effects: true, objectTypes: true },
-    gasBudgetMist: 40_000_000n,
+    gasBudgetMist: 30_000_000n,
   });
   if (bootRes.$kind === 'FailedTransaction') {
     throw new Error(`Bootstrap failed: ${bootRes.FailedTransaction.status.error?.message}`);
@@ -111,17 +120,22 @@ async function main() {
     saveProtocolObjectId(
       'nft_protocol_package_id',
       packageId,
-      'Published nft_protocol Move Package ID (collection, royalty_rule, kiosk_lock_rule) on Sui Testnet'
+      'Published nft_protocol Move Package ID (collection, accessory, royalty_rule) on Sui'
     ),
     saveProtocolObjectId(
       'nft_transfer_policy_id',
       policyId,
-      'Shared TransferPolicy<IWalletNft> on Sui Testnet'
+      'Shared TransferPolicy<IWalletNft> on Sui'
     ),
     saveProtocolObjectId(
       'nft_transfer_policy_cap_id',
       policyCapId,
-      'TransferPolicyCap<IWalletNft> on Sui Testnet'
+      'TransferPolicyCap<IWalletNft> on Sui'
+    ),
+    saveProtocolObjectId(
+      'nft_protocol_schema_version',
+      '2.5',
+      'Move schema version of published nft_protocol (v2.5 = mainnet standard modular collection/accessory/royalty_rule, IWalletNft.url: sui::url::Url + Display V2 image_url -> {url})'
     ),
   ]);
 

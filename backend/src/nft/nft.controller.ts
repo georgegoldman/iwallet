@@ -1,5 +1,3 @@
-import dns from 'node:dns';
-import https from 'node:https';
 import {
   Body,
   Controller,
@@ -24,124 +22,20 @@ import {
   buildDiceBearUrl,
   buildNftArtStudioPayload,
   normalizeDiceBearStyle,
+  unwrapDiceBearReducedMotionSvg,
   type DiceBearBackgroundFill,
   type DiceBearCategoryId,
   type DiceBearFormat,
 } from './dicebear-catalog.js';
+import {
+  buildDiceBearExpressionFrameUrl,
+  buildExpressionPresetsPayload,
+  fetchDiceBearAssetOverIpv4,
+  normalizeExpressionPreset,
+  renderDiceBearExpressionSvg,
+  resolveExpressionFramesForStyle,
+} from './dicebear-expression-animator.js';
 import type { NftTemplateKind } from './nft-template-registry.js';
-
-interface CachedDiceBearAsset {
-  buffer: Buffer;
-  contentType: string;
-  cachedAt: number;
-}
-
-const DICEBEAR_HOST = 'api.dicebear.com';
-const DICEBEAR_IPV4_TTL_MS = 30 * 60 * 1000;
-const DICEBEAR_ASSET_TTL_MS = 60 * 60 * 1000;
-const DICEBEAR_LRU_MAX = 400;
-
-let cachedDiceBearIpv4: { ip: string; expiresAt: number } | null = null;
-const dicebearAssetCache = new Map<string, CachedDiceBearAsset>();
-const dicebearInflight = new Map<string, Promise<CachedDiceBearAsset>>();
-const dicebearIpv4Agent = new https.Agent({ keepAlive: true, maxSockets: 24 });
-
-async function resolveDiceBearIpv4(): Promise<string> {
-  const now = Date.now();
-  if (cachedDiceBearIpv4 && cachedDiceBearIpv4.expiresAt > now) {
-    return cachedDiceBearIpv4.ip;
-  }
-  let ips: string[] = [];
-  try {
-    const fastResolver = new dns.promises.Resolver({ timeout: 2000, tries: 2 });
-    fastResolver.setServers(['1.1.1.1', '8.8.8.8']);
-    ips = await fastResolver.resolve4(DICEBEAR_HOST);
-  } catch {
-    ips = await dns.promises.resolve4(DICEBEAR_HOST);
-  }
-  const ip = ips[0];
-  if (!ip) {
-    throw new Error('Unable to resolve IPv4 address for api.dicebear.com');
-  }
-  cachedDiceBearIpv4 = { ip, expiresAt: now + DICEBEAR_IPV4_TTL_MS };
-  return ip;
-}
-
-async function fetchDiceBearOverIpv4(upstreamUrl: string): Promise<CachedDiceBearAsset> {
-  const cached = dicebearAssetCache.get(upstreamUrl);
-  if (cached && Date.now() - cached.cachedAt < DICEBEAR_ASSET_TTL_MS) {
-    dicebearAssetCache.delete(upstreamUrl);
-    dicebearAssetCache.set(upstreamUrl, cached);
-    return cached;
-  }
-  const existing = dicebearInflight.get(upstreamUrl);
-  if (existing) return existing;
-
-  const task = (async (): Promise<CachedDiceBearAsset> => {
-    const ipv4 = await resolveDiceBearIpv4();
-    const lookup: any = (_hostname: string, opts: any, cb: any) => {
-      const callback = typeof opts === 'function' ? opts : cb;
-      if (opts && typeof opts === 'object' && opts.all) {
-        callback(null, [{ address: ipv4, family: 4 }]);
-        return;
-      }
-      callback(null, ipv4, 4);
-    };
-
-    const asset = await new Promise<CachedDiceBearAsset>((resolve, reject) => {
-      const parsed = new URL(upstreamUrl);
-      const req = https.get(
-        upstreamUrl,
-        {
-          headers: {
-            Accept: 'image/svg+xml,image/png,*/*',
-            'User-Agent': 'iWallet-NFT-Studio/1.0',
-          },
-          agent: dicebearIpv4Agent,
-          lookup,
-          timeout: 8000,
-        },
-        (upstreamRes) => {
-          const status = upstreamRes.statusCode || 502;
-          const chunks: Buffer[] = [];
-          upstreamRes.on('data', (c: Buffer) => chunks.push(c));
-          upstreamRes.on('end', () => {
-            if (status < 200 || status >= 300) {
-              reject(new Error(`DiceBear upstream HTTP ${status}`));
-              return;
-            }
-            resolve({
-              buffer: Buffer.concat(chunks),
-              contentType:
-                String(upstreamRes.headers['content-type'] || '').trim() ||
-                (parsed.pathname.endsWith('/png') ? 'image/png' : 'image/svg+xml'),
-              cachedAt: Date.now(),
-            });
-          });
-        }
-      );
-      req.on('timeout', () => {
-        req.destroy(new Error('DiceBear IPv4 upstream timeout'));
-      });
-      req.on('error', reject);
-    });
-
-    dicebearAssetCache.set(upstreamUrl, asset);
-    while (dicebearAssetCache.size > DICEBEAR_LRU_MAX) {
-      const oldest = dicebearAssetCache.keys().next().value;
-      if (!oldest) break;
-      dicebearAssetCache.delete(oldest);
-    }
-    return asset;
-  })();
-
-  dicebearInflight.set(upstreamUrl, task);
-  try {
-    return await task;
-  } finally {
-    dicebearInflight.delete(upstreamUrl);
-  }
-}
 
 /**
  * Minimal Browser Display & Binary Artwork Upload Controller (`GET /api/nft-studio/*`).
@@ -229,10 +123,235 @@ export class NftController {
     }
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     if (file.mimeType === 'image/svg+xml') {
-      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+      );
     }
     res.status(200).send(file.buffer);
+  }
+
+  @Public()
+  @Get('art/expression-presets')
+  async getExpressionPresets(@Query('style') style?: string) {
+    try {
+      return {
+        ok: true,
+        ...buildExpressionPresetsPayload(style),
+      };
+    } catch (err) {
+      this.wrapError(err);
+    }
+  }
+
+  @Public()
+  @Get('art/dicebear-expression-frames/:style')
+  async getAnimatedExpressionFrameManifest(
+    @Param('style') rawStyle: string,
+    @Query('seed') seed?: string,
+    @Query('preset') preset?: string,
+    @Query('frames') rawFrames?: string,
+    @Query('backgroundColor') backgroundColor?: string | string[],
+    @Query('backgroundColorFill') backgroundColorFill?: string
+  ) {
+    const strippedStyle = String(rawStyle || '').replace(/\.svg$/i, '');
+    const cleanStyle = normalizeDiceBearStyle(strippedStyle) || 'avataaars';
+    const cleanSeed = String(seed || 'iwallet-nft').trim() || 'iwallet-nft';
+    const normalizedPreset = normalizeExpressionPreset(preset);
+    const normalizedBg = Array.isArray(backgroundColor)
+      ? backgroundColor.join(',')
+      : backgroundColor || '';
+    const bgFill: DiceBearBackgroundFill =
+      backgroundColorFill === 'radial'
+        ? 'radial'
+        : backgroundColorFill === 'linear'
+          ? 'linear'
+          : 'solid';
+
+    let customFrames: Array<Record<string, string>> | undefined;
+    if (rawFrames && rawFrames.trim()) {
+      try {
+        const parsed = JSON.parse(rawFrames);
+        if (Array.isArray(parsed)) {
+          customFrames = parsed.filter((x) => x && typeof x === 'object');
+        }
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+
+    const frames =
+      !normalizedPreset && (!customFrames || customFrames.length < 2)
+        ? [{ label: 'Idle', weight: 1, params: {} as Record<string, string> }]
+        : resolveExpressionFramesForStyle({
+            style: cleanStyle,
+            preset: normalizedPreset || 'wink_smile',
+            customFrames,
+          });
+
+    return {
+      ok: true,
+      style: cleanStyle,
+      seed: cleanSeed,
+      preset: customFrames?.length ? 'custom' : normalizedPreset || 'idle',
+      frames: frames.map((f, idx) => {
+        const qs = new URLSearchParams();
+        qs.set('seed', cleanSeed);
+        if (normalizedBg) {
+          qs.set('backgroundColor', normalizedBg);
+          qs.set('backgroundColorFill', bgFill);
+        }
+        if (Object.keys(f.params).length > 0) {
+          qs.set('p', JSON.stringify(f.params));
+        }
+        return {
+          index: idx,
+          label: f.label || `Frame ${idx + 1}`,
+          weight: f.weight ?? 1,
+          params: f.params,
+          url: `/api/nft-studio/art/dicebear-frame/${cleanStyle}.svg?${qs.toString()}`,
+        };
+      }),
+    };
+  }
+
+  @Public()
+  @Get('art/dicebear-frame/:style')
+  async serveSingleDiceBearExpressionFrame(
+    @Param('style') rawStyle: string,
+    @Query('seed') seed?: string,
+    @Query('p') rawParams?: string,
+    @Query('backgroundColor') backgroundColor?: string | string[],
+    @Query('backgroundColorFill') backgroundColorFill?: string,
+    @Res() res?: Response
+  ) {
+    const strippedStyle = String(rawStyle || '').replace(/\.svg$/i, '');
+    const cleanStyle = normalizeDiceBearStyle(strippedStyle) || 'avataaars';
+    const normalizedBg = Array.isArray(backgroundColor)
+      ? backgroundColor.join(',')
+      : backgroundColor || undefined;
+    const bgFill: DiceBearBackgroundFill =
+      backgroundColorFill === 'radial'
+        ? 'radial'
+        : backgroundColorFill === 'linear'
+          ? 'linear'
+          : 'solid';
+
+    const safeParams: Record<string, string> = {};
+    if (rawParams && rawParams.trim()) {
+      try {
+        const parsed = JSON.parse(rawParams);
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            const key = String(k || '').trim();
+            const val = String(v || '').trim();
+            if (/^[a-zA-Z0-9_]{2,36}$/.test(key) && /^[a-zA-Z0-9_-]{1,40}$/.test(val)) {
+              safeParams[key] = val;
+            }
+          }
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+
+    const upstreamUrl = buildDiceBearExpressionFrameUrl({
+      style: cleanStyle,
+      seed: seed || 'iwallet-nft',
+      frameParams: safeParams,
+      backgroundColor: normalizedBg,
+      backgroundFill: bgFill,
+    });
+
+    try {
+      const asset = await fetchDiceBearAssetOverIpv4(upstreamUrl);
+      res!.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res!.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res!.setHeader('Access-Control-Allow-Origin', '*');
+      res!.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res!.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+      );
+      res!.status(200).send(asset.buffer);
+    } catch {
+      res!.redirect(302, upstreamUrl);
+    }
+  }
+
+  @Public()
+  @Get('art/dicebear-expression/:style')
+  async renderAnimatedExpressionAvatar(
+    @Param('style') rawStyle: string,
+    @Query('seed') seed?: string,
+    @Query('preset') preset?: string,
+    @Query('frames') rawFrames?: string,
+    @Query('motion') motion?: string,
+    @Query('speed') speed?: string,
+    @Query('backgroundColor') backgroundColor?: string | string[],
+    @Query('backgroundColorFill') backgroundColorFill?: string,
+    @Res() res?: Response
+  ) {
+    const strippedStyle = String(rawStyle || '').replace(/\.svg$/i, '');
+    const cleanStyle = normalizeDiceBearStyle(strippedStyle) || 'avataaars';
+    const normalizedBg = Array.isArray(backgroundColor)
+      ? backgroundColor.join(',')
+      : backgroundColor || undefined;
+    const bgFill: DiceBearBackgroundFill =
+      backgroundColorFill === 'radial'
+        ? 'radial'
+        : backgroundColorFill === 'linear'
+          ? 'linear'
+          : 'solid';
+
+    let customFrames: Array<Record<string, string>> | undefined;
+    if (rawFrames && rawFrames.trim()) {
+      try {
+        const parsed = JSON.parse(rawFrames);
+        if (Array.isArray(parsed)) {
+          customFrames = parsed.filter((x) => x && typeof x === 'object');
+        }
+      } catch {
+        // Ignore malformed custom frames JSON and fall back to preset
+      }
+    }
+
+    try {
+      const rendered = await renderDiceBearExpressionSvg({
+        style: cleanStyle,
+        seed: seed || 'iwallet-nft',
+        preset: preset || 'wink_smile',
+        customFrames,
+        motion: motion || 'still',
+        speed: speed ? Number(speed) : 1,
+        backgroundColor: normalizedBg,
+        backgroundFill: bgFill,
+      });
+
+      res!.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res!.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res!.setHeader('Access-Control-Allow-Origin', '*');
+      res!.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res!.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+      );
+      res!.setHeader('X-Expression-Frames', String(rendered.frameCount));
+      res!.setHeader('X-Expression-Preset', rendered.preset);
+      res!.status(200).send(rendered.svg);
+    } catch {
+      const fallbackUrl = buildDiceBearUrl({
+        style: cleanStyle,
+        seed: seed || 'iwallet-nft',
+        format: 'svg',
+        animated: false,
+        backgroundColor: normalizedBg,
+        backgroundFill: bgFill,
+      });
+      res!.redirect(302, fallbackUrl);
+    }
   }
 
   @Public()
@@ -244,10 +363,13 @@ export class NftController {
     @Query('backgroundColor') backgroundColor?: string | string[],
     @Query('backgroundColorFill') backgroundColorFill?: string,
     @Query('animation') animation?: string,
+    @Query('animationSpeed') animationSpeed?: string,
     @Res() res?: Response
   ) {
     const cleanStyle = normalizeDiceBearStyle(rawStyle) || 'voxel-art';
     const format: DiceBearFormat = rawFormat === 'png' ? 'png' : 'svg';
+    const isAnimated = format === 'svg' && animation !== 'false';
+    const parsedSpeed = animationSpeed ? Number(animationSpeed) : undefined;
     const normalizedBg = Array.isArray(backgroundColor)
       ? backgroundColor.join(',')
       : backgroundColor || undefined;
@@ -255,7 +377,8 @@ export class NftController {
       style: cleanStyle,
       seed: seed || 'iwallet-nft',
       format,
-      animated: animation !== 'false',
+      animated: isAnimated,
+      ...(parsedSpeed && Number.isFinite(parsedSpeed) ? { animationSpeed: parsedSpeed } : {}),
       backgroundColor: normalizedBg,
       backgroundFill:
         backgroundColorFill === 'radial'
@@ -266,9 +389,14 @@ export class NftController {
     });
 
     try {
-      const asset = await fetchDiceBearOverIpv4(upstreamUrl);
+      const asset = await fetchDiceBearAssetOverIpv4(upstreamUrl);
+      const bodyBuffer =
+        isAnimated && asset.contentType.includes('svg')
+          ? Buffer.from(unwrapDiceBearReducedMotionSvg(asset.buffer.toString('utf8')), 'utf8')
+          : asset.buffer;
       res!.setHeader('Content-Type', asset.contentType);
       res!.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res!.setHeader('Access-Control-Allow-Origin', '*');
       res!.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       if (asset.contentType.includes('svg')) {
         res!.setHeader(
@@ -276,7 +404,7 @@ export class NftController {
           "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
         );
       }
-      res!.status(200).send(asset.buffer);
+      res!.status(200).send(bodyBuffer);
     } catch {
       res!.redirect(302, upstreamUrl);
     }

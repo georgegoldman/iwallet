@@ -5,10 +5,18 @@ import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import type { PendingZkIntentClient } from '../lib/zkClient';
 import {
+  DICEBEAR_PALETTES,
   getFallbackNftArtworkUrl,
+  resolveDiceBearDisplayUrl,
+  type DiceBearFormat,
+  type DiceBearStyleSlug,
+  type ExpressionAnimationPresetId,
+  type ExpressionMotionMode,
   type NftArtworkSelection,
+  type UploadedArtAssetClient,
 } from '../lib/dicebearCatalog';
 import NftArtStudioCard from './NftArtStudioCard';
+import NftAvatarDeckModal from './NftAvatarDeckModal';
 import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
 
 type StudioSubTab = 'kiosk' | 'marketplace' | 'launch' | 'pulse';
@@ -153,14 +161,28 @@ export default function NftKioskStudioPanel({
     { name: 'score', type: 'u64', defaultValue: '100' },
   ]);
 
-  // Mint builder state
+  // Mint builder state (Contract Studio)
   const [mintCollectionRef, setMintCollectionRef] = useState('');
   const [mintName, setMintName] = useState('');
+  const [mintDescription, setMintDescription] = useState('');
   const [mintTier, setMintTier] = useState('Rare');
   const [mintTraits, setMintTraits] = useState('rarity=Rare, edition=Genesis');
   const [mintQty, setMintQty] = useState('1');
   const [mintLock, setMintLock] = useState(true);
   const [mintRecipient, setMintRecipient] = useState('');
+
+  // Community Launchpad inline per-collection customizer state (any user minting from any launched collection)
+  const [launchpadMintCollId, setLaunchpadMintCollId] = useState<string | null>(null);
+  const [launchpadMintName, setLaunchpadMintName] = useState('');
+  const [launchpadMintDesc, setLaunchpadMintDesc] = useState('');
+  const [launchpadMintTier, setLaunchpadMintTier] = useState('Standard');
+  const [launchpadMintTraits, setLaunchpadMintTraits] = useState('');
+  const [launchpadMintQty, setLaunchpadMintQty] = useState('1');
+  const [launchpadMintLock, setLaunchpadMintLock] = useState(true);
+  const [launchpadCustomArtMode, setLaunchpadCustomArtMode] = useState<'collection' | 'custom'>('collection');
+  const [launchpadArtworkSelection, setLaunchpadArtworkSelection] = useState<NftArtworkSelection | null>(null);
+  const [launchpadDeckCollection, setLaunchpadDeckCollection] = useState<any | null>(null);
+  const [launchpadCollectionUnitPicks, setLaunchpadCollectionUnitPicks] = useState<Array<string | null>>([]);
 
   // DiceBear Studio & Custom Collection Artwork Selection
   const [artworkSelection, setArtworkSelection] = useState<NftArtworkSelection | null>(null);
@@ -245,26 +267,50 @@ export default function NftKioskStudioPanel({
   }, [loadTemplates]);
 
   useEffect(() => {
-    if (subTab === 'kiosk' || subTab === 'launch') {
+    if (subTab === 'kiosk') {
       void loadPortfolio();
+    } else if (subTab === 'launch') {
+      void loadPortfolio();
+      void loadMarketplace();
     } else if (subTab === 'marketplace') {
+      void loadPortfolio();
       void loadMarketplace(searchQuery);
     }
   }, [subTab, loadPortfolio, loadMarketplace, searchQuery]);
 
-  const buildArtworkSpecClause = () => {
-    if (!artworkSelection) return '';
-    if (artworkSelection.mode === 'upload' && artworkSelection.uploadedAssets.length > 0) {
-      return `customImageUrls=${JSON.stringify(artworkSelection.uploadedAssets.map((a) => a.url))}`;
+  const buildArtworkSpecClause = (selection: NftArtworkSelection | null = artworkSelection) => {
+    if (!selection) return '';
+    if (selection.mode === 'upload' && selection.uploadedAssets.length > 0) {
+      const pickedUrls =
+        selection.selectedCustomImageUrls && selection.selectedCustomImageUrls.length > 0
+          ? selection.selectedCustomImageUrls
+          : selection.uploadedAssets.map((a) => a.url);
+      return `customImageUrls=${JSON.stringify(pickedUrls)}`;
     }
-    return [
-      `dicebearStyle="${artworkSelection.dicebearStyle}"`,
-      `dicebearSeedPrefix="${artworkSelection.dicebearSeedPrefix}"`,
-      `dicebearPaletteId="${artworkSelection.dicebearPaletteId}"`,
-      `dicebearBackground="${artworkSelection.dicebearBackground}"`,
-      `dicebearFormat="${artworkSelection.dicebearFormat}"`,
-      `dicebearAnimated=${artworkSelection.dicebearAnimated}`,
-    ].join(', ');
+    const parts = [
+      `dicebearStyle="${selection.dicebearStyle}"`,
+      `dicebearSeedPrefix="${selection.dicebearSeedPrefix}"`,
+      `dicebearPaletteId="${selection.dicebearPaletteId}"`,
+      `dicebearBackground="${selection.dicebearBackground}"`,
+      `dicebearFormat="${selection.dicebearFormat}"`,
+      `dicebearAnimated=${selection.dicebearAnimated}`,
+    ];
+    if (selection.dicebearEditionSeeds && selection.dicebearEditionSeeds.length > 0) {
+      parts.push(`dicebearEditionSeeds=${JSON.stringify(selection.dicebearEditionSeeds)}`);
+    }
+    if (selection.expressionPreset) {
+      parts.push(`expressionPreset="${selection.expressionPreset}"`);
+    }
+    if (selection.expressionMotion) {
+      parts.push(`expressionMotion="${selection.expressionMotion}"`);
+    }
+    if (typeof selection.expressionSpeed === 'number') {
+      parts.push(`expressionSpeed=${selection.expressionSpeed}`);
+    }
+    if (selection.expressionCustomFrames && selection.expressionCustomFrames.length >= 2) {
+      parts.push(`expressionCustomFrames=${JSON.stringify(selection.expressionCustomFrames)}`);
+    }
+    return parts.join(', ');
   };
 
   const buildContractSpecText = () => {
@@ -359,8 +405,8 @@ export default function NftKioskStudioPanel({
           {(
             [
               { id: 'kiosk', label: '🏛️ My Kiosk' },
-              { id: 'marketplace', label: '🛒 Marketplace' },
-              { id: 'launch', label: '🚀 Contract Studio' },
+              { id: 'marketplace', label: '🚀 Launchpad & Market' },
+              { id: 'launch', label: '🛠️ Contract Studio' },
               { id: 'pulse', label: '📊 Market Pulse' },
             ] as const
           ).map((t) => (
@@ -472,6 +518,113 @@ export default function NftKioskStudioPanel({
             </div>
           </div>
 
+          {/* My Launched Collections Management Strip */}
+          {Array.isArray(portfolio?.collections) && portfolio.collections.length > 0 && (
+            <div
+              style={{
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                borderRadius: 12,
+                padding: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: '#e2e8f0' }}>
+                  My Launched Collections ({portfolio.collections.length})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('launch')}
+                  style={smallBtnStyle('rgba(168,85,247,0.16)', 'rgba(168,85,247,0.42)', '#e9d5ff')}
+                >
+                  + Launch Another
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {portfolio.collections.map((c: any) => (
+                  <div
+                    key={c.collection_id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      padding: '7px 9px',
+                      borderRadius: 9,
+                      background: 'rgba(5,7,12,0.55)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <img
+                        src={
+                          c.image_url && !String(c.image_url).includes('iwallet.sui/nft/')
+                            ? resolveDiceBearDisplayUrl(c.image_url)
+                            : getFallbackNftArtworkUrl(c.name, c.template_kind)
+                        }
+                        alt={c.name}
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 7,
+                          objectFit: 'cover',
+                          border: '1px solid rgba(168,85,247,0.35)',
+                        }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 11.5, fontWeight: 800, color: '#fff' }}>
+                          {c.name} <span style={{ color: '#94a3b8', fontWeight: 600 }}>({c.symbol})</span>
+                        </div>
+                        <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.6)' }}>
+                          Minted: {c.minted_count}
+                          {c.max_supply > 0 ? ` / ${c.max_supply}` : ' · Open'} · Public Mint:{' '}
+                          {c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'} · Proceeds:{' '}
+                          <strong style={{ color: '#6ee7b7' }}>{c.royaltyBalanceSui ?? 0} SUI</strong>
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatchToAgent(
+                            `Update my NFT collection "${c.name}" (${c.collection_id}) to ${
+                              c.mint_paused ? 'resume public minting (mintPaused=false)' : 'pause public minting (mintPaused=true)'
+                            }`
+                          )
+                        }
+                        style={smallBtnStyle(
+                          c.mint_paused ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)',
+                          c.mint_paused ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.38)',
+                          c.mint_paused ? '#6ee7b7' : '#fcd34d'
+                        )}
+                      >
+                        {c.mint_paused ? '▶ Resume Public Mint' : '⏸ Pause Public Mint'}
+                      </button>
+                      {(c.royaltyBalanceSui ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchToAgent(
+                              `Withdraw creator mint proceeds and royalties from my collection "${c.name}" (${c.collection_id})`
+                            )
+                          }
+                          style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7')}
+                        >
+                          💰 Withdraw {c.royaltyBalanceSui} SUI
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Owned NFTs List */}
           {Array.isArray(portfolio?.nfts) && portfolio.nfts.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -511,7 +664,7 @@ export default function NftKioskStudioPanel({
                           <img
                             src={
                               nft.image_url && !String(nft.image_url).includes('iwallet.sui/nft/')
-                                ? nft.image_url
+                                ? resolveDiceBearDisplayUrl(nft.image_url)
                                 : getFallbackNftArtworkUrl(nft.name, kind)
                             }
                             alt={nft.name}
@@ -553,9 +706,35 @@ export default function NftKioskStudioPanel({
                               {templateLabel(kind)}
                             </span>
                           </div>
-                          <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.52)', marginTop: 3 }}>
-                            ID: {shortHex(nft.nft_id)} · Edition #{nft.edition} · Tier: {nft.tier} · Type:{' '}
-                            <code style={{ color: '#cbd5e1' }}>{String(nft.nft_type || '').split('::').slice(1).join('::')}</code>
+                          <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.52)', marginTop: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                            <span>
+                              ID:{' '}
+                              <a
+                                href={nft.suiscanUrl || `https://suiscan.xyz/testnet/object/${nft.nft_id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: '#93c5fd', textDecoration: 'underline' }}
+                              >
+                                {shortHex(nft.nft_id)} ↗
+                              </a>
+                            </span>
+                            <span>· Edition #{nft.edition} · Tier: {nft.tier}</span>
+                            {nft.nft_type ? (
+                              <span>
+                                · Collection:{' '}
+                                <a
+                                  href={
+                                    nft.collectionSuiscanUrl ||
+                                    `https://suiscan.xyz/testnet/collection/${encodeURIComponent(String(nft.nft_type))}`
+                                  }
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#c4b5fd', textDecoration: 'underline' }}
+                                >
+                                  <code>{String(nft.nft_type).split('::').slice(1).join('::')}</code> ↗
+                                </a>
+                              </span>
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -820,99 +999,543 @@ export default function NftKioskStudioPanel({
         </div>
       )}
 
-      {/* TAB 2: MARKETPLACE */}
+      {/* TAB 2: COMMUNITY LAUNCHPAD & SECONDARY MARKETPLACE */}
       {subTab === 'marketplace' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto' }}>
           <input
             style={inputStyle}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search active Sui Kiosk listings by name, collection, tier, or trait…"
+            placeholder="Search launched collections (by name, symbol, creator @handle) or Kiosk listings…"
           />
-          {Array.isArray(marketplace?.listings) && marketplace.listings.length > 0 ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
-              {marketplace.listings.map((item: any) => (
-                <div
-                  key={item.nft_id}
-                  style={{
-                    background: 'rgba(255,255,255,0.03)',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    borderRadius: 12,
-                    padding: 10,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div
-                    style={{
-                      position: 'relative',
-                      width: '100%',
-                      aspectRatio: '1 / 1',
-                      borderRadius: 10,
-                      overflow: 'hidden',
-                      border: '1px solid rgba(168,85,247,0.28)',
-                      background: 'rgba(9,13,24,0.85)',
-                    }}
-                  >
-                    <img
-                      src={
-                        item.image_url && !String(item.image_url).includes('iwallet.sui/nft/')
-                          ? item.image_url
-                          : getFallbackNftArtworkUrl(item.name, item.template_kind)
-                      }
-                      alt={item.name}
-                      onError={(e) => {
-                        const target = e.currentTarget;
-                        const fallback = getFallbackNftArtworkUrl(item.name, item.template_kind);
-                        if (target.src !== fallback) target.src = fallback;
-                      }}
-                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                    />
-                    <span
+
+          {/* SECTION 1: COMMUNITY LAUNCHPAD — MINT & CUSTOMIZE FROM ANY USER'S COLLECTION */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 800, color: '#f3e8ff' }}>
+                  🚀 Community NFT Launchpad ({marketplace?.collections?.length ?? 0})
+                </div>
+                <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.58)' }}>
+                  Mint from collections launched by any iWallet user and customize name, traits, tier &amp; artwork to your taste.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubTab('launch')}
+                style={smallBtnStyle('rgba(168,85,247,0.2)', 'rgba(168,85,247,0.48)', '#f3e8ff')}
+              >
+                + Launch Your Collection
+              </button>
+            </div>
+
+            {Array.isArray(marketplace?.collections) && marketplace.collections.length > 0 ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 10 }}>
+                {marketplace.collections.map((c: any) => {
+                  const isMine =
+                    Boolean(portfolio?.identityId) &&
+                    String(c.creator_identity_id || '').toLowerCase() ===
+                      String(portfolio.identityId).toLowerCase();
+                  const isCustomizerOpen = launchpadMintCollId === c.collection_id;
+                  const canMint = isMine || Boolean(c.publicMintOpen);
+                  const qtyNum = Math.max(1, Math.min(10, Number(launchpadMintQty || 1)));
+                  const totalCostSui = isMine ? 0 : Number(((c.mintPriceSui || 0) * qtyNum).toFixed(6));
+
+                  return (
+                    <div
+                      key={c.collection_id}
                       style={{
-                        position: 'absolute',
-                        top: 6,
-                        left: 6,
-                        fontSize: 9,
-                        fontWeight: 700,
-                        padding: '2px 7px',
-                        borderRadius: 999,
-                        background: 'rgba(9,13,24,0.82)',
-                        border: '1px solid rgba(56,189,248,0.4)',
-                        color: '#bae6fd',
-                        backdropFilter: 'blur(6px)',
+                        background: 'rgba(255,255,255,0.03)',
+                        border: isCustomizerOpen
+                          ? '1px solid rgba(168,85,247,0.55)'
+                          : '1px solid rgba(255,255,255,0.1)',
+                        borderRadius: 12,
+                        padding: 11,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        gridColumn: isCustomizerOpen ? '1 / -1' : undefined,
                       }}
                     >
-                      {templateLabel(item.template_kind)}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12, fontWeight: 800, color: '#fff' }}>{item.name}</div>
-                  <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.58)' }}>
-                    {item.collectionName} · Royalty {item.royaltyPct}%
-                  </div>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: '#6ee7b7' }}>
-                    {item.priceSui} SUI {item.priceUsd > 0 ? <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.5)' }}>(~${item.priceUsd})</span> : null}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      dispatchToAgent(
-                        `Buy listed Kiosk NFT "${item.name}" (${item.nft_id}) for ${item.priceSui} SUI`
-                      )
-                    }
-                    style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7')}
+                      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                        <div
+                          style={{
+                            position: 'relative',
+                            width: 68,
+                            height: 68,
+                            borderRadius: 11,
+                            overflow: 'hidden',
+                            flexShrink: 0,
+                            border: '1px solid rgba(168,85,247,0.34)',
+                            background: 'rgba(9,13,24,0.85)',
+                          }}
+                        >
+                          <img
+                            src={
+                              c.image_url && !String(c.image_url).includes('iwallet.sui/nft/')
+                                ? resolveDiceBearDisplayUrl(c.image_url)
+                                : getFallbackNftArtworkUrl(c.name, c.templateKind || c.template_kind)
+                            }
+                            alt={c.name}
+                            onError={(e) => {
+                              const target = e.currentTarget;
+                              const fallback = getFallbackNftArtworkUrl(c.name, c.templateKind || c.template_kind);
+                              if (target.src !== fallback) target.src = fallback;
+                            }}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12.5, fontWeight: 800, color: '#fff' }}>{c.name}</span>
+                            <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700 }}>${c.symbol}</span>
+                            <span
+                              style={{
+                                fontSize: 9,
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: 999,
+                                background: c.soldOut
+                                  ? 'rgba(239,68,68,0.16)'
+                                  : c.mint_paused
+                                    ? 'rgba(245,158,11,0.16)'
+                                    : 'rgba(16,185,129,0.16)',
+                                color: c.soldOut ? '#fca5a5' : c.mint_paused ? '#fcd34d' : '#6ee7b7',
+                                border: `1px solid ${
+                                  c.soldOut
+                                    ? 'rgba(239,68,68,0.4)'
+                                    : c.mint_paused
+                                      ? 'rgba(245,158,11,0.4)'
+                                      : 'rgba(16,185,129,0.4)'
+                                }`,
+                              }}
+                            >
+                              {c.soldOut ? 'Sold Out' : c.mint_paused ? 'Paused' : 'Open Mint'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.6)', marginTop: 2, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <span>{templateLabel(c.templateKind || c.template_kind)}</span>
+                            <span>
+                              · by{' '}
+                              <strong style={{ color: isMine ? '#c4b5fd' : '#7dd3fc' }}>
+                                {isMine ? 'You' : c.creatorHandle || shortHex(c.creator_identity_id)}
+                              </strong>
+                            </span>
+                            {c.collectionSuiscanUrl && (
+                              <a
+                                href={c.collectionSuiscanUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: '#93c5fd', textDecoration: 'underline' }}
+                              >
+                                Suiscan ↗
+                              </a>
+                            )}
+                          </div>
+                          {c.description && (
+                            <div
+                              style={{
+                                fontSize: 10,
+                                color: 'rgba(255,255,255,0.55)',
+                                marginTop: 3,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                              }}
+                            >
+                              {c.description}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                          fontSize: 10.5,
+                          color: '#cbd5e1',
+                          padding: '6px 8px',
+                          borderRadius: 8,
+                          background: 'rgba(5,7,12,0.55)',
+                        }}
+                      >
+                        <span>
+                          Mint:{' '}
+                          <strong style={{ color: '#6ee7b7' }}>
+                            {isMine
+                              ? 'Free (Creator)'
+                              : c.mintPriceSui > 0
+                                ? `${c.mintPriceSui} SUI`
+                                : 'Free'}
+                          </strong>
+                        </span>
+                        <span>
+                          Supply:{' '}
+                          <strong>
+                            {c.minted_count}
+                            {c.max_supply > 0 ? ` / ${c.max_supply}` : ' (Open)'}
+                          </strong>
+                        </span>
+                        <span>Royalty: {c.royaltyPct}%</span>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isCustomizerOpen) {
+                              setLaunchpadMintCollId(c.collection_id);
+                              setLaunchpadMintName(`${c.name} #${Number(c.minted_count || 0) + 1}`);
+                              setLaunchpadMintDesc(c.description || `${c.name} collectible`);
+                              setLaunchpadMintTier('Standard');
+                              setLaunchpadMintTraits('');
+                              setLaunchpadMintQty('1');
+                              setLaunchpadMintLock(c.lock_in_kiosk_default !== false);
+                              setLaunchpadCustomArtMode('collection');
+                              setLaunchpadArtworkSelection(null);
+                              setLaunchpadCollectionUnitPicks([]);
+                            }
+                            setLaunchpadDeckCollection(c);
+                          }}
+                          style={{
+                            ...smallBtnStyle(
+                              'rgba(56,189,248,0.16)',
+                              'rgba(56,189,248,0.46)',
+                              '#bae6fd'
+                            ),
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          👁 View Avatars
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canMint}
+                          onClick={() => {
+                            if (isCustomizerOpen) {
+                              setLaunchpadMintCollId(null);
+                              setLaunchpadCollectionUnitPicks([]);
+                              return;
+                            }
+                            setLaunchpadMintCollId(c.collection_id);
+                            setLaunchpadMintName(`${c.name} #${Number(c.minted_count || 0) + 1}`);
+                            setLaunchpadMintDesc(c.description || `${c.name} collectible`);
+                            setLaunchpadMintTier('Standard');
+                            setLaunchpadMintTraits('');
+                            setLaunchpadMintQty('1');
+                            setLaunchpadMintLock(c.lock_in_kiosk_default !== false);
+                            setLaunchpadCustomArtMode('collection');
+                            setLaunchpadArtworkSelection(null);
+                            setLaunchpadCollectionUnitPicks([]);
+                          }}
+                          style={{
+                            ...smallBtnStyle(
+                              canMint ? 'rgba(168,85,247,0.22)' : 'rgba(255,255,255,0.04)',
+                              canMint ? 'rgba(168,85,247,0.52)' : 'rgba(255,255,255,0.1)',
+                              canMint ? '#f3e8ff' : '#64748b'
+                            ),
+                            opacity: canMint ? 1 : 0.6,
+                            cursor: canMint ? 'pointer' : 'not-allowed',
+                            flex: 1,
+                          }}
+                        >
+                          {isCustomizerOpen
+                            ? '▲ Close Customizer'
+                            : c.soldOut
+                              ? 'Sold Out'
+                              : !canMint
+                                ? 'Mint Paused'
+                                : '✨ Customize & Mint'}
+                        </button>
+                      </div>
+
+                      {/* Inline Per-Collection Customizer */}
+                      {isCustomizerOpen && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            paddingTop: 8,
+                            borderTop: '1px solid rgba(168,85,247,0.28)',
+                          }}
+                        >
+                          <div style={{ fontSize: 11, fontWeight: 800, color: '#e9d5ff' }}>
+                            Customize your NFT from &ldquo;{c.name}&rdquo;
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+                            <input
+                              style={inputStyle}
+                              value={launchpadMintName}
+                              onChange={(e) => setLaunchpadMintName(e.target.value)}
+                              placeholder="Custom NFT Name"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={launchpadMintTier}
+                              onChange={(e) => setLaunchpadMintTier(e.target.value)}
+                              placeholder="Tier / Rarity (e.g. Rare, VIP)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={launchpadMintTraits}
+                              onChange={(e) => setLaunchpadMintTraits(e.target.value)}
+                              placeholder="Custom Traits (e.g. vibe=Cyber, power=99)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={launchpadMintQty}
+                              onChange={(e) => setLaunchpadMintQty(e.target.value)}
+                              placeholder="Quantity (1-10)"
+                            />
+                          </div>
+                          <input
+                            style={inputStyle}
+                            value={launchpadMintDesc}
+                            onChange={(e) => setLaunchpadMintDesc(e.target.value)}
+                            placeholder="Custom NFT Description"
+                          />
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 10.5, fontWeight: 700, color: '#cbd5e1' }}>Artwork:</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLaunchpadCustomArtMode('collection');
+                                setLaunchpadArtworkSelection(null);
+                              }}
+                              style={smallBtnStyle(
+                                launchpadCustomArtMode === 'collection' ? 'rgba(168,85,247,0.26)' : 'rgba(255,255,255,0.05)',
+                                launchpadCustomArtMode === 'collection' ? 'rgba(168,85,247,0.55)' : 'rgba(255,255,255,0.12)',
+                                launchpadCustomArtMode === 'collection' ? '#f3e8ff' : '#cbd5e1'
+                              )}
+                            >
+                              Use Collection Style
+                            </button>
+                            {launchpadCustomArtMode === 'collection' && (
+                              <button
+                                type="button"
+                                onClick={() => setLaunchpadDeckCollection(c)}
+                                style={smallBtnStyle(
+                                  launchpadCollectionUnitPicks.filter(Boolean).length > 0
+                                    ? 'rgba(16,185,129,0.24)'
+                                    : 'rgba(56,189,248,0.18)',
+                                  launchpadCollectionUnitPicks.filter(Boolean).length > 0
+                                    ? 'rgba(52,211,153,0.55)'
+                                    : 'rgba(56,189,248,0.5)',
+                                  launchpadCollectionUnitPicks.filter(Boolean).length > 0
+                                    ? '#a7f3d0'
+                                    : '#bae6fd'
+                                )}
+                              >
+                                👁{' '}
+                                {launchpadCollectionUnitPicks.slice(0, qtyNum).filter(Boolean).length > 0
+                                  ? `Picked ${launchpadCollectionUnitPicks.slice(0, qtyNum).filter(Boolean).length}/${qtyNum} Unit Avatars (Edit)`
+                                  : `Pick Specific Avatars (${qtyNum} Unit${qtyNum > 1 ? 's' : ''})`}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setLaunchpadCustomArtMode('custom')}
+                              style={smallBtnStyle(
+                                launchpadCustomArtMode === 'custom' ? 'rgba(56,189,248,0.24)' : 'rgba(255,255,255,0.05)',
+                                launchpadCustomArtMode === 'custom' ? 'rgba(56,189,248,0.52)' : 'rgba(255,255,255,0.12)',
+                                launchpadCustomArtMode === 'custom' ? '#bae6fd' : '#cbd5e1'
+                              )}
+                            >
+                              ✦ Customize My Artwork / Upload
+                            </button>
+                          </div>
+
+                          {launchpadCustomArtMode === 'custom' && (
+                            <NftArtStudioCard
+                              variant="embedded"
+                              templateKind={(c.templateKind || c.template_kind || 'collectible_pfp') as TemplateKind}
+                              collectionName={launchpadMintName || c.name}
+                              mintQuantity={qtyNum}
+                              onMintQuantityChange={(q) => setLaunchpadMintQty(String(q))}
+                              headerContextLabel={`Minting ${qtyNum}x from ${c.name}`}
+                              onSelectionChange={setLaunchpadArtworkSelection}
+                            />
+                          )}
+
+                          {c.transferable !== false && (
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, color: '#cbd5e1' }}>
+                              <input
+                                type="checkbox"
+                                checked={launchpadMintLock}
+                                onChange={(e) => setLaunchpadMintLock(e.target.checked)}
+                              />
+                              Lock minted NFT directly in my Sui Kiosk
+                            </label>
+                          )}
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              flexWrap: 'wrap',
+                              paddingTop: 4,
+                            }}
+                          >
+                            <span style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                              Total mint payment:{' '}
+                              <strong style={{ color: '#6ee7b7' }}>
+                                {totalCostSui > 0 ? `${totalCostSui} SUI (from your iWallet)` : 'Free'}
+                              </strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const collPicks = launchpadCollectionUnitPicks
+                                  .slice(0, qtyNum)
+                                  .filter((v): v is string => Boolean(v && v.trim()));
+                                const collArtSpec = c.artworkSpec || {};
+                                const collPickClause =
+                                  collPicks.length > 0
+                                    ? collArtSpec.source === 'uploaded' ||
+                                      collPicks.every((u) => /^https?:\/\//i.test(u))
+                                      ? `customImageUrls=${JSON.stringify(collPicks)}`
+                                      : `dicebearEditionSeeds=${JSON.stringify(collPicks)}`
+                                    : '';
+                                const artClause =
+                                  launchpadCustomArtMode === 'custom'
+                                    ? buildArtworkSpecClause(launchpadArtworkSelection)
+                                    : collPickClause;
+                                const descClause = launchpadMintDesc.trim()
+                                  ? `, description="${launchpadMintDesc.trim()}"`
+                                  : '';
+                                const traitClause = launchpadMintTraits.trim()
+                                  ? `, traits (${launchpadMintTraits.trim()})`
+                                  : '';
+                                const custodyClause =
+                                  c.transferable === false
+                                    ? 'as a soulbound NFT to my wallet'
+                                    : launchpadMintLock
+                                      ? 'locked directly in my Sui Kiosk'
+                                      : 'placed in my Sui Kiosk';
+                                dispatchToAgent(
+                                  `Mint ${qtyNum} NFT "${launchpadMintName.trim() || c.name}" from collection "${c.name}" (${c.collection_id}) with tier="${launchpadMintTier.trim() || 'Standard'}"${descClause}${traitClause}${
+                                    artClause ? `, ${artClause}` : ''
+                                  }, ${custodyClause}`
+                                );
+                              }}
+                              style={smallBtnStyle('rgba(16,185,129,0.22)', 'rgba(16,185,129,0.52)', '#6ee7b7')}
+                            >
+                              ✨ Mint Customized NFT (MCP) →
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ textAlign: 'center', padding: 18, fontSize: 11.5, color: 'rgba(255,255,255,0.55)', background: 'rgba(255,255,255,0.02)', borderRadius: 10 }}>
+                No launched collections match yet. Open <strong>Contract Studio</strong> to launch the first customizable NFT collection on iWallet!
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 2: SECONDARY KIOSK MARKETPLACE LISTINGS */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 800, color: '#e2e8f0' }}>
+              🏷️ Secondary Kiosk Listings ({marketplace?.listings?.length ?? 0})
+            </div>
+            {Array.isArray(marketplace?.listings) && marketplace.listings.length > 0 ? (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+                {marketplace.listings.map((item: any) => (
+                  <div
+                    key={item.nft_id}
+                    style={{
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      borderRadius: 12,
+                      padding: 10,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
                   >
-                    ⚡ Buy via ZK Agent (MCP)
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div style={{ textAlign: 'center', padding: 24, fontSize: 11.5, color: 'rgba(255,255,255,0.55)' }}>
-              No active Kiosk listings yet. List any transferable NFT from your Kiosk via the AI agent!
-            </div>
-          )}
+                    <div
+                      style={{
+                        position: 'relative',
+                        width: '100%',
+                        aspectRatio: '1 / 1',
+                        borderRadius: 10,
+                        overflow: 'hidden',
+                        border: '1px solid rgba(168,85,247,0.28)',
+                        background: 'rgba(9,13,24,0.85)',
+                      }}
+                    >
+                      <img
+                        src={
+                          item.image_url && !String(item.image_url).includes('iwallet.sui/nft/')
+                            ? resolveDiceBearDisplayUrl(item.image_url)
+                            : getFallbackNftArtworkUrl(item.name, item.template_kind)
+                        }
+                        alt={item.name}
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          const fallback = getFallbackNftArtworkUrl(item.name, item.template_kind);
+                          if (target.src !== fallback) target.src = fallback;
+                        }}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 6,
+                          left: 6,
+                          fontSize: 9,
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          background: 'rgba(9,13,24,0.82)',
+                          border: '1px solid rgba(56,189,248,0.4)',
+                          color: '#bae6fd',
+                          backdropFilter: 'blur(6px)',
+                        }}
+                      >
+                        {templateLabel(item.template_kind)}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: '#fff' }}>{item.name}</div>
+                    <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.58)' }}>
+                      {item.collectionName} · Royalty {item.royaltyPct}%
+                    </div>
+                    <div style={{ fontSize: 13, fontWeight: 800, color: '#6ee7b7' }}>
+                      {item.priceSui} SUI {item.priceUsd > 0 ? <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.5)' }}>(~${item.priceUsd})</span> : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatchToAgent(
+                          `Buy listed Kiosk NFT "${item.name}" (${item.nft_id}) for ${item.priceSui} SUI`
+                        )
+                      }
+                      style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7')}
+                    >
+                      ⚡ Buy via ZK Agent (MCP)
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ textAlign: 'center', padding: 16, fontSize: 11, color: 'rgba(255,255,255,0.5)', background: 'rgba(255,255,255,0.02)', borderRadius: 10 }}>
+                No secondary Kiosk listings yet. List any minted NFT from <strong>My Kiosk</strong> to trade it here!
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1102,11 +1725,14 @@ export default function NftKioskStudioPanel({
             </div>
           </div>
 
-          {/* 2. Agentic DiceBear v9.x Artwork Studio & Custom Collection Uploader */}
+          {/* 2. Agentic DiceBear v11.x Artwork Studio & Custom Collection Uploader */}
           <NftArtStudioCard
             variant="embedded"
             templateKind={templateKind}
             collectionName={collName}
+            mintQuantity={Math.max(1, Math.min(10, Math.floor(Number(mintQty) || 1)))}
+            onMintQuantityChange={(q) => setMintQty(String(q))}
+            headerContextLabel={collName.trim() ? `Collection · ${collName.trim()}` : 'Contract & Mint Studio'}
             onSelectionChange={setArtworkSelection}
           />
 
@@ -1129,20 +1755,75 @@ export default function NftKioskStudioPanel({
               {artworkSelection && (
                 <span style={{ fontSize: 10, color: '#c4b5fd', fontFamily: 'monospace' }}>
                   {artworkSelection.mode === 'upload' && artworkSelection.uploadedAssets.length > 0
-                    ? `⬆ ${artworkSelection.uploadedAssets.length} custom image(s) linked`
+                    ? `⬆ ${artworkSelection.uploadedAssets.length} custom image(s) linked${
+                        artworkSelection.selectedCustomImageUrls?.length
+                          ? ` · ✓ ${artworkSelection.selectedCustomImageUrls.length} Unit Pick(s)`
+                          : ''
+                      }`
                     : `✦ DiceBear 11.x: ${artworkSelection.dicebearStyle} (${artworkSelection.dicebearFormat.toUpperCase()}${
-                        artworkSelection.dicebearAnimated ? ' · ⚡ Animated' : ''
+                        artworkSelection.expressionCustomFrames?.length
+                          ? ' · 🎭 Custom Face FX'
+                          : artworkSelection.expressionPreset
+                            ? ` · 🎭 ${artworkSelection.expressionPreset}`
+                            : artworkSelection.dicebearAnimated
+                              ? ' · ⚡ Animated'
+                              : ''
+                      }${
+                        artworkSelection.dicebearEditionSeeds?.length
+                          ? ` · ✓ ${artworkSelection.dicebearEditionSeeds.length} Unit Pick(s)`
+                          : ''
                       })`}
                 </span>
               )}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <input style={inputStyle} value={mintCollectionRef} onChange={(e) => setMintCollectionRef(e.target.value)} placeholder="Collection name, symbol, or 0x ID" />
-              <input style={inputStyle} value={mintName} onChange={(e) => setMintName(e.target.value)} placeholder="NFT Name (e.g. VIP Ticket #1)" />
+              <select
+                style={inputStyle}
+                value={mintCollectionRef}
+                onChange={(e) => setMintCollectionRef(e.target.value)}
+              >
+                <option value="">-- Choose Any Launched Collection --</option>
+                {Array.isArray(portfolio?.collections) && portfolio.collections.length > 0 && (
+                  <optgroup label="My Launched Collections">
+                    {portfolio.collections.map((c: any) => (
+                      <option key={`mine-${c.collection_id}`} value={c.collection_id}>
+                        {c.name} ({c.symbol}) · Free (Creator)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {Array.isArray(marketplace?.collections) &&
+                  marketplace.collections.some(
+                    (c: any) =>
+                      !portfolio?.identityId ||
+                      String(c.creator_identity_id || '').toLowerCase() !==
+                        String(portfolio.identityId).toLowerCase()
+                  ) && (
+                    <optgroup label="Community Launchpad (Public Mint)">
+                      {marketplace.collections
+                        .filter(
+                          (c: any) =>
+                            c.publicMintOpen &&
+                            (!portfolio?.identityId ||
+                              String(c.creator_identity_id || '').toLowerCase() !==
+                                String(portfolio.identityId).toLowerCase())
+                        )
+                        .map((c: any) => (
+                          <option key={`pub-${c.collection_id}`} value={c.collection_id}>
+                            {c.name} ({c.symbol}) by {c.creatorHandle || shortHex(c.creator_identity_id)} ·{' '}
+                            {c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'}
+                          </option>
+                        ))}
+                    </optgroup>
+                  )}
+              </select>
+              <input style={inputStyle} value={mintCollectionRef} onChange={(e) => setMintCollectionRef(e.target.value)} placeholder="Or type collection name, symbol, or 0x ID" />
+              <input style={inputStyle} value={mintName} onChange={(e) => setMintName(e.target.value)} placeholder="Custom NFT Name (e.g. VIP Ticket #1)" />
               <input style={inputStyle} value={mintTier} onChange={(e) => setMintTier(e.target.value)} placeholder="Tier / Rarity" />
               <input style={inputStyle} value={mintQty} onChange={(e) => setMintQty(e.target.value)} placeholder="Quantity (1-10)" />
+              <input style={inputStyle} value={mintDescription} onChange={(e) => setMintDescription(e.target.value)} placeholder="Custom Description (optional)" />
             </div>
-            <input style={inputStyle} value={mintTraits} onChange={(e) => setMintTraits(e.target.value)} placeholder="Traits (key=value, key2=value2)" />
+            <input style={inputStyle} value={mintTraits} onChange={(e) => setMintTraits(e.target.value)} placeholder="Custom Traits (key=value, key2=value2)" />
             <input style={inputStyle} value={mintRecipient} onChange={(e) => setMintRecipient(e.target.value)} placeholder="Optional recipient @user / .iwallet.sui / 0x..." />
             <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: '#cbd5e1' }}>
               <input type="checkbox" checked={mintLock} onChange={(e) => setMintLock(e.target.checked)} />
@@ -1152,10 +1833,11 @@ export default function NftKioskStudioPanel({
               type="button"
               onClick={() => {
                 const artClause = buildArtworkSpecClause();
+                const descClause = mintDescription.trim() ? `, description="${mintDescription.trim()}"` : '';
                 dispatchToAgent(
                   `Mint ${mintQty || 1} NFT "${mintName.trim() || 'Genesis Edition'}"${
                     mintCollectionRef.trim() ? ` from collection "${mintCollectionRef.trim()}"` : ''
-                  } with tier="${mintTier}", traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
+                  } with tier="${mintTier}"${descClause}, traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
                     mintRecipient.trim()
                       ? `sent to ${mintRecipient.trim()}`
                       : mintLock
@@ -1176,6 +1858,55 @@ export default function NftKioskStudioPanel({
       {subTab === 'pulse' && (
         <SuiMarketIntelTerminal mode="nfts" onAskCopilot={onAskCopilot} />
       )}
+
+      {/* Full-Screen 3D Stacked Avatar Deck for Community Launchpad Collections */}
+      {launchpadDeckCollection && (() => {
+        const spec = launchpadDeckCollection.artworkSpec || {};
+        const uploadedUrls: string[] = Array.isArray(spec.customImageUrls)
+          ? spec.customImageUrls.filter((u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u))
+          : [];
+        const isUploadCollection = spec.source === 'uploaded' && uploadedUrls.length > 0;
+        const deckUploadedAssets: UploadedArtAssetClient[] = uploadedUrls.map((url, idx) => ({
+          id: `coll-up-${idx}`,
+          filename: `${launchpadDeckCollection.name} #${idx + 1}`,
+          url,
+          mimeType: 'image/png',
+          sizeBytes: 0,
+        }));
+        const matchedPalette =
+          DICEBEAR_PALETTES.find((p) => p.backgroundColor === spec.dicebearBackground)?.id ||
+          'obsidian_violet';
+        const deckQty = Math.max(1, Math.min(10, Math.floor(Number(launchpadMintQty) || 1)));
+        return (
+          <NftAvatarDeckModal
+            open={Boolean(launchpadDeckCollection)}
+            onClose={() => setLaunchpadDeckCollection(null)}
+            mode={isUploadCollection ? 'upload' : 'dicebear'}
+            styleSlug={(spec.dicebearStyle || 'adventurer') as DiceBearStyleSlug}
+            collectionName={launchpadDeckCollection.name}
+            seedPrefix={spec.dicebearSeedPrefix || launchpadDeckCollection.name || 'collection'}
+            paletteId={matchedPalette}
+            format={(spec.dicebearFormat === 'png' ? 'png' : 'svg') as DiceBearFormat}
+            liveMotion={spec.dicebearAnimated !== false}
+            expressionPreset={(spec.expressionPreset || null) as ExpressionAnimationPresetId | null}
+            expressionMotion={(spec.expressionMotion || 'still') as ExpressionMotionMode}
+            expressionSpeed={typeof spec.expressionSpeed === 'number' ? spec.expressionSpeed : 1}
+            useCustomFrames={
+              Array.isArray(spec.expressionCustomFrames) && spec.expressionCustomFrames.length >= 2
+            }
+            customFrames={
+              Array.isArray(spec.expressionCustomFrames) ? spec.expressionCustomFrames : []
+            }
+            uploadedAssets={deckUploadedAssets}
+            mintQuantity={deckQty}
+            onMintQuantityChange={(q) => setLaunchpadMintQty(String(q))}
+            selectedUnitPicks={launchpadCollectionUnitPicks}
+            onSelectedUnitPicksChange={setLaunchpadCollectionUnitPicks}
+            headerContextLabel={`Community Collection · Pick exact avatar per unit`}
+            readOnlyStyle={true}
+          />
+        );
+      })()}
     </div>
   );
 }

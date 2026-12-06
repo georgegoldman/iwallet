@@ -371,7 +371,7 @@ export default function AppUpdateFlashBanner({
           width: '100%',
           maxWidth: 960,
           background:
-            'linear-gradient(90deg, rgba(16, 185, 129, 0.22) 0%, rgba(20, 11, 5, 0.95) 48%, rgba(255, 148, 41, 0.22) 100%)',
+            'linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(14, 14, 14, 0.96) 50%, rgba(255, 255, 255, 0.08) 100%)',
           border: '1px solid rgba(52, 211, 153, 0.48)',
           borderRadius: 15,
           padding: isMobile ? '9px 12px' : '10px 16px',

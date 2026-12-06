@@ -222,7 +222,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             background: transparent;
           }
           .luma-chat-search-tray::-webkit-scrollbar-thumb {
-            background: rgba(255, 148, 41, 0.28);
+            background: rgba(255, 255, 255, 0.22);
             border-radius: 999px;
           }
         `}</style>
@@ -230,8 +230,8 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
         {/* Main Frosted Glass Search Bar (solid fast obsidian on mobile for 60fps touch scroll) */}
         <div
           style={{
-            background: isMobile ? 'rgba(15, 7, 3, 0.97)' : 'rgba(18, 9, 4, 0.9)',
-            border: '1px solid rgba(255, 148, 41, 0.36)',
+            background: isMobile ? 'rgba(14, 14, 14, 0.98)' : 'rgba(16, 16, 16, 0.94)',
+            border: '1px solid rgba(255, 255, 255, 0.18)',
             borderRadius: 18,
             padding: isMobile ? '8px 10px' : '8px 12px',
             backdropFilter: isMobile ? 'none' : 'blur(20px)',
@@ -586,8 +586,8 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               left: 0,
               right: 0,
               zIndex: 35,
-              background: isMobile ? 'rgba(14, 7, 3, 0.98)' : 'rgba(16, 8, 4, 0.96)',
-              border: '1px solid rgba(255, 148, 41, 0.34)',
+              background: isMobile ? 'rgba(12, 12, 12, 0.98)' : 'rgba(14, 14, 14, 0.96)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
               borderRadius: 16,
               padding: 8,
               maxHeight: isMobile ? '44dvh' : 340,

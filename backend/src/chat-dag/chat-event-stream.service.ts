@@ -458,8 +458,10 @@ function filterTxReceipts(raw: unknown): ExecutionReceipt[] {
       Boolean(
         r &&
           typeof r === 'object' &&
-          Array.isArray((r as ExecutionReceipt).transactions) &&
-          (r as ExecutionReceipt).transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+          ((Array.isArray((r as ExecutionReceipt).transactions) &&
+            (r as ExecutionReceipt).transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
+            (Array.isArray((r as ExecutionReceipt).previewImageUrls) &&
+              (r as ExecutionReceipt).previewImageUrls!.length > 0))
       )
   );
 }

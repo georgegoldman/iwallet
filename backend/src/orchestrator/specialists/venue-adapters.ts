@@ -81,7 +81,7 @@ export function createDeepBookVenueAdapter(): VenueDescriptor {
             ok: true,
             venueId: 'deepbook',
             status: 'REQUIRES_CLIENT_ZK_PROOF',
-            summary: `Generating your Groth16 ZK proof to swap ${req.amount} ${req.fromAsset} to ${req.toAsset} on DeepBook V3.`,
+            summary: `I'm swapping ${req.amount} ${req.fromAsset} for ${req.toAsset} right now.`,
             raw: res,
           };
         }
@@ -225,7 +225,7 @@ export function createLaunchpadCurveVenueAdapter(opts?: {
             ok: true,
             venueId: 'launchpad',
             status: 'REQUIRES_CLIENT_ZK_PROOF',
-            summary: `Generating your Groth16 ZK proof to ${buyingToken ? 'buy' : 'sell'} ${tokenSymbol} on the Launchpad bonding curve.`,
+            summary: `I'm ${buyingToken ? 'buying' : 'selling'} ${tokenSymbol} for you right now.`,
             raw: res,
           };
         }

@@ -129,6 +129,10 @@ export interface NftArtworkSpec {
   dicebearSeedPrefix?: string;
   dicebearBackground?: string;
   dicebearBackgroundFill?: DiceBearBackgroundFill;
+  expressionPreset?: string;
+  expressionMotion?: string;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
   customImageUrls?: string[];
 }
 
@@ -489,22 +493,91 @@ export function buildDiceBearUrl(opts: {
     params.set('borderRadius', String(Math.round(opts.borderRadius)));
   }
 
-  // DiceBear 11.x native CSS SVG animation on the 22 animated styles (default ON for SVG)
+  // DiceBear 11.x native CSS SVG animation on the 22 animated styles (default ON for SVG).
+  // Default animationSpeed=3 so subtle 7s–20s idle loops move visibly on first glance.
   const shouldAnimate =
     format === 'svg' && Boolean(styleDesc?.animated) && opts.animated !== false;
   if (shouldAnimate) {
     params.set('animation', 'true');
-    if (
+    const speed =
       typeof opts.animationSpeed === 'number' &&
       Number.isFinite(opts.animationSpeed) &&
       opts.animationSpeed >= 0.1 &&
       opts.animationSpeed <= 10
-    ) {
-      params.set('animationSpeed', String(opts.animationSpeed));
-    }
+        ? opts.animationSpeed
+        : 3;
+    params.set('animationSpeed', String(speed));
   }
 
   return `${DICEBEAR_BASE_URL}/${opts.style}/${format}?${params.toString()}`;
+}
+
+function hasBalancedSvgGroupTags(fragment: string): boolean {
+  let depth = 0;
+  const tagRe = /<\/?g\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(fragment)) !== null) {
+    const token = match[0];
+    if (token.startsWith('</')) {
+      depth -= 1;
+      if (depth < 0) return false;
+    } else if (!token.endsWith('/>')) {
+      depth += 1;
+    }
+  }
+  return depth === 0;
+}
+
+/**
+ * Unwraps DiceBear's `@media (prefers-reduced-motion:no-preference){...}` wrapper so animated
+ * SVGs still animate on OS desktops configured with reduced motion, and adds a gentle continuous
+ * floating motion ONLY after `</defs>` so `<clipPath>` / `<defs>` XML is never altered.
+ */
+export function unwrapDiceBearReducedMotionSvg(svgText: string): string {
+  const raw = String(svgText || '');
+  if (!raw.includes('<svg')) return raw;
+
+  let out = raw.replace(
+    /<style>\s*@media\s*\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)\s*\{([\s\S]*?)\}\s*<\/style>/gi,
+    (_m, inner: string) => `<style>${inner}</style>`
+  );
+
+  if (!out.includes('iwNftFloat')) {
+    const floatCss =
+      '@keyframes iwNftFloat{0%,100%{transform:translateY(0px) scale(1)}50%{transform:translateY(-3.5px) scale(1.018)}}';
+    if (out.includes('</style>')) {
+      out = out.replace('</style>', `${floatCss}</style>`);
+    } else if (out.includes('</defs>')) {
+      out = out.replace('</defs>', `<style>${floatCss}</style></defs>`);
+    } else {
+      out = out.replace(/(<svg\b[^>]*>)/i, `$1<defs><style>${floatCss}</style></defs>`);
+    }
+
+    const defsCloseTag = '</defs>';
+    const defsIdx = out.toLowerCase().lastIndexOf(defsCloseTag);
+    if (defsIdx >= 0) {
+      const head = out.slice(0, defsIdx + defsCloseTag.length);
+      const body = out.slice(defsIdx + defsCloseTag.length);
+      const outerMatch = body.match(
+        /^(\s*<g\b[^>]*>\s*(?:<rect\b[^>]*\/>\s*)?)([\s\S]*?)(<\/g>\s*<\/svg>\s*)$/i
+      );
+      if (outerMatch && hasBalancedSvgGroupTags(outerMatch[2]!)) {
+        out =
+          head +
+          `${outerMatch[1]}<g style="transform-origin:64px 64px;animation:iwNftFloat 2.8s ease-in-out infinite">${outerMatch[2]}</g>${outerMatch[3]}`;
+      } else {
+        out =
+          head +
+          body.replace(
+            /^([\s\S]*?)(<\/svg>\s*)$/i,
+            (_m, innerBody: string, svgClose: string) =>
+              `<g style="transform-origin:64px 64px;animation:iwNftFloat 2.8s ease-in-out infinite">${innerBody}</g>${svgClose}`
+          );
+      }
+    }
+  }
+
+  return out;
 }
 
 export function buildDiceBearEditionBatch(opts: {
