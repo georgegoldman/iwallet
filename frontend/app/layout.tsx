@@ -55,15 +55,22 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..600,0..1,-50..200"
+          href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..600,0..1,-50..200&display=block"
         />
         <link
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
+        />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var d=document.documentElement;var f=document.fonts;var done=function(){d.classList.add('iw-icons-ready');};if(!f||typeof f.check!=='function'){done();return;}if(f.check('20px "Material Symbols Rounded"')){done();return;}var settled=false;var mark=function(){if(settled)return;settled=true;done();};if(typeof f.load==='function'){f.load('20px "Material Symbols Rounded"').then(function(list){if(list&&list.length>0)mark();}).catch(function(){});}if(f.ready&&typeof f.ready.then==='function'){f.ready.then(function(){if(f.check('20px "Material Symbols Rounded"'))mark();}).catch(function(){});}setTimeout(mark,3500);}catch(_e){document.documentElement.classList.add('iw-icons-ready');}})();`,
+          }}
         />
         <style>{`
           :root {
@@ -113,9 +120,60 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           html {
             scroll-behavior: smooth;
           }
+          @keyframes iwIconShimmer {
+            0% {
+              background-position: -180% 0;
+            }
+            100% {
+              background-position: 180% 0;
+            }
+          }
+          @keyframes iwIconFadeIn {
+            from {
+              opacity: 0.25;
+            }
+            to {
+              opacity: 1;
+            }
+          }
+          /* Prevent FOUT ligature words ("search", "mic", "attachment") while Material Symbols Rounded loads:
+             display a clean neutral shimmer placeholder inside the exact 1em x 1em icon slot. */
+          html:not(.iw-icons-ready) .material-symbols-rounded {
+            position: relative !important;
+            display: inline-block !important;
+            width: 1em !important;
+            height: 1em !important;
+            min-width: 1em !important;
+            color: transparent !important;
+            overflow: hidden !important;
+            white-space: nowrap !important;
+            user-select: none !important;
+            vertical-align: middle;
+          }
+          html:not(.iw-icons-ready) .material-symbols-rounded::after {
+            content: '';
+            position: absolute;
+            inset: 10%;
+            border-radius: 999px;
+            background: linear-gradient(
+              110deg,
+              rgba(136, 136, 136, 0.2) 18%,
+              rgba(192, 192, 192, 0.44) 50%,
+              rgba(136, 136, 136, 0.2) 82%
+            );
+            background-size: 240% 100%;
+            animation: iwIconShimmer 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+          }
+          html.iw-icons-ready .material-symbols-rounded {
+            animation: iwIconFadeIn 180ms ease-out both;
+          }
           @media (prefers-reduced-motion: reduce) {
             html {
               scroll-behavior: auto;
+            }
+            html:not(.iw-icons-ready) .material-symbols-rounded::after,
+            html.iw-icons-ready .material-symbols-rounded {
+              animation: none !important;
             }
           }
           html, body {

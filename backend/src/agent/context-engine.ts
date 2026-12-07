@@ -102,6 +102,7 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'predict_market_outlook',
   'monitor_sui_market',
   'send_asset',
+  'execute_atomic_ptb',
   'prepare_passkey_direct_send',
   'get_iwallet_onchain_history',
   'request_deposit_to_iwallet',
@@ -147,6 +148,8 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Absorb pending incoming coins/funds into the user IIdentityV2 staged_balances bag.',
   send_asset:
     'Send SUI, USDC, or custom tokens from IIdentityV2 to @username, <name>.iwallet.sui, explicit external <name>.sui, 0x address, or saved contact within Passkey spending limits.',
+  execute_atomic_ptb:
+    'Chain 1..100+ heterogeneous Sui Move operations (transfers, batch sends, DeepBook swaps, limit orders, prediction bets, NFT mint/transfer/list/burn — up to 1,024 Move calls) into ONE atomic Sui Programmable Transaction Block (PTB). ALWAYS use this when executing 2+ on-chain actions.',
   prepare_passkey_direct_send:
     'Prepare an uncapped Passkey Owner Direct Send (owner_withdraw_v2) for any asset/amount (including > spending limit or ALL) to any on-platform or off-platform address.',
   resolve_transfer_recipient:
@@ -645,6 +648,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     dictionDirective,
     'INVARIANTS:',
     '- Act via mounted tools (IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.',
+    '- Sui PTB-First: Never execute 2+ on-chain actions as separate single transactions when they can be chained atomically — ALWAYS compose heterogeneous multi-action requests (batch sends, swap + limit order, transfer + NFT mint/transfer/list/burn, prediction bets) into ONE atomic Sui PTB (up to 1,024 Move commands) via execute_atomic_ptb.',
     '- Balances: ALWAYS call get_agent_wallet_assets live; never reuse history/memory; report all non-zero tokens verbatim.',
     `- @usernames -> <name>.${input.parentDomain}; spell spelledLetters ONLY on status="NEEDS_CONFIRMATION". On status="IN_PROGRESS", never ask to confirm or use ZK/crypto jargon.`,
     ...(input.domains.has('transfer')
@@ -971,6 +975,18 @@ export function shapeToolObservationForLlm(
       suggestedReply: describePendingZkIntentConversational(intentObj),
       uiAction:
         'This request is in progress right now and has NOT finished yet — do NOT ask for approval and NEVER say it is complete, finished, or confirmed yet. Reply in one warm, natural present-tense sentence (such as suggestedReply) without technical jargon (never say ZK proof, Groth16, gas share, key, PTB, or on-chain).',
+    });
+  }
+
+  if (toolName === 'execute_atomic_ptb' || toolName === 'atomic_ptb_bundle') {
+    return JSON.stringify({
+      status: parsed.status || (parsed.digest ? 'CONFIRMED' : 'OK'),
+      action: toolName,
+      summary: parsed.summary,
+      legsSummary: Array.isArray(parsed.legsSummary) ? parsed.legsSummary : undefined,
+      ptbCommandCount: parsed.ptbCommandCount,
+      ptbMaxCommands: parsed.ptbMaxCommands,
+      uiReceiptDisplayed: Boolean(parsed.digest),
     });
   }
 
@@ -1901,6 +1917,18 @@ export function tryDeterministicToolReply(
     }
     const orderWord = orders.length === 1 ? 'open limit order' : 'open limit orders';
     return `You have ${orders.length} ${orderWord} on DeepBook right now.${balPhrase}`;
+  }
+
+  if (
+    step.tool === 'execute_atomic_ptb' ||
+    step.tool === 'atomic_ptb_bundle'
+  ) {
+    if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') {
+      return describePendingZkIntentConversational(
+        parsed.pendingZkIntentCompat || parsed.pendingZkBundle
+      );
+    }
+    return null;
   }
 
   if (

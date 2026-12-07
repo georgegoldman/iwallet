@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import { Transaction } from '@mysten/sui/transactions';
-import { currentUser } from '../auth/user-context.js';
-import { recordVaultTransaction } from '../db.js';
+import { normalizeSuiAddress } from '@mysten/sui/utils';
+import { currentUser, type AuthUser } from '../auth/user-context.js';
+import { getPlatformNftByIdOrName, recordVaultTransaction } from '../db.js';
+import { nftKioskServiceSingleton } from '../nft/nft-kiosk.service.js';
+import { computeIntentHash } from '../zk/prover.js';
 import {
   DEEPBOOK_TESTNET_COINS,
   appendDeepBookLimitOrderFragment,
@@ -25,6 +28,7 @@ import {
   assembleIWalletZkWithdrawalWithClientProof,
   attachIWalletTraceLink,
   buildIWalletZkWithdrawalInTx,
+  computeObjectIdTagV7,
   getAgentCustodyMode,
   prepareIWalletZkWithdrawalIntent,
   requestProofFromLoopbackMachineSigner,
@@ -60,8 +64,15 @@ export interface PtbDeepBookSwapLeg {
   poolKey?: string;
   slippageBps?: number;
   payWithDeep?: boolean;
-  /** Default true. Set false when a downstream in-tx limit order consumes the swap output coin directly. */
+  /** Default true. Set false when a downstream in-tx limit order or direct recipient transfer consumes the swap output coin. */
   returnProceedsToVault?: boolean;
+  /** Optional atomic in-PTB delivery of the realized swap output coin (full proceeds or exact split amount) directly to a recipient in 1 single PTB + 1 signature! */
+  transferOutputTo?: {
+    recipientAddress: string;
+    recipientSuinsName?: string;
+    /** When omitted, transfers 100% of the realized swap output coin; when set, splits this exact amount and returns any remainder to the vault. */
+    exactOutputAmount?: number;
+  };
 }
 
 export interface PtbDeepBookLimitOrderLeg {
@@ -108,13 +119,64 @@ export interface PtbPredictionBuyLeg {
   minSharesOut?: string;
 }
 
+/** Sui protocol hard limit: a single atomic Programmable Transaction Block (PTB) can chain up to 1,024 Move commands. */
+export const MAX_SUI_PTB_COMMANDS = 1024;
+
+export function getPtbCommandCount(tx: Transaction): number {
+  try {
+    const data: any = tx.getData?.();
+    return Array.isArray(data?.commands) ? data.commands.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export interface PtbNftMintLeg {
+  kind: 'nft_mint';
+  taskId: string;
+  collectionRef: string;
+  name?: string;
+  description?: string;
+  tier?: string;
+  quantity?: number;
+  recipientAddress?: string;
+  imageUrl?: string;
+  projectUrl?: string;
+  lockInKiosk?: boolean;
+}
+
+export interface PtbNftTransferLeg {
+  kind: 'nft_transfer';
+  taskId: string;
+  nftRef: string;
+  recipientAddress: string;
+  recipientSuinsName?: string;
+}
+
+export interface PtbNftBurnLeg {
+  kind: 'nft_burn';
+  taskId: string;
+  nftRef: string;
+}
+
+export interface PtbNftListKioskLeg {
+  kind: 'nft_list_kiosk';
+  taskId: string;
+  nftRef: string;
+  priceSui: number;
+}
+
 export type PtbLegSpec =
   | PtbTransferLeg
   | PtbDeepBookSwapLeg
   | PtbDeepBookLimitOrderLeg
   | PtbSpotAggregatorSwapLeg
   | PtbYieldDepositLeg
-  | PtbPredictionBuyLeg;
+  | PtbPredictionBuyLeg
+  | PtbNftMintLeg
+  | PtbNftTransferLeg
+  | PtbNftBurnLeg
+  | PtbNftListKioskLeg;
 
 export interface PtbClientLegProof {
   legIndex: number;
@@ -155,6 +217,18 @@ export interface AtomicPtbDeps {
   appendSwap?: typeof appendDeepBookSwapFragment;
   appendLimitOrder?: typeof appendDeepBookLimitOrderFragment;
   appendUnstage?: typeof appendUnstageToVaultAddress;
+  appendNftLeg?: (
+    tx: Transaction,
+    user: AuthUser,
+    leg: any
+  ) => Promise<{
+    summary: string;
+    identityId: string;
+    onConfirmed: (
+      digest: string,
+      createdObjects: Array<{ objectId: string; objectType: string }>
+    ) => Promise<void>;
+  }>;
   attachTraceLink?: typeof attachIWalletTraceLink;
   resolveSwapRoute?: typeof resolveDeepBookSwapRoute;
   getSwapQuote?: typeof getDeepBookQuote;
@@ -166,6 +240,7 @@ export interface AtomicPtbDeps {
   recordTransaction?: typeof recordVaultTransaction;
   prepareWithdrawalIntent?: typeof prepareIWalletZkWithdrawalIntent;
   resolveAgent?: typeof resolveIWalletAgent;
+  lookupNft?: typeof getPlatformNftByIdOrName;
   tryLoopbackProof?: typeof requestProofFromLoopbackMachineSigner;
   withVaultLock?: typeof withVaultMutationLock;
 }
@@ -176,6 +251,18 @@ export interface AssembleAtomicPtbResult {
   legSummaries: string[];
   withdrawnCount: number;
   unstagedCoinTypes: string[];
+  reservedSuiMist: bigint;
+  deferredSuiUnstage?: {
+    identityId: string;
+    coinType: string;
+    bagKey: string;
+    packageId?: string;
+  };
+  ptbCommandCount: number;
+  ptbMaxCommands: number;
+  postConfirmCallbacks: Array<
+    (digest: string, createdObjects: Array<{ objectId: string; objectType: string }>) => Promise<void>
+  >;
 }
 
 export interface PreparedPtbBundleResult {
@@ -197,6 +284,8 @@ export interface AtomicPtbExecutionResult {
   legsSummary: string[];
   summary: string;
   dryRunChecked: boolean;
+  ptbCommandCount: number;
+  ptbMaxCommands: number;
 }
 
 const SUI_ADDRESS_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -242,6 +331,45 @@ function isLimitOrderCapability(task: PlannedTaskSpec): boolean {
   return (
     task.specialist === 'deepbook' &&
     (cap === 'place_limit_order' || cap === 'place_deepbook_limit_order' || cap === 'limit_order')
+  );
+}
+
+function isPredictionBuyCapability(task: PlannedTaskSpec): boolean {
+  const cap = task.capability.toLowerCase();
+  return task.specialist === 'prediction' && (cap === 'buy_outcome_shares' || cap === 'buy_shares');
+}
+
+function isNftMintCapability(task: PlannedTaskSpec): boolean {
+  return task.specialist === 'nft' && task.capability.toLowerCase() === 'mint_nft';
+}
+
+function isNftTransferCapability(task: PlannedTaskSpec): boolean {
+  return task.specialist === 'nft' && task.capability.toLowerCase() === 'transfer_nft';
+}
+
+function isNftBurnCapability(task: PlannedTaskSpec): boolean {
+  return task.specialist === 'nft' && task.capability.toLowerCase() === 'burn_nft';
+}
+
+function isNftListKioskCapability(task: PlannedTaskSpec): boolean {
+  return task.specialist === 'nft' && task.capability.toLowerCase() === 'list_nft_in_kiosk';
+}
+
+/**
+ * Returns true if this planned task is an on-chain mutation eligible to participate in an atomic
+ * multi-leg Sui PTB (including transfers, DeepBook swaps/limit orders, prediction bets, and NFT ops).
+ */
+export function isFusibleOnChainTask(task: PlannedTaskSpec): boolean {
+  return (
+    task.kind === 'commit' ||
+    isTransferCapability(task) ||
+    isSwapCapability(task) ||
+    isLimitOrderCapability(task) ||
+    isPredictionBuyCapability(task) ||
+    isNftMintCapability(task) ||
+    isNftTransferCapability(task) ||
+    isNftBurnCapability(task) ||
+    isNftListKioskCapability(task)
   );
 }
 
@@ -304,12 +432,12 @@ export function checkTasksFusibility(
   tasks: readonly PlannedTaskSpec[],
   blackboard?: OrchestratorBlackboard
 ): FusibilityResult {
-  const commitTasks = tasks.filter((t) => t.kind === 'commit');
+  const commitTasks = tasks.filter((t) => isFusibleOnChainTask(t));
   if (commitTasks.length < 2) {
     return {
       fusible: false,
       reason: 'SINGLE_LEG',
-      details: 'Atomic PTB fusion applies only when at least 2 commit legs are present.',
+      details: 'Atomic PTB fusion applies only when at least 2 on-chain legs are present.',
     };
   }
 
@@ -378,32 +506,36 @@ export function checkTasksFusibility(
           : undefined;
       const dependsOnSwapId = (task.dependsOn || []).find((depId) => swapTaskMap.has(depId));
 
-      // Crucial safety rule: an external transfer depending on a prior swap's unknown/proceeds output
-      // MUST run as a sequential saga so its outgoing ZK proof binds the exact realized amount.
-      if (
-        dependsOnSwapId &&
-        (inputs.usesPriorSwapProceeds === true ||
-          (amount === null && !rawBase) ||
-          DYNAMIC_PROCEEDS_HINT_RE.test(task.goal) ||
-          (swapTaskMap.get(dependsOnSwapId)?.toAsset === asset &&
-            (inputs.fromSwapProceeds === true ||
-              String(inputs.amount || '').toLowerCase() === 'all')))
-      ) {
-        return {
-          fusible: false,
-          reason: 'SEQUENTIAL_SAGA_REQUIRED',
-          details:
-            'External transfer depends on swap proceeds; executing as a fast sequential saga so the outgoing ZK proof binds the realized amount.',
-        };
-      }
-
-      // Also catch external transfer of the exact swapped output asset when explicitly chained on a swap task
+      // Atomic Swap -> Direct Recipient Delivery in ONE single Sui PTB signed ONCE:
+      // When a transfer depends on a prior DeepBook swap producing the same asset, fold it
+      // directly onto the swap leg (`transferOutputTo`), binding the swap's ZK withdrawal
+      // recipient to `resolvedRec.address` so Move Policy enforces both spending cap & allowlist!
       if (dependsOnSwapId && swapTaskMap.get(dependsOnSwapId)?.toAsset === asset) {
-        return {
-          fusible: false,
-          reason: 'SEQUENTIAL_SAGA_REQUIRED',
-          details: `Transfer of ${asset} chained after swap "${dependsOnSwapId}" runs sequentially so proceeds settle before the outgoing ZK withdrawal.`,
-        };
+        const resolvedRec = resolveKnownRecipientFromTask(task, blackboard);
+        if (!resolvedRec) {
+          return {
+            fusible: false,
+            reason: 'UNRESOLVED_RECIPIENT',
+            details: `Transfer task "${task.id}" recipient must be resolved to a 0x Sui address before atomic Swap->Send PTB assembly.`,
+          };
+        }
+        const swapLeg = legs.find(
+          (l): l is PtbDeepBookSwapLeg => l.kind === 'deepbook_swap' && l.taskId === dependsOnSwapId
+        );
+        if (swapLeg && !swapLeg.transferOutputTo) {
+          const sendAllProceeds =
+            inputs.usesPriorSwapProceeds === true ||
+            inputs.fromSwapProceeds === true ||
+            amount === null ||
+            String(inputs.amount || '').toLowerCase() === 'all';
+          swapLeg.returnProceedsToVault = false;
+          swapLeg.transferOutputTo = {
+            recipientAddress: resolvedRec.address,
+            ...(resolvedRec.suinsName ? { recipientSuinsName: resolvedRec.suinsName } : {}),
+            ...(!sendAllProceeds && amount !== null ? { exactOutputAmount: amount } : {}),
+          };
+          continue;
+        }
       }
 
       if (amount === null && !rawBase) {
@@ -485,6 +617,147 @@ export function checkTasksFusibility(
       continue;
     }
 
+    if (isPredictionBuyCapability(task)) {
+      const marketId = String(inputs.marketId || '').trim();
+      const packageId = String(inputs.packageId || process.env.PREDICTION_PACKAGE_ID || '').trim();
+      const outcomeIndex = Number(inputs.outcomeIndex);
+      const amountSui = parsePositiveAmount(inputs.amountSui ?? inputs.amount);
+      if (
+        !SUI_ADDRESS_RE.test(marketId) ||
+        !SUI_ADDRESS_RE.test(packageId) ||
+        !Number.isInteger(outcomeIndex) ||
+        outcomeIndex < 0 ||
+        amountSui === null
+      ) {
+        return {
+          fusible: false,
+          reason: 'UNSUPPORTED_LEG',
+          details: `Prediction task "${task.id}" requires resolved marketId, packageId, outcomeIndex, and positive amountSui for atomic PTB fusion.`,
+        };
+      }
+      legs.push({
+        kind: 'prediction_buy_shares',
+        taskId: task.id,
+        marketId,
+        packageId,
+        outcomeIndex,
+        amountSui,
+        ...(inputs.minSharesOut ? { minSharesOut: String(inputs.minSharesOut) } : {}),
+      });
+      continue;
+    }
+
+    if (isNftMintCapability(task)) {
+      const collectionRef = String(inputs.collectionRef || '').trim();
+      if (!collectionRef) {
+        return {
+          fusible: false,
+          reason: 'UNSUPPORTED_LEG',
+          details: `NFT mint task "${task.id}" requires collectionRef for atomic PTB fusion.`,
+        };
+      }
+      const rawRec = String(inputs.recipientAddress || inputs.recipient || '').trim();
+      let resolvedRecAddr: string | undefined;
+      if (rawRec) {
+        const rec = resolveKnownRecipientFromTask(task, blackboard);
+        if (!rec) {
+          return {
+            fusible: false,
+            reason: 'UNRESOLVED_RECIPIENT',
+            details: `NFT mint task "${task.id}" recipient "${rawRec}" must be resolved to a 0x Sui address before atomic PTB assembly.`,
+          };
+        }
+        resolvedRecAddr = rec.address;
+      }
+      const qtyRaw = Number(inputs.quantity ?? 1);
+      const quantity = Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.min(10, Math.floor(qtyRaw)) : 1;
+      legs.push({
+        kind: 'nft_mint',
+        taskId: task.id,
+        collectionRef,
+        ...(typeof inputs.name === 'string' && inputs.name.trim() ? { name: inputs.name.trim() } : {}),
+        ...(typeof inputs.description === 'string' && inputs.description.trim()
+          ? { description: inputs.description.trim() }
+          : {}),
+        ...(typeof inputs.tier === 'string' && inputs.tier.trim() ? { tier: inputs.tier.trim() } : {}),
+        quantity,
+        ...(resolvedRecAddr ? { recipientAddress: resolvedRecAddr } : {}),
+        ...(typeof inputs.imageUrl === 'string' && inputs.imageUrl.trim()
+          ? { imageUrl: inputs.imageUrl.trim() }
+          : typeof inputs.url === 'string' && inputs.url.trim()
+            ? { imageUrl: inputs.url.trim() }
+            : {}),
+        ...(typeof inputs.projectUrl === 'string' && inputs.projectUrl.trim()
+          ? { projectUrl: inputs.projectUrl.trim() }
+          : {}),
+        ...(typeof inputs.lockInKiosk === 'boolean' ? { lockInKiosk: inputs.lockInKiosk } : {}),
+      });
+      continue;
+    }
+
+    if (isNftTransferCapability(task)) {
+      const nftRef = String(inputs.nftRef || inputs.nftId || '').trim();
+      if (!nftRef) {
+        return {
+          fusible: false,
+          reason: 'UNSUPPORTED_LEG',
+          details: `NFT transfer task "${task.id}" requires nftRef for atomic PTB fusion.`,
+        };
+      }
+      const rec = resolveKnownRecipientFromTask(task, blackboard);
+      if (!rec) {
+        return {
+          fusible: false,
+          reason: 'UNRESOLVED_RECIPIENT',
+          details: `NFT transfer task "${task.id}" recipient must be resolved to a 0x Sui address before atomic PTB assembly.`,
+        };
+      }
+      legs.push({
+        kind: 'nft_transfer',
+        taskId: task.id,
+        nftRef,
+        recipientAddress: rec.address,
+        ...(rec.suinsName ? { recipientSuinsName: rec.suinsName } : {}),
+      });
+      continue;
+    }
+
+    if (isNftBurnCapability(task)) {
+      const nftRef = String(inputs.nftRef || inputs.nftId || '').trim();
+      if (!nftRef) {
+        return {
+          fusible: false,
+          reason: 'UNSUPPORTED_LEG',
+          details: `NFT burn task "${task.id}" requires nftRef for atomic PTB fusion.`,
+        };
+      }
+      legs.push({
+        kind: 'nft_burn',
+        taskId: task.id,
+        nftRef,
+      });
+      continue;
+    }
+
+    if (isNftListKioskCapability(task)) {
+      const nftRef = String(inputs.nftRef || inputs.nftId || '').trim();
+      const priceSui = parsePositiveAmount(inputs.priceSui ?? inputs.price);
+      if (!nftRef || priceSui === null) {
+        return {
+          fusible: false,
+          reason: 'UNSUPPORTED_LEG',
+          details: `NFT Kiosk list task "${task.id}" requires nftRef and positive priceSui for atomic PTB fusion.`,
+        };
+      }
+      legs.push({
+        kind: 'nft_list_kiosk',
+        taskId: task.id,
+        nftRef,
+        priceSui,
+      });
+      continue;
+    }
+
     return {
       fusible: false,
       reason: 'UNSUPPORTED_LEG',
@@ -492,11 +765,29 @@ export function checkTasksFusibility(
     };
   }
 
+  const effectiveActionCount = countEffectivePtbActions(legs);
   return {
     fusible: true,
     legs,
-    reason: `Fused ${legs.length} commit legs into 1 atomic Sui PTB.`,
+    reason: `Fused ${effectiveActionCount} actions across ${legs.length} leg${legs.length === 1 ? '' : 's'} into 1 atomic Sui PTB (up to ${MAX_SUI_PTB_COMMANDS} Move calls).`,
   };
+}
+
+function isSuiCoinType(coinType: string): boolean {
+  const lower = String(coinType || '').trim().toLowerCase();
+  return lower === 'sui' || /^0x0*2::sui::sui$/.test(lower);
+}
+
+/**
+ * Counts logical user actions inside a PTB leg list. A `deepbook_swap` with `transferOutputTo`
+ * fuses two actions (Swap + Send Proceeds) onto one atomic swap leg.
+ */
+export function countEffectivePtbActions(legs: readonly PtbLegSpec[]): number {
+  let count = 0;
+  for (const leg of legs) {
+    count += leg.kind === 'deepbook_swap' && leg.transferOutputTo ? 2 : 1;
+  }
+  return count;
 }
 
 export function describePtbLeg(leg: PtbLegSpec): string {
@@ -508,6 +799,16 @@ export function describePtbLeg(leg: PtbLegSpec): string {
     return `Send ${amt} to ${dest}`;
   }
   if (leg.kind === 'deepbook_swap') {
+    if (leg.transferOutputTo) {
+      const dest =
+        leg.transferOutputTo.recipientSuinsName ||
+        `${leg.transferOutputTo.recipientAddress.slice(0, 6)}…${leg.transferOutputTo.recipientAddress.slice(-4)}`;
+      const sendNote =
+        leg.transferOutputTo.exactOutputAmount !== undefined
+          ? `send ${leg.transferOutputTo.exactOutputAmount} ${leg.toAsset}`
+          : `send ${leg.toAsset} proceeds`;
+      return `Swap ${leg.amount} ${leg.fromAsset} → ${leg.toAsset} & ${sendNote} to ${dest}`;
+    }
     return `Swap ${leg.amount} ${leg.fromAsset} → ${leg.toAsset} on DeepBook`;
   }
   if (leg.kind === 'spot_aggregator_swap') {
@@ -518,6 +819,22 @@ export function describePtbLeg(leg: PtbLegSpec): string {
   }
   if (leg.kind === 'prediction_buy_shares') {
     return `Bet ${leg.amountSui} SUI on outcome #${leg.outcomeIndex} (${leg.marketId.slice(0, 8)}…)`;
+  }
+  if (leg.kind === 'nft_mint') {
+    const qtyPrefix = leg.quantity && leg.quantity > 1 ? `${leg.quantity}x ` : '';
+    return `Mint ${qtyPrefix}${leg.name || 'NFT'} from ${leg.collectionRef}`;
+  }
+  if (leg.kind === 'nft_transfer') {
+    const dest =
+      leg.recipientSuinsName ||
+      `${leg.recipientAddress.slice(0, 6)}…${leg.recipientAddress.slice(-4)}`;
+    return `Transfer NFT ${leg.nftRef} to ${dest}`;
+  }
+  if (leg.kind === 'nft_burn') {
+    return `Burn NFT ${leg.nftRef}`;
+  }
+  if (leg.kind === 'nft_list_kiosk') {
+    return `List NFT ${leg.nftRef} in Kiosk for ${leg.priceSui} SUI`;
   }
   const market = leg.poolKey || `${leg.baseAsset || ''}/${leg.quoteAsset || ''}`.replace(/^\/|\/$/g, '');
   return `Place ${leg.side} limit order (${leg.quantity} @ ${leg.price}${market ? ` on ${market}` : ''})`;
@@ -579,6 +896,7 @@ export async function assembleAtomicPtb(
     legs: readonly PtbLegSpec[];
     clientProofs?: readonly PtbClientLegProof[];
     agentName?: string;
+    deferSuiUnstageForGasReimbursement?: boolean;
     deps?: AtomicPtbDeps;
   }
 ): Promise<AssembleAtomicPtbResult> {
@@ -589,6 +907,9 @@ export async function assembleAtomicPtb(
   const appendSwap = deps.appendSwap ?? appendDeepBookSwapFragment;
   const appendLimitOrder = deps.appendLimitOrder ?? appendDeepBookLimitOrderFragment;
   const appendUnstage = deps.appendUnstage ?? appendUnstageToVaultAddress;
+  const appendNftLeg =
+    deps.appendNftLeg ??
+    ((t: Transaction, u: AuthUser, l: any) => nftKioskServiceSingleton.appendComposableNftLegToTx(t, u, l));
   const attachTrace = deps.attachTraceLink ?? attachIWalletTraceLink;
   const resolveSwapRoute = deps.resolveSwapRoute ?? resolveDeepBookSwapRoute;
   const getSwapQuote = deps.getSwapQuote ?? getDeepBookQuote;
@@ -609,11 +930,15 @@ export async function assembleAtomicPtb(
     string,
     { coin?: ReturnType<Transaction['moveCall']>[number]; coinType?: string }
   >();
+  const postConfirmCallbacks: Array<
+    (digest: string, createdObjects: Array<{ objectId: string; objectType: string }>) => Promise<void>
+  > = [];
 
   const legSummaries: string[] = [];
   let identityId = '';
   let agentName = params.agentName || '';
   let withdrawnCount = 0;
+  let reservedSuiMist = 0n;
 
   const withdrawLeg = async (
     legIndex: number,
@@ -659,6 +984,17 @@ export async function assembleAtomicPtb(
     agentName = zkRes.agent?.name || agentName;
     const resolvedCoinType = String(zkRes.resolvedAsset?.coinType || req.asset);
     const resolvedBagKey = String(zkRes.resolvedBagKey || resolvedCoinType);
+    if (
+      isSuiCoinType(resolvedCoinType) &&
+      zkRes.amountBase !== undefined &&
+      zkRes.amountBase !== null
+    ) {
+      try {
+        reservedSuiMist += BigInt(zkRes.amountBase);
+      } catch {
+        // Ignore non-bigint mocks
+      }
+    }
     stagedCoinTypes.add(coinTypeKeyHint);
     stagedCoinTypes.add(resolvedCoinType.toLowerCase());
     deferredUnstages.set(resolvedCoinType.toLowerCase(), {
@@ -712,12 +1048,20 @@ export async function assembleAtomicPtb(
       const zkRes = await withdrawLeg(i, {
         asset: route.fromMeta.type,
         amountInBaseUnits: amountBaseUnits,
+        ...(leg.transferOutputTo
+          ? {
+              recipientAddress: leg.transferOutputTo.recipientAddress,
+              autoAllowlist: true,
+            }
+          : {}),
       });
       const { balanceManagerId, safeBidBaseQty } = await resolveSwapMarket({
         identityId: zkRes.identityId,
         route,
         quote,
       });
+      const shouldReturnToVault =
+        leg.returnProceedsToVault !== false && !leg.transferOutputTo;
       const swapFrag = appendSwap(tx, {
         identityId: zkRes.identityId,
         route,
@@ -725,9 +1069,32 @@ export async function assembleAtomicPtb(
         withdrawnCoin: zkRes.withdrawnCoin,
         balanceManagerId,
         safeBidBaseQty,
-        returnProceedsToVault: leg.returnProceedsToVault !== false,
+        returnProceedsToVault: shouldReturnToVault,
       });
-      if (leg.returnProceedsToVault === false) {
+      if (leg.transferOutputTo && swapFrag.outputCoin) {
+        const outMeta = swapFrag.outputMeta || route.toMeta;
+        if (
+          leg.transferOutputTo.exactOutputAmount !== undefined &&
+          leg.transferOutputTo.exactOutputAmount > 0
+        ) {
+          const exactBase = toBaseUnitsBigInt(
+            leg.transferOutputTo.exactOutputAmount,
+            outMeta.decimals
+          );
+          const [sendCoin] = tx.splitCoins(swapFrag.outputCoin, [tx.pure.u64(exactBase)]);
+          appendTransfer(tx, {
+            withdrawnCoin: sendCoin,
+            recipientAddress: leg.transferOutputTo.recipientAddress,
+          });
+          // Return remaining swap output coin directly to user's IIdentityV2 vault
+          tx.transferObjects([swapFrag.outputCoin], tx.pure.address(zkRes.identityId));
+        } else {
+          appendTransfer(tx, {
+            withdrawnCoin: swapFrag.outputCoin,
+            recipientAddress: leg.transferOutputTo.recipientAddress,
+          });
+        }
+      } else if (leg.returnProceedsToVault === false) {
         swapOutputCoins.set(leg.taskId, {
           coin: swapFrag.outputCoin,
           coinType: swapFrag.outputMeta?.type || route.toMeta.type,
@@ -807,6 +1174,35 @@ export async function assembleAtomicPtb(
       continue;
     }
 
+    if (
+      leg.kind === 'nft_mint' ||
+      leg.kind === 'nft_transfer' ||
+      leg.kind === 'nft_burn' ||
+      leg.kind === 'nft_list_kiosk'
+    ) {
+      const caller = currentUser();
+      const nftUser: AuthUser = caller || {
+        address: identityId || '',
+        gmail: '',
+        sub: identityId || agentName || 'ptb',
+        kind: 'agent',
+        method: 'agent-zk',
+        agentId: identityId || undefined,
+        agentName: agentName || undefined,
+      };
+      const clientObjProof = proofsByLegIndex.get(i);
+      const nftOut = await appendNftLeg(tx, nftUser, {
+        ...leg,
+        ...(clientObjProof ? { objectProof: clientObjProof } : {}),
+      });
+      identityId = identityId || nftOut.identityId;
+      if (nftOut.summary) {
+        legSummaries[legSummaries.length - 1] = nftOut.summary;
+      }
+      postConfirmCallbacks.push(nftOut.onConfirmed);
+      continue;
+    }
+
     if (leg.kind === 'spot_aggregator_swap' || leg.kind === 'yield_deposit') {
       throw new Error(
         `Atomic fusion leg "${leg.kind}" requires sequential saga execution on Sui Testnet via the Per-IIdentity Transaction Queue.`
@@ -814,9 +1210,16 @@ export async function assembleAtomicPtb(
     }
   }
 
-  // Epilogue 1: surface leftover staged change back to vault address once per distinct withdrawn coinType
+  // Epilogue 1: surface leftover staged change back to vault address once per distinct withdrawn coinType.
+  // When `deferSuiUnstageForGasReimbursement` is set, leave staged SUI open so `tryAppendVaultGasReimbursementToTx`
+  // can pull the vault gas share from the already-staged SUI and unstage the final remainder ONCE (no double-receive!).
   const unstagedCoinTypes: string[] = [];
-  for (const entry of deferredUnstages.values()) {
+  let deferredSuiUnstage: AssembleAtomicPtbResult['deferredSuiUnstage'];
+  for (const [key, entry] of deferredUnstages.entries()) {
+    if (params.deferSuiUnstageForGasReimbursement && isSuiCoinType(key)) {
+      deferredSuiUnstage = entry;
+      continue;
+    }
     appendUnstage(tx, entry);
     unstagedCoinTypes.push(entry.coinType);
   }
@@ -828,7 +1231,14 @@ export async function assembleAtomicPtb(
       identityId,
       'orchestrator',
       'atomic_ptb',
-      `${params.legs.length} legs: ${legSummaries.join(' + ').slice(0, 180)}`
+      `${countEffectivePtbActions(params.legs)} actions: ${legSummaries.join(' + ').slice(0, 180)}`
+    );
+  }
+
+  const ptbCommandCount = getPtbCommandCount(tx);
+  if (ptbCommandCount > MAX_SUI_PTB_COMMANDS) {
+    throw new Error(
+      `PTB_COMMAND_LIMIT_EXCEEDED: Assembled PTB has ${ptbCommandCount} Move commands, exceeding Sui's atomic limit of ${MAX_SUI_PTB_COMMANDS} commands per PTB.`
     );
   }
 
@@ -838,6 +1248,11 @@ export async function assembleAtomicPtb(
     legSummaries,
     withdrawnCount,
     unstagedCoinTypes,
+    reservedSuiMist,
+    ...(deferredSuiUnstage ? { deferredSuiUnstage } : {}),
+    ptbCommandCount,
+    ptbMaxCommands: MAX_SUI_PTB_COMMANDS,
+    postConfirmCallbacks,
   };
 }
 
@@ -853,10 +1268,17 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
   legs: PtbLegSpec[];
   clientProofs?: PtbClientLegProof[];
   dryRunBeforeExecute?: boolean;
+  allowSingleLeg?: boolean;
   deps?: AtomicPtbDeps;
 }): Promise<PreparedPtbBundleResult | AtomicPtbExecutionResult> {
-  if (!Array.isArray(params.legs) || params.legs.length < 2) {
-    throw new Error('Atomic PTB bundle requires at least 2 legs.');
+  const minActions = params.allowSingleLeg ? 1 : 2;
+  const effectiveActionCount = Array.isArray(params.legs)
+    ? countEffectivePtbActions(params.legs)
+    : 0;
+  if (!Array.isArray(params.legs) || params.legs.length === 0 || effectiveActionCount < minActions) {
+    throw new Error(
+      `Atomic PTB bundle requires at least ${minActions} leg${minActions > 1 ? 's' : ''}.`
+    );
   }
 
   const deps = params.deps || {};
@@ -924,6 +1346,13 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
           action: 'deepbook_swap',
           asset: route.fromMeta.type,
           amountInBaseUnits: toBaseUnitsBigInt(quote.inputAmount, route.fromMeta.decimals),
+          ...(leg.transferOutputTo
+            ? {
+                recipientAddress: leg.transferOutputTo.recipientAddress,
+                recipientSuinsName: leg.transferOutputTo.recipientSuinsName,
+                autoAllowlist: true,
+              }
+            : {}),
         };
       } else if (leg.kind === 'deepbook_limit_order' && !leg.fundFromPriorSwapTaskId) {
         const plan = await resolveLimitPlan({
@@ -952,6 +1381,67 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
           amountInBaseUnits: stakeMist,
           recipientAddress: leg.marketId,
         };
+      } else if (
+        leg.kind === 'nft_transfer' ||
+        leg.kind === 'nft_burn' ||
+        leg.kind === 'nft_list_kiosk'
+      ) {
+        // Prepare V7 `nft_vault_object` Groth16 proof in the SAME single-sign bundle when the NFT is vault-owned!
+        const lookupNft = deps.lookupNft ?? getPlatformNftByIdOrName;
+        const nftRec = await lookupNft(leg.nftRef, identityId).catch(() => null);
+        if (nftRec && nftRec.custody_state === 'WALLET') {
+          const objectTag = computeObjectIdTagV7(nftRec.nft_id);
+          const targetRec = normalizeSuiAddress(
+            leg.kind === 'nft_transfer' ? leg.recipientAddress : identityId
+          );
+          const nonceBytes = crypto.randomBytes(32);
+          const intentHashBytes = computeIntentHash(nonceBytes, objectTag, targetRec);
+          const nonceHex = `0x${Buffer.from(nonceBytes).toString('hex')}`;
+          const intentHashHex = `0x${Buffer.from(intentHashBytes).toString('hex')}`;
+          const idHashLeHex = (
+            agent.identity_hash_le ||
+            (agent.identity_hash_hex || '').replace(/^0x/i, '')
+          ).trim();
+          const reqItem: PendingZkBundleProofRequest = {
+            legIndex: i,
+            intentId: crypto.randomUUID(),
+            action: 'nft_vault_object',
+            description: describePtbLeg(leg),
+            agentName: agent.name,
+            identityId,
+            identityHashHex: agent.identity_hash_hex,
+            identityHashLeHex: idHashLeHex,
+            asset: 'NFT',
+            coinType: nftRec.nft_id,
+            amountBase: objectTag.toString(),
+            amountHuman: nftRec.name || '1 NFT',
+            recipient: targetRec,
+            suinsRecipient: leg.kind === 'nft_transfer' ? leg.recipientSuinsName || null : null,
+            nonceHex,
+            intentHashHex,
+          };
+          proofRequests.push(reqItem);
+          if (allProvenViaLoopback) {
+            const localProof = await tryLoopback({
+              identityHashHex: reqItem.identityHashHex,
+              nonceHex: reqItem.nonceHex,
+              amountBase: reqItem.amountBase,
+              recipient: reqItem.recipient,
+              intentHashHex: reqItem.intentHashHex,
+            });
+            if (localProof) {
+              loopbackProofs.push({
+                legIndex: i,
+                nonceHex: localProof.nonceHex,
+                proofBytesHex: localProof.proofBytesHex,
+                publicInputsBytesHex: localProof.publicInputsBytesHex,
+              });
+            } else {
+              allProvenViaLoopback = false;
+            }
+          }
+        }
+        continue;
       }
 
       if (!withdrawalReq) continue;
@@ -1021,7 +1511,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         .trim()
         .toLowerCase();
       const legsSummary = params.legs.map(describePtbLeg);
-      const summary = `Atomic PTB (${params.legs.length} steps): ${legsSummary.join(' · ')}`;
+      const summary = `Atomic PTB (${effectiveActionCount} step${effectiveActionCount === 1 ? '' : 's'}): ${legsSummary.join(' · ')}`;
       const firstReq = proofRequests[0];
 
       const pendingZkBundle = await createSignedZkBundleToken({
@@ -1051,7 +1541,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         asset: firstReq?.asset || 'SUI',
         coinType: firstReq?.coinType || DEEPBOOK_TESTNET_COINS.SUI.type,
         amountBase: firstReq?.amountBase || '0',
-        amountHuman: `${params.legs.length} atomic steps`,
+        amountHuman: `${effectiveActionCount} atomic steps`,
         recipient: firstReq?.recipient || identityId,
         nonceHex: firstReq?.nonceHex || '',
         intentHashHex: firstReq?.intentHashHex || '',
@@ -1069,19 +1559,34 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         custodyMode: 'user-machine',
         pendingZkBundle,
         pendingZkIntentCompat,
-        message: `Taking care of all ${params.legs.length} steps together right now.`,
+        message: `Taking care of all ${effectiveActionCount} steps together in one atomic transaction right now.`,
       };
     }
   }
 
   return withLock(identityId || agent.name, async () => {
     const tx = new Transaction();
+    const shouldReimburseVaultGas = !deps.sponsorAndSign && Boolean(identityId);
     const assembled = await assembleAtomicPtb(tx, {
       legs: params.legs,
       clientProofs: effectiveClientProofs,
       agentName: agent.name,
+      deferSuiUnstageForGasReimbursement: shouldReimburseVaultGas,
       deps,
     });
+
+    let gasBudgetMist: bigint | undefined;
+    if (shouldReimburseVaultGas) {
+      const reimb = await tryAppendVaultGasReimbursementToTx(tx, {
+        agentName: agent.name,
+        identityId: assembled.identityId || identityId,
+        actionLabel: 'atomic_ptb_bundle',
+        reservedSuiMist: assembled.reservedSuiMist,
+        alreadyStagedSuiInTx: Boolean(assembled.deferredSuiUnstage),
+        stagedSuiBagKey: assembled.deferredSuiUnstage?.bagKey,
+      });
+      gasBudgetMist = reimb.recommendedBudgetMist;
+    }
 
     let dryRunChecked = false;
     if (params.dryRunBeforeExecute) {
@@ -1090,16 +1595,6 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
       if (!sim.ok) {
         throw new Error(`Atomic PTB dry-run failed before submission: ${sim.error || 'Unknown error'}`);
       }
-    }
-
-    let gasBudgetMist: bigint | undefined;
-    if (!deps.sponsorAndSign && identityId) {
-      const reimb = await tryAppendVaultGasReimbursementToTx(tx, {
-        agentName: agent.name,
-        identityId,
-        actionLabel: 'atomic_ptb_bundle',
-      });
-      gasBudgetMist = reimb.recommendedBudgetMist;
     }
 
     const res: any = await sponsorAndSign(tx, {
@@ -1114,8 +1609,31 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
     await waitTx(res);
 
     const digest = String(res?.Transaction?.digest || '');
+    const createdObjects: Array<{ objectId: string; objectType: string }> = [];
+    const changedObjects = res?.Transaction?.effects?.changedObjects || [];
+    const objectTypes = res?.Transaction?.objectTypes || {};
+    for (const ch of changedObjects) {
+      if (ch?.idOperation === 'Created' && ch?.objectId) {
+        createdObjects.push({
+          objectId: String(ch.objectId),
+          objectType: String(objectTypes[ch.objectId] || ''),
+        });
+      }
+    }
+    for (const cb of assembled.postConfirmCallbacks) {
+      try {
+        await cb(digest, createdObjects);
+      } catch (cbErr) {
+        console.warn(
+          '[AtomicPTB] Post-confirm DB sync warning:',
+          cbErr instanceof Error ? cbErr.message : String(cbErr)
+        );
+      }
+    }
+
+    const finalPtbCommandCount = Math.max(assembled.ptbCommandCount, getPtbCommandCount(tx));
     const suiscanUrl = `https://suiscan.xyz/testnet/tx/${digest}`;
-    const summary = `Executed ${params.legs.length} actions atomically in 1 Sui PTB: ${assembled.legSummaries.join(' · ')}`;
+    const summary = `Executed ${effectiveActionCount} action${effectiveActionCount === 1 ? '' : 's'} (${finalPtbCommandCount} Move calls) atomically in 1 Sui PTB: ${assembled.legSummaries.join(' · ')}`;
 
     const caller = currentUser();
     try {
@@ -1131,13 +1649,15 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         assetSymbol: 'MULTI',
         coinType: 'atomic_ptb',
         amountRaw: null,
-        amountFormatted: `${params.legs.length} legs`,
+        amountFormatted: `${effectiveActionCount} actions · ${finalPtbCommandCount} cmds`,
         counterpartyAddress: null,
         summary,
         metadata: {
           legs: params.legs,
           legsSummary: assembled.legSummaries,
           withdrawnCount: assembled.withdrawnCount,
+          ptbCommandCount: finalPtbCommandCount,
+          ptbMaxCommands: MAX_SUI_PTB_COMMANDS,
           dryRunChecked,
         },
       });
@@ -1155,6 +1675,8 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
       legsSummary: assembled.legSummaries,
       summary,
       dryRunChecked,
+      ptbCommandCount: finalPtbCommandCount,
+      ptbMaxCommands: MAX_SUI_PTB_COMMANDS,
     };
   });
 }

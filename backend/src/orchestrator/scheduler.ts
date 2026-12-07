@@ -13,9 +13,11 @@ import { MAX_REPLAN_ITERATIONS, MAX_TASKS_PER_RUN } from './capability-cards.js'
 import type { OrchestratorPlanner } from './planner.js';
 import {
   checkTasksFusibility,
+  isFusibleOnChainTask,
   prepareOrExecuteAtomicPtbBundle,
   type PtbLegSpec,
 } from './ptb-assembler.js';
+import { resolveTransferRecipient } from '../suins_match.js';
 import { evaluateRiskGuard } from './risk-guard.js';
 import type { SpecialistRegistry } from './specialists/registry.js';
 import type {
@@ -53,6 +55,7 @@ async function defaultPtbBundleExecutor(
   const out = await prepareOrExecuteAtomicPtbBundle({
     legs,
     dryRunBeforeExecute: true,
+    allowSingleLeg: tasks.length >= 2,
   });
 
   if (out.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') {
@@ -357,17 +360,86 @@ export interface SchedulerRunOutput {
  * - Bounded LLM replanning (<= 3 iterations, <= 6 total tasks executed).
  * - Sequential saga pause on `awaiting_device` (remaining dependent tasks execute on settlement).
  */
+export type RecipientPreResolver = (
+  rawRecipient: string
+) => Promise<{ address: string; domain?: string; isExternal?: boolean } | null>;
+
+function isTestRunnerEnv(): boolean {
+  return (
+    process.env.NODE_ENV === 'test' ||
+    process.argv.some((a) => a.includes('--test') || a.endsWith('.spec.ts'))
+  );
+}
+
 export class OrchestratorScheduler {
   private readonly ptbBundleExecutor: PtbBundleExecutor;
+  private readonly recipientPreResolver?: RecipientPreResolver;
 
   constructor(
     private readonly planner: OrchestratorPlanner,
     private readonly specialists: SpecialistRegistry,
     opts?: {
       ptbBundleExecutor?: PtbBundleExecutor;
+      recipientPreResolver?: RecipientPreResolver;
     }
   ) {
     this.ptbBundleExecutor = opts?.ptbBundleExecutor ?? defaultPtbBundleExecutor;
+    this.recipientPreResolver = opts?.recipientPreResolver;
+  }
+
+  private async preResolveRecipientsForFusion(
+    tasks: readonly PlannedTaskSpec[],
+    blackboard: OrchestratorBlackboard
+  ): Promise<void> {
+    const useLiveResolver = !isTestRunnerEnv();
+    const resolver: RecipientPreResolver | null =
+      this.recipientPreResolver ??
+      (useLiveResolver
+        ? async (raw: string) => {
+            const res: any = await resolveTransferRecipient(raw).catch(() => null);
+            if (res?.status === 'platform_exact' && res.targetAddress) {
+              return { address: res.targetAddress, domain: res.domain, isExternal: false };
+            }
+            if (res?.status === 'external_suins' && res.targetAddress) {
+              return { address: res.targetAddress, domain: res.domain, isExternal: Boolean(res.isExternal) };
+            }
+            if (res?.status === 'raw_address' && res.targetAddress) {
+              return { address: res.targetAddress, isExternal: Boolean(res.isExternal) };
+            }
+            return null;
+          }
+        : null);
+    if (!resolver) return;
+
+    const hexRe = /^0x[0-9a-fA-F]{64}$/;
+    const unresolved = new Set<string>();
+    for (const task of tasks) {
+      const inputs = task.inputs || {};
+      const candidate = String(inputs.recipientAddress || inputs.recipient || inputs.to || '').trim();
+      if (!candidate || hexRe.test(candidate)) continue;
+      const existing = blackboard.hasVerifiedRecipient(candidate);
+      if (existing && hexRe.test(existing.value)) continue;
+      unresolved.add(candidate);
+    }
+    if (unresolved.size === 0) return;
+
+    await Promise.all(
+      Array.from(unresolved).map(async (raw) => {
+        const hit = await resolver(raw).catch(() => null);
+        if (hit && hexRe.test(hit.address)) {
+          blackboard.recordEntity({
+            key: `recipient:${raw.toLowerCase()}`,
+            kind: 'recipient',
+            label: raw,
+            value: hit.address,
+            ...(hit.domain ? { domain: hit.domain } : {}),
+            verified: true,
+            source: 'tool_result',
+            isExternal: Boolean(hit.isExternal),
+          });
+        }
+      })
+    );
   }
 
   async run(input: SchedulerRunInput): Promise<SchedulerRunOutput> {
@@ -605,22 +677,24 @@ export class OrchestratorScheduler {
         break;
       }
 
-      // Phase 3 Atomic Cross-Agent PTB Fusion:
-      // If >= 2 pending commit tasks have all their non-commit prerequisites satisfied and pass
-      // both fusibility rules + Risk Guard on every leg, fuse them into ONE atomic Sui PTB!
+      // Phase 3 Atomic Cross-Agent PTB Fusion (up to 1,024 Move commands in ONE atomic Sui PTB):
+      // If >= 2 pending on-chain tasks (transfers, swaps, limit orders, prediction bets, NFT ops)
+      // have all their non-fusable prerequisites satisfied, pre-resolve any @username/.sui
+      // recipients in parallel, verify fusibility + Risk Guard on every leg, and fuse into 1 PTB!
       const candidateCommitIds = new Set<string>();
       for (const t of pendingTasks) {
-        if (t.kind === 'commit') candidateCommitIds.add(t.id);
+        if (isFusibleOnChainTask(t)) candidateCommitIds.add(t.id);
       }
       const fusibleCommitWave = pendingTasks.filter(
         (t) =>
-          t.kind === 'commit' &&
+          isFusibleOnChainTask(t) &&
           (t.dependsOn || []).every(
             (depId) => completed.get(depId)?.status === 'done' || candidateCommitIds.has(depId)
           )
       );
 
       if (fusibleCommitWave.length >= 2) {
+        await this.preResolveRecipientsForFusion(fusibleCommitWave, input.blackboard);
         const fusibility = checkTasksFusibility(fusibleCommitWave, input.blackboard);
         if (fusibility.fusible) {
           // Run deterministic Risk Guard on EVERY leg before fusing

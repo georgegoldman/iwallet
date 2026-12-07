@@ -100,7 +100,8 @@ test('Real Sui CLI compiles ALL 6 Move 2024 NFT archetypes + custom typed schema
     assert.ok(compiled.accessoryModuleSource.includes('public struct NftAccessory has key, store'), `${kind} must isolate NftAccessory into accessory module`);
     assert.equal(compiled.mainMoveSource.includes('public struct NftAccessory '), false, `${kind} main NFT module must not declare sibling NftAccessory key+store struct`);
     assert.ok(compiled.mainMoveSource.includes('public struct NftCollection has key {'), `${kind} NftCollection must be key-only (no store)`);
-    assert.equal(compiled.manifest.schemaVersion, '2.5');
+    assert.equal(compiled.manifest.schemaVersion, '2.6');
+    assert.ok(compiled.mainMoveSource.includes('public fun create_collection_with_genesis('), `${kind} v2.6 must emit atomic PTB create_collection_with_genesis helper`);
     assert.ok(compiled.manifest.displayV2Fields.includes('image_url'), `${kind} Display V2 must register standard image_url key`);
     assert.equal(compiled.manifest.displayV2Fields.includes('url'), false, `${kind} Display V2 must NOT use non-standard url key`);
     assert.ok(compiled.mainMoveSource.includes('public struct Attribute has copy, drop, store'));

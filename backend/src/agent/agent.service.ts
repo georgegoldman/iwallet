@@ -488,6 +488,225 @@ export function mergeSelectedNftArtworkIntoToolArgs(
   return merged;
 }
 
+export interface ExtractedAtomicPtbBatch {
+  legs: Array<Record<string, any>>;
+  interceptedCallIds: string[];
+}
+
+/**
+ * Inspects a single LLM round's tool calls and fuses >= 2 compatible on-chain mutation calls
+ * into ONE unified `execute_atomic_ptb` leg list so multistep user actions are ALWAYS built
+ * into a single atomic Sui Programmable Transaction Block (PTB) and signed once.
+ */
+export function tryBuildAtomicPtbFromToolCalls(
+  toolCalls: ReadonlyArray<{ id: string; type?: string; function?: { name: string; arguments?: string } }>,
+  opts?: { userInput?: string; selectedNftArtwork?: SelectedNftArtworkPayload | null }
+): ExtractedAtomicPtbBatch | null {
+  if (!Array.isArray(toolCalls) || toolCalls.length < 2) return null;
+
+  const legs: Array<Record<string, any>> = [];
+  const interceptedCallIds: string[] = [];
+
+  for (const tc of toolCalls) {
+    if (tc.type && tc.type !== 'function') continue;
+    const fnName = tc.function?.name || '';
+    if (!fnName) continue;
+    let args: Record<string, any> = {};
+    try {
+      args = JSON.parse(tc.function?.arguments || '{}') || {};
+    } catch {
+      continue;
+    }
+
+    if (fnName === 'send_asset' || fnName === 'transfer_coin') {
+      if (args.confirmed === false) continue;
+      const recipient = String(args.recipientAddress || args.recipient || args.to || '').trim();
+      const asset = String(args.asset || 'SUI').trim().toUpperCase();
+      const rawAmt = args.amount;
+      const isAll = typeof rawAmt === 'string' && /^(all|max|proceeds|output|rest|remainder)$/i.test(rawAmt.trim());
+      const numAmt = typeof rawAmt === 'number' ? rawAmt : Number(rawAmt);
+      if (!recipient) continue;
+
+      // Fold chained swap -> send of matching output asset onto the preceding swap leg (1 PTB, 1 signature!)
+      const matchingSwap = [...legs]
+        .reverse()
+        .find(
+          (l) =>
+            l.kind === 'deepbook_swap' &&
+            String(l.toAsset || '').toUpperCase() === asset &&
+            !l.sendProceedsTo
+        );
+      if (matchingSwap && (isAll || (Number.isFinite(numAmt) && numAmt > 0))) {
+        matchingSwap.sendProceedsTo = recipient;
+        if (!isAll && Number.isFinite(numAmt) && numAmt > 0) {
+          matchingSwap.sendProceedsAmount = numAmt;
+        }
+        interceptedCallIds.push(tc.id);
+        continue;
+      }
+
+      if (!Number.isFinite(numAmt) || numAmt <= 0 || isAll) continue;
+      legs.push({
+        kind: 'transfer',
+        asset,
+        amount: numAmt,
+        recipient,
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'swap_on_deepbook') {
+      const fromAsset = String(args.fromAsset || args.from || '').trim().toUpperCase();
+      const toAsset = String(args.toAsset || args.to || '').trim().toUpperCase();
+      const numAmt = typeof args.amount === 'number' ? args.amount : Number(args.amount);
+      if (!fromAsset || !toAsset || !Number.isFinite(numAmt) || numAmt <= 0) continue;
+      legs.push({
+        kind: 'deepbook_swap',
+        fromAsset,
+        toAsset,
+        amount: numAmt,
+        ...(args.poolKey ? { poolKey: String(args.poolKey) } : {}),
+        ...(typeof args.slippageBps === 'number' ? { slippageBps: args.slippageBps } : {}),
+        ...(typeof args.payWithDeep === 'boolean' ? { payWithDeep: args.payWithDeep } : {}),
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'place_deepbook_limit_order') {
+      const side = String(args.side || '').toUpperCase();
+      const price = Number(args.price);
+      const quantity = Number(args.quantity ?? args.amount);
+      if ((side !== 'BUY' && side !== 'SELL') || !Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0) {
+        continue;
+      }
+      const priorSwapIdx = legs.findIndex((l) => l.kind === 'deepbook_swap' && !l.sendProceedsTo);
+      legs.push({
+        kind: 'deepbook_limit_order',
+        ...(args.poolKey ? { poolKey: String(args.poolKey) } : {}),
+        ...(args.baseAsset ? { baseAsset: String(args.baseAsset) } : {}),
+        ...(args.quoteAsset ? { quoteAsset: String(args.quoteAsset) } : {}),
+        side,
+        price,
+        quantity,
+        ...(args.orderType ? { orderType: String(args.orderType) } : {}),
+        ...(typeof args.expirationMs === 'number' ? { expirationMs: args.expirationMs } : {}),
+        ...(typeof args.payWithDeep === 'boolean' ? { payWithDeep: args.payWithDeep } : {}),
+        ...(priorSwapIdx >= 0 ? { fundFromPriorSwapIndex: priorSwapIdx } : {}),
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'buy_outcome_shares') {
+      const marketId = String(args.marketId || '').trim();
+      const outcomeIndex = Number(args.outcomeIndex);
+      const amountSui = Number(args.amountSui ?? args.amount);
+      if (
+        !/^0x[0-9a-fA-F]{64}$/.test(marketId) ||
+        !Number.isInteger(outcomeIndex) ||
+        outcomeIndex < 0 ||
+        !Number.isFinite(amountSui) ||
+        amountSui <= 0
+      ) {
+        continue;
+      }
+      legs.push({
+        kind: 'prediction_buy_shares',
+        marketId,
+        ...(args.packageId ? { packageId: String(args.packageId) } : {}),
+        outcomeIndex,
+        amountSui,
+        ...(args.minSharesOut ? { minSharesOut: String(args.minSharesOut) } : {}),
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'mint_nft') {
+      const effectiveArgs = mergeSelectedNftArtworkIntoToolArgs(
+        'mint_nft',
+        args,
+        opts?.selectedNftArtwork
+      );
+      if (
+        shouldInterceptNftToolForPictureSelection({
+          toolName: 'mint_nft',
+          toolArgs: effectiveArgs,
+          userInput: opts?.userInput || '',
+          selectedNftArtwork: opts?.selectedNftArtwork,
+        })
+      ) {
+        continue;
+      }
+      const collectionRef = String(effectiveArgs.collectionRef || '').trim();
+      if (!collectionRef) continue;
+      legs.push({
+        kind: 'nft_mint',
+        collectionRef,
+        ...(effectiveArgs.name ? { name: String(effectiveArgs.name) } : {}),
+        ...(effectiveArgs.description ? { description: String(effectiveArgs.description) } : {}),
+        ...(effectiveArgs.tier ? { tier: String(effectiveArgs.tier) } : {}),
+        ...(effectiveArgs.quantity ? { quantity: Number(effectiveArgs.quantity) } : {}),
+        ...(effectiveArgs.recipientAddress ? { recipient: String(effectiveArgs.recipientAddress) } : {}),
+        ...(effectiveArgs.url || effectiveArgs.imageUrl
+          ? { imageUrl: String(effectiveArgs.url || effectiveArgs.imageUrl) }
+          : {}),
+        ...(effectiveArgs.projectUrl || effectiveArgs.website
+          ? { projectUrl: String(effectiveArgs.projectUrl || effectiveArgs.website) }
+          : {}),
+        ...(typeof effectiveArgs.lockInKiosk === 'boolean'
+          ? { lockInKiosk: effectiveArgs.lockInKiosk }
+          : {}),
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'transfer_nft') {
+      const nftRef = String(args.nftRef || args.nftId || '').trim();
+      const recipient = String(args.recipientAddress || args.recipient || '').trim();
+      if (!nftRef || !recipient) continue;
+      legs.push({
+        kind: 'nft_transfer',
+        nftRef,
+        recipient,
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'burn_nft') {
+      const nftRef = String(args.nftRef || args.nftId || '').trim();
+      if (!nftRef) continue;
+      legs.push({
+        kind: 'nft_burn',
+        nftRef,
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (fnName === 'list_nft_in_kiosk') {
+      const nftRef = String(args.nftRef || args.nftId || '').trim();
+      const priceSui = Number(args.priceSui ?? args.price);
+      if (!nftRef || !Number.isFinite(priceSui) || priceSui <= 0) continue;
+      legs.push({
+        kind: 'nft_list_kiosk',
+        nftRef,
+        priceSui,
+      });
+      interceptedCallIds.push(tc.id);
+    }
+  }
+
+  if (interceptedCallIds.length < 2 || legs.length === 0) {
+    return null;
+  }
+  return { legs, interceptedCallIds };
+}
+
 export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayload | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, any>;
@@ -1333,6 +1552,9 @@ export class AgentService {
         }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
           pendingZkIntents.push(parsed.pendingZkIntent);
+        }
+        if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE' && parsed?.pendingZkIntentCompat) {
+          pendingZkIntents.push(parsed.pendingZkIntentCompat);
         }
       } catch {
         // ignore non-JSON tool result
@@ -3134,9 +3356,58 @@ export class AgentService {
             assertNotAborted();
             round += 1;
             let roundToolCount = 0;
+
+            // Automatic PTB-First Multi-Tool Fusion: if the LLM emitted >= 2 fusible on-chain
+            // tool calls in the same round, build ALL of them into ONE atomic Sui PTB and sign once!
+            const fusedBatchCallIds = new Set<string>();
+            const canUseAtomicPtbTool =
+              !specialist || specialist.agentId === 'wallet';
+            const autoPtbBatch = canUseAtomicPtbTool
+              ? tryBuildAtomicPtbFromToolCalls(msg.tool_calls as any[], {
+                  userInput,
+                  selectedNftArtwork: options?.selectedNftArtwork,
+                })
+              : null;
+            if (autoPtbBatch) {
+              const stageId = `tool:execute_atomic_ptb:${round}:fused`;
+              emit(
+                stageId,
+                'running',
+                `Fusing ${autoPtbBatch.interceptedCallIds.length} steps into 1 atomic Sui PTB…`
+              );
+              const fusedArgs = {
+                legs: autoPtbBatch.legs,
+                dryRunBeforeExecute: true,
+              };
+              const ptbRes = await mcpClient.callTool('execute_atomic_ptb', fusedArgs);
+              emit(
+                stageId,
+                ptbRes.isError ? 'error' : 'done',
+                ptbRes.isError
+                  ? 'Atomic PTB failed'
+                  : `Executed ${autoPtbBatch.interceptedCallIds.length} steps in 1 atomic Sui PTB`
+              );
+              steps.push({
+                tool: 'execute_atomic_ptb',
+                args: fusedArgs,
+                result: ptbRes.rawText,
+              });
+              const shaped = shapeToolObservationForLlm('execute_atomic_ptb', ptbRes.rawText);
+              for (const callId of autoPtbBatch.interceptedCallIds) {
+                fusedBatchCallIds.add(callId);
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: callId,
+                  content: shaped,
+                });
+                roundToolCount += 1;
+              }
+            }
+
             for (const toolCall of msg.tool_calls) {
               assertNotAborted();
               if (toolCall.type !== 'function') continue;
+              if (fusedBatchCallIds.has(toolCall.id)) continue;
               const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
               const stageId = `tool:${toolCall.function.name}:${round}:${roundToolCount}`;
 

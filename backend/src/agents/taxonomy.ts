@@ -90,8 +90,9 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'send_asset',
       'passkey_direct_send',
       'swap',
+      'atomic_ptb',
     ],
-    compoundCapabilities: ['swap'],
+    compoundCapabilities: ['swap', 'atomic_ptb'],
   },
   deepbook: {
     id: 'deepbook',

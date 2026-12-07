@@ -744,6 +744,7 @@ export async function executePendingZkBundleOnServer(params: {
     legs: bundle.legs as unknown as PtbLegSpec[],
     clientProofs: mappedProofs,
     dryRunBeforeExecute: params.dryRunBeforeExecute ?? true,
+    allowSingleLeg: true,
     deps: params.deps,
   });
 

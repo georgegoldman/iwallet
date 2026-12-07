@@ -224,7 +224,7 @@ export interface RenderedNftContract {
 }
 
 export interface NftContractManifest {
-  schemaVersion: '2.5';
+  schemaVersion: '2.6';
   templateKind: NftTemplateKind;
   packageName: string;
   moduleName: string;
@@ -1282,6 +1282,168 @@ public fun create_collection(
     }
 }
 
+/// Atomic PTB helper: creates the shared NftCollection AND mints Genesis Edition #1
+/// directly to \`genesis_recipient\` (e.g. AddressOwner(vault.identityId)) in ONE Move call,
+/// allowing setup_display_v2 + TransferPolicy rules + collection bootstrap + Genesis Edition #1 +
+/// vault gas reimbursement to settle inside ONE single atomic Sui PTB.
+public fun create_collection_with_genesis(
+    creator: address,
+    name: String,
+    symbol: String,
+    description: String,
+    url: String,
+    max_supply: u64,
+    mint_price_mist: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mutable_metadata: bool,
+    genesis_recipient: address,
+    genesis_name: String,
+    genesis_description: String,
+    genesis_url: vector<u8>,
+    genesis_website: vector<u8>,
+    genesis_tier: String,
+    genesis_media_type: String,
+    genesis_animated: bool,
+    genesis_animation_url: String,
+    genesis_attr_keys: vector<String>,
+    genesis_attr_values: vector<String>,
+    ctx: &mut TxContext,
+): CollectionAdminCap {
+    assert!(royalty_bps <= MAX_ROYALTY_BPS, ERoyaltyTooHigh);
+    let mut collection = NftCollection {
+        id: object::new(ctx),
+        creator,
+        name,
+        symbol,
+        description,
+        cover_url: url,
+        max_supply,
+        minted_count: 0,
+        mint_price_mist,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mutable_metadata,
+        mint_paused: false,
+        royalty_balance: balance::zero<SUI>(),
+    };
+    let collection_id = object::id(&collection);
+    event::emit(CollectionCreatedEvent {
+        collection_id,
+        creator,
+        name: collection.name,
+        symbol: collection.symbol,
+        max_supply,
+        mint_price_mist,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mutable_metadata,
+    });
+    let genesis_nft = mint_internal(
+        &mut collection,
+        genesis_name,
+        genesis_description,
+        genesis_url,
+        genesis_website,
+        genesis_tier,
+        genesis_media_type,
+        genesis_animated,
+        genesis_animation_url,
+        genesis_attr_keys,
+        genesis_attr_values,
+        ctx,
+    );
+    ${transferable ? 'transfer::public_transfer(genesis_nft, genesis_recipient);' : 'transfer::transfer(genesis_nft, genesis_recipient);'}
+    transfer::share_object(collection);
+    CollectionAdminCap {
+        id: object::new(ctx),
+        collection_id,
+    }
+}${
+  transferable
+    ? `
+
+/// Atomic PTB helper: creates NftCollection AND mints + locks Genesis Edition #1 directly
+/// into the creator's Sui Kiosk under TransferPolicy<${structName}> in ONE single Move call.
+public fun create_collection_with_genesis_to_kiosk(
+    creator: address,
+    name: String,
+    symbol: String,
+    description: String,
+    url: String,
+    max_supply: u64,
+    mint_price_mist: u64,
+    royalty_bps: u16,
+    lock_in_kiosk_default: bool,
+    mutable_metadata: bool,
+    kiosk: &mut Kiosk,
+    kiosk_cap: &KioskOwnerCap,
+    policy: &TransferPolicy<${structName}>,
+    genesis_name: String,
+    genesis_description: String,
+    genesis_url: vector<u8>,
+    genesis_website: vector<u8>,
+    genesis_tier: String,
+    genesis_media_type: String,
+    genesis_animated: bool,
+    genesis_animation_url: String,
+    genesis_attr_keys: vector<String>,
+    genesis_attr_values: vector<String>,
+    ctx: &mut TxContext,
+): CollectionAdminCap {
+    assert!(royalty_bps <= MAX_ROYALTY_BPS, ERoyaltyTooHigh);
+    let mut collection = NftCollection {
+        id: object::new(ctx),
+        creator,
+        name,
+        symbol,
+        description,
+        cover_url: url,
+        max_supply,
+        minted_count: 0,
+        mint_price_mist,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mutable_metadata,
+        mint_paused: false,
+        royalty_balance: balance::zero<SUI>(),
+    };
+    let collection_id = object::id(&collection);
+    event::emit(CollectionCreatedEvent {
+        collection_id,
+        creator,
+        name: collection.name,
+        symbol: collection.symbol,
+        max_supply,
+        mint_price_mist,
+        royalty_bps,
+        lock_in_kiosk_default,
+        mutable_metadata,
+    });
+    let genesis_nft = mint_internal(
+        &mut collection,
+        genesis_name,
+        genesis_description,
+        genesis_url,
+        genesis_website,
+        genesis_tier,
+        genesis_media_type,
+        genesis_animated,
+        genesis_animation_url,
+        genesis_attr_keys,
+        genesis_attr_values,
+        ctx,
+    );
+    kiosk::lock(kiosk, kiosk_cap, policy, genesis_nft);
+    transfer::share_object(collection);
+    CollectionAdminCap {
+        id: object::new(ctx),
+        collection_id,
+    }
+}`
+    : ''
+}
+
 public fun update_collection(
     collection: &mut NftCollection,
     cap: &CollectionAdminCap,
@@ -1795,7 +1957,7 @@ ${packageName} = "0x0"
     .digest('hex');
 
   const manifest: NftContractManifest = {
-    schemaVersion: '2.5',
+    schemaVersion: '2.6',
     templateKind,
     packageName,
     moduleName,

@@ -57,7 +57,7 @@ STRICT SPECIALIZATION RULES:
 2. NEVER assign a task to an agent outside its specialization. If NO specialist covers the request, return status="out_of_scope" with tasks=[] and a clear outOfScopeReason.
 3. Personal facts/preferences/aliases mentioned alongside another request (e.g. "check my balance and remember I like USDC") MUST be split into a separate parallel task assigned to "memory" (capability "remember_fact").
 4. Swaps MUST be assigned to specialist="wallet", capability="swap", kind="commit" (with inputs: { fromAsset, toAsset, amount, preferredVenue?, minReceived? }) unless the user explicitly asks for DeepBook orderbook features (limit orders, cancel orders, orderbook, manager withdraw -> specialist="deepbook").
-5. Compound sequential requests ("swap 5 SUI to USDC then send 3 USDC to @david", "place a limit order then send the rest") become a 2-task DAG where task 2 lists task 1 in dependsOn.
+5. PTB-First Atomic Chaining (up to 1,024 heterogeneous Move calls in 1 Sui PTB): Multi-action on-chain requests (multi-recipient transfers, swap + limit order, transfer + NFT mint/transfer/list/burn, transfer + prediction bet, or compound sequential flows) MUST be split into individual specialist tasks so the scheduler fuses them atomically into ONE single Programmable Transaction Block (PTB) instead of running separate single transactions. Only put dependsOn when task 2 truly requires task 1's output (e.g. swap -> limit order).
 6. Playbook hints for replanning:
    - On SPLIT_BAG_BALANCE: insert wallet.stage_received_assets (kind="prepare") before retrying the commit task.
    - On EXCEEDS_POLICY_BUDGET: do not retry silently; let Risk Guard / Passkey handle it.

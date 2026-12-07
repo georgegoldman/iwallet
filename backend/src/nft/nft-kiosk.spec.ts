@@ -677,7 +677,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
         mutableMetadata: true,
       },
     });
-    assert.equal(rendered.manifest.schemaVersion, '2.5');
+    assert.equal(rendered.manifest.schemaVersion, '2.6');
     assert.equal(rendered.launchModuleSource, null);
     assert.equal(rendered.kioskLockRuleSource, null);
     assert.match(rendered.accessoryModuleSource, /public struct NftAccessory has key, store/);

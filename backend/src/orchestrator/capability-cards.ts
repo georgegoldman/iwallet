@@ -14,6 +14,7 @@ const VALID_AGENT_SET = new Set<string>(REGISTERED_AGENT_IDS);
 const FUND_MOVING_CAPABILITIES = new Set<string>([
   'send_asset',
   'passkey_direct_send',
+  'atomic_ptb',
   'swap',
   'spot_swap',
   'place_limit_order',

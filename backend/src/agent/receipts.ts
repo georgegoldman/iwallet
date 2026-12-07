@@ -90,20 +90,28 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   const now = new Date().toISOString();
   const args = step.args || {};
 
-  if (step.tool === 'atomic_ptb_bundle' && parsed.digest) {
+  if ((step.tool === 'atomic_ptb_bundle' || step.tool === 'execute_atomic_ptb') && parsed.digest) {
     const legsSummary: string[] = Array.isArray(parsed.legsSummary)
       ? parsed.legsSummary.map((s: unknown) => String(s))
       : Array.isArray(args.legsSummary)
         ? args.legsSummary.map((s: unknown) => String(s))
         : [];
-    const legCount = legsSummary.length || (Array.isArray(parsed.legs) ? parsed.legs.length : 2);
+    const legCount = legsSummary.length || (Array.isArray(parsed.legs) ? parsed.legs.length : 1);
+    const cmdCount =
+      typeof parsed.ptbCommandCount === 'number' && parsed.ptbCommandCount > 0
+        ? parsed.ptbCommandCount
+        : null;
+    const maxCmds =
+      typeof parsed.ptbMaxCommands === 'number' && parsed.ptbMaxCommands > 0
+        ? parsed.ptbMaxCommands
+        : 1024;
     return {
       type: 'SWAP',
-      title: `Atomic Cross-Agent PTB Receipt (${legCount} Steps)`,
+      title: `Atomic Sui PTB (${legCount} ${legCount === 1 ? 'Action' : 'Actions'}${cmdCount ? ` · ${cmdCount} Move Calls` : ''})`,
       subtitle:
         typeof parsed.summary === 'string' && parsed.summary.trim()
           ? parsed.summary
-          : `Executed ${legCount} actions atomically in 1 Sui transaction`,
+          : `Executed ${legCount} actions atomically in 1 Sui PTB`,
       status: 'CONFIRMED',
       timestamp: now,
       summarySteps:
@@ -112,7 +120,8 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
           : [`Executed ${legCount} actions atomically via Groth16 ZK proofs in 1 Sui PTB`],
       metrics: [
         { label: 'Atomic Legs', value: String(legCount) },
-        { label: 'Settlement', value: '1 Sui PTB (Atomic ✓)' },
+        ...(cmdCount ? [{ label: 'PTB Commands', value: `${cmdCount} / ${maxCmds.toLocaleString()}` }] : []),
+        { label: 'Settlement', value: '1 Atomic Sui PTB ✓' },
         ...(parsed.dryRunChecked ? [{ label: 'Pre-flight', value: 'Dry-run verified ✓' }] : []),
       ],
       transactions: [

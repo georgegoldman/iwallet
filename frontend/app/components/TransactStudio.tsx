@@ -8976,6 +8976,11 @@ export default function TransactStudio({
       const keyLower = (e.key || '').toLowerCase();
       if ((e.metaKey || e.ctrlKey) && (keyLower === 'k' || keyLower === 'f')) {
         e.preventDefault();
+        if (keyLower === 'k' && chatSearchOpen) {
+          setChatSearchOpen(false);
+          setChatSearchJumpTurnKey(null);
+          return;
+        }
         setChatSearchOpen(true);
         setChatSearchTrayOpen(true);
         requestAnimationFrame(() => {
@@ -9857,6 +9862,7 @@ export default function TransactStudio({
       <header
         className="luma-header"
         style={{
+          position: 'relative',
           width: '100%',
           maxWidth: 1180,
           margin: '0 auto',
@@ -9865,7 +9871,7 @@ export default function TransactStudio({
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          zIndex: 25,
+          zIndex: 40,
           gap: 12,
         }}
       >
@@ -9967,58 +9973,49 @@ export default function TransactStudio({
             </a>
           )}
           {authSession && !isSettingsView && (
-            <button
-              type="button"
-              onClick={() => {
-                if (chatSearchOpen) {
-                  handleCloseChatSearch();
-                } else {
-                  handleOpenChatSearch();
-                }
+            <ChatSearchOverlay
+              ref={chatSearchRef}
+              isOpen={chatSearchOpen}
+              isMobile={isMobile}
+              agentDisplayName={
+                authSession.agentCallName ||
+                (authSession.iwalletSuinsName
+                  ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+                  : 'iWallet AI')
+              }
+              query={chatSearchQuery}
+              filter={chatSearchFilter}
+              results={chatSearchResults}
+              counts={mergedChatSearchCounts}
+              activeIndex={chatSearchActiveIdx}
+              trayOpen={chatSearchTrayOpen}
+              isSearchingServer={serverSearchLoading}
+              serverIndexedReady={serverSearchReady}
+              loadingArchiveWindow={loadingArchiveWindow}
+              viewingHistoricalWindow={Boolean(historicalWindowMessages)}
+              onOpen={handleOpenChatSearch}
+              onQueryChange={(nextQ) => {
+                setChatSearchQuery(nextQ);
+                setChatSearchTrayOpen(true);
+                setChatSearchActiveIdx(-1);
               }}
-              aria-label={chatSearchOpen ? 'Close chat search' : 'Search chat & transactions'}
-              title="Search chat & transactions (⌘K / ⌘F)"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                height: 34,
-                padding: isMobile ? '0 9px' : '0 12px',
-                borderRadius: 999,
-                background: chatSearchOpen
-                  ? 'rgba(251, 52, 1, 0.18)'
-                  : 'rgba(16, 16, 16, 0.72)',
-                border: chatSearchOpen
-                  ? '1px solid rgba(251, 52, 1, 0.56)'
-                  : '1px solid rgba(255, 255, 255, 0.14)',
-                color: chatSearchOpen ? '#ff8d69' : '#d4d4d4',
-                cursor: 'pointer',
-                backdropFilter: 'blur(10px)',
-                WebkitBackdropFilter: 'blur(10px)',
-                flexShrink: 0,
-                transition: 'background 0.16s ease, border-color 0.16s ease, color 0.16s ease',
+              onFilterChange={(nextF) => {
+                setChatSearchFilter(nextF);
+                setChatSearchTrayOpen(true);
+                setChatSearchActiveIdx(-1);
               }}
-            >
-              <span
-                className="material-symbols-rounded"
-                style={{ fontSize: 18, lineHeight: 1 }}
-              >
-                search
-              </span>
-              {!isMobile && (
-                <span
-                  style={{
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    color: chatSearchOpen ? '#ff5c2b' : '#888888',
-                    letterSpacing: '0.02em',
-                  }}
-                >
-                  ⌘K
-                </span>
-              )}
-            </button>
+              onSelectResult={(idx) => {
+                void jumpToSearchResultAt(idx, true);
+              }}
+              onPrefetchResult={handlePrefetchArchiveHit}
+              onStepResult={handleStepSearchResult}
+              onToggleTray={() => setChatSearchTrayOpen((v) => !v)}
+              onReturnToLatest={() => {
+                setHistoricalWindowMessages(null);
+                setChatSearchJumpTurnKey(null);
+              }}
+              onClose={handleCloseChatSearch}
+            />
           )}
           <button
             type="button"
@@ -10047,14 +10044,33 @@ export default function TransactStudio({
                   ? '1px solid rgba(251, 52, 1, 0.45)'
                   : '1px solid rgba(255, 255, 255, 0.16)'
                 : '1px solid #d42b00',
+              borderWidth: isMobile && chatSearchOpen && !isSettingsView ? 0 : 1,
               color: authSession ? (isSettingsView ? '#ffefe9' : '#f5f5f5') : '#ffffff',
-              padding: authSession ? '6px 14px 6px 8px' : '8px 14px',
+              padding:
+                isMobile && chatSearchOpen && !isSettingsView
+                  ? 0
+                  : authSession
+                    ? '6px 14px 6px 8px'
+                    : '8px 14px',
+              marginLeft: isMobile && chatSearchOpen && !isSettingsView ? -6 : 0,
               borderRadius: 999,
               fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
-              maxWidth: isMobile ? (isSettingsView ? 148 : 205) : 320,
+              maxWidth: isMobile
+                ? chatSearchOpen && !isSettingsView
+                  ? 0
+                  : isSettingsView
+                    ? 148
+                    : 205
+                : 320,
               minWidth: 0,
+              opacity: isMobile && chatSearchOpen && !isSettingsView ? 0 : 1,
+              overflow: isMobile ? 'hidden' : undefined,
+              pointerEvents: isMobile && chatSearchOpen && !isSettingsView ? 'none' : 'auto',
+              transition: isMobile
+                ? 'max-width 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, padding 260ms cubic-bezier(0.22, 1, 0.36, 1), margin-left 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+                : undefined,
               backdropFilter: 'blur(8px)',
               boxShadow: authSession
                 ? '0 8px 24px rgba(0, 0, 0, 0.42)'
@@ -12971,49 +12987,6 @@ export default function TransactStudio({
           minHeight: 0,
         }}
       >
-        <ChatSearchOverlay
-          ref={chatSearchRef}
-          isOpen={chatSearchOpen}
-          isMobile={isMobile}
-          agentDisplayName={
-            authSession.agentCallName ||
-            (authSession.iwalletSuinsName
-              ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
-              : 'iWallet AI')
-          }
-          query={chatSearchQuery}
-          filter={chatSearchFilter}
-          results={chatSearchResults}
-          counts={mergedChatSearchCounts}
-          activeIndex={chatSearchActiveIdx}
-          trayOpen={chatSearchTrayOpen}
-          isSearchingServer={serverSearchLoading}
-          serverIndexedReady={serverSearchReady}
-          loadingArchiveWindow={loadingArchiveWindow}
-          viewingHistoricalWindow={Boolean(historicalWindowMessages)}
-          onQueryChange={(nextQ) => {
-            setChatSearchQuery(nextQ);
-            setChatSearchTrayOpen(true);
-            setChatSearchActiveIdx(-1);
-          }}
-          onFilterChange={(nextF) => {
-            setChatSearchFilter(nextF);
-            setChatSearchTrayOpen(true);
-            setChatSearchActiveIdx(-1);
-          }}
-          onSelectResult={(idx) => {
-            void jumpToSearchResultAt(idx, true);
-          }}
-          onPrefetchResult={handlePrefetchArchiveHit}
-          onStepResult={handleStepSearchResult}
-          onToggleTray={() => setChatSearchTrayOpen((v) => !v)}
-          onReturnToLatest={() => {
-            setHistoricalWindowMessages(null);
-            setChatSearchJumpTurnKey(null);
-          }}
-          onClose={handleCloseChatSearch}
-        />
-
         <div
           className="luma-center-scroll"
           style={{

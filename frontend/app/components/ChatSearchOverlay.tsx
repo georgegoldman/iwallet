@@ -27,6 +27,7 @@ export interface ChatSearchOverlayProps {
   serverIndexedReady: boolean;
   loadingArchiveWindow: boolean;
   viewingHistoricalWindow: boolean;
+  onOpen: () => void;
   onQueryChange: (q: string) => void;
   onFilterChange: (f: ChatSearchFilter) => void;
   onSelectResult: (index: number) => void;
@@ -130,6 +131,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
       serverIndexedReady,
       loadingArchiveWindow,
       viewingHistoricalWindow,
+      onOpen,
       onQueryChange,
       onFilterChange,
       onSelectResult,
@@ -141,7 +143,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     },
     ref
   ) {
+    const rootRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
     const [copiedDigest, setCopiedDigest] = useState<string>('');
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -155,20 +159,51 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     }));
 
     useEffect(() => {
-      if (!isOpen) return;
-      const raf = requestAnimationFrame(() => {
-        inputRef.current?.focus();
-      });
-      return () => cancelAnimationFrame(raf);
+      if (isOpen) {
+        const raf = requestAnimationFrame(() => {
+          inputRef.current?.focus();
+        });
+        const timer = setTimeout(() => {
+          if (document.activeElement !== inputRef.current) {
+            inputRef.current?.focus();
+          }
+        }, 140);
+        return () => {
+          cancelAnimationFrame(raf);
+          clearTimeout(timer);
+        };
+      } else {
+        inputRef.current?.blur();
+        setFiltersOpen(false);
+      }
     }, [isOpen]);
+
+    // Click outside shrinks an empty search bar cleanly back into its compact pill
+    useEffect(() => {
+      if (!isOpen) return;
+      const onPointerDown = (e: MouseEvent | TouchEvent) => {
+        const target = e.target as Node | null;
+        if (rootRef.current && target && !rootRef.current.contains(target)) {
+          if (!query.trim() && filter === 'all') {
+            onClose();
+          } else {
+            setFiltersOpen(false);
+          }
+        }
+      };
+      document.addEventListener('mousedown', onPointerDown);
+      document.addEventListener('touchstart', onPointerDown, { passive: true });
+      return () => {
+        document.removeEventListener('mousedown', onPointerDown);
+        document.removeEventListener('touchstart', onPointerDown);
+      };
+    }, [isOpen, query, filter, onClose]);
 
     useEffect(() => {
       return () => {
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       };
     }, []);
-
-    if (!isOpen) return null;
 
     const handleCopyDigest = (digest: string, e: React.MouseEvent) => {
       e.stopPropagation();
@@ -180,7 +215,11 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     };
 
     const hasQueryOrFilter = Boolean(query.trim()) || filter !== 'all';
-    const showTray = trayOpen && hasQueryOrFilter;
+    const showResultsList = isOpen && trayOpen && hasQueryOrFilter;
+    // Keep the stretched search pill clean and unobstructed on open: only unfold the flush
+    // panel when the user types, selects a filter, views an archive window, or clicks the filter icon.
+    const showDrawer =
+      isOpen && (showResultsList || filtersOpen || viewingHistoricalWindow);
     const cleanAgentLabel = (agentDisplayName || 'iWallet AI').replace(/^@+/, '').toUpperCase();
 
     const allChips: Array<{ id: ChatSearchFilter; label: string; count: number; alwaysShow?: boolean }> =
@@ -188,87 +227,221 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
         { id: 'all', label: 'All', count: counts.all, alwaysShow: true },
         { id: 'transactions', label: 'Transactions', count: counts.transactions, alwaysShow: true },
         { id: 'transfers', label: 'Transfers', count: counts.transfers },
-        { id: 'swaps', label: 'Swaps & Trade', count: counts.swaps },
-        { id: 'launches', label: 'Launches & Seals', count: counts.launches },
+        { id: 'swaps', label: 'Swaps', count: counts.swaps },
+        { id: 'launches', label: 'Launches', count: counts.launches },
         { id: 'charts', label: 'Charts', count: counts.charts },
       ];
     const chips = allChips.filter((c) => c.alwaysShow || c.count > 0 || filter === c.id);
 
+    const collapsedWidth = isMobile ? '36px' : '74px';
+    const expandedWidth = isMobile
+      ? 'calc(100vw - 92px)'
+      : 'min(460px, calc(100vw - 360px))';
+
     return (
       <div
+        ref={rootRef}
         className="luma-chat-search"
         role="search"
         aria-label="Search chat room"
         style={{
-          width: '100%',
-          maxWidth: 680,
-          margin: '0 auto',
-          flexShrink: 0,
           position: 'relative',
-          zIndex: 28,
+          zIndex: 42,
           display: 'flex',
-          flexDirection: 'column',
-          gap: 7,
+          alignItems: 'center',
+          flexShrink: 0,
         }}
       >
         <style>{`
+          .iw-search-pill {
+            transition:
+              width 360ms cubic-bezier(0.22, 1, 0.36, 1),
+              background-color 220ms ease,
+              border-color 220ms ease,
+              box-shadow 280ms ease;
+          }
+          .iw-search-pill:not(.is-open) {
+            transition:
+              width 280ms cubic-bezier(0.32, 0.72, 0, 1),
+              background-color 200ms ease,
+              border-color 200ms ease,
+              box-shadow 200ms ease;
+          }
+          .iw-search-pill:not(.is-open):hover {
+            background: rgba(24, 24, 24, 0.92) !important;
+            border-color: rgba(255, 255, 255, 0.24) !important;
+          }
+          .iw-search-icon-btn:hover {
+            color: #f5f5f5 !important;
+            background: rgba(255, 255, 255, 0.08) !important;
+          }
+          .iw-search-drawer {
+            transform-origin: top center;
+            transition:
+              opacity 200ms ease,
+              transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 0ms linear 0ms;
+          }
+          .iw-search-drawer:not(.is-visible) {
+            transition:
+              opacity 140ms ease,
+              transform 170ms cubic-bezier(0.32, 0.72, 0, 1),
+              visibility 0ms linear 170ms;
+          }
+          .iw-search-tray-collapse {
+            display: grid;
+            grid-template-rows: 0fr;
+            transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
+          }
+          .iw-search-tray-collapse.is-expanded {
+            grid-template-rows: 1fr;
+          }
+          .iw-search-result-row:hover {
+            background: rgba(255, 255, 255, 0.04) !important;
+          }
           .luma-chat-search-chips::-webkit-scrollbar {
             display: none;
           }
           .luma-chat-search-tray::-webkit-scrollbar {
-            width: 5px;
+            width: 4px;
           }
           .luma-chat-search-tray::-webkit-scrollbar-track {
             background: transparent;
           }
           .luma-chat-search-tray::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.22);
+            background: rgba(255, 255, 255, 0.16);
             border-radius: 999px;
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .iw-search-pill,
+            .iw-search-drawer,
+            .iw-search-tray-collapse {
+              transition: none !important;
+            }
           }
         `}</style>
 
-        {/* Main Frosted Glass Search Bar (solid fast obsidian on mobile for 60fps touch scroll) */}
+        {/* Morphing Stretch-Out / Shrink-Back Header Search Pill */}
         <div
+          className={`iw-search-pill${isOpen ? ' is-open' : ''}`}
+          onClick={() => {
+            if (!isOpen) onOpen();
+          }}
+          title={!isOpen ? 'Search chat & transactions (⌘K / ⌘F)' : undefined}
           style={{
-            background: isMobile ? 'rgba(14, 14, 14, 0.98)' : 'rgba(16, 16, 16, 0.94)',
-            border: '1px solid rgba(255, 255, 255, 0.18)',
-            borderRadius: 18,
-            padding: isMobile ? '8px 10px' : '8px 12px',
-            backdropFilter: isMobile ? 'none' : 'blur(20px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(20px)',
-            boxShadow: isMobile
-              ? '0 10px 26px rgba(0, 0, 0, 0.62)'
-              : '0 16px 40px rgba(0, 0, 0, 0.56)',
+            position: 'relative',
+            width: isOpen ? expandedWidth : collapsedWidth,
+            height: 36,
+            borderRadius: 999,
+            background: isOpen ? 'rgba(13, 13, 13, 0.96)' : 'rgba(16, 16, 16, 0.78)',
+            border: isOpen
+              ? '1px solid rgba(255, 255, 255, 0.22)'
+              : '1px solid rgba(255, 255, 255, 0.14)',
+            backdropFilter: isMobile ? 'none' : 'blur(14px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
+            boxShadow: isOpen ? '0 10px 28px rgba(0, 0, 0, 0.48)' : 'none',
             display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
+            alignItems: 'center',
+            overflow: 'hidden',
+            cursor: isOpen ? 'text' : 'pointer',
+            boxSizing: 'border-box',
           }}
         >
-          {/* Row 1: Search Input + Counter + Up/Down Steppers + Close */}
-          <div
+          {/* Left Magnifying Glass Anchor */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!isOpen) {
+                onOpen();
+              } else {
+                inputRef.current?.focus();
+              }
+            }}
+            aria-label={isOpen ? 'Focus search input' : 'Search chat & transactions (⌘K)'}
             style={{
-              display: 'flex',
+              position: 'relative',
+              width: 34,
+              height: 34,
+              border: 'none',
+              background: 'transparent',
+              color: isOpen ? '#f5f5f5' : '#a3a3a3',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: 7,
-              minWidth: 0,
+              justifyContent: 'center',
+              flexShrink: 0,
+              cursor: 'pointer',
+              padding: 0,
+              transition: 'color 200ms ease',
             }}
           >
-            <span
-              className="material-symbols-rounded"
-              aria-hidden="true"
-              style={{
-                fontSize: 19,
-                color: '#fb3401',
-                flexShrink: 0,
-                opacity: 0.95,
-              }}
-            >
+            <span className="material-symbols-rounded" style={{ fontSize: 17, lineHeight: 1 }}>
               search
             </span>
+            {!isOpen && (hasQueryOrFilter || viewingHistoricalWindow) && (
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 8,
+                  right: 7,
+                  width: 5,
+                  height: 5,
+                  borderRadius: '50%',
+                  background: '#fb3401',
+                }}
+              />
+            )}
+          </button>
 
+          {/* Collapsed ⌘K Shortcut Hint (cross-fades cleanly out on stretch, back in after shrink) */}
+          {!isMobile && (
+            <span
+              aria-hidden={isOpen}
+              style={{
+                position: 'absolute',
+                right: 12,
+                top: '50%',
+                fontSize: 10.5,
+                fontFamily: 'monospace',
+                color: '#737373',
+                letterSpacing: '0.02em',
+                pointerEvents: 'none',
+                userSelect: 'none',
+                opacity: isOpen ? 0 : 1,
+                transform: isOpen
+                  ? 'translateY(-50%) translateX(6px) scale(0.92)'
+                  : 'translateY(-50%) translateX(0) scale(1)',
+                transition: isOpen
+                  ? 'opacity 90ms ease 0ms, transform 130ms ease 0ms'
+                  : 'opacity 180ms ease 140ms, transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 120ms',
+              }}
+            >
+              ⌘K
+            </span>
+          )}
+
+          {/* Expanded Input + Quiet Inline Controls */}
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              paddingRight: 6,
+              opacity: isOpen ? 1 : 0,
+              transform: isOpen ? 'translateX(0)' : 'translateX(8px)',
+              pointerEvents: isOpen ? 'auto' : 'none',
+              transition: isOpen
+                ? 'opacity 200ms ease 100ms, transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 70ms'
+                : 'opacity 85ms ease 0ms, transform 110ms ease 0ms',
+            }}
+          >
             <input
               ref={inputRef}
               type="text"
+              tabIndex={isOpen ? 0 : -1}
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               onKeyDown={(e) => {
@@ -283,7 +456,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 }
                 if (e.key === 'Enter' && results.length > 0) {
                   e.preventDefault();
-                  if (showTray) {
+                  if (showResultsList) {
                     onSelectResult(activeIndex >= 0 ? activeIndex : 0);
                   } else {
                     onStepResult(e.shiftKey ? -1 : 1);
@@ -299,60 +472,29 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 }
               }}
               placeholder={
-                isMobile
-                  ? 'Search chat, @user, token, or tx…'
-                  : 'Search messages, @user, token, amount, or tx digest…'
+                isMobile ? 'Search chat, @user, tx…' : 'Search messages, @user, token, or tx…'
               }
               style={{
                 flex: 1,
                 minWidth: 0,
                 background: 'transparent',
                 border: 'none',
-                color: '#fff7ed',
-                fontSize: isMobile ? 16 : 13.5,
+                color: '#f5f5f5',
+                fontSize: isMobile ? 16 : 13,
                 outline: 'none',
+                letterSpacing: '-0.005em',
               }}
             />
 
-            {query && (
-              <button
-                type="button"
-                onClick={() => {
-                  onQueryChange('');
-                  inputRef.current?.focus();
-                }}
-                aria-label="Clear search query"
-                style={{
-                  background: 'rgba(255, 255, 255, 0.08)',
-                  border: 'none',
-                  color: 'rgba(255, 247, 237, 0.72)',
-                  width: 22,
-                  height: 22,
-                  borderRadius: '50%',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  flexShrink: 0,
-                }}
-              >
-                ✕
-              </button>
-            )}
-
-            {/* Match Counter Badge */}
+            {/* Match Counter */}
             {hasQueryOrFilter && (
               <span
                 style={{
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontFamily: 'monospace',
                   fontVariantNumeric: 'tabular-nums',
-                  color: results.length > 0 ? '#ffb9a1' : 'rgba(255, 247, 237, 0.48)',
-                  background: 'rgba(255, 247, 237, 0.06)',
-                  border: '1px solid rgba(255, 247, 237, 0.12)',
-                  borderRadius: 999,
-                  padding: '2px 8px',
+                  color: results.length > 0 ? '#d4d4d4' : '#737373',
+                  padding: '0 4px',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
                 }}
@@ -365,149 +507,225 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               </span>
             )}
 
-            {/* Prev / Next Stepper */}
-            {results.length > 1 && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+            {/* Prev / Next Steppers */}
+            {results.length > 1 && !isMobile && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
                 <button
                   type="button"
-                  onClick={() => onStepResult(-1)}
+                  className="iw-search-icon-btn"
+                  tabIndex={isOpen ? 0 : -1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStepResult(-1);
+                  }}
                   title="Previous match (Shift+Enter)"
                   aria-label="Previous match"
                   style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 8,
-                    background: 'rgba(255, 255, 255, 0.06)',
-                    border: '1px solid rgba(255, 255, 255, 0.14)',
-                    color: '#fff7ed',
+                    width: 22,
+                    height: 22,
+                    borderRadius: 999,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#a3a3a3',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     cursor: 'pointer',
+                    transition: 'color 0.14s ease, background 0.14s ease',
                   }}
                 >
-                  <span className="material-symbols-rounded" style={{ fontSize: 17 }}>
+                  <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
                     keyboard_arrow_up
                   </span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => onStepResult(1)}
+                  className="iw-search-icon-btn"
+                  tabIndex={isOpen ? 0 : -1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStepResult(1);
+                  }}
                   title="Next match (Enter)"
                   aria-label="Next match"
                   style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 8,
-                    background: 'rgba(255, 255, 255, 0.06)',
-                    border: '1px solid rgba(255, 255, 255, 0.14)',
-                    color: '#fff7ed',
+                    width: 22,
+                    height: 22,
+                    borderRadius: 999,
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#a3a3a3',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     cursor: 'pointer',
+                    transition: 'color 0.14s ease, background 0.14s ease',
                   }}
                 >
-                  <span className="material-symbols-rounded" style={{ fontSize: 17 }}>
+                  <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
                     keyboard_arrow_down
                   </span>
                 </button>
               </div>
             )}
 
-            {/* Expand/Collapse Results List Toggle */}
-            {hasQueryOrFilter && results.length > 0 && (
-              <button
-                type="button"
-                onClick={onToggleTray}
-                title={showTray ? 'Hide match list' : 'Show match list'}
-                aria-label={showTray ? 'Hide match list' : 'Show match list'}
-                style={{
-                  width: 26,
-                  height: 26,
-                  borderRadius: 8,
-                  background: showTray
-                    ? 'rgba(251, 52, 1, 0.2)'
-                    : 'rgba(255, 255, 255, 0.06)',
-                  border: showTray
-                    ? '1px solid rgba(251, 52, 1, 0.5)'
-                    : '1px solid rgba(255, 255, 255, 0.14)',
-                  color: showTray ? '#ffddd1' : 'rgba(255, 247, 237, 0.8)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <span className="material-symbols-rounded" style={{ fontSize: 17 }}>
-                  {showTray ? 'unfold_less' : 'format_list_bulleted'}
-                </span>
-              </button>
-            )}
-
+            {/* Quiet Filter Categories Toggle */}
             <button
               type="button"
-              onClick={onClose}
-              title="Close search (Esc)"
-              aria-label="Close search"
+              className="iw-search-icon-btn"
+              tabIndex={isOpen ? 0 : -1}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hasQueryOrFilter) {
+                  onToggleTray();
+                } else {
+                  setFiltersOpen((v) => !v);
+                }
+              }}
+              title={
+                hasQueryOrFilter
+                  ? showResultsList
+                    ? 'Hide results'
+                    : 'Show results'
+                  : filtersOpen
+                    ? 'Hide filters'
+                    : 'Filter by category'
+              }
+              aria-label="Toggle search filters"
               style={{
-                width: 26,
-                height: 26,
+                position: 'relative',
+                width: 24,
+                height: 24,
                 borderRadius: 999,
-                background: 'rgba(255, 255, 255, 0.07)',
-                border: '1px solid rgba(255, 255, 255, 0.15)',
-                color: 'rgba(255, 247, 237, 0.82)',
+                background:
+                  filtersOpen || filter !== 'all'
+                    ? 'rgba(255, 255, 255, 0.1)'
+                    : 'transparent',
+                border: 'none',
+                color: filtersOpen || filter !== 'all' ? '#f5f5f5' : '#8a8a8a',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                fontSize: 12,
                 flexShrink: 0,
+                transition: 'color 0.14s ease, background 0.14s ease',
               }}
             >
-              ✕
+              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
+                tune
+              </span>
+              {filter !== 'all' && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    top: 4,
+                    right: 4,
+                    width: 4,
+                    height: 4,
+                    borderRadius: '50%',
+                    background: '#fb3401',
+                  }}
+                />
+              )}
+            </button>
+
+            {/* Clear or Close Button */}
+            <button
+              type="button"
+              className="iw-search-icon-btn"
+              tabIndex={isOpen ? 0 : -1}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (query) {
+                  onQueryChange('');
+                  inputRef.current?.focus();
+                } else {
+                  onClose();
+                }
+              }}
+              title={query ? 'Clear query' : 'Close search (Esc)'}
+              aria-label={query ? 'Clear query' : 'Close search'}
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 999,
+                background: 'transparent',
+                border: 'none',
+                color: '#8a8a8a',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+                transition: 'color 0.14s ease, background 0.14s ease',
+              }}
+            >
+              <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
+                close
+              </span>
             </button>
           </div>
+        </div>
 
-          {/* Row 2: Quick Category Filter Chips + Archive Return Indicator */}
+        {/* Flush Same-Width Dropdown Panel (pixel-aligned left & right with the stretched pill) */}
+        <div
+          className={`iw-search-drawer${showDrawer ? ' is-visible' : ''}`}
+          aria-hidden={!showDrawer}
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 6px)',
+            left: 0,
+            right: 0,
+            width: '100%',
+            zIndex: 45,
+            background: '#0b0b0b',
+            border: '1px solid rgba(255, 255, 255, 0.11)',
+            borderRadius: 14,
+            boxShadow: '0 22px 54px rgba(0, 0, 0, 0.8)',
+            overflow: 'hidden',
+            opacity: showDrawer ? 1 : 0,
+            transform: showDrawer ? 'translateY(0) scale(1)' : 'translateY(-6px) scale(0.985)',
+            pointerEvents: showDrawer ? 'auto' : 'none',
+            visibility: showDrawer ? 'visible' : 'hidden',
+          }}
+        >
+          {/* Quiet Monochrome Category Filter Strip */}
           <div
             className="luma-chat-search-chips"
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 8,
+              gap: 6,
+              padding: '7px 8px',
               overflowX: 'auto',
               scrollbarWidth: 'none',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
               {chips.map((chip) => {
                 const active = filter === chip.id;
                 return (
                   <button
                     key={chip.id}
                     type="button"
+                    tabIndex={showDrawer ? 0 : -1}
                     onClick={() => onFilterChange(chip.id)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
-                      padding: '4px 10px',
-                      borderRadius: 999,
-                      fontSize: 11,
-                      fontWeight: active ? 700 : 500,
+                      padding: '4px 9px',
+                      borderRadius: 7,
+                      fontSize: 11.5,
+                      fontWeight: 500,
                       whiteSpace: 'nowrap',
                       cursor: 'pointer',
-                      background: active
-                        ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.3) 0%, rgba(179, 35, 0, 0.28) 100%)'
-                        : 'rgba(255, 247, 237, 0.05)',
-                      border: active
-                        ? '1px solid rgba(251, 52, 1, 0.62)'
-                        : '1px solid rgba(255, 247, 237, 0.12)',
-                      color: active ? '#fff1ec' : 'rgba(255, 247, 237, 0.72)',
-                      transition: 'background 0.15s ease, border-color 0.15s ease',
+                      background: active ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                      border: 'none',
+                      color: active ? '#f5f5f5' : '#8a8a8a',
+                      transition: 'background 0.14s ease, color 0.14s ease',
                     }}
                   >
                     <span>{chip.label}</span>
@@ -516,7 +734,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                         style={{
                           fontSize: 10,
                           fontFamily: 'monospace',
-                          opacity: active ? 0.95 : 0.65,
+                          color: active ? '#d4d4d4' : '#595959',
                         }}
                       >
                         {chip.count}
@@ -527,97 +745,72 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               })}
             </div>
 
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              {isSearchingServer && (
-                <span
-                  style={{
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    color: '#ff5c2b',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  Indexing…
-                </span>
-              )}
-              {!isSearchingServer && serverIndexedReady && !isMobile && (
-                <span
-                  title="Backed by Message DAG + Async Search Index"
-                  style={{
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    color: 'rgba(110, 231, 183, 0.78)',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  ● DAG Index
-                </span>
-              )}
-              {viewingHistoricalWindow && (
-                <button
-                  type="button"
-                  onClick={onReturnToLatest}
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 999,
-                    background: 'rgba(251, 52, 1, 0.18)',
-                    border: '1px solid rgba(251, 52, 1, 0.48)',
-                    color: '#ffddd1',
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  ↓ Back to live chat
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Collapsible Floating Scrollable Results Tray (zero reflow on conversation stage) */}
-        {showTray && (
-          <div
-            className="luma-chat-search-tray"
-            style={{
-              position: 'absolute',
-              top: 'calc(100% + 7px)',
-              left: 0,
-              right: 0,
-              zIndex: 35,
-              background: isMobile ? 'rgba(12, 12, 12, 0.98)' : 'rgba(14, 14, 14, 0.96)',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              borderRadius: 16,
-              padding: 8,
-              maxHeight: isMobile ? '44dvh' : 340,
-              overflowY: 'auto',
-              WebkitOverflowScrolling: 'touch',
-              overscrollBehaviorY: 'contain',
-              backdropFilter: isMobile ? 'none' : 'blur(20px)',
-              WebkitBackdropFilter: isMobile ? 'none' : 'blur(20px)',
-              boxShadow: isMobile
-                ? '0 14px 36px rgba(0, 0, 0, 0.76)'
-                : '0 24px 60px rgba(0, 0, 0, 0.78)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-            }}
-          >
-            {loadingArchiveWindow && (
-              <div
-                style={{
-                  fontSize: 11.5,
-                  color: '#ffddd1',
-                  padding: '6px 10px',
-                  borderRadius: 10,
-                  background: 'rgba(251, 52, 1, 0.14)',
-                  border: '1px solid rgba(251, 52, 1, 0.34)',
-                }}
-              >
-                Loading historical DAG window…
+            {(isSearchingServer || viewingHistoricalWindow) && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {isSearchingServer && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      color: '#a3a3a3',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Searching…
+                  </span>
+                )}
+                {viewingHistoricalWindow && (
+                  <button
+                    type="button"
+                    tabIndex={showDrawer ? 0 : -1}
+                    onClick={onReturnToLatest}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                      background: 'rgba(255, 255, 255, 0.08)',
+                      border: '1px solid rgba(255, 255, 255, 0.12)',
+                      color: '#f5f5f5',
+                      fontSize: 10.5,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    ↓ Live chat
+                  </button>
+                )}
               </div>
             )}
+          </div>
+
+          {/* Smoothly Collapsible Scrollable Results List */}
+          <div className={`iw-search-tray-collapse${showResultsList ? ' is-expanded' : ''}`}>
+            <div style={{ overflow: 'hidden' }}>
+              <div
+                className="luma-chat-search-tray"
+                style={{
+                  borderTop: '1px solid rgba(255, 255, 255, 0.07)',
+                  maxHeight: isMobile ? '44dvh' : 340,
+                  overflowY: 'auto',
+                  WebkitOverflowScrolling: 'touch',
+                  overscrollBehaviorY: 'contain',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                {loadingArchiveWindow && (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: '#d4d4d4',
+                      padding: '8px 12px',
+                      borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+                      background: 'rgba(255, 255, 255, 0.03)',
+                    }}
+                  >
+                    Loading historical messages…
+                  </div>
+                )}
 
             {results.length === 0 ? (
               <div
@@ -670,8 +863,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 return (
                   <div
                     key={`${item.turnKey}-${idx}`}
+                    className="iw-search-result-row"
                     role="button"
-                    tabIndex={0}
+                    tabIndex={showResultsList ? 0 : -1}
                     onPointerEnter={() => onPrefetchResult?.(idx)}
                     onFocus={() => onPrefetchResult?.(idx)}
                     onClick={() => onSelectResult(idx)}
@@ -683,19 +877,17 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                     }}
                     style={{
                       padding: '10px 12px',
-                      borderRadius: 12,
                       cursor: 'pointer',
-                      background: isSelected
-                        ? 'rgba(251, 52, 1, 0.16)'
-                        : 'rgba(255, 247, 237, 0.03)',
-                      border: isSelected
-                        ? '1px solid rgba(251, 52, 1, 0.52)'
-                        : '1px solid rgba(255, 247, 237, 0.08)',
+                      background: isSelected ? 'rgba(255, 255, 255, 0.055)' : 'transparent',
+                      borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                      borderLeft: isSelected
+                        ? '2px solid #fb3401'
+                        : '2px solid transparent',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: 5,
+                      gap: 4,
                       textAlign: 'left',
-                      transition: 'background 0.14s ease, border-color 0.14s ease',
+                      transition: 'background 0.14s ease',
                     }}
                   >
                     {/* Top Meta Line: Badge / Role + Timestamp + Archive tag */}
@@ -887,8 +1079,10 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 );
               })
             )}
+              </div>
+            </div>
           </div>
-        )}
+        </div>
       </div>
     );
   }
