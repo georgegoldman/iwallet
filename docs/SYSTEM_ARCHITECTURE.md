@@ -239,3 +239,9 @@ flowchart LR
 | **Local Machine ZK Signer** *(optional desktop daemon)* | Local loopback HTTP signer (`~/.iwallet/zk-keys`) | Localhost only `http://127.0.0.1:4789` |
 | **Database & Storage** | Supabase Postgres + Walrus / Object Storage | Managed cloud |
 | **Blockchain Execution Layer** | Sui Network (Move 2024 · Testnet / Mainnet) | Sui Fullnode & GraphQL RPC |
+
+---
+
+## 8. Related Architecture Specifications
+
+- **Autonomous Trading ("Autopilot")**: See [AUTOPILOT_ARCHITECTURE.md](./AUTOPILOT_ARCHITECTURE.md) for the closed-loop `TradingSessionVault` (`autopilot-protocol/`), Mysten Seal `seal_approve_autopilot`, single-sign `autopilot_session_boot` PTB leg, CIO slow-loop / RiskDaemon fast-loop separation, and 4-milestone roadmap.

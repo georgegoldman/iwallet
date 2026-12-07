@@ -1286,4 +1286,131 @@ describe('Orchestrator Phase 3 — Atomic Cross-Agent PTB Assembler', () => {
     ]);
     assert.equal(singleCall, null);
   });
+
+  it('boots an Autopilot TradingSessionVault in ONE atomic PTB (1 ZK proof binding self-vault -> create_and_fund_session)', async () => {
+    const AUTOPILOT_PKG = '0x' + '77'.repeat(32);
+    const KEEPER_ADDR = '0x' + '88'.repeat(32);
+    const OWNER_ADDR = '0x' + '99'.repeat(32);
+
+    const bootLeg: PtbLegSpec = {
+      kind: 'autopilot_session_boot',
+      taskId: 'boot-1',
+      asset: 'USDC',
+      amount: 500,
+      riskTier: 'CONSERVATIVE',
+      packageId: AUTOPILOT_PKG,
+      keeperAddress: KEEPER_ADDR,
+      ownerAddress: OWNER_ADDR,
+      allowedAssetTypes: ['0x2::sui::SUI', DEEPBOOK_TESTNET_COINS.DBUSDC.type],
+      maxSlippageBps: 75,
+      durationHours: 168,
+    };
+
+    // 1. Counts as 2 logical actions (ZK withdrawal + closed-loop TradingSessionVault boot)
+    assert.equal(countEffectivePtbActions([bootLeg]), 2);
+
+    // 2. Under `user-machine` custody without loopback signer -> returns 1 single-sign ZK bundle binding IDENTITY_ID
+    const prepRes = await prepareOrExecuteAtomicPtbBundle({
+      legs: [bootLeg],
+      deps: {
+        resolveAgent: (async () => ({
+          name: 'goldman_bot',
+          identity_id: IDENTITY_ID,
+          identity_hash_hex: IDENTITY_HASH_HEX,
+          owner_address: OWNER_ADDR,
+          custody_mode: 'user-machine',
+          authorized_gmail: 'goldman@example.com',
+        })) as any,
+        prepareWithdrawalIntent: (async (p: any) => ({
+          agent: { name: 'goldman_bot', identity_hash_hex: IDENTITY_HASH_HEX },
+          identityId: IDENTITY_ID,
+          idHashLeHex: IDENTITY_HASH_HEX.slice(2),
+          resolvedAsset: { symbol: 'DBUSDC', coinType: DEEPBOOK_TESTNET_COINS.DBUSDC.type },
+          amountBase: 500_000_000n,
+          amountFormatted: '500 DBUSDC',
+          recipient: p.recipientAddress || IDENTITY_ID,
+          resolvedSuinsRecipient: null,
+          nonceHex: '0x' + 'ab'.repeat(32),
+          intentHashHex: '0x' + 'cd'.repeat(32),
+        })) as any,
+        tryLoopbackProof: async () => null,
+      },
+    });
+    assert.equal(prepRes.status, 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE');
+    if (prepRes.status !== 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') return;
+    assert.equal(prepRes.pendingZkBundle.proofRequests.length, 1);
+    assert.equal(prepRes.pendingZkBundle.proofRequests[0]?.action, 'autopilot_session_boot');
+    assert.equal(prepRes.pendingZkBundle.proofRequests[0]?.recipient, IDENTITY_ID);
+    assert.match(prepRes.pendingZkBundle.summary, /2 steps/);
+
+    // 3. Executing with the client proof builds 1 atomic PTB calling `create_and_fund_session` with Sui Clock 0x6
+    let capturedMoveTarget = '';
+    let capturedTypeArgs: string[] = [];
+    const execRes = await prepareOrExecuteAtomicPtbBundle({
+      legs: [bootLeg],
+      clientProofs: [
+        {
+          legIndex: 0,
+          nonceHex: prepRes.pendingZkBundle.proofRequests[0]!.nonceHex,
+          proofBytesHex: DUMMY_PROOF_HEX,
+          publicInputsBytesHex: DUMMY_PUB_HEX,
+        },
+      ],
+      deps: {
+        resolveAgent: (async () => ({
+          name: 'goldman_bot',
+          identity_id: IDENTITY_ID,
+          identity_hash_hex: IDENTITY_HASH_HEX,
+          owner_address: OWNER_ADDR,
+          custody_mode: 'user-machine',
+          authorized_gmail: 'goldman@example.com',
+        })) as any,
+        assembleWithClientProof: (async (txRef: Transaction) => {
+          const [coinRes] = txRef.moveCall({
+            target: '0x2::coin::zero',
+            typeArguments: [DEEPBOOK_TESTNET_COINS.DBUSDC.type],
+          });
+          return {
+            withdrawnCoin: coinRes,
+            agent: { name: 'goldman_bot', owner_address: OWNER_ADDR },
+            identityId: IDENTITY_ID,
+            resolvedAsset: {
+              coinType: DEEPBOOK_TESTNET_COINS.DBUSDC.type,
+              symbol: 'DBUSDC',
+              decimals: 6,
+            },
+            resolvedBagKey: DEEPBOOK_TESTNET_COINS.DBUSDC.type,
+            packageId: '0x1',
+            amountBase: 500_000_000n,
+            recipient: IDENTITY_ID,
+          };
+        }) as any,
+        appendUnstage: (() => {}) as any,
+        attachTraceLink: (() => {}) as any,
+        sponsorAndSign: (async (txRef: Transaction) => {
+          const cmds = txRef.getData().commands;
+          const bootCmd: any = cmds.find(
+            (c: any) =>
+              c.$kind === 'MoveCall' &&
+              c.MoveCall?.module === 'trading_session' &&
+              c.MoveCall?.function === 'create_and_fund_session'
+          );
+          if (bootCmd) {
+            capturedMoveTarget = `${bootCmd.MoveCall.package}::${bootCmd.MoveCall.module}::${bootCmd.MoveCall.function}`;
+            capturedTypeArgs = bootCmd.MoveCall.typeArguments || [];
+          }
+          return {
+            Transaction: { digest: 'AutopilotBootPtb1', effects: { changedObjects: [] }, objectTypes: {} },
+          };
+        }) as any,
+        waitForTransaction: async () => ({}),
+        recordTransaction: (async () => ({})) as any,
+        withVaultLock: async (_id, fn) => fn(),
+      },
+    });
+
+    assert.equal(execRes.status, 'CONFIRMED');
+    assert.equal(capturedMoveTarget, `${AUTOPILOT_PKG}::trading_session::create_and_fund_session`);
+    assert.deepEqual(capturedTypeArgs, [DEEPBOOK_TESTNET_COINS.DBUSDC.type]);
+  });
 });

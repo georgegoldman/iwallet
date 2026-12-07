@@ -19,6 +19,7 @@ export type ZkIntentAction =
   | 'nft_gas_share'
   | 'nft_vault_object'
   | 'prediction_buy_shares'
+  | 'autopilot_session_boot'
   | 'atomic_ptb_bundle';
 
 export interface PendingZkBundleProofRequest {

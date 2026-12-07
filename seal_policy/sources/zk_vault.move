@@ -5,10 +5,13 @@
 /// `[VaultPolicy object id bytes] ++ [nonce]`, so only callers on the allowlist pass `seal_approve`.
 module iwallet_seal::zk_vault;
 
+use sui::clock::Clock;
 use sui::event;
 
 const ENoAccess: u64 = 1;
 const ENotAdmin: u64 = 2;
+const EPolicyPaused: u64 = 3;
+const EPolicyExpired: u64 = 4;
 
 public struct VaultPolicy has key {
     id: UID,
@@ -64,4 +67,77 @@ fun check_policy(id: vector<u8>, policy: &VaultPolicy, caller: address): bool {
 /// Called by Seal key servers (dry run) before releasing a key for `id`.
 entry fun seal_approve(id: vector<u8>, policy: &VaultPolicy, ctx: &TxContext) {
     assert!(check_policy(id, policy, ctx.sender()), ENoAccess);
+}
+
+// ── Time-Bounded, Pausable Autopilot Keeper Seal Policy ──
+
+/// Standalone Seal access policy for Autopilot keeper signing keys when used alongside `VaultPolicy`.
+/// Ciphertexts are encrypted under `[AutopilotPolicy object id bytes] ++ [session_nonce]`.
+public struct AutopilotPolicy has key {
+    id: UID,
+    owner: address,
+    keeper: address,
+    session_vault_id: ID,
+    paused: bool,
+    expires_at_ms: u64,
+}
+
+public struct AutopilotPolicyCreated has copy, drop {
+    policy_id: ID,
+    owner: address,
+    keeper: address,
+    session_vault_id: ID,
+    expires_at_ms: u64,
+}
+
+public fun create_autopilot_policy(
+    keeper: address,
+    session_vault_id: ID,
+    expires_at_ms: u64,
+    ctx: &mut TxContext,
+) {
+    let owner = ctx.sender();
+    let policy = AutopilotPolicy {
+        id: object::new(ctx),
+        owner,
+        keeper,
+        session_vault_id,
+        paused: false,
+        expires_at_ms,
+    };
+    event::emit(AutopilotPolicyCreated {
+        policy_id: object::id(&policy),
+        owner,
+        keeper,
+        session_vault_id,
+        expires_at_ms,
+    });
+    transfer::share_object(policy);
+}
+
+public fun set_autopilot_paused(policy: &mut AutopilotPolicy, paused: bool, ctx: &TxContext) {
+    assert!(ctx.sender() == policy.owner, ENotAdmin);
+    policy.paused = paused;
+}
+
+public fun extend_autopilot_expiry(
+    policy: &mut AutopilotPolicy,
+    new_expires_at_ms: u64,
+    ctx: &TxContext,
+) {
+    assert!(ctx.sender() == policy.owner, ENotAdmin);
+    policy.expires_at_ms = new_expires_at_ms;
+}
+
+/// Called by Mysten Seal key servers (dry run) before releasing Autopilot keeper key shares.
+entry fun seal_approve_autopilot(
+    id: vector<u8>,
+    policy: &AutopilotPolicy,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert!(is_prefix(policy.id.to_bytes(), id), ENoAccess);
+    assert!(ctx.sender() == policy.keeper, ENoAccess);
+    assert!(!policy.paused, EPolicyPaused);
+    assert!(clock.timestamp_ms() <= policy.expires_at_ms, EPolicyExpired);
 }

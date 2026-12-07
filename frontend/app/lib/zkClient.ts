@@ -80,7 +80,8 @@ export interface PendingZkBundleProofRequestClient {
     | 'deepbook_swap'
     | 'deepbook_limit_order'
     | 'prediction_buy_shares'
-    | 'nft_vault_object';
+    | 'nft_vault_object'
+    | 'autopilot_session_boot';
   description: string;
   agentName: string;
   identityId: string;
@@ -111,6 +112,7 @@ export interface PendingZkIntentClient {
     | 'nft_gas_share'
     | 'prediction_buy_shares'
     | 'nft_vault_object'
+    | 'autopilot_session_boot'
     | 'atomic_ptb_bundle';
   agentName: string;
   identityId: string;

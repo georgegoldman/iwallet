@@ -89,6 +89,19 @@ const ptbLegInputSchema = z.discriminatedUnion('kind', [
     nftRef: z.string().min(1).describe('NFT name or 0x object ID to list in Kiosk'),
     priceSui: z.number().positive().describe('Listing price in SUI'),
   }),
+  z.object({
+    kind: z.literal('autopilot_session_boot'),
+    asset: z.string().default('USDC').describe('Asset symbol or Move coinType to ring-fence into TradingSessionVault'),
+    amount: z.union([z.number().positive(), z.string().min(1)]).describe('Positive amount to allocate into Autopilot'),
+    riskTier: z.enum(['CONSERVATIVE', 'MODERATE', 'AGGRESSIVE']).optional(),
+    packageId: z.string().regex(SUI_HEX_RE).optional(),
+    keeperAddress: z.string().regex(SUI_HEX_RE).optional(),
+    ownerAddress: z.string().regex(SUI_HEX_RE).optional(),
+    allowedAssetTypes: z.array(z.string().min(1)).optional(),
+    maxSlippageBps: z.number().int().min(10).max(2000).optional(),
+    maxDailyDrawdownBps: z.number().int().min(50).max(5000).optional(),
+    durationHours: z.number().positive().max(24 * 90).optional(),
+  }),
 ]);
 
 async function resolveAtomicPtbRecipient(raw: string): Promise<{
@@ -283,6 +296,26 @@ export const ATOMIC_PTB_TOOLS: McpToolDefinition<any>[] = [
               taskId,
               nftRef: item.nftRef,
               priceSui: item.priceSui,
+            });
+            continue;
+          }
+
+          if (item.kind === 'autopilot_session_boot') {
+            resolvedLegs.push({
+              kind: 'autopilot_session_boot',
+              taskId,
+              asset: item.asset,
+              amount: item.amount,
+              ...(item.riskTier ? { riskTier: item.riskTier } : {}),
+              ...(item.packageId ? { packageId: item.packageId } : {}),
+              ...(item.keeperAddress ? { keeperAddress: item.keeperAddress } : {}),
+              ...(item.ownerAddress ? { ownerAddress: item.ownerAddress } : {}),
+              ...(item.allowedAssetTypes ? { allowedAssetTypes: item.allowedAssetTypes } : {}),
+              ...(item.maxSlippageBps !== undefined ? { maxSlippageBps: item.maxSlippageBps } : {}),
+              ...(item.maxDailyDrawdownBps !== undefined
+                ? { maxDailyDrawdownBps: item.maxDailyDrawdownBps }
+                : {}),
+              ...(item.durationHours !== undefined ? { durationHours: item.durationHours } : {}),
             });
           }
         }

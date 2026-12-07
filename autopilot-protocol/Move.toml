@@ -1,0 +1,8 @@
+[package]
+name = "autopilot_protocol"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+autopilot_protocol = "0x0"

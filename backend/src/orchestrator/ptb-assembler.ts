@@ -166,6 +166,31 @@ export interface PtbNftListKioskLeg {
   priceSui: number;
 }
 
+export interface PtbAutopilotSessionBootLeg {
+  kind: 'autopilot_session_boot';
+  taskId: string;
+  /** Asset symbol or Move coinType to ring-fence from IIdentityV2 (e.g. 'USDC', 'SUI'). */
+  asset: string;
+  /** Human-readable positive amount to deposit into the closed-loop TradingSessionVault. */
+  amount: number | string;
+  riskTier?: 'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE';
+  /** Published `autopilot_protocol` package ID (defaults to `process.env.AUTOPILOT_PACKAGE_ID`). */
+  packageId?: string;
+  /** Seal-gated Railway keeper address (defaults to `process.env.AUTOPILOT_KEEPER_ADDRESS` or Gas Station). */
+  keeperAddress?: string;
+  /** Passkey owner address for sovereign kill switch (defaults to agent.owner_address / caller.address). */
+  ownerAddress?: string;
+  /** Whitelisted Move coin types permitted for closed-loop strategy swaps. */
+  allowedAssetTypes?: string[];
+  /** Max slippage in bps (default 100 = 1.00%). */
+  maxSlippageBps?: number;
+  /** Max 24h drawdown in bps (defaults to 300/500/800 by riskTier). */
+  maxDailyDrawdownBps?: number;
+  /** Session duration in hours (default 168 = 7 days) unless `expiresAtMs` is provided. */
+  durationHours?: number;
+  expiresAtMs?: number;
+}
+
 export type PtbLegSpec =
   | PtbTransferLeg
   | PtbDeepBookSwapLeg
@@ -176,7 +201,8 @@ export type PtbLegSpec =
   | PtbNftMintLeg
   | PtbNftTransferLeg
   | PtbNftBurnLeg
-  | PtbNftListKioskLeg;
+  | PtbNftListKioskLeg
+  | PtbAutopilotSessionBootLeg;
 
 export interface PtbClientLegProof {
   legIndex: number;
@@ -778,14 +804,29 @@ function isSuiCoinType(coinType: string): boolean {
   return lower === 'sui' || /^0x0*2::sui::sui$/.test(lower);
 }
 
+function canonicalizeMoveCoinKey(raw: string): string {
+  const clean = String(raw || '').trim();
+  const parts = clean.split('::');
+  if (parts.length === 3 && parts[0]) {
+    const addrNoPrefix = normalizeSuiAddress(parts[0]).replace(/^0x/i, '');
+    return `${addrNoPrefix}::${parts[1]}::${parts[2]}`;
+  }
+  return clean.replace(/^0x/i, '');
+}
+
 /**
  * Counts logical user actions inside a PTB leg list. A `deepbook_swap` with `transferOutputTo`
- * fuses two actions (Swap + Send Proceeds) onto one atomic swap leg.
+ * fuses two actions (Swap + Send Proceeds), and `autopilot_session_boot` fuses vault withdrawal +
+ * closed-loop `TradingSessionVault` creation & funding into one atomic PTB.
  */
 export function countEffectivePtbActions(legs: readonly PtbLegSpec[]): number {
   let count = 0;
   for (const leg of legs) {
-    count += leg.kind === 'deepbook_swap' && leg.transferOutputTo ? 2 : 1;
+    count +=
+      (leg.kind === 'deepbook_swap' && leg.transferOutputTo) ||
+      leg.kind === 'autopilot_session_boot'
+        ? 2
+        : 1;
   }
   return count;
 }
@@ -835,6 +876,10 @@ export function describePtbLeg(leg: PtbLegSpec): string {
   }
   if (leg.kind === 'nft_list_kiosk') {
     return `List NFT ${leg.nftRef} in Kiosk for ${leg.priceSui} SUI`;
+  }
+  if (leg.kind === 'autopilot_session_boot') {
+    const tier = leg.riskTier || 'MODERATE';
+    return `Boot ${tier} Autopilot session with ${leg.amount} ${leg.asset}`;
   }
   const market = leg.poolKey || `${leg.baseAsset || ''}/${leg.quoteAsset || ''}`.replace(/^\/|\/$/g, '');
   return `Place ${leg.side} limit order (${leg.quantity} @ ${leg.price}${market ? ` on ${market}` : ''})`;
@@ -1203,6 +1248,77 @@ export async function assembleAtomicPtb(
       continue;
     }
 
+    if (leg.kind === 'autopilot_session_boot') {
+      const pkgId = String(leg.packageId || process.env.AUTOPILOT_PACKAGE_ID || '').trim();
+      if (!SUI_ADDRESS_RE.test(pkgId)) {
+        throw new Error(
+          'AUTOPILOT_PACKAGE_ID is not configured. Publish `autopilot-protocol` and set `AUTOPILOT_PACKAGE_ID` (or pass `packageId`) before booting a live Autopilot session.'
+        );
+      }
+      // Single-PTB boot: bind ZK withdrawal to self-vault (`identityId`, already allowlisted)
+      // and pass the withdrawn coin directly into `autopilot_protocol::trading_session::create_and_fund_session`.
+      const zkRes = await withdrawLeg(i, {
+        asset: leg.asset,
+        amount: leg.amount,
+      });
+      const resolvedCoinType = String(zkRes.resolvedAsset?.coinType || leg.asset);
+      const defaultAllowed = [
+        DEEPBOOK_TESTNET_COINS.SUI.type,
+        DEEPBOOK_TESTNET_COINS.DBUSDC.type,
+      ];
+      const allowedKeys = Array.from(
+        new Set([
+          canonicalizeMoveCoinKey(resolvedCoinType),
+          ...(leg.allowedAssetTypes && leg.allowedAssetTypes.length > 0
+            ? leg.allowedAssetTypes
+            : defaultAllowed
+          ).map(canonicalizeMoveCoinKey),
+        ])
+      );
+      const tier = leg.riskTier || 'MODERATE';
+      const defaultDrawdown =
+        tier === 'CONSERVATIVE' ? 300 : tier === 'AGGRESSIVE' ? 800 : 500;
+      const maxSlippageBps = Math.max(
+        10,
+        Math.min(2000, Math.round(Number(leg.maxSlippageBps ?? 100)))
+      );
+      const maxDailyDrawdownBps = Math.max(
+        50,
+        Math.min(5000, Math.round(Number(leg.maxDailyDrawdownBps ?? defaultDrawdown)))
+      );
+      const expiresAtMs =
+        leg.expiresAtMs && Number.isFinite(leg.expiresAtMs) && leg.expiresAtMs > Date.now()
+          ? BigInt(Math.floor(leg.expiresAtMs))
+          : BigInt(Date.now() + Math.max(1, Number(leg.durationHours ?? 168)) * 3_600_000);
+      const caller = currentUser();
+      const ownerAddr = normalizeSuiAddress(
+        leg.ownerAddress ||
+          zkRes.agent?.owner_address ||
+          caller?.address ||
+          zkRes.identityId
+      );
+      const keeperAddr = normalizeSuiAddress(
+        leg.keeperAddress || process.env.AUTOPILOT_KEEPER_ADDRESS || gasStationAddress
+      );
+
+      tx.moveCall({
+        target: `${pkgId}::trading_session::create_and_fund_session`,
+        typeArguments: [resolvedCoinType],
+        arguments: [
+          tx.pure.address(zkRes.identityId),
+          tx.pure.address(ownerAddr),
+          tx.pure.address(keeperAddr),
+          zkRes.withdrawnCoin,
+          tx.pure.vector('string', allowedKeys),
+          tx.pure.u64(BigInt(maxSlippageBps)),
+          tx.pure.u64(BigInt(maxDailyDrawdownBps)),
+          tx.pure.u64(expiresAtMs),
+          tx.object('0x6'),
+        ],
+      });
+      continue;
+    }
+
     if (leg.kind === 'spot_aggregator_swap' || leg.kind === 'yield_deposit') {
       throw new Error(
         `Atomic fusion leg "${leg.kind}" requires sequential saga execution on Sui Testnet via the Per-IIdentity Transaction Queue.`
@@ -1380,6 +1496,12 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
           asset: 'SUI',
           amountInBaseUnits: stakeMist,
           recipientAddress: leg.marketId,
+        };
+      } else if (leg.kind === 'autopilot_session_boot') {
+        withdrawalReq = {
+          action: 'autopilot_session_boot',
+          asset: leg.asset,
+          amount: leg.amount,
         };
       } else if (
         leg.kind === 'nft_transfer' ||
