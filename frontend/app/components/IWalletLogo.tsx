@@ -2,6 +2,36 @@ import React from 'react';
 
 export const IWALLET_BRAND_ORANGE = '#fb3401';
 
+/**
+ * Canonical iWallet Vermilion Design System shade scale derived strictly from the logo (`#fb3401`).
+ * Crisp, non-muddy vermilion steps paired with matte monochrome obsidian (#0a0a0a / #0e0e0e):
+ * - P50  (#ffefe9): Clean light-tinted surface (e.g. Google OAuth CTA) & bright text on dark accents (17.7:1 vs #0a0a0a)
+ * - P75  (#ffd6c7): Light-surface hover fill & soft badge text on dark surfaces (14.8:1 vs #0a0a0a)
+ * - P100 (#ffa88c): Quiet kickers, metadata labels & subtle secondary accents on dark surfaces (10.6:1 vs #0a0a0a)
+ * - P200 (#ff6d42): Hover links, active tab labels, step numbers & timers on dark surfaces (7.1:1 AAA vs #0a0a0a)
+ * - P300 (#fb3401): Canonical logo mark, flat focal icon triggers, spinners, pulsing work dots & CTA hover
+ * - P400 (#d42b00): Crisp flat primary filled buttons with white text (5.07:1 WCAG AA vs white)
+ * - P500 (#9e2000): Pressed primary button state & deep vermilion emphasis (7.89:1 WCAG AAA vs white)
+ * - P600 (#330a00): Subtle dark-mode hover surface for tinted controls
+ * - P700 (#1c0600): Subtle dark-mode resting tinted surface
+ */
+export const IWALLET_BRAND_PALETTE = {
+  P50: '#ffefe9',
+  P75: '#ffd6c7',
+  P100: '#ffa88c',
+  P200: '#ff6d42',
+  P300: '#fb3401',
+  P400: '#d42b00',
+  P500: '#9e2000',
+  P600: '#330a00',
+  P700: '#1c0600',
+  surface: 'rgba(251, 52, 1, 0.1)',
+  surfaceStrong: 'rgba(251, 52, 1, 0.18)',
+  border: 'rgba(251, 52, 1, 0.3)',
+  borderStrong: 'rgba(251, 52, 1, 0.5)',
+  glow: 'rgba(251, 52, 1, 0.22)',
+} as const;
+
 const MARK_VIEWBOX = '0 0 200 102.4';
 const MARK_ASPECT_RATIO = 200 / 102.4;
 

@@ -203,6 +203,7 @@ function mapTurnResultToTaskResult(
     receipts: turnRes.receipts || [],
     charts: turnRes.charts || [],
     nftArtStudio: turnRes.nftArtStudio ?? null,
+    ...(turnRes.a2uiSurfaces?.length ? { a2uiSurfaces: turnRes.a2uiSurfaces } : {}),
     pendingConfirmation: turnRes.pendingConfirmation ?? null,
     pendingZkIntents: turnRes.pendingZkIntents || [],
     pendingOwnerSend: turnRes.pendingOwnerSend ?? null,

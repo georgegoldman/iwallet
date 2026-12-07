@@ -17,6 +17,7 @@ export type ZkIntentAction =
   | 'purchase_kiosk_nft'
   | 'mint_paid_nft'
   | 'nft_gas_share'
+  | 'nft_vault_object'
   | 'prediction_buy_shares'
   | 'atomic_ptb_bundle';
 

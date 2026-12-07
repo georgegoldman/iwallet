@@ -17,6 +17,7 @@ import {
 } from '../agents/taxonomy.js';
 import type { AgentId } from '../mcp/tools/types.js';
 import { extractTargetFromFactValue } from './entity-extract.js';
+import { normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
 import {
   buildFriendlyErrorForTool,
   describePendingZkIntentConversational,
@@ -239,7 +240,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   mint_nft:
     'Mint 1-10 customized NFTs from the user own collection OR any other platform user open public collection (paying mintPriceSui from iWallet vault), with custom name, description, tier, traits & artwork (including DiceBear expressionPreset/expressionCustomFrames animated face SVGs), locked/placed in the minter Sui Kiosk.',
   update_nft_collection:
-    'Update an owned NFT collection mint price, max supply, royalty %, Kiosk lock default, pause state, or artwork.',
+    'Update an owned NFT collection mint price, max supply, royalty %, Kiosk lock default, pause state, artwork, or project/organization website URL (projectUrl / website).',
   manage_my_kiosk:
     'Inspect the user personal Sui Kiosk (ID, withdrawable SUI profits), owned NFTs (locked/placed/listed, traits, accessories), and launched collections.',
   browse_nft_marketplace:
@@ -612,6 +613,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
               mode: 'upload',
               uploadedCount: art.customImageUrls.length,
               customImageUrls: art.customImageUrls,
+              ...(art.projectUrl ? { projectUrl: art.projectUrl } : {}),
               ...(art.collectionName ? { collectionName: art.collectionName } : {}),
               ...(art.templateKind ? { templateKind: art.templateKind } : {}),
             }
@@ -630,10 +632,11 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
               ...(art.expressionMotion ? { expressionMotion: art.expressionMotion } : {}),
               ...(art.expressionSpeed ? { expressionSpeed: art.expressionSpeed } : {}),
               ...(art.expressionCustomFrames?.length ? { expressionCustomFrames: art.expressionCustomFrames } : {}),
+              ...(art.projectUrl ? { projectUrl: art.projectUrl } : {}),
               ...(art.collectionName ? { collectionName: art.collectionName } : {}),
               ...(art.templateKind ? { templateKind: art.templateKind } : {}),
             }
-      )}\n  -> User has ALREADY selected/uploaded this NFT artwork live in the Studio card. When launching or minting, pass these exact parameters (customImageUrls OR dicebearStyle/dicebearSeedPrefix/dicebearEditionSeeds/dicebearPaletteId/dicebearBackground/dicebearFormat/dicebearAnimated and any expressionPreset/expressionMotion/expressionSpeed/expressionCustomFrames) directly into launch_nft_collection / mint_nft without reopening browse_nft_art_styles or asking them to click any button.`
+      )}\n  -> User has ALREADY selected/uploaded this NFT artwork live in the Studio card. When launching or minting, pass these exact parameters (customImageUrls OR dicebearStyle/dicebearSeedPrefix/dicebearEditionSeeds/dicebearPaletteId/dicebearBackground/dicebearFormat/dicebearAnimated, any expressionPreset/expressionMotion/expressionSpeed/expressionCustomFrames, and any projectUrl as both projectUrl & website) directly into launch_nft_collection / mint_nft without reopening browse_nft_art_styles or asking them to click any button.`
     );
   }
 
@@ -651,7 +654,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Launchpad, Public Minting & Art Studio: Any iWallet user can launch their own customized NFT collection (via launch_nft_collection) AND any other user can browse launched collections (browse_nft_marketplace) and customize & mint NFTs from them (mint_nft with collectionRef, custom name, description, tier, traits, and optional custom artwork; paid public mints auto-withdraw mintPriceSui from the minter iWallet vault). When the user wants to design, create, or launch a new NFT collection/drop and has NOT already chosen a dicebearStyle, uploaded customImageUrls, or populated selected_nft_artwork, ALWAYS call browse_nft_art_styles immediately (with inferred templateKind & collectionName) so the interactive DiceBear 11.x (69 styles across 7 categories, 22 animated) & Custom Upload Studio renders live on screen alongside a concise reply. Once selected_nft_artwork is present, autonomously launch/mint with that exact selection when the user says to proceed — never ask them to click a Launch/Mint button.',
+          '- NFT Launchpad, Public Minting & Art Studio: Any individual, company, startup, DAO, or project can launch their own customized NFT collection (launch_nft_collection) AND mint NFTs (mint_nft) with their own chosen picture (DiceBear avatar, uploaded image, or direct image URL) AND their own custom website/project link (projectUrl / website, stamped on-chain in Sui Display V2 project_url & link; defaults to iWallet if omitted). When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call browse_nft_art_styles immediately (with inferred templateKind, collectionName, quantity & projectUrl) so the interactive Picture Picker & Website Link Studio renders live on screen. Once selected_nft_artwork is present, autonomously launch/mint with that exact selection and projectUrl when the user says to proceed — never ask them to click a Launch/Mint button.',
           '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
         ]
       : []),
@@ -1998,22 +2001,107 @@ export function tryDeterministicToolReply(
 
 export interface OpenNftArtStudioFastPathParams {
   explicitArtPickerRequest: boolean;
+  explicitNewCollectionRequest?: boolean;
+  shouldOfferCollectionChooser?: boolean;
+  intent: 'launch' | 'mint';
+  quantity?: number;
   collectionName?: string;
+  collectionRef?: string;
+  projectUrl?: string;
+  recipientAddress?: string;
   templateKind: 'collectible_pfp' | 'event_ticket' | 'membership_pass' | 'gaming_asset' | 'soulbound_badge' | 'custom';
   mode: 'dicebear' | 'upload';
 }
 
 const EXPLICIT_NFT_ART_PICKER_RE =
-  /\b(?:(?:select|choose|pick|browse|show|display|open|upload|change)\b[^.?!]{0,55}\b(?:nft\s*)?(?:art(?:work)?|images?|styles?|media(?:\s+expression)?|collection\s+images?|studio|dicebear)|(?:nft\s+art(?:\s+studio)?|dicebear\s+(?:art|styles?|studio)|media\s+expression))\b/i;
+  /\b(?:(?:select|choose|pick|browse|show|display|open|upload|change)\b[^.?!]{0,55}\b(?:nft\s*)?(?:art(?:work)?|pictures?|photos?|images?|styles?|media(?:\s+expression)?|collection\s+images?|studio|dicebear)|(?:nft\s+art(?:\s+studio)?|dicebear\s+(?:art|styles?|studio)|media\s+expression))\b/i;
 
 const PROCEED_WITH_SELECTED_ART_RE =
   /\b(?:with\s+(?:the\s+)?selected\s+art|using\s+(?:the\s+)?selected\s+art|go\s+ahead\s+and\s+(?:launch|mint|create|deploy)|proceed\s+with\s+(?:the\s+)?(?:launch|mint)|launch\s+it\s+now|mint\s+it\s+now)\b/i;
 
 const CREATE_OR_LAUNCH_NFT_COLLECTION_RE =
-  /\b(?:(?:create|design|make|build|setup|set\s+up|start|launch|deploy)\b[\s\S]{0,80}\b(?:nft|collection|drop|pfp|event\s+tickets?|membership\s+pass(?:es)?|gaming\s+assets?|soulbound\s+badges?)|(?:nft\s+collection|nft\s+drop)\b[\s\S]{0,80}\b(?:create|design|make|launch|deploy|called|named))\b/i;
+  /\b(?:(?:create|design|make|build|setup|set\s+up|start|launch|deploy)\b[\s\S]{0,80}\b(?:nfts?|collections?|drops?|pfps?|event\s+tickets?|membership\s+pass(?:es)?|gaming\s+assets?|soulbound\s+badges?)|(?:nft\s+collection|nft\s+drop)\b[\s\S]{0,80}\b(?:create|design|make|launch|deploy|called|named))\b/i;
+
+const EXPLICIT_NEW_COLLECTION_RE =
+  /\b(?:new\s+(?:nft\s+)?(?:collection|drop|series)|(?:create|launch|deploy|start|setup|set\s+up|build|make|design)\s+(?:a\s+|an\s+|my\s+)?(?:new\s+)?(?:nft\s+)?(?:collection|drop|series)\b|(?:nft\s+)?(?:collection|drop)\s+(?:called|named|titled)\b|\blaunch\s+(?:an?\s+)?(?:new\s+)?(?:nft|pfp|drop|collection|event\s+ticket|membership\s+pass|gaming\s+asset|soulbound\s+badge))/i;
+
+const MINT_NFT_WITHOUT_ART_RE =
+  /(?:\bmint\b[\s\S]{0,70}\b(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b|\b(?:want(?:\s+to)?(?:\s+(?:mint|get|add|have|create|make))?|need(?:\s+to)?(?:\s+(?:mint|get|add))?|give\s+me|get\s+me|add|issue|generate|produce)\s+(?:an?\s+|another\s+|\d{1,2}\s+(?:more\s+)?|more\s+)(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b|\b\d{1,2}\s+more\s+(?:nfts?|collectibles?|pfps?|avatars?|tickets?|passes?|badges?|editions?)\b)/i;
+
+export const EXPLICIT_IMAGE_URL_RE =
+  /(?:https?:\/\/[^\s"'<>]+?\.(?:png|jpe?g|webp|gif|svg|avif)(?:\?[^\s"'<>]*)?|https?:\/\/api\.dicebear\.com\/[^\s"'<>]+|\/api\/nft-studio\/art\/[^\s"'<>]+|ipfs:\/\/[^\s"'<>]+|ar:\/\/[^\s"'<>]+|\b(?:imageUrl|customImageUrls|artworkUrl)\s*[:=]\s*["']?https?:\/\/)/i;
+
+export const SKIP_NFT_ART_PICKER_RE =
+  /\b(?:without\s+art|skip\s+art|default\s+art|use\s+collection\s+style|any\s+(?:picture|image|art)|random\s+(?:picture|image|art)|surprise\s+me)\b/i;
+
+function extractInferredMintQuantity(raw: string): number | undefined {
+  const m =
+    raw.match(/\bmint\s+(\d{1,2})\b/i) ||
+    raw.match(
+      /\b(\d{1,2})\s+(?:more\s+|new\s+|extra\s+|additional\s+|vip\s+)?(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b/i
+    );
+  if (!m?.[1]) return undefined;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) && n >= 1 && n <= 10 ? n : undefined;
+}
+
+function extractInferredCollectionRefFromMint(raw: string): string | undefined {
+  const fromMatch = raw.match(
+    /\b(?:from|in|into|of)\s+(?:my\s+|the\s+)?["“'‘]?([A-Za-z0-9][A-Za-z0-9 _-]{0,40}?)["”'’]?(?:\s+(?:collection|collect|coll|col|drop)\b)(?=\s|[.?!,]|$)/i
+  );
+  if (fromMatch?.[1]) {
+    const clean = fromMatch[1].trim();
+    if (clean && !/^(?:my|the|this|that|an?|nft|nfts)$/i.test(clean)) return clean;
+  }
+  const fromShort = raw.match(
+    /\bfrom\s+(?:my\s+|the\s+)?(?:collection|collect|coll|col|drop)\s+["“'‘]?([A-Za-z0-9][A-Za-z0-9 _-]{0,40}?)["”'’]?(?=\s+(?:with\b|to\b|for\b|at\b|and\b)|[.?!,]|$)/i
+  );
+  if (fromShort?.[1]) {
+    const clean = fromShort[1].trim();
+    if (clean) return clean;
+  }
+  const fromBare = raw.match(
+    /\bfrom\s+(?:my\s+|the\s+)?["“'‘]?([A-Za-z0-9][A-Za-z0-9 _-]{0,32}?)["”'’]?(?=\s+(?:with\b|to\b|for\b|at\b|and\b|using\b|on\b|into\b)|[.?!,]|$)/i
+  );
+  if (fromBare?.[1]) {
+    const clean = fromBare[1].replace(/\s+(?:collection|collect|coll|col|drop)$/i, '').trim();
+    if (
+      clean &&
+      !/^(?:my|the|this|that|an?|nft|nfts|dicebear|kiosk|wallet|sui|marketplace|studio)$/i.test(clean)
+    ) {
+      return clean;
+    }
+  }
+  return undefined;
+}
+
+function extractInferredMintRecipient(raw: string): string | undefined {
+  const m = raw.match(
+    /\b(?:to|for)\s+(@[a-z0-9_-]{2,40}|[a-z0-9-]{2,40}\.(?:iwallet\.)?sui|0x[a-f0-9]{16,64})\b/i
+  );
+  return m?.[1]?.trim() || undefined;
+}
+
+function extractExplicitProjectUrlFromText(raw: string): string | undefined {
+  const labeled = raw.match(/\b(?:projectUrl|website|site|link|url)\s*[:=]?\s*["']?(https?:\/\/[^\s"',<>]+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s"',<>]*)?)["']?/i);
+  if (labeled?.[1] && !EXPLICIT_IMAGE_URL_RE.test(labeled[1])) {
+    const normalized = normalizePublicProjectUrl(labeled[1]);
+    if (normalized) return normalized;
+  }
+  const urls = raw.match(/https?:\/\/[^\s"',<>]+/gi) || [];
+  for (const candidate of urls) {
+    if (!EXPLICIT_IMAGE_URL_RE.test(candidate)) {
+      const normalized = normalizePublicProjectUrl(candidate);
+      if (normalized) return normalized;
+    }
+  }
+  return undefined;
+}
 
 const EXPLICIT_HYPHENATED_OR_UNAMBIGUOUS_STYLE_RE =
   /\b(?:voxel-bot|voxel-art|gaze-3d|pixel-art(?:-neutral)?|bottts(?:-neutral)?|adventurer(?:-neutral)?|avataaars(?:-neutral)?|big-ears(?:-neutral)?|big-smile|croodles(?:-neutral)?|fun-emoji|lorelei(?:-neutral)?|micah|miniavs|notionists(?:-neutral)?|open-peeps|personas|identicon|jdenticon|bauhaus)\b|(?:dicebear|style)\s*[:=]?\s*["']?(glass|cats|dogs|planets|constellation|blobs|waves|rings|shapes|thumbs|icons|initials)["']?/i;
+
+export const EXPLICIT_NFT_STYLE_RE = EXPLICIT_HYPHENATED_OR_UNAMBIGUOUS_STYLE_RE;
 
 function extractInferredCollectionName(raw: string): string | undefined {
   const quoted = raw.match(/["“'‘]([^"”'’]{2,48})["”'’]/);
@@ -2078,32 +2166,86 @@ export function parseOpenNftArtStudioFastPath(
 
   const explicitPicker =
     EXPLICIT_NFT_ART_PICKER_RE.test(clean) && !PROCEED_WITH_SELECTED_ART_RE.test(clean);
+  const inferredProjectUrl = extractExplicitProjectUrlFromText(clean) || selectedNftArtwork?.projectUrl || undefined;
+  const inferredMintQty = extractInferredMintQuantity(clean);
+  const inferredRecipient = extractInferredMintRecipient(clean);
+  const inferredCollRef = extractInferredCollectionRefFromMint(clean);
+  const inferredCollName = inferredCollRef || extractInferredCollectionName(clean);
+  const isMintVerb = MINT_NFT_WITHOUT_ART_RE.test(clean) && !CREATE_OR_LAUNCH_NFT_COLLECTION_RE.test(clean);
 
   if (explicitPicker) {
     return {
       explicitArtPickerRequest: true,
-      collectionName: extractInferredCollectionName(clean) || selectedNftArtwork?.collectionName || undefined,
+      intent: isMintVerb ? 'mint' : 'launch',
+      ...(inferredMintQty ? { quantity: inferredMintQty } : {}),
+      collectionName: inferredCollName || selectedNftArtwork?.collectionName || undefined,
+      ...(inferredCollRef ? { collectionRef: inferredCollRef } : {}),
+      ...(inferredProjectUrl ? { projectUrl: inferredProjectUrl } : {}),
+      ...(inferredRecipient ? { recipientAddress: inferredRecipient } : {}),
       templateKind: inferNftTemplateKindFromText(clean),
-      mode: /\bupload\b/i.test(clean) ? 'upload' : 'dicebear',
+      mode: /\b(?:upload|own\s+(?:picture|image|photo|logo))\b/i.test(clean) ? 'upload' : 'dicebear',
     };
   }
 
-  // If the user already has live selected artwork in the active session card, let launch/mint proceed!
+  // Check whether `selectedNftArtwork` represents a deliberate artwork choice for THIS request.
+  // For minting, a passive DiceBear style without picked edition seeds or uploaded images must NEVER
+  // skip the A2UI collection avatar picker unless the user explicitly asked to proceed/mint now.
+  const isCreateOrLaunch = CREATE_OR_LAUNCH_NFT_COLLECTION_RE.test(clean);
+  const isMintWithoutArt = MINT_NFT_WITHOUT_ART_RE.test(clean);
+  const explicitNewCollection = EXPLICIT_NEW_COLLECTION_RE.test(clean);
+  const userExplicitlyProceeding = PROCEED_WITH_SELECTED_ART_RE.test(clean);
+
   if (selectedNftArtwork) {
-    return null;
+    const artCollectionMatches =
+      !inferredCollRef ||
+      !selectedNftArtwork.collectionName ||
+      selectedNftArtwork.collectionName.trim().toLowerCase() === inferredCollRef.trim().toLowerCase();
+    const hasExplicitPicturePicks =
+      (selectedNftArtwork.mode === 'upload' &&
+        Array.isArray(selectedNftArtwork.customImageUrls) &&
+        selectedNftArtwork.customImageUrls.length > 0) ||
+      (Array.isArray(selectedNftArtwork.dicebearEditionSeeds) &&
+        selectedNftArtwork.dicebearEditionSeeds.length > 0);
+    if (explicitNewCollection || userExplicitlyProceeding || (artCollectionMatches && hasExplicitPicturePicks)) {
+      return null;
+    }
   }
 
-  // Otherwise, when starting/creating/launching an NFT collection without selected art, open Studio first
-  if (CREATE_OR_LAUNCH_NFT_COLLECTION_RE.test(clean)) {
-    const hasExplicitUrl = /\b(?:https?:\/\/|ipfs:\/\/|\/api\/nft-studio\/art\/)/i.test(clean);
+  // Otherwise, when starting/creating/launching an NFT collection OR minting an NFT without chosen artwork,
+  // open the intelligent Collection Chooser (when existing collections are available and no target was specified)
+  // or the interactive Picture Picker & Project Link Studio directly!
+  if (isCreateOrLaunch || isMintWithoutArt) {
+    const hasExplicitImageUrl = EXPLICIT_IMAGE_URL_RE.test(clean);
     const hasExplicitStyle = EXPLICIT_HYPHENATED_OR_UNAMBIGUOUS_STYLE_RE.test(clean);
-    const skipArtExplicitly = /\b(?:without\s+art|skip\s+art|default\s+art)\b/i.test(clean);
-    if (!hasExplicitUrl && !hasExplicitStyle && !skipArtExplicitly) {
+    const hasStructuredArtParams = /\b(?:customImageUrls|dicebearStyle|dicebearEditionSeeds)\s*=/i.test(clean);
+    const hasStudioCollectionId = /\(0x[a-f0-9]{16,}\)/i.test(clean);
+    const skipArtExplicitly = SKIP_NFT_ART_PICKER_RE.test(clean);
+    if (
+      !hasExplicitImageUrl &&
+      !hasExplicitStyle &&
+      !hasStructuredArtParams &&
+      !(isMintWithoutArt && hasStudioCollectionId) &&
+      !skipArtExplicitly
+    ) {
+      const resolvedIntent: 'launch' | 'mint' =
+        inferredCollRef && !explicitNewCollection
+          ? 'mint'
+          : isCreateOrLaunch
+            ? 'launch'
+            : 'mint';
+      const shouldOfferCollectionChooser = !explicitNewCollection && !inferredCollRef;
       return {
         explicitArtPickerRequest: false,
-        collectionName: extractInferredCollectionName(clean),
+        explicitNewCollectionRequest: explicitNewCollection,
+        shouldOfferCollectionChooser,
+        intent: resolvedIntent,
+        ...(inferredMintQty ? { quantity: inferredMintQty } : {}),
+        ...(inferredCollName ? { collectionName: inferredCollName } : {}),
+        ...(inferredCollRef ? { collectionRef: inferredCollRef } : {}),
+        ...(inferredProjectUrl ? { projectUrl: inferredProjectUrl } : {}),
+        ...(inferredRecipient ? { recipientAddress: inferredRecipient } : {}),
         templateKind: inferNftTemplateKindFromText(clean),
-        mode: /\bupload\b/i.test(clean) ? 'upload' : 'dicebear',
+        mode: /\b(?:upload|own\s+(?:picture|image|photo|logo))\b/i.test(clean) ? 'upload' : 'dicebear',
       };
     }
   }

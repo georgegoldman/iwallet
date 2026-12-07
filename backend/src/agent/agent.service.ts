@@ -28,7 +28,13 @@ import {
   type AgentExecutionContext,
   type AuthUser,
 } from '../auth/user-context.js';
-import { getLatestLaunchedToken, getLatestPolicyFromDb } from '../db.js';
+import {
+  getLatestLaunchedToken,
+  getLatestPolicyFromDb,
+  getNftCollectionByIdOrName,
+  listNftCollectionsFromDb,
+  type NftCollectionRecord,
+} from '../db.js';
 import {
   appendChatTurnToUserRecordInDb,
   getRecentChatHistoryFromDb,
@@ -53,8 +59,17 @@ import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
 import {
   buildNftArtStudioPayload,
+  getDiceBearStyle,
   type NftArtStudioPayload,
 } from '../nft/dicebear-catalog.js';
+import { normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
+import type { A2UIActionEnvelope, A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
+import {
+  buildNftCollectionChooserA2UISurface,
+  buildNftStudioA2UISurface,
+  type A2UINftCollectionChoiceItem,
+} from '../a2ui/a2ui-surfaces.builder.js';
+import { mapA2UIActionToMcpTool } from '../a2ui/a2ui-action.executor.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import { ChatEventStreamService } from '../chat-dag/chat-event-stream.service.js';
 import { resolveCanonicalRoomKey } from '../chat-dag/chat-dag.extractor.js';
@@ -62,6 +77,8 @@ import {
   assembleAgentContextPacket,
   assembleLiveVoiceContextPacket,
   classifyTurnDomains,
+  EXPLICIT_IMAGE_URL_RE,
+  EXPLICIT_NFT_STYLE_RE,
   groundEntitiesFromMemory,
   isDirectWalletBalanceQuery,
   isPureLiveBalanceFastPathEligible,
@@ -73,6 +90,7 @@ import {
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
   shouldRecallMemoryForTurn,
+  SKIP_NFT_ART_PICKER_RE,
   tryDeterministicToolReply,
   type OpenNftArtStudioFastPathParams,
   type PureDeepBookReadFastPath,
@@ -308,6 +326,7 @@ export interface SelectedNftArtworkPayload {
   mode: 'dicebear' | 'upload';
   collectionName?: string | null;
   templateKind?: string | null;
+  projectUrl?: string | null;
   dicebearStyle?: string | null;
   dicebearCategory?: string | null;
   dicebearSeedPrefix?: string | null;
@@ -321,6 +340,152 @@ export interface SelectedNftArtworkPayload {
   expressionSpeed?: number | null;
   expressionCustomFrames?: Array<Record<string, string>>;
   customImageUrls?: string[];
+}
+
+function extractDiceBearSpecFromUrl(rawUrl?: string | null): {
+  style?: string;
+  backgroundColor?: string;
+  seedPrefix?: string;
+  format?: 'svg' | 'png';
+} {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return {};
+  const m = clean.match(/dicebear\.com\/[^/]+\/([a-z0-9-]+)\/(svg|png)/i);
+  if (!m?.[1]) return {};
+  const out: {
+    style?: string;
+    backgroundColor?: string;
+    seedPrefix?: string;
+    format?: 'svg' | 'png';
+  } = {
+    style: m[1].toLowerCase(),
+    format: m[2]?.toLowerCase() === 'png' ? 'png' : 'svg',
+  };
+  try {
+    const parsed = new URL(clean);
+    const bgVals = parsed.searchParams.getAll('backgroundColor').filter(Boolean);
+    if (bgVals.length > 0) {
+      out.backgroundColor = bgVals.join(',');
+    }
+    const seed = parsed.searchParams.get('seed')?.trim();
+    if (seed) {
+      out.seedPrefix = seed.replace(/-(?:cover|ed-\d+)$/i, '');
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return out;
+}
+
+export function shouldInterceptNftToolForPictureSelection(params: {
+  toolName: string;
+  toolArgs: Record<string, any>;
+  userInput: string;
+  selectedNftArtwork?: SelectedNftArtworkPayload | null;
+}): boolean {
+  if (params.toolName !== 'mint_nft' && params.toolName !== 'launch_nft_collection') {
+    return false;
+  }
+  const clean = String(params.userInput || '').trim();
+  // If user already chose/uploaded artwork in the live Studio card, allow execution immediately —
+  // except for mint_nft when selectedNftArtwork is only a passive style with no picked avatars/uploads.
+  if (params.selectedNftArtwork) {
+    const art = params.selectedNftArtwork;
+    const hasExplicitPicks =
+      (art.mode === 'upload' && Array.isArray(art.customImageUrls) && art.customImageUrls.length > 0) ||
+      (Array.isArray(art.dicebearEditionSeeds) && art.dicebearEditionSeeds.length > 0);
+    const explicitProceed =
+      /\b(?:with\s+(?:the\s+)?selected\s+art|using\s+(?:the\s+)?selected\s+art|go\s+ahead|proceed|mint\s+it\s+now|launch\s+it\s+now)\b/i.test(
+        clean
+      );
+    if (params.toolName === 'launch_nft_collection' || hasExplicitPicks || explicitProceed) {
+      return false;
+    }
+  }
+  // Explicit user picture choices in the message or Studio drawer dispatch proceed directly
+  if (
+    EXPLICIT_IMAGE_URL_RE.test(clean) ||
+    EXPLICIT_NFT_STYLE_RE.test(clean) ||
+    SKIP_NFT_ART_PICKER_RE.test(clean) ||
+    /\b(?:customImageUrls|dicebearStyle|dicebearEditionSeeds)\s*=/i.test(clean) ||
+    (params.toolName === 'mint_nft' && /\(0x[a-f0-9]{16,}\)/i.test(clean))
+  ) {
+    return false;
+  }
+  // Explicit user-supplied artwork args passed directly into the tool call proceed directly
+  const a = params.toolArgs || {};
+  if (
+    (Array.isArray(a.customImageUrls) && a.customImageUrls.length > 0) ||
+    (Array.isArray(a.dicebearEditionSeeds) && a.dicebearEditionSeeds.length > 0) ||
+    (typeof a.url === 'string' && a.url.trim().length > 0) ||
+    (typeof a.imageUrl === 'string' && a.imageUrl.trim().length > 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function mergeSelectedNftArtworkIntoToolArgs(
+  toolName: string,
+  toolArgs: Record<string, any>,
+  selectedNftArtwork?: SelectedNftArtworkPayload | null
+): Record<string, any> {
+  if (
+    !selectedNftArtwork ||
+    (toolName !== 'launch_nft_collection' && toolName !== 'mint_nft')
+  ) {
+    return toolArgs;
+  }
+  const merged: Record<string, any> = { ...toolArgs };
+  if (selectedNftArtwork.projectUrl && !merged.projectUrl && !merged.website) {
+    merged.projectUrl = selectedNftArtwork.projectUrl;
+    merged.website = selectedNftArtwork.projectUrl;
+  }
+  const hasExplicitArt = Boolean(
+    merged.url ||
+      merged.imageUrl ||
+      (Array.isArray(merged.customImageUrls) && merged.customImageUrls.length > 0) ||
+      merged.dicebearStyle ||
+      (Array.isArray(merged.dicebearEditionSeeds) && merged.dicebearEditionSeeds.length > 0)
+  );
+  if (!hasExplicitArt) {
+    if (selectedNftArtwork.mode === 'upload' && selectedNftArtwork.customImageUrls?.length) {
+      merged.customImageUrls = selectedNftArtwork.customImageUrls;
+    } else if (selectedNftArtwork.mode === 'dicebear' && selectedNftArtwork.dicebearStyle) {
+      merged.dicebearStyle = selectedNftArtwork.dicebearStyle;
+      if (selectedNftArtwork.dicebearSeedPrefix) {
+        merged.dicebearSeedPrefix = selectedNftArtwork.dicebearSeedPrefix;
+      }
+      if (selectedNftArtwork.dicebearEditionSeeds?.length) {
+        merged.dicebearEditionSeeds = selectedNftArtwork.dicebearEditionSeeds;
+      }
+      if (selectedNftArtwork.dicebearPaletteId) {
+        merged.dicebearPaletteId = selectedNftArtwork.dicebearPaletteId;
+      }
+      if (selectedNftArtwork.dicebearBackground) {
+        merged.dicebearBackground = selectedNftArtwork.dicebearBackground;
+      }
+      if (selectedNftArtwork.dicebearFormat) {
+        merged.dicebearFormat = selectedNftArtwork.dicebearFormat;
+      }
+      if (selectedNftArtwork.dicebearAnimated !== undefined) {
+        merged.dicebearAnimated = selectedNftArtwork.dicebearAnimated;
+      }
+      if (selectedNftArtwork.expressionPreset) {
+        merged.expressionPreset = selectedNftArtwork.expressionPreset;
+      }
+      if (selectedNftArtwork.expressionMotion) {
+        merged.expressionMotion = selectedNftArtwork.expressionMotion;
+      }
+      if (typeof selectedNftArtwork.expressionSpeed === 'number') {
+        merged.expressionSpeed = selectedNftArtwork.expressionSpeed;
+      }
+      if (selectedNftArtwork.expressionCustomFrames?.length) {
+        merged.expressionCustomFrames = selectedNftArtwork.expressionCustomFrames;
+      }
+    }
+  }
+  return merged;
 }
 
 export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayload | null {
@@ -381,6 +546,13 @@ export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayl
         })
         .filter((f: Record<string, string> | null): f is Record<string, string> => Boolean(f))
     : [];
+  const projectUrl = normalizePublicProjectUrl(
+    typeof r.projectUrl === 'string'
+      ? r.projectUrl
+      : typeof r.website === 'string'
+        ? r.website
+        : null
+  );
   return {
     mode,
     collectionName:
@@ -391,6 +563,7 @@ export function sanitizeSelectedNftArtwork(raw: unknown): SelectedNftArtworkPayl
       typeof r.templateKind === 'string' && r.templateKind.trim()
         ? r.templateKind.trim().slice(0, 40)
         : null,
+    ...(projectUrl ? { projectUrl } : {}),
     dicebearStyle,
     dicebearCategory:
       typeof r.dicebearCategory === 'string' && r.dicebearCategory.trim()
@@ -474,6 +647,7 @@ export interface AgentTurnResult {
   receipts: ExecutionReceipt[];
   charts?: EChartsLineChartSpec[];
   nftArtStudio?: NftArtStudioPayload | null;
+  a2uiSurfaces?: A2UISurfaceEnvelope[];
   policyId: string;
   pendingDeposit?: {
     asset: string;
@@ -760,12 +934,24 @@ export class AgentService {
     receipts?: ExecutionReceipt[];
     charts?: EChartsLineChartSpec[];
     nftArtStudio?: NftArtStudioPayload | null;
+    a2uiSurfaces?: A2UISurfaceEnvelope[];
     pendingZkIntentId?: string;
     source: 'chat' | 'voice';
     persistence?: 'server' | 'client-owned';
     turnId?: string;
   }): Promise<void> {
-    const { ctx, userText, agentText, steps, receipts, charts, nftArtStudio, pendingZkIntentId, source } = params;
+    const {
+      ctx,
+      userText,
+      agentText,
+      steps,
+      receipts,
+      charts,
+      nftArtStudio,
+      a2uiSurfaces,
+      pendingZkIntentId,
+      source,
+    } = params;
     const clientOwned = params.persistence === 'client-owned';
     const turnId = params.turnId?.trim();
     try {
@@ -784,6 +970,9 @@ export class AgentService {
           receipts: (receipts || []) as Array<Record<string, any>>,
           ...(charts && charts.length > 0 ? { charts: charts as Array<Record<string, any>> } : {}),
           ...(nftArtStudio ? { nftArtStudio: nftArtStudio as Record<string, any> } : {}),
+          ...(a2uiSurfaces && a2uiSurfaces.length > 0
+            ? { a2uiSurfaces: a2uiSurfaces as Array<Record<string, any>> }
+            : {}),
         });
       }
       const roomKey = resolveCanonicalRoomKey({
@@ -831,6 +1020,7 @@ export class AgentService {
       receipts?: ExecutionReceipt[];
       charts?: EChartsLineChartSpec[];
       nftArtStudio?: NftArtStudioPayload | null;
+      a2uiSurfaces?: A2UISurfaceEnvelope[];
       turnId?: string;
     }
   ): void {
@@ -846,6 +1036,7 @@ export class AgentService {
       receipts: artifacts?.receipts,
       charts: artifacts?.charts,
       nftArtStudio: artifacts?.nftArtStudio,
+      a2uiSurfaces: artifacts?.a2uiSurfaces,
       turnId: artifacts?.turnId,
       source: 'voice',
     }).then(async () => {
@@ -1249,12 +1440,18 @@ export class AgentService {
           s.tool === 'validate_agent_trade'
       );
 
+    const a2uiSurfaces: A2UISurfaceEnvelope[] = [];
+    if (nftArtStudio) {
+      a2uiSurfaces.push(buildNftStudioA2UISurface(nftArtStudio));
+    }
+
     return {
       reply,
       steps,
       receipts,
       ...(charts.length > 0 ? { charts } : {}),
       ...(nftArtStudio ? { nftArtStudio } : {}),
+      ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
       policyId: needsPolicyLookup
         ? (await getLatestPolicyFromDb(ctx.suiAddress).catch(() => '')) || ''
         : '',
@@ -1306,11 +1503,207 @@ export class AgentService {
     });
   }
 
+  private async resolveCreatorIdentityIdForNft(
+    ctx: AgentExecutionContext
+  ): Promise<string | undefined> {
+    if (ctx.vaultId?.trim()) return ctx.vaultId.trim();
+    const lookup = ctx.user.address || ctx.user.agentId || ctx.user.gmail;
+    if (!lookup) return undefined;
+    try {
+      const agent = await findIWalletAgentStrict(lookup, undefined, {
+        requireSpendCredentials: false,
+      });
+      return agent?.identity_id?.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async listAvailableCollectionsForChooser(
+    creatorIdentityId?: string
+  ): Promise<NftCollectionRecord[]> {
+    if (!creatorIdentityId) return [];
+    const owned = await listNftCollectionsFromDb({
+      creatorIdentityId,
+      limit: 20,
+    }).catch(() => [] as NftCollectionRecord[]);
+    // Match Launchpad UI convention: exclude short mock/test hex IDs (<40 hex chars)
+    const validOwned = owned.filter((c) => /^0x[0-9a-fA-F]{40,}$/.test(String(c.collection_id || '')));
+    // Prefer healthy v2.1+/v2.2+ collections over legacy v2.0 iw_launch contracts
+    const modernOwned = validOwned.filter(
+      (c) => String(c.contract_manifest_json?.schemaVersion || '2.0') !== '2.0'
+    );
+    return modernOwned.length > 0 ? modernOwned : validOwned;
+  }
+
+  private toCollectionChoiceItem(coll: NftCollectionRecord): A2UINftCollectionChoiceItem {
+    const artSpec = (coll.contract_manifest_json?.artworkSpec || {}) as Record<string, any>;
+    const fallbackSpec = extractDiceBearSpecFromUrl(coll.image_url);
+    const styleSlug = artSpec.dicebearStyle
+      ? String(artSpec.dicebearStyle)
+      : fallbackSpec.style;
+    const isCustomArt =
+      artSpec.source === 'uploaded' ||
+      artSpec.source === 'external' ||
+      (Array.isArray(artSpec.customImageUrls) && artSpec.customImageUrls.length > 0);
+    const styleLabel = isCustomArt
+      ? 'Custom art'
+      : styleSlug
+        ? getDiceBearStyle(styleSlug)?.name || styleSlug
+        : undefined;
+    const imageUrl =
+      (typeof coll.image_url === 'string' && coll.image_url.trim()) ||
+      (Array.isArray(artSpec.customImageUrls) && typeof artSpec.customImageUrls[0] === 'string'
+        ? artSpec.customImageUrls[0].trim()
+        : undefined);
+
+    return {
+      collectionId: coll.collection_id,
+      name: coll.name,
+      ...(coll.symbol ? { symbol: coll.symbol } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(styleLabel ? { styleLabel } : {}),
+      mintedCount: Math.max(0, Number(coll.minted_count || 0)),
+      maxSupply: Math.max(0, Number(coll.max_supply || 0)),
+      ...(coll.mint_paused ? { mintPaused: true } : {}),
+      ...(coll.template_kind ? { templateKind: coll.template_kind } : {}),
+    };
+  }
+
+  private buildNftStudioTurnArtifacts(
+    params: OpenNftArtStudioFastPathParams,
+    matchedColl: NftCollectionRecord | null,
+    opts?: { autoOpenModal?: boolean }
+  ): {
+    studioPayload: NftArtStudioPayload;
+    studioSurface: A2UISurfaceEnvelope;
+    persistedSurface: A2UISurfaceEnvelope;
+    step: ToolExecutionStep;
+    reply: string;
+  } {
+    const collArtSpec = (matchedColl?.contract_manifest_json?.artworkSpec || {}) as Record<string, any>;
+    const fallbackUrlSpec = extractDiceBearSpecFromUrl(matchedColl?.image_url);
+    const resolvedCollStyle = collArtSpec.dicebearStyle
+      ? String(collArtSpec.dicebearStyle)
+      : fallbackUrlSpec.style;
+    const resolvedCollSeedPrefix = collArtSpec.dicebearSeedPrefix
+      ? String(collArtSpec.dicebearSeedPrefix)
+      : fallbackUrlSpec.seedPrefix;
+    const resolvedCollBg = collArtSpec.dicebearBackground
+      ? String(collArtSpec.dicebearBackground)
+      : fallbackUrlSpec.backgroundColor;
+    const resolvedCollFormat =
+      collArtSpec.dicebearFormat === 'png' || collArtSpec.dicebearFormat === 'svg'
+        ? (collArtSpec.dicebearFormat as 'svg' | 'png')
+        : fallbackUrlSpec.format;
+    const collProjectUrl = normalizePublicProjectUrl(matchedColl?.contract_manifest_json?.projectUrl);
+    const resolvedCollectionName = matchedColl?.name || params.collectionName;
+    const resolvedTemplateKind =
+      (matchedColl?.template_kind as OpenNftArtStudioFastPathParams['templateKind'] | undefined) ||
+      params.templateKind;
+    const collCustomUrls = Array.isArray(collArtSpec.customImageUrls)
+      ? collArtSpec.customImageUrls.filter((u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u))
+      : [];
+    if (
+      collCustomUrls.length === 0 &&
+      collArtSpec.source === 'external' &&
+      typeof matchedColl?.image_url === 'string' &&
+      /^https?:\/\//i.test(matchedColl.image_url.trim())
+    ) {
+      collCustomUrls.push(matchedColl.image_url.trim());
+    }
+    const isExistingCollectionMint = Boolean(
+      params.intent === 'mint' && matchedColl && !params.explicitArtPickerRequest
+    );
+    const isUploadedCollection = Boolean(
+      isExistingCollectionMint &&
+        (collArtSpec.source === 'uploaded' ||
+          collArtSpec.source === 'external' ||
+          collCustomUrls.length > 0)
+    );
+
+    const args = {
+      templateKind: resolvedTemplateKind,
+      mode: isUploadedCollection ? ('upload' as const) : params.mode,
+      ...(params.intent ? { intent: params.intent } : {}),
+      ...(isExistingCollectionMint && matchedColl
+        ? {
+            lockedCollectionStyle: true,
+            lockedCollectionName: matchedColl.name,
+            startEdition: Math.max(1, Number(matchedColl.minted_count || 0) + 1),
+          }
+        : {}),
+      ...(params.quantity ? { quantity: params.quantity } : {}),
+      ...(resolvedCollectionName ? { collectionName: resolvedCollectionName } : {}),
+      ...(resolvedCollStyle ? { style: resolvedCollStyle } : {}),
+      ...(resolvedCollSeedPrefix ? { seedPrefix: resolvedCollSeedPrefix } : {}),
+      ...(resolvedCollBg ? { backgroundColor: resolvedCollBg } : {}),
+      ...(collArtSpec.expressionPreset
+        ? { expressionPreset: String(collArtSpec.expressionPreset) }
+        : {}),
+      ...(collArtSpec.expressionMotion
+        ? { expressionMotion: String(collArtSpec.expressionMotion) }
+        : {}),
+      ...(typeof collArtSpec.expressionSpeed === 'number'
+        ? { expressionSpeed: collArtSpec.expressionSpeed }
+        : {}),
+      ...(Array.isArray(collArtSpec.expressionCustomFrames) &&
+      collArtSpec.expressionCustomFrames.length >= 2
+        ? { expressionCustomFrames: collArtSpec.expressionCustomFrames }
+        : {}),
+      ...(collCustomUrls.length > 0 ? { customImageUrls: collCustomUrls } : {}),
+      ...(resolvedCollFormat ? { format: resolvedCollFormat } : {}),
+      ...(collArtSpec.dicebearAnimated !== undefined
+        ? { animated: Boolean(collArtSpec.dicebearAnimated) }
+        : {}),
+      ...(params.projectUrl || collProjectUrl
+        ? { projectUrl: params.projectUrl || collProjectUrl || undefined }
+        : {}),
+    };
+    const studioPayload = buildNftArtStudioPayload(args);
+    const surfaceOpts = {
+      ...(params.recipientAddress ? { recipientAddress: params.recipientAddress } : {}),
+      ...(matchedColl?.collection_id
+        ? { collectionRef: matchedColl.collection_id, collectionLabel: matchedColl.name }
+        : params.collectionRef
+          ? { collectionRef: params.collectionRef, collectionLabel: params.collectionRef }
+          : {}),
+    };
+    const persistedSurface = buildNftStudioA2UISurface(studioPayload, surfaceOpts);
+    const studioSurface = opts?.autoOpenModal
+      ? { ...persistedSurface, autoOpenModal: true }
+      : persistedSurface;
+    const step: ToolExecutionStep = {
+      tool: 'browse_nft_art_styles',
+      args,
+      result: JSON.stringify({
+        ok: true,
+        status: 'art_studio_ready',
+        ...studioPayload,
+      }),
+    };
+
+    const label = resolvedCollectionName ? ` for "${resolvedCollectionName}"` : '';
+    const qtyHint = params.quantity && params.quantity > 1 ? ` (${params.quantity} NFTs)` : '';
+    const actionVerb = params.intent === 'mint' ? 'mint' : 'launch';
+    const reply = isExistingCollectionMint
+      ? `Select ${
+          params.quantity && params.quantity > 1 ? `up to ${params.quantity} avatars` : 'an avatar'
+        } from "${resolvedCollectionName}" below to mint.`
+      : params.mode === 'upload'
+        ? `Open the studio below to upload artwork${label}${qtyHint} and ${actionVerb}.`
+        : params.intent === 'mint'
+          ? `Open the studio below to select artwork${label}${qtyHint} and mint.`
+          : `Open the studio below to configure artwork and launch${label}.`;
+
+    return { studioPayload, studioSurface, persistedSurface, step, reply };
+  }
+
   /**
    * Zero-LLM instant NFT Artwork Studio renderer (`browse_nft_art_styles`).
-   * Guarantees the interactive 69-style DiceBear v11.x & Custom Image Upload card displays
-   * immediately whenever the user starts creating an NFT collection without selected artwork
-   * or explicitly asks to select/upload NFT art.
+   * Intelligently presents a minimalist Collection Chooser when the user asks to create/mint an NFT
+   * without specifying a collection and already owns collections; otherwise opens the focused
+   * Mint or Launch Studio modal immediately.
    */
   async openNftArtStudioFast(
     ctx: AgentExecutionContext,
@@ -1332,29 +1725,95 @@ export class AgentService {
         'NFT Studio',
         options?.sharedMemory?.versionTag
       );
-      emit('tool_exec', 'running', "I'm opening the NFT Artwork Studio…");
+      emit('tool_exec', 'running', 'Checking your NFT collections…');
 
-      const args = {
-        templateKind: params.templateKind,
-        mode: params.mode,
-        ...(params.collectionName ? { collectionName: params.collectionName } : {}),
-      };
-      const studioPayload = buildNftArtStudioPayload(args);
-      const step: ToolExecutionStep = {
-        tool: 'browse_nft_art_styles',
-        args,
-        result: JSON.stringify({
-          ok: true,
-          status: 'art_studio_ready',
-          ...studioPayload,
-        }),
-      };
+      const creatorIdentityId = await this.resolveCreatorIdentityIdForNft(ctx);
+      const lookupRef = (params.collectionRef || params.collectionName || '').trim();
+      const matchedColl =
+        lookupRef && !isTestRunnerProcess()
+          ? await getNftCollectionByIdOrName(lookupRef, creatorIdentityId).catch(() => null)
+          : null;
 
-      const label = params.collectionName ? ` for "${params.collectionName}"` : '';
-      const reply =
-        params.mode === 'upload'
-          ? `I've opened the NFT Artwork Studio${label} in upload mode — drop your collection images below (or switch to any of the 69 DiceBear styles), then tell me when you're ready to launch.`
-          : `I've opened the NFT Artwork Studio${label} below — pick any of the 69 DiceBear styles (including 22 animated styles) or upload your own images, then tell me when you're ready to launch.`;
+      // Intelligent collection chooser: when the user asks to create/mint an NFT without specifying
+      // an existing collection or explicitly asking to launch a new collection, check their available
+      // collections and let them choose an existing collection to mint from or create a new one.
+      if (
+        !params.explicitArtPickerRequest &&
+        !params.explicitNewCollectionRequest &&
+        !matchedColl &&
+        !params.collectionRef &&
+        params.shouldOfferCollectionChooser !== false &&
+        !isTestRunnerProcess()
+      ) {
+        const availableCollections = await this.listAvailableCollectionsForChooser(creatorIdentityId);
+        if (availableCollections.length > 0) {
+          const choiceItems = availableCollections.map((c) => this.toCollectionChoiceItem(c));
+          const chooserSurface = buildNftCollectionChooserA2UISurface(choiceItems, {
+            ...(params.quantity ? { quantity: params.quantity } : {}),
+            ...(params.recipientAddress ? { recipientAddress: params.recipientAddress } : {}),
+            ...(params.projectUrl ? { projectUrl: params.projectUrl } : {}),
+            templateKind: params.templateKind,
+            mode: params.mode,
+            ...(params.collectionName ? { draftName: params.collectionName } : {}),
+          });
+          const step: ToolExecutionStep = {
+            tool: 'list_nft_collections',
+            args: { scope: 'owned' },
+            result: JSON.stringify({
+              ok: true,
+              status: 'collection_chooser_ready',
+              count: choiceItems.length,
+              collections: choiceItems.map((c) => ({
+                collectionId: c.collectionId,
+                name: c.name,
+                symbol: c.symbol,
+                mintedCount: c.mintedCount,
+                maxSupply: c.maxSupply,
+              })),
+            }),
+          };
+          const reply =
+            choiceItems.length === 1
+              ? `Select "${choiceItems[0]!.name}" below to mint from it, or create a new collection.`
+              : 'Select a collection below to mint from, or create a new collection.';
+
+          emit('tool_exec', 'done', 'Collections ready');
+
+          const finalized = await this.finalizeTurnResponse({
+            ctx,
+            userInput,
+            steps: [step],
+            initialReply: reply,
+            useSystemTts: Boolean(options?.useSystemTts),
+            sharedMemory: options?.sharedMemory,
+            onMemoryAdvance: options?.onMemoryAdvance,
+          });
+          const surfaces = [chooserSurface];
+
+          if (options?.persistence !== 'client-owned') {
+            await this.persistChatTurnAndBroadcast({
+              ctx,
+              userText: userInput,
+              agentText: finalized.reply,
+              steps: finalized.steps,
+              receipts: finalized.receipts,
+              charts: finalized.charts,
+              a2uiSurfaces: surfaces,
+              source: 'chat',
+              persistence: options?.persistence,
+              turnId: options?.turnId,
+            });
+          }
+
+          return {
+            ...finalized,
+            a2uiSurfaces: surfaces,
+          };
+        }
+      }
+
+      const { studioPayload, studioSurface, persistedSurface, step, reply } =
+        this.buildNftStudioTurnArtifacts(params, matchedColl);
 
       emit('tool_exec', 'done', 'NFT Artwork Studio ready');
 
@@ -1377,6 +1836,7 @@ export class AgentService {
           receipts: finalized.receipts,
           charts: finalized.charts,
           nftArtStudio: finalized.nftArtStudio ?? studioPayload,
+          a2uiSurfaces: [persistedSurface],
           source: 'chat',
           persistence: options?.persistence,
           turnId: options?.turnId,
@@ -1386,7 +1846,253 @@ export class AgentService {
       return {
         ...finalized,
         nftArtStudio: finalized.nftArtStudio ?? studioPayload,
+        a2uiSurfaces: [studioSurface],
       };
+    });
+  }
+
+  /**
+   * Deterministic A2UI v1.0 `renderer_to_agent` action executor.
+   * Executes allowlisted typed actions directly through the user's scoped MCP tool session
+   * inside their frozen `AgentExecutionContext` — zero LLM prompt re-parsing, full receipt & ZK support.
+   */
+  async executeA2UIAction(
+    ctx: AgentExecutionContext,
+    envelope: A2UIActionEnvelope,
+    options?: Pick<AgentTurnOptions, 'useSystemTts' | 'onProgress' | 'persistence' | 'turnId' | 'signal'>
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    return runWithExecutionContext(ctx, async () => {
+      // Handle minimalist Collection Chooser navigation actions directly (zero LLM overhead)
+      if (
+        envelope.actionName === 'nft.select_collection' ||
+        envelope.actionName === 'nft.open_launch_studio'
+      ) {
+        const rawCtx = envelope.context || {};
+        const creatorIdentityId = await this.resolveCreatorIdentityIdForNft(ctx);
+        const qtyRaw = Number(rawCtx.quantity);
+        const quantity =
+          Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.min(10, Math.floor(qtyRaw)) : undefined;
+        const recipientAddress =
+          typeof rawCtx.recipientAddress === 'string' && rawCtx.recipientAddress.trim()
+            ? rawCtx.recipientAddress.trim().slice(0, 120)
+            : undefined;
+        const projectUrl =
+          typeof rawCtx.projectUrl === 'string' && rawCtx.projectUrl.trim()
+            ? normalizePublicProjectUrl(rawCtx.projectUrl) || undefined
+            : undefined;
+        const rawTemplateKind = String(rawCtx.templateKind || 'collectible_pfp').trim();
+        const allowedTemplates = new Set([
+          'collectible_pfp',
+          'event_ticket',
+          'membership_pass',
+          'gaming_asset',
+          'soulbound_badge',
+          'custom',
+        ]);
+        const templateKind = (
+          allowedTemplates.has(rawTemplateKind) ? rawTemplateKind : 'collectible_pfp'
+        ) as OpenNftArtStudioFastPathParams['templateKind'];
+        const mode: 'dicebear' | 'upload' = rawCtx.mode === 'upload' ? 'upload' : 'dicebear';
+
+        let matchedColl: NftCollectionRecord | null = null;
+        let studioParams: OpenNftArtStudioFastPathParams;
+        let userSummary: string;
+
+        if (envelope.actionName === 'nft.select_collection') {
+          const collectionRef = String(rawCtx.collectionRef || rawCtx.collectionName || '').trim();
+          if (!collectionRef) {
+            throw new Error('Missing collectionRef for collection selection.');
+          }
+          matchedColl = !isTestRunnerProcess()
+            ? await getNftCollectionByIdOrName(collectionRef, creatorIdentityId).catch(() => null)
+            : null;
+          if (!matchedColl && !isTestRunnerProcess()) {
+            throw new Error(`Collection "${collectionRef}" was not found.`);
+          }
+          const colName =
+            matchedColl?.name ||
+            (typeof rawCtx.collectionName === 'string' && rawCtx.collectionName.trim()) ||
+            collectionRef;
+          studioParams = {
+            explicitArtPickerRequest: false,
+            explicitNewCollectionRequest: false,
+            shouldOfferCollectionChooser: false,
+            intent: 'mint',
+            ...(quantity ? { quantity } : {}),
+            collectionRef: matchedColl?.collection_id || collectionRef,
+            collectionName: colName,
+            ...(recipientAddress ? { recipientAddress } : {}),
+            ...(projectUrl ? { projectUrl } : {}),
+            templateKind,
+            mode,
+          };
+          userSummary = `Mint${quantity && quantity > 1 ? ` ${quantity} NFTs` : ' an NFT'} from "${colName}"`;
+        } else {
+          const draftName =
+            typeof rawCtx.collectionName === 'string' && rawCtx.collectionName.trim()
+              ? rawCtx.collectionName.trim().slice(0, 96)
+              : typeof rawCtx.draftName === 'string' && rawCtx.draftName.trim()
+                ? rawCtx.draftName.trim().slice(0, 96)
+                : undefined;
+          studioParams = {
+            explicitArtPickerRequest: false,
+            explicitNewCollectionRequest: true,
+            shouldOfferCollectionChooser: false,
+            intent: 'launch',
+            ...(draftName ? { collectionName: draftName } : {}),
+            ...(projectUrl ? { projectUrl } : {}),
+            templateKind,
+            mode,
+          };
+          userSummary = draftName
+            ? `Create new NFT collection "${draftName}"`
+            : 'Create a new NFT collection';
+        }
+
+        const { studioPayload, studioSurface, persistedSurface, step, reply } =
+          this.buildNftStudioTurnArtifacts(studioParams, matchedColl, { autoOpenModal: true });
+
+        const finalized = await this.finalizeTurnResponse({
+          ctx,
+          userInput: userSummary,
+          steps: [step],
+          initialReply: reply,
+          useSystemTts: Boolean(options?.useSystemTts),
+        });
+
+        if (options?.persistence !== 'client-owned') {
+          await this.persistChatTurnAndBroadcast({
+            ctx,
+            userText: userSummary,
+            agentText: finalized.reply,
+            steps: finalized.steps,
+            receipts: finalized.receipts,
+            charts: finalized.charts,
+            nftArtStudio: finalized.nftArtStudio ?? studioPayload,
+            a2uiSurfaces: [persistedSurface],
+            source: 'chat',
+            persistence: options?.persistence,
+            turnId: options?.turnId,
+          });
+        }
+
+        return {
+          ...finalized,
+          nftArtStudio: finalized.nftArtStudio ?? studioPayload,
+          a2uiSurfaces: [studioSurface],
+        };
+      }
+
+      const mapped = mapA2UIActionToMcpTool(envelope);
+      if (!mapped) {
+        return {
+          reply: 'Closed.',
+          steps: [],
+          receipts: [],
+          policyId: '',
+        };
+      }
+
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'A2UI Action',
+        undefined
+      );
+      emit('tool_exec', 'running', formatToolProgressLabel(mapped.toolName, mapped.toolArgs));
+
+      const steps: ToolExecutionStep[] = [];
+      let rawText = '';
+      let isError = false;
+      await this.runWithScopedMcp(ctx, async (mcpClient) => {
+        const res = await mcpClient.callTool(mapped.toolName, mapped.toolArgs);
+        rawText = res.rawText;
+        isError = res.isError;
+        steps.push({
+          tool: mapped.toolName,
+          args: mapped.toolArgs,
+          result: rawText,
+        });
+      });
+
+      emit('tool_exec', isError ? 'error' : 'done', isError ? 'Action error' : 'Action confirmed');
+
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+
+      let initialReply = '';
+      if (isError || parsed?.ok === false) {
+        const unwrapped = unwrapUserActionableToolError({
+          tool: mapped.toolName,
+          result: rawText,
+        });
+        initialReply =
+          (unwrapped.handled ? unwrapped.reply : '') ||
+          sanitizeUserFacingReply(
+            String(parsed?.error || rawText || 'There was a problem completing your request.')
+          );
+      } else if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' || parsed?.pendingZkIntent) {
+        initialReply = describePendingZkIntentConversational(
+          parsed?.pendingZkIntent || parsed
+        );
+      } else if (mapped.toolName === 'mint_nft' && parsed?.status === 'minted') {
+        const count = Number(parsed?.mintedCount || parsed?.nfts?.length || 1);
+        const firstName = parsed?.nfts?.[0]?.name || parsed?.name || 'your NFT';
+        const siteNote =
+          parsed?.website && !String(parsed.website).includes('iwalletfi.vercel.app')
+            ? ` linked to ${parsed.website}`
+            : '';
+        initialReply =
+          count > 1
+            ? `Done — I minted ${count} NFTs starting with "${firstName}"${siteNote} on Sui. Check your receipt below.`
+            : `Done — I minted "${firstName}"${siteNote} on Sui. Check your receipt below.`;
+      } else if (mapped.toolName === 'launch_nft_collection' && parsed?.status === 'launched') {
+        const colName = parsed?.collection?.name || mapped.toolArgs.name || 'your collection';
+        const siteNote =
+          parsed?.website && !String(parsed.website).includes('iwalletfi.vercel.app')
+            ? ` with official link ${parsed.website}`
+            : '';
+        initialReply = `Done — I launched "${colName}"${siteNote} on Sui with Display V2 & TransferPolicy. Check your receipt below.`;
+      } else if (mapped.toolName === 'update_nft_collection' && parsed?.status === 'updated') {
+        const colName = parsed?.collection?.name || mapped.toolArgs.collectionRef || 'your collection';
+        initialReply = `Done — I updated "${colName}" on Sui${parsed?.website ? ` (${parsed.website})` : ''}.`;
+      } else {
+        initialReply =
+          tryDeterministicToolReply(steps, mapped.userSummary) ||
+          'Done — confirmed on Sui. Check your receipt below.';
+      }
+
+      const finalized = await this.finalizeTurnResponse({
+        ctx,
+        userInput: mapped.userSummary,
+        steps,
+        initialReply,
+        useSystemTts: Boolean(options?.useSystemTts),
+      });
+
+      if (options?.persistence !== 'client-owned') {
+        await this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: mapped.userSummary,
+          agentText: finalized.reply,
+          steps: finalized.steps,
+          receipts: finalized.receipts,
+          charts: finalized.charts,
+          nftArtStudio: finalized.nftArtStudio,
+          a2uiSurfaces: finalized.a2uiSurfaces,
+          pendingZkIntentId: finalized.pendingZkIntents?.[0]?.intentId,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return finalized;
     });
   }
 
@@ -2418,6 +3124,7 @@ export class AgentService {
       if (msg) messages.push(msg);
 
       let deterministicShortCircuitReply: string | null = null;
+      const interceptedA2uiSurfaces: A2UISurfaceEnvelope[] = [];
       const MAX_TOOL_ROUNDS = 4;
 
       if (msg && msg.tool_calls && msg.tool_calls.length > 0) {
@@ -2496,10 +3203,166 @@ export class AgentService {
               }
 
               assertNotAborted();
-              emit('tool', 'running', formatToolProgressLabel(toolCall.function.name, toolArgs));
+              const effectiveToolArgs = mergeSelectedNftArtworkIntoToolArgs(
+                toolCall.function.name,
+                toolArgs,
+                options?.selectedNftArtwork
+              );
+
+              // Hard server-side picture-selection gate: NEVER auto-mint or auto-launch NFTs
+              // without letting the user choose their exact NFT picture(s) first.
+              if (
+                shouldInterceptNftToolForPictureSelection({
+                  toolName: toolCall.function.name,
+                  toolArgs: effectiveToolArgs,
+                  userInput,
+                  selectedNftArtwork: options?.selectedNftArtwork,
+                })
+              ) {
+                const isMintCall = toolCall.function.name === 'mint_nft';
+                const refCandidate = String(
+                  effectiveToolArgs.collectionRef || effectiveToolArgs.name || ''
+                ).trim();
+                const matchedColl =
+                  refCandidate && !isTestRunnerProcess()
+                    ? await getNftCollectionByIdOrName(refCandidate, ctx.vaultId || undefined).catch(
+                        () => null
+                      )
+                    : null;
+                const collArtSpec = (matchedColl?.contract_manifest_json?.artworkSpec || {}) as Record<
+                  string,
+                  any
+                >;
+                const fallbackUrlSpec = extractDiceBearSpecFromUrl(matchedColl?.image_url);
+                const resolvedCollStyle = collArtSpec.dicebearStyle
+                  ? String(collArtSpec.dicebearStyle)
+                  : fallbackUrlSpec.style;
+                const resolvedCollSeedPrefix = collArtSpec.dicebearSeedPrefix
+                  ? String(collArtSpec.dicebearSeedPrefix)
+                  : fallbackUrlSpec.seedPrefix;
+                const resolvedCollBg = collArtSpec.dicebearBackground
+                  ? String(collArtSpec.dicebearBackground)
+                  : fallbackUrlSpec.backgroundColor;
+                const collProjectUrl = normalizePublicProjectUrl(
+                  effectiveToolArgs.website ||
+                    effectiveToolArgs.projectUrl ||
+                    matchedColl?.contract_manifest_json?.projectUrl
+                );
+                const qty = Math.max(
+                  1,
+                  Math.min(10, Math.floor(Number(effectiveToolArgs.quantity || 1)))
+                );
+                const resolvedName = matchedColl?.name || String(effectiveToolArgs.name || '').trim();
+                const collCustomUrls = Array.isArray(collArtSpec.customImageUrls)
+                  ? collArtSpec.customImageUrls.filter(
+                      (u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u)
+                    )
+                  : [];
+                if (
+                  collCustomUrls.length === 0 &&
+                  collArtSpec.source === 'external' &&
+                  typeof matchedColl?.image_url === 'string' &&
+                  /^https?:\/\//i.test(matchedColl.image_url.trim())
+                ) {
+                  collCustomUrls.push(matchedColl.image_url.trim());
+                }
+                const isExistingCollMint = Boolean(isMintCall && matchedColl);
+                const isUploadedColl = Boolean(
+                  isExistingCollMint &&
+                    (collArtSpec.source === 'uploaded' ||
+                      collArtSpec.source === 'external' ||
+                      collCustomUrls.length > 0)
+                );
+                const studioPayload = buildNftArtStudioPayload({
+                  intent: isMintCall ? 'mint' : 'launch',
+                  mode: isUploadedColl ? 'upload' : 'dicebear',
+                  ...(isExistingCollMint && matchedColl
+                    ? {
+                        lockedCollectionStyle: true,
+                        lockedCollectionName: matchedColl.name,
+                        startEdition: Math.max(1, Number(matchedColl.minted_count || 0) + 1),
+                      }
+                    : {}),
+                  templateKind:
+                    (matchedColl?.template_kind as any) ||
+                    (effectiveToolArgs.templateKind as any) ||
+                    'collectible_pfp',
+                  ...(resolvedName ? { collectionName: resolvedName } : {}),
+                  ...(resolvedCollStyle ? { style: resolvedCollStyle } : {}),
+                  ...(resolvedCollSeedPrefix ? { seedPrefix: resolvedCollSeedPrefix } : {}),
+                  ...(resolvedCollBg ? { backgroundColor: resolvedCollBg } : {}),
+                  ...(collArtSpec.expressionPreset
+                    ? { expressionPreset: String(collArtSpec.expressionPreset) }
+                    : {}),
+                  ...(collArtSpec.expressionMotion
+                    ? { expressionMotion: String(collArtSpec.expressionMotion) }
+                    : {}),
+                  ...(typeof collArtSpec.expressionSpeed === 'number'
+                    ? { expressionSpeed: collArtSpec.expressionSpeed }
+                    : {}),
+                  ...(Array.isArray(collArtSpec.expressionCustomFrames) &&
+                  collArtSpec.expressionCustomFrames.length >= 2
+                    ? { expressionCustomFrames: collArtSpec.expressionCustomFrames }
+                    : {}),
+                  ...(collCustomUrls.length > 0 ? { customImageUrls: collCustomUrls } : {}),
+                  ...(collArtSpec.dicebearFormat === 'png' || collArtSpec.dicebearFormat === 'svg'
+                    ? { format: collArtSpec.dicebearFormat }
+                    : {}),
+                  ...(collArtSpec.dicebearAnimated !== undefined
+                    ? { animated: Boolean(collArtSpec.dicebearAnimated) }
+                    : {}),
+                  ...(collProjectUrl ? { projectUrl: collProjectUrl } : {}),
+                  quantity: qty,
+                });
+                const studioSurface = buildNftStudioA2UISurface(studioPayload, {
+                  ...(matchedColl?.collection_id
+                    ? { collectionRef: matchedColl.collection_id, collectionLabel: matchedColl.name }
+                    : effectiveToolArgs.collectionRef
+                      ? {
+                          collectionRef: String(effectiveToolArgs.collectionRef),
+                          collectionLabel: String(effectiveToolArgs.collectionRef),
+                        }
+                      : {}),
+                  ...(effectiveToolArgs.name ? { name: String(effectiveToolArgs.name) } : {}),
+                  ...(effectiveToolArgs.tier ? { tier: String(effectiveToolArgs.tier) } : {}),
+                  ...(effectiveToolArgs.description
+                    ? { description: String(effectiveToolArgs.description) }
+                    : {}),
+                  ...(effectiveToolArgs.recipientAddress
+                    ? { recipientAddress: String(effectiveToolArgs.recipientAddress) }
+                    : {}),
+                  ...(effectiveToolArgs.lockInKiosk !== undefined
+                    ? { lockInKiosk: Boolean(effectiveToolArgs.lockInKiosk) }
+                    : {}),
+                });
+                steps.push({
+                  tool: 'browse_nft_art_styles',
+                  args: {
+                    intent: isMintCall ? 'mint' : 'launch',
+                    collectionName: resolvedName || undefined,
+                    quantity: qty,
+                  },
+                  result: JSON.stringify({
+                    ok: true,
+                    status: 'art_studio_ready',
+                    ...studioPayload,
+                  }),
+                });
+                interceptedA2uiSurfaces.push(studioSurface);
+                const collHint = resolvedName ? ` for "${resolvedName}"` : '';
+                deterministicShortCircuitReply = isMintCall
+                  ? `I've opened the NFT Studio${collHint}${qty > 1 ? ` (${qty} NFTs)` : ''} below so you can choose the exact ${
+                      qty > 1 ? `${qty} pictures` : 'picture'
+                    } you want to mint — pick avatars, upload images, or paste URLs, then click Mint NFT On-Chain.`
+                  : `I've opened the NFT Studio${collHint} below so you can choose your collection artwork and optional website link before launching on Sui.`;
+                emit(stageId, 'done', 'Opened NFT Picture Picker');
+                break;
+              }
+
+              emit('tool', 'running', formatToolProgressLabel(toolCall.function.name, effectiveToolArgs));
               const { rawText, isError } = await mcpClient.callTool(
                 toolCall.function.name,
-                toolArgs
+                effectiveToolArgs
               );
               emit(
                 stageId,
@@ -2509,7 +3372,7 @@ export class AgentService {
 
               steps.push({
                 tool: toolCall.function.name,
-                args: toolArgs,
+                args: effectiveToolArgs,
                 result: rawText,
               });
 
@@ -2528,7 +3391,9 @@ export class AgentService {
               roundToolCount += 1;
             }
 
-            deterministicShortCircuitReply = tryDeterministicToolReply(steps, userInput);
+            if (!deterministicShortCircuitReply) {
+              deterministicShortCircuitReply = tryDeterministicToolReply(steps, userInput);
+            }
             if (deterministicShortCircuitReply) {
               break;
             }
@@ -2605,7 +3470,7 @@ export class AgentService {
         }
       }
 
-      const finalized = await this.finalizeTurnResponse({
+      const finalizedRaw = await this.finalizeTurnResponse({
         ctx,
         userInput,
         steps,
@@ -2614,6 +3479,10 @@ export class AgentService {
         sharedMemory: options?.sharedMemory,
         onMemoryAdvance: options?.onMemoryAdvance,
       });
+      const finalized =
+        interceptedA2uiSurfaces.length > 0
+          ? { ...finalizedRaw, a2uiSurfaces: interceptedA2uiSurfaces }
+          : finalizedRaw;
 
       emit(
         'synthesis',
@@ -2631,6 +3500,7 @@ export class AgentService {
         receipts: finalized.receipts,
         charts: finalized.charts,
         nftArtStudio: finalized.nftArtStudio,
+        a2uiSurfaces: finalized.a2uiSurfaces,
         pendingZkIntentId:
           Array.isArray(finalized.pendingZkIntents) && finalized.pendingZkIntents[0]?.intentId
             ? String(finalized.pendingZkIntents[0].intentId)

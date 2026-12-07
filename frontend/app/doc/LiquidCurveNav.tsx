@@ -9,6 +9,7 @@ interface NavLinkItem {
   label: string;
   href: string;
   isRoute?: boolean;
+  isExternal?: boolean;
 }
 
 const PRIMARY_NAV_ITEMS: NavLinkItem[] = [
@@ -26,6 +27,7 @@ const SECONDARY_NAV_ITEMS: NavLinkItem[] = [
   { label: 'Launch Studio ↗', href: '/login', isRoute: true },
   { label: 'Log in', href: '/login', isRoute: true },
   { label: 'Sign up', href: '/signup', isRoute: true },
+  { label: 'X (@iwalletfi) ↗', href: 'https://x.com/iwalletfi', isExternal: true },
 ];
 
 /**
@@ -488,7 +490,11 @@ export default function LiquidCurveNav() {
             color: #ffffff;
             text-decoration: none;
             text-align: center;
-            transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease;
+            transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease, color 180ms ease;
+          }
+          .iw-mobile-link:hover,
+          .iw-mobile-link:active {
+            color: var(--iw-brand-400, #ff5c2b);
           }
           .iw-mobile-footer {
             display: flex;
@@ -504,8 +510,11 @@ export default function LiquidCurveNav() {
             text-decoration: none;
             transition: color 180ms ease;
           }
+          .iw-mobile-footer-link:hover {
+            color: var(--iw-brand-300, #ff8d69);
+          }
           .iw-mobile-footer-link:first-child {
-            color: #ffffff;
+            color: var(--iw-brand-500, #fb3401);
           }
         `}</style>
 
@@ -574,16 +583,29 @@ export default function LiquidCurveNav() {
           </nav>
 
           <div className="iw-mobile-footer">
-            {SECONDARY_NAV_ITEMS.map((item) => (
-              <Link
-                key={item.label}
-                href={item.href}
-                className="iw-mobile-footer-link"
-                onClick={(e) => handleNavClick(item, e)}
-              >
-                {item.label}
-              </Link>
-            ))}
+            {SECONDARY_NAV_ITEMS.map((item) =>
+              item.isExternal ? (
+                <a
+                  key={item.label}
+                  href={item.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="iw-mobile-footer-link"
+                  onClick={() => toggleMenu(false)}
+                >
+                  {item.label}
+                </a>
+              ) : (
+                <Link
+                  key={item.label}
+                  href={item.href}
+                  className="iw-mobile-footer-link"
+                  onClick={(e) => handleNavClick(item, e)}
+                >
+                  {item.label}
+                </Link>
+              )
+            )}
           </div>
         </div>
       </>
@@ -827,6 +849,7 @@ export default function LiquidCurveNav() {
                         onMouseLeave={() => setHoveredPrimaryIdx(null)}
                         className="iw-liquid-primary-link"
                         style={{
+                          color: isHovered ? '#ff5c2b' : '#ffffff',
                           opacity: easedP * (dimmed ? 0.36 : 1),
                           transform: `translate3d(${((1 - easedP) * 56 + (isHovered ? 12 : 0)).toFixed(1)}px, 0, 0)`,
                         }}
@@ -848,6 +871,25 @@ export default function LiquidCurveNav() {
                 {SECONDARY_NAV_ITEMS.map((item, idx) => {
                   const isActive =
                     hoveredSecondaryIdx !== null ? hoveredSecondaryIdx === idx : idx === 0;
+                  if (item.isExternal) {
+                    return (
+                      <a
+                        key={item.label}
+                        href={item.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => toggleMenu(false)}
+                        onMouseEnter={() => setHoveredSecondaryIdx(idx)}
+                        onMouseLeave={() => setHoveredSecondaryIdx(null)}
+                        className="iw-liquid-secondary-link"
+                        style={{
+                          color: isActive ? '#fb3401' : 'rgba(255, 255, 255, 0.48)',
+                        }}
+                      >
+                        {item.label}
+                      </a>
+                    );
+                  }
                   return (
                     <Link
                       key={item.label}
@@ -857,7 +899,7 @@ export default function LiquidCurveNav() {
                       onMouseLeave={() => setHoveredSecondaryIdx(null)}
                       className="iw-liquid-secondary-link"
                       style={{
-                        color: isActive ? '#6382ff' : 'rgba(255, 255, 255, 0.44)',
+                        color: isActive ? '#fb3401' : 'rgba(255, 255, 255, 0.48)',
                       }}
                     >
                       {item.label}

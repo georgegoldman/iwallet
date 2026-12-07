@@ -139,20 +139,52 @@ export interface NftLaunchInitConfig {
 
 export const NFT_LAUNCH_MODULE_NAME = 'iw_launch';
 
-export const DEFAULT_NFT_WEBSITE_URL = 'https://paywithiwallet.vercel.app/';
+export const DEFAULT_NFT_WEBSITE_URL = 'https://iwalletfi.vercel.app/';
+
+/**
+ * Normalizes a user/organization-supplied public website URL (accepting either full `https://...`
+ * URLs or bare public domains like `acme.xyz` / `dao.example.org/drop`), while strictly rejecting
+ * local/loopback hosts, invalid protocols (`javascript:`, `data:`), and the legacy `iwallet.sui` placeholder.
+ */
+export function normalizePublicProjectUrl(raw?: string | null): string | null {
+  let clean = String(raw || '').trim();
+  if (!clean || clean.length > 300) return null;
+  if (/^(?:javascript|data|vbscript|file|blob):/i.test(clean)) return null;
+  if (!/^https?:\/\//i.test(clean)) {
+    // Accept bare public domain / path like "acme.xyz" or "mydao.org/pass"
+    if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{2,5})?(?:\/[^\s]*)?$/i.test(clean)) {
+      clean = `https://${clean}`;
+    } else {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === 'iwallet.sui' ||
+      host.endsWith('.local') ||
+      !host.includes('.')
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 export function resolveDefaultNftProjectUrl(override?: string | null): string {
-  const isUsablePublicWebsite = (raw?: string | null): string | null => {
-    const clean = String(raw || '').trim();
-    if (!/^https?:\/\//i.test(clean)) return null;
-    if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(clean)) return null;
-    if (/^https?:\/\/iwallet\.sui(\/|$)/i.test(clean)) return null;
-    return clean;
-  };
   return (
-    isUsablePublicWebsite(override) ||
-    isUsablePublicWebsite(process.env.PUBLIC_APP_URL) ||
-    isUsablePublicWebsite(process.env.FRONTEND_URL) ||
+    normalizePublicProjectUrl(override) ||
+    normalizePublicProjectUrl(process.env.PUBLIC_APP_URL) ||
+    normalizePublicProjectUrl(process.env.FRONTEND_URL) ||
     DEFAULT_NFT_WEBSITE_URL
   );
 }

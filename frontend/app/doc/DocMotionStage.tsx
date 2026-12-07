@@ -21,7 +21,15 @@ interface DocMotionStageProps {
 export default function DocMotionStage({ matrixColumns, isHome = false, children }: DocMotionStageProps) {
   const heroRef = useRef<ParticleBridgeHeroHandle | null>(null);
   const coalesceRef = useRef<number>(0);
+  const scrollProgressRef = useRef<{ stage: number; page: number }>({ stage: 0, page: 0 });
   const wasmReadyRef = useRef<boolean>(false);
+  const scrollRootRef = useRef<HTMLDivElement | null>(null);
+  const topbarWrapRef = useRef<HTMLDivElement | null>(null);
+  const openingCanvasRef = useRef<HTMLDivElement | null>(null);
+  const scrollCueRef = useRef<HTMLButtonElement | null>(null);
+  const progressWrapRef = useRef<HTMLDivElement | null>(null);
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const lastActiveSectionRef = useRef<HTMLElement | null>(null);
 
   const [progress, setProgress] = useState(0);
   const [counterDismissed, setCounterDismissed] = useState(false);
@@ -29,6 +37,7 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
   const [preloaderMounted, setPreloaderMounted] = useState(true);
   const [cycleId, setCycleId] = useState(0);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [scrollMotionReady, setScrollMotionReady] = useState(false);
 
   useEffect(() => {
     const syncAuth = () => {
@@ -57,6 +66,15 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
     setProgress(0);
     setCounterDismissed(false);
     setRevealed(false);
+    setScrollMotionReady(false);
+    scrollProgressRef.current = { stage: 0, page: 0 };
+    lastActiveSectionRef.current = null;
+    topbarWrapRef.current?.setAttribute('data-scrolled', 'false');
+    if (openingCanvasRef.current) {
+      openingCanvasRef.current.style.opacity = '';
+      openingCanvasRef.current.style.transform = '';
+      openingCanvasRef.current.style.filter = '';
+    }
     setPreloaderMounted(true);
     heroRef.current?.restartScatter();
     setCycleId((c) => c + 1);
@@ -142,16 +160,271 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
     };
   }, [cycleId]);
 
-  const revealStyle: React.CSSProperties = {
-    opacity: revealed ? 1 : 0,
-    filter: revealed ? 'blur(0px)' : 'blur(10px)',
-    transform: revealed ? 'translateY(0px) scale(1)' : 'translateY(10px) scale(1.015)',
-    transition:
-      'opacity 0.85s cubic-bezier(0.2, 0.6, 0.15, 1), filter 0.85s cubic-bezier(0.2, 0.6, 0.15, 1), transform 0.85s cubic-bezier(0.2, 0.6, 0.15, 1)',
-  };
+  // Mature minimalist scroll choreography: GPU reading hairline, subtle hero recede,
+  // per-batch staggered reveals, and active chapter rail tracking.
+  useEffect(() => {
+    if (!revealed) return;
+    const root = scrollRootRef.current;
+    if (!root) return;
+
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    if (reduceMotion) return;
+
+    setScrollMotionReady(true);
+
+    const REVEAL_SELECTOR = [
+      '.doc-matrix-col',
+      '.doc-hairline-footer',
+      '.doc-section',
+      '.doc-section-rail',
+      '.doc-section-body > p',
+      '.doc-panel',
+      '.doc-step',
+      '.doc-prompt-row',
+      '.doc-callout',
+      '.doc-faq-item',
+      '.doc-bottom-footer',
+    ].join(', ');
+
+    const heroEl = root.querySelector<HTMLElement>('.doc-hero-split');
+    const targets = Array.from(root.querySelectorAll<HTMLElement>(REVEAL_SELECTOR));
+    const sections = Array.from(root.querySelectorAll<HTMLElement>('.doc-section'));
+    let heroPulsed = false;
+
+    const revealElement = (el: HTMLElement, delayMs = 0) => {
+      if (el.getAttribute('data-in-view') === 'true') return;
+      if (delayMs > 0) {
+        el.style.setProperty('--reveal-delay', `${delayMs}ms`);
+      } else {
+        el.style.removeProperty('--reveal-delay');
+      }
+      el.setAttribute('data-in-view', 'true');
+    };
+
+    const triggerHeroArrival = () => {
+      if (!heroEl || heroEl.getAttribute('data-in-view') === 'true') return;
+      heroEl.setAttribute('data-in-view', 'true');
+      if (!heroPulsed) {
+        heroPulsed = true;
+        heroRef.current?.triggerPulse(-0.035, 0.595);
+      }
+    };
+
+    // Dedicated sightline observer for "One intelligent wallet..." so its 3-line focus-pull
+    // unfolds right in the viewer's sightline rather than prematurely at the bottom edge.
+    const heroObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            triggerHeroArrival();
+          }
+        }
+      },
+      {
+        threshold: 0.16,
+        rootMargin: '0px 0px -12% 0px',
+      }
+    );
+    if (heroEl) {
+      if (heroEl.getBoundingClientRect().top < (window.innerHeight || 800) * 0.82) {
+        triggerHeroArrival();
+      }
+      heroObserver.observe(heroEl);
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entering = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+
+        let batchIdx = 0;
+        for (const entry of entering) {
+          const el = entry.target as HTMLElement;
+          if (el.getAttribute('data-in-view') !== 'true') {
+            const isSectionRule = el.classList.contains('doc-section');
+            const delayMs = isSectionRule ? 0 : Math.min(batchIdx * 65, 240);
+            if (!isSectionRule) batchIdx += 1;
+            revealElement(el, delayMs);
+          }
+          observer.unobserve(el);
+        }
+      },
+      {
+        threshold: 0.06,
+        rootMargin: '0px 0px -6% 0px',
+      }
+    );
+
+    // Synchronously reveal elements already in or above the viewport on hydration/intro completion
+    let initialBatchIdx = 0;
+    const vh = window.innerHeight || 800;
+    for (const el of targets) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < vh * 0.92) {
+        const isSectionRule = el.classList.contains('doc-section');
+        const delayMs = isSectionRule ? 0 : Math.min(initialBatchIdx * 65, 240);
+        if (!isSectionRule) initialBatchIdx += 1;
+        revealElement(el, delayMs);
+      } else {
+        observer.observe(el);
+      }
+    }
+
+    const CHAPTER_PULSES: Array<[number, number]> = [
+      [-0.22, 0.36],
+      [0.18, 0.12],
+      [-0.3, -0.14],
+      [0.28, 0.28],
+      [0.0, 0.45],
+      [-0.18, -0.05],
+      [0.22, -0.18],
+      [-0.035, 0.595],
+    ];
+
+    let rafId = 0;
+    const updateScrollVisuals = () => {
+      rafId = 0;
+      const scrollY = window.scrollY || window.pageYOffset || 0;
+      const docHeight = Math.max(
+        1,
+        document.documentElement.scrollHeight - window.innerHeight
+      );
+      const ratio = Math.max(0, Math.min(1, scrollY / docHeight));
+
+      // 1. Frosted header bar, hairline reading progress bar & opening scroll cue fade
+      if (topbarWrapRef.current) {
+        topbarWrapRef.current.setAttribute('data-scrolled', scrollY > 40 ? 'true' : 'false');
+      }
+      if (progressBarRef.current) {
+        progressBarRef.current.style.transform = `scaleX(${ratio.toFixed(4)})`;
+      }
+      if (progressWrapRef.current) {
+        progressWrapRef.current.setAttribute('data-visible', scrollY > 36 ? 'true' : 'false');
+      }
+      if (scrollCueRef.current) {
+        scrollCueRef.current.setAttribute('data-hidden', scrollY > 24 ? 'true' : 'false');
+      }
+
+      // 2. Whisper-soft optical veil + live 3D camera glide:
+      //    keeps every sparkling dune wave clearly visible & animated behind scrolled text.
+      const stageHeight = Math.max(360, window.innerHeight * 0.85);
+      const stageProgress = Math.max(0, Math.min(1, scrollY / stageHeight));
+      const eased = stageProgress * stageProgress * (3 - 2 * stageProgress);
+      scrollProgressRef.current.stage = eased;
+      scrollProgressRef.current.page = ratio;
+
+      if (openingCanvasRef.current) {
+        const opacity = 1 - eased * 0.44; // settles at 0.56 so the animated wave stays vividly visible
+        const blurPx = Math.round(eased * 8) / 10; // 0px -> 0.8px subtle atmospheric softness (no fog)
+        const scale = 1 + eased * 0.02;
+        openingCanvasRef.current.style.opacity = opacity.toFixed(3);
+        openingCanvasRef.current.style.filter = blurPx > 0.05 ? `blur(${blurPx}px)` : 'none';
+        openingCanvasRef.current.style.transform = `scale(${scale.toFixed(4)})`;
+      }
+
+      // 2b. Fast-scroll safety & replayable arrival for "One intelligent wallet..."
+      if (heroEl) {
+        if (scrollY < 28) {
+          if (heroEl.getAttribute('data-in-view') === 'true') {
+            heroEl.removeAttribute('data-in-view');
+            heroPulsed = false;
+          }
+        } else if (heroEl.getBoundingClientRect().top < window.innerHeight * 0.42) {
+          triggerHeroArrival();
+        }
+      }
+
+      // 3. Active chapter rail indicator + subtle WASM kinetic ripple on chapter change
+      const anchorLine = window.innerHeight * 0.34;
+      let activeSection: HTMLElement | null = null;
+      let activeIdx = -1;
+      for (let idx = 0; idx < sections.length; idx += 1) {
+        const sec = sections[idx]!;
+        const rect = sec.getBoundingClientRect();
+        if (rect.top <= anchorLine && rect.bottom > 80) {
+          activeSection = sec;
+          activeIdx = idx;
+        }
+      }
+      for (const sec of sections) {
+        if (sec === activeSection) {
+          if (sec.getAttribute('data-active') !== 'true') {
+            sec.setAttribute('data-active', 'true');
+          }
+        } else if (sec.hasAttribute('data-active')) {
+          sec.removeAttribute('data-active');
+        }
+      }
+      if (activeSection && activeSection !== lastActiveSectionRef.current) {
+        lastActiveSectionRef.current = activeSection;
+        const pulse = CHAPTER_PULSES[activeIdx % CHAPTER_PULSES.length] ?? [-0.035, 0.595];
+        heroRef.current?.triggerPulse(pulse[0], pulse[1]);
+      } else if (!activeSection && scrollY < 100) {
+        lastActiveSectionRef.current = null;
+      }
+
+      // 4. Safety pass near bottom of page so footer & final FAQ never stay hidden
+      if (scrollY + window.innerHeight >= document.documentElement.scrollHeight - 72) {
+        triggerHeroArrival();
+        for (const el of targets) {
+          if (el.getAttribute('data-in-view') !== 'true') {
+            revealElement(el, 0);
+            observer.unobserve(el);
+          }
+        }
+      }
+    };
+
+    const scheduleScrollUpdate = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateScrollVisuals);
+      }
+    };
+
+    const handleHashJump = () => {
+      const hash = window.location.hash.replace(/^#/, '');
+      if (!hash) return;
+      triggerHeroArrival();
+      const targetEl = document.getElementById(hash);
+      if (!targetEl) return;
+      const sectionEl = targetEl.closest('.doc-section') as HTMLElement | null;
+      const scope = sectionEl || targetEl;
+      revealElement(scope, 0);
+      scope.querySelectorAll<HTMLElement>(REVEAL_SELECTOR).forEach((child, idx) => {
+        revealElement(child, Math.min(idx * 40, 160));
+        observer.unobserve(child);
+      });
+      scheduleScrollUpdate();
+    };
+
+    updateScrollVisuals();
+    window.addEventListener('scroll', scheduleScrollUpdate, { passive: true });
+    window.addEventListener('resize', scheduleScrollUpdate, { passive: true });
+    window.addEventListener('hashchange', handleHashJump);
+
+    return () => {
+      heroObserver.disconnect();
+      observer.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', scheduleScrollUpdate);
+      window.removeEventListener('resize', scheduleScrollUpdate);
+      window.removeEventListener('hashchange', handleHashJump);
+    };
+  }, [revealed]);
 
   return (
     <>
+      {/* Minimalist top-edge hairline reading progress indicator */}
+      <div
+        ref={progressWrapRef}
+        className="doc-scroll-progress"
+        data-visible="false"
+        aria-hidden="true"
+      >
+        <div ref={progressBarRef} className="doc-scroll-progress-bar" />
+      </div>
+
       {/* vovavindar.com signature top-edge travelling progress indicator */}
       {preloaderMounted && (
         <div
@@ -191,91 +464,154 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
       {/* Iconic Right-Edge Liquid Curve Nav (Desktop) / Top-Right Clean Full-Screen Nav (Mobile) */}
       {!isAuthenticated && <LiquidCurveNav />}
 
-      {/* Minimal Header */}
-      <header className="doc-topbar" style={{ opacity: revealed ? 1 : 0.35, transition: 'opacity 0.7s ease' }}>
-        <Link href="/" className="doc-brand">
-          <IWalletLogo variant="mark" size={14} />
-          <span>iWallet</span>
-        </Link>
-        {isAuthenticated && !isHome ? (
-          <Link href="/" className="doc-back-link">
-            ← Back to Studio
+      {/* Minimal Header — transparent at top, frosted obsidian hairline once scrolled */}
+      <div ref={topbarWrapRef} className="doc-topbar-wrap" data-scrolled="false">
+        <header className="doc-topbar" style={{ opacity: revealed ? 1 : 0.35, transition: 'opacity 0.7s ease' }}>
+          <Link href="/" className="doc-brand">
+            <IWalletLogo variant="mark" size={14} />
+            <span>iWallet</span>
           </Link>
-        ) : null}
-      </header>
+          {isAuthenticated && !isHome ? (
+            <Link href="/" className="doc-back-link">
+              ← Back to Studio
+            </Link>
+          ) : null}
+        </header>
+      </div>
 
-      {/* Three.js + Rust WASM 3D Particle Physics Canvas */}
-      <ParticleBridgeHero
-        ref={heroRef}
-        coalesceRef={coalesceRef}
-        startScattered
-        onWasmReady={handleWasmReady}
-      />
-
-      {/* Editorial Split Headline + 4-Column Index Matrix */}
-      <div className="doc-container" style={revealStyle}>
-        <div className="doc-hero-split">
-          <h1 className="doc-hero-headline">
-            One <strong>intelligent wallet</strong>
-            <br />
-            for transfers, trading,
-            <br />
-            and autonomous finance
-          </h1>
-          <Link href={isAuthenticated ? '/' : '/login'} className="doc-primary-cta">
-            Open iWallet Studio
-          </Link>
-        </div>
-
-        <nav className="doc-matrix" aria-label="Documentation Index">
-          {matrixColumns.map((col) => (
-            <div key={col.heading}>
-              <h2 className="doc-matrix-heading">{col.heading}</h2>
-              <ul className="doc-matrix-list">
-                {col.links.map((item) => (
-                  <li key={`${col.heading}-${item.label}`}>
-                    <a href={item.href} className="doc-matrix-link">
-                      {item.label}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </nav>
-
-        <div className="doc-hairline-footer">
-          <span>iWallet Intelligent Wallet · Sui Testnet</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
-            <button
-              type="button"
-              onClick={replayIntro}
-              style={{
-                background: 'none',
-                border: 'none',
-                padding: 0,
-                font: 'inherit',
-                letterSpacing: 'inherit',
-                textTransform: 'inherit',
-                color: '#7c7c7c',
-                cursor: 'pointer',
-              }}
-            >
-              Replay motion ↻
-            </button>
-            <a href="#voice-chat">Explore capabilities ↓</a>
-          </div>
+      {/* Fixed Full-Viewport 3D Particle Bridge — stays crisp, animated & subtly orbiting behind scrolling content */}
+      <div className="doc-opening-stage" aria-label="iWallet Interactive Scene">
+        <div ref={openingCanvasRef} className="doc-opening-canvas">
+          <ParticleBridgeHero
+            ref={heroRef}
+            coalesceRef={coalesceRef}
+            scrollProgressRef={scrollProgressRef}
+            startScattered
+            onWasmReady={handleWasmReady}
+          />
         </div>
       </div>
 
-      {/* Server-rendered manual sections below */}
+      {/* Full-Viewport Opening Spacer with Minimal Scroll Cue (passes pointer events through to 3D bridge) */}
+      <section className="doc-opening-spacer" aria-label="Scroll to overview">
+        <button
+          ref={scrollCueRef}
+          type="button"
+          className="doc-scroll-cue"
+          data-hidden={!revealed ? 'true' : 'false'}
+          onClick={() => {
+            window.scrollTo({ top: window.innerHeight, behavior: 'smooth' });
+          }}
+          aria-label="Scroll to overview"
+        >
+          <span>Scroll</span>
+          <span className="doc-scroll-cue-track" aria-hidden="true">
+            <span className="doc-scroll-cue-tick" />
+          </span>
+        </button>
+      </section>
+
+      {/* Translucent Editorial Layer — glides smoothly over the fainted, blurred particle bridge */}
       <div
-        style={{
-          opacity: revealed ? 1 : 0,
-          transition: 'opacity 0.9s cubic-bezier(0.2, 0.6, 0.15, 1) 0.12s',
-        }}
+        ref={scrollRootRef}
+        className="doc-curtain-sheet"
+        data-doc-scroll-ready={scrollMotionReady ? 'true' : undefined}
       >
-        {children}
+        <div
+          className="doc-container"
+          style={{
+            opacity: revealed ? 1 : 0,
+            transition: 'opacity 0.6s ease',
+          }}
+        >
+          <div id="overview" className="doc-hero-split">
+            <div className="doc-hero-copy">
+              <h1 className="doc-hero-headline">
+                <span className="doc-hero-line">
+                  <span
+                    className="doc-hero-line-inner"
+                    style={{ '--line-delay': '40ms' } as React.CSSProperties}
+                  >
+                    One <strong>intelligent wallet</strong>
+                  </span>
+                </span>
+                <span className="doc-hero-line">
+                  <span
+                    className="doc-hero-line-inner"
+                    style={{ '--line-delay': '145ms' } as React.CSSProperties}
+                  >
+                    for transfers, trading,
+                  </span>
+                </span>
+                <span className="doc-hero-line">
+                  <span
+                    className="doc-hero-line-inner"
+                    style={{ '--line-delay': '250ms' } as React.CSSProperties}
+                  >
+                    and autonomous finance
+                  </span>
+                </span>
+              </h1>
+            </div>
+            <div className="doc-hero-cta-wrap">
+              <Link href={isAuthenticated ? '/' : '/login'} className="doc-primary-cta">
+                Open iWallet Studio
+              </Link>
+            </div>
+          </div>
+
+          <nav className="doc-matrix" aria-label="Documentation Index">
+            {matrixColumns.map((col) => (
+              <div key={col.heading} className="doc-matrix-col">
+                <h2 className="doc-matrix-heading">{col.heading}</h2>
+                <ul className="doc-matrix-list">
+                  {col.links.map((item) => (
+                    <li key={`${col.heading}-${item.label}`}>
+                      <a href={item.href} className="doc-matrix-link">
+                        {item.label}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </nav>
+
+          <div className="doc-hairline-footer">
+            <span>iWallet Intelligent Wallet · Sui Testnet</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
+              <a
+                href="https://x.com/iwalletfi"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Follow iWallet on X (@iwalletfi)"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                </svg>
+                <span>@iwalletfi ↗</span>
+              </a>
+              <a href="#voice-chat">Explore capabilities ↓</a>
+            </div>
+          </div>
+        </div>
+
+        {/* Server-rendered manual sections below */}
+        <div
+          style={{
+            opacity: revealed ? 1 : 0,
+            transition: 'opacity 0.9s cubic-bezier(0.2, 0.6, 0.15, 1) 0.12s',
+          }}
+        >
+          {children}
+        </div>
       </div>
     </>
   );

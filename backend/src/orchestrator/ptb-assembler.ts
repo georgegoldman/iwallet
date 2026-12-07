@@ -29,6 +29,7 @@ import {
   prepareIWalletZkWithdrawalIntent,
   requestProofFromLoopbackMachineSigner,
   resolveIWalletAgent,
+  tryAppendVaultGasReimbursementToTx,
   withVaultMutationLock,
 } from '../iwallet_zk.js';
 import {
@@ -1091,8 +1092,19 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
       }
     }
 
+    let gasBudgetMist: bigint | undefined;
+    if (!deps.sponsorAndSign && identityId) {
+      const reimb = await tryAppendVaultGasReimbursementToTx(tx, {
+        agentName: agent.name,
+        identityId,
+        actionLabel: 'atomic_ptb_bundle',
+      });
+      gasBudgetMist = reimb.recommendedBudgetMist;
+    }
+
     const res: any = await sponsorAndSign(tx, {
       include: { effects: true, events: true, objectTypes: true },
+      ...(gasBudgetMist ? { gasBudgetMist } : {}),
     });
     if (res?.$kind === 'FailedTransaction') {
       throw new Error(

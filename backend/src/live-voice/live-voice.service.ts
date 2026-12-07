@@ -524,7 +524,7 @@ export function buildFriendlyWorkerStatus(calls: ReadonlyArray<FunctionCall>): s
       return "I'm scanning live Sui DEX liquidity and market data…";
     }
     if (parseOpenNftArtStudioFastPath(rawReq)) {
-      return "I'm opening the NFT Artwork Studio for you now…";
+      return "I'm opening the NFT Studio for you now…";
     }
     if (/\b(?:launch\s+(?:an?\s+)?nft|nft\s+collection)\b/i.test(rawReq)) {
       return "I'm launching your NFT collection on Sui right now…";
@@ -2342,6 +2342,7 @@ export class LiveVoiceSessionBridge {
       let receipts: any[] = [];
       let charts: EChartsLineChartSpec[] = [];
       let nftArtStudio: NftArtStudioPayload | null = null;
+      let a2uiSurfaces: any[] = [];
       let pendingOwnerSend: any = null;
       let pendingZkIntents: any[] = [];
       let asset: string | undefined;
@@ -2380,6 +2381,7 @@ export class LiveVoiceSessionBridge {
         receipts = turnRes.receipts || [];
         charts = Array.isArray(turnRes.charts) ? turnRes.charts : [];
         nftArtStudio = turnRes.nftArtStudio ?? null;
+        a2uiSurfaces = Array.isArray(turnRes.a2uiSurfaces) ? turnRes.a2uiSurfaces : [];
       }
 
       settledOutcome = {
@@ -2404,6 +2406,7 @@ export class LiveVoiceSessionBridge {
         receipts,
         ...(charts.length > 0 ? { charts } : {}),
         ...(nftArtStudio ? { nftArtStudio } : {}),
+        ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
         ...(workerTrace ? { workerTrace } : {}),
         policyId: '',
         pendingDeposit: null,
@@ -2422,7 +2425,7 @@ export class LiveVoiceSessionBridge {
             userPrompt,
             replyText,
             this.sessionCtx.sessionId,
-            { steps, receipts, charts, nftArtStudio, turnId: artifactId }
+            { steps, receipts, charts, nftArtStudio, a2uiSurfaces, turnId: artifactId }
           );
         }
       }
@@ -2658,6 +2661,7 @@ export class LiveVoiceSessionBridge {
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
     let batchNftArtStudio: NftArtStudioPayload | null = null;
+    const batchA2uiSurfaces: any[] = [];
     let batchSelectedHistoryRow: number | null | undefined = undefined;
     let emitArtifacts = false;
 
@@ -2837,6 +2841,7 @@ export class LiveVoiceSessionBridge {
                 if (out.receipts.length) batchReceipts.push(...out.receipts);
                 if (out.charts.length) batchCharts.push(...out.charts);
                 if (out.nftArtStudio) batchNftArtStudio = out.nftArtStudio;
+                if (out.a2uiSurfaces?.length) batchA2uiSurfaces.push(...out.a2uiSurfaces);
                 if (out.pendingZkIntents.length) batchZkIntents.push(...out.pendingZkIntents);
                 if (out.policyId) batchPolicyId = out.policyId;
                 if (out.pendingDeposit) batchPendingDeposit = out.pendingDeposit;
@@ -3195,6 +3200,7 @@ export class LiveVoiceSessionBridge {
                 if (orchOutcome.receipts.length) batchReceipts.push(...orchOutcome.receipts);
                 if (orchOutcome.charts.length) batchCharts.push(...orchOutcome.charts);
                 if (orchOutcome.nftArtStudio) batchNftArtStudio = orchOutcome.nftArtStudio;
+                if (orchOutcome.a2uiSurfaces?.length) batchA2uiSurfaces.push(...orchOutcome.a2uiSurfaces);
                 if (orchOutcome.pendingZkIntents.length) {
                   batchZkIntents.push(...orchOutcome.pendingZkIntents);
                 }
@@ -3438,6 +3444,9 @@ export class LiveVoiceSessionBridge {
             if (Array.isArray(turnRes.receipts)) batchReceipts.push(...turnRes.receipts);
             if (Array.isArray(turnRes.charts)) batchCharts.push(...turnRes.charts);
             if (turnRes.nftArtStudio) batchNftArtStudio = turnRes.nftArtStudio;
+            if (Array.isArray(turnRes.a2uiSurfaces) && turnRes.a2uiSurfaces.length > 0) {
+              batchA2uiSurfaces.push(...turnRes.a2uiSurfaces);
+            }
             if (Array.isArray(turnRes.pendingZkIntents)) {
               batchZkIntents.push(...turnRes.pendingZkIntents);
             }
@@ -3605,6 +3614,7 @@ export class LiveVoiceSessionBridge {
           receipts: batchReceipts,
           ...(batchCharts.length > 0 ? { charts: batchCharts } : {}),
           ...(batchNftArtStudio ? { nftArtStudio: batchNftArtStudio } : {}),
+          ...(batchA2uiSurfaces.length > 0 ? { a2uiSurfaces: batchA2uiSurfaces } : {}),
           ...(workerTrace ? { workerTrace } : {}),
           policyId: batchPolicyId,
           pendingDeposit: batchPendingDeposit,
@@ -3634,6 +3644,7 @@ export class LiveVoiceSessionBridge {
                 receipts: batchReceipts,
                 charts: batchCharts,
                 nftArtStudio: batchNftArtStudio,
+                a2uiSurfaces: batchA2uiSurfaces,
                 turnId: batchArtifactId,
               }
             );

@@ -107,19 +107,19 @@ describe('Machine-Local ZK Vault & Loopback Signer', () => {
       const preflight = await fetch(`${baseUrl}/prove`, {
         method: 'OPTIONS',
         headers: {
-          Origin: 'https://iwalet.vercel.app',
+          Origin: 'https://iwalletfi.vercel.app',
           'Access-Control-Request-Private-Network': 'true',
         },
       });
       assert.equal(preflight.status, 204);
-      assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://iwalet.vercel.app');
+      assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://iwalletfi.vercel.app');
       assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
 
-      // 3. Store key from https://iwalet.vercel.app origin
+      // 3. Store key from https://iwalletfi.vercel.app origin
       const storeRes = await fetch(`${baseUrl}/keys/store`, {
         method: 'POST',
         headers: {
-          Origin: 'https://iwalet.vercel.app',
+          Origin: 'https://iwalletfi.vercel.app',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

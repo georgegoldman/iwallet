@@ -550,6 +550,7 @@ export class OrchestratorService implements OnModuleDestroy {
     const steps = results.flatMap((r) => r.steps || []);
     const receipts = results.flatMap((r) => r.receipts || []);
     const charts = results.flatMap((r) => r.charts || []);
+    const a2uiSurfaces = results.flatMap((r) => r.a2uiSurfaces || []);
     const pendingZkIntents = results.flatMap((r) => r.pendingZkIntents || []);
     const routeDecisions = blackboard.getAllRouteDecisions();
 
@@ -703,6 +704,7 @@ export class OrchestratorService implements OnModuleDestroy {
       receipts,
       charts,
       ...(nftArtStudio ? { nftArtStudio } : {}),
+      ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
       pendingConfirmation,
       pendingZkIntents,
       pendingOwnerSend,

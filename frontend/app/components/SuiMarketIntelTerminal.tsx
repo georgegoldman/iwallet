@@ -193,9 +193,9 @@ export default function SuiMarketIntelTerminal({
               type="button"
               onClick={() => void fetchNftPulse(nftPaidOnly)}
               style={{
-                background: 'rgba(56,189,248,0.14)',
-                border: '1px solid rgba(56,189,248,0.35)',
-                color: '#38bdf8',
+                background: 'rgba(251, 52, 1, 0.16)',
+                border: '1px solid rgba(251, 52, 1, 0.42)',
+                color: '#ff8d69',
                 fontSize: 10,
                 fontWeight: 600,
                 borderRadius: 999,
@@ -212,12 +212,12 @@ export default function SuiMarketIntelTerminal({
         {sweeps.length > 0 && (
           <div
             style={{
-              background: 'rgba(245, 158, 11, 0.1)',
-              border: '1px solid rgba(245, 158, 11, 0.35)',
+              background: 'rgba(251, 52, 1, 0.12)',
+              border: '1px solid rgba(251, 52, 1, 0.38)',
               borderRadius: 12,
               padding: '8px 11px',
               fontSize: 11,
-              color: '#fcd34d',
+              color: '#ffddd1',
             }}
           >
             ⚡ <strong>Floor Sweep Detected:</strong> {sweeps[0].itemsSwept}x{' '}
@@ -228,7 +228,7 @@ export default function SuiMarketIntelTerminal({
                 href={sweeps[0].suiscanTxUrl}
                 target="_blank"
                 rel="noreferrer"
-                style={{ color: '#38bdf8', marginLeft: 4 }}
+                style={{ color: '#ff8d69', marginLeft: 4 }}
               >
                 Tx ↗
               </a>
@@ -305,9 +305,9 @@ export default function SuiMarketIntelTerminal({
                         )
                       }
                       style={{
-                        background: 'rgba(168,85,247,0.18)',
-                        border: '1px solid rgba(168,85,247,0.4)',
-                        color: '#d8b4fe',
+                        background: 'rgba(251, 52, 1, 0.18)',
+                        border: '1px solid rgba(251, 52, 1, 0.45)',
+                        color: '#ffddd1',
                         borderRadius: 8,
                         padding: '4px 7px',
                         fontSize: 10,
@@ -392,8 +392,8 @@ export default function SuiMarketIntelTerminal({
                       background:
                         ev.eventKind === 'SALE'
                           ? 'rgba(52,211,153,0.18)'
-                          : 'rgba(56,189,248,0.16)',
-                      color: ev.eventKind === 'SALE' ? '#34d399' : '#38bdf8',
+                          : 'rgba(251, 52, 1, 0.18)',
+                      color: ev.eventKind === 'SALE' ? '#34d399' : '#ff8d69',
                     }}
                   >
                     {ev.eventKind}
@@ -419,7 +419,7 @@ export default function SuiMarketIntelTerminal({
                       href={ev.suiscanTxUrl}
                       target="_blank"
                       rel="noreferrer"
-                      style={{ color: '#60a5fa', textDecoration: 'none', fontSize: 10 }}
+                      style={{ color: '#ff8d69', textDecoration: 'none', fontSize: 10 }}
                     >
                       ↗
                     </a>
@@ -475,7 +475,7 @@ export default function SuiMarketIntelTerminal({
         </div>
         <div>
           <div style={{ fontSize: 10, color: '#64748b' }}>Sui Chain TVL</div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', marginTop: 2 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#ff8d69', marginTop: 2 }}>
             {formatCompactUsd(pulse?.suiChainTvlUsd)}
           </div>
         </div>
@@ -505,11 +505,11 @@ export default function SuiMarketIntelTerminal({
               type="button"
               onClick={() => setSelectedAsset(sym)}
               style={{
-                background: isSel ? 'rgba(168,85,247,0.22)' : 'rgba(255,255,255,0.03)',
+                background: isSel ? 'rgba(251, 52, 1, 0.22)' : 'rgba(255,255,255,0.03)',
                 border: isSel
-                  ? '1px solid rgba(168,85,247,0.55)'
+                  ? '1px solid rgba(251, 52, 1, 0.56)'
                   : '1px solid rgba(255,255,255,0.08)',
-                color: isSel ? '#f3e8ff' : '#94a3b8',
+                color: isSel ? '#fff1ec' : '#94a3b8',
                 borderRadius: 999,
                 padding: '3px 9px',
                 fontSize: 10,
@@ -541,11 +541,11 @@ export default function SuiMarketIntelTerminal({
               onClick={() => setMarketCategory(key)}
               style={{
                 flex: 1,
-                background: active ? 'rgba(56,189,248,0.18)' : 'rgba(255,255,255,0.03)',
+                background: active ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255,255,255,0.03)',
                 border: active
-                  ? '1px solid rgba(56,189,248,0.45)'
+                  ? '1px solid rgba(251, 52, 1, 0.48)'
                   : '1px solid rgba(255,255,255,0.08)',
-                color: active ? '#38bdf8' : '#94a3b8',
+                color: active ? '#ffddd1' : '#94a3b8',
                 borderRadius: 999,
                 padding: '5px 8px',
                 fontSize: 10,
@@ -591,10 +591,10 @@ export default function SuiMarketIntelTerminal({
                   justifyContent: 'space-between',
                   alignItems: 'center',
                   background: isSelected
-                    ? 'rgba(56,189,248,0.14)'
+                    ? 'rgba(251, 52, 1, 0.14)'
                     : 'rgba(5,6,10,0.55)',
                   border: isSelected
-                    ? '1px solid rgba(56,189,248,0.45)'
+                    ? '1px solid rgba(251, 52, 1, 0.48)'
                     : '1px solid rgba(255,255,255,0.05)',
                   borderRadius: 10,
                   padding: '6px 9px',
@@ -682,12 +682,12 @@ export default function SuiMarketIntelTerminal({
                 type="button"
                 onClick={() => setTimeframe(tf)}
                 style={{
-                  background: timeframe === tf ? 'rgba(168,85,247,0.24)' : 'rgba(255,255,255,0.04)',
+                  background: timeframe === tf ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
                   border:
                     timeframe === tf
-                      ? '1px solid rgba(168,85,247,0.5)'
+                      ? '1px solid rgba(251, 52, 1, 0.56)'
                       : '1px solid rgba(255,255,255,0.08)',
-                  color: timeframe === tf ? '#e9d5ff' : '#94a3b8',
+                  color: timeframe === tf ? '#fff1ec' : '#94a3b8',
                   borderRadius: 6,
                   padding: '2px 6px',
                   fontSize: 10,
@@ -765,9 +765,9 @@ export default function SuiMarketIntelTerminal({
                   )
                 }
                 style={{
-                  background: 'linear-gradient(135deg, rgba(56,189,248,0.2), rgba(168,85,247,0.2))',
-                  border: '1px solid rgba(56,189,248,0.4)',
-                  color: '#e0f2fe',
+                  background: 'linear-gradient(135deg, rgba(251, 52, 1, 0.22), rgba(179, 35, 0, 0.24))',
+                  border: '1px solid rgba(251, 52, 1, 0.46)',
+                  color: '#fff1ec',
                   borderRadius: 9,
                   padding: '6px 10px',
                   fontSize: 11,
@@ -785,8 +785,8 @@ export default function SuiMarketIntelTerminal({
       {/* Specialist AI Forecast & Market Research Service Agent Card */}
       <div
         style={{
-          background: 'linear-gradient(180deg, rgba(168,85,247,0.08), rgba(56,189,248,0.04))',
-          border: '1px solid rgba(168,85,247,0.28)',
+          background: 'linear-gradient(180deg, rgba(251, 52, 1, 0.09), rgba(33, 6, 0, 0.3))',
+          border: '1px solid rgba(251, 52, 1, 0.3)',
           borderRadius: 14,
           padding: 12,
           display: 'flex',
@@ -830,12 +830,12 @@ export default function SuiMarketIntelTerminal({
                 onClick={() => setForecastHorizon(h)}
                 style={{
                   background:
-                    forecastHorizon === h ? 'rgba(56,189,248,0.24)' : 'rgba(255,255,255,0.04)',
+                    forecastHorizon === h ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
                   border:
                     forecastHorizon === h
-                      ? '1px solid rgba(56,189,248,0.55)'
+                      ? '1px solid rgba(251, 52, 1, 0.56)'
                       : '1px solid rgba(255,255,255,0.08)',
-                  color: forecastHorizon === h ? '#e0f2fe' : '#94a3b8',
+                  color: forecastHorizon === h ? '#fff1ec' : '#94a3b8',
                   borderRadius: 6,
                   padding: '2px 6px',
                   fontSize: 10,
@@ -875,7 +875,7 @@ export default function SuiMarketIntelTerminal({
               {(
                 [
                   ['BULL', forecastData.scenarios.bull, '#34d399', 'rgba(52,211,153,0.12)'],
-                  ['BASE', forecastData.scenarios.base, '#38bdf8', 'rgba(56,189,248,0.12)'],
+                  ['BASE', forecastData.scenarios.base, '#ff8d69', 'rgba(251, 52, 1, 0.12)'],
                   ['BEAR', forecastData.scenarios.bear, '#f87171', 'rgba(248,113,113,0.12)'],
                 ] as const
               ).map(([label, sc, color, bg]) => (
@@ -964,9 +964,9 @@ export default function SuiMarketIntelTerminal({
                   )
                 }
                 style={{
-                  background: 'linear-gradient(135deg, rgba(168,85,247,0.26), rgba(56,189,248,0.22))',
-                  border: '1px solid rgba(168,85,247,0.5)',
-                  color: '#f3e8ff',
+                  background: 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.26))',
+                  border: '1px solid rgba(251, 52, 1, 0.55)',
+                  color: '#fff1ec',
                   borderRadius: 9,
                   padding: '6px 10px',
                   fontSize: 11,
@@ -1052,7 +1052,7 @@ export default function SuiMarketIntelTerminal({
                   href={t.suiscanTxUrl}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ color: '#60a5fa', textDecoration: 'none', fontSize: 10 }}
+                  style={{ color: '#ff8d69', textDecoration: 'none', fontSize: 10 }}
                 >
                   ↗
                 </a>

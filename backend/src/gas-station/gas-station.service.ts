@@ -44,18 +44,39 @@ export interface VaultGasShareCalculation {
 }
 
 /**
- * Computes how much gas (in MIST) the user's agent vault must reimburse the Gas Station:
- * - If measured gas `estimatedMist <= allowanceMist` (0.05 SUI): vault pays `0`.
- * - Otherwise: vault pays `estimatedMist + withdrawOverheadMist - allowanceMist`, rounded up
- *   to the nearest 0.001 SUI so the Gas Station never absorbs more than its 0.05 SUI allowance.
+ * Computes how much gas (in MIST) the user's agent vault must reimburse the Gas Station inside the same PTB:
+ * - **Funded iWallet (`vaultSuiBalanceMist` covers `estimatedMist + withdrawOverheadMist`)**:
+ *   Vault pays 100% of the network fee (`sponsoredMist = 0n`), moved atomically to the Gas Station's
+ *   Address Balance in the same PTB so the Gas Station never runs down on active funded wallets.
+ * - **New / empty / low-SUI iWallet (`vaultSuiBalanceMist` missing or below full gas cost)**:
+ *   Gas Station sponsors up to `allowanceMist` (0.05 SUI) so newly created iWallets can onboard and
+ *   transact smoothly; any gas above `allowanceMist` is still covered by the vault.
  */
 export function computeVaultGasShareMist(params: {
   estimatedMist: bigint;
   withdrawOverheadMist?: bigint;
   allowanceMist?: bigint;
+  /** Available vault SUI (in MIST) after reserving any SUI spent by the main action itself. */
+  vaultSuiBalanceMist?: bigint;
 }): VaultGasShareCalculation {
   const allowanceMist = params.allowanceMist ?? GAS_SPONSOR_ALLOWANCE_MIST;
   const estimatedMist = params.estimatedMist > 0n ? params.estimatedMist : 0n;
+  const overhead = params.withdrawOverheadMist ?? ZK_GAS_SHARE_WITHDRAW_OVERHEAD_MIST;
+
+  if (params.vaultSuiBalanceMist !== undefined && estimatedMist > 0n) {
+    const fullTotalMist = estimatedMist + overhead;
+    const roundedFull =
+      ((fullTotalMist + SHARE_ROUND_STEP_MIST - 1n) / SHARE_ROUND_STEP_MIST) *
+      SHARE_ROUND_STEP_MIST;
+    if (params.vaultSuiBalanceMist >= roundedFull) {
+      return {
+        vaultShareMist: roundedFull,
+        sponsoredMist: 0n,
+        effectiveTotalMist: fullTotalMist,
+      };
+    }
+  }
+
   if (estimatedMist <= allowanceMist) {
     return {
       vaultShareMist: 0n,
@@ -63,7 +84,6 @@ export function computeVaultGasShareMist(params: {
       effectiveTotalMist: estimatedMist,
     };
   }
-  const overhead = params.withdrawOverheadMist ?? ZK_GAS_SHARE_WITHDRAW_OVERHEAD_MIST;
   const effectiveTotalMist = estimatedMist + overhead;
   const rawShare = effectiveTotalMist > allowanceMist ? effectiveTotalMist - allowanceMist : 0n;
   const roundedShare =
@@ -102,10 +122,12 @@ export function computeVaultGasPrefundMist(params: {
   followUpReserveMist?: bigint;
   prefundTxOverheadMist?: bigint;
   allowanceMist?: bigint;
+  vaultSuiBalanceMist?: bigint;
 }): VaultGasPrefundCalculation {
   const share = computeVaultGasShareMist({
     estimatedMist: params.estimatedMist,
     allowanceMist: params.allowanceMist,
+    vaultSuiBalanceMist: params.vaultSuiBalanceMist,
   });
   const canSponsorPrefundTx = params.availableMist >= MIN_PREFUND_SPONSOR_GAS_MIST;
   const prefundOverhead = params.prefundTxOverheadMist ?? PREFUND_TX_SPONSOR_OVERHEAD_MIST;

@@ -153,6 +153,7 @@ export interface LiveTurnArtifactsPayload {
   receipts?: any[];
   charts?: any[];
   nftArtStudio?: any;
+  a2uiSurfaces?: any[];
   workerTrace?: LiveWorkerTraceSummary;
   policyId?: string;
   pendingDeposit?: {

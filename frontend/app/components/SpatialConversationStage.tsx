@@ -16,6 +16,13 @@ import OnChainEChartsLineCard, {
   type EChartsLineChartSpecClient,
 } from './OnChainEChartsLineCard';
 import NftArtStudioCard from './NftArtStudioCard';
+import A2UISurfaceRenderer from './a2ui/A2UISurfaceRenderer';
+import {
+  filterValidA2UISurfaces,
+  type A2UIActionDispatchResult,
+  type A2UIActionEnvelopeClient,
+  type A2UISurfaceEnvelopeClient,
+} from '../lib/a2ui';
 import type { NftArtStudioPayloadClient, NftArtworkSelection } from '../lib/dicebearCatalog';
 import { splitTextWithHighlights } from '../lib/chatSearch';
 import { sanitizeAgentDisplayText } from '../lib/sanitizeDisplayText';
@@ -45,6 +52,7 @@ export interface SpatialTurnMessage {
   receipts?: any[];
   charts?: EChartsLineChartSpecClient[];
   nftArtStudio?: NftArtStudioPayloadClient;
+  a2uiSurfaces?: A2UISurfaceEnvelopeClient[];
   workerTrace?: LiveWorkerTraceSummary;
   animateReveal?: boolean;
 }
@@ -77,6 +85,9 @@ export interface SpatialConversationStageProps {
   activeArtStudioTurnKey?: string | null;
   onActivateArtStudioTurn?: (turnKey: string) => void;
   onNftArtworkSelectionChange?: (selection: NftArtworkSelection) => void;
+  onA2UIAction?: (
+    envelope: A2UIActionEnvelopeClient
+  ) => Promise<A2UIActionDispatchResult | void> | void;
   renderTurnReceipts?: (
     receipts: any[],
     turnKey?: string,
@@ -141,12 +152,12 @@ function HighlightedProse({
             key={i}
             style={{
               background: isFocusedTurn
-                ? 'rgba(251, 191, 36, 0.48)'
-                : 'rgba(251, 191, 36, 0.28)',
-              color: '#fffbeb',
+                ? 'rgba(251, 52, 1, 0.44)'
+                : 'rgba(251, 52, 1, 0.24)',
+              color: '#fff1ec',
               borderRadius: 5,
               padding: '0 3px',
-              boxShadow: isFocusedTurn ? '0 0 12px rgba(251, 191, 36, 0.4)' : 'none',
+              boxShadow: isFocusedTurn ? '0 0 12px rgba(251, 52, 1, 0.45)' : 'none',
             }}
           >
             {seg.text}
@@ -252,8 +263,8 @@ function ProgressiveSpelledText({
             marginLeft: 4,
             verticalAlign: 'text-bottom',
             borderRadius: 2,
-            background: 'linear-gradient(180deg, #fff7ed 0%, #fb923c 100%)',
-            boxShadow: '0 0 10px rgba(255, 247, 237, 0.8)',
+            background: 'linear-gradient(180deg, #ffddd1 0%, #fb3401 100%)',
+            boxShadow: '0 0 12px rgba(251, 52, 1, 0.72)',
             animation: 'spatialCaretBlink 0.85s ease-in-out infinite',
           }}
         />
@@ -367,6 +378,9 @@ interface SpatialTurnRowProps {
   isActiveArtStudioTurn?: boolean;
   onActivateArtStudioTurn?: (turnKey: string) => void;
   onNftArtworkSelectionChange?: (selection: NftArtworkSelection) => void;
+  onA2UIAction?: (
+    envelope: A2UIActionEnvelopeClient
+  ) => Promise<A2UIActionDispatchResult | void> | void;
   renderTurnReceipts?: (
     receipts: any[],
     turnKey?: string,
@@ -390,6 +404,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   isActiveArtStudioTurn = false,
   onActivateArtStudioTurn,
   onNftArtworkSelectionChange,
+  onA2UIAction,
   renderTurnReceipts,
 }: SpatialTurnRowProps) {
   const [isHovered, setIsHovered] = useState(false);
@@ -408,8 +423,15 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   const turnCharts =
     !isUser && Array.isArray(msg.charts) && msg.charts.length > 0 ? msg.charts : null;
 
+  const turnA2uiSurfaces = !isUser ? filterValidA2UISurfaces(msg.a2uiSurfaces) : [];
+  const hasA2uiNftPicker = turnA2uiSurfaces.some((s) =>
+    s.components.some((c) => c.component === 'iwallet:NftPicturePicker')
+  );
   const turnArtStudio =
-    !isUser && msg.nftArtStudio && msg.nftArtStudio.kind === 'nft_art_studio'
+    !isUser &&
+    !hasA2uiNftPicker &&
+    msg.nftArtStudio &&
+    msg.nftArtStudio.kind === 'nft_art_studio'
       ? msg.nftArtStudio
       : null;
   const hasNftGallery =
@@ -420,7 +442,9 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         (Array.isArray(r?.previewItems) && r.previewItems.length > 0) ||
         (Array.isArray(r?.previewImageUrls) && r.previewImageUrls.length > 0)
     );
-  const hasWideWidget = Boolean(turnCharts || turnArtStudio || hasNftGallery);
+  const hasWideWidget = Boolean(
+    turnCharts || turnArtStudio || turnA2uiSurfaces.length > 0 || hasNftGallery
+  );
 
   const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -532,6 +556,39 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         )}
       </div>
 
+      {turnA2uiSurfaces.length > 0 && (
+        <div
+          data-interactive-chart="true"
+          style={{
+            width: '100%',
+            maxWidth: 780,
+            marginTop: 8,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            cursor: 'default',
+          }}
+        >
+          {turnA2uiSurfaces.map((surface) => (
+            <A2UISurfaceRenderer
+              key={surface.surfaceId}
+              surface={surface}
+              isMobile={isMobile}
+              isActiveSurface={isActiveArtStudioTurn}
+              onUserActivate={
+                onActivateArtStudioTurn ? () => onActivateArtStudioTurn(turnKey) : undefined
+              }
+              onAction={(envelope) =>
+                onA2UIAction
+                  ? onA2UIAction(envelope)
+                  : Promise.resolve({ ok: false, error: 'Action handler unavailable.' })
+              }
+              onNftArtworkSelectionChange={onNftArtworkSelectionChange}
+            />
+          ))}
+        </div>
+      )}
+
       {turnArtStudio && (
         <div
           data-interactive-chart="true"
@@ -605,11 +662,11 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
             marginTop: 2,
             padding: '4px 10px',
             borderRadius: 999,
-            background: 'rgba(255, 247, 237, 0.05)',
-            border: '1px solid rgba(253, 186, 116, 0.16)',
+            background: 'rgba(251, 52, 1, 0.08)',
+            border: '1px solid rgba(251, 52, 1, 0.28)',
             fontSize: 10.5,
             fontFamily: 'monospace',
-            color: 'rgba(253, 186, 116, 0.8)',
+            color: '#ffb9a1',
             letterSpacing: '0.02em',
           }}
         >
@@ -629,7 +686,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
           fontSize: 10,
           fontFamily: 'monospace',
           letterSpacing: '0.08em',
-          color: isUser ? 'rgba(255, 247, 237, 0.72)' : 'rgba(253, 186, 116, 0.88)',
+          color: isUser ? 'rgba(255, 241, 236, 0.68)' : '#ff8d69',
           textTransform: 'uppercase',
           opacity: isTimestampVisible ? 1 : 0,
           maxHeight: isTimestampVisible ? 22 : 0,
@@ -680,6 +737,7 @@ const SpatialConversationStage = React.memo(
         activeArtStudioTurnKey = null,
         onActivateArtStudioTurn,
         onNftArtworkSelectionChange,
+        onA2UIAction,
         renderTurnReceipts,
         renderActiveOverlayCards,
       },
@@ -1134,13 +1192,13 @@ const SpatialConversationStage = React.memo(
         }
         @keyframes spatialSearchFocusPulse {
           0% {
-            box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.42), 0 0 24px rgba(255, 255, 255, 0.18);
+            box-shadow: 0 0 0 0 rgba(251, 52, 1, 0.48), 0 0 24px rgba(251, 52, 1, 0.22);
           }
           55% {
-            box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.1), 0 0 28px rgba(255, 255, 255, 0.12);
+            box-shadow: 0 0 0 6px rgba(251, 52, 1, 0.14), 0 0 28px rgba(251, 52, 1, 0.16);
           }
           100% {
-            box-shadow: 0 0 0 0 rgba(255, 255, 255, 0), 0 0 14px rgba(255, 255, 255, 0.06);
+            box-shadow: 0 0 0 0 rgba(251, 52, 1, 0), 0 0 14px rgba(251, 52, 1, 0.06);
           }
         }
         .spatial-scroll-stream::-webkit-scrollbar {
@@ -1403,6 +1461,7 @@ const SpatialConversationStage = React.memo(
                     )}
                     onActivateArtStudioTurn={onActivateArtStudioTurn}
                     onNftArtworkSelectionChange={onNftArtworkSelectionChange}
+                    onA2UIAction={onA2UIAction}
                     renderTurnReceipts={renderTurnReceipts}
                   />
                 </React.Fragment>
@@ -1540,7 +1599,7 @@ const SpatialConversationStage = React.memo(
                     fontSize: 10.5,
                     fontFamily: 'monospace',
                     letterSpacing: '0.1em',
-                    color: 'rgba(253, 186, 116, 0.86)',
+                    color: '#ff8d69',
                     textTransform: 'uppercase',
                   }}
                 >
@@ -1550,9 +1609,9 @@ const SpatialConversationStage = React.memo(
                       style={{
                         padding: '1px 6px',
                         borderRadius: 999,
-                        background: 'rgba(251, 191, 36, 0.14)',
-                        border: '1px solid rgba(251, 191, 36, 0.3)',
-                        color: '#fde68a',
+                        background: 'rgba(251, 52, 1, 0.16)',
+                        border: '1px solid rgba(251, 52, 1, 0.4)',
+                        color: '#ffddd1',
                         fontSize: 9.5,
                         letterSpacing: '0.06em',
                       }}
@@ -1563,8 +1622,8 @@ const SpatialConversationStage = React.memo(
                   <span
                     style={{
                       fontVariantNumeric: 'tabular-nums',
-                      color: '#fbbf24',
-                      opacity: 0.92,
+                      color: '#ff5c2b',
+                      opacity: 0.95,
                     }}
                   >
                     <LiveElapsedClock startedAtMs={liveProgressRun?.startedAtMs} />
@@ -1597,9 +1656,9 @@ const SpatialConversationStage = React.memo(
                     flexDirection: 'column',
                     gap: 7,
                     padding: '10px 13px',
-                    borderRadius: 14,
-                    background: 'rgba(18, 12, 8, 0.86)',
-                    border: '1px solid rgba(251, 191, 36, 0.24)',
+                    borderRadius: 12,
+                    background: 'rgba(14, 14, 14, 0.92)',
+                    border: '1px solid rgba(251, 52, 1, 0.28)',
                     boxShadow: '0 8px 24px rgba(0, 0, 0, 0.36)',
                   }}
                 >
@@ -1632,8 +1691,8 @@ const SpatialConversationStage = React.memo(
                               height: 7,
                               marginTop: 5,
                               borderRadius: '50%',
-                              background: '#fbbf24',
-                              boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
+                              background: '#fb3401',
+                              boxShadow: '0 0 10px rgba(251, 52, 1, 0.9)',
                               animation: 'spatialPulseDot 1.05s ease-in-out infinite',
                               flexShrink: 0,
                             }}
@@ -1646,7 +1705,7 @@ const SpatialConversationStage = React.memo(
                               style={{
                                 fontSize: 11.5,
                                 fontFamily: 'monospace',
-                                color: 'rgba(253, 186, 116, 0.72)',
+                                color: '#ffb9a1',
                               }}
                             >
                               {step.detail}
@@ -1662,7 +1721,7 @@ const SpatialConversationStage = React.memo(
                         alignItems: 'center',
                         gap: 9,
                         fontSize: 13.5,
-                        color: 'rgba(255, 247, 237, 0.88)',
+                        color: '#fff1ec',
                         lineHeight: 1.45,
                       }}
                     >
@@ -1671,8 +1730,8 @@ const SpatialConversationStage = React.memo(
                           width: 8,
                           height: 8,
                           borderRadius: '50%',
-                          background: '#fbbf24',
-                          boxShadow: '0 0 10px rgba(251, 191, 36, 0.85)',
+                          background: '#fb3401',
+                          boxShadow: '0 0 10px rgba(251, 52, 1, 0.9)',
                           animation: 'spatialPulseDot 1.1s ease-in-out infinite',
                           flexShrink: 0,
                         }}
@@ -1688,7 +1747,7 @@ const SpatialConversationStage = React.memo(
                       fontSize: 10,
                       fontFamily: 'monospace',
                       letterSpacing: '0.08em',
-                      color: 'rgba(253, 186, 116, 0.88)',
+                      color: '#ff8d69',
                       textTransform: 'uppercase',
                       opacity: isTimestampVisible ? 1 : 0,
                       maxHeight: isTimestampVisible ? 22 : 0,
@@ -1742,7 +1801,7 @@ const SpatialConversationStage = React.memo(
                     fontSize: 10.5,
                     fontFamily: 'monospace',
                     letterSpacing: '0.12em',
-                    color: 'rgba(253, 186, 116, 0.82)',
+                    color: '#ff8d69',
                     textTransform: 'uppercase',
                   }}
                 >
@@ -1776,7 +1835,7 @@ const SpatialConversationStage = React.memo(
                       fontSize: 10,
                       fontFamily: 'monospace',
                       letterSpacing: '0.08em',
-                      color: 'rgba(253, 186, 116, 0.88)',
+                      color: '#ff8d69',
                       textTransform: 'uppercase',
                       opacity: isTimestampVisible ? 1 : 0,
                       maxHeight: isTimestampVisible ? 22 : 0,

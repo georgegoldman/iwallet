@@ -429,7 +429,7 @@ export function describeZkActionConversationalNoun(
       : {};
   const method = String(payload.method || '').trim();
 
-  if (action === 'nft_gas_share') {
+  if (action === 'nft_gas_share' || action === 'nft_vault_object') {
     if (method === 'launchCollection') return 'NFT collection';
     if (method === 'mintNft') return 'NFT mint';
     if (method === 'listNftInKiosk') return 'NFT listing';
@@ -491,7 +491,7 @@ export function describePendingZkIntentConversational(
       ? (payload.input as Record<string, any>)
       : {};
 
-  if (action === 'nft_gas_share') {
+  if (action === 'nft_gas_share' || action === 'nft_vault_object') {
     const itemName = String(input.name || payload.collectionName || '').trim();
     if (method === 'launchCollection') {
       return itemName

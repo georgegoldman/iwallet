@@ -7,6 +7,7 @@ import {
   type ActiveHistoryContextPayload,
 } from '../agent/agent.service.js';
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
+import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
 
 @Controller('api')
 export class AgentController {
@@ -170,6 +171,43 @@ export class AgentController {
             'There was a problem completing your request. Please try again in a moment.',
         },
         500
+      );
+    }
+  }
+
+  // A2UI v1.0 `renderer_to_agent` deterministic typed action endpoint
+  @Post('a2ui/action')
+  @HttpCode(200)
+  async a2uiAction(@Body() body: Record<string, any>) {
+    try {
+      const envelope = sanitizeA2UIActionEnvelope(body);
+      if (!envelope) {
+        throw new HttpException({ error: 'Invalid or unsupported A2UI action envelope.' }, 400);
+      }
+      const ctx = requireExecutionContext();
+      console.log(
+        `\n🧩 [A2UI Action (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${envelope.actionName} (${envelope.surfaceId})`
+      );
+      const result = await this.agent.executeA2UIAction(ctx, envelope, {
+        useSystemTts: false,
+      });
+      console.log(`🤖 [A2UI Result]: ${result.reply}\n`);
+      return result;
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('Error handling /api/a2ui/action:', err);
+      const isValidationErr =
+        /please enter|please upload|missing collectionref|was not found/i.test(message);
+      throw new HttpException(
+        {
+          error:
+            isValidationErr
+              ? message
+              : sanitizeUserFacingReply(message) ||
+                'There was a problem completing that action. Please try again in a moment.',
+        },
+        isValidationErr ? 400 : 500
       );
     }
   }

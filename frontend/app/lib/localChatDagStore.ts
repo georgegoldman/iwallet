@@ -447,6 +447,9 @@ export function mapLocalDagNodeToChatMessage(
       ? { steps: node.payload.steps }
       : {}),
     ...(node.payload?.nftArtStudio ? { nftArtStudio: node.payload.nftArtStudio } : {}),
+    ...(Array.isArray(node.payload?.a2uiSurfaces) && node.payload.a2uiSurfaces.length > 0
+      ? { a2uiSurfaces: node.payload.a2uiSurfaces }
+      : {}),
     ...(node.payload?.workerTrace ? { workerTrace: node.payload.workerTrace } : {}),
     ...(node.payload?.pendingZkIntentId ? { pendingZkIntentId: node.payload.pendingZkIntentId } : {}),
     ...(node.payload?.fromLiveTool ? { fromLiveTool: true } : {}),
@@ -933,7 +936,7 @@ function mergeNodePayloads(
     }
   }
 
-  for (const key of ['nftArtStudio', 'workerTrace', 'pendingZkIntentId', 'fromLiveTool', 'vaultEvent'] as const) {
+  for (const key of ['nftArtStudio', 'a2uiSurfaces', 'workerTrace', 'pendingZkIntentId', 'fromLiveTool', 'vaultEvent'] as const) {
     if (incoming[key] !== undefined && existing[key] === undefined) {
       next[key] = incoming[key];
       changed = true;
@@ -1055,13 +1058,23 @@ export class LocalChatDagEngine {
         const charts = Array.isArray(msg.charts) ? msg.charts : undefined;
         const steps = Array.isArray(msg.steps) ? msg.steps : undefined;
         const nftArtStudio = msg.nftArtStudio && typeof msg.nftArtStudio === 'object' ? msg.nftArtStudio : undefined;
+        const a2uiSurfaces =
+          Array.isArray(msg.a2uiSurfaces) && msg.a2uiSurfaces.length > 0
+            ? msg.a2uiSurfaces
+            : undefined;
         const workerTrace = msg.workerTrace && typeof msg.workerTrace === 'object' ? msg.workerTrace : undefined;
         const pendingZkIntentId =
           typeof msg.pendingZkIntentId === 'string' && msg.pendingZkIntentId.trim()
             ? msg.pendingZkIntentId.trim()
             : undefined;
 
-        if (!text && (!receipts || receipts.length === 0) && (!charts || charts.length === 0) && !nftArtStudio) {
+        if (
+          !text &&
+          (!receipts || receipts.length === 0) &&
+          (!charts || charts.length === 0) &&
+          !nftArtStudio &&
+          !a2uiSurfaces
+        ) {
           continue;
         }
 
@@ -1107,6 +1120,7 @@ export class LocalChatDagEngine {
           ...(charts && charts.length > 0 ? { charts } : {}),
           ...(steps && steps.length > 0 ? { steps } : {}),
           ...(nftArtStudio ? { nftArtStudio } : {}),
+          ...(a2uiSurfaces ? { a2uiSurfaces } : {}),
           ...(workerTrace ? { workerTrace } : {}),
           ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
           ...(msg.fromLiveTool ? { fromLiveTool: true } : {}),

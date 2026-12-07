@@ -74,9 +74,9 @@ function rowBadgePalette(row: HistoryRowEntry): {
   if (row.category === 'send' || row.direction === 'OUT') {
     return {
       icon: '↗',
-      bg: 'rgba(255, 138, 43, 0.16)',
-      border: '1px solid rgba(255, 148, 41, 0.42)',
-      color: '#ffb366',
+      bg: 'rgba(251, 52, 1, 0.16)',
+      border: '1px solid rgba(251, 52, 1, 0.45)',
+      color: '#ff8d69',
     };
   }
   if (row.category === 'receive' || row.direction === 'IN') {
@@ -90,17 +90,17 @@ function rowBadgePalette(row: HistoryRowEntry): {
   if (row.category === 'launchpad') {
     return {
       icon: '◈',
-      bg: 'rgba(168, 85, 247, 0.16)',
-      border: '1px solid rgba(192, 132, 252, 0.42)',
-      color: '#d8b4fe',
+      bg: 'rgba(220, 44, 0, 0.18)',
+      border: '1px solid rgba(251, 52, 1, 0.48)',
+      color: '#ffddd1',
     };
   }
   if (row.category === 'policy' || row.category === 'identity') {
     return {
       icon: '✓',
-      bg: 'rgba(56, 189, 248, 0.16)',
-      border: '1px solid rgba(125, 211, 252, 0.38)',
-      color: '#7dd3fc',
+      bg: 'rgba(179, 35, 0, 0.18)',
+      border: '1px solid rgba(255, 141, 105, 0.42)',
+      color: '#ffb9a1',
     };
   }
   return {
@@ -239,9 +239,9 @@ export default function HistoryRowsPanel({
                 fontFamily: 'monospace',
                 padding: '2px 8px',
                 borderRadius: 999,
-                background: 'rgba(255, 138, 43, 0.16)',
-                border: '1px solid rgba(255, 148, 41, 0.38)',
-                color: '#ffb366',
+                background: 'rgba(251, 52, 1, 0.16)',
+                border: '1px solid rgba(251, 52, 1, 0.42)',
+                color: '#ff8d69',
               }}
             >
               {allRows.length} {allRows.length === 1 ? 'row' : 'rows'}
@@ -285,12 +285,12 @@ export default function HistoryRowsPanel({
             onClick={() => setShowUserLookup((v) => !v)}
             style={{
               background: showUserLookup
-                ? 'rgba(255, 148, 41, 0.22)'
+                ? 'rgba(251, 52, 1, 0.22)'
                 : 'rgba(255, 255, 255, 0.06)',
               border: showUserLookup
-                ? '1px solid rgba(255, 148, 41, 0.5)'
+                ? '1px solid rgba(251, 52, 1, 0.52)'
                 : '1px solid rgba(255, 255, 255, 0.14)',
-              color: showUserLookup ? '#ffb366' : '#cbd5e1',
+              color: showUserLookup ? '#ffddd1' : '#cbd5e1',
               borderRadius: 999,
               padding: '4px 9px',
               fontSize: 10.5,
@@ -308,12 +308,12 @@ export default function HistoryRowsPanel({
                 onClick={onToggleLiveMute}
                 style={{
                   background: isLiveMuted
-                    ? 'rgba(245, 158, 11, 0.2)'
-                    : 'rgba(16, 185, 129, 0.2)',
+                    ? 'rgba(179, 35, 0, 0.24)'
+                    : 'rgba(251, 52, 1, 0.22)',
                   border: isLiveMuted
-                    ? '1px solid rgba(251, 191, 36, 0.5)'
-                    : '1px solid rgba(52, 211, 153, 0.55)',
-                  color: isLiveMuted ? '#fde68a' : '#6ee7b7',
+                    ? '1px solid rgba(255, 141, 105, 0.48)'
+                    : '1px solid rgba(251, 52, 1, 0.58)',
+                  color: isLiveMuted ? '#ffb9a1' : '#fff1ec',
                   borderRadius: 999,
                   padding: '4px 9px',
                   fontSize: 10.5,
@@ -349,13 +349,13 @@ export default function HistoryRowsPanel({
               style={{
                 background:
                   aiState === 'listening'
-                    ? 'rgba(239, 68, 68, 0.24)'
-                    : 'rgba(255, 138, 43, 0.16)',
+                    ? 'rgba(251, 52, 1, 0.28)'
+                    : 'rgba(251, 52, 1, 0.16)',
                 border:
                   aiState === 'listening'
-                    ? '1px solid rgba(248, 113, 113, 0.55)'
-                    : '1px solid rgba(255, 148, 41, 0.42)',
-                color: aiState === 'listening' ? '#fecaca' : '#ffd8b0',
+                    ? '1px solid rgba(251, 52, 1, 0.62)'
+                    : '1px solid rgba(251, 52, 1, 0.44)',
+                color: aiState === 'listening' ? '#fff1ec' : '#ffddd1',
                 borderRadius: 999,
                 padding: '4px 10px',
                 fontSize: 10.5,
@@ -431,10 +431,10 @@ export default function HistoryRowsPanel({
             style={{
               flex: 1,
               background: 'rgba(0, 0, 0, 0.42)',
-              border: '1px solid rgba(255, 148, 41, 0.35)',
+              border: '1px solid rgba(251, 52, 1, 0.4)',
               borderRadius: 10,
               padding: '6px 10px',
-              color: '#fff7ed',
+              color: '#fff1ec',
               fontSize: 11.5,
               outline: 'none',
             }}
@@ -443,8 +443,8 @@ export default function HistoryRowsPanel({
             type="submit"
             disabled={!targetUserInput.trim() || loading}
             style={{
-              background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-              border: 'none',
+              background: '#d42b00',
+              border: '1px solid #d42b00',
               color: '#ffffff',
               borderRadius: 10,
               padding: '6px 12px',
@@ -466,8 +466,8 @@ export default function HistoryRowsPanel({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            background: 'rgba(255, 138, 43, 0.1)',
-            border: '1px solid rgba(255, 148, 41, 0.32)',
+            background: 'rgba(251, 52, 1, 0.12)',
+            border: '1px solid rgba(251, 52, 1, 0.36)',
             borderRadius: 12,
             padding: '6px 11px',
             flexShrink: 0,
@@ -665,7 +665,7 @@ export default function HistoryRowsPanel({
             <div
               style={{
                 background: 'rgba(0, 0, 0, 0.36)',
-                border: '1px solid rgba(255, 148, 41, 0.3)',
+                border: '1px solid rgba(251, 52, 1, 0.34)',
                 borderRadius: 14,
                 padding: '12px 14px',
                 display: 'flex',
@@ -690,9 +690,9 @@ export default function HistoryRowsPanel({
                       fontFamily: 'monospace',
                       padding: '2px 8px',
                       borderRadius: 999,
-                      background: 'rgba(255, 148, 41, 0.22)',
-                      border: '1px solid rgba(255, 148, 41, 0.5)',
-                      color: '#ffd8b0',
+                      background: 'rgba(251, 52, 1, 0.22)',
+                      border: '1px solid rgba(251, 52, 1, 0.52)',
+                      color: '#ffddd1',
                     }}
                   >
                     ROW #{selectedRow.rowNumber}
@@ -737,15 +737,15 @@ export default function HistoryRowsPanel({
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 gap: 8,
-                background: 'rgba(255, 122, 26, 0.1)',
-                border: '1px solid rgba(255, 138, 43, 0.3)',
+                background: 'rgba(251, 52, 1, 0.1)',
+                border: '1px solid rgba(251, 52, 1, 0.32)',
                 borderRadius: 11,
                 padding: '8px 11px',
                 fontSize: 11.5,
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
-                <span style={{ color: '#ffb366', fontWeight: 700, flexShrink: 0 }}>Tx Digest:</span>
+                <span style={{ color: '#ff8d69', fontWeight: 700, flexShrink: 0 }}>Tx Digest:</span>
                 <code
                   style={{
                     color: '#fff7ed',
@@ -780,7 +780,7 @@ export default function HistoryRowsPanel({
                   target="_blank"
                   rel="noreferrer"
                   style={{
-                    color: '#ffb366',
+                    color: '#ff8d69',
                     fontWeight: 700,
                     textDecoration: 'underline',
                     whiteSpace: 'nowrap',
@@ -995,7 +995,7 @@ export default function HistoryRowsPanel({
               >
                 {selectedRow.moveCalls.length > 0 && (
                   <>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, color: '#93c5fd' }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: '#ff8d69' }}>
                       Move Calls ({selectedRow.moveCalls.length})
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
@@ -1007,9 +1007,9 @@ export default function HistoryRowsPanel({
                             fontFamily: 'monospace',
                             padding: '3px 8px',
                             borderRadius: 6,
-                            background: 'rgba(56, 189, 248, 0.1)',
-                            border: '1px solid rgba(56, 189, 248, 0.25)',
-                            color: '#bae6fd',
+                            background: 'rgba(251, 52, 1, 0.12)',
+                            border: '1px solid rgba(251, 52, 1, 0.32)',
+                            color: '#ffddd1',
                           }}
                           title={`${mc.packageAddress}::${mc.module}::${mc.function}`}
                         >
@@ -1026,7 +1026,7 @@ export default function HistoryRowsPanel({
                       style={{
                         fontSize: 10.5,
                         fontWeight: 700,
-                        color: '#c4b5fd',
+                        color: '#ffb9a1',
                         marginTop: selectedRow.moveCalls.length > 0 ? 4 : 0,
                       }}
                     >

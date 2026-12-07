@@ -65,6 +65,10 @@ export interface NftAvatarDeckModalProps {
   headerContextLabel?: string;
   /** When true, hides shuffle/edit controls (e.g. picking avatars from another creator's fixed collection). */
   readOnlyStyle?: boolean;
+  /** Starting edition number for generated DiceBear seeds (defaults to 1; set to minted_count + 1 for existing collections). */
+  startEdition?: number;
+  /** Exact collection background hex/gradient override when minting from a locked collection. */
+  customBackgroundColor?: string;
   isMobile?: boolean;
 }
 
@@ -97,6 +101,8 @@ export default function NftAvatarDeckModal({
   selectedUnitPicks,
   onSelectedUnitPicksChange,
   readOnlyStyle = false,
+  startEdition = 1,
+  customBackgroundColor,
   isMobile = false,
 }: NftAvatarDeckModalProps) {
   const [mounted, setMounted] = useState(false);
@@ -168,6 +174,7 @@ export default function NftAvatarDeckModal({
 
   const buildImageUrlForSeed = useCallback(
     (seed: string, animateThisCard: boolean): string => {
+      const effectiveBg = customBackgroundColor?.trim() || activePalette.backgroundColor;
       if (hasActiveExpressionAnim) {
         return buildDiceBearExpressionPreviewUrlClient({
           style: styleSlug,
@@ -177,7 +184,7 @@ export default function NftAvatarDeckModal({
           motion: expressionMotion,
           speed: expressionSpeed,
           paletteId: activePalette.id,
-          backgroundColor: activePalette.backgroundColor,
+          backgroundColor: effectiveBg,
           backgroundFill: activePalette.backgroundFill,
         });
       }
@@ -187,7 +194,7 @@ export default function NftAvatarDeckModal({
         format,
         animated: liveMotion && animateThisCard,
         paletteId: activePalette.id,
-        backgroundColor: activePalette.backgroundColor,
+        backgroundColor: effectiveBg,
         backgroundFill: activePalette.backgroundFill,
       });
     },
@@ -199,6 +206,7 @@ export default function NftAvatarDeckModal({
       expressionMotion,
       expressionSpeed,
       activePalette,
+      customBackgroundColor,
       format,
       liveMotion,
     ]
@@ -217,19 +225,30 @@ export default function NftAvatarDeckModal({
       }));
     }
     const labelBase = styleDesc.name;
+    const baseEdition = Math.max(1, Math.floor(Number(startEdition) || 1));
     return Array.from({ length: deckCount }, (_, i) => {
-      const seed = `${cleanPrefix}-ed-${i + 1}`;
+      const editionNum = baseEdition + i;
+      const seed = `${cleanPrefix}-ed-${editionNum}`;
       return {
         id: seed,
         index: i,
-        title: `${labelBase} #${String(i + 1).padStart(2, '0')}`,
+        title: `${labelBase} #${String(editionNum).padStart(2, '0')}`,
         subtitle: seed,
         seed,
         imageUrl: buildImageUrlForSeed(seed, true),
         isUploaded: false,
       };
     });
-  }, [mode, uploadedAssets, collectionName, styleDesc.name, deckCount, cleanPrefix, buildImageUrlForSeed]);
+  }, [
+    mode,
+    uploadedAssets,
+    collectionName,
+    styleDesc.name,
+    startEdition,
+    deckCount,
+    cleanPrefix,
+    buildImageUrlForSeed,
+  ]);
 
   const safeActiveIndex = Math.max(0, Math.min(deckItems.length - 1, activeIndex));
   const currentCard = deckItems[safeActiveIndex] || null;
@@ -397,6 +416,7 @@ export default function NftAvatarDeckModal({
     <div
       role="dialog"
       aria-modal="true"
+      data-nft-deck-modal="true"
       aria-label={`${styleDesc.name} avatar gallery`}
       onClick={onClose}
       style={{

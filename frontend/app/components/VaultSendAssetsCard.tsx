@@ -533,17 +533,17 @@ export function VaultSendAssetsCard({
               flexWrap: 'wrap',
               background: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? 'rgba(56, 189, 248, 0.11)'
+                  ? 'rgba(251, 52, 1, 0.14)'
                   : 'rgba(16, 185, 129, 0.12)'
                 : 'rgba(244, 63, 94, 0.12)',
               border: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? '1px solid rgba(56, 189, 248, 0.35)'
+                  ? '1px solid rgba(251, 52, 1, 0.4)'
                   : '1px solid rgba(52, 211, 153, 0.35)'
                 : '1px solid rgba(244, 63, 94, 0.35)',
               color: isRecipientValid
                 ? resolvedRecipient.isExternal
-                  ? '#bae6fd'
+                  ? '#ffddd1'
                   : '#a7f3d0'
                 : '#fda4af',
             }}
@@ -821,7 +821,7 @@ export function VaultSendAssetsCard({
               href={successInfo.txUrl}
               target="_blank"
               rel="noreferrer"
-              style={{ color: '#7dd3fc', textDecoration: 'underline', fontWeight: 700 }}
+              style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 700 }}
             >
               View on Suiscan ↗
             </a>
@@ -838,10 +838,10 @@ export function VaultSendAssetsCard({
           style={{
             width: '100%',
             background: canAct
-              ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
+              ? '#d42b00'
               : 'rgba(255, 255, 255, 0.08)',
-            border: 'none',
-            color: canAct ? '#05060a' : '#94a3b8',
+            border: canAct ? '1px solid #d42b00' : 'none',
+            color: canAct ? '#ffffff' : '#94a3b8',
             borderRadius: 12,
             padding: '11px 16px',
             fontSize: 13,
@@ -864,10 +864,10 @@ export function VaultSendAssetsCard({
             width: '100%',
             background:
               canAct && passkeyPublicKey
-                ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
+                ? '#d42b00'
                 : 'rgba(255, 255, 255, 0.08)',
-            border: 'none',
-            color: canAct && passkeyPublicKey ? '#05060a' : '#94a3b8',
+            border: canAct && passkeyPublicKey ? '1px solid #d42b00' : 'none',
+            color: canAct && passkeyPublicKey ? '#ffffff' : '#94a3b8',
             borderRadius: 12,
             padding: '11px 16px',
             fontSize: 13,
@@ -885,12 +885,12 @@ export function VaultSendAssetsCard({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div
             style={{
-              background: 'rgba(255, 148, 41, 0.1)',
-              border: '1px solid rgba(253, 186, 116, 0.36)',
+              background: 'rgba(251, 52, 1, 0.12)',
+              border: '1px solid rgba(251, 52, 1, 0.4)',
               borderRadius: 10,
               padding: '8px 11px',
               fontSize: 11.5,
-              color: '#fed7aa',
+              color: '#ffddd1',
               lineHeight: 1.45,
             }}
           >
@@ -906,9 +906,9 @@ export function VaultSendAssetsCard({
               onClick={() => void handleExecutePasskeySend()}
               style={{
                 flex: 1,
-                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                border: 'none',
-                color: '#05060a',
+                background: '#d42b00',
+                border: '1px solid #d42b00',
+                color: '#ffffff',
                 borderRadius: 12,
                 padding: '11px 16px',
                 fontSize: 13,

@@ -48,6 +48,7 @@ export const LAUNCHPAD_TOOLS: McpToolDefinition<any>[] = [
     name: 'launch_and_tunnel',
     agent: 'launchpad',
     risk: 'F',
+    timeoutMs: 180_000,
     description:
       "Compiles and publishes a new dynamic token on Sui Testnet, withdraws the initial SUI seed funding (default 0.1 SUI) from the user iWallet IIdentityV2 shared object using a BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2<0x2::sui::SUI>`), burns the UpgradeCap and TreasuryCap (anti-rug), opens a BondingCurveTunnel, and automatically saves all Object IDs to the database. NOTE: This tool automatically spends against the authenticated user's own AgentPolicy Seal.",
     schema: {

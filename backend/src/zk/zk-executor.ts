@@ -17,6 +17,7 @@ import {
   prepareZkIntentForAction,
   resolveIWalletAgent,
   resolveIWalletCoinType,
+  tryAppendVaultGasReimbursementToTx,
   tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
   withdrawWithIWalletZkProof,
@@ -101,6 +102,9 @@ export async function finalizeLaunchAndTunnelTx(params: {
     let fundingCoin: any;
     let effectiveIdentityId = policyObjectId;
 
+    let tunnelStagedSui = false;
+    let tunnelBagKey: string | undefined;
+    let tunnelAgentName: string | undefined;
     if (suiFundingObjectId) {
       fundingCoin = tunnelTx.splitCoins(suiFundingObjectId, [fundingAmount])[0];
     } else {
@@ -109,15 +113,20 @@ export async function finalizeLaunchAndTunnelTx(params: {
             asset: 'SUI',
             amountInBaseUnits: fundingAmount,
             recipientAddress: policyObjectId,
+            deferUnstage: true,
             ...clientProof,
           })
         : await buildIWalletZkWithdrawalInTx(tunnelTx, {
             asset: 'SUI',
             amountInBaseUnits: fundingAmount,
             recipientAddress: policyObjectId,
+            deferUnstage: true,
           });
       fundingCoin = zkRes.withdrawnCoin;
       effectiveIdentityId = zkRes.identityId;
+      tunnelStagedSui = true;
+      tunnelBagKey = zkRes.resolvedBagKey;
+      tunnelAgentName = zkRes.agent.name;
     }
 
     tunnelTx.moveCall({
@@ -130,8 +139,22 @@ export async function finalizeLaunchAndTunnelTx(params: {
       ],
     });
 
+    let tunnelGasBudget: bigint | undefined;
+    if (effectiveIdentityId) {
+      const tunnelReimb = await tryAppendVaultGasReimbursementToTx(tunnelTx, {
+        agentName: tunnelAgentName,
+        identityId: effectiveIdentityId,
+        reservedSuiMist: tunnelStagedSui ? fundingAmount : 0n,
+        alreadyStagedSuiInTx: tunnelStagedSui,
+        stagedSuiBagKey: tunnelBagKey,
+        actionLabel: 'launch_and_tunnel',
+      });
+      tunnelGasBudget = tunnelReimb.recommendedBudgetMist;
+    }
+
     const tunnelResult = await sponsorAndSignTransaction(tunnelTx, {
       include: { effects: true, objectTypes: true },
+      ...(tunnelGasBudget ? { gasBudgetMist: tunnelGasBudget } : {}),
     });
     if (tunnelResult.$kind === 'FailedTransaction') {
       throw new Error(
@@ -382,11 +405,13 @@ export async function prepareOrExecuteBuyFromCurve(
       ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
           asset: 'SUI',
           amountInBaseUnits: amountMist,
+          deferUnstage: true,
           ...effectiveBuyClientProof,
         })
       : await buildIWalletZkWithdrawalInTx(tx, {
           asset: 'SUI',
           amountInBaseUnits: amountMist,
+          deferUnstage: true,
         });
 
     const paymentCoin = suiPaymentObjectId
@@ -404,8 +429,20 @@ export async function prepareOrExecuteBuyFromCurve(
     appendReturnCoinToVaultAddress(tx, identityId, coinType, boughtTokens, IWALLET_PACKAGE_ID);
     attachIWalletTraceLink(tx, identityId, 'memcoin', 'buy_from_curve', tunnelObjectId);
 
+    const buyGasReimb = await tryAppendVaultGasReimbursementToTx(tx, {
+      agentName,
+      identityId,
+      reservedSuiMist: amountMist,
+      alreadyStagedSuiInTx: true,
+      stagedSuiBagKey: zkRes.resolvedBagKey,
+      actionLabel: 'buy_from_curve',
+    });
+
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },
+      ...(buyGasReimb.recommendedBudgetMist
+        ? { gasBudgetMist: buyGasReimb.recommendedBudgetMist }
+        : {}),
     });
     if (result.$kind === 'FailedTransaction') {
       throw new Error(`Buy from curve failed: ${result.FailedTransaction.status.error?.message}`);
@@ -552,7 +589,18 @@ export async function prepareOrExecuteSellToCurve(
     appendReturnCoinToVaultAddress(tx, identityId, '0x2::sui::SUI', payoutSui, IWALLET_PACKAGE_ID);
     attachIWalletTraceLink(tx, identityId, 'memcoin', 'sell_to_curve', tunnelObjectId);
 
-    const result = await sponsorAndSignTransaction(tx);
+    const sellGasReimb = await tryAppendVaultGasReimbursementToTx(tx, {
+      agentName,
+      identityId,
+      actionLabel: 'sell_to_curve',
+    });
+
+    const result = await sponsorAndSignTransaction(
+      tx,
+      sellGasReimb.recommendedBudgetMist
+        ? { gasBudgetMist: sellGasReimb.recommendedBudgetMist }
+        : undefined
+    );
     if (result.$kind === 'FailedTransaction') {
       throw new Error(`Sell to curve failed: ${result.FailedTransaction.status.error?.message}`);
     }
@@ -936,19 +984,27 @@ export async function executePendingZkIntentOnServer(
       )) as Record<string, any>;
       break;
     }
-    case 'nft_gas_share': {
+    case 'nft_gas_share':
+    case 'nft_vault_object': {
       if (!caller) {
         throw new Error('Authenticated user context required to execute NFT action.');
       }
       const p = intent.actionPayload || {};
       const method = String(p.method || '').trim();
       const methodInput = (p.input && typeof p.input === 'object' ? p.input : {}) as Record<string, any>;
-      const lockedMist = BigInt(String(p.vaultGasShareMist || intent.amountBase || '0'));
-      const gasProofCtx = {
-        proof: clientProof,
-        ...(lockedMist > 0n ? { lockedVaultGasShareMist: lockedMist } : {}),
-        ...(p.gasPrefundMode ? { gasPrefundMode: true } : {}),
-      };
+      const isObjectProof = intent.action === 'nft_vault_object';
+      const lockedMist = isObjectProof
+        ? 0n
+        : BigInt(String(p.vaultGasShareMist || intent.amountBase || '0'));
+      const gasProofCtx = isObjectProof
+        ? {
+            objectProof: clientProof,
+          }
+        : {
+            proof: clientProof,
+            ...(lockedMist > 0n ? { lockedVaultGasShareMist: lockedMist } : {}),
+            ...(p.gasPrefundMode ? { gasPrefundMode: true } : {}),
+          };
       toolArgs = methodInput;
       if (method === 'launchCollection') {
         result = (await nftKioskServiceSingleton.launchCollection(
@@ -1076,7 +1132,7 @@ export async function executePendingZkIntentOnServer(
         ? 'place_deepbook_limit_order'
         : intent.action === 'mint_paid_nft'
           ? 'mint_nft'
-          : intent.action === 'nft_gas_share'
+          : intent.action === 'nft_gas_share' || intent.action === 'nft_vault_object'
             ? nftGasMethodToTool[String(intent.actionPayload?.method || '')] || 'launch_nft_collection'
             : intent.action;
   return {

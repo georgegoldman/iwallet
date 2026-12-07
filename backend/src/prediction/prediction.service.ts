@@ -16,6 +16,7 @@ import {
   prepareZkIntentForAction,
   resolveIWalletAgent,
   SUI_COIN_TYPE,
+  tryAppendVaultGasReimbursementToTx,
   tryProveIntentViaLocalMachineSigner,
 } from '../iwallet_zk.js';
 import { withIdentityTxQueue } from '../iwallet/identity-tx-queue.js';
@@ -159,10 +160,27 @@ export class PredictionMarketService {
     };
   }
 
-  private async executeSponsored(tx: Transaction) {
+  private async executeSponsored(
+    tx: Transaction,
+    vaultGas?: {
+      agentName?: string;
+      identityId: string;
+      vaultSuiBalanceMist?: bigint;
+      reservedSuiMist?: bigint;
+      alreadyStagedSuiInTx?: boolean;
+      stagedSuiBagKey?: string;
+      actionLabel?: string;
+    }
+  ) {
     if (this.deps.executeTx) return this.deps.executeTx(tx);
+    let gasBudgetMist: bigint | undefined;
+    if (vaultGas) {
+      const reimb = await tryAppendVaultGasReimbursementToTx(tx, vaultGas);
+      gasBudgetMist = reimb.recommendedBudgetMist;
+    }
     const res = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },
+      ...(gasBudgetMist ? { gasBudgetMist } : {}),
     });
     if (res.$kind === 'FailedTransaction') {
       throw new Error(
@@ -270,7 +288,12 @@ export class PredictionMarketService {
         tx.transferObjects([resolverCap], tx.pure.address(gasStationAddress));
         attachIWalletTraceLink(tx, vault.identityId, 'prediction', 'create_market', category);
 
-        const execRes = await this.executeSponsored(tx);
+        const execRes = await this.executeSponsored(tx, {
+          agentName: vault.agentName,
+          identityId: vault.identityId,
+          vaultSuiBalanceMist: vault.suiBalanceMist,
+          actionLabel: 'create_prediction_market',
+        });
         const marketObj = execRes.createdObjects.find((o) =>
           o.objectType.includes('::market::PredictionMarket')
         );
@@ -431,6 +454,7 @@ export class PredictionMarketService {
       async () => {
         const tx = new Transaction();
         let stakeCoin: any;
+        let stagedSuiBagKey: string | undefined;
         if (this.deps.executeTx) {
           [stakeCoin] = tx.splitCoins(tx.gas, [tx.pure.u64(stakeMist)]);
         } else {
@@ -439,14 +463,17 @@ export class PredictionMarketService {
                 asset: 'SUI',
                 amountInBaseUnits: stakeMist,
                 recipientAddress: market.market_id,
+                deferUnstage: true,
                 ...clientProof,
               })
             : await buildIWalletZkWithdrawalInTx(tx, {
                 asset: 'SUI',
                 amountInBaseUnits: stakeMist,
                 recipientAddress: market.market_id,
+                deferUnstage: true,
               });
           stakeCoin = zkRes.withdrawnCoin;
+          stagedSuiBagKey = zkRes.resolvedBagKey;
         }
 
         const [positionObj] = tx.moveCall({
@@ -467,7 +494,15 @@ export class PredictionMarketService {
           `${outcomeLabel}@${Number(stakeMist) / 1e9}SUI`
         );
 
-        const execRes = await this.executeSponsored(tx);
+        const execRes = await this.executeSponsored(tx, {
+          agentName: vault.agentName,
+          identityId: vault.identityId,
+          vaultSuiBalanceMist: vault.suiBalanceMist,
+          reservedSuiMist: stakeMist,
+          alreadyStagedSuiInTx: !this.deps.executeTx,
+          stagedSuiBagKey,
+          actionLabel: 'prediction_buy_shares',
+        });
         const createdPos = execRes.createdObjects.find((o) =>
           o.objectType.includes('::market::OutcomePosition')
         );
@@ -581,7 +616,12 @@ export class PredictionMarketService {
         appendReturnCoinToVaultAddress(tx, vault.identityId, SUI_COIN_TYPE, payoutCoin);
         attachIWalletTraceLink(tx, vault.identityId, 'prediction', 'redeem_winnings', pos.outcome_label);
 
-        const execRes = await this.executeSponsored(tx);
+        const execRes = await this.executeSponsored(tx, {
+          agentName: vault.agentName,
+          identityId: vault.identityId,
+          vaultSuiBalanceMist: vault.suiBalanceMist,
+          actionLabel: 'prediction_redeem_winnings',
+        });
         await upsertPredictionPositionInDb({
           positionId: pos.position_id,
           marketId: pos.market_id,

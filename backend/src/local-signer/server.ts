@@ -24,6 +24,8 @@ const MAX_CHAT_DAG_BODY_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_ALLOWED_SIGNER_ORIGINS = [
   'http://localhost:3000',
   'http://127.0.0.1:3000',
+  'https://iwalletfi.vercel.app',
+  'https://paywithiwallet.vercel.app',
   'https://iwalet.vercel.app',
 ];
 

@@ -16,6 +16,7 @@ export interface ParticleBridgeHeroHandle {
 
 interface ParticleBridgeHeroProps {
   coalesceRef: MutableRefObject<number>;
+  scrollProgressRef?: MutableRefObject<{ stage: number; page: number }>;
   startScattered?: boolean;
   onWasmReady?: () => void;
 }
@@ -544,7 +545,7 @@ function buildBridgePointCloud(): BuiltCloud {
 }
 
 const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHeroProps>(
-  function ParticleBridgeHero({ coalesceRef, startScattered = true, onWasmReady }, ref) {
+  function ParticleBridgeHero({ coalesceRef, scrollProgressRef, startScattered = true, onWasmReady }, ref) {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const wasmRef = useRef<RustBridgeWasmExports | null>(null);
     const cloudCountRef = useRef<number>(0);
@@ -668,7 +669,9 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
             float d = length(c);
             if (d > 0.5) discard;
             float core = pow(smoothstep(0.5, 0.14, d), 1.15);
-            vec3 col = mix(vec3(0.89, 0.90, 0.92), vec3(1.0, 1.0, 1.0), clamp(vEnergy * 0.85, 0.0, 1.0));
+            vec3 restCol = vec3(0.90, 0.91, 0.93);
+            vec3 pulseCol = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.52, 0.36), clamp(vEnergy * 0.55, 0.0, 0.42));
+            vec3 col = mix(restCol, pulseCol, clamp(vEnergy * 0.9, 0.0, 1.0));
             gl_FragColor = vec4(col, vAlpha * core);
           }
         `,
@@ -815,12 +818,23 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
           pointer.vy = 0;
         }
 
-        // Smooth 3D camera parallax sway
-        const camTargetX = pointer.active ? pointer.ndcX * 0.2 : Math.sin(elapsed * 0.32) * 0.09;
-        const camTargetY = -0.04 + (pointer.active ? pointer.ndcY * 0.11 : Math.cos(elapsed * 0.28) * 0.045);
-        camera.position.x += (camTargetX - camera.position.x) * 0.06;
-        camera.position.y += (camTargetY - camera.position.y) * 0.06;
-        camera.lookAt(0, -0.06, -0.15);
+        // Smooth 3D camera parallax sway + continuous scroll-linked cinematic glide over the wave
+        const stageScroll = !reduceMotion && scrollProgressRef ? scrollProgressRef.current.stage : 0;
+        const pageScroll = !reduceMotion && scrollProgressRef ? scrollProgressRef.current.page : 0;
+        const baseZ = computeCamZ(camera.aspect);
+        const scrollDriftX = Math.sin(pageScroll * Math.PI * 1.4) * 0.24;
+        const scrollLiftY = stageScroll * 0.15 + Math.sin(pageScroll * Math.PI) * 0.05;
+        const camTargetX =
+          (pointer.active ? pointer.ndcX * 0.2 : Math.sin(elapsed * 0.32) * 0.09) + scrollDriftX;
+        const camTargetY =
+          -0.04 +
+          (pointer.active ? pointer.ndcY * 0.11 : Math.cos(elapsed * 0.28) * 0.045) +
+          scrollLiftY;
+        const camTargetZ = baseZ - stageScroll * 0.42 + Math.sin(pageScroll * Math.PI) * 0.12;
+        camera.position.x += (camTargetX - camera.position.x) * 0.055;
+        camera.position.y += (camTargetY - camera.position.y) * 0.055;
+        camera.position.z += (camTargetZ - camera.position.z) * 0.055;
+        camera.lookAt(0, -0.06 - stageScroll * 0.09, -0.15);
 
         if (wasmExports) {
           const pulseAge =
@@ -895,7 +909,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
         style={{
           position: 'relative',
           width: '100%',
-          height: 'clamp(280px, 48vw, 550px)',
+          height: 'clamp(300px, 56vw, 680px)',
           overflow: 'hidden',
           touchAction: 'pan-y',
         }}

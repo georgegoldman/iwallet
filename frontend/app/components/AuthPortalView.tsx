@@ -67,6 +67,30 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         backgroundColor: '#0a0a0a',
       }}
     >
+      <style>{`
+        @keyframes iwAuthSpin {
+          0% { transform: rotate(0deg); }
+          100% { transform: rotate(360deg); }
+        }
+        .iw-google-cta {
+          background: var(--iw-p50, #ffefe9);
+          border: 1px solid rgba(255, 239, 233, 0.14);
+          color: #111111;
+        }
+        .iw-google-cta:hover:not(:disabled) {
+          background: var(--iw-p75, #ffd6c7);
+          border-color: var(--iw-p100, #ffa88c);
+        }
+        .iw-google-cta:active:not(:disabled) {
+          background: var(--iw-p100, #ffa88c);
+          border-color: var(--iw-p200, #ff6d42);
+        }
+        .iw-google-cta:disabled {
+          background: var(--iw-p75, #ffd6c7);
+          border-color: transparent;
+          color: #3a1207;
+        }
+      `}</style>
       {/* Signature subtle monochrome grain + radial studio glow matching Home & Docs */}
       <div
         aria-hidden="true"
@@ -86,7 +110,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           position: 'absolute',
           inset: 0,
           background:
-            'radial-gradient(ellipse 68% 50% at 50% 34%, rgba(255, 255, 255, 0.055) 0%, rgba(16, 16, 16, 0.4) 55%, #0a0a0a 100%)',
+            'radial-gradient(ellipse 68% 50% at 50% 34%, rgba(255, 255, 255, 0.04) 0%, rgba(16, 16, 16, 0.38) 55%, #0a0a0a 100%)',
           pointerEvents: 'none',
           zIndex: 0,
         }}
@@ -218,6 +242,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
               type="button"
               disabled={submitting}
               onClick={handleGoogleAuth}
+              className="iw-google-cta"
               style={{
                 width: '100%',
                 display: 'flex',
@@ -226,34 +251,47 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 gap: 11,
                 padding: '13px 18px',
                 borderRadius: 2,
-                background: submitting ? '#d4d4d4' : '#ffffff',
-                border: '1px solid #ffffff',
-                color: '#0a0a0a',
                 fontSize: 13.5,
-                fontWeight: 500,
+                fontWeight: 600,
                 letterSpacing: '-0.01em',
                 cursor: submitting ? 'wait' : 'pointer',
-                transition: 'background 0.16s ease, transform 0.16s ease',
+                transition: 'background 0.16s ease, border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease',
               }}
             >
-              <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
-                <path
-                  fill="#EA4335"
-                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+              {submitting ? (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 17,
+                    height: 17,
+                    borderRadius: '50%',
+                    border: '2px solid rgba(212, 43, 0, 0.22)',
+                    borderTopColor: '#d42b00',
+                    display: 'inline-block',
+                    animation: 'iwAuthSpin 0.8s linear infinite',
+                    flexShrink: 0,
+                  }}
                 />
-                <path
-                  fill="#4285F4"
-                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                />
-              </svg>
+              ) : (
+                <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true" style={{ flexShrink: 0 }}>
+                  <path
+                    fill="#EA4335"
+                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                  />
+                </svg>
+              )}
               <span>
                 {submitting
                   ? 'Connecting to Google…'
@@ -320,8 +358,9 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
             <span>{isSignup ? 'Already have an account?' : "Don't have an account?"}</span>
             <Link
               href={isSignup ? '/login' : '/signup'}
+              className="iw-brand-link"
               style={{
-                color: '#f5f5f5',
+                color: 'var(--iw-p200, #ff6d42)',
                 fontWeight: 500,
                 textDecoration: 'none',
               }}
@@ -357,9 +396,37 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           }}
         >
           <span>iWallet · Autonomous Sui Finance</span>
-          <Link href="/" style={{ color: '#7c7c7c', textDecoration: 'none' }}>
-            Home ↗
-          </Link>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
+            <a
+              href="https://x.com/iwalletfi"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Follow iWallet on X (@iwalletfi)"
+              className="iw-brand-link"
+              style={{
+                color: '#7c7c7c',
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                transition: 'color 0.15s ease',
+              }}
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+              <span>@iwalletfi ↗</span>
+            </a>
+            <Link href="/" className="iw-brand-link" style={{ color: '#7c7c7c', textDecoration: 'none', transition: 'color 0.15s ease' }}>
+              Home ↗
+            </Link>
+          </div>
         </div>
       </footer>
     </div>

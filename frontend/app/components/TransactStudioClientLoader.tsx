@@ -27,8 +27,8 @@ function StudioBootShell() {
           width: 38,
           height: 38,
           borderRadius: '50%',
-          border: '2px solid rgba(255, 255, 255, 0.14)',
-          borderTopColor: '#ffffff',
+          border: '2px solid rgba(251, 52, 1, 0.16)',
+          borderTopColor: '#fb3401',
           animation: 'iwalletStudioSpin 0.85s linear infinite',
         }}
       />

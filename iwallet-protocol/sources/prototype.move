@@ -92,6 +92,20 @@ public struct IdentityHashRotatedEvent has copy, drop {
     new_identity_hash: vector<u8>,
 }
 
+public struct VaultObjectDepositedEvent has copy, drop {
+    identity_id: address,
+    object_id: ID,
+    object_type: String,
+}
+
+public struct VaultObjectWithdrawnEvent has copy, drop {
+    identity_id: address,
+    object_id: ID,
+    object_type: String,
+    recipient: address,
+    nonce: vector<u8>,
+}
+
 public struct AgentPolicy has store, drop {
     budget_cap: u64,
     amount_spent: u64,
@@ -606,4 +620,150 @@ public fun unstage_to_vault_address_v6<T>(
     };
     let out_coin = coin::from_balance<T>(bal, ctx);
     transfer::public_transfer(out_coin, identity.id.uid_to_address());
+}
+
+// ── V7: Generic Non-Custodial Object / NFT Vault Custody on IIdentityV2 ──
+
+/// Derives a deterministic 64-bit tag from a Sui Object ID (first 8 bytes, little-endian u64)
+/// so BN254 Groth16 ZK proofs (`keccak256(nonce || bcs::u64(tag) || bcs::address(recipient))`)
+/// cryptographically bind BOTH the exact object ID and the target recipient.
+public fun object_id_tag_v7(obj_id: ID): u64 {
+    let bytes = object::id_to_bytes(&obj_id);
+    let mut tag: u64 = 0;
+    let mut i = 0;
+    while (i < 8) {
+        tag = tag | ((*vector::borrow(&bytes, i) as u64) << ((i * 8) as u8));
+        i = i + 1;
+    };
+    tag
+}
+
+/// Settles any `T: key + store` object (NFT, accessory, capability) directly onto `IIdentityV2`'s
+/// own Sui address (`AddressOwner(identity_id)`) so Suiscan displays `IIdentityV2` as the native
+/// owner while keeping the asset 100% under `IIdentityV2` Transfer-to-Object custody.
+public fun return_object_to_vault_v7<T: key + store>(
+    identity: &mut IIdentityV2,
+    obj: T,
+) {
+    let vault_addr = identity.id.uid_to_address();
+    let object_id = object::id(&obj);
+    event::emit(VaultObjectDepositedEvent {
+        identity_id: vault_addr,
+        object_id,
+        object_type: canonical_coin_key<T>(),
+    });
+    transfer::public_transfer(obj, vault_addr);
+}
+
+/// Passkey / Owner escape hatch: withdraws any `T: key + store` object held at
+/// `AddressOwner(identity_id)`. Only `identity.owner` can call this.
+public fun owner_receive_object_v7<T: key + store>(
+    identity: &mut IIdentityV2,
+    sent_object: Receiving<T>,
+    ctx: &TxContext,
+): T {
+    assert!(ctx.sender() == identity.owner, ENotOwner);
+    let obj = transfer::public_receive<T>(&mut identity.id, sent_object);
+    event::emit(VaultObjectWithdrawnEvent {
+        identity_id: identity.id.uid_to_address(),
+        object_id: object::id(&obj),
+        object_type: canonical_coin_key<T>(),
+        recipient: ctx.sender(),
+        nonce: vector[],
+    });
+    obj
+}
+
+/// Groth16 ZK-proof-authorized extraction of any `T: key + store` object held at
+/// `AddressOwner(identity_id)` for composable atomic PTBs (mutate + return, Kiosk list, burn).
+public fun withdraw_object_with_proof_v7<T: key + store>(
+    identity: &mut IIdentityV2,
+    proof_bytes: vector<u8>,
+    public_inputs_bytes: vector<u8>,
+    nonce: vector<u8>,
+    sent_object: Receiving<T>,
+    recipient: address,
+    clock: &sui::clock::Clock,
+): T {
+    assert!(option::is_some(&identity.active_policy), EPolicyExpired);
+    let now_ms = sui::clock::timestamp_ms(clock);
+    let vault_addr = identity.id.uid_to_address();
+    {
+        let policy_ref = option::borrow(&identity.active_policy);
+        assert!(!policy_ref.revoked, EPolicyExpired);
+        assert!(now_ms <= policy_ref.expiration_ms, EPolicyExpired);
+        assert!(
+            recipient == vault_addr ||
+            std::vector::is_empty(&policy_ref.allow_recipients) ||
+            std::vector::contains(&policy_ref.allow_recipients, &recipient),
+            EInvalidProtocolScope
+        );
+    };
+
+    assert!(!identity.used_nonces.contains(nonce), ENonceAlreadyUsed);
+
+    let obj_id = transfer::receiving_object_id(&sent_object);
+    let id_tag = object_id_tag_v7(obj_id);
+
+    let mut intent_data = vector[];
+    vector::append(&mut intent_data, nonce);
+    vector::append(&mut intent_data, bcs::to_bytes(&id_tag));
+    vector::append(&mut intent_data, bcs::to_bytes(&recipient));
+
+    let mut actual_intent_hash = keccak256(&intent_data);
+    let first_byte = vector::borrow_mut(&mut actual_intent_hash, 0);
+    *first_byte = *first_byte & 0x1F;
+    std::vector::reverse(&mut actual_intent_hash);
+
+    let mut expected_public_inputs = vector[];
+    vector::append(&mut expected_public_inputs, identity.identity_hash);
+    vector::append(&mut expected_public_inputs, actual_intent_hash);
+
+    assert!(public_inputs_bytes == expected_public_inputs, EIntentMismatch);
+
+    let proof_points = groth16::proof_points_from_bytes(proof_bytes);
+    let public_inputs = groth16::public_proof_inputs_from_bytes(public_inputs_bytes);
+
+    let valid = groth16::verify_groth16_proof(
+        &groth16::bn254(),
+        &identity.pvk,
+        &public_inputs,
+        &proof_points,
+    );
+    assert!(valid, EInvalidProof);
+
+    identity.used_nonces.add(nonce, true);
+
+    let obj = transfer::public_receive<T>(&mut identity.id, sent_object);
+    event::emit(VaultObjectWithdrawnEvent {
+        identity_id: vault_addr,
+        object_id: obj_id,
+        object_type: canonical_coin_key<T>(),
+        recipient,
+        nonce,
+    });
+    obj
+}
+
+/// Groth16 ZK-proof-authorized direct transfer of an object from `IIdentityV2` to `recipient`,
+/// enforcing the proven recipient on-chain inside Move so no relayer can redirect the asset.
+public fun transfer_object_with_proof_v7<T: key + store>(
+    identity: &mut IIdentityV2,
+    proof_bytes: vector<u8>,
+    public_inputs_bytes: vector<u8>,
+    nonce: vector<u8>,
+    sent_object: Receiving<T>,
+    recipient: address,
+    clock: &sui::clock::Clock,
+) {
+    let obj = withdraw_object_with_proof_v7<T>(
+        identity,
+        proof_bytes,
+        public_inputs_bytes,
+        nonce,
+        sent_object,
+        recipient,
+        clock,
+    );
+    transfer::public_transfer(obj, recipient);
 }

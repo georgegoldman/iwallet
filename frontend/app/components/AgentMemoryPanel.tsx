@@ -235,8 +235,8 @@ export default function AgentMemoryPanel({
   return (
     <div
       style={{
-        background: 'rgba(99, 102, 241, 0.08)',
-        border: '1px solid rgba(129, 140, 248, 0.3)',
+        background: 'rgba(14, 14, 14, 0.92)',
+        border: '1px solid rgba(255, 255, 255, 0.1)',
         borderRadius: 14,
         padding: '12px 14px',
         display: 'flex',
@@ -254,7 +254,7 @@ export default function AgentMemoryPanel({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 13, fontWeight: 700, color: '#c7d2fe' }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: '#fff1ec' }}>
             Saved Details &amp; Notes
           </span>
           {agentHandle && (
@@ -264,9 +264,9 @@ export default function AgentMemoryPanel({
                 fontWeight: 600,
                 padding: '2px 8px',
                 borderRadius: 999,
-                background: 'rgba(129, 140, 248, 0.16)',
-                border: '1px solid rgba(129, 140, 248, 0.35)',
-                color: '#e0e7ff',
+                background: 'rgba(251, 52, 1, 0.16)',
+                border: '1px solid rgba(251, 52, 1, 0.42)',
+                color: '#ffddd1',
               }}
             >
               {agentHandle}
@@ -279,9 +279,9 @@ export default function AgentMemoryPanel({
             onClick={() => setShowAddForm((v) => !v)}
             disabled={snapshot?.schemaReady === false}
             style={{
-              background: 'rgba(129, 140, 248, 0.2)',
-              border: '1px solid rgba(129, 140, 248, 0.45)',
-              color: '#e0e7ff',
+              background: 'rgba(251, 52, 1, 0.2)',
+              border: '1px solid rgba(251, 52, 1, 0.48)',
+              color: '#fff1ec',
               borderRadius: 7,
               padding: '4px 10px',
               fontSize: 11,
@@ -311,19 +311,19 @@ export default function AgentMemoryPanel({
         </div>
       </div>
 
-      <div style={{ fontSize: 11.5, color: 'rgba(224, 231, 255, 0.72)', lineHeight: 1.45 }}>
+      <div style={{ fontSize: 11.5, color: 'rgba(255, 221, 209, 0.72)', lineHeight: 1.45 }}>
         Contacts, preferences, and helpful notes your assistant remembers privately for you.
       </div>
 
       {snapshot && !snapshot.schemaReady && (
         <div
           style={{
-            background: 'rgba(245, 158, 11, 0.14)',
-            border: '1px solid rgba(251, 191, 36, 0.4)',
+            background: 'rgba(251, 52, 1, 0.14)',
+            border: '1px solid rgba(251, 52, 1, 0.42)',
             borderRadius: 9,
             padding: '8px 10px',
             fontSize: 10.5,
-            color: '#fde68a',
+            color: '#ffddd1',
             lineHeight: 1.45,
           }}
         >
@@ -415,8 +415,8 @@ export default function AgentMemoryPanel({
             disabled={saving || !factKey.trim() || !factValue.trim()}
             style={{
               alignSelf: 'flex-end',
-              background: 'linear-gradient(135deg, #6366f1, #4f46e5)',
-              border: 'none',
+              background: '#d42b00',
+              border: '1px solid #d42b00',
               color: '#ffffff',
               borderRadius: 7,
               padding: '5px 12px',
@@ -456,9 +456,9 @@ export default function AgentMemoryPanel({
               type="submit"
               disabled={searching}
               style={{
-                background: 'rgba(129, 140, 248, 0.18)',
-                border: '1px solid rgba(129, 140, 248, 0.38)',
-                color: '#c7d2fe',
+                background: 'rgba(251, 52, 1, 0.18)',
+                border: '1px solid rgba(251, 52, 1, 0.44)',
+                color: '#ffddd1',
                 borderRadius: 8,
                 padding: '5px 11px',
                 fontSize: 11,
@@ -477,12 +477,12 @@ export default function AgentMemoryPanel({
                 onClick={() => setActiveTab('facts')}
                 style={{
                   background:
-                    activeTab === 'facts' ? 'rgba(129, 140, 248, 0.26)' : 'rgba(255,255,255,0.04)',
+                    activeTab === 'facts' ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
                   border:
                     activeTab === 'facts'
-                      ? '1px solid rgba(129, 140, 248, 0.55)'
+                      ? '1px solid rgba(251, 52, 1, 0.56)'
                       : '1px solid rgba(255,255,255,0.1)',
-                  color: activeTab === 'facts' ? '#e0e7ff' : '#94a3b8',
+                  color: activeTab === 'facts' ? '#fff1ec' : '#94a3b8',
                   borderRadius: 999,
                   padding: '5px 11px',
                   fontSize: 11,
@@ -497,12 +497,12 @@ export default function AgentMemoryPanel({
                 onClick={() => setActiveTab('vector')}
                 style={{
                   background:
-                    activeTab === 'vector' ? 'rgba(129, 140, 248, 0.26)' : 'rgba(255,255,255,0.04)',
+                    activeTab === 'vector' ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
                   border:
                     activeTab === 'vector'
-                      ? '1px solid rgba(129, 140, 248, 0.55)'
+                      ? '1px solid rgba(251, 52, 1, 0.56)'
                       : '1px solid rgba(255,255,255,0.1)',
-                  color: activeTab === 'vector' ? '#e0e7ff' : '#94a3b8',
+                  color: activeTab === 'vector' ? '#fff1ec' : '#94a3b8',
                   borderRadius: 999,
                   padding: '5px 11px',
                   fontSize: 11,

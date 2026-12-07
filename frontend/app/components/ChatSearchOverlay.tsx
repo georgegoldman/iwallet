@@ -47,9 +47,9 @@ function receiptTonePalette(tone: NonNullable<ChatSearchResult['receiptSummary']
     case 'send':
       return {
         icon: '↗',
-        bg: 'rgba(255, 138, 43, 0.18)',
-        border: '1px solid rgba(255, 148, 41, 0.42)',
-        color: '#ffb366',
+        bg: 'rgba(251, 52, 1, 0.18)',
+        border: '1px solid rgba(251, 52, 1, 0.45)',
+        color: '#ff8d69',
       };
     case 'receive':
       return {
@@ -61,23 +61,23 @@ function receiptTonePalette(tone: NonNullable<ChatSearchResult['receiptSummary']
     case 'swap':
       return {
         icon: '⇄',
-        bg: 'rgba(56, 189, 248, 0.16)',
-        border: '1px solid rgba(125, 211, 252, 0.42)',
-        color: '#7dd3fc',
+        bg: 'rgba(255, 92, 43, 0.16)',
+        border: '1px solid rgba(255, 92, 43, 0.42)',
+        color: '#ffb9a1',
       };
     case 'launch':
       return {
         icon: '◈',
-        bg: 'rgba(168, 85, 247, 0.18)',
-        border: '1px solid rgba(192, 132, 252, 0.42)',
-        color: '#d8b4fe',
+        bg: 'rgba(220, 44, 0, 0.2)',
+        border: '1px solid rgba(251, 52, 1, 0.48)',
+        color: '#ffddd1',
       };
     case 'policy':
       return {
         icon: '✓',
-        bg: 'rgba(250, 204, 21, 0.15)',
-        border: '1px solid rgba(253, 224, 71, 0.38)',
-        color: '#fde68a',
+        bg: 'rgba(179, 35, 0, 0.18)',
+        border: '1px solid rgba(255, 141, 105, 0.4)',
+        color: '#ffb9a1',
       };
     default:
       return {
@@ -98,8 +98,8 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
           <mark
             key={i}
             style={{
-              background: 'rgba(251, 191, 36, 0.32)',
-              color: '#fffbeb',
+              background: 'rgba(251, 52, 1, 0.34)',
+              color: '#fff1ec',
               borderRadius: 4,
               padding: '0 2px',
             }}
@@ -258,9 +258,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               aria-hidden="true"
               style={{
                 fontSize: 19,
-                color: '#fbbf24',
+                color: '#fb3401',
                 flexShrink: 0,
-                opacity: 0.9,
+                opacity: 0.95,
               }}
             >
               search
@@ -348,7 +348,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   fontSize: 11,
                   fontFamily: 'monospace',
                   fontVariantNumeric: 'tabular-nums',
-                  color: results.length > 0 ? '#fed7aa' : 'rgba(255, 247, 237, 0.48)',
+                  color: results.length > 0 ? '#ffb9a1' : 'rgba(255, 247, 237, 0.48)',
                   background: 'rgba(255, 247, 237, 0.06)',
                   border: '1px solid rgba(255, 247, 237, 0.12)',
                   borderRadius: 999,
@@ -427,12 +427,12 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   height: 26,
                   borderRadius: 8,
                   background: showTray
-                    ? 'rgba(255, 148, 41, 0.2)'
+                    ? 'rgba(251, 52, 1, 0.2)'
                     : 'rgba(255, 255, 255, 0.06)',
                   border: showTray
-                    ? '1px solid rgba(255, 148, 41, 0.45)'
+                    ? '1px solid rgba(251, 52, 1, 0.5)'
                     : '1px solid rgba(255, 255, 255, 0.14)',
-                  color: showTray ? '#fed7aa' : 'rgba(255, 247, 237, 0.8)',
+                  color: showTray ? '#ffddd1' : 'rgba(255, 247, 237, 0.8)',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -501,12 +501,12 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                       whiteSpace: 'nowrap',
                       cursor: 'pointer',
                       background: active
-                        ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(224, 79, 0, 0.26) 100%)'
+                        ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.3) 0%, rgba(179, 35, 0, 0.28) 100%)'
                         : 'rgba(255, 247, 237, 0.05)',
                       border: active
-                        ? '1px solid rgba(253, 186, 116, 0.58)'
+                        ? '1px solid rgba(251, 52, 1, 0.62)'
                         : '1px solid rgba(255, 247, 237, 0.12)',
-                      color: active ? '#fff7ed' : 'rgba(255, 247, 237, 0.72)',
+                      color: active ? '#fff1ec' : 'rgba(255, 247, 237, 0.72)',
                       transition: 'background 0.15s ease, border-color 0.15s ease',
                     }}
                   >
@@ -533,7 +533,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   style={{
                     fontSize: 10,
                     fontFamily: 'monospace',
-                    color: '#fbbf24',
+                    color: '#ff5c2b',
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -560,9 +560,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   style={{
                     padding: '3px 9px',
                     borderRadius: 999,
-                    background: 'rgba(16, 185, 129, 0.16)',
-                    border: '1px solid rgba(52, 211, 153, 0.42)',
-                    color: '#6ee7b7',
+                    background: 'rgba(251, 52, 1, 0.18)',
+                    border: '1px solid rgba(251, 52, 1, 0.48)',
+                    color: '#ffddd1',
                     fontSize: 10.5,
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -608,11 +608,11 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               <div
                 style={{
                   fontSize: 11.5,
-                  color: '#fde68a',
+                  color: '#ffddd1',
                   padding: '6px 10px',
                   borderRadius: 10,
-                  background: 'rgba(251, 191, 36, 0.12)',
-                  border: '1px solid rgba(251, 191, 36, 0.28)',
+                  background: 'rgba(251, 52, 1, 0.14)',
+                  border: '1px solid rgba(251, 52, 1, 0.34)',
                 }}
               >
                 Loading historical DAG window…
@@ -644,9 +644,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                     type="button"
                     onClick={() => onFilterChange('all')}
                     style={{
-                      background: 'rgba(255, 148, 41, 0.18)',
-                      border: '1px solid rgba(255, 148, 41, 0.42)',
-                      color: '#fed7aa',
+                      background: 'rgba(251, 52, 1, 0.18)',
+                      border: '1px solid rgba(251, 52, 1, 0.45)',
+                      color: '#ffddd1',
                       borderRadius: 999,
                       padding: '5px 12px',
                       fontSize: 11.5,
@@ -686,10 +686,10 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                       borderRadius: 12,
                       cursor: 'pointer',
                       background: isSelected
-                        ? 'rgba(255, 148, 41, 0.16)'
+                        ? 'rgba(251, 52, 1, 0.16)'
                         : 'rgba(255, 247, 237, 0.03)',
                       border: isSelected
-                        ? '1px solid rgba(253, 186, 116, 0.5)'
+                        ? '1px solid rgba(251, 52, 1, 0.52)'
                         : '1px solid rgba(255, 247, 237, 0.08)',
                       display: 'flex',
                       flexDirection: 'column',
@@ -737,8 +737,8 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                               letterSpacing: '0.08em',
                               color:
                                 item.role === 'user'
-                                  ? 'rgba(255, 247, 237, 0.62)'
-                                  : 'rgba(253, 186, 116, 0.85)',
+                                  ? 'rgba(255, 241, 236, 0.62)'
+                                  : '#ff8d69',
                               textTransform: 'uppercase',
                             }}
                           >
@@ -753,9 +753,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                               fontFamily: 'monospace',
                               padding: '1px 6px',
                               borderRadius: 999,
-                              background: 'rgba(129, 140, 248, 0.16)',
-                              border: '1px solid rgba(129, 140, 248, 0.36)',
-                              color: '#c7d2fe',
+                              background: 'rgba(251, 52, 1, 0.16)',
+                              border: '1px solid rgba(251, 52, 1, 0.38)',
+                              color: '#ffb9a1',
                             }}
                           >
                             ARCHIVE
@@ -820,9 +820,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                             style={{
                               fontSize: 10.5,
                               fontFamily: 'monospace',
-                              color: '#fde68a',
-                              background: 'rgba(251, 191, 36, 0.1)',
-                              border: '1px solid rgba(251, 191, 36, 0.24)',
+                              color: '#ffb9a1',
+                              background: 'rgba(251, 52, 1, 0.12)',
+                              border: '1px solid rgba(251, 52, 1, 0.3)',
                               borderRadius: 8,
                               padding: '2px 7px',
                               maxWidth: '100%',

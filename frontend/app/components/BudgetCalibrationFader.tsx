@@ -230,12 +230,12 @@ export default function BudgetCalibrationFader({
             width: 58,
             height: 224,
             borderRadius: 14,
-            background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.92) 0%, rgba(9, 12, 20, 0.98) 100%)',
+            background: 'linear-gradient(180deg, rgba(22, 12, 10, 0.94) 0%, rgba(10, 6, 5, 0.98) 100%)',
             border: dragging
-              ? '1.5px solid rgba(255, 148, 41, 0.85)'
+              ? '1.5px solid rgba(251, 52, 1, 0.85)'
               : '1px solid rgba(255, 255, 255, 0.16)',
             boxShadow: dragging
-              ? 'inset 0 0 18px rgba(255, 148, 41, 0.25), 0 0 18px rgba(255, 148, 41, 0.28)'
+              ? 'inset 0 0 18px rgba(251, 52, 1, 0.28), 0 0 18px rgba(251, 52, 1, 0.34)'
               : 'inset 0 2px 10px rgba(0, 0, 0, 0.75)',
             padding: '6px 7px',
             boxSizing: 'border-box',
@@ -254,10 +254,10 @@ export default function BudgetCalibrationFader({
             const isAboveCurrentCap = segRatio > floorRatio;
             const isHighZone = segRatio > 0.72;
             const litColor = isHighZone
-              ? 'linear-gradient(90deg, #fb923c, #f97316)'
+              ? 'linear-gradient(90deg, #ff8d69, #ff5c2b)'
               : isAboveCurrentCap
-              ? 'linear-gradient(90deg, #34d399, #10b981)'
-              : 'linear-gradient(90deg, #38bdf8, #0ea5e9)';
+              ? 'linear-gradient(90deg, #ff5c2b, #fb3401)'
+              : 'linear-gradient(90deg, #dc2c00, #b32300)';
             return (
               <div
                 key={idx}
@@ -268,8 +268,8 @@ export default function BudgetCalibrationFader({
                   background: isLit ? litColor : 'rgba(255, 255, 255, 0.07)',
                   boxShadow: isLit
                     ? isAboveCurrentCap
-                      ? '0 0 7px rgba(52, 211, 153, 0.45)'
-                      : '0 0 6px rgba(56, 189, 248, 0.35)'
+                      ? '0 0 7px rgba(251, 52, 1, 0.5)'
+                      : '0 0 6px rgba(220, 44, 0, 0.38)'
                     : 'none',
                   transition: dragging ? 'none' : 'background 0.14s ease, box-shadow 0.14s ease',
                   pointerEvents: 'none',
@@ -287,7 +287,7 @@ export default function BudgetCalibrationFader({
                 left: -3,
                 right: -3,
                 bottom: `${Math.max(0, Math.min(100, floorRatio * 100))}%`,
-                borderTop: '1.5px dashed rgba(125, 211, 252, 0.85)',
+                borderTop: '1.5px dashed rgba(255, 141, 105, 0.85)',
                 pointerEvents: 'none',
               }}
             />
@@ -302,9 +302,9 @@ export default function BudgetCalibrationFader({
               bottom: `calc(${Math.max(2, Math.min(98, fillRatio * 100))}% - 9px)`,
               height: 18,
               borderRadius: 9,
-              background: 'linear-gradient(180deg, #fff7ed 0%, #fed7aa 100%)',
-              border: '1.5px solid #ff9429',
-              boxShadow: '0 3px 12px rgba(0, 0, 0, 0.65), 0 0 10px rgba(255, 148, 41, 0.55)',
+              background: 'linear-gradient(180deg, #fff1ec 0%, #ffddd1 100%)',
+              border: '1.5px solid #fb3401',
+              boxShadow: '0 3px 12px rgba(0, 0, 0, 0.65), 0 0 12px rgba(251, 52, 1, 0.6)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -317,7 +317,7 @@ export default function BudgetCalibrationFader({
                 width: 22,
                 height: 2.5,
                 borderRadius: 2,
-                background: '#9a3412',
+                background: '#b32300',
               }}
             />
           </div>
@@ -384,12 +384,12 @@ export default function BudgetCalibrationFader({
                   padding: '1px 0',
                   cursor: disabled || isBelowFloor ? 'default' : 'pointer',
                   color: isSelected
-                    ? '#6ee7b7'
+                    ? '#ff5c2b'
                     : isCurrentCap
-                    ? '#7dd3fc'
+                    ? '#ffb9a1'
                     : isBelowFloor
                     ? 'rgba(148, 163, 184, 0.35)'
-                    : 'rgba(255, 247, 237, 0.78)',
+                    : 'rgba(255, 241, 236, 0.78)',
                   fontWeight: isSelected || isCurrentCap ? 700 : 500,
                   fontFamily: 'monospace',
                   fontSize: 10,
@@ -400,9 +400,9 @@ export default function BudgetCalibrationFader({
                     width: isSelected ? 11 : 8,
                     height: 1.5,
                     background: isSelected
-                      ? '#34d399'
+                      ? '#fb3401'
                       : isCurrentCap
-                      ? '#38bdf8'
+                      ? '#ff8d69'
                       : isBelowFloor
                       ? 'rgba(148, 163, 184, 0.28)'
                       : 'rgba(255, 255, 255, 0.45)',
@@ -465,9 +465,9 @@ export default function BudgetCalibrationFader({
                   fontSize: 9.5,
                   fontFamily: 'monospace',
                   fontWeight: 700,
-                  color: '#7dd3fc',
-                  background: 'rgba(56, 189, 248, 0.14)',
-                  border: '1px solid rgba(56, 189, 248, 0.32)',
+                  color: '#ffddd1',
+                  background: 'rgba(251, 52, 1, 0.16)',
+                  border: '1px solid rgba(251, 52, 1, 0.42)',
                   borderRadius: 999,
                   padding: '1px 7px',
                 }}
@@ -476,15 +476,15 @@ export default function BudgetCalibrationFader({
               </span>
             )}
           </div>
-          <div style={{ fontSize: 22, fontWeight: 800, fontFamily: 'monospace', color: '#fff7ed' }}>
-            {formatCoinReadout(safeValue)} <span style={{ fontSize: 13, color: '#fdba74' }}>{sym}</span>
+          <div style={{ fontSize: 22, fontWeight: 800, fontFamily: 'monospace', color: '#fff1ec' }}>
+            {formatCoinReadout(safeValue)} <span style={{ fontSize: 13, color: '#ff8d69' }}>{sym}</span>
           </div>
-          <div style={{ fontSize: 10.5, color: 'rgba(255, 247, 237, 0.68)', lineHeight: 1.4 }}>
+          <div style={{ fontSize: 10.5, color: 'rgba(255, 241, 236, 0.68)', lineHeight: 1.4 }}>
             {hasDedicatedPolicy ? (
               <>
                 Current limit: <code>{formatCoinReadout(currentCapSui)} {sym}</code> • Used:{' '}
                 <code>{formatCoinReadout(amountSpentSui)}</code> • Left:{' '}
-                <code style={{ color: remainingSui <= 0.1 ? '#fda4af' : '#7dd3fc' }}>
+                <code style={{ color: remainingSui <= 0.1 ? '#fda4af' : '#ff8d69' }}>
                   {formatCoinReadout(remainingSui)} {sym}
                 </code>
                 {isExpired ? ' (Expired)' : ''}

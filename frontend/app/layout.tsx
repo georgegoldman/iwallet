@@ -1,6 +1,8 @@
 import React from 'react';
-import type { Viewport } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Providers } from './providers';
+
+const SITE_URL = 'https://iwalletfi.vercel.app';
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -10,9 +12,36 @@ export const viewport: Viewport = {
   themeColor: '#0a0a0a',
 };
 
-export const metadata = {
-  title: 'iWallet | Secure Wallet Infrastructure for AI Agents',
-  description: 'Create, fund, monitor, and audit iWallets for existing AI agents on Sui without exposing private keys.',
+export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: 'iWallet | One Intelligent Wallet for Autonomous Finance',
+  description:
+    'Speak. Send. Trade. Money at the speed of thought—send assets, trade, launch tokens, and mint NFTs effortlessly on Sui.',
+  openGraph: {
+    type: 'website',
+    url: SITE_URL,
+    siteName: 'iWallet',
+    title: 'iWallet — Speak. Send. Trade.',
+    description:
+      'One intelligent wallet for transfers, trading, and autonomous finance. Money at the speed of thought.',
+    images: [
+      {
+        url: '/og-image.png',
+        width: 1200,
+        height: 630,
+        alt: 'iWallet — Speak. Send. Trade. Money at the speed of thought.',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    site: '@iwalletfi',
+    creator: '@iwalletfi',
+    title: 'iWallet — Speak. Send. Trade.',
+    description:
+      'One intelligent wallet for transfers, trading, and autonomous finance. Money at the speed of thought.',
+    images: ['/og-image.png'],
+  },
   icons: {
     icon: [
       { url: '/icon.svg?v=3', type: 'image/svg+xml' },
@@ -37,15 +66,64 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
         />
         <style>{`
+          :root {
+            /* Canonical iWallet Vermilion P-Scale derived from logo #fb3401 */
+            --iw-p50: #ffefe9;
+            --iw-p75: #ffd6c7;
+            --iw-p100: #ffa88c;
+            --iw-p200: #ff6d42;
+            --iw-p300: #fb3401;
+            --iw-p400: #d42b00;
+            --iw-p500: #9e2000;
+            --iw-p600: #330a00;
+            --iw-p700: #1c0600;
+            /* Semantic aliases */
+            --iw-brand-50: var(--iw-p50);
+            --iw-brand-100: var(--iw-p75);
+            --iw-brand-200: var(--iw-p100);
+            --iw-brand-300: var(--iw-p100);
+            --iw-brand-400: var(--iw-p200);
+            --iw-brand-500: var(--iw-p300);
+            --iw-brand-600: var(--iw-p400);
+            --iw-brand-700: var(--iw-p500);
+            --iw-brand-800: var(--iw-p600);
+            --iw-brand-900: var(--iw-p700);
+            --iw-brand-950: var(--iw-p700);
+            --iw-brand-surface: rgba(251, 52, 1, 0.1);
+            --iw-brand-surface-strong: rgba(251, 52, 1, 0.18);
+            --iw-brand-border: rgba(251, 52, 1, 0.3);
+            --iw-brand-border-strong: rgba(251, 52, 1, 0.5);
+            --iw-brand-glow: rgba(251, 52, 1, 0.22);
+          }
+          ::selection {
+            background: rgba(251, 52, 1, 0.32);
+            color: var(--iw-p50);
+          }
+          .iw-brand-link:hover {
+            color: var(--iw-p200) !important;
+          }
+          .iw-header-x-link:hover {
+            background: var(--iw-brand-surface) !important;
+            border-color: var(--iw-brand-border-strong) !important;
+            color: var(--iw-p200) !important;
+          }
           *, *::before, *::after {
             box-sizing: border-box;
+          }
+          html {
+            scroll-behavior: smooth;
+          }
+          @media (prefers-reduced-motion: reduce) {
+            html {
+              scroll-behavior: auto;
+            }
           }
           html, body {
             margin: 0;
             padding: 0;
             width: 100%;
             min-height: 100dvh;
-            overflow-x: hidden;
+            overflow-x: clip;
             -webkit-tap-highlight-color: transparent;
           }
           .luma-center-scroll {

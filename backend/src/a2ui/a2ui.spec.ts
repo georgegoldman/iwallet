@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { buildNftArtStudioPayload } from '../nft/dicebear-catalog.js';
+import {
+  sanitizeA2UIActionEnvelope,
+  validateA2UISurface,
+} from './a2ui.types.js';
+import {
+  buildNftCollectionChooserA2UISurface,
+  buildNftStudioA2UISurface,
+} from './a2ui-surfaces.builder.js';
+import { mapA2UIActionToMcpTool } from './a2ui-action.executor.js';
+
+describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces', () => {
+  it('builds valid A2UI v1.0 surfaces for both NFT minting and collection launching', () => {
+    const mintStudio = buildNftArtStudioPayload({
+      intent: 'mint',
+      templateKind: 'event_ticket',
+      collectionName: 'Acme Summit',
+      projectUrl: 'https://acme.xyz/events',
+      quantity: 2,
+    });
+    const mintSurface = buildNftStudioA2UISurface(mintStudio, {
+      recipientAddress: '@david',
+    });
+
+    const validatedMint = validateA2UISurface(mintSurface);
+    assert.ok(validatedMint);
+    assert.equal(validatedMint.version, '1.0');
+    assert.equal(validatedMint.catalogId, 'iwallet.v1');
+    assert.equal(validatedMint.deterministic, true);
+    assert.equal((validatedMint.dataModel.form as any).recipientAddress, '@david');
+    assert.equal((validatedMint.dataModel.form as any).projectUrl, 'https://acme.xyz/events');
+    assert.equal((validatedMint.dataModel.form as any).quantity, 2);
+    assert.ok(validatedMint.components.some((c) => c.component === 'iwallet:NftPicturePicker'));
+    assert.ok(
+      validatedMint.components.some(
+        (c) => c.component === 'Button' && (c.props?.action as any)?.name === 'nft.mint'
+      )
+    );
+
+    const launchStudio = buildNftArtStudioPayload({
+      intent: 'launch',
+      templateKind: 'membership_pass',
+      collectionName: 'Builders DAO',
+      projectUrl: 'buildersdao.org',
+    });
+    const launchSurface = buildNftStudioA2UISurface(launchStudio);
+    const validatedLaunch = validateA2UISurface(launchSurface);
+    assert.ok(validatedLaunch);
+    assert.equal((validatedLaunch.dataModel.form as any).projectUrl, 'https://buildersdao.org/');
+    assert.ok(
+      validatedLaunch.components.some(
+        (c) =>
+          c.component === 'Button' && (c.props?.action as any)?.name === 'nft.launch_collection'
+      )
+    );
+  });
+
+  it('rejects unapproved components, prototype-pollution paths, and disallowed actions', () => {
+    const valid = buildNftStudioA2UISurface(buildNftArtStudioPayload({ intent: 'mint' }));
+
+    // Unapproved raw HTML component
+    const badComponent = {
+      ...valid,
+      components: [
+        ...valid.components,
+        { id: 'xss', component: 'RawHtml', props: { html: '<script>alert(1)</script>' } },
+      ],
+    };
+    assert.equal(validateA2UISurface(badComponent), null);
+
+    // Prototype-pollution `@path`
+    const badPath = {
+      ...valid,
+      components: valid.components.map((c) =>
+        c.id === 'field-name'
+          ? { ...c, props: { ...c.props, bind: { '@path': 'form.__proto__.polluted' } } }
+          : c
+      ),
+    };
+    assert.equal(validateA2UISurface(badPath), null);
+
+    // Disallowed action name in button
+    const badButtonAction = {
+      ...valid,
+      components: valid.components.map((c) =>
+        c.id === 'btn-submit'
+          ? { ...c, props: { ...c.props, action: { name: 'wallet.drain_all' } } }
+          : c
+      ),
+    };
+    assert.equal(validateA2UISurface(badButtonAction), null);
+
+    // Disallowed incoming action envelope
+    assert.equal(
+      sanitizeA2UIActionEnvelope({
+        renderer_to_agent: {
+          surfaceId: 's1',
+          actionName: 'exec.shell',
+          context: {},
+        },
+      }),
+      null
+    );
+  });
+
+  it('deterministically maps typed A2UI actions to canonical MCP tool args with custom picture & org link', () => {
+    // 1. Mint with custom uploaded/pasted image URL + bare organization domain + recipient
+    const mintEnv = sanitizeA2UIActionEnvelope({
+      renderer_to_agent: {
+        version: '1.0',
+        kind: 'a2ui_action',
+        surfaceId: 'a2ui-nft-mint-1',
+        actionName: 'nft.mint',
+        context: {
+          form: {
+            name: 'Acme Genesis #1',
+            quantity: 2,
+            tier: 'VIP',
+            recipientAddress: '@david',
+            projectUrl: 'acme.xyz/pass',
+            lockInKiosk: true,
+          },
+          artwork: {
+            mode: 'upload',
+            customImageUrls: ['https://cdn.acme.xyz/pass-1.png', 'https://cdn.acme.xyz/pass-2.png'],
+          },
+        },
+      },
+    });
+    assert.ok(mintEnv);
+    const mappedMint = mapA2UIActionToMcpTool(mintEnv);
+    assert.ok(mappedMint);
+    assert.equal(mappedMint.toolName, 'mint_nft');
+    assert.equal(mappedMint.toolArgs.name, 'Acme Genesis #1');
+    assert.equal(mappedMint.toolArgs.quantity, 2);
+    assert.equal(mappedMint.toolArgs.recipientAddress, '@david');
+    assert.equal(mappedMint.toolArgs.projectUrl, 'https://acme.xyz/pass');
+    assert.equal(mappedMint.toolArgs.website, 'https://acme.xyz/pass');
+    assert.deepEqual(mappedMint.toolArgs.customImageUrls, [
+      'https://cdn.acme.xyz/pass-1.png',
+      'https://cdn.acme.xyz/pass-2.png',
+    ]);
+
+    // 2. Launch soulbound badge collection forces transferable=false & royaltyPct=0
+    const launchEnv = sanitizeA2UIActionEnvelope({
+      version: '1.0',
+      kind: 'a2ui_action',
+      surfaceId: 'a2ui-nft-launch-1',
+      actionName: 'nft.launch_collection',
+      context: {
+        form: {
+          name: 'Sui Hackathon Credential',
+          symbol: 'SUIHACK',
+          templateKind: 'soulbound_badge',
+          royaltyPct: 10,
+          projectUrl: 'https://suihack.org',
+        },
+        artwork: {
+          mode: 'dicebear',
+          dicebearStyle: 'constellation',
+          dicebearSeedPrefix: 'suihack',
+          dicebearEditionSeeds: ['suihack-ed-7'],
+        },
+      },
+    });
+    assert.ok(launchEnv);
+    const mappedLaunch = mapA2UIActionToMcpTool(launchEnv);
+    assert.ok(mappedLaunch);
+    assert.equal(mappedLaunch.toolName, 'launch_nft_collection');
+    assert.equal(mappedLaunch.toolArgs.transferable, false);
+    assert.equal(mappedLaunch.toolArgs.royaltyPct, 0);
+    assert.equal(mappedLaunch.toolArgs.projectUrl, 'https://suihack.org/');
+    assert.equal(mappedLaunch.toolArgs.dicebearStyle, 'constellation');
+    assert.deepEqual(mappedLaunch.toolArgs.dicebearEditionSeeds, ['suihack-ed-7']);
+
+    // 3. Invalid projectUrl or empty upload batch fails cleanly with user-friendly validation message
+    const badUrlEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: 'a2ui-nft-mint-2',
+      actionName: 'nft.mint',
+      context: {
+        form: { projectUrl: 'javascript:alert(1)' },
+        artwork: { mode: 'dicebear', dicebearStyle: 'voxel-art' },
+      },
+    });
+    assert.ok(badUrlEnv);
+    assert.throws(() => mapA2UIActionToMcpTool(badUrlEnv), /valid public project/i);
+
+    const emptyUploadEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: 'a2ui-nft-mint-3',
+      actionName: 'nft.mint',
+      context: {
+        form: { name: 'Empty Upload' },
+        artwork: { mode: 'upload', customImageUrls: [] },
+      },
+    });
+    assert.ok(emptyUploadEnv);
+    assert.throws(() => mapA2UIActionToMcpTool(emptyUploadEnv), /upload an image/i);
+  });
+
+  it('locks A2UI mint studio strictly to an existing collection style, background, and next edition number', () => {
+    const lockedStudio = buildNftArtStudioPayload({
+      intent: 'mint',
+      lockedCollectionStyle: true,
+      lockedCollectionName: 'test2',
+      collectionName: 'test2',
+      style: 'lorelei',
+      seedPrefix: 'test2',
+      backgroundColor: '0c4a6e,0f172a',
+      startEdition: 12,
+      quantity: 10,
+    });
+    assert.equal(lockedStudio.lockedCollectionStyle, true);
+    assert.equal(lockedStudio.lockedCollectionName, 'test2');
+    assert.equal(lockedStudio.selectedStyle, 'lorelei');
+    assert.equal(lockedStudio.startEdition, 12);
+    assert.equal(lockedStudio.backgroundColor, '0c4a6e,0f172a');
+
+    const surface = buildNftStudioA2UISurface(lockedStudio, {
+      collectionRef: '0xcollection',
+      collectionLabel: 'test2',
+    });
+    const validated = validateA2UISurface(surface);
+    assert.ok(validated);
+    assert.equal(validated.presentation, 'modal');
+    assert.equal(validated.triggerLabel, 'Select 10');
+    assert.equal((validated.dataModel.form as any).quantity, 10);
+    assert.equal((validated.dataModel.form as any).lockInKiosk, false);
+    assert.equal((validated.dataModel.artwork as any).dicebearStyle, 'lorelei');
+    assert.equal((validated.dataModel.artwork as any).dicebearBackground, '0c4a6e,0f172a');
+    const subtitleNode = validated.components.find((c) => c.id === 'subtitle-text');
+    assert.match(String(subtitleNode?.props?.text || ''), /only avatars from your "test2" style/i);
+    const pickerNode = validated.components.find((c) => c.component === 'iwallet:NftPicturePicker');
+    assert.equal((pickerNode?.props?.studioPayload as any)?.lockedCollectionStyle, true);
+    assert.equal((pickerNode?.props?.studioPayload as any)?.startEdition, 12);
+  });
+
+  it('builds a valid minimalist A2UI collection chooser and accepts selection / launch-studio actions', () => {
+    const chooser = buildNftCollectionChooserA2UISurface(
+      [
+        {
+          collectionId: '0x' + 'a'.repeat(64),
+          name: 'test2',
+          symbol: 'TST2',
+          imageUrl: 'https://api.dicebear.com/9.x/lorelei/svg?seed=test2',
+          styleLabel: 'Lorelei',
+          mintedCount: 31,
+          maxSupply: 100,
+        },
+      ],
+      {
+        quantity: 3,
+        recipientAddress: '@david',
+        projectUrl: 'acme.xyz',
+        templateKind: 'collectible_pfp',
+        mode: 'dicebear',
+      }
+    );
+
+    const validated = validateA2UISurface(chooser);
+    assert.ok(validated);
+    assert.equal(validated.presentation, 'inline');
+    assert.equal(validated.rootId, 'chooser');
+    assert.equal(validated.components.length, 1);
+    assert.equal(validated.components[0]?.component, 'iwallet:NftCollectionChooser');
+    assert.equal((validated.dataModel as any).quantity, 3);
+    assert.equal((validated.dataModel as any).recipientAddress, '@david');
+    assert.equal((validated.dataModel as any).projectUrl, 'https://acme.xyz/');
+
+    const selectAction = sanitizeA2UIActionEnvelope({
+      renderer_to_agent: {
+        version: '1.0',
+        kind: 'a2ui_action',
+        surfaceId: validated.surfaceId,
+        actionName: 'nft.select_collection',
+        context: {
+          collectionRef: '0x' + 'a'.repeat(64),
+          collectionName: 'test2',
+          quantity: 3,
+        },
+      },
+    });
+    assert.ok(selectAction);
+    assert.equal(selectAction.actionName, 'nft.select_collection');
+
+    const newCollAction = sanitizeA2UIActionEnvelope({
+      renderer_to_agent: {
+        version: '1.0',
+        kind: 'a2ui_action',
+        surfaceId: validated.surfaceId,
+        actionName: 'nft.open_launch_studio',
+        context: {
+          templateKind: 'collectible_pfp',
+        },
+      },
+    });
+    assert.ok(newCollAction);
+    assert.equal(newCollAction.actionName, 'nft.open_launch_studio');
+
+    // Default V7 vault custody when lockInKiosk is omitted in nft.mint / nft.launch_collection
+    const defaultMintEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: 'a2ui-nft-mint-v7',
+      actionName: 'nft.mint',
+      context: {
+        form: { name: 'Vault Mint #1', quantity: 1 },
+        artwork: { mode: 'dicebear', dicebearStyle: 'lorelei' },
+      },
+    });
+    assert.ok(defaultMintEnv);
+    const defaultMappedMint = mapA2UIActionToMcpTool(defaultMintEnv);
+    assert.equal(defaultMappedMint?.toolArgs.lockInKiosk, false);
+
+    // Ephemeral autoOpenModal hint passes validation only when true
+    const autoOpenStudio = buildNftStudioA2UISurface(buildNftArtStudioPayload({ intent: 'mint' }), {
+      autoOpenModal: true,
+    });
+    const validatedAutoOpen = validateA2UISurface(autoOpenStudio);
+    assert.equal(validatedAutoOpen?.autoOpenModal, true);
+  });
+});

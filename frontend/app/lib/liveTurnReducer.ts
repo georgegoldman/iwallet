@@ -18,6 +18,7 @@ export interface LiveChatMessage {
   receipts?: any[];
   charts?: any[];
   nftArtStudio?: any;
+  a2uiSurfaces?: any[];
   workerTrace?: any;
   pendingZkIntentId?: string;
   fromLiveTool?: boolean;
@@ -33,6 +34,7 @@ export interface TurnArtifactsInput {
   receipts?: any[];
   charts?: any[];
   nftArtStudio?: any;
+  a2uiSurfaces?: any[];
   workerTrace?: any;
   pendingZkIntentId?: string;
 }
@@ -222,11 +224,16 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
     payload.nftArtStudio && payload.nftArtStudio.kind === 'nft_art_studio'
       ? payload.nftArtStudio
       : undefined;
+  const a2uiSurfaces =
+    Array.isArray(payload.a2uiSurfaces) && payload.a2uiSurfaces.length > 0
+      ? payload.a2uiSurfaces
+      : undefined;
   const pendingZkIntentId = payload.pendingZkIntentId || undefined;
   const renderable =
     receipts.length > 0 ||
     charts.length > 0 ||
     Boolean(nftArtStudio) ||
+    Boolean(a2uiSurfaces) ||
     Boolean(pendingZkIntentId) ||
     steps.length > 0;
   if (!renderable) return prev;
@@ -248,6 +255,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
       receipts: receipts.length > 0 ? receipts : existing.receipts,
       charts: charts.length > 0 ? charts : existing.charts,
       ...(nftArtStudio ? { nftArtStudio } : existing.nftArtStudio ? { nftArtStudio: existing.nftArtStudio } : {}),
+      ...(a2uiSurfaces ? { a2uiSurfaces } : existing.a2uiSurfaces ? { a2uiSurfaces: existing.a2uiSurfaces } : {}),
       ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
       ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
       fromLiveTool: true,
@@ -271,6 +279,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
         receipts: receipts.length > 0 ? receipts : last.receipts,
         charts: charts.length > 0 ? charts : last.charts,
         ...(nftArtStudio ? { nftArtStudio } : last.nftArtStudio ? { nftArtStudio: last.nftArtStudio } : {}),
+        ...(a2uiSurfaces ? { a2uiSurfaces } : last.a2uiSurfaces ? { a2uiSurfaces: last.a2uiSurfaces } : {}),
         ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
         ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
         animateReveal: false,
@@ -287,6 +296,7 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
         ...(receipts.length > 0 ? { receipts } : {}),
         ...(charts.length > 0 ? { charts } : {}),
         ...(nftArtStudio ? { nftArtStudio } : {}),
+        ...(a2uiSurfaces ? { a2uiSurfaces } : {}),
         ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
         ...(pendingZkIntentId ? { pendingZkIntentId } : {}),
         animateReveal: true,

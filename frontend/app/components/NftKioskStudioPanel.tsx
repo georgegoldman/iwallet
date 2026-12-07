@@ -6,7 +6,9 @@ import { getBackendBaseUrl } from '../lib/googleAuth';
 import type { PendingZkIntentClient } from '../lib/zkClient';
 import {
   DICEBEAR_PALETTES,
+  formatProjectUrlHost,
   getFallbackNftArtworkUrl,
+  normalizeClientProjectUrl,
   resolveDiceBearDisplayUrl,
   type DiceBearFormat,
   type DiceBearStyleSlug,
@@ -51,16 +53,16 @@ function custodyBadge(state: string): { label: string; bg: string; color: string
     case 'KIOSK_LOCKED':
       return {
         label: '🔒 Kiosk Locked',
-        bg: 'rgba(168,85,247,0.16)',
-        color: '#d8b4fe',
-        border: 'rgba(168,85,247,0.42)',
+        bg: 'rgba(251, 52, 1, 0.18)',
+        color: '#ffddd1',
+        border: 'rgba(251, 52, 1, 0.48)',
       };
     case 'KIOSK_PLACED':
       return {
         label: '📦 In Kiosk',
-        bg: 'rgba(56,189,248,0.14)',
-        color: '#7dd3fc',
-        border: 'rgba(56,189,248,0.38)',
+        bg: 'rgba(255, 92, 43, 0.14)',
+        color: '#ffb9a1',
+        border: 'rgba(255, 92, 43, 0.4)',
       };
     case 'LISTED':
       return {
@@ -72,9 +74,9 @@ function custodyBadge(state: string): { label: string; bg: string; color: string
     case 'EXCLUSIVE_LISTED':
       return {
         label: '🎟️ Exclusive Offer',
-        bg: 'rgba(245,158,11,0.16)',
-        color: '#fcd34d',
-        border: 'rgba(245,158,11,0.42)',
+        bg: 'rgba(179, 35, 0, 0.2)',
+        color: '#ff8d69',
+        border: 'rgba(251, 52, 1, 0.44)',
       };
     default:
       return {
@@ -143,6 +145,7 @@ export default function NftKioskStudioPanel({
   const [collName, setCollName] = useState('');
   const [collSymbol, setCollSymbol] = useState('');
   const [collDesc, setCollDesc] = useState('');
+  const [collProjectUrl, setCollProjectUrl] = useState('');
   const [collMaxSupply, setCollMaxSupply] = useState('100');
   const [collMintPrice, setCollMintPrice] = useState('0');
   const [collRoyaltyPct, setCollRoyaltyPct] = useState('5');
@@ -168,6 +171,7 @@ export default function NftKioskStudioPanel({
   const [mintTier, setMintTier] = useState('Rare');
   const [mintTraits, setMintTraits] = useState('rarity=Rare, edition=Genesis');
   const [mintQty, setMintQty] = useState('1');
+  const [mintProjectUrl, setMintProjectUrl] = useState('');
   const [mintLock, setMintLock] = useState(true);
   const [mintRecipient, setMintRecipient] = useState('');
 
@@ -175,6 +179,7 @@ export default function NftKioskStudioPanel({
   const [launchpadMintCollId, setLaunchpadMintCollId] = useState<string | null>(null);
   const [launchpadMintName, setLaunchpadMintName] = useState('');
   const [launchpadMintDesc, setLaunchpadMintDesc] = useState('');
+  const [launchpadMintProjectUrl, setLaunchpadMintProjectUrl] = useState('');
   const [launchpadMintTier, setLaunchpadMintTier] = useState('Standard');
   const [launchpadMintTraits, setLaunchpadMintTraits] = useState('');
   const [launchpadMintQty, setLaunchpadMintQty] = useState('1');
@@ -186,6 +191,10 @@ export default function NftKioskStudioPanel({
 
   // DiceBear Studio & Custom Collection Artwork Selection
   const [artworkSelection, setArtworkSelection] = useState<NftArtworkSelection | null>(null);
+
+  // Per-collection inline website URL editor (My Launched Collections)
+  const [editingCollLinkId, setEditingCollLinkId] = useState<string | null>(null);
+  const [editingCollLinkUrl, setEditingCollLinkUrl] = useState('');
 
   // Per-NFT inline prompt drawer
   const [activeNftId, setActiveNftId] = useState<string | null>(null);
@@ -331,6 +340,8 @@ export default function NftKioskStudioPanel({
     }
     parts.push(`mutableMetadata=${collMutable}`);
     if (collDesc.trim()) parts.push(`description="${collDesc.trim()}"`);
+    const cleanCollUrl = normalizeClientProjectUrl(collProjectUrl);
+    if (cleanCollUrl) parts.push(`projectUrl="${cleanCollUrl}"`);
     const artClause = buildArtworkSpecClause();
     if (artClause) parts.push(artClause);
 
@@ -419,9 +430,9 @@ export default function NftKioskStudioPanel({
                 padding: '5px 10px',
                 fontSize: 11,
                 fontWeight: 700,
-                border: subTab === t.id ? '1px solid rgba(168,85,247,0.5)' : '1px solid transparent',
-                background: subTab === t.id ? 'rgba(168,85,247,0.2)' : 'transparent',
-                color: subTab === t.id ? '#e9d5ff' : 'rgba(255,255,255,0.58)',
+                border: subTab === t.id ? '1px solid rgba(251, 52, 1, 0.56)' : '1px solid transparent',
+                background: subTab === t.id ? 'rgba(251, 52, 1, 0.22)' : 'transparent',
+                color: subTab === t.id ? '#fff1ec' : 'rgba(255,255,255,0.58)',
                 cursor: 'pointer',
               }}
             >
@@ -439,9 +450,9 @@ export default function NftKioskStudioPanel({
               )
             }
             style={smallBtnStyle(
-              'linear-gradient(135deg, rgba(168,85,247,0.22), rgba(56,189,248,0.18))',
-              'rgba(192,132,252,0.52)',
-              '#f3e8ff'
+              'linear-gradient(135deg, rgba(251, 52, 1, 0.26), rgba(179, 35, 0, 0.24))',
+              'rgba(251, 52, 1, 0.56)',
+              '#fff1ec'
             )}
           >
             ✦ Ask AI Art Studio
@@ -479,8 +490,8 @@ export default function NftKioskStudioPanel({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
           <div
             style={{
-              background: 'rgba(168,85,247,0.08)',
-              border: '1px solid rgba(168,85,247,0.28)',
+              background: 'rgba(14, 14, 14, 0.94)',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
               borderRadius: 12,
               padding: 12,
               display: 'flex',
@@ -491,7 +502,7 @@ export default function NftKioskStudioPanel({
             }}
           >
             <div>
-              <div style={{ fontSize: 12, fontWeight: 800, color: '#f3e8ff' }}>
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#fff1ec' }}>
                 Personal Sui Kiosk {portfolio?.kiosk?.kioskId ? `(${shortHex(portfolio.kiosk.kioskId)})` : '(Auto-created on first launch/mint)'}
               </div>
               <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.65)', marginTop: 2 }}>
@@ -504,7 +515,7 @@ export default function NftKioskStudioPanel({
               <button
                 type="button"
                 onClick={() => dispatchToAgent('Inspect my Sui Kiosk, NFTs, and withdrawable royalties')}
-                style={smallBtnStyle('rgba(56,189,248,0.16)', 'rgba(56,189,248,0.42)', '#bae6fd')}
+                style={smallBtnStyle('rgba(251, 52, 1, 0.16)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
               >
                 Ask Agent to Inspect
               </button>
@@ -538,7 +549,7 @@ export default function NftKioskStudioPanel({
                 <button
                   type="button"
                   onClick={() => setSubTab('launch')}
-                  style={smallBtnStyle('rgba(168,85,247,0.16)', 'rgba(168,85,247,0.42)', '#e9d5ff')}
+                  style={smallBtnStyle('rgba(251, 52, 1, 0.16)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
                 >
                   + Launch Another
                 </button>
@@ -572,7 +583,7 @@ export default function NftKioskStudioPanel({
                           height: 34,
                           borderRadius: 7,
                           objectFit: 'cover',
-                          border: '1px solid rgba(168,85,247,0.35)',
+                          border: '1px solid rgba(251, 52, 1, 0.36)',
                         }}
                       />
                       <div style={{ minWidth: 0 }}>
@@ -584,10 +595,37 @@ export default function NftKioskStudioPanel({
                           {c.max_supply > 0 ? ` / ${c.max_supply}` : ' · Open'} · Public Mint:{' '}
                           {c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'} · Proceeds:{' '}
                           <strong style={{ color: '#6ee7b7' }}>{c.royaltyBalanceSui ?? 0} SUI</strong>
+                          {c.website && (
+                            <>
+                              {' · '}
+                              <a
+                                href={c.website}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: '#ffa88c', textDecoration: 'underline' }}
+                              >
+                                🔗 {formatProjectUrlHost(c.website) || 'Website'} ↗
+                              </a>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingCollLinkId === c.collection_id) {
+                            setEditingCollLinkId(null);
+                          } else {
+                            setEditingCollLinkId(c.collection_id);
+                            setEditingCollLinkUrl(c.website || '');
+                          }
+                        }}
+                        style={smallBtnStyle('rgba(255,255,255,0.06)', 'rgba(255,255,255,0.16)', '#e2e8f0')}
+                      >
+                        🔗 {editingCollLinkId === c.collection_id ? 'Close Link' : 'Set Link'}
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
@@ -619,6 +657,44 @@ export default function NftKioskStudioPanel({
                         </button>
                       )}
                     </div>
+                    {editingCollLinkId === c.collection_id && (
+                      <div
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          gap: 6,
+                          alignItems: 'center',
+                          paddingTop: 6,
+                          borderTop: '1px solid rgba(255,255,255,0.08)',
+                        }}
+                      >
+                        <input
+                          style={{ ...inputStyle, flex: 1 }}
+                          value={editingCollLinkUrl}
+                          onChange={(e) => setEditingCollLinkUrl(e.target.value)}
+                          placeholder="Company / DAO / Project URL (e.g. https://acme.xyz)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const normalized = normalizeClientProjectUrl(editingCollLinkUrl);
+                            if (!normalized) return;
+                            dispatchToAgent(
+                              `Update my NFT collection "${c.name}" (${c.collection_id}) website link to projectUrl="${normalized}"`
+                            );
+                            setEditingCollLinkId(null);
+                          }}
+                          disabled={!normalizeClientProjectUrl(editingCollLinkUrl)}
+                          style={{
+                            ...smallBtnStyle('#d42b00', '#d42b00', '#ffffff'),
+                            opacity: normalizeClientProjectUrl(editingCollLinkUrl) ? 1 : 0.45,
+                            cursor: normalizeClientProjectUrl(editingCollLinkUrl) ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          Save Link →
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -656,8 +732,8 @@ export default function NftKioskStudioPanel({
                             borderRadius: 11,
                             overflow: 'hidden',
                             flexShrink: 0,
-                            border: '1px solid rgba(168,85,247,0.35)',
-                            background: 'rgba(9,13,24,0.85)',
+                            border: '1px solid rgba(251, 52, 1, 0.36)',
+                            background: 'rgba(18, 10, 8, 0.88)',
                             boxShadow: '0 4px 12px rgba(0,0,0,0.35)',
                           }}
                         >
@@ -698,9 +774,9 @@ export default function NftKioskStudioPanel({
                                 fontWeight: 700,
                                 padding: '2px 7px',
                                 borderRadius: 999,
-                                background: 'rgba(59,130,246,0.14)',
-                                color: '#93c5fd',
-                                border: '1px solid rgba(59,130,246,0.34)',
+                                background: 'rgba(251, 52, 1, 0.14)',
+                                color: '#ffb9a1',
+                                border: '1px solid rgba(251, 52, 1, 0.36)',
                               }}
                             >
                               {templateLabel(kind)}
@@ -713,7 +789,7 @@ export default function NftKioskStudioPanel({
                                 href={nft.suiscanUrl || `https://suiscan.xyz/testnet/object/${nft.nft_id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ color: '#93c5fd', textDecoration: 'underline' }}
+                                style={{ color: '#ff8d69', textDecoration: 'underline' }}
                               >
                                 {shortHex(nft.nft_id)} ↗
                               </a>
@@ -729,9 +805,22 @@ export default function NftKioskStudioPanel({
                                   }
                                   target="_blank"
                                   rel="noreferrer"
-                                  style={{ color: '#c4b5fd', textDecoration: 'underline' }}
+                                  style={{ color: '#ffb9a1', textDecoration: 'underline' }}
                                 >
                                   <code>{String(nft.nft_type).split('::').slice(1).join('::')}</code> ↗
+                                </a>
+                              </span>
+                            ) : null}
+                            {nft.website && formatProjectUrlHost(nft.website) ? (
+                              <span>
+                                ·{' '}
+                                <a
+                                  href={nft.website}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#ffa88c', textDecoration: 'underline' }}
+                                >
+                                  🔗 {formatProjectUrlHost(nft.website)} ↗
                                 </a>
                               </span>
                             ) : null}
@@ -752,9 +841,9 @@ export default function NftKioskStudioPanel({
                           key={`cs-${k}`}
                           style={{
                             fontSize: 9.5,
-                            background: 'rgba(168,85,247,0.14)',
-                            border: '1px solid rgba(168,85,247,0.3)',
-                            color: '#e9d5ff',
+                            background: 'rgba(251, 52, 1, 0.14)',
+                            border: '1px solid rgba(251, 52, 1, 0.34)',
+                            color: '#ffddd1',
                             borderRadius: 6,
                             padding: '2px 6px',
                           }}
@@ -785,7 +874,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Lock my NFT "${nft.name}" (${nft.nft_id}) inside my personal Sui Kiosk`)}
-                          style={smallBtnStyle('rgba(168,85,247,0.18)', 'rgba(168,85,247,0.42)', '#e9d5ff')}
+                          style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#fff1ec')}
                         >
                           🔒 Lock in Kiosk
                         </button>
@@ -794,7 +883,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Place my NFT "${nft.name}" (${nft.nft_id}) in my personal Sui Kiosk`)}
-                          style={smallBtnStyle('rgba(56,189,248,0.14)', 'rgba(56,189,248,0.36)', '#bae6fd')}
+                          style={smallBtnStyle('rgba(255, 92, 43, 0.16)', 'rgba(255, 92, 43, 0.4)', '#ffddd1')}
                         >
                           📦 Place
                         </button>
@@ -824,7 +913,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Delist my NFT "${nft.name}" (${nft.nft_id}) from my Sui Kiosk`)}
-                          style={smallBtnStyle('rgba(245,158,11,0.16)', 'rgba(245,158,11,0.42)', '#fcd34d')}
+                          style={smallBtnStyle('rgba(179, 35, 0, 0.2)', 'rgba(251, 52, 1, 0.44)', '#ffb9a1')}
                         >
                           ✕ Delist
                         </button>
@@ -836,7 +925,7 @@ export default function NftKioskStudioPanel({
                           setActiveAction(isExpanded && activeAction === 'manipulate' ? null : 'manipulate');
                           setEditTier(nft.tier || '');
                         }}
-                        style={smallBtnStyle('rgba(59,130,246,0.16)', 'rgba(59,130,246,0.42)', '#bfdbfe')}
+                        style={smallBtnStyle('rgba(251, 52, 1, 0.16)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
                       >
                         ✨ Manipulate
                       </button>
@@ -847,7 +936,7 @@ export default function NftKioskStudioPanel({
                           setActiveAction(isExpanded && activeAction === 'domain' ? null : 'domain');
                           setDomainParam('');
                         }}
-                        style={smallBtnStyle('rgba(236,72,153,0.16)', 'rgba(236,72,153,0.42)', '#fbcfe8')}
+                        style={smallBtnStyle('rgba(220, 44, 0, 0.18)', 'rgba(251, 52, 1, 0.46)', '#ffb9a1')}
                       >
                         ⚡ Contract Action
                       </button>
@@ -913,7 +1002,7 @@ export default function NftKioskStudioPanel({
                         <input style={inputStyle} value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="Accessory Name (e.g. Plasma Blade)" />
                         <button
                           type="button"
-                          style={{ ...smallBtnStyle('rgba(59,130,246,0.22)', 'rgba(59,130,246,0.5)', '#bfdbfe'), gridColumn: '1 / -1' }}
+                          style={{ ...smallBtnStyle('rgba(251, 52, 1, 0.24)', 'rgba(251, 52, 1, 0.56)', '#fff1ec'), gridColumn: '1 / -1' }}
                           onClick={() =>
                             dispatchToAgent(
                               `Manipulate my NFT "${nft.name}" (${nft.nft_id}):${editTier ? ` set tier="${editTier}"` : ''}${
@@ -932,19 +1021,19 @@ export default function NftKioskStudioPanel({
                         {kind === 'event_ticket' && (
                           <>
                             <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute check_in_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>✅ Check In Ticket</button>
-                            <button type="button" style={smallBtnStyle('rgba(168,85,247,0.2)', 'rgba(168,85,247,0.45)', '#e9d5ff')} onClick={() => dispatchToAgent(`Execute redeem_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>🎟️ Redeem Ticket</button>
+                            <button type="button" style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#fff1ec')} onClick={() => dispatchToAgent(`Execute redeem_ticket on my ticket "${nft.name}" (${nft.nft_id})`)}>🎟️ Redeem Ticket</button>
                           </>
                         )}
                         {kind === 'membership_pass' && (
                           <>
                             <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute renew_pass on "${nft.name}" (${nft.nft_id}) for 30 more days`)}>🔄 Renew Pass (+30d)</button>
-                            <button type="button" style={smallBtnStyle('rgba(245,158,11,0.2)', 'rgba(245,158,11,0.45)', '#fcd34d')} onClick={() => dispatchToAgent(`Execute award_points (+100 points) on "${nft.name}" (${nft.nft_id})`)}>⭐ Award +100 Pts</button>
+                            <button type="button" style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#ffddd1')} onClick={() => dispatchToAgent(`Execute award_points (+100 points) on "${nft.name}" (${nft.nft_id})`)}>⭐ Award +100 Pts</button>
                           </>
                         )}
                         {kind === 'gaming_asset' && (
                           <>
                             <button type="button" style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.45)', '#6ee7b7')} onClick={() => dispatchToAgent(`Execute level_up (+1 level, +20 power) on "${nft.name}" (${nft.nft_id})`)}>⬆️ Level Up</button>
-                            <button type="button" style={smallBtnStyle('rgba(56,189,248,0.2)', 'rgba(56,189,248,0.45)', '#bae6fd')} onClick={() => dispatchToAgent(`Execute grant_xp (+250 XP) on "${nft.name}" (${nft.nft_id})`)}>✨ Grant +250 XP</button>
+                            <button type="button" style={smallBtnStyle('rgba(251, 52, 1, 0.2)', 'rgba(251, 52, 1, 0.48)', '#ffddd1')} onClick={() => dispatchToAgent(`Execute grant_xp (+250 XP) on "${nft.name}" (${nft.nft_id})`)}>✨ Grant +250 XP</button>
                           </>
                         )}
                         {kind === 'soulbound_badge' && (
@@ -958,7 +1047,7 @@ export default function NftKioskStudioPanel({
                         />
                         <button
                           type="button"
-                          style={smallBtnStyle('rgba(236,72,153,0.22)', 'rgba(236,72,153,0.5)', '#fbcfe8')}
+                          style={smallBtnStyle('rgba(251, 52, 1, 0.24)', 'rgba(251, 52, 1, 0.56)', '#fff1ec')}
                           onClick={() =>
                             dispatchToAgent(
                               `Execute emit_custom_event on "${nft.name}" (${nft.nft_id}) with eventKind="CUSTOM_EVENT" and payload="${domainParam || 'verified'}"`
@@ -981,7 +1070,7 @@ export default function NftKioskStudioPanel({
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Transfer my NFT "${nft.name}" (${nft.nft_id}) to ${transferTo.trim()}`)}
-                          style={smallBtnStyle('rgba(56,189,248,0.22)', 'rgba(56,189,248,0.5)', '#bae6fd')}
+                          style={smallBtnStyle('rgba(251, 52, 1, 0.24)', 'rgba(251, 52, 1, 0.56)', '#fff1ec')}
                         >
                           Send via Agent →
                         </button>
@@ -1023,7 +1112,7 @@ export default function NftKioskStudioPanel({
               <button
                 type="button"
                 onClick={() => setSubTab('launch')}
-                style={smallBtnStyle('rgba(168,85,247,0.2)', 'rgba(168,85,247,0.48)', '#f3e8ff')}
+                style={smallBtnStyle('rgba(251, 52, 1, 0.22)', 'rgba(251, 52, 1, 0.52)', '#fff1ec')}
               >
                 + Launch Your Collection
               </button>
@@ -1047,7 +1136,7 @@ export default function NftKioskStudioPanel({
                       style={{
                         background: 'rgba(255,255,255,0.03)',
                         border: isCustomizerOpen
-                          ? '1px solid rgba(168,85,247,0.55)'
+                          ? '1px solid rgba(251, 52, 1, 0.56)'
                           : '1px solid rgba(255,255,255,0.1)',
                         borderRadius: 12,
                         padding: 11,
@@ -1066,8 +1155,8 @@ export default function NftKioskStudioPanel({
                             borderRadius: 11,
                             overflow: 'hidden',
                             flexShrink: 0,
-                            border: '1px solid rgba(168,85,247,0.34)',
-                            background: 'rgba(9,13,24,0.85)',
+                            border: '1px solid rgba(251, 52, 1, 0.34)',
+                            background: 'rgba(18, 10, 8, 0.88)',
                           }}
                         >
                           <img
@@ -1117,7 +1206,7 @@ export default function NftKioskStudioPanel({
                             <span>{templateLabel(c.templateKind || c.template_kind)}</span>
                             <span>
                               · by{' '}
-                              <strong style={{ color: isMine ? '#c4b5fd' : '#7dd3fc' }}>
+                              <strong style={{ color: isMine ? '#ff8d69' : '#ffb9a1' }}>
                                 {isMine ? 'You' : c.creatorHandle || shortHex(c.creator_identity_id)}
                               </strong>
                             </span>
@@ -1126,9 +1215,19 @@ export default function NftKioskStudioPanel({
                                 href={c.collectionSuiscanUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ color: '#93c5fd', textDecoration: 'underline' }}
+                                style={{ color: '#ff8d69', textDecoration: 'underline' }}
                               >
                                 Suiscan ↗
+                              </a>
+                            )}
+                            {c.website && formatProjectUrlHost(c.website) && (
+                              <a
+                                href={c.website}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: '#ffa88c', textDecoration: 'underline' }}
+                              >
+                                🔗 {formatProjectUrlHost(c.website)} ↗
                               </a>
                             )}
                           </div>
@@ -1193,6 +1292,7 @@ export default function NftKioskStudioPanel({
                               setLaunchpadMintCollId(c.collection_id);
                               setLaunchpadMintName(`${c.name} #${Number(c.minted_count || 0) + 1}`);
                               setLaunchpadMintDesc(c.description || `${c.name} collectible`);
+                              setLaunchpadMintProjectUrl(c.website || '');
                               setLaunchpadMintTier('Standard');
                               setLaunchpadMintTraits('');
                               setLaunchpadMintQty('1');
@@ -1205,9 +1305,9 @@ export default function NftKioskStudioPanel({
                           }}
                           style={{
                             ...smallBtnStyle(
-                              'rgba(56,189,248,0.16)',
-                              'rgba(56,189,248,0.46)',
-                              '#bae6fd'
+                              'rgba(251, 52, 1, 0.16)',
+                              'rgba(251, 52, 1, 0.44)',
+                              '#ffddd1'
                             ),
                             whiteSpace: 'nowrap',
                           }}
@@ -1226,6 +1326,7 @@ export default function NftKioskStudioPanel({
                             setLaunchpadMintCollId(c.collection_id);
                             setLaunchpadMintName(`${c.name} #${Number(c.minted_count || 0) + 1}`);
                             setLaunchpadMintDesc(c.description || `${c.name} collectible`);
+                            setLaunchpadMintProjectUrl(c.website || '');
                             setLaunchpadMintTier('Standard');
                             setLaunchpadMintTraits('');
                             setLaunchpadMintQty('1');
@@ -1236,9 +1337,9 @@ export default function NftKioskStudioPanel({
                           }}
                           style={{
                             ...smallBtnStyle(
-                              canMint ? 'rgba(168,85,247,0.22)' : 'rgba(255,255,255,0.04)',
-                              canMint ? 'rgba(168,85,247,0.52)' : 'rgba(255,255,255,0.1)',
-                              canMint ? '#f3e8ff' : '#64748b'
+                              canMint ? 'rgba(251, 52, 1, 0.24)' : 'rgba(255,255,255,0.04)',
+                              canMint ? 'rgba(251, 52, 1, 0.56)' : 'rgba(255,255,255,0.1)',
+                              canMint ? '#fff1ec' : '#64748b'
                             ),
                             opacity: canMint ? 1 : 0.6,
                             cursor: canMint ? 'pointer' : 'not-allowed',
@@ -1263,10 +1364,10 @@ export default function NftKioskStudioPanel({
                             flexDirection: 'column',
                             gap: 8,
                             paddingTop: 8,
-                            borderTop: '1px solid rgba(168,85,247,0.28)',
+                            borderTop: '1px solid rgba(251, 52, 1, 0.32)',
                           }}
                         >
-                          <div style={{ fontSize: 11, fontWeight: 800, color: '#e9d5ff' }}>
+                          <div style={{ fontSize: 11, fontWeight: 800, color: '#ffddd1' }}>
                             Customize your NFT from &ldquo;{c.name}&rdquo;
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
@@ -1301,6 +1402,12 @@ export default function NftKioskStudioPanel({
                             onChange={(e) => setLaunchpadMintDesc(e.target.value)}
                             placeholder="Custom NFT Description"
                           />
+                          <input
+                            style={inputStyle}
+                            value={launchpadMintProjectUrl}
+                            onChange={(e) => setLaunchpadMintProjectUrl(e.target.value)}
+                            placeholder="Project / Organization Website URL (optional — e.g. https://yourproject.xyz)"
+                          />
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: 10.5, fontWeight: 700, color: '#cbd5e1' }}>Artwork:</span>
@@ -1311,9 +1418,9 @@ export default function NftKioskStudioPanel({
                                 setLaunchpadArtworkSelection(null);
                               }}
                               style={smallBtnStyle(
-                                launchpadCustomArtMode === 'collection' ? 'rgba(168,85,247,0.26)' : 'rgba(255,255,255,0.05)',
-                                launchpadCustomArtMode === 'collection' ? 'rgba(168,85,247,0.55)' : 'rgba(255,255,255,0.12)',
-                                launchpadCustomArtMode === 'collection' ? '#f3e8ff' : '#cbd5e1'
+                                launchpadCustomArtMode === 'collection' ? 'rgba(251, 52, 1, 0.26)' : 'rgba(255,255,255,0.05)',
+                                launchpadCustomArtMode === 'collection' ? 'rgba(251, 52, 1, 0.56)' : 'rgba(255,255,255,0.12)',
+                                launchpadCustomArtMode === 'collection' ? '#fff1ec' : '#cbd5e1'
                               )}
                             >
                               Use Collection Style
@@ -1325,13 +1432,13 @@ export default function NftKioskStudioPanel({
                                 style={smallBtnStyle(
                                   launchpadCollectionUnitPicks.filter(Boolean).length > 0
                                     ? 'rgba(16,185,129,0.24)'
-                                    : 'rgba(56,189,248,0.18)',
+                                    : 'rgba(251, 52, 1, 0.18)',
                                   launchpadCollectionUnitPicks.filter(Boolean).length > 0
                                     ? 'rgba(52,211,153,0.55)'
-                                    : 'rgba(56,189,248,0.5)',
+                                    : 'rgba(251, 52, 1, 0.5)',
                                   launchpadCollectionUnitPicks.filter(Boolean).length > 0
                                     ? '#a7f3d0'
-                                    : '#bae6fd'
+                                    : '#ffddd1'
                                 )}
                               >
                                 👁{' '}
@@ -1344,9 +1451,9 @@ export default function NftKioskStudioPanel({
                               type="button"
                               onClick={() => setLaunchpadCustomArtMode('custom')}
                               style={smallBtnStyle(
-                                launchpadCustomArtMode === 'custom' ? 'rgba(56,189,248,0.24)' : 'rgba(255,255,255,0.05)',
-                                launchpadCustomArtMode === 'custom' ? 'rgba(56,189,248,0.52)' : 'rgba(255,255,255,0.12)',
-                                launchpadCustomArtMode === 'custom' ? '#bae6fd' : '#cbd5e1'
+                                launchpadCustomArtMode === 'custom' ? 'rgba(251, 52, 1, 0.26)' : 'rgba(255,255,255,0.05)',
+                                launchpadCustomArtMode === 'custom' ? 'rgba(251, 52, 1, 0.56)' : 'rgba(255,255,255,0.12)',
+                                launchpadCustomArtMode === 'custom' ? '#fff1ec' : '#cbd5e1'
                               )}
                             >
                               ✦ Customize My Artwork / Upload
@@ -1413,6 +1520,10 @@ export default function NftKioskStudioPanel({
                                 const descClause = launchpadMintDesc.trim()
                                   ? `, description="${launchpadMintDesc.trim()}"`
                                   : '';
+                                const cleanLaunchpadUrl = normalizeClientProjectUrl(launchpadMintProjectUrl);
+                                const urlClause = cleanLaunchpadUrl
+                                  ? `, projectUrl="${cleanLaunchpadUrl}"`
+                                  : '';
                                 const traitClause = launchpadMintTraits.trim()
                                   ? `, traits (${launchpadMintTraits.trim()})`
                                   : '';
@@ -1423,7 +1534,7 @@ export default function NftKioskStudioPanel({
                                       ? 'locked directly in my Sui Kiosk'
                                       : 'placed in my Sui Kiosk';
                                 dispatchToAgent(
-                                  `Mint ${qtyNum} NFT "${launchpadMintName.trim() || c.name}" from collection "${c.name}" (${c.collection_id}) with tier="${launchpadMintTier.trim() || 'Standard'}"${descClause}${traitClause}${
+                                  `Mint ${qtyNum} NFT "${launchpadMintName.trim() || c.name}" from collection "${c.name}" (${c.collection_id}) with tier="${launchpadMintTier.trim() || 'Standard'}"${descClause}${urlClause}${traitClause}${
                                     artClause ? `, ${artClause}` : ''
                                   }, ${custodyClause}`
                                 );
@@ -1473,8 +1584,8 @@ export default function NftKioskStudioPanel({
                         aspectRatio: '1 / 1',
                         borderRadius: 10,
                         overflow: 'hidden',
-                        border: '1px solid rgba(168,85,247,0.28)',
-                        background: 'rgba(9,13,24,0.85)',
+                        border: '1px solid rgba(251, 52, 1, 0.3)',
+                        background: 'rgba(18, 10, 8, 0.88)',
                       }}
                     >
                       <img
@@ -1500,9 +1611,9 @@ export default function NftKioskStudioPanel({
                           fontWeight: 700,
                           padding: '2px 7px',
                           borderRadius: 999,
-                          background: 'rgba(9,13,24,0.82)',
-                          border: '1px solid rgba(56,189,248,0.4)',
-                          color: '#bae6fd',
+                          background: 'rgba(33, 6, 0, 0.84)',
+                          border: '1px solid rgba(251, 52, 1, 0.45)',
+                          color: '#ffddd1',
                           backdropFilter: 'blur(6px)',
                         }}
                       >
@@ -1576,11 +1687,11 @@ export default function NftKioskStudioPanel({
                       padding: '8px 9px',
                       borderRadius: 9,
                       cursor: 'pointer',
-                      background: selected ? 'rgba(168,85,247,0.22)' : 'rgba(255,255,255,0.03)',
-                      border: selected ? '1px solid rgba(168,85,247,0.6)' : '1px solid rgba(255,255,255,0.1)',
+                      background: selected ? 'rgba(251, 52, 1, 0.22)' : 'rgba(255,255,255,0.03)',
+                      border: selected ? '1px solid rgba(251, 52, 1, 0.6)' : '1px solid rgba(255,255,255,0.1)',
                     }}
                   >
-                    <div style={{ fontSize: 11, fontWeight: 800, color: selected ? '#f3e8ff' : '#e2e8f0' }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: selected ? '#fff1ec' : '#e2e8f0' }}>
                       {templateLabel(tpl.kind)}
                     </div>
                     <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.55)', marginTop: 2 }}>
@@ -1689,6 +1800,12 @@ export default function NftKioskStudioPanel({
             )}
 
             <input style={inputStyle} value={collDesc} onChange={(e) => setCollDesc(e.target.value)} placeholder="Description (optional)" />
+            <input
+              style={inputStyle}
+              value={collProjectUrl}
+              onChange={(e) => setCollProjectUrl(e.target.value)}
+              placeholder="Company / Startup / DAO / Project Website URL (optional — e.g. https://acme.xyz, defaults to iWallet)"
+            />
 
             <div style={{ display: 'flex', gap: 12, fontSize: 10.5, color: '#cbd5e1', flexWrap: 'wrap' }}>
               {!isSoulboundSelected && (
@@ -1709,7 +1826,7 @@ export default function NftKioskStudioPanel({
                 onClick={() =>
                   dispatchToAgent(`Preview and dry-run compile this Move 2024 NFT contract: ${buildContractSpecText()}`)
                 }
-                style={smallBtnStyle('rgba(56,189,248,0.16)', 'rgba(56,189,248,0.45)', '#bae6fd')}
+                style={smallBtnStyle('rgba(251, 52, 1, 0.16)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
               >
                 🔍 Preview Move Contract (MCP)
               </button>
@@ -1718,7 +1835,7 @@ export default function NftKioskStudioPanel({
                 onClick={() =>
                   dispatchToAgent(`Launch this Move 2024 NFT collection contract on Sui: ${buildContractSpecText()}`)
                 }
-                style={smallBtnStyle('rgba(168,85,247,0.24)', 'rgba(168,85,247,0.55)', '#f3e8ff')}
+                style={smallBtnStyle('#1c0600', 'rgba(251, 52, 1, 0.45)', '#ffefe9')}
               >
                 🚀 Launch Contract via Agent (MCP)
               </button>
@@ -1753,7 +1870,7 @@ export default function NftKioskStudioPanel({
                 3. Mint NFTs via Agent (MCP)
               </div>
               {artworkSelection && (
-                <span style={{ fontSize: 10, color: '#c4b5fd', fontFamily: 'monospace' }}>
+                <span style={{ fontSize: 10, color: '#ff8d69', fontFamily: 'monospace' }}>
                   {artworkSelection.mode === 'upload' && artworkSelection.uploadedAssets.length > 0
                     ? `⬆ ${artworkSelection.uploadedAssets.length} custom image(s) linked${
                         artworkSelection.selectedCustomImageUrls?.length
@@ -1824,6 +1941,12 @@ export default function NftKioskStudioPanel({
               <input style={inputStyle} value={mintDescription} onChange={(e) => setMintDescription(e.target.value)} placeholder="Custom Description (optional)" />
             </div>
             <input style={inputStyle} value={mintTraits} onChange={(e) => setMintTraits(e.target.value)} placeholder="Custom Traits (key=value, key2=value2)" />
+            <input
+              style={inputStyle}
+              value={mintProjectUrl}
+              onChange={(e) => setMintProjectUrl(e.target.value)}
+              placeholder="Optional Project / Organization Website URL (e.g. https://yourproject.xyz)"
+            />
             <input style={inputStyle} value={mintRecipient} onChange={(e) => setMintRecipient(e.target.value)} placeholder="Optional recipient @user / .iwallet.sui / 0x..." />
             <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: '#cbd5e1' }}>
               <input type="checkbox" checked={mintLock} onChange={(e) => setMintLock(e.target.checked)} />
@@ -1834,10 +1957,12 @@ export default function NftKioskStudioPanel({
               onClick={() => {
                 const artClause = buildArtworkSpecClause();
                 const descClause = mintDescription.trim() ? `, description="${mintDescription.trim()}"` : '';
+                const cleanMintUrl = normalizeClientProjectUrl(mintProjectUrl || collProjectUrl);
+                const urlClause = cleanMintUrl ? `, projectUrl="${cleanMintUrl}"` : '';
                 dispatchToAgent(
                   `Mint ${mintQty || 1} NFT "${mintName.trim() || 'Genesis Edition'}"${
                     mintCollectionRef.trim() ? ` from collection "${mintCollectionRef.trim()}"` : ''
-                  } with tier="${mintTier}"${descClause}, traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
+                  } with tier="${mintTier}"${descClause}${urlClause}, traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
                     mintRecipient.trim()
                       ? `sent to ${mintRecipient.trim()}`
                       : mintLock

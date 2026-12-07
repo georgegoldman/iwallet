@@ -294,6 +294,8 @@ export interface NftArtworkSelection {
   mode: 'dicebear' | 'upload';
   collectionName?: string;
   templateKind?: NftTemplateKindClient;
+  /** Optional custom company, startup, DAO, or project website URL stamped in Sui Display V2. */
+  projectUrl?: string;
   dicebearStyle: DiceBearStyleSlug;
   dicebearCategory: DiceBearCategoryId;
   dicebearSeedPrefix: string;
@@ -317,6 +319,7 @@ export interface SelectedNftArtworkClient {
   mode: 'dicebear' | 'upload';
   collectionName?: string | null;
   templateKind?: string | null;
+  projectUrl?: string | null;
   dicebearStyle?: string | null;
   dicebearCategory?: string | null;
   dicebearSeedPrefix?: string | null;
@@ -337,8 +340,19 @@ export interface NftArtStudioPayloadClient {
   studioId: string;
   dicebearVersion?: string;
   mode: 'dicebear' | 'upload';
+  intent?: 'launch' | 'mint';
+  lockedCollectionStyle?: boolean;
+  lockedCollectionName?: string;
+  startEdition?: number;
+  backgroundColor?: string;
+  expressionPreset?: ExpressionAnimationPresetId;
+  expressionMotion?: ExpressionMotionMode;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
+  customImageUrls?: string[];
   templateKind: NftTemplateKindClient;
   collectionName?: string;
+  projectUrl?: string;
   seedPrefix: string;
   quantity: number;
   format: DiceBearFormat;
@@ -753,6 +767,55 @@ export function resolveDiceBearDisplayUrl(rawUrl?: string | null): string {
     return `${resolveDiceBearPreviewBaseUrl()}/${rest}`;
   }
   return clean;
+}
+
+export function normalizeClientProjectUrl(raw?: string | null): string {
+  let clean = String(raw || '').trim();
+  if (!clean || clean.length > 300) return '';
+  if (/^(?:javascript|data|vbscript|file|blob):/i.test(clean)) return '';
+  if (!/^https?:\/\//i.test(clean)) {
+    if (
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{2,5})?(?:\/[^\s]*)?$/i.test(
+        clean
+      )
+    ) {
+      clean = `https://${clean}`;
+    } else {
+      return '';
+    }
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === 'iwallet.sui' ||
+      !host.includes('.')
+    ) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function formatProjectUrlHost(raw?: string | null): string {
+  const clean = normalizeClientProjectUrl(raw);
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.replace(/^www\./i, '');
+    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/$/, '') : '';
+    const label = `${host}${path}`;
+    return label.length > 32 ? `${label.slice(0, 31)}…` : label;
+  } catch {
+    return '';
+  }
 }
 
 export function getFallbackNftArtworkUrl(name?: string, templateKind?: string): string {

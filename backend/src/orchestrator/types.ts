@@ -11,6 +11,7 @@ import type { AgentProgressEvent, MarketResearchReport } from '../market-researc
 import type { ExecutionReceipt, ToolExecutionStep } from '../agent/receipts.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
+import type { A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import type { RouteDecision } from '../agents/wallet/route-planner.js';
 
 export type OrchestratorMode = 'off' | 'shadow' | 'on';
@@ -112,6 +113,7 @@ export interface TaskResult {
   receipts?: ExecutionReceipt[];
   charts?: EChartsLineChartSpec[];
   nftArtStudio?: NftArtStudioPayload | null;
+  a2uiSurfaces?: A2UISurfaceEnvelope[];
   pendingConfirmation?: PendingConfirmationState | null;
   pendingZkIntents?: any[];
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
@@ -217,6 +219,7 @@ export interface OrchestratorRunOutcome {
   receipts: ExecutionReceipt[];
   charts: EChartsLineChartSpec[];
   nftArtStudio?: NftArtStudioPayload | null;
+  a2uiSurfaces?: A2UISurfaceEnvelope[];
   pendingConfirmation: PendingConfirmationState | null;
   pendingZkIntents: any[];
   pendingOwnerSend: AgentTurnResult['pendingOwnerSend'];

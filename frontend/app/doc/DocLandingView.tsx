@@ -104,7 +104,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           opacity: 0.04;
           background-image: radial-gradient(rgba(255, 255, 255, 0.7) 0.55px, transparent 0.55px);
           background-size: 3px 3px;
-          z-index: 1;
+          z-index: 15;
         }
         .doc-preloader {
           position: fixed;
@@ -133,8 +133,8 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           font-variant-numeric: tabular-nums;
           font-size: 13px;
           font-weight: 500;
-          color: #ffffff;
-          text-shadow: 0 0 10px rgba(255, 255, 255, 0.36);
+          color: var(--iw-brand-400, #ff5c2b);
+          text-shadow: 0 0 12px rgba(251, 52, 1, 0.45);
           transition: margin-left 210ms cubic-bezier(0.2, 0.6, 0.15, 1), opacity 240ms ease;
         }
         .doc-container {
@@ -144,19 +144,35 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           margin: 0 auto;
           padding: 0 28px;
         }
-        .doc-topbar {
-          position: absolute;
+        .doc-topbar-wrap {
+          position: fixed;
           top: 0;
-          left: 50%;
-          transform: translateX(-50%);
+          left: 0;
+          right: 0;
+          z-index: 40;
+          background: rgba(10, 10, 10, 0);
+          border-bottom: 1px solid rgba(255, 255, 255, 0);
+          transition: background 0.32s ease, border-color 0.32s ease, backdrop-filter 0.32s ease;
+          pointer-events: none;
+        }
+        .doc-topbar-wrap[data-scrolled="true"] {
+          background: rgba(10, 10, 10, 0.78);
+          backdrop-filter: blur(12px);
+          -webkit-backdrop-filter: blur(12px);
+          border-bottom-color: rgba(255, 255, 255, 0.07);
+        }
+        .doc-topbar {
           width: 100%;
-          z-index: 5;
           max-width: 1060px;
-          padding: 20px 28px 0;
+          margin: 0 auto;
+          padding: 14px 28px;
           display: flex;
           align-items: center;
           justify-content: space-between;
           gap: 16px;
+        }
+        .doc-topbar a {
+          pointer-events: auto;
         }
         .doc-brand {
           display: inline-flex;
@@ -187,7 +203,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           transition: color 0.16s ease;
         }
         .doc-back-link:hover {
-          color: #ffffff;
+          color: var(--iw-brand-400, #ff5c2b);
         }
         .doc-auth-actions {
           display: inline-flex;
@@ -201,46 +217,198 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           min-height: 32px;
           padding: 6px 14px;
           border-radius: 2px;
-          background: #ffffff;
-          color: #0a0a0a;
+          background: var(--iw-p400, #d42b00);
+          border: 1px solid var(--iw-p400, #d42b00);
+          color: #ffffff;
           text-decoration: none;
           font-size: 12px;
           font-weight: 500;
           letter-spacing: -0.01em;
           white-space: nowrap;
-          transition: background 0.16s ease, transform 0.16s ease;
+          transition: background 0.15s ease, border-color 0.15s ease;
         }
         .doc-signup-cta:hover {
-          background: #e5e5e5;
-          transform: translateY(-1px);
+          background: var(--iw-p300, #fb3401);
+          border-color: var(--iw-p300, #fb3401);
+        }
+        .doc-signup-cta:active {
+          background: var(--iw-p500, #9e2000);
+          border-color: var(--iw-p500, #9e2000);
+        }
+        .doc-scroll-progress {
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 1.5px;
+          z-index: 60;
+          pointer-events: none;
+          background: rgba(255, 255, 255, 0.04);
+          opacity: 0;
+          transition: opacity 0.35s ease;
+        }
+        .doc-scroll-progress[data-visible="true"] {
+          opacity: 1;
+        }
+        .doc-scroll-progress-bar {
+          width: 100%;
+          height: 100%;
+          background: var(--iw-p300, #fb3401);
+          transform-origin: left center;
+          transform: scaleX(0);
+          will-change: transform;
+        }
+        .doc-opening-stage {
+          position: fixed;
+          inset: 0;
+          z-index: 1;
+          width: 100%;
+          height: 100vh;
+          height: 100svh;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          box-sizing: border-box;
+          overflow: hidden;
+        }
+        .doc-opening-canvas {
+          width: 100%;
+          transform-origin: center center;
+          will-change: transform, opacity, filter;
+        }
+        .doc-opening-spacer {
+          position: relative;
+          z-index: 2;
+          height: 100vh;
+          height: 100svh;
+          width: 100%;
+          pointer-events: none;
+        }
+        .doc-curtain-sheet {
+          position: relative;
+          z-index: 5;
+          background: linear-gradient(
+            180deg,
+            rgba(10, 10, 10, 0) 0%,
+            rgba(10, 10, 10, 0.18) 170px,
+            rgba(10, 10, 10, 0.34) 480px,
+            rgba(10, 10, 10, 0.44) 100%
+          );
+        }
+        .doc-scroll-cue {
+          position: absolute;
+          bottom: 24px;
+          left: 50%;
+          transform: translate3d(-50%, 0, 0);
+          display: inline-flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 10px;
+          background: transparent;
+          border: none;
+          padding: 8px 14px;
+          cursor: pointer;
+          pointer-events: auto;
+          color: #5a5a5a;
+          font-size: 9.5px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          letter-spacing: 0.18em;
+          text-transform: uppercase;
+          transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), color 0.2s ease;
+          z-index: 10;
+        }
+        .doc-scroll-cue:hover {
+          color: var(--iw-p100, #ffa88c);
+        }
+        .doc-scroll-cue[data-hidden="true"] {
+          opacity: 0;
+          transform: translate3d(-50%, 8px, 0);
+          pointer-events: none;
+        }
+        .doc-scroll-cue-track {
+          position: relative;
+          width: 1px;
+          height: 30px;
+          background: rgba(255, 255, 255, 0.12);
+          overflow: hidden;
+        }
+        .doc-scroll-cue-tick {
+          position: absolute;
+          top: -12px;
+          left: 0;
+          width: 1px;
+          height: 12px;
+          background: var(--iw-p300, #fb3401);
+          animation: docScrollTick 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
+        @keyframes docScrollTick {
+          0% {
+            transform: translate3d(0, 0, 0);
+            opacity: 0;
+          }
+          20% {
+            opacity: 1;
+          }
+          80% {
+            opacity: 0.9;
+          }
+          100% {
+            transform: translate3d(0, 44px, 0);
+            opacity: 0;
+          }
         }
         .doc-hero-split {
+          position: relative;
           display: flex;
           align-items: flex-end;
           justify-content: space-between;
           gap: 32px;
-          margin-top: -44px;
+          margin-top: 0;
+          padding-top: clamp(82px, 11.5vh, 122px);
           padding-bottom: 64px;
+          scroll-margin-top: 0;
+        }
+        .doc-hero-copy {
+          display: flex;
+          flex-direction: column;
+          max-width: 600px;
         }
         .doc-hero-headline {
           margin: 0;
-          font-size: clamp(27px, 3.65vw, 44px);
+          font-size: clamp(28px, 3.85vw, 46px);
           font-weight: 400;
           line-height: 1.16;
-          letter-spacing: -0.025em;
-          color: #6b6b6b;
-          max-width: 580px;
+          letter-spacing: -0.026em;
+          color: #848484;
+          max-width: 600px;
+          perspective: 900px;
+          text-shadow: 0 2px 20px rgba(0, 0, 0, 0.88);
         }
         .doc-hero-headline strong {
           font-weight: 400;
-          color: #f5f5f5;
+          color: #ffffff;
+          transition: color 0.95s cubic-bezier(0.16, 1, 0.3, 1) 200ms;
+        }
+        .doc-hero-line {
+          display: block;
+          overflow: hidden;
+          padding-bottom: 0.08em;
+          margin-bottom: -0.08em;
+        }
+        .doc-hero-line-inner {
+          display: block;
+        }
+        .doc-hero-cta-wrap {
+          flex-shrink: 0;
         }
         .doc-primary-cta {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          background: #ffffff;
-          color: #0a0a0a;
+          background: var(--iw-p400, #d42b00);
+          border: 1px solid var(--iw-p400, #d42b00);
+          color: #ffffff;
           text-decoration: none;
           font-size: 12.5px;
           font-weight: 500;
@@ -250,11 +418,15 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           border-radius: 2px;
           white-space: nowrap;
           flex-shrink: 0;
-          transition: background 0.16s ease, transform 0.16s ease;
+          transition: background 0.15s ease, border-color 0.15s ease;
         }
         .doc-primary-cta:hover {
-          background: #e5e5e5;
-          transform: translateY(-1px);
+          background: var(--iw-p300, #fb3401);
+          border-color: var(--iw-p300, #fb3401);
+        }
+        .doc-primary-cta:active {
+          background: var(--iw-p500, #9e2000);
+          border-color: var(--iw-p500, #9e2000);
         }
         .doc-matrix {
           display: grid;
@@ -263,12 +435,23 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           padding-bottom: 56px;
         }
         .doc-matrix-heading {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
           margin: 0 0 14px;
           font-size: 10.5px;
           font-weight: 500;
           letter-spacing: 0.11em;
           text-transform: uppercase;
-          color: #5a5a5a;
+          color: #6a6a6a;
+        }
+        .doc-matrix-heading::before {
+          content: '';
+          width: 0;
+          height: 1px;
+          background: var(--iw-p300, #fb3401);
+          opacity: 0;
+          transition: width 0.65s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--reveal-delay, 0ms) + 180ms), opacity 0.45s ease calc(var(--reveal-delay, 0ms) + 180ms);
         }
         .doc-matrix-list {
           list-style: none;
@@ -290,11 +473,11 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           transition: color 0.16s ease;
         }
         .doc-matrix-link:hover {
-          color: #ffffff;
+          color: var(--iw-brand-400, #ff5c2b);
         }
         .doc-hairline-footer {
           border-top: 1px solid #1d1d1d;
-          padding: 20px 0 44px;
+          padding: 14px 0;
           display: flex;
           align-items: center;
           justify-content: space-between;
@@ -311,7 +494,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           transition: color 0.15s ease;
         }
         .doc-hairline-footer a:hover {
-          color: #ffffff;
+          color: var(--iw-brand-400, #ff5c2b);
         }
         .doc-sticky-nav {
           position: sticky;
@@ -359,30 +542,56 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           transition: color 0.15s ease;
         }
         .doc-sticky-links a:hover {
-          color: #ffffff;
+          color: var(--iw-brand-400, #ff5c2b);
         }
         .doc-sticky-launch {
           display: inline-flex;
           align-items: center;
           min-height: 36px;
-          color: #e5e5e5;
+          color: var(--iw-brand-400, #ff5c2b);
           text-decoration: none;
           font-size: 11.5px;
           white-space: nowrap;
           flex-shrink: 0;
+          transition: color 0.15s ease;
         }
         .doc-sticky-launch:hover {
-          color: #ffffff;
+          color: var(--iw-brand-300, #ff8d69);
         }
         .doc-manual {
-          padding-top: 24px;
-          padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+          padding-top: 0;
+          padding-bottom: 56px;
           display: flex;
           flex-direction: column;
           gap: 72px;
         }
+        .doc-bottom-footer {
+          border-top: 1px solid #1d1d1d;
+          padding: 18px 0 calc(36px + env(safe-area-inset-bottom, 0px));
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 16px;
+          font-size: 10.5px;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: #4f4f4f;
+        }
+        .doc-bottom-footer a {
+          color: #7c7c7c;
+          text-decoration: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          white-space: nowrap;
+          transition: color 0.15s ease;
+        }
+        .doc-bottom-footer a:hover {
+          color: var(--iw-brand-400, #ff5c2b);
+        }
         .doc-section {
-          scroll-margin-top: 72px;
+          position: relative;
+          scroll-margin-top: 84px;
           display: grid;
           grid-template-columns: 230px minmax(0, 1fr);
           gap: 40px;
@@ -393,13 +602,35 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           display: flex;
           flex-direction: column;
           gap: 8px;
+          position: sticky;
+          top: 84px;
+          align-self: start;
         }
         .doc-section-kicker {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
           font-size: 10.5px;
           font-weight: 500;
           letter-spacing: 0.11em;
           text-transform: uppercase;
-          color: #5a5a5a;
+          color: #6e6e6e;
+          transition: color 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .doc-section-kicker::before {
+          content: '';
+          width: 0;
+          height: 1px;
+          background: var(--iw-p300, #fb3401);
+          transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease;
+          opacity: 0;
+        }
+        .doc-section[data-active="true"] .doc-section-kicker {
+          color: var(--iw-p200, #ff6d42);
+        }
+        .doc-section[data-active="true"] .doc-section-kicker::before {
+          width: 14px;
+          opacity: 1;
         }
         .doc-section-title {
           margin: 0;
@@ -408,15 +639,17 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           letter-spacing: -0.02em;
           line-height: 1.28;
           color: #f5f5f5;
+          text-shadow: 0 2px 16px rgba(0, 0, 0, 0.85);
         }
         .doc-section-body {
           display: flex;
           flex-direction: column;
           gap: 20px;
-          color: #a3a3a3;
+          color: #b5b5b5;
           font-size: 14.5px;
           line-height: 1.72;
           min-width: 0;
+          text-shadow: 0 1px 12px rgba(0, 0, 0, 0.82);
         }
         .doc-section-body p {
           margin: 0;
@@ -450,7 +683,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         .doc-step-num {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
           font-size: 12px;
-          color: #666666;
+          color: var(--iw-brand-400, #ff5c2b);
           padding-top: 2px;
         }
         .doc-step-title {
@@ -477,12 +710,21 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           padding: 16px 0;
           border-bottom: 1px solid #171717;
           align-items: baseline;
+          transition: border-color 0.25s ease, padding-left 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .doc-prompt-row:hover {
+          border-bottom-color: rgba(251, 52, 1, 0.28);
+          padding-left: 6px;
         }
         .doc-prompt-cmd {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
           font-size: 12.5px;
           color: #f5f5f5;
           overflow-wrap: anywhere;
+          transition: color 0.2s ease;
+        }
+        .doc-prompt-row:hover .doc-prompt-cmd {
+          color: var(--iw-p50, #ffefe9);
         }
         .doc-prompt-outcome {
           font-size: 13.5px;
@@ -490,14 +732,14 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           line-height: 1.58;
         }
         .doc-callout {
-          border-left: 2px solid #525252;
+          border-left: 2px solid var(--iw-p300, #fb3401);
           padding: 4px 0 4px 18px;
           color: #b5b5b5;
           font-size: 13.5px;
           line-height: 1.65;
         }
         .doc-callout-warn {
-          border-left-color: #d97706;
+          border-left-color: var(--iw-p200, #ff6d42);
         }
         .doc-callout-safe {
           border-left-color: #10b981;
@@ -508,10 +750,17 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           gap: 16px;
         }
         .doc-panel {
-          border: 1px solid #1f1f1f;
-          background: #0e0e0e;
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          background: rgba(14, 14, 14, 0.78);
+          backdrop-filter: blur(8px);
+          -webkit-backdrop-filter: blur(8px);
           padding: 18px 20px;
           border-radius: 2px;
+          transition: border-color 0.28s ease, background 0.28s ease;
+        }
+        .doc-panel:hover {
+          border-color: rgba(251, 52, 1, 0.3);
+          background: rgba(18, 18, 18, 0.86);
         }
         .doc-panel-label {
           font-size: 10.5px;
@@ -566,13 +815,223 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         }
         .doc-faq-item[open] .doc-faq-plus {
           transform: rotate(45deg);
-          color: #ffffff;
+          color: var(--iw-brand-500, #fb3401);
         }
         .doc-faq-item p {
           margin: 4px 0 14px;
           font-size: 13.5px;
           color: #8f8f8f;
           line-height: 1.65;
+        }
+
+        /* Mature, minimalist optical focus-pull scroll choreography (SSR stays 100% visible) */
+        [data-doc-scroll-ready="true"] .doc-hero-split::before {
+          content: '';
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 1px;
+          background: linear-gradient(90deg, rgba(251, 52, 1, 0.62) 0%, rgba(255, 109, 66, 0.2) 16%, rgba(255, 255, 255, 0.08) 42%, rgba(255, 255, 255, 0) 100%);
+          transform-origin: left center;
+          transform: scaleX(0);
+          opacity: 0;
+          transition:
+            transform 1.1s cubic-bezier(0.16, 1, 0.3, 1),
+            opacity 0.65s ease;
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"]::before {
+          transform: scaleX(1);
+          opacity: 1;
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-line-inner {
+          opacity: 0;
+          filter: blur(9px);
+          letter-spacing: 0.008em;
+          transform: translate3d(0, 118%, 0) rotateX(11deg) scale(1.015);
+          transform-origin: left bottom;
+          transition:
+            opacity 0.9s cubic-bezier(0.16, 1, 0.3, 1) var(--line-delay, 0ms),
+            filter 0.94s cubic-bezier(0.16, 1, 0.3, 1) var(--line-delay, 0ms),
+            letter-spacing 1.08s cubic-bezier(0.16, 1, 0.3, 1) var(--line-delay, 0ms),
+            transform 1.08s cubic-bezier(0.16, 1, 0.3, 1) var(--line-delay, 0ms);
+          will-change: transform, opacity, filter;
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-headline strong {
+          color: #848484;
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"] .doc-hero-line-inner {
+          opacity: 1;
+          filter: none;
+          letter-spacing: -0.026em;
+          transform: translate3d(0, 0, 0) rotateX(0deg) scale(1);
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"] .doc-hero-headline strong {
+          color: #ffffff;
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-cta-wrap {
+          opacity: 0;
+          clip-path: inset(0 100% 0 0);
+          transform: translate3d(-12px, 0, 0);
+          transition:
+            opacity 0.72s cubic-bezier(0.16, 1, 0.3, 1) 310ms,
+            clip-path 0.88s cubic-bezier(0.16, 1, 0.3, 1) 310ms,
+            transform 0.88s cubic-bezier(0.16, 1, 0.3, 1) 310ms;
+          will-change: transform, opacity, clip-path;
+        }
+        [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"] .doc-hero-cta-wrap {
+          opacity: 1;
+          clip-path: inset(0 0 0 0);
+          transform: translate3d(0, 0, 0);
+        }
+        [data-doc-scroll-ready="true"] .doc-matrix-col[data-in-view="true"] .doc-matrix-heading::before {
+          width: 10px;
+          opacity: 0.9;
+        }
+        [data-doc-scroll-ready="true"] .doc-section {
+          border-top-color: transparent;
+        }
+        [data-doc-scroll-ready="true"] .doc-section::before {
+          content: '';
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 1px;
+          background: linear-gradient(90deg, rgba(251, 52, 1, 0.55) 0%, rgba(255, 109, 66, 0.22) 12%, #222222 28%, #1a1a1a 100%);
+          transform-origin: left center;
+          transform: scaleX(0);
+          opacity: 0.35;
+          transition:
+            transform 0.98s cubic-bezier(0.16, 1, 0.3, 1),
+            opacity 0.65s ease;
+        }
+        [data-doc-scroll-ready="true"] .doc-section[data-in-view="true"]::before {
+          transform: scaleX(1);
+          opacity: 1;
+        }
+        [data-doc-scroll-ready="true"] .doc-matrix-col,
+        [data-doc-scroll-ready="true"] .doc-section-rail {
+          opacity: 0;
+          filter: blur(7px);
+          transform: translate3d(0, 26px, 0);
+          transition:
+            opacity 0.82s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            filter 0.86s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            transform 0.92s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms);
+          will-change: opacity, transform, filter;
+        }
+        [data-doc-scroll-ready="true"] .doc-matrix-col[data-in-view="true"],
+        [data-doc-scroll-ready="true"] .doc-section-rail[data-in-view="true"] {
+          opacity: 1;
+          filter: none;
+          transform: translate3d(0, 0, 0);
+        }
+        [data-doc-scroll-ready="true"] .doc-panel {
+          opacity: 0;
+          clip-path: inset(0 0 16% 0);
+          transform: translate3d(0, 26px, 0) scale(0.985);
+          transition:
+            opacity 0.78s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            clip-path 0.88s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            transform 0.88s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            border-color 0.28s ease,
+            background 0.28s ease;
+          will-change: opacity, transform, clip-path;
+        }
+        [data-doc-scroll-ready="true"] .doc-panel[data-in-view="true"] {
+          opacity: 1;
+          clip-path: inset(0 0 0 0);
+          transform: translate3d(0, 0, 0) scale(1);
+        }
+        [data-doc-scroll-ready="true"] .doc-step {
+          opacity: 0;
+          transform: translate3d(0, 24px, 0);
+          transition:
+            opacity 0.76s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            transform 0.86s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms);
+          will-change: opacity, transform;
+        }
+        [data-doc-scroll-ready="true"] .doc-step .doc-step-num {
+          transform: translate3d(-10px, 0, 0);
+          opacity: 0;
+          transition:
+            opacity 0.64s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--reveal-delay, 0ms) + 90ms),
+            transform 0.78s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--reveal-delay, 0ms) + 90ms);
+        }
+        [data-doc-scroll-ready="true"] .doc-step[data-in-view="true"] {
+          opacity: 1;
+          transform: translate3d(0, 0, 0);
+        }
+        [data-doc-scroll-ready="true"] .doc-step[data-in-view="true"] .doc-step-num {
+          transform: translate3d(0, 0, 0);
+          opacity: 1;
+        }
+        [data-doc-scroll-ready="true"] .doc-prompt-row,
+        [data-doc-scroll-ready="true"] .doc-callout {
+          opacity: 0;
+          transform: translate3d(-12px, 16px, 0);
+          transition:
+            opacity 0.74s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            transform 0.84s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            border-color 0.25s ease,
+            padding-left 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+          will-change: opacity, transform;
+        }
+        [data-doc-scroll-ready="true"] .doc-prompt-row[data-in-view="true"],
+        [data-doc-scroll-ready="true"] .doc-callout[data-in-view="true"] {
+          opacity: 1;
+          transform: translate3d(0, 0, 0);
+        }
+        [data-doc-scroll-ready="true"] .doc-hairline-footer,
+        [data-doc-scroll-ready="true"] .doc-section-body > p,
+        [data-doc-scroll-ready="true"] .doc-faq-item,
+        [data-doc-scroll-ready="true"] .doc-bottom-footer {
+          opacity: 0;
+          transform: translate3d(0, 20px, 0);
+          transition:
+            opacity 0.76s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+            transform 0.84s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms);
+          will-change: opacity, transform;
+        }
+        [data-doc-scroll-ready="true"] .doc-hairline-footer[data-in-view="true"],
+        [data-doc-scroll-ready="true"] .doc-section-body > p[data-in-view="true"],
+        [data-doc-scroll-ready="true"] .doc-faq-item[data-in-view="true"],
+        [data-doc-scroll-ready="true"] .doc-bottom-footer[data-in-view="true"] {
+          opacity: 1;
+          transform: translate3d(0, 0, 0);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .doc-scroll-progress,
+          .doc-scroll-cue-tick {
+            display: none;
+          }
+          [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-line-inner,
+          [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-cta-wrap,
+          [data-doc-scroll-ready="true"] .doc-matrix-col,
+          [data-doc-scroll-ready="true"] .doc-hairline-footer,
+          [data-doc-scroll-ready="true"] .doc-section-rail,
+          [data-doc-scroll-ready="true"] .doc-section-body > p,
+          [data-doc-scroll-ready="true"] .doc-panel,
+          [data-doc-scroll-ready="true"] .doc-step,
+          [data-doc-scroll-ready="true"] .doc-step .doc-step-num,
+          [data-doc-scroll-ready="true"] .doc-prompt-row,
+          [data-doc-scroll-ready="true"] .doc-callout,
+          [data-doc-scroll-ready="true"] .doc-faq-item,
+          [data-doc-scroll-ready="true"] .doc-bottom-footer {
+            opacity: 1 !important;
+            filter: none !important;
+            clip-path: none !important;
+            transform: none !important;
+            transition: none !important;
+          }
+          [data-doc-scroll-ready="true"] .doc-section {
+            border-top-color: #1a1a1a;
+          }
+          [data-doc-scroll-ready="true"] .doc-hero-split::before,
+          [data-doc-scroll-ready="true"] .doc-section::before {
+            display: none;
+          }
         }
         @media (min-width: 769px) and (max-width: 1180px) {
           .doc-home-root .doc-container,
@@ -588,6 +1047,9 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           .doc-section {
             grid-template-columns: 1fr;
             gap: 18px;
+          }
+          .doc-section-rail {
+            position: static;
           }
           .doc-comparison {
             grid-template-columns: 1fr;
@@ -605,7 +1067,8 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             padding-right: 18px;
           }
           .doc-topbar {
-            padding-top: 16px;
+            padding-top: 14px;
+            padding-bottom: 14px;
           }
           .doc-sticky-nav {
             margin-bottom: 40px;
@@ -617,8 +1080,14 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             flex-direction: column;
             align-items: flex-start;
             gap: 22px;
-            margin-top: -8px;
+            margin-top: 0;
+            padding-top: 72px;
             padding-bottom: 40px;
+          }
+          .doc-opening-stage,
+          .doc-opening-spacer {
+            height: 100vh;
+            height: 100svh;
           }
           .doc-matrix {
             gap: 24px 16px;
@@ -630,11 +1099,18 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           .doc-hairline-footer {
             flex-direction: column;
             align-items: flex-start;
-            padding: 18px 0 32px;
+            gap: 8px;
+            padding: 12px 0;
           }
           .doc-manual {
             gap: 48px;
-            padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+            padding-bottom: 40px;
+          }
+          .doc-bottom-footer {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 16px 0 calc(28px + env(safe-area-inset-bottom, 0px));
           }
           .doc-section {
             padding-top: 24px;
@@ -982,7 +1458,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                 stores keys in <span className="doc-code">~/.iwallet/zk-keys/</span> (
                 <span className="doc-code">chmod 0600</span>) and generates Groth16 proofs directly
                 on your machine — shared across <span className="doc-code">localhost:3000</span>,{' '}
-                <span className="doc-code">iwalet.vercel.app</span>, and all browsers. On mobile,
+                <span className="doc-code">iwalletfi.vercel.app</span>, and all browsers. On mobile,
                 your key stays wrapped inside WebCrypto IndexedDB.
               </div>
 
@@ -1118,6 +1594,30 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             </div>
           </section>
         </div>
+
+        <footer className="doc-bottom-footer">
+          <span>iWallet · Autonomous Sui Finance</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
+            <a
+              href="https://x.com/iwalletfi"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Follow iWallet on X (@iwalletfi)"
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+              <span>@iwalletfi ↗</span>
+            </a>
+            <a href="/login">Open Studio ↗</a>
+          </div>
+        </footer>
       </main>
       </DocMotionStage>
     </div>

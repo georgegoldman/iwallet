@@ -19,6 +19,10 @@ import {
 } from '../gas-station/gas-station.service.js';
 import {
   appendReturnCoinToVaultAddress,
+  appendReturnObjectToVaultV7,
+  appendTransferObjectWithProofV7,
+  appendUnstageToVaultAddress,
+  appendWithdrawObjectWithProofV7,
   assembleIWalletZkWithdrawalWithClientProof,
   attachIWalletTraceLink,
   buildIWalletZkWithdrawalInTx,
@@ -26,6 +30,7 @@ import {
   getIWalletVaultPortfolio,
   prepareZkIntentForAction,
   resolveIWalletAgent,
+  resolveOrPrepareVaultObjectProofV7,
   SUI_COIN_TYPE,
   tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
@@ -495,6 +500,10 @@ export interface UpdateCollectionInput {
   url?: string;
   /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
   imageUrl?: string;
+  /** Optional custom company/startup/DAO/project website URL stored for future mints & Display metadata. */
+  projectUrl?: string;
+  /** Optional alias for `projectUrl`. */
+  website?: string;
   maxSupply?: number;
   mintPriceSui?: number;
   royaltyPct?: number;
@@ -589,7 +598,9 @@ export interface VaultGasShareExecutionMeta {
 }
 
 export interface VaultGasProofContext {
-  proof: ClientProofSubmission;
+  proof?: ClientProofSubmission;
+  /** Groth16 proof authorizing V7 extraction/transfer of an `IIdentityV2`-owned NFT object. */
+  objectProof?: ClientProofSubmission;
   /** Exact MIST amount proven on device (prevents EIntentMismatch from minor simulation jitter). */
   lockedVaultGasShareMist?: bigint;
   /** True when the proof was generated for the 2-step vault gas pre-fund -> sponsored action flow. */
@@ -663,6 +674,10 @@ export interface NftKioskRuntimeDeps {
   >;
   readKioskProfitsMist?: (kioskId: string) => Promise<bigint>;
   readCollectionRoyaltyMist?: (collectionId: string) => Promise<bigint>;
+  inspectObjectOwner?: (
+    objectId: string
+  ) => Promise<{ ownerAddress: string | null; version: string; digest: string } | null>;
+  resolveVaultObjectProof?: typeof resolveOrPrepareVaultObjectProofV7;
   resolveRecipient?: (target: string) => Promise<{ address: string; label: string; isExternal: boolean }>;
   fetchSuiPriceUsd?: () => Promise<number>;
 }
@@ -823,6 +838,8 @@ export class NftKioskService {
       resumePayload?: Record<string, any>;
       gasProofCtx?: VaultGasProofContext;
       alreadyStagedSuiInTx?: boolean;
+      /** SUI (in MIST) already committed by the main action leg in `tx` (e.g. paid mint or Kiosk buy). */
+      reservedSuiMist?: bigint;
       gasBudgetMist?: bigint;
       followUpGasReserveMist?: bigint;
     }
@@ -834,9 +851,22 @@ export class NftKioskService {
       sponsoredGasSui: 0,
       estimatedGasMist: 0n,
     };
+    const reservedSuiMist = opts.reservedSuiMist && opts.reservedSuiMist > 0n ? opts.reservedSuiMist : 0n;
+    const availableVaultSui =
+      opts.vault.suiBalanceMist > reservedSuiMist ? opts.vault.suiBalanceMist - reservedSuiMist : 0n;
+    const finalizeDeferredUnstageIfNeeded = () => {
+      if (opts.alreadyStagedSuiInTx) {
+        appendUnstageToVaultAddress(tx, {
+          identityId: opts.vault.identityId,
+          coinType: SUI_COIN_TYPE,
+          bagKey: SUI_COIN_TYPE,
+        });
+      }
+    };
 
     // Fast path for unit tests that inject only `executeTx` without a gas estimator
     if (this.deps.executeTx && !this.deps.estimateGasMist) {
+      finalizeDeferredUnstageIfNeeded();
       const exec = await this.deps.executeTx(tx, { gasBudgetMist: opts.gasBudgetMist });
       return { status: 'executed', ...exec, gasMeta: zeroMeta };
     }
@@ -887,6 +917,7 @@ export class NftKioskService {
         budgetMist: measured.budgetMist,
         availableMist: measured.availableMist,
         followUpReserveMist: opts.followUpGasReserveMist,
+        vaultSuiBalanceMist: availableVaultSui,
       });
 
       if (!prefundCalc.canSponsorPrefundTx || prefundCalc.prefundMist <= 0n) {
@@ -1067,6 +1098,7 @@ export class NftKioskService {
     }
 
     if (!estimate) {
+      finalizeDeferredUnstageIfNeeded();
       const exec = await this.executeSponsoredTx(tx, {
         gasBudgetMist: opts.gasBudgetMist,
         skipEstimate: true,
@@ -1074,10 +1106,15 @@ export class NftKioskService {
       return { status: 'executed', ...exec, gasMeta: zeroMeta };
     }
 
-    const share = computeVaultGasShareMist({ estimatedMist: estimate.estimatedMist });
+    const share = computeVaultGasShareMist({
+      estimatedMist: estimate.estimatedMist,
+      vaultSuiBalanceMist: availableVaultSui,
+    });
+    const isWithinSponsorAllowance = estimate.estimatedMist <= GAS_SPONSOR_ALLOWANCE_MIST;
 
-    // Action fits within the 0.05 SUI Gas Station allowance -> completely free for the user's vault!
+    // Empty / brand-new iWallet (vault has insufficient SUI) + tx <= 0.05 SUI -> Gas Station sponsors 100%.
     if (share.vaultShareMist <= 0n && !opts.gasProofCtx?.gasPrefundMode) {
+      finalizeDeferredUnstageIfNeeded();
       const finalBudget =
         opts.gasBudgetMist && opts.gasBudgetMist > estimate.budgetMist
           ? opts.gasBudgetMist
@@ -1085,7 +1122,7 @@ export class NftKioskService {
       console.log(
         `[NftKioskService] Gas (${opts.action}): ~${mistToSuiNumber(estimate.estimatedMist)} SUI <= ${mistToSuiNumber(
           GAS_SPONSOR_ALLOWANCE_MIST
-        )} SUI allowance (100% Gas Station sponsored, budget ${mistToSuiNumber(finalBudget)} SUI)`
+        )} SUI allowance (Gas Station sponsored for low/new vault, budget ${mistToSuiNumber(finalBudget)} SUI)`
       );
       const exec = await this.executeSponsoredTx(tx, {
         gasBudgetMist: finalBudget,
@@ -1104,9 +1141,7 @@ export class NftKioskService {
       };
     }
 
-    // Action exceeds 0.05 SUI -> user's iWallet vault reimburses the difference inside the SAME PTB.
-    // On device-proved resume, honor the exact proven MIST amount (within sanity bounds, or always
-    // when resuming a `gasPrefundMode` proof after the sponsor was topped up) to avoid EIntentMismatch.
+    // Funded iWallet reimburses 100% of gas (or excess above 0.05 SUI if partially funded) inside the SAME PTB.
     let vaultShareMist = share.vaultShareMist;
     if (
       opts.gasProofCtx?.lockedVaultGasShareMist &&
@@ -1119,16 +1154,17 @@ export class NftKioskService {
       }
     }
 
-    if (opts.vault.suiBalanceMist < vaultShareMist) {
+    if (availableVaultSui < vaultShareMist) {
       throw new Error(
         `INSUFFICIENT_IWALLET_BALANCE: Your iWallet needs ${mistToSuiNumber(
           vaultShareMist
         )} SUI to cover network fees for this action, but your vault holds ${mistToSuiNumber(
-          opts.vault.suiBalanceMist
+          availableVaultSui
         )} SUI.`
       );
     }
 
+    let appendedGasReimbursement = false;
     if (this.deps.appendVaultGasShare) {
       const appended = await this.deps.appendVaultGasShare(tx, {
         vault: opts.vault,
@@ -1141,6 +1177,7 @@ export class NftKioskService {
       if ('status' in appended && appended.status === 'REQUIRES_CLIENT_ZK_PROOF') {
         return appended;
       }
+      appendedGasReimbursement = true;
     } else {
       const agent = await resolveIWalletAgent(opts.vault.agentName);
       const custodyMode = getAgentCustodyMode(agent);
@@ -1155,6 +1192,9 @@ export class NftKioskService {
         });
         if (localProof) {
           effectiveGasProof = localProof;
+        } else if (isWithinSponsorAllowance && opts.gasProofCtx?.objectProof) {
+          // Remote cloud browser user already signed an object proof for this small tx; avoid double prompt
+          finalizeDeferredUnstageIfNeeded();
         } else {
           return prepareZkIntentForAction({
             action: 'nft_gas_share',
@@ -1170,23 +1210,62 @@ export class NftKioskService {
         }
       }
 
-      const zkRes = effectiveGasProof
-        ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
-            agentName: agent.name,
-            asset: 'SUI',
-            amountInBaseUnits: vaultShareMist,
-            recipientAddress: gasStationAddress,
-            skipStaging: Boolean(opts.alreadyStagedSuiInTx),
-            ...effectiveGasProof,
-          })
-        : await buildIWalletZkWithdrawalInTx(tx, {
-            agentName: agent.name,
-            asset: 'SUI',
-            amountInBaseUnits: vaultShareMist,
-            recipientAddress: gasStationAddress,
-            skipStaging: Boolean(opts.alreadyStagedSuiInTx),
-          });
-      appendGasStationSuiFunding(tx, zkRes.withdrawnCoin);
+      if (effectiveGasProof || custodyMode !== 'user-machine') {
+        try {
+          const zkRes = effectiveGasProof
+            ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
+                agentName: agent.name,
+                asset: 'SUI',
+                amountInBaseUnits: vaultShareMist,
+                recipientAddress: gasStationAddress,
+                skipStaging: Boolean(opts.alreadyStagedSuiInTx),
+                deferUnstage: false,
+                ...effectiveGasProof,
+              })
+            : await buildIWalletZkWithdrawalInTx(tx, {
+                agentName: agent.name,
+                asset: 'SUI',
+                amountInBaseUnits: vaultShareMist,
+                recipientAddress: gasStationAddress,
+                skipStaging: Boolean(opts.alreadyStagedSuiInTx),
+                deferUnstage: false,
+              });
+          appendGasStationSuiFunding(tx, zkRes.withdrawnCoin);
+          appendedGasReimbursement = true;
+        } catch (gasErr) {
+          if (!isWithinSponsorAllowance) {
+            throw gasErr;
+          }
+          console.warn(
+            `[NftKioskService] Vault gas reimbursement fell back to Gas Station for small action (${opts.action}): ${
+              gasErr instanceof Error ? gasErr.message : String(gasErr)
+            }`
+          );
+          finalizeDeferredUnstageIfNeeded();
+        }
+      }
+    }
+
+    if (!appendedGasReimbursement) {
+      const finalBudget =
+        opts.gasBudgetMist && opts.gasBudgetMist > estimate.budgetMist
+          ? opts.gasBudgetMist
+          : estimate.budgetMist;
+      const exec = await this.executeSponsoredTx(tx, {
+        gasBudgetMist: finalBudget,
+        skipEstimate: true,
+      });
+      return {
+        status: 'executed',
+        ...exec,
+        gasMeta: {
+          vaultGasShareMist: 0n,
+          vaultGasShareSui: 0,
+          sponsoredGasMist: estimate.estimatedMist,
+          sponsoredGasSui: mistToSuiNumber(estimate.estimatedMist),
+          estimatedGasMist: estimate.estimatedMist,
+        },
+      };
     }
 
     // Re-measure the combined PTB (action + vault gas-share withdrawal) so the gas cap is exact
@@ -1315,6 +1394,113 @@ export class NftKioskService {
       }
     }
     return { digest: res.Transaction.digest, createdObjects };
+  }
+
+  private async inspectVaultObjectOwner(
+    objectId: string
+  ): Promise<{ ownerAddress: string | null; version: string; digest: string } | null> {
+    if (this.deps.inspectObjectOwner) {
+      return this.deps.inspectObjectOwner(objectId);
+    }
+    try {
+      const res = await gasStationClient.getObject({ objectId });
+      const obj = (res as any)?.object;
+      if (!obj) return null;
+      const owner = obj.owner;
+      const ownerAddress =
+        owner && owner.$kind === 'AddressOwner' ? String(owner.AddressOwner || '') : null;
+      return {
+        ownerAddress,
+        version: String(obj.version || ''),
+        digest: String(obj.digest || ''),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Checks whether a `WALLET`-custodied NFT is natively held at `AddressOwner(vault.identityId)`
+   * (V7 non-custodial `IIdentityV2` vault custody) vs legacy gas-station address custody.
+   * When held by `IIdentityV2`, resolves a Groth16 ZK proof bound to `(nonce, object_id_tag_v7, recipient)`
+   * and appends `withdraw_object_with_proof_v7` or `transfer_object_with_proof_v7` into `tx`.
+   */
+  private async extractVaultOwnedNftForTx(
+    tx: Transaction,
+    params: {
+      vault: { identityId: string; agentName: string };
+      nftId: string;
+      nftName: string;
+      nftType: string;
+      mode: 'extract' | 'transfer';
+      recipientAddress: string;
+      resumePayload: Record<string, any>;
+      objectProof?: ClientProofSubmission;
+    }
+  ): Promise<
+    | { status: 'ok'; nftArg: any; fromVaultV7: boolean }
+    | { status: 'transferred_in_move'; fromVaultV7: true }
+    | {
+        status: 'REQUIRES_CLIENT_ZK_PROOF';
+        custodyMode: 'user-machine';
+        pendingZkIntent: any;
+        message: string;
+      }
+  > {
+    const info = await this.inspectVaultObjectOwner(params.nftId);
+    const ownedByIdentity = Boolean(
+      info?.ownerAddress &&
+        info.version &&
+        info.digest &&
+        info.ownerAddress.toLowerCase() === params.vault.identityId.toLowerCase()
+    );
+    if (!ownedByIdentity || !info) {
+      return { status: 'ok', nftArg: tx.object(params.nftId), fromVaultV7: false };
+    }
+
+    const resolveProof = this.deps.resolveVaultObjectProof || resolveOrPrepareVaultObjectProofV7;
+    const proofRes = await resolveProof({
+      agentName: params.vault.agentName,
+      objectId: params.nftId,
+      objectLabel: params.nftName,
+      recipientAddress: params.recipientAddress,
+      actionPayload: params.resumePayload,
+      clientProof: params.objectProof,
+    });
+    if (!proofRes.ok) {
+      return {
+        status: proofRes.status,
+        custodyMode: proofRes.custodyMode,
+        pendingZkIntent: proofRes.pendingZkIntent,
+        message: proofRes.message,
+      };
+    }
+
+    const objectRef = {
+      objectId: params.nftId,
+      version: info.version,
+      digest: info.digest,
+    };
+
+    if (params.mode === 'transfer') {
+      appendTransferObjectWithProofV7(tx, {
+        identityId: params.vault.identityId,
+        objectType: params.nftType,
+        objectRef,
+        recipientAddress: params.recipientAddress,
+        proof: proofRes.proof,
+      });
+      return { status: 'transferred_in_move', fromVaultV7: true };
+    }
+
+    const nftArg = appendWithdrawObjectWithProofV7(tx, {
+      identityId: params.vault.identityId,
+      objectType: params.nftType,
+      objectRef,
+      recipientAddress: params.recipientAddress,
+      proof: proofRes.proof,
+    });
+    return { status: 'ok', nftArg, fromVaultV7: true };
   }
 
   private async readKioskProfitsMist(kioskId: string): Promise<bigint> {
@@ -1545,6 +1731,8 @@ export class NftKioskService {
     categoryId?: DiceBearCategoryId | 'recommended' | 'animated';
     style?: string;
     collectionName?: string;
+    projectUrl?: string;
+    intent?: 'launch' | 'mint';
     seedPrefix?: string;
     quantity?: number;
     mode?: 'dicebear' | 'upload';
@@ -1623,7 +1811,7 @@ export class NftKioskService {
       ? false
       : input.lockInKioskDefault !== undefined
         ? Boolean(input.lockInKioskDefault)
-        : descriptor.defaultLockInKiosk;
+        : false;
     const mutableMetadata =
       input.mutableMetadata !== undefined
         ? Boolean(input.mutableMetadata)
@@ -2396,6 +2584,15 @@ export class NftKioskService {
     const nextDesc = input.description !== undefined ? input.description.trim() : coll.description;
     const rawUpdateUrl = input.url !== undefined ? input.url : input.imageUrl;
     const nextImg = rawUpdateUrl !== undefined ? rawUpdateUrl.trim() : coll.image_url;
+    const rawUpdateProjectUrl = input.website !== undefined ? input.website : input.projectUrl;
+    const nextProjectUrl =
+      rawUpdateProjectUrl !== undefined
+        ? resolveDefaultNftProjectUrl(rawUpdateProjectUrl)
+        : resolveDefaultNftProjectUrl(coll.contract_manifest_json?.projectUrl);
+    const nextManifest =
+      rawUpdateProjectUrl !== undefined
+        ? { ...(coll.contract_manifest_json || {}), projectUrl: nextProjectUrl }
+        : undefined;
     const nextBanner = coll.banner_url;
     const nextMaxSupply =
       input.maxSupply !== undefined ? Math.max(0, Math.floor(Number(input.maxSupply))) : coll.max_supply;
@@ -2469,6 +2666,7 @@ export class NftKioskService {
       royalty_bps: nextRoyaltyBps,
       lock_in_kiosk_default: nextLockDefault,
       mint_paused: nextPaused,
+      ...(nextManifest ? { contract_manifest_json: nextManifest } : {}),
       tx_digest: execRes.digest,
     });
 
@@ -2482,11 +2680,12 @@ export class NftKioskService {
       category: 'nft',
       direction: 'SELF',
       summary: `Updated collection "${coll.name}" (${(nextRoyaltyBps / 100).toFixed(2)}% royalty, ${nextPaused ? 'paused' : 'live'})`,
-      metadata: { collectionId: coll.collection_id, royaltyBps: nextRoyaltyBps, mintPaused: nextPaused },
+      metadata: { collectionId: coll.collection_id, royaltyBps: nextRoyaltyBps, mintPaused: nextPaused, projectUrl: nextProjectUrl },
     });
 
     return {
       status: 'updated',
+      website: nextProjectUrl,
       collection: updated || coll,
       digest: execRes.digest,
       suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
@@ -2508,7 +2707,6 @@ export class NftKioskService {
   ) {
     const qty = Math.max(1, Math.min(MAX_BATCH_MINT, Math.floor(Number(input.quantity ?? 1))));
     const vault = await this.resolveUserVault(user);
-    const kioskRes = await this.ensureUserKiosk(user);
 
     let coll: NftCollectionRecord | null = null;
     if (input.collectionRef?.trim()) {
@@ -2531,9 +2729,13 @@ export class NftKioskService {
           name: `${vault.agentName} Genesis`,
           symbol: 'GEN',
           description: `Personal NFT collection launched by ${vault.agentName} on Sui iWallet`,
+          url: input.url,
           imageUrl: input.imageUrl,
+          projectUrl: input.projectUrl,
+          website: input.website,
           dicebearStyle: input.dicebearStyle,
           dicebearSeedPrefix: input.dicebearSeedPrefix || vault.agentName,
+          dicebearEditionSeeds: input.dicebearEditionSeeds,
           dicebearBackground: input.dicebearBackground,
           dicebearPaletteId: input.dicebearPaletteId,
           dicebearFormat: input.dicebearFormat,
@@ -2544,7 +2746,7 @@ export class NftKioskService {
           expressionCustomFrames: input.expressionCustomFrames,
           customImageUrls: input.customImageUrls,
           royaltyBps: 500,
-          lockInKioskDefault: input.lockInKiosk !== false,
+          lockInKioskDefault: Boolean(input.lockInKiosk),
         });
         if (!('collection' in autoLaunch)) {
           return autoLaunch;
@@ -2640,8 +2842,16 @@ export class NftKioskService {
     const collCustomUrls = Array.isArray(collArtSpec.customImageUrls)
       ? collArtSpec.customImageUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
       : [];
-    const effectiveCustomUrls = inputCustomUrls.length > 0 ? inputCustomUrls : collCustomUrls;
+    const explicitMintUrl = (input.url || input.imageUrl || '').trim();
     const explicitDicebearStyle = normalizeDiceBearStyle(input.dicebearStyle);
+    const hasExplicitEditionSeeds =
+      Array.isArray(input.dicebearEditionSeeds) &&
+      input.dicebearEditionSeeds.some((s) => Boolean(String(s || '').trim()));
+    const userExplicitlyOverrodeArt = Boolean(
+      inputCustomUrls.length > 0 || explicitMintUrl || explicitDicebearStyle || hasExplicitEditionSeeds
+    );
+    const effectiveCustomUrls =
+      inputCustomUrls.length > 0 ? inputCustomUrls : !userExplicitlyOverrodeArt ? collCustomUrls : [];
     const inheritedDicebearStyle = normalizeDiceBearStyle(collArtSpec.dicebearStyle);
     const resolvedDicebearStyle =
       explicitDicebearStyle ||
@@ -2716,16 +2926,14 @@ export class NftKioskService {
       : [];
 
     const resolveEditionImageUrl = async (batchIdx: number, editionNum: number): Promise<string> => {
-      if (effectiveCustomUrls.length > 0) {
-        const pickIdx =
-          inputCustomUrls.length > 0
-            ? batchIdx % inputCustomUrls.length
-            : (editionNum - 1) % effectiveCustomUrls.length;
-        return effectiveCustomUrls[pickIdx]!;
+      if (inputCustomUrls.length > 0) {
+        return inputCustomUrls[batchIdx % inputCustomUrls.length]!;
       }
-      const explicitMintUrl = (input.url || input.imageUrl || '').trim();
       if (explicitMintUrl && !explicitDicebearStyle && !hasExpressionAnim && pickedEditionSeeds.length === 0) {
         return explicitMintUrl;
+      }
+      if (effectiveCustomUrls.length > 0) {
+        return effectiveCustomUrls[(editionNum - 1) % effectiveCustomUrls.length]!;
       }
       const editionSeed =
         pickedEditionSeeds.length > 0
@@ -2754,18 +2962,18 @@ export class NftKioskService {
       });
     };
 
-    // Honor collection's `lock_in_kiosk_default` by default (Sui Kiosk-locked NFTs enforce
-    // creator royalties and index cleanly on Suiscan Collections & NFTs) while respecting
-    // explicit `lockInKiosk: false` or `placeInKiosk: true` overrides.
+    // Default to V7 IIdentityV2 Vault custody (`AddressOwner(vault.identityId)`) so every minted
+    // NFT is natively owned by the user's shared IIdentityV2 object on Suiscan and protected by
+    // Groth16 ZK / Passkey custody. Kiosk locking remains opt-in (`lockInKiosk: true`).
     const shouldLockInKiosk =
       moveCfg.transferable &&
       !recipientAddr &&
       !input.placeInKiosk &&
-      (input.lockInKiosk !== undefined
-        ? Boolean(input.lockInKiosk)
-        : Boolean(coll.lock_in_kiosk_default));
+      Boolean(input.lockInKiosk);
     const shouldPlaceInKiosk =
       moveCfg.transferable && !recipientAddr && !shouldLockInKiosk && Boolean(input.placeInKiosk);
+    const kioskRes =
+      shouldLockInKiosk || shouldPlaceInKiosk ? await this.ensureUserKiosk(user) : null;
     const isModernSchema = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 1);
     const isV23OrNewer = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 3);
     const hasWebsiteField = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 4);
@@ -2847,12 +3055,14 @@ export class NftKioskService {
             asset: 'SUI',
             amountInBaseUnits: totalPaymentMist,
             recipientAddress: coll.collection_id,
+            deferUnstage: true,
             ...effectiveProof,
           })
         : await buildIWalletZkWithdrawalInTx(tx, {
             asset: 'SUI',
             amountInBaseUnits: totalPaymentMist,
             recipientAddress: coll.collection_id,
+            deferUnstage: true,
           });
       paymentSourceCoin = zkRes.withdrawnCoin;
     }
@@ -2949,8 +3159,8 @@ export class NftKioskService {
           arguments: [
             tx.object(coll.collection_id),
             tx.object(coll.admin_cap_id),
-            tx.object(kioskRes.kiosk.kiosk_id),
-            tx.object(kioskRes.kiosk.kiosk_cap_id),
+            tx.object(kioskRes!.kiosk.kiosk_id),
+            tx.object(kioskRes!.kiosk.kiosk_cap_id),
             tx.object(coll.transfer_policy_id),
             tx.pure.string(itemName),
             tx.pure.string(desc),
@@ -2973,7 +3183,7 @@ export class NftKioskService {
           arguments: [
             tx.object(coll.collection_id),
             tx.object(coll.admin_cap_id),
-            tx.pure.address(recipientAddr || gasStationAddress),
+            tx.pure.address(recipientAddr || vault.identityId),
             tx.pure.string(itemName),
             tx.pure.string(desc),
             urlArg,
@@ -3008,8 +3218,8 @@ export class NftKioskService {
           target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_public_to_kiosk`,
           arguments: [
             tx.object(coll.collection_id),
-            tx.object(kioskRes.kiosk.kiosk_id),
-            tx.object(kioskRes.kiosk.kiosk_cap_id),
+            tx.object(kioskRes!.kiosk.kiosk_id),
+            tx.object(kioskRes!.kiosk.kiosk_cap_id),
             tx.object(coll.transfer_policy_id),
             tx.pure.string(itemName),
             tx.pure.string(desc),
@@ -3046,7 +3256,7 @@ export class NftKioskService {
           target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_public_to_address`,
           arguments: [
             tx.object(coll.collection_id),
-            tx.pure.address(recipientAddr || gasStationAddress),
+            tx.pure.address(recipientAddr || vault.identityId),
             tx.pure.string(itemName),
             tx.pure.string(desc),
             urlArg,
@@ -3139,8 +3349,8 @@ export class NftKioskService {
           target: '0x2::kiosk::lock',
           typeArguments: [moveCfg.nftType],
           arguments: [
-            tx.object(kioskRes.kiosk.kiosk_id),
-            tx.object(kioskRes.kiosk.kiosk_cap_id),
+            tx.object(kioskRes!.kiosk.kiosk_id),
+            tx.object(kioskRes!.kiosk.kiosk_cap_id),
             tx.object(coll.transfer_policy_id),
             nftArg,
           ],
@@ -3150,13 +3360,15 @@ export class NftKioskService {
           target: '0x2::kiosk::place',
           typeArguments: [moveCfg.nftType],
           arguments: [
-            tx.object(kioskRes.kiosk.kiosk_id),
-            tx.object(kioskRes.kiosk.kiosk_cap_id),
+            tx.object(kioskRes!.kiosk.kiosk_id),
+            tx.object(kioskRes!.kiosk.kiosk_cap_id),
             nftArg,
           ],
         });
+      } else if (recipientAddr) {
+        tx.transferObjects([nftArg], tx.pure.address(recipientAddr));
       } else {
-        tx.transferObjects([nftArg], tx.pure.address(recipientAddr || gasStationAddress));
+        appendReturnObjectToVaultV7(tx, vault.identityId, moveCfg.nftType, nftArg);
       }
     }
 
@@ -3174,6 +3386,7 @@ export class NftKioskService {
           resumePayload: { method: 'mintNft', input },
           gasProofCtx,
           alreadyStagedSuiInTx: totalPaymentMist > 0n,
+          reservedSuiMist: totalPaymentMist,
         }),
       'mint_nft'
     );
@@ -3210,7 +3423,7 @@ export class NftKioskService {
         ownerIdentityId: recipientAddr || vault.identityId,
         ownerAddress: recipientAddr || vault.ownerAddress,
         ownerGmail: recipientAddr ? null : vault.gmail,
-        kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes.kiosk.kiosk_id : null,
+        kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes?.kiosk.kiosk_id || null : null,
         custodyState,
         name: mintedNames[i] || `${coll.name} #${edition}`,
         description: desc,
@@ -3258,8 +3471,12 @@ export class NftKioskService {
               amountFormatted: `${mistToSuiNumber(totalPaymentMist)} SUI`,
             }
           : {}),
-        counterpartyAddress: recipientAddr || kioskRes.kiosk.kiosk_id,
-        summary: `Minted ${savedNfts.length}x "${baseName}" (${custodyState === 'KIOSK_LOCKED' ? 'locked in Kiosk' : custodyState === 'KIOSK_PLACED' ? 'placed in Kiosk' : recipientLabel ? `sent to ${recipientLabel}` : 'in vault'})`,
+        counterpartyAddress:
+          recipientAddr ||
+          (shouldLockInKiosk || shouldPlaceInKiosk
+            ? kioskRes?.kiosk.kiosk_id || vault.identityId
+            : vault.identityId),
+        summary: `Minted ${savedNfts.length}x "${baseName}" (${custodyState === 'KIOSK_LOCKED' ? 'locked in Kiosk' : custodyState === 'KIOSK_PLACED' ? 'placed in Kiosk' : recipientLabel ? `sent to ${recipientLabel}` : 'in your iWallet vault'})`,
         metadata: {
           collectionId: coll.collection_id,
           nftIds: savedNfts.map((n) => n.nft_id),
@@ -3270,7 +3487,7 @@ export class NftKioskService {
         eventKind: 'MINT',
         nftId: savedNfts[0]?.nft_id || null,
         collectionId: coll.collection_id,
-        kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes.kiosk.kiosk_id : null,
+        kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes?.kiosk.kiosk_id || null : null,
         actorIdentityId: vault.identityId,
         priceMist: totalPaymentMist > 0n ? totalPaymentMist.toString() : null,
         summary: `Minted ${savedNfts.length}x ${baseName} in ${coll.name}`,
@@ -3294,7 +3511,7 @@ export class NftKioskService {
         collectionSuiscanUrl,
       },
       custodyState,
-      kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes.kiosk.kiosk_id : null,
+      kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes?.kiosk.kiosk_id || null : null,
       recipient: recipientLabel || vault.agentName,
       mintedCount: savedNfts.length,
       nfts: savedNfts,
@@ -3541,13 +3758,29 @@ export class NftKioskService {
       if (nft.custody_state === 'KIOSK_LOCKED') {
         throw new Error(`NFT "${nft.name}" is already locked in your Kiosk.`);
       }
+      const extracted = await this.extractVaultOwnedNftForTx(tx, {
+        vault,
+        nftId: nft.nft_id,
+        nftName: nft.name,
+        nftType: effectiveType,
+        mode: 'extract',
+        recipientAddress: vault.identityId,
+        resumePayload: { method: 'manageKioskCustody', input },
+        objectProof: gasProofCtx?.objectProof,
+      });
+      if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return extracted;
+      }
+      if (extracted.status !== 'ok') {
+        throw new Error('Unexpected vault object transfer mode while placing into Kiosk.');
+      }
       tx.moveCall({
         target: '0x2::kiosk::place',
         typeArguments: [effectiveType],
         arguments: [
           tx.object(kiosk.kiosk_id),
           tx.object(kiosk.kiosk_cap_id),
-          tx.object(nft.nft_id),
+          extracted.nftArg,
         ],
       });
       nextState = 'KIOSK_PLACED';
@@ -3584,6 +3817,22 @@ export class NftKioskService {
           ],
         });
       } else {
+        const extracted = await this.extractVaultOwnedNftForTx(tx, {
+          vault,
+          nftId: nft.nft_id,
+          nftName: nft.name,
+          nftType: effectiveType,
+          mode: 'extract',
+          recipientAddress: vault.identityId,
+          resumePayload: { method: 'manageKioskCustody', input },
+          objectProof: gasProofCtx?.objectProof,
+        });
+        if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+          return extracted;
+        }
+        if (extracted.status !== 'ok') {
+          throw new Error('Unexpected vault object transfer mode while locking into Kiosk.');
+        }
         tx.moveCall({
           target: '0x2::kiosk::lock',
           typeArguments: [effectiveType],
@@ -3591,7 +3840,7 @@ export class NftKioskService {
             tx.object(kiosk.kiosk_id),
             tx.object(kiosk.kiosk_cap_id),
             tx.object(policyId),
-            tx.object(nft.nft_id),
+            extracted.nftArg,
           ],
         });
       }
@@ -3606,10 +3855,10 @@ export class NftKioskService {
       if (nft.custody_state !== 'KIOSK_PLACED') {
         throw new Error(`NFT "${nft.name}" is not currently placed in a Kiosk.`);
       }
-      let targetAddr = gasStationAddress;
+      let explicitTargetAddr: string | null = null;
       if (input.recipientAddress?.trim()) {
         const res = await this.resolveRecipientAddress(input.recipientAddress.trim());
-        targetAddr = res.address;
+        explicitTargetAddr = res.address;
       }
       const [taken] = tx.moveCall({
         target: '0x2::kiosk::take',
@@ -3620,7 +3869,11 @@ export class NftKioskService {
           tx.pure.id(nft.nft_id),
         ],
       });
-      tx.transferObjects([taken], tx.pure.address(targetAddr));
+      if (explicitTargetAddr) {
+        tx.transferObjects([taken], tx.pure.address(explicitTargetAddr));
+      } else {
+        appendReturnObjectToVaultV7(tx, vault.identityId, effectiveType, taken);
+      }
       nextState = 'WALLET';
       nextKioskId = null;
     }
@@ -3751,6 +4004,7 @@ export class NftKioskService {
     const tx = new Transaction();
     let nftMutArg: any;
     let inKiosk = false;
+    let extractedFromVaultV7 = false;
     let kioskRecord: UserKioskRecord | null = null;
 
     if (nft.custody_state === 'KIOSK_LOCKED' || nft.custody_state === 'KIOSK_PLACED') {
@@ -3771,7 +4025,24 @@ export class NftKioskService {
         ],
       });
     } else {
-      nftMutArg = tx.object(nft.nft_id);
+      const extracted = await this.extractVaultOwnedNftForTx(tx, {
+        vault,
+        nftId: nft.nft_id,
+        nftName: nft.name,
+        nftType: coll.nft_type,
+        mode: 'extract',
+        recipientAddress: vault.identityId,
+        resumePayload: { method: 'manipulateNft', input },
+        objectProof: gasProofCtx?.objectProof,
+      });
+      if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return extracted;
+      }
+      if (extracted.status !== 'ok') {
+        throw new Error('Unexpected vault object transfer mode while mutating NFT.');
+      }
+      nftMutArg = extracted.nftArg;
+      extractedFromVaultV7 = extracted.fromVaultV7;
     }
 
     const changes: string[] = [];
@@ -3880,6 +4151,10 @@ export class NftKioskService {
       changes.push('permanently froze metadata');
     }
 
+    if (extractedFromVaultV7) {
+      appendReturnObjectToVaultV7(tx, vault.identityId, coll.nft_type, nftMutArg);
+    }
+
     attachIWalletTraceLink(tx, vault.identityId, 'nft', 'manipulate_nft', nextName);
     const execRes = await this.executeWithVaultGasShare(user, tx, {
       vault,
@@ -3983,6 +4258,7 @@ export class NftKioskService {
     const tx = new Transaction();
     let nftMutArg: any;
     let inKiosk = false;
+    let extractedFromVaultV7 = false;
     if (nft.custody_state === 'KIOSK_LOCKED' || nft.custody_state === 'KIOSK_PLACED') {
       inKiosk = true;
       const kioskRecord =
@@ -4001,7 +4277,24 @@ export class NftKioskService {
         ],
       });
     } else {
-      nftMutArg = tx.object(nft.nft_id);
+      const extracted = await this.extractVaultOwnedNftForTx(tx, {
+        vault,
+        nftId: nft.nft_id,
+        nftName: nft.name,
+        nftType: moveCfg.nftType,
+        mode: 'extract',
+        recipientAddress: vault.identityId,
+        resumePayload: { method: 'executeNftAction', input },
+        objectProof: gasProofCtx?.objectProof,
+      });
+      if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return extracted;
+      }
+      if (extracted.status !== 'ok') {
+        throw new Error('Unexpected vault object transfer mode while executing NFT action.');
+      }
+      nftMutArg = extracted.nftArg;
+      extractedFromVaultV7 = extracted.fromVaultV7;
     }
 
     const nextState: Record<string, any> = { ...(nft.custom_state_json || {}) };
@@ -4270,6 +4563,10 @@ export class NftKioskService {
       }
     }
 
+    if (extractedFromVaultV7) {
+      appendReturnObjectToVaultV7(tx, vault.identityId, moveCfg.nftType, nftMutArg);
+    }
+
     attachIWalletTraceLink(tx, vault.identityId, 'nft', input.action, nft.name);
     const execRes = await withVaultMutationLock(
       vault.identityId,
@@ -4371,8 +4668,24 @@ export class NftKioskService {
 
     const tx = new Transaction();
 
-    // Auto-place/lock into Kiosk if currently held outside Kiosk
+    // Auto-place/lock into Kiosk if currently held in iWallet vault (extract via V7 ZK proof if IIdentityV2-owned)
     if (nft.custody_state === 'WALLET') {
+      const extracted = await this.extractVaultOwnedNftForTx(tx, {
+        vault,
+        nftId: nft.nft_id,
+        nftName: nft.name,
+        nftType: nft.nft_type,
+        mode: 'extract',
+        recipientAddress: vault.identityId,
+        resumePayload: { method: 'listNftInKiosk', input },
+        objectProof: gasProofCtx?.objectProof,
+      });
+      if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return extracted;
+      }
+      if (extracted.status !== 'ok') {
+        throw new Error('Unexpected vault object transfer mode while listing NFT.');
+      }
       if (coll?.lock_in_kiosk_default) {
         tx.moveCall({
           target: '0x2::kiosk::lock',
@@ -4381,7 +4694,7 @@ export class NftKioskService {
             tx.object(kiosk.kiosk_id),
             tx.object(kiosk.kiosk_cap_id),
             tx.object(coll.transfer_policy_id),
-            tx.object(nft.nft_id),
+            extracted.nftArg,
           ],
         });
       } else {
@@ -4391,7 +4704,7 @@ export class NftKioskService {
           arguments: [
             tx.object(kiosk.kiosk_id),
             tx.object(kiosk.kiosk_cap_id),
-            tx.object(nft.nft_id),
+            extracted.nftArg,
           ],
         });
       }
@@ -4689,12 +5002,14 @@ export class NftKioskService {
               asset: 'SUI',
               amountInBaseUnits: totalMist,
               recipientAddress: sellerKioskId,
+              deferUnstage: true,
               ...clientProof,
             })
           : await buildIWalletZkWithdrawalInTx(tx, {
               asset: 'SUI',
               amountInBaseUnits: totalMist,
               recipientAddress: sellerKioskId,
+              deferUnstage: true,
             });
         fundingCoin = zkRes.withdrawnCoin;
       }
@@ -4709,6 +5024,7 @@ export class NftKioskService {
       });
 
       const lockAfterBuy = coll ? coll.lock_in_kiosk_default : false;
+      let settledDirectlyInBuyerVault = false;
 
       if (coll) {
         const collMoveCfg = resolveCollectionMoveConfig(coll);
@@ -4738,6 +5054,10 @@ export class NftKioskService {
               purchasedItem,
             ],
           });
+        } else if (usesV25) {
+          // V2.5 collections without kiosk_lock_rule settle directly into buyer's IIdentityV2 vault
+          appendReturnObjectToVaultV7(tx, buyerVault.identityId, nft.nft_type, purchasedItem);
+          settledDirectlyInBuyerVault = true;
         } else {
           tx.moveCall({
             target: '0x2::kiosk::place',
@@ -4776,18 +5096,11 @@ export class NftKioskService {
           arguments: [tx.object(coll.transfer_policy_id), transferRequest],
         });
       } else {
-        // Generic external NFT without custom rules
+        // Generic external NFT without custom rules -> settle directly onto buyer's IIdentityV2 vault
         const proto = await this.resolveProtocolConfig();
         appendReturnCoinToVaultAddress(tx, buyerVault.identityId, SUI_COIN_TYPE, royaltyCoin);
-        tx.moveCall({
-          target: '0x2::kiosk::place',
-          typeArguments: [nft.nft_type],
-          arguments: [
-            tx.object(buyerKiosk.kiosk_id),
-            tx.object(buyerKiosk.kiosk_cap_id),
-            purchasedItem,
-          ],
-        });
+        appendReturnObjectToVaultV7(tx, buyerVault.identityId, nft.nft_type, purchasedItem);
+        settledDirectlyInBuyerVault = true;
         tx.moveCall({
           target: '0x2::transfer_policy::confirm_request',
           typeArguments: [nft.nft_type],
@@ -4803,18 +5116,23 @@ export class NftKioskService {
           method: 'purchaseNftFromKiosk',
           input: { nftRef: nft.nft_id },
         },
-        alreadyStagedSuiInTx: true,
+        alreadyStagedSuiInTx: !this.deps.executeTx,
+        reservedSuiMist: totalMist,
       });
       if (execRes.status === 'REQUIRES_CLIENT_ZK_PROOF') {
         return execRes;
       }
 
-      const nextCustody: NftCustodyState = lockAfterBuy ? 'KIOSK_LOCKED' : 'KIOSK_PLACED';
+      const nextCustody: NftCustodyState = settledDirectlyInBuyerVault
+        ? 'WALLET'
+        : lockAfterBuy
+          ? 'KIOSK_LOCKED'
+          : 'KIOSK_PLACED';
       const updated = await updatePlatformNftInDb(nft.nft_id, {
         owner_identity_id: buyerVault.identityId,
         owner_address: buyerVault.ownerAddress,
         owner_gmail: buyerVault.gmail,
-        kiosk_id: buyerKiosk.kiosk_id,
+        kiosk_id: settledDirectlyInBuyerVault ? null : buyerKiosk.kiosk_id,
         custody_state: nextCustody,
         listed_price_mist: null,
         purchase_cap_id: null,
@@ -5048,7 +5366,22 @@ export class NftKioskService {
       });
       tx.transferObjects([taken], tx.pure.address(recipient.address));
     } else {
-      tx.transferObjects([tx.object(nft.nft_id)], tx.pure.address(recipient.address));
+      const extracted = await this.extractVaultOwnedNftForTx(tx, {
+        vault,
+        nftId: nft.nft_id,
+        nftName: nft.name,
+        nftType: nft.nft_type,
+        mode: 'transfer',
+        recipientAddress: recipient.address,
+        resumePayload: { method: 'transferNft', input: { nftRef, recipientAddress } },
+        objectProof: gasProofCtx?.objectProof,
+      });
+      if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return extracted;
+      }
+      if (extracted.status === 'ok') {
+        tx.transferObjects([extracted.nftArg], tx.pure.address(recipient.address));
+      }
     }
 
     attachIWalletTraceLink(tx, vault.identityId, 'nft', 'transfer_nft', `${nft.name}->${recipient.label}`);
@@ -5153,7 +5486,23 @@ export class NftKioskService {
         ],
       });
     } else {
-      nftArg = tx.object(nft.nft_id);
+      const extracted = await this.extractVaultOwnedNftForTx(tx, {
+        vault,
+        nftId: nft.nft_id,
+        nftName: nft.name,
+        nftType: nft.nft_type,
+        mode: 'extract',
+        recipientAddress: vault.identityId,
+        resumePayload: { method: 'burnNft', input: { nftRef } },
+        objectProof: gasProofCtx?.objectProof,
+      });
+      if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return extracted;
+      }
+      if (extracted.status !== 'ok') {
+        throw new Error('Unexpected vault object transfer mode while burning NFT.');
+      }
+      nftArg = extracted.nftArg;
     }
 
     tx.moveCall({

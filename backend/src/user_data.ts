@@ -281,6 +281,11 @@ export function mergeChatMessagesJson(
       (inc.nftArtStudio as Record<string, any>).kind === 'nft_art_studio'
         ? inc.nftArtStudio
         : undefined;
+    const validA2uiSurfaces = Array.isArray(inc.a2uiSurfaces)
+      ? inc.a2uiSurfaces.filter(
+          (s: any) => s && typeof s === 'object' && s.kind === 'a2ui_surface' && s.version === '1.0'
+        )
+      : undefined;
 
     const matchedEntry = matchedIdx >= 0 ? existingMerged[matchedIdx] : undefined;
     if (matchedIdx >= 0 && matchedEntry) {
@@ -308,6 +313,9 @@ export function mergeChatMessagesJson(
         ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
         ...(Array.isArray(inc.charts) && inc.charts.length > 0 ? { charts: inc.charts } : {}),
         ...(validArtStudio ? { nftArtStudio: validArtStudio } : {}),
+        ...(validA2uiSurfaces && validA2uiSurfaces.length > 0
+          ? { a2uiSurfaces: validA2uiSurfaces }
+          : {}),
         ...(inc.workerTrace ? { workerTrace: inc.workerTrace } : {}),
       };
       if (resolvedId) indexById.set(resolvedId, matchedIdx);
@@ -332,6 +340,9 @@ export function mergeChatMessagesJson(
         ...(Array.isArray(inc.receipts) && inc.receipts.length > 0 ? { receipts: inc.receipts } : {}),
         ...(Array.isArray(inc.charts) && inc.charts.length > 0 ? { charts: inc.charts } : {}),
         ...(validArtStudio ? { nftArtStudio: validArtStudio } : {}),
+        ...(validA2uiSurfaces && validA2uiSurfaces.length > 0
+          ? { a2uiSurfaces: validA2uiSurfaces }
+          : {}),
         ...(inc.workerTrace ? { workerTrace: inc.workerTrace } : {}),
       };
       unmatched.push({
@@ -678,6 +689,7 @@ export async function appendChatTurnToUserRecordInDb(params: {
   receipts?: Array<Record<string, any>>;
   charts?: Array<Record<string, any>>;
   nftArtStudio?: Record<string, any> | null;
+  a2uiSurfaces?: Array<Record<string, any>>;
 }): Promise<void> {
   const uText = (params.userText || '').trim();
   const aText = (params.agentText || '').trim();
@@ -732,6 +744,13 @@ export async function appendChatTurnToUserRecordInDb(params: {
       ...(Array.isArray(params.charts) && params.charts.length > 0 ? { charts: params.charts } : {}),
       ...(params.nftArtStudio && params.nftArtStudio.kind === 'nft_art_studio'
         ? { nftArtStudio: params.nftArtStudio }
+        : {}),
+      ...(Array.isArray(params.a2uiSurfaces) && params.a2uiSurfaces.length > 0
+        ? {
+            a2uiSurfaces: params.a2uiSurfaces.filter(
+              (s) => s && typeof s === 'object' && s.kind === 'a2ui_surface' && s.version === '1.0'
+            ),
+          }
         : {}),
     });
   }

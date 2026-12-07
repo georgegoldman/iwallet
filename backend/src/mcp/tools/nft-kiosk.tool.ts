@@ -90,6 +90,8 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
         .describe('Optional initial category tab to focus (recommended, animated, characters, bots_voxel_pixel, animals_mascots, sketch_faces, scenes_worlds, abstract_motion, badges_symbols)'),
       style: z.string().optional().describe('Optional DiceBear v11.x style slug to pre-select (e.g., "voxel-bot", "gaze-3d", "glass", "planets", "cats", "adventurer")'),
       collectionName: z.string().optional().describe('Optional collection/event name to personalize live preview seeds'),
+      projectUrl: z.string().optional().describe('Optional company, startup, DAO, or project website URL to pre-fill in the studio'),
+      intent: z.enum(['launch', 'mint']).optional().describe('Whether the user is launching a new collection or minting an NFT'),
       seedPrefix: z.string().optional().describe('Optional seed prefix for deterministic per-edition previews'),
       quantity: z.number().int().min(1).max(10).default(4).describe('Default edition preview count (1-10)'),
       mode: z
@@ -158,7 +160,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
-    timeoutMs: 90_000,
+    timeoutMs: 180_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -173,8 +175,8 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       description: z.string().optional().describe('Collection or event description'),
       url: z.string().optional().describe('Optional explicit artwork image URL (stored on-chain as url: sui::url::Url)'),
       imageUrl: z.string().optional().describe('Deprecated alias for url'),
-      projectUrl: z.string().optional().describe('Optional collection website / project URL (defaults to https://paywithiwallet.vercel.app/)'),
-      website: z.string().optional().describe('Optional NFT website URL alias (defaults to https://paywithiwallet.vercel.app/)'),
+      projectUrl: z.string().optional().describe('Optional collection website / project URL (defaults to https://iwalletfi.vercel.app/)'),
+      website: z.string().optional().describe('Optional NFT website URL alias (defaults to https://iwalletfi.vercel.app/)'),
       dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles, e.g., "voxel-bot", "gaze-3d", "glass", "planets", "cats", "adventurer") for deterministic artwork'),
       dicebearSeedPrefix: z.string().optional().describe('Seed prefix for deterministic per-edition DiceBear artwork (e.g., "lagos-tech-fest")'),
       dicebearBackground: z.string().optional().describe('DiceBear backgroundColor hex list without # (e.g., "1b1035,0f172a" or "transparent")'),
@@ -219,7 +221,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       maxSupply: z.number().int().min(0).default(0).describe('Max NFT editions (0 = open edition / unlimited)'),
       mintPriceSui: z.number().min(0).default(0).describe('Public mint price in SUI (0 = free; creator mints are always free)'),
       royaltyPct: z.number().min(0).max(25).default(5).describe('Creator royalty percentage enforced on Kiosk secondary sales (0-25%)'),
-      lockInKioskDefault: z.boolean().default(true).describe('When true, newly minted & purchased NFTs are locked inside Sui Kiosks via Mysten canonical kiosk_lock_rule'),
+      lockInKioskDefault: z.boolean().default(false).describe('When true, newly minted & purchased NFTs are locked inside Sui Kiosks via Mysten canonical kiosk_lock_rule (default false = non-custodial IIdentityV2 iWallet vault)'),
       mutableMetadata: z.boolean().default(true).describe('When true, metadata/traits/accessories can be mutated until frozen'),
       autoMintGenesis: z.boolean().optional().describe('Auto-mint Genesis Edition #1 on launch (default true for dedicated contracts so Suiscan immediately indexes the collection on /nfts/collections and /nfts/new-nfts)'),
       idempotencyKey: z.string().optional().describe('Optional idempotency key preventing duplicate deploys on retry'),
@@ -249,6 +251,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -295,8 +298,8 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
         .optional()
         .describe('Optional custom DiceBear 11.x expression frame sequence (2 to 6 frames)'),
       customImageUrls: z.array(z.string()).optional().describe('Optional uploaded HTTPS image URLs mapped across batch-minted editions (#1, #2, ...)'),
-      projectUrl: z.string().optional().describe('Optional NFT website / project URL (defaults to https://paywithiwallet.vercel.app/)'),
-      website: z.string().optional().describe('Optional NFT website URL passed into the on-chain website: Url field (defaults to https://paywithiwallet.vercel.app/)'),
+      projectUrl: z.string().optional().describe('Optional NFT website / project URL (defaults to https://iwalletfi.vercel.app/)'),
+      website: z.string().optional().describe('Optional NFT website URL passed into the on-chain website: Url field (defaults to https://iwalletfi.vercel.app/)'),
       tier: z.string().default('Standard').describe('Tier or rarity label'),
       attributes: z.array(attributeEntrySchema).optional().describe('Optional on-chain traits [{ key, value }]'),
       customState: z.record(z.string(), z.any()).optional().describe('Optional template-specific initial state (seat, venue, perks, etc.)'),
@@ -331,6 +334,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -338,12 +342,14 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Updates an existing NFT collection owned by the user: mint price, max supply, royalty percentage, Kiosk lock default, pause/resume public minting, description, or images.',
+      'Updates an existing NFT collection owned by the user: mint price, max supply, royalty percentage, Kiosk lock default, pause/resume public minting, description, images, or custom project/organization website URL.',
     schema: {
       collectionRef: z.string().describe('Collection name, symbol, or 0x object ID'),
       description: z.string().optional(),
       url: z.string().optional().describe('Updated collection cover URL'),
       imageUrl: z.string().optional().describe('Deprecated alias for url'),
+      projectUrl: z.string().optional().describe('Updated company, startup, DAO, or project website URL for this collection and future mints'),
+      website: z.string().optional().describe('Alias for projectUrl'),
       maxSupply: z.number().int().min(0).optional(),
       mintPriceSui: z.number().min(0).optional(),
       royaltyPct: z.number().min(0).max(25).optional(),
@@ -425,6 +431,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -456,6 +463,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -506,6 +514,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -564,6 +573,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -603,6 +613,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -668,6 +679,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -698,6 +710,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -727,6 +740,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
     agent: 'nft',
     mcpServer: SERVER,
     risk: 'C',
+    timeoutMs: 120_000,
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,

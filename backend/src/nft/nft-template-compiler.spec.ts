@@ -6,6 +6,7 @@ import {
   checkSuiCliAvailability,
   compileNftTemplateContract,
   DEFAULT_NFT_WEBSITE_URL,
+  normalizePublicProjectUrl,
   renderNftContractFromTemplate,
   resolveDefaultNftProjectUrl,
   toMoveHexStringExpr,
@@ -35,11 +36,15 @@ test('Move identifier & custom field validators reject reserved keywords, collis
     /INVALID_MOVE_IDENTIFIER/
   );
 
-  // Default NFT website resolves cleanly to https://paywithiwallet.vercel.app/
+  // Default NFT website resolves cleanly to https://iwalletfi.vercel.app/, while bare org/DAO domains normalize to HTTPS
   assert.equal(resolveDefaultNftProjectUrl(), DEFAULT_NFT_WEBSITE_URL);
-  assert.equal(resolveDefaultNftProjectUrl('https://iwallet.sui'), 'https://paywithiwallet.vercel.app/');
-  assert.equal(resolveDefaultNftProjectUrl('http://localhost:3000'), 'https://paywithiwallet.vercel.app/');
+  assert.equal(resolveDefaultNftProjectUrl('https://iwallet.sui'), 'https://iwalletfi.vercel.app/');
+  assert.equal(resolveDefaultNftProjectUrl('http://localhost:3000'), 'https://iwalletfi.vercel.app/');
+  assert.equal(resolveDefaultNftProjectUrl('javascript:alert(1)'), 'https://iwalletfi.vercel.app/');
   assert.equal(resolveDefaultNftProjectUrl('https://example.com/drop'), 'https://example.com/drop');
+  assert.equal(resolveDefaultNftProjectUrl('acme.xyz'), 'https://acme.xyz/');
+  assert.equal(normalizePublicProjectUrl('mydao.org/pass'), 'https://mydao.org/pass');
+  assert.equal(normalizePublicProjectUrl('localhost:3000'), null);
 
   // Hex byte literal neutralizes quotes, backslashes, newlines, and Move code injection
   const hostile = '"; abort 0; // \n public fun pwn() {}';

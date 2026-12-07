@@ -370,14 +370,13 @@ export default function AppUpdateFlashBanner({
         style={{
           width: '100%',
           maxWidth: 960,
-          background:
-            'linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(14, 14, 14, 0.96) 50%, rgba(255, 255, 255, 0.08) 100%)',
-          border: '1px solid rgba(52, 211, 153, 0.48)',
-          borderRadius: 15,
+          background: 'rgba(14, 14, 14, 0.96)',
+          border: '1px solid rgba(251, 52, 1, 0.34)',
+          borderRadius: 12,
           padding: isMobile ? '9px 12px' : '10px 16px',
           backdropFilter: 'blur(16px)',
           WebkitBackdropFilter: 'blur(16px)',
-          boxShadow: '0 14px 36px rgba(0, 0, 0, 0.58)',
+          boxShadow: '0 14px 36px rgba(0, 0, 0, 0.56)',
           display: 'flex',
           flexDirection: 'column',
           gap: detailsOpen ? 8 : 0,
@@ -409,9 +408,9 @@ export default function AppUpdateFlashBanner({
                 gap: 6,
                 padding: '2px 9px',
                 borderRadius: 999,
-                background: 'rgba(16, 185, 129, 0.22)',
-                border: '1px solid rgba(52, 211, 153, 0.52)',
-                color: '#6ee7b7',
+                background: 'rgba(251, 52, 1, 0.22)',
+                border: '1px solid rgba(251, 52, 1, 0.54)',
+                color: '#ffddd1',
                 fontSize: 10.5,
                 fontFamily: 'monospace',
                 fontWeight: 700,
@@ -425,8 +424,8 @@ export default function AppUpdateFlashBanner({
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  background: '#34d399',
-                  boxShadow: '0 0 8px #34d399',
+                  background: '#fb3401',
+                  boxShadow: '0 0 8px #fb3401',
                 }}
               />
               <span>NEW · {versionBadgeLabel}</span>
@@ -437,13 +436,13 @@ export default function AppUpdateFlashBanner({
                 minWidth: 0,
                 flex: 1,
                 fontSize: isMobile ? 11.5 : 12.5,
-                color: '#ecfdf5',
+                color: '#fff1ec',
                 lineHeight: 1.42,
               }}
             >
-              <strong style={{ color: '#fff7ed' }}>Build Update:</strong>{' '}
+              <strong style={{ color: '#ffffff' }}>Build Update:</strong>{' '}
               <span>{pendingUpdate.headline}.</span>{' '}
-              <span style={{ color: 'rgba(209, 250, 229, 0.78)', fontSize: isMobile ? 11 : 11.8 }}>
+              <span style={{ color: 'rgba(255, 221, 209, 0.78)', fontSize: isMobile ? 11 : 11.8 }}>
                 Refresh when ready — your chat, drafts &amp; settings stay saved.
               </span>
             </div>
@@ -455,9 +454,9 @@ export default function AppUpdateFlashBanner({
                 type="button"
                 onClick={() => setDetailsOpen((prev) => !prev)}
                 style={{
-                  background: 'rgba(255, 255, 255, 0.06)',
-                  border: '1px solid rgba(255, 255, 255, 0.16)',
-                  color: '#fed7aa',
+                  background: 'rgba(251, 52, 1, 0.1)',
+                  border: '1px solid rgba(251, 52, 1, 0.34)',
+                  color: '#ffb9a1',
                   borderRadius: 999,
                   padding: '5px 10px',
                   fontSize: 11,
@@ -474,13 +473,13 @@ export default function AppUpdateFlashBanner({
               disabled={refreshing}
               onClick={handleRefreshNow}
               style={{
-                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                border: '1px solid rgba(167, 243, 208, 0.5)',
-                color: '#04130d',
+                background: '#d42b00',
+                border: '1px solid #d42b00',
+                color: '#ffffff',
                 borderRadius: 999,
                 padding: '5px 13px',
                 fontSize: 11.5,
-                fontWeight: 700,
+                fontWeight: 600,
                 cursor: refreshing ? 'wait' : 'pointer',
                 whiteSpace: 'nowrap',
               }}
@@ -518,7 +517,7 @@ export default function AppUpdateFlashBanner({
               flexDirection: 'column',
               gap: 4,
               fontSize: 11.5,
-              color: 'rgba(240, 253, 244, 0.88)',
+              color: 'rgba(255, 241, 236, 0.88)',
             }}
           >
             <div
@@ -526,7 +525,7 @@ export default function AppUpdateFlashBanner({
                 fontSize: 10.5,
                 fontFamily: 'monospace',
                 fontWeight: 700,
-                color: '#fdba74',
+                color: '#ff8d69',
                 letterSpacing: '0.04em',
               }}
             >
@@ -534,7 +533,7 @@ export default function AppUpdateFlashBanner({
             </div>
             {pendingUpdate.highlights.map((note, idx) => (
               <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                <span style={{ color: '#34d399', fontWeight: 700 }}>•</span>
+                <span style={{ color: '#fb3401', fontWeight: 700 }}>•</span>
                 <span>{note}</span>
               </div>
             ))}

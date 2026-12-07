@@ -15,6 +15,7 @@ import {
   type AuthUser,
 } from '../auth/user-context.js';
 import { createFederatedDomainMcpServers } from './mcp.server.js';
+import { MCP_TOOLS_BY_NAME } from './tools/index.js';
 import { MCP_SERVER_DOMAINS, type McpServerDomain } from './tools/types.js';
 import {
   closeUserSessionSubprocess,
@@ -210,27 +211,35 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
             throw new Error(`Unknown federated MCP tool: "${toolName}"`);
           }
 
+          const toolDef = MCP_TOOLS_BY_NAME.get(toolName);
+          const workerTimeoutMs = Math.max(60_000, Number(toolDef?.timeoutMs || 60_000));
+          const clientRequestTimeoutMs = workerTimeoutMs + 15_000;
+
           console.log(
             `\x1b[33m[Worker -> MCP:${domain} -> Tool: ${toolName} (session:${mcpSessionId} user:${ctx.userId.slice(0, 14)}...)]\x1b[0m`
           );
-          const result = await target.client.callTool({
-            name: toolName,
-            arguments: args,
-            _meta: {
-              'iwallet/user': {
-                address: ctx.user.address,
-                gmail: ctx.user.gmail || '',
-                sub: ctx.user.sub,
-                kind: ctx.user.kind,
-                method: ctx.user.method,
-                agentId: ctx.user.agentId,
-                agentName: ctx.user.agentName,
-                sessionJti: ctx.user.sessionJti,
-                sessionId: mcpSessionId,
-                explicitSession: true,
+          const result = await target.client.callTool(
+            {
+              name: toolName,
+              arguments: args,
+              _meta: {
+                'iwallet/user': {
+                  address: ctx.user.address,
+                  gmail: ctx.user.gmail || '',
+                  sub: ctx.user.sub,
+                  kind: ctx.user.kind,
+                  method: ctx.user.method,
+                  agentId: ctx.user.agentId,
+                  agentName: ctx.user.agentName,
+                  sessionJti: ctx.user.sessionJti,
+                  sessionId: mcpSessionId,
+                  explicitSession: true,
+                },
               },
             },
-          });
+            undefined,
+            { timeout: clientRequestTimeoutMs }
+          );
 
           const rawText = (result.content as Array<{ type: string; text?: string }>)
             .filter((b) => b.type === 'text')

@@ -141,8 +141,20 @@ export interface NftArtStudioPayload {
   studioId: string;
   dicebearVersion: string;
   mode: 'dicebear' | 'upload';
+  intent?: 'launch' | 'mint';
+  /** True when minting from an existing launched collection so the UI ONLY shows avatars from that collection's style. */
+  lockedCollectionStyle?: boolean;
+  lockedCollectionName?: string;
+  startEdition?: number;
+  backgroundColor?: string;
+  expressionPreset?: string;
+  expressionMotion?: string;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
+  customImageUrls?: string[];
   templateKind: NftTemplateKind;
   collectionName?: string;
+  projectUrl?: string;
   seedPrefix: string;
   quantity: number;
   format: DiceBearFormat;
@@ -617,6 +629,17 @@ export function buildNftArtStudioPayload(input?: {
   categoryId?: DiceBearCategoryId | 'recommended' | 'animated';
   style?: string;
   collectionName?: string;
+  projectUrl?: string;
+  intent?: 'launch' | 'mint';
+  lockedCollectionStyle?: boolean;
+  lockedCollectionName?: string;
+  startEdition?: number;
+  backgroundColor?: string;
+  expressionPreset?: string;
+  expressionMotion?: string;
+  expressionSpeed?: number;
+  expressionCustomFrames?: Array<Record<string, string>>;
+  customImageUrls?: string[];
   seedPrefix?: string;
   quantity?: number;
   mode?: 'dicebear' | 'upload';
@@ -633,7 +656,14 @@ export function buildNftArtStudioPayload(input?: {
   const normalizedStyle = normalizeDiceBearStyle(input?.style);
   const selectedStyle: DiceBearStyleSlug = normalizedStyle || recommendedStyles[0] || 'voxel-art';
   const styleDesc = getDiceBearStyle(selectedStyle) || DICEBEAR_STYLES[0]!;
-  const selectedPalette = getDiceBearPalette(input?.paletteId || styleDesc.defaultPaletteId);
+  const matchedPaletteFromBg = input?.backgroundColor?.trim()
+    ? DICEBEAR_PALETTES.find(
+        (p) => p.backgroundColor.toLowerCase() === input.backgroundColor!.trim().toLowerCase()
+      )?.id
+    : undefined;
+  const selectedPalette = getDiceBearPalette(
+    input?.paletteId || matchedPaletteFromBg || styleDesc.defaultPaletteId
+  );
   const seedPrefix = sanitizeSeed(
     input?.seedPrefix || input?.collectionName || styleDesc.sampleSeed,
     'iwallet-genesis'
@@ -709,13 +739,37 @@ export function buildNftArtStudioPayload(input?: {
       'All 69 official DiceBear 11.x styles (including 22 animated SVG styles) across 7 categories—or upload your own collection.',
   };
 
+  const customImageUrls = Array.isArray(input?.customImageUrls)
+    ? input.customImageUrls
+        .map((u) => String(u || '').trim())
+        .filter((u) => /^https?:\/\//i.test(u))
+        .slice(0, 20)
+    : [];
+
   return {
     kind: 'nft_art_studio',
     studioId: `art-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     dicebearVersion: DICEBEAR_API_VERSION,
     mode: input?.mode === 'upload' ? 'upload' : 'dicebear',
+    ...(input?.intent ? { intent: input.intent } : {}),
+    ...(input?.lockedCollectionStyle ? { lockedCollectionStyle: true } : {}),
+    ...(input?.lockedCollectionName?.trim()
+      ? { lockedCollectionName: input.lockedCollectionName.trim() }
+      : {}),
+    ...(typeof input?.startEdition === 'number' && input.startEdition >= 1
+      ? { startEdition: Math.floor(input.startEdition) }
+      : {}),
+    ...(input?.backgroundColor?.trim() ? { backgroundColor: input.backgroundColor.trim() } : {}),
+    ...(input?.expressionPreset ? { expressionPreset: input.expressionPreset } : {}),
+    ...(input?.expressionMotion ? { expressionMotion: input.expressionMotion } : {}),
+    ...(typeof input?.expressionSpeed === 'number' ? { expressionSpeed: input.expressionSpeed } : {}),
+    ...(Array.isArray(input?.expressionCustomFrames) && input.expressionCustomFrames.length >= 2
+      ? { expressionCustomFrames: input.expressionCustomFrames.slice(0, 6) }
+      : {}),
+    ...(customImageUrls.length > 0 ? { customImageUrls } : {}),
     templateKind,
     ...(input?.collectionName?.trim() ? { collectionName: input.collectionName.trim() } : {}),
+    ...(input?.projectUrl?.trim() ? { projectUrl: input.projectUrl.trim() } : {}),
     seedPrefix,
     quantity,
     format,

@@ -714,7 +714,7 @@ export async function inspectLocalZkVault(params: {
 
 /**
  * Promotes an existing Browser IndexedDB ZK key into the OS-level Machine Vault (`~/.iwallet/zk-keys/`)
- * via the loopback signer (`127.0.0.1:4789`) so all origins (`localhost:3000`, `iwalet.vercel.app`)
+ * via the loopback signer (`127.0.0.1:4789`) so all origins (`localhost:3000`, `iwalletfi.vercel.app`)
  * and browsers on this computer share it automatically.
  */
 export async function syncBrowserKeyToMachineVault(params: {
@@ -996,7 +996,7 @@ export async function provePendingZkIntentOnDevice(params: {
   }
 
   // 1. Prefer the OS-level Machine Vault signer (127.0.0.1:4789 -> ~/.iwallet/zk-keys/) if available
-  // so raw zk_secret/salt stay strictly on disk and work across localhost + iwalet.vercel.app.
+  // so raw zk_secret/salt stay strictly on disk and work across localhost + iwalletfi.vercel.app.
   const machineProbe = await probeLocalMachineSigner(intent.identityHashHex);
   if (machineProbe.reachable && machineProbe.hasMatchingKey) {
     const machineProof = await proveIntentWithLocalMachineSigner({

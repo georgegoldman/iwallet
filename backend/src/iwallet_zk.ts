@@ -13,9 +13,12 @@ import { PasskeyPublicKey } from '@mysten/sui/keypairs/passkey';
 import { client } from './index.js';
 import {
   appendGasStationSuiFunding,
+  computeVaultGasShareMist,
+  estimateSponsoredGasBudgetMist,
   gasStationKeypair as agentKeypair,
   gasStationAddress as agentAddress,
   sponsorAndSignTransaction,
+  ZK_GAS_SHARE_WITHDRAW_OVERHEAD_MIST,
 } from './gas-station/gas-station.service.js';
 import { currentUser, requireUser, type AuthUser } from './auth/user-context.js';
 import { withIdentityTxQueue } from './iwallet/identity-tx-queue.js';
@@ -192,6 +195,135 @@ export function appendUnstageToVaultAddress(
     target: `${packageId}::prototype::unstage_to_vault_address_v6`,
     typeArguments: [params.coinType],
     arguments: [tx.object(params.identityId), tx.pure.string(params.bagKey)],
+  });
+}
+
+/**
+ * Derives the exact deterministic 64-bit little-endian tag from a Sui Object ID matching
+ * Move's `iwallet::prototype::object_id_tag_v7(obj_id: ID): u64`.
+ */
+export function computeObjectIdTagV7(objectId: string): bigint {
+  const clean = String(objectId || '')
+    .trim()
+    .replace(/^0x/i, '')
+    .padStart(64, '0');
+  const bytes = Uint8Array.from(Buffer.from(clean.slice(0, 16), 'hex'));
+  let tag = 0n;
+  for (let i = 0; i < 8; i += 1) {
+    tag |= BigInt(bytes[i]!) << BigInt(i * 8);
+  }
+  return tag;
+}
+
+/**
+ * Settles any `T: key + store` object (NFT, accessory, capability) directly onto `IIdentityV2`'s
+ * own Sui address (`AddressOwner(identityId)`) via Move V7 `return_object_to_vault_v7` so
+ * Suiscan displays `IIdentityV2` as the native owner while keeping non-custodial vault custody.
+ */
+export function appendReturnObjectToVaultV7(
+  tx: Transaction,
+  identityId: string,
+  objectType: string,
+  objArg: ReturnType<Transaction['moveCall']>[number],
+  packageId: string = IWALLET_PACKAGE_ID
+): void {
+  if (isIWalletV4PackageConfigured()) {
+    tx.moveCall({
+      target: `${packageId}::prototype::return_object_to_vault_v7`,
+      typeArguments: [objectType],
+      arguments: [tx.object(identityId), objArg],
+    });
+    return;
+  }
+  tx.transferObjects([objArg], tx.pure.address(identityId));
+}
+
+/**
+ * Appends `iwallet::prototype::withdraw_object_with_proof_v7<T>` to a PTB, returning the extracted
+ * object `T` for composable atomic operations (in-place mutate + return, Kiosk list, burn).
+ */
+export function appendWithdrawObjectWithProofV7(
+  tx: Transaction,
+  params: {
+    identityId: string;
+    objectType: string;
+    objectRef: { objectId: string; version: string; digest: string };
+    recipientAddress: string;
+    proof: LocalMachineDirectProof;
+    packageId?: string;
+  }
+) {
+  const pkg = params.packageId || IWALLET_PACKAGE_ID;
+  const proofBytes = Uint8Array.from(
+    Buffer.from(String(params.proof.proofBytesHex).replace(/^0x/i, ''), 'hex')
+  );
+  const publicInputsBytes = Uint8Array.from(
+    Buffer.from(String(params.proof.publicInputsBytesHex).replace(/^0x/i, ''), 'hex')
+  );
+  const nonce = Uint8Array.from(
+    Buffer.from(String(params.proof.nonceHex).replace(/^0x/i, ''), 'hex')
+  );
+  const [obj] = tx.moveCall({
+    target: `${pkg}::prototype::withdraw_object_with_proof_v7`,
+    typeArguments: [params.objectType],
+    arguments: [
+      tx.object(params.identityId),
+      tx.pure.vector('u8', Array.from(proofBytes)),
+      tx.pure.vector('u8', Array.from(publicInputsBytes)),
+      tx.pure.vector('u8', Array.from(nonce)),
+      tx.receivingRef({
+        objectId: params.objectRef.objectId,
+        version: params.objectRef.version,
+        digest: params.objectRef.digest,
+      }),
+      tx.pure.address(normalizeSuiAddress(params.recipientAddress)),
+      tx.object('0x6'),
+    ],
+  });
+  return obj;
+}
+
+/**
+ * Appends `iwallet::prototype::transfer_object_with_proof_v7<T>` to a PTB so Move enforces the
+ * proven `recipientAddress` on-chain during direct NFT transfers out of `IIdentityV2`.
+ */
+export function appendTransferObjectWithProofV7(
+  tx: Transaction,
+  params: {
+    identityId: string;
+    objectType: string;
+    objectRef: { objectId: string; version: string; digest: string };
+    recipientAddress: string;
+    proof: LocalMachineDirectProof;
+    packageId?: string;
+  }
+): void {
+  const pkg = params.packageId || IWALLET_PACKAGE_ID;
+  const proofBytes = Uint8Array.from(
+    Buffer.from(String(params.proof.proofBytesHex).replace(/^0x/i, ''), 'hex')
+  );
+  const publicInputsBytes = Uint8Array.from(
+    Buffer.from(String(params.proof.publicInputsBytesHex).replace(/^0x/i, ''), 'hex')
+  );
+  const nonce = Uint8Array.from(
+    Buffer.from(String(params.proof.nonceHex).replace(/^0x/i, ''), 'hex')
+  );
+  tx.moveCall({
+    target: `${pkg}::prototype::transfer_object_with_proof_v7`,
+    typeArguments: [params.objectType],
+    arguments: [
+      tx.object(params.identityId),
+      tx.pure.vector('u8', Array.from(proofBytes)),
+      tx.pure.vector('u8', Array.from(publicInputsBytes)),
+      tx.pure.vector('u8', Array.from(nonce)),
+      tx.receivingRef({
+        objectId: params.objectRef.objectId,
+        version: params.objectRef.version,
+        digest: params.objectRef.digest,
+      }),
+      tx.pure.address(normalizeSuiAddress(params.recipientAddress)),
+      tx.object('0x6'),
+    ],
   });
 }
 
@@ -4253,6 +4385,286 @@ export async function prepareZkIntentForAction(params: {
 }
 
 /**
+ * Resolves a BN254 Groth16 ZK proof for extracting a V7 `IIdentityV2`-owned object
+ * (`AddressOwner(identityId)`) using `computeObjectIdTagV7(objectId)` as the bound `u64` intent tag.
+ * Works across client-submitted proofs, local loopback signer (`127.0.0.1:4789`), Mysten Seal,
+ * and remote browser WebCrypto ZK vaults (`REQUIRES_CLIENT_ZK_PROOF`).
+ */
+export async function resolveOrPrepareVaultObjectProofV7(params: {
+  agentName: string;
+  objectId: string;
+  objectLabel?: string;
+  recipientAddress: string;
+  actionPayload?: Record<string, any>;
+  clientProof?: LocalMachineDirectProof;
+}): Promise<
+  | { ok: true; proof: LocalMachineDirectProof; identityId: string }
+  | {
+      ok: false;
+      status: 'REQUIRES_CLIENT_ZK_PROOF';
+      custodyMode: 'user-machine';
+      pendingZkIntent: SignedPendingZkIntent;
+      message: string;
+    }
+> {
+  const agent = await resolveIWalletAgent(params.agentName);
+  const identityId = String(agent.identity_id || '').trim();
+  if (!identityId) {
+    throw new Error(`Agent '${agent.name}' does not have a provisioned on-chain IIdentityV2 vault.`);
+  }
+  const idHashLeHex = (
+    agent.identity_hash_le ||
+    (agent.identity_hash_hex || '').replace(/^0x/i, '')
+  ).trim();
+  const idHashLE = Uint8Array.from(Buffer.from(idHashLeHex, 'hex'));
+  if (idHashLE.length !== 32) {
+    throw new Error(`Agent '${agent.name}' is missing a valid 32-byte identity_hash_le commitment.`);
+  }
+  const normalizedRecipient = normalizeSuiAddress(params.recipientAddress);
+  const amountBase = computeObjectIdTagV7(params.objectId);
+
+  if (params.clientProof) {
+    const nonce = Uint8Array.from(
+      Buffer.from(String(params.clientProof.nonceHex).replace(/^0x/i, ''), 'hex')
+    );
+    const proofBytes = Uint8Array.from(
+      Buffer.from(String(params.clientProof.proofBytesHex).replace(/^0x/i, ''), 'hex')
+    );
+    const publicInputsBytes = Uint8Array.from(
+      Buffer.from(String(params.clientProof.publicInputsBytesHex).replace(/^0x/i, ''), 'hex')
+    );
+    if (nonce.length !== 32 || proofBytes.length !== 128 || publicInputsBytes.length !== 64) {
+      throw new Error('Invalid Groth16 object withdrawal proof lengths.');
+    }
+    const intentHashBytes = computeIntentHash(nonce, amountBase, normalizedRecipient);
+    const expectedPub = new Uint8Array(64);
+    expectedPub.set(idHashLE, 0);
+    expectedPub.set(intentHashBytes, 32);
+    if (!Buffer.from(publicInputsBytes).equals(Buffer.from(expectedPub))) {
+      throw new Error(
+        'EIntentMismatch: Submitted Groth16 public inputs do not match this NFT object ID and recipient.'
+      );
+    }
+    return { ok: true, proof: params.clientProof, identityId };
+  }
+
+  if (getAgentCustodyMode(agent) === 'user-machine') {
+    const nonce = crypto.randomBytes(32);
+    const intentHashBytes = computeIntentHash(nonce, amountBase, normalizedRecipient);
+    const nonceHex = `0x${Buffer.from(nonce).toString('hex')}`;
+    const intentHashHex = `0x${Buffer.from(intentHashBytes).toString('hex')}`;
+
+    const localProof = await requestProofFromLoopbackMachineSigner({
+      identityHashHex: agent.identity_hash_hex,
+      nonceHex,
+      amountBase: amountBase.toString(),
+      recipient: normalizedRecipient,
+      intentHashHex,
+    });
+    if (localProof) {
+      return { ok: true, proof: localProof, identityId };
+    }
+
+    const caller = currentUser();
+    const subKey = (
+      caller?.gmail ||
+      caller?.address ||
+      agent.authorized_gmail ||
+      agent.owner_address ||
+      identityId
+    )
+      .trim()
+      .toLowerCase();
+    const pendingZkIntent = await createSignedZkIntentToken({
+      sub: subKey,
+      action: 'nft_vault_object',
+      agentName: agent.name,
+      identityId,
+      identityHashHex: agent.identity_hash_hex,
+      identityHashLeHex: idHashLeHex,
+      asset: 'NFT',
+      coinType: params.objectId,
+      amountBase: amountBase.toString(),
+      amountHuman: params.objectLabel || '1 NFT',
+      recipient: normalizedRecipient,
+      suinsRecipient: null,
+      nonceHex,
+      intentHashHex,
+      actionPayload: params.actionPayload || {},
+    });
+    return {
+      ok: false,
+      status: 'REQUIRES_CLIENT_ZK_PROOF',
+      custodyMode: 'user-machine',
+      pendingZkIntent,
+      message: "I'm updating your NFT right now — just a moment.",
+    };
+  }
+
+  // Autonomous Mysten Seal or legacy local custody
+  const { zk_secret, salt, w } = await decryptIWalletCredentials(agent.name);
+  const { proofBytes, publicInputsBytes, nonce, verified } = await generateGroth16Proof({
+    zk_secret,
+    salt,
+    w,
+    identityHashLE: idHashLE,
+    amount: amountBase,
+    recipient: normalizedRecipient,
+  });
+  if (!verified) {
+    throw new Error('ZK_GROTH16_PROOF_INVALID: Groth16 proof failed validation.');
+  }
+  return {
+    ok: true,
+    proof: {
+      nonceHex: `0x${Buffer.from(nonce).toString('hex')}`,
+      proofBytesHex: `0x${Buffer.from(proofBytes).toString('hex')}`,
+      publicInputsBytesHex: `0x${Buffer.from(publicInputsBytes).toString('hex')}`,
+    },
+    identityId,
+  };
+}
+
+/**
+ * Self-sustaining Gas Station reimbursement for funded iWallets:
+ * Measures the PTB's gas cost, checks whether the user's `IIdentityV2` vault holds enough remaining
+ * SUI (after subtracting `reservedSuiMist` already spent in this PTB), and — whenever funded and
+ * an autonomous prover (local loopback signer `:4789`, Mysten Seal, or local key) is available —
+ * appends `withdraw_with_proof_v2<SUI>` + `0x2::coin::send_funds` into the SAME atomic PTB so
+ * the Gas Station is reimbursed in real time instead of draining on funded wallets.
+ *
+ * Brand-new / empty iWallets (0 SUI) transparently stay sponsored by the Gas Station.
+ */
+export async function tryAppendVaultGasReimbursementToTx(
+  tx: Transaction,
+  params: {
+    agentName?: string;
+    identityId: string;
+    /** SUI (in MIST) already withdrawn/spent from the vault earlier in this same PTB. */
+    reservedSuiMist?: bigint;
+    /** True if an earlier leg in `tx` staged SUI into `staged_balances` with `deferUnstage: true`. */
+    alreadyStagedSuiInTx?: boolean;
+    /** Bag key used when `alreadyStagedSuiInTx` is true (defaults to `0x2::sui::SUI`). */
+    stagedSuiBagKey?: string;
+    /** Optional pre-fetched vault SUI balance (MIST) to avoid an extra RPC round-trip. */
+    vaultSuiBalanceMist?: bigint;
+    actionLabel?: string;
+  }
+): Promise<{
+  reimbursedMist: bigint;
+  estimatedGasMist: bigint;
+  recommendedBudgetMist?: bigint;
+}> {
+  const finalizeDeferredUnstageIfNeeded = () => {
+    if (params.alreadyStagedSuiInTx) {
+      appendUnstageToVaultAddress(tx, {
+        identityId: params.identityId,
+        coinType: SUI_COIN_TYPE,
+        bagKey: params.stagedSuiBagKey || SUI_COIN_TYPE,
+      });
+    }
+  };
+
+  if (
+    process.env.NODE_ENV === 'test' ||
+    (process.env.IWALLET_AUTO_VAULT_GAS || '').trim().toLowerCase() === 'false'
+  ) {
+    finalizeDeferredUnstageIfNeeded();
+    return { reimbursedMist: 0n, estimatedGasMist: 0n };
+  }
+
+  let estimate: { estimatedMist: bigint; budgetMist: bigint; availableMist: bigint } | null = null;
+  try {
+    estimate = await estimateSponsoredGasBudgetMist(tx);
+  } catch {
+    finalizeDeferredUnstageIfNeeded();
+    return { reimbursedMist: 0n, estimatedGasMist: 0n };
+  }
+
+  let vaultSuiMist = params.vaultSuiBalanceMist;
+  if (vaultSuiMist === undefined) {
+    try {
+      const portfolio = await getIWalletVaultPortfolio(params.agentName);
+      vaultSuiMist = BigInt(portfolio.sui.balanceMist || '0');
+    } catch {
+      finalizeDeferredUnstageIfNeeded();
+      return { reimbursedMist: 0n, estimatedGasMist: estimate.estimatedMist };
+    }
+  }
+
+  const reserved = params.reservedSuiMist && params.reservedSuiMist > 0n ? params.reservedSuiMist : 0n;
+  const remainingVaultSui = vaultSuiMist > reserved ? vaultSuiMist - reserved : 0n;
+
+  const share = computeVaultGasShareMist({
+    estimatedMist: estimate.estimatedMist,
+    vaultSuiBalanceMist: remainingVaultSui,
+  });
+
+  if (share.vaultShareMist <= 0n || remainingVaultSui < share.vaultShareMist) {
+    finalizeDeferredUnstageIfNeeded();
+    return { reimbursedMist: 0n, estimatedGasMist: estimate.estimatedMist };
+  }
+
+  try {
+    const agent = await resolveIWalletAgent(params.agentName);
+    const custodyMode = getAgentCustodyMode(agent);
+    let gasProof: LocalMachineDirectProof | undefined;
+
+    if (custodyMode === 'user-machine') {
+      const localProof = await tryProveIntentViaLocalMachineSigner({
+        agentName: agent.name,
+        asset: 'SUI',
+        amountInBaseUnits: share.vaultShareMist,
+        recipientAddress: agentAddress,
+      });
+      if (!localProof) {
+        // Remote browser user without loopback signer: don't force a second confirmation prompt
+        finalizeDeferredUnstageIfNeeded();
+        return { reimbursedMist: 0n, estimatedGasMist: estimate.estimatedMist };
+      }
+      gasProof = localProof;
+    }
+
+    const zkRes = gasProof
+      ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
+          agentName: agent.name,
+          asset: 'SUI',
+          amountInBaseUnits: share.vaultShareMist,
+          recipientAddress: agentAddress,
+          skipStaging: Boolean(params.alreadyStagedSuiInTx),
+          deferUnstage: false,
+          ...gasProof,
+        })
+      : await buildIWalletZkWithdrawalInTx(tx, {
+          agentName: agent.name,
+          asset: 'SUI',
+          amountInBaseUnits: share.vaultShareMist,
+          recipientAddress: agentAddress,
+          skipStaging: Boolean(params.alreadyStagedSuiInTx),
+          deferUnstage: false,
+        });
+
+    appendGasStationSuiFunding(tx, zkRes.withdrawnCoin);
+    const recommendedBudgetMist = estimate.budgetMist + ZK_GAS_SHARE_WITHDRAW_OVERHEAD_MIST * 2n;
+    console.log(
+      `[VaultGas] ${params.actionLabel || 'tx'}: reimbursed ${(Number(share.vaultShareMist) / 1e9).toFixed(4)} SUI from vault ${params.identityId.slice(0, 10)}... -> Gas Station in same PTB`
+    );
+    return {
+      reimbursedMist: share.vaultShareMist,
+      estimatedGasMist: estimate.estimatedMist,
+      recommendedBudgetMist,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[VaultGas] Skipped auto gas reimbursement for ${params.actionLabel || 'tx'} (falling back to Gas Station): ${msg}`
+    );
+    finalizeDeferredUnstageIfNeeded();
+    return { reimbursedMist: 0n, estimatedGasMist: estimate.estimatedMist };
+  }
+}
+
+/**
  * Core iWallet ZK-SNARK Withdrawal / Send Asset (`prototype::withdraw_with_proof_v2<T>`):
  * - For `user-machine` custodial vaults without `clientProof`: prepares & returns a signed PendingZkIntent
  *   so the browser/user device computes the Groth16 proof locally without secrets ever leaving the user's machine.
@@ -4344,6 +4756,13 @@ export async function withdrawWithIWalletZkProof(params: {
 
   return withVaultMutationLock(agent.identity_id || agent.name, async () => {
     const tx = new Transaction();
+    const isLikelySuiTransfer =
+      !params.asset ||
+      /^sui$/i.test(String(params.asset).trim()) ||
+      /^0x0*2::sui::SUI$/i.test(String(params.asset).trim());
+    const isLikelyGasTopUp =
+      isLikelySuiTransfer && recipient.toLowerCase() === agentAddress.toLowerCase();
+    const deferPrimaryUnstage = isLikelySuiTransfer && !isLikelyGasTopUp;
     const withdrawArgs = {
       agentName: agent.name,
       asset: params.asset,
@@ -4352,11 +4771,13 @@ export async function withdrawWithIWalletZkProof(params: {
       recipientAddress: recipient,
       recipientSuinsName: resolvedSuinsRecipient || undefined,
       autoAllowlist: params.autoAllowlist,
+      deferUnstage: deferPrimaryUnstage,
     };
     const {
       withdrawnCoin,
       identityId,
       resolvedAsset,
+      resolvedBagKey,
       amountBase,
       divisor,
       nonce,
@@ -4369,13 +4790,27 @@ export async function withdrawWithIWalletZkProof(params: {
         })
       : await buildIWalletZkWithdrawalInTx(tx, withdrawArgs);
 
+    const isSuiAsset = /^0x0*2::sui::SUI$/i.test(resolvedAsset.coinType);
     const isGasStationSuiTopUp =
-      recipient.toLowerCase() === agentAddress.toLowerCase() &&
-      /^0x0*2::sui::SUI$/i.test(resolvedAsset.coinType);
+      recipient.toLowerCase() === agentAddress.toLowerCase() && isSuiAsset;
     if (isGasStationSuiTopUp) {
       appendGasStationSuiFunding(tx, withdrawnCoin);
     } else {
       appendTransferFragment(tx, { withdrawnCoin, recipientAddress: recipient });
+    }
+
+    let gasBudgetOverride: bigint | undefined;
+    if (!isGasStationSuiTopUp) {
+      const reimb = await tryAppendVaultGasReimbursementToTx(tx, {
+        agentName: agent.name,
+        identityId,
+        reservedSuiMist: isSuiAsset ? amountBase : 0n,
+        alreadyStagedSuiInTx: deferPrimaryUnstage && isSuiAsset,
+        stagedSuiBagKey: resolvedBagKey,
+        vaultSuiBalanceMist: isSuiAsset ? targetHolding.totalRaw : undefined,
+        actionLabel: 'send_asset',
+      });
+      gasBudgetOverride = reimb.recommendedBudgetMist;
     }
 
     const res = await sponsorAndSignTransaction(tx, {
@@ -4383,6 +4818,7 @@ export async function withdrawWithIWalletZkProof(params: {
         effects: true,
         events: true,
       },
+      ...(gasBudgetOverride ? { gasBudgetMist: gasBudgetOverride } : {}),
     });
 
     if (res.$kind === 'FailedTransaction') {

@@ -103,8 +103,9 @@ export default function AuthCallbackPage() {
           <Link
             href="/login"
             style={{
-              background: '#ffffff',
-              color: '#0a0a0a',
+              background: '#d42b00',
+              border: '1px solid #d42b00',
+              color: '#ffffff',
               padding: '10px 20px',
               borderRadius: 2,
               fontSize: 12.5,
@@ -131,11 +132,11 @@ export default function AuthCallbackPage() {
               position: 'absolute',
               inset: 0,
               borderRadius: '50%',
-              border: '2px solid rgba(255, 255, 255, 0.14)',
-              borderTopColor: '#ffffff',
-              borderRightColor: 'rgba(255, 255, 255, 0.55)',
+              border: '2px solid rgba(251, 52, 1, 0.18)',
+              borderTopColor: '#fb3401',
+              borderRightColor: 'rgba(255, 92, 43, 0.6)',
               animation: 'iwalletSpinOuter 0.9s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite',
-              boxShadow: '0 0 24px rgba(255, 255, 255, 0.12)',
+              boxShadow: '0 0 24px rgba(251, 52, 1, 0.24)',
             }}
           />
           <div
@@ -143,8 +144,8 @@ export default function AuthCallbackPage() {
               position: 'absolute',
               inset: 11,
               borderRadius: '50%',
-              border: '1.5px solid rgba(255, 255, 255, 0.08)',
-              borderBottomColor: 'rgba(255, 255, 255, 0.7)',
+              border: '1.5px solid rgba(251, 52, 1, 0.12)',
+              borderBottomColor: '#ff8d69',
               animation: 'iwalletSpinInner 1.35s linear infinite',
             }}
           />
@@ -153,8 +154,8 @@ export default function AuthCallbackPage() {
               width: 10,
               height: 10,
               borderRadius: '50%',
-              background: 'radial-gradient(circle, #ffffff 0%, rgba(255,255,255,0.5) 70%, transparent 100%)',
-              boxShadow: '0 0 14px rgba(255, 255, 255, 0.65)',
+              background: 'radial-gradient(circle, #ffddd1 0%, #fb3401 70%, transparent 100%)',
+              boxShadow: '0 0 14px rgba(251, 52, 1, 0.78)',
               animation: 'iwalletCorePulse 1.2s ease-in-out infinite',
             }}
           />

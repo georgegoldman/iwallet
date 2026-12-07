@@ -26,6 +26,7 @@ import {
   isIWalletV4PackageConfigured,
   prepareZkIntentForAction,
   resolveIWalletAgent,
+  tryAppendVaultGasReimbursementToTx,
   tryProveIntentViaLocalMachineSigner,
   withVaultMutationLock,
 } from '../iwallet_zk.js';
@@ -1220,16 +1221,19 @@ export async function prepareOrExecuteDeepBookSwap(params: {
       quote,
     });
 
+    const isSuiInput = /^0x0*2::sui::SUI$/i.test(route.fromMeta.type);
     const tx = new Transaction();
     const zkRes = effectiveClientProof
       ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
           asset: route.fromMeta.type,
           amountInBaseUnits: amountBaseUnits,
+          deferUnstage: isSuiInput,
           ...effectiveClientProof,
         })
       : await buildIWalletZkWithdrawalInTx(tx, {
           asset: route.fromMeta.type,
           amountInBaseUnits: amountBaseUnits,
+          deferUnstage: isSuiInput,
         });
 
     const identityId = zkRes.identityId;
@@ -1246,8 +1250,20 @@ export async function prepareOrExecuteDeepBookSwap(params: {
 
     attachIWalletTraceLink(tx, identityId, 'deepbook', 'swap', route.poolKey);
 
+    const swapGasReimb = await tryAppendVaultGasReimbursementToTx(tx, {
+      agentName: zkRes.agent.name,
+      identityId,
+      reservedSuiMist: isSuiInput ? amountBaseUnits : 0n,
+      alreadyStagedSuiInTx: isSuiInput,
+      stagedSuiBagKey: zkRes.resolvedBagKey,
+      actionLabel: 'deepbook_swap',
+    });
+
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, events: true, objectTypes: true },
+      ...(swapGasReimb.recommendedBudgetMist
+        ? { gasBudgetMist: swapGasReimb.recommendedBudgetMist }
+        : {}),
     });
     if (result.$kind === 'FailedTransaction') {
       throw new Error(
@@ -1377,23 +1393,29 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
   }
 
   return withVaultMutationLock(identityId, async () => {
+    const isSuiCollateral =
+      amountBaseUnits > 0n && /^0x0*2::sui::SUI$/i.test(collateralMeta.type);
     const tx = new Transaction();
     let activeAgentName = agent.name;
     let withdrawnCoin: ReturnType<Transaction['moveCall']>[number] | undefined;
+    let stagedSuiBagKey: string | undefined;
 
     if (amountBaseUnits > 0n) {
       const zkRes = effectiveLimitClientProof
         ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
             asset: collateralMeta.type,
             amountInBaseUnits: amountBaseUnits,
+            deferUnstage: isSuiCollateral,
             ...effectiveLimitClientProof,
           })
         : await buildIWalletZkWithdrawalInTx(tx, {
             asset: collateralMeta.type,
             amountInBaseUnits: amountBaseUnits,
+            deferUnstage: isSuiCollateral,
           });
       activeAgentName = zkRes.agent.name;
       withdrawnCoin = zkRes.withdrawnCoin;
+      stagedSuiBagKey = zkRes.resolvedBagKey;
     }
 
     const { clientOrderId } = appendDeepBookLimitOrderFragment(tx, {
@@ -1411,8 +1433,20 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
 
     attachIWalletTraceLink(tx, identityId, 'deepbook', 'limit_order', pool.poolKey);
 
+    const limitGasReimb = await tryAppendVaultGasReimbursementToTx(tx, {
+      agentName: activeAgentName,
+      identityId,
+      reservedSuiMist: isSuiCollateral ? amountBaseUnits : 0n,
+      alreadyStagedSuiInTx: isSuiCollateral,
+      stagedSuiBagKey,
+      actionLabel: 'deepbook_limit_order',
+    });
+
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, events: true, objectTypes: true },
+      ...(limitGasReimb.recommendedBudgetMist
+        ? { gasBudgetMist: limitGasReimb.recommendedBudgetMist }
+        : {}),
     });
     if (result.$kind === 'FailedTransaction') {
       throw new Error(
@@ -1523,8 +1557,17 @@ export async function cancelDeepBookOrders(params: {
 
     attachIWalletTraceLink(tx, identityId, 'deepbook', 'cancel_orders', pool.poolKey);
 
+    const cancelGasReimb = await tryAppendVaultGasReimbursementToTx(tx, {
+      agentName: agent.name,
+      identityId,
+      actionLabel: 'deepbook_cancel_orders',
+    });
+
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, events: true, objectTypes: true },
+      ...(cancelGasReimb.recommendedBudgetMist
+        ? { gasBudgetMist: cancelGasReimb.recommendedBudgetMist }
+        : {}),
     });
     if (result.$kind === 'FailedTransaction') {
       throw new Error(
@@ -1612,8 +1655,17 @@ export async function withdrawDeepBookManagerFunds(params?: {
 
     attachIWalletTraceLink(tx, identityId, 'deepbook', 'withdraw_manager', coinKeys.join(','));
 
+    const wdGasReimb = await tryAppendVaultGasReimbursementToTx(tx, {
+      agentName: agent.name,
+      identityId,
+      actionLabel: 'deepbook_withdraw_manager',
+    });
+
     const result = await sponsorAndSignTransaction(tx, {
       include: { effects: true, objectTypes: true },
+      ...(wdGasReimb.recommendedBudgetMist
+        ? { gasBudgetMist: wdGasReimb.recommendedBudgetMist }
+        : {}),
     });
     if (result.$kind === 'FailedTransaction') {
       throw new Error(

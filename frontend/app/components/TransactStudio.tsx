@@ -21,6 +21,12 @@ import SpatialConversationStage, {
   sanitizeAgentDisplayText,
   type SpatialConversationStageHandle,
 } from './SpatialConversationStage';
+import {
+  filterValidA2UISurfaces,
+  type A2UIActionDispatchResult,
+  type A2UIActionEnvelopeClient,
+  type A2UISurfaceEnvelopeClient,
+} from '../lib/a2ui';
 import { describePendingZkIntentUi } from '../lib/sanitizeDisplayText';
 import ChatSearchOverlay, { type ChatSearchOverlayHandle } from './ChatSearchOverlay';
 import {
@@ -404,6 +410,7 @@ interface ChatMessage {
   receipts?: ExecutionReceipt[];
   charts?: EChartsLineChartSpecClient[];
   nftArtStudio?: NftArtStudioPayloadClient;
+  a2uiSurfaces?: A2UISurfaceEnvelopeClient[];
   workerTrace?: LiveWorkerTraceSummary;
   animateReveal?: boolean;
   fromLiveTool?: boolean;
@@ -614,8 +621,8 @@ const ReceiptCard = React.memo(function ReceiptCard({
                 height: 72,
                 borderRadius: 12,
                 overflow: 'hidden',
-                border: '1px solid rgba(168, 85, 247, 0.42)',
-                background: 'rgba(10, 14, 24, 0.85)',
+                border: '1px solid rgba(251, 52, 1, 0.42)',
+                background: 'rgba(18, 10, 8, 0.88)',
                 boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
                 flexShrink: 0,
               }}
@@ -1113,34 +1120,53 @@ const ComposerBar = React.memo(function ComposerBar({
     }
   };
 
+  const submitComposer = useCallback(() => {
+    if (mentionOpen && filteredMentionUsers.length > 0) {
+      const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
+      if (picked) {
+        insertMentionUser(picked);
+        return;
+      }
+    }
+    const rawVal = (inputRef.current?.value ?? chatInput).trim();
+    if (!rawVal && !attachedFile) {
+      return;
+    }
+    const typed = rawVal;
+    const fileSnap = attachedFile;
+    lastAppliedDraftRef.current = '';
+    setChatInput('');
+    if (inputRef.current) {
+      inputRef.current.value = '';
+    }
+    onDraftChange?.('');
+    setAttachedFile(null);
+    setMentionQuery(null);
+    setMentionSpan(null);
+    const promptToSend = fileSnap
+      ? typed
+        ? `${typed}\n\n[Attached & embedded file "${fileSnap.name}": ${fileSnap.excerpt}]`
+        : `Summarize the key contacts, preferences, or details from my attached file "${fileSnap.name}": ${fileSnap.excerpt}`
+      : typed;
+    onSendPrompt(promptToSend);
+  }, [
+    attachedFile,
+    chatInput,
+    filteredMentionUsers,
+    insertMentionUser,
+    mentionIndex,
+    mentionOpen,
+    onDraftChange,
+    onSendPrompt,
+  ]);
+
   return (
     <form
       ref={formRef}
       className="luma-composer"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
-        if (mentionOpen && filteredMentionUsers.length > 0) {
-          const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
-          if (picked) {
-            insertMentionUser(picked);
-            return;
-          }
-        }
-        if (!chatInput.trim() && !attachedFile) {
-          return;
-        }
-        const typed = chatInput.trim();
-        const fileSnap = attachedFile;
-        setChatInput('');
-        setAttachedFile(null);
-        setMentionQuery(null);
-        setMentionSpan(null);
-        const promptToSend = fileSnap
-          ? typed
-            ? `${typed}\n\n[Attached & embedded file "${fileSnap.name}": ${fileSnap.excerpt}]`
-            : `Summarize the key contacts, preferences, or details from my attached file "${fileSnap.name}": ${fileSnap.excerpt}`
-          : typed;
-        onSendPrompt(promptToSend);
+        submitComposer();
       }}
       style={{
         width: '100%',
@@ -1261,7 +1287,7 @@ const ComposerBar = React.memo(function ComposerBar({
                         color: '#fff7ed',
                         background: u.isSelf
                           ? 'linear-gradient(135deg, rgba(148, 163, 184, 0.28), rgba(71, 85, 105, 0.42))'
-                          : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                          : 'linear-gradient(135deg, #fb3401 0%, #b32300 100%)',
                         border: '1px solid rgba(255, 255, 255, 0.16)',
                       }}
                     >
@@ -1329,12 +1355,12 @@ const ComposerBar = React.memo(function ComposerBar({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            background: 'rgba(255, 138, 43, 0.14)',
-            border: '1px solid rgba(255, 138, 43, 0.38)',
+            background: 'rgba(251, 52, 1, 0.14)',
+            border: '1px solid rgba(251, 52, 1, 0.4)',
             borderRadius: 16,
             padding: '9px 12px',
             fontSize: 12,
-            color: '#ffd8b0',
+            color: '#ffddd1',
           }}
         >
           <span style={{ lineHeight: 1.35 }}>
@@ -1347,8 +1373,8 @@ const ComposerBar = React.memo(function ComposerBar({
             onClick={() => onRequestAudio()}
             disabled={requestingAudio}
             style={{
-              background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-              border: '1px solid rgba(255, 214, 165, 0.5)',
+              background: '#d42b00',
+              border: '1px solid #d42b00',
               color: '#ffffff',
               borderRadius: 999,
               padding: '6px 13px',
@@ -1425,26 +1451,35 @@ const ComposerBar = React.memo(function ComposerBar({
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
         }}
         onKeyDown={(e) => {
-          if (!mentionOpen) return;
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            setMentionQuery(null);
-            setMentionSpan(null);
-            return;
-          }
-          if (filteredMentionUsers.length === 0) return;
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
-          } else if (e.key === 'Tab' || e.key === 'Enter') {
-            const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
-            if (picked) {
+          if (mentionOpen) {
+            if (e.key === 'Escape') {
               e.preventDefault();
-              insertMentionUser(picked);
+              setMentionQuery(null);
+              setMentionSpan(null);
+              return;
             }
+            if (filteredMentionUsers.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
+                return;
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
+                return;
+              } else if (e.key === 'Tab' || e.key === 'Enter') {
+                const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
+                if (picked) {
+                  e.preventDefault();
+                  insertMentionUser(picked);
+                  return;
+                }
+              }
+            }
+          }
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            submitComposer();
           }
         }}
         onChange={(e) => {
@@ -1548,12 +1583,12 @@ const ComposerBar = React.memo(function ComposerBar({
               height: 46,
               borderRadius: '50%',
               background: attachedFile
-                ? 'rgba(16, 185, 129, 0.18)'
+                ? 'rgba(251, 52, 1, 0.18)'
                 : 'rgba(255, 255, 255, 0.08)',
               border: attachedFile
-                ? '1px solid rgba(52, 211, 153, 0.48)'
+                ? '1px solid rgba(251, 52, 1, 0.52)'
                 : '1px solid rgba(255, 255, 255, 0.16)',
-              color: attachedFile ? '#6ee7b7' : '#e5e5e5',
+              color: attachedFile ? '#ff8d69' : '#e5e5e5',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -1584,11 +1619,11 @@ const ComposerBar = React.memo(function ComposerBar({
                 borderRadius: 999,
                 background: fileStatusMsg.startsWith('✓')
                   ? 'rgba(16, 185, 129, 0.16)'
-                  : 'rgba(255, 138, 43, 0.18)',
+                  : 'rgba(251, 52, 1, 0.18)',
                 border: fileStatusMsg.startsWith('✓')
                   ? '1px solid rgba(52, 211, 153, 0.4)'
-                  : '1px solid rgba(255, 138, 43, 0.42)',
-                color: fileStatusMsg.startsWith('✓') ? '#6ee7b7' : '#ffb366',
+                  : '1px solid rgba(251, 52, 1, 0.45)',
+                color: fileStatusMsg.startsWith('✓') ? '#6ee7b7' : '#ffb9a1',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -1652,26 +1687,26 @@ const ComposerBar = React.memo(function ComposerBar({
                         padding: isMobile ? '5px 9px' : '5px 12px',
                         borderRadius: 999,
                         background: canTapInterrupt
-                          ? 'linear-gradient(135deg, rgba(251, 146, 60, 0.22) 0%, rgba(234, 88, 12, 0.2) 100%)'
+                          ? 'linear-gradient(135deg, rgba(255, 92, 43, 0.26) 0%, rgba(220, 44, 0, 0.24) 100%)'
                           : isLiveMuted
-                            ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.18) 0%, rgba(180, 83, 9, 0.22) 100%)'
-                            : 'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(255, 148, 41, 0.18) 100%)',
+                            ? 'linear-gradient(135deg, rgba(179, 35, 0, 0.22) 0%, rgba(122, 24, 0, 0.26) 100%)'
+                            : 'linear-gradient(135deg, rgba(251, 52, 1, 0.18) 0%, rgba(179, 35, 0, 0.2) 100%)',
                         border: canTapInterrupt
-                          ? '1px solid rgba(251, 146, 60, 0.52)'
+                          ? '1px solid rgba(255, 92, 43, 0.6)'
                           : isLiveMuted
-                            ? '1px solid rgba(251, 191, 36, 0.5)'
-                            : '1px solid rgba(52, 211, 153, 0.42)',
-                        color: isLiveMuted ? '#fef3c7' : '#ecfdf5',
+                            ? '1px solid rgba(255, 141, 105, 0.46)'
+                            : '1px solid rgba(251, 52, 1, 0.5)',
+                        color: isLiveMuted ? '#ffb9a1' : '#fff1ec',
                         fontSize: isMobile ? 10.5 : 11,
                         fontWeight: 600,
                         letterSpacing: '0.02em',
                         cursor: 'pointer',
                         whiteSpace: 'nowrap',
                         boxShadow: canTapInterrupt
-                          ? '0 0 18px rgba(251, 146, 60, 0.26)'
+                          ? '0 0 18px rgba(251, 52, 1, 0.34)'
                           : isLiveMuted
-                            ? '0 0 14px rgba(245, 158, 11, 0.22)'
-                            : '0 0 18px rgba(16, 185, 129, 0.22)',
+                            ? '0 0 14px rgba(179, 35, 0, 0.26)'
+                            : '0 0 18px rgba(251, 52, 1, 0.26)',
                       }}
                     >
                       <span
@@ -1681,19 +1716,19 @@ const ComposerBar = React.memo(function ComposerBar({
                           height: 7,
                           borderRadius: '50%',
                           background: isLiveMuted
-                            ? '#fbbf24'
+                            ? '#ffb9a1'
                             : aiState === 'speaking'
-                              ? '#fb923c'
+                              ? '#ff5c2b'
                               : aiState === 'thinking'
-                                ? '#fbbf24'
-                                : '#34d399',
+                                ? '#ff8d69'
+                                : '#fb3401',
                           boxShadow: isLiveMuted
-                            ? '0 0 8px rgba(251, 191, 36, 0.85)'
+                            ? '0 0 8px rgba(255, 185, 161, 0.8)'
                             : aiState === 'speaking'
-                              ? '0 0 10px rgba(251, 146, 60, 0.95)'
+                              ? '0 0 10px rgba(255, 92, 43, 0.95)'
                               : aiState === 'thinking'
-                                ? '0 0 10px rgba(251, 191, 36, 0.95)'
-                                : '0 0 10px rgba(52, 211, 153, 0.95)',
+                                ? '0 0 10px rgba(255, 141, 105, 0.95)'
+                                : '0 0 10px rgba(251, 52, 1, 0.95)',
                           animation: 'spatialPulseDot 1.2s ease-in-out infinite',
                         }}
                       />
@@ -1748,15 +1783,15 @@ const ComposerBar = React.memo(function ComposerBar({
                       padding: isMobile ? '5px 10px' : '5px 13px',
                       borderRadius: 999,
                       background:
-                        'linear-gradient(135deg, rgba(251, 146, 60, 0.28) 0%, rgba(234, 88, 12, 0.26) 100%)',
-                      border: '1px solid rgba(251, 146, 60, 0.62)',
-                      color: '#fff7ed',
+                        'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.28) 100%)',
+                      border: '1px solid rgba(251, 52, 1, 0.62)',
+                      color: '#fff1ec',
                       fontSize: isMobile ? 10.5 : 11,
                       fontWeight: 700,
                       letterSpacing: '0.02em',
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
-                      boxShadow: '0 0 20px rgba(251, 146, 60, 0.3)',
+                      boxShadow: '0 0 20px rgba(251, 52, 1, 0.34)',
                     }}
                   >
                     <span
@@ -1765,8 +1800,8 @@ const ComposerBar = React.memo(function ComposerBar({
                         width: 7,
                         height: 7,
                         borderRadius: '50%',
-                        background: '#fbbf24',
-                        boxShadow: '0 0 10px rgba(251, 191, 36, 0.95)',
+                        background: '#ff5c2b',
+                        boxShadow: '0 0 10px rgba(251, 52, 1, 0.95)',
                         animation: 'spatialPulseDot 1.1s ease-in-out infinite',
                       }}
                     />
@@ -1780,9 +1815,9 @@ const ComposerBar = React.memo(function ComposerBar({
                       gap: 6,
                       padding: isMobile ? '5px 9px' : '5px 12px',
                       borderRadius: 999,
-                      background: 'rgba(251, 191, 36, 0.14)',
-                      border: '1px solid rgba(251, 191, 36, 0.38)',
-                      color: '#fde68a',
+                      background: 'rgba(251, 52, 1, 0.16)',
+                      border: '1px solid rgba(251, 52, 1, 0.42)',
+                      color: '#ffb9a1',
                       fontSize: isMobile ? 10.5 : 11,
                       fontWeight: 600,
                       whiteSpace: 'nowrap',
@@ -1817,30 +1852,24 @@ const ComposerBar = React.memo(function ComposerBar({
                     borderRadius: '50%',
                     background: showDuplexOrb
                       ? isLiveMuted
-                        ? 'radial-gradient(circle, rgba(245, 158, 11, 0.2) 0%, rgba(45, 32, 16, 0.42) 64%, rgba(10, 10, 10, 0.95) 100%)'
-                        : 'radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, rgba(38, 38, 38, 0.45) 58%, rgba(10, 10, 10, 0.92) 100%)'
+                        ? '#1c0600'
+                        : '#141414'
                       : canSendComposer
                         ? 'rgba(255, 255, 255, 0.08)'
-                        : '#ffffff',
+                        : '#fb3401',
                     border: showDuplexOrb
                       ? isLiveMuted
-                        ? '1.5px solid rgba(251, 191, 36, 0.72)'
-                        : '1px solid rgba(255, 255, 255, 0.35)'
+                        ? '1px solid rgba(255, 168, 140, 0.45)'
+                        : '1px solid rgba(251, 52, 1, 0.55)'
                       : canSendComposer
-                        ? '1px solid rgba(255, 255, 255, 0.16)'
-                        : '1px solid #ffffff',
+                        ? '1px solid rgba(255, 255, 255, 0.14)'
+                        : '1px solid #fb3401',
                     color: showDuplexOrb
-                      ? '#f5f5f5'
+                      ? '#ffefe9'
                       : canSendComposer
                         ? '#e5e5e5'
-                        : '#0a0a0a',
-                    boxShadow: showDuplexOrb
-                      ? isLiveMuted
-                        ? '0 0 16px rgba(245, 158, 11, 0.35)'
-                        : '0 0 14px rgba(255, 255, 255, 0.16)'
-                      : !canSendComposer
-                        ? '0 0 20px rgba(255, 255, 255, 0.22)'
-                        : 'none',
+                        : '#ffffff',
+                    boxShadow: 'none',
                     opacity: 1,
                     display: 'flex',
                     alignItems: 'center',
@@ -1893,14 +1922,14 @@ const ComposerBar = React.memo(function ComposerBar({
                             borderRadius: '50%',
                             background:
                               aiState === 'speaking'
-                                ? 'radial-gradient(circle at 35% 30%, #fff7ed 0%, #fb923c 45%, #ea580c 78%, #312e81 100%)'
+                                ? 'radial-gradient(circle at 35% 30%, #fff1ec 0%, #ff5c2b 45%, #fb3401 78%, #7a1800 100%)'
                                 : aiState === 'thinking'
-                                  ? 'radial-gradient(circle at 35% 30%, #fef3c7 0%, #f59e0b 52%, #6366f1 100%)'
-                                  : 'radial-gradient(circle at 35% 30%, #e0e7ff 0%, #6366f1 46%, #f97316 86%, #7c2d12 100%)',
+                                  ? 'radial-gradient(circle at 35% 30%, #ffddd1 0%, #ff8d69 52%, #dc2c00 100%)'
+                                  : 'radial-gradient(circle at 35% 30%, #ffddd1 0%, #fb3401 52%, #b32300 86%, #3d0c00 100%)',
                             boxShadow:
                               aiState === 'speaking'
-                                ? '0 0 14px rgba(251, 146, 60, 0.8)'
-                                : '0 0 12px rgba(129, 140, 248, 0.65)',
+                                ? '0 0 14px rgba(255, 92, 43, 0.85)'
+                                : '0 0 12px rgba(251, 52, 1, 0.7)',
                             animation: 'spatialPulseDot 1.15s ease-in-out infinite',
                           }}
                         />
@@ -1924,7 +1953,7 @@ const ComposerBar = React.memo(function ComposerBar({
                       style={{
                         position: 'absolute',
                         fontSize: 20,
-                        color: '#fde68a',
+                        color: '#ffddd1',
                         textShadow: '0 1px 6px rgba(0, 0, 0, 0.85)',
                         pointerEvents: 'none',
                       }}
@@ -1960,10 +1989,10 @@ const ComposerBar = React.memo(function ComposerBar({
                 width: 48,
                 height: 48,
                 borderRadius: '50%',
-                background: '#ffffff',
-                border: '1px solid #ffffff',
-                boxShadow: '0 0 20px rgba(255, 255, 255, 0.22)',
-                color: '#0a0a0a',
+                background: '#fb3401',
+                border: '1px solid #fb3401',
+                boxShadow: 'none',
+                color: '#ffffff',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -2202,6 +2231,7 @@ export default function TransactStudio({
               mode: 'upload',
               collectionName: sel.collectionName || null,
               templateKind: sel.templateKind || null,
+              ...(sel.projectUrl ? { projectUrl: sel.projectUrl } : {}),
               customImageUrls,
             }
           : null
@@ -2209,6 +2239,7 @@ export default function TransactStudio({
             mode: 'dicebear',
             collectionName: sel.collectionName || null,
             templateKind: sel.templateKind || null,
+            ...(sel.projectUrl ? { projectUrl: sel.projectUrl } : {}),
             dicebearStyle: sel.dicebearStyle,
             dicebearCategory: sel.dicebearCategory,
             dicebearSeedPrefix: sel.dicebearSeedPrefix,
@@ -2892,6 +2923,11 @@ export default function TransactStudio({
         (m.nftArtStudio as any).kind === 'nft_art_studio'
           ? (m.nftArtStudio as NftArtStudioPayloadClient)
           : undefined;
+      const validA2uiSurfaces = filterValidA2UISurfaces((m as any).a2uiSurfaces).map((s) => {
+        if (!s.autoOpenModal) return s;
+        const { autoOpenModal: _ephemeral, ...rest } = s;
+        return rest;
+      });
       return {
         ...m,
         ...(typeof m.id === 'string' && m.id.trim() ? { id: m.id.trim() } : {}),
@@ -2900,6 +2936,7 @@ export default function TransactStudio({
         receipts: txOnlyReceipts && txOnlyReceipts.length > 0 ? txOnlyReceipts : undefined,
         charts: validCharts && validCharts.length > 0 ? validCharts : undefined,
         nftArtStudio: validArtStudio,
+        ...(validA2uiSurfaces.length > 0 ? { a2uiSurfaces: validA2uiSurfaces } : {}),
         animateReveal: false,
       };
     });
@@ -3055,6 +3092,9 @@ export default function TransactStudio({
           receipts: item.receipts?.length ? item.receipts : serverCopy[idx]!.receipts,
           charts: item.charts?.length ? item.charts : serverCopy[idx]!.charts,
           nftArtStudio: item.nftArtStudio || serverCopy[idx]!.nftArtStudio,
+          a2uiSurfaces: item.a2uiSurfaces?.length
+            ? item.a2uiSurfaces
+            : serverCopy[idx]!.a2uiSurfaces,
         };
         if (firstMatchedLocalPos < 0) {
           firstMatchedLocalPos = localPos;
@@ -3155,7 +3195,8 @@ export default function TransactStudio({
           Boolean(m.steps?.length) === Boolean(serverMsgs[idx]!.steps?.length) &&
           Boolean(m.receipts?.length) === Boolean(serverMsgs[idx]!.receipts?.length) &&
           Boolean(m.charts?.length) === Boolean(serverMsgs[idx]!.charts?.length) &&
-          Boolean(m.nftArtStudio) === Boolean(serverMsgs[idx]!.nftArtStudio)
+          Boolean(m.nftArtStudio) === Boolean(serverMsgs[idx]!.nftArtStudio) &&
+          Boolean(m.a2uiSurfaces?.length) === Boolean(serverMsgs[idx]!.a2uiSurfaces?.length)
       );
 
     return { merged, serverMatchesMerged };
@@ -3279,13 +3320,20 @@ export default function TransactStudio({
       if (typeof window === 'undefined' || !workspaceUserKey) return;
       if (draftSaveTimerRef.current) {
         clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+      if (!draft) {
+        setComposerDraft('');
+        saveComposerDraft(workspaceUserKey, '');
+        patchStudioStore({ composerDraft: '' });
+        return;
       }
       draftSaveTimerRef.current = setTimeout(() => {
         draftSaveTimerRef.current = null;
         saveComposerDraft(workspaceUserKey, composerDraftRef.current);
       }, 350);
     },
-    [workspaceUserKey]
+    [workspaceUserKey, patchStudioStore]
   );
 
   const flushAllWorkspaceState = useCallback(() => {
@@ -5423,7 +5471,7 @@ export default function TransactStudio({
       attemptedAutoProveIdsRef.current.clear();
       await refreshLocalZkVaultStatus({ identityHashHex: res.identityHashHex });
       setMachineSyncMsg(
-        `✓ Saved key ${shortAddr(res.identityHashHex)} to Machine Vault (${res.vaultDir || '~/.iwallet/zk-keys'}). Every origin (localhost:3000 & iwalet.vercel.app) on this machine now shares it automatically.`
+        `✓ Saved key ${shortAddr(res.identityHashHex)} to Machine Vault (${res.vaultDir || '~/.iwallet/zk-keys'}). Every origin (localhost:3000 & iwalletfi.vercel.app) on this machine now shares it automatically.`
       );
     } catch (err) {
       setMachineSyncMsg(err instanceof Error ? err.message : String(err));
@@ -6635,6 +6683,7 @@ export default function TransactStudio({
           data.nftArtStudio && data.nftArtStudio.kind === 'nft_art_studio'
             ? (data.nftArtStudio as NftArtStudioPayloadClient)
             : undefined;
+        const a2uiSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
 
         const firstPendingZkId =
           Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
@@ -6644,9 +6693,10 @@ export default function TransactStudio({
           enqueuePendingZkIntents(data.pendingZkIntents);
         }
         const launchMsgId = createChatMsgId();
-        if (nftArtStudio) {
+        if (nftArtStudio || a2uiSurfaces.length > 0) {
+          setSelectedNftArtwork(null);
           setActiveArtStudioTurnKey(launchMsgId);
-        } else if (recs.some((r) => r.type === 'LAUNCH')) {
+        } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
           setSelectedNftArtwork(null);
           setActiveArtStudioTurnKey(null);
         }
@@ -6661,6 +6711,7 @@ export default function TransactStudio({
             steps: data.steps || [],
             receipts: recs,
             ...(nftArtStudio ? { nftArtStudio } : {}),
+            ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
             animateReveal: true,
             ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
           },
@@ -6987,6 +7038,7 @@ export default function TransactStudio({
           data.nftArtStudio && data.nftArtStudio.kind === 'nft_art_studio'
             ? (data.nftArtStudio as NftArtStudioPayloadClient)
             : undefined;
+        const a2uiSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
 
         const firstPendingZkId =
           Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
@@ -7011,9 +7063,10 @@ export default function TransactStudio({
           setPendingOwnerSend(null);
         }
         const chatAgentMsgId = createChatMsgId();
-        if (nftArtStudio) {
+        if (nftArtStudio || a2uiSurfaces.length > 0) {
+          setSelectedNftArtwork(null);
           setActiveArtStudioTurnKey(chatAgentMsgId);
-        } else if (recs.some((r) => r.type === 'LAUNCH')) {
+        } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
           setSelectedNftArtwork(null);
           setActiveArtStudioTurnKey(null);
         }
@@ -7029,6 +7082,7 @@ export default function TransactStudio({
             receipts: recs.length > 0 ? recs : undefined,
             charts: charts.length > 0 ? charts : undefined,
             ...(nftArtStudio ? { nftArtStudio } : {}),
+            ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
             animateReveal: true,
             ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
           },
@@ -7084,6 +7138,135 @@ export default function TransactStudio({
       }
       setAiState(restoredIdleOrLiveState());
     } finally {
+      setLiveProgressRun(null);
+      setVoiceStatus(
+        isLiveActiveRef.current
+          ? 'Gemini Live Active — speak naturally anytime (click Orb to turn mic off)'
+          : 'Tap the mic button below to speak'
+      );
+    }
+  }
+
+  async function handleA2UIAction(
+    envelope: A2UIActionEnvelopeClient
+  ): Promise<A2UIActionDispatchResult> {
+    const restoredIdleOrLiveState = () => (isLiveActiveRef.current ? 'listening' : 'idle');
+    const startedAt = Date.now();
+    const isStudioSelectionAction =
+      envelope.actionName === 'nft.select_collection' ||
+      envelope.actionName === 'nft.open_launch_studio';
+    const actionLabel =
+      envelope.actionName === 'nft.mint'
+        ? 'Minting your NFT on Sui…'
+        : envelope.actionName === 'nft.launch_collection'
+          ? 'Launching your Move 2024 NFT collection on Sui…'
+          : envelope.actionName === 'nft.update_collection'
+            ? 'Updating your NFT collection on Sui…'
+            : envelope.actionName === 'nft.select_collection'
+              ? 'Loading collection…'
+              : envelope.actionName === 'nft.open_launch_studio'
+                ? 'Opening launch studio…'
+                : 'Submitting your action on Sui…';
+
+    setAiState('thinking');
+    setLiveProgressRun({
+      workerLabel: 'iWallet',
+      startedAtMs: startedAt,
+      steps: [
+        {
+          runId: `a2ui-${startedAt}`,
+          worker: 'wallet-execution-agent',
+          workerLabel: 'iWallet',
+          stageId: 'a2ui_exec',
+          label: actionLabel,
+          status: 'running',
+          startedAtMs: startedAt,
+          elapsedMs: 0,
+        },
+      ],
+    });
+    setVoiceStatus(actionLabel);
+
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/a2ui/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ renderer_to_agent: envelope }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || isAuthRequiredErrorText(res.status, data?.error)) {
+        promptGoogleReauth(
+          'Your sign-in session expired on this device. Tap Continue with Google to sign back in and retry.'
+        );
+        return { ok: false, error: 'Please sign in again to submit this action.' };
+      }
+      if (!res.ok || data?.error) {
+        return {
+          ok: false,
+          error: String(data?.error || `Action failed (HTTP ${res.status})`),
+        };
+      }
+
+      if (data.policyId) setSyncedPolicyId(data.policyId);
+      const recs: ExecutionReceipt[] = Array.isArray(data.receipts)
+        ? data.receipts.filter(
+            (r: ExecutionReceipt) =>
+              Array.isArray(r?.transactions) &&
+              r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+          )
+        : [];
+      const nextSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
+      const firstPendingZkId =
+        Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
+          ? String(data.pendingZkIntents[0]?.intentId || '') || undefined
+          : undefined;
+      if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
+        enqueuePendingZkIntents(data.pendingZkIntents);
+      }
+
+      const msgId = createChatMsgId();
+      if (nextSurfaces.length > 0) {
+        setSelectedNftArtwork(null);
+        setActiveArtStudioTurnKey(msgId);
+      } else if (recs.length > 0 || firstPendingZkId) {
+        setSelectedNftArtwork(null);
+        setActiveArtStudioTurnKey(null);
+      }
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: msgId,
+          createdAtMs: Date.now(),
+          role: 'agent',
+          text: sanitizeAgentDisplayText(String(data.reply || 'Done — confirmed on Sui.')),
+          timestamp: formatTurnClockTime(),
+          steps: data.steps || [],
+          receipts: recs.length > 0 ? recs : undefined,
+          ...(nextSurfaces.length > 0 ? { a2uiSurfaces: nextSurfaces } : {}),
+          animateReveal: true,
+          ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
+        },
+      ]);
+
+      if (!isStudioSelectionAction) {
+        fetchMarketFeed();
+        fetchAgentPortfolio();
+      }
+      return {
+        ok: true,
+        ...(isStudioSelectionAction
+          ? {}
+          : {
+              message: firstPendingZkId
+                ? 'Prepared — authorize your device proof below to finalize on Sui.'
+                : 'Submitted on Sui — check your receipt below.',
+            }),
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: sanitizeAgentDisplayText(msg) };
+    } finally {
+      setAiState(restoredIdleOrLiveState());
       setLiveProgressRun(null);
       setVoiceStatus(
         isLiveActiveRef.current
@@ -7506,11 +7689,13 @@ export default function TransactStudio({
         payload.nftArtStudio && payload.nftArtStudio.kind === 'nft_art_studio'
           ? (payload.nftArtStudio as NftArtStudioPayloadClient)
           : undefined;
+      const a2uiSurfaces = filterValidA2UISurfaces(payload.a2uiSurfaces);
 
       const liveFallbackMsgId = createChatMsgId();
-      if (nftArtStudio) {
+      if (nftArtStudio || a2uiSurfaces.length > 0) {
+        setSelectedNftArtwork(null);
         setActiveArtStudioTurnKey(incomingArtifactId ? `${incomingArtifactId}:a` : liveFallbackMsgId);
-      } else if (recs.some((r) => r.type === 'LAUNCH')) {
+      } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
         setSelectedNftArtwork(null);
         setActiveArtStudioTurnKey(null);
       }
@@ -7557,6 +7742,7 @@ export default function TransactStudio({
         recs.length > 0 ||
         charts.length > 0 ||
         Boolean(nftArtStudio) ||
+        a2uiSurfaces.length > 0 ||
         Boolean(firstPendingZkId) ||
         Boolean(payload.pendingConfirmation) ||
         Boolean(payload.pendingOwnerSend) ||
@@ -7578,6 +7764,7 @@ export default function TransactStudio({
                 receipts: recs,
                 charts,
                 nftArtStudio,
+                ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
                 workerTrace: payload.workerTrace,
                 pendingZkIntentId: firstPendingZkId,
               },
@@ -7605,6 +7792,11 @@ export default function TransactStudio({
               receipts: recs.length > 0 ? recs : last.receipts,
               charts: charts.length > 0 ? charts : last.charts,
               ...(nftArtStudio ? { nftArtStudio } : last.nftArtStudio ? { nftArtStudio: last.nftArtStudio } : {}),
+              ...(a2uiSurfaces.length > 0
+                ? { a2uiSurfaces }
+                : last.a2uiSurfaces?.length
+                  ? { a2uiSurfaces: last.a2uiSurfaces }
+                  : {}),
               ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
               pendingZkIntentId: firstPendingZkId,
               animateReveal: false,
@@ -7671,6 +7863,7 @@ export default function TransactStudio({
               receipts: recs.length > 0 ? recs : undefined,
               charts: charts.length > 0 ? charts : undefined,
               ...(nftArtStudio ? { nftArtStudio } : {}),
+              ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
               ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
               ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
               animateReveal: true,
@@ -8012,8 +8205,8 @@ export default function TransactStudio({
                       flexDirection: 'column',
                       borderRadius: 14,
                       overflow: 'hidden',
-                      background: 'rgba(14, 18, 30, 0.88)',
-                      border: '1px solid rgba(168, 85, 247, 0.36)',
+                      background: 'rgba(18, 10, 8, 0.9)',
+                      border: '1px solid rgba(251, 52, 1, 0.36)',
                       boxShadow: '0 8px 22px rgba(0, 0, 0, 0.42)',
                       textDecoration: 'none',
                       color: '#fff7ed',
@@ -8502,7 +8695,7 @@ export default function TransactStudio({
               borderRadius: pendingConfirmation.isExternal ? 14 : 0,
               background: pendingConfirmation.isExternal ? 'rgba(18, 22, 34, 0.86)' : 'transparent',
               border: pendingConfirmation.isExternal
-                ? '1px solid rgba(56, 189, 248, 0.36)'
+                ? '1px solid rgba(251, 52, 1, 0.42)'
                 : 'none',
             }}
           >
@@ -8515,7 +8708,7 @@ export default function TransactStudio({
                   gap: 8,
                   flexWrap: 'wrap',
                   fontSize: 11.5,
-                  color: '#bae6fd',
+                  color: '#ffddd1',
                 }}
               >
                 <span style={{ fontWeight: 700 }}>
@@ -8527,7 +8720,7 @@ export default function TransactStudio({
                   title={pendingConfirmation.targetAddress || pendingConfirmation.domain}
                   style={{
                     fontSize: 11,
-                    color: '#e0f2fe',
+                    color: '#fff1ec',
                     background: 'rgba(0, 0, 0, 0.32)',
                     padding: '2px 8px',
                     borderRadius: 999,
@@ -8562,12 +8755,12 @@ export default function TransactStudio({
                   padding: '6px 14px',
                   borderRadius: 999,
                   background: pendingConfirmation.isExternal
-                    ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(56, 189, 248, 0.22))'
-                    : 'rgba(34, 17, 8, 0.88)',
+                    ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.24))'
+                    : 'rgba(34, 14, 8, 0.88)',
                   border: pendingConfirmation.isExternal
-                    ? '1px solid rgba(52, 211, 153, 0.5)'
-                    : '1px solid rgba(255, 247, 237, 0.22)',
-                  color: pendingConfirmation.isExternal ? '#ecfdf5' : '#fed7aa',
+                    ? '1px solid rgba(251, 52, 1, 0.56)'
+                    : '1px solid rgba(251, 52, 1, 0.32)',
+                  color: pendingConfirmation.isExternal ? '#fff1ec' : '#ffddd1',
                   fontSize: 12,
                   fontWeight: 600,
                   letterSpacing: '0.01em',
@@ -8642,9 +8835,9 @@ export default function TransactStudio({
                   padding: '2px 8px',
                   borderRadius: 999,
                   background: pendingOwnerSend.isExternal
-                    ? 'rgba(56, 189, 248, 0.16)'
+                    ? 'rgba(251, 52, 1, 0.16)'
                     : 'rgba(16, 185, 129, 0.16)',
-                  color: pendingOwnerSend.isExternal ? '#bae6fd' : '#a7f3d0',
+                  color: pendingOwnerSend.isExternal ? '#ffb9a1' : '#a7f3d0',
                 }}
               >
                 {pendingOwnerSend.amountFormatted ||
@@ -8675,11 +8868,11 @@ export default function TransactStudio({
                     gap: 7,
                     padding: '7px 15px',
                     borderRadius: 999,
-                    background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                    border: 'none',
-                    color: '#05060a',
+                    background: '#d42b00',
+                    border: '1px solid #d42b00',
+                    color: '#ffffff',
                     fontSize: 12,
-                    fontWeight: 700,
+                    fontWeight: 600,
                     cursor: ownerSendBusy ? 'wait' : 'pointer',
                   }}
                 >
@@ -8698,9 +8891,9 @@ export default function TransactStudio({
                     gap: 7,
                     padding: '7px 15px',
                     borderRadius: 999,
-                    background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
-                    border: 'none',
-                    color: '#05060a',
+                    background: '#d42b00',
+                    border: '1px solid #d42b00',
+                    color: '#ffffff',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: ownerSendBusy ? 'wait' : 'pointer',
@@ -8852,14 +9045,14 @@ export default function TransactStudio({
       <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', overflow: 'visible' }}>
         <defs>
           <linearGradient id="curveGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.38" />
-            <stop offset="60%" stopColor="#a855f7" stopOpacity="0.12" />
+            <stop offset="0%" stopColor="#fb3401" stopOpacity="0.38" />
+            <stop offset="60%" stopColor="#b32300" stopOpacity="0.14" />
             <stop offset="100%" stopColor="#05060a" stopOpacity="0.0" />
           </linearGradient>
           <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#60a5fa" />
-            <stop offset="50%" stopColor="#c084fc" />
-            <stop offset="100%" stopColor="#34d399" />
+            <stop offset="0%" stopColor="#dc2c00" />
+            <stop offset="50%" stopColor="#fb3401" />
+            <stop offset="100%" stopColor="#ff8d69" />
           </linearGradient>
         </defs>
 
@@ -8972,14 +9165,14 @@ export default function TransactStudio({
             strokeDasharray="3 3"
           />
         ))}
-        <path d={lineD} fill="none" stroke="#60a5fa" strokeWidth="2.2" strokeLinecap="round" />
+        <path d={lineD} fill="none" stroke="#fb3401" strokeWidth="2.2" strokeLinecap="round" />
         {pts.map((p, i) => (
           <g key={i}>
             <circle
               cx={p.x}
               cy={p.y}
               r="4"
-              fill={p.side === 'SELL' ? '#f43f5e' : p.side === 'BUY' ? '#34d399' : '#60a5fa'}
+              fill={p.side === 'SELL' ? '#f43f5e' : p.side === 'BUY' ? '#34d399' : '#ff5c2b'}
               stroke="#05060a"
               strokeWidth="1.5"
             />
@@ -8988,7 +9181,7 @@ export default function TransactStudio({
         <text x={padX} y={H - 4} fill="#64748b" fontSize="9">
           {history.length} tunnel state events
         </text>
-        <text x={W - padX} y={H - 4} fill="#93c5fd" fontSize="9" textAnchor="end">
+        <text x={W - padX} y={H - 4} fill="#ff8d69" fontSize="9" textAnchor="end">
           Latest TVL: {tok.reserveSui.toFixed(3)} SUI
         </text>
       </svg>
@@ -9249,9 +9442,9 @@ export default function TransactStudio({
                     alignItems: 'center',
                     justifyContent: 'center',
                     minHeight: 34,
-                    background: 'rgba(56, 189, 248, 0.16)',
-                    border: '1px solid rgba(56, 189, 248, 0.4)',
-                    color: '#7dd3fc',
+                    background: 'rgba(251, 52, 1, 0.16)',
+                    border: '1px solid rgba(251, 52, 1, 0.44)',
+                    color: '#ff8d69',
                     borderRadius: 8,
                     padding: '5px 10px',
                     fontSize: 11,
@@ -9737,6 +9930,42 @@ export default function TransactStudio({
             minWidth: 0,
           }}
         >
+          {!authSession && (
+            <a
+              href="https://x.com/iwalletfi"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Follow iWallet on X (@iwalletfi)"
+              title="Follow @iwalletfi on X"
+              className="iw-header-x-link"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                background: 'rgba(16, 16, 16, 0.72)',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                color: '#d4d4d4',
+                textDecoration: 'none',
+                backdropFilter: 'blur(10px)',
+                WebkitBackdropFilter: 'blur(10px)',
+                flexShrink: 0,
+                transition: 'background 0.16s ease, border-color 0.16s ease, color 0.16s ease',
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+            </a>
+          )}
           {authSession && !isSettingsView && (
             <button
               type="button"
@@ -9758,17 +9987,17 @@ export default function TransactStudio({
                 padding: isMobile ? '0 9px' : '0 12px',
                 borderRadius: 999,
                 background: chatSearchOpen
-                  ? 'rgba(255, 255, 255, 0.14)'
+                  ? 'rgba(251, 52, 1, 0.18)'
                   : 'rgba(16, 16, 16, 0.72)',
                 border: chatSearchOpen
-                  ? '1px solid rgba(255, 255, 255, 0.42)'
+                  ? '1px solid rgba(251, 52, 1, 0.56)'
                   : '1px solid rgba(255, 255, 255, 0.14)',
-                color: chatSearchOpen ? '#ffffff' : '#d4d4d4',
+                color: chatSearchOpen ? '#ff8d69' : '#d4d4d4',
                 cursor: 'pointer',
                 backdropFilter: 'blur(10px)',
                 WebkitBackdropFilter: 'blur(10px)',
                 flexShrink: 0,
-                transition: 'background 0.16s ease, border-color 0.16s ease',
+                transition: 'background 0.16s ease, border-color 0.16s ease, color 0.16s ease',
               }}
             >
               <span
@@ -9782,7 +10011,7 @@ export default function TransactStudio({
                   style={{
                     fontSize: 10.5,
                     fontFamily: 'monospace',
-                    color: chatSearchOpen ? '#ffffff' : '#888888',
+                    color: chatSearchOpen ? '#ff5c2b' : '#888888',
                     letterSpacing: '0.02em',
                   }}
                 >
@@ -9810,15 +10039,15 @@ export default function TransactStudio({
               gap: 8,
               background: authSession
                 ? isSettingsView
-                  ? 'rgba(255, 255, 255, 0.12)'
+                  ? 'rgba(251, 52, 1, 0.14)'
                   : 'rgba(16, 16, 16, 0.86)'
-                : '#ffffff',
+                : '#d42b00',
               border: authSession
                 ? isSettingsView
-                  ? '1px solid rgba(255, 255, 255, 0.34)'
+                  ? '1px solid rgba(251, 52, 1, 0.45)'
                   : '1px solid rgba(255, 255, 255, 0.16)'
-                : '1px solid #ffffff',
-              color: authSession ? '#f5f5f5' : '#0a0a0a',
+                : '1px solid #d42b00',
+              color: authSession ? (isSettingsView ? '#ffefe9' : '#f5f5f5') : '#ffffff',
               padding: authSession ? '6px 14px 6px 8px' : '8px 14px',
               borderRadius: 999,
               fontSize: 12,
@@ -9827,7 +10056,9 @@ export default function TransactStudio({
               maxWidth: isMobile ? (isSettingsView ? 148 : 205) : 320,
               minWidth: 0,
               backdropFilter: 'blur(8px)',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.42)',
+              boxShadow: authSession
+                ? '0 8px 24px rgba(0, 0, 0, 0.42)'
+                : 'none',
             }}
             title={
               authSession
@@ -9899,10 +10130,9 @@ export default function TransactStudio({
               justifyContent: 'space-between',
               flexDirection: isMobile ? 'column' : 'row',
               gap: 10,
-              background:
-                'linear-gradient(135deg, rgba(245, 158, 11, 0.16) 0%, rgba(18, 10, 5, 0.92) 100%)',
-              border: '1px solid rgba(251, 191, 36, 0.45)',
-              borderRadius: 16,
+              background: 'rgba(14, 14, 14, 0.94)',
+              border: '1px solid rgba(251, 52, 1, 0.36)',
+              borderRadius: 12,
               padding: isMobile ? '11px 13px' : '11px 16px',
               backdropFilter: 'blur(12px)',
               WebkitBackdropFilter: 'blur(12px)',
@@ -9910,11 +10140,11 @@ export default function TransactStudio({
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#fde68a' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#ffefe9' }}>
                 Reconnect Google Session ({authSession.gmail})
               </span>
               <span
-                style={{ fontSize: 11.5, color: 'rgba(255, 247, 237, 0.8)', lineHeight: 1.4 }}
+                style={{ fontSize: 11.5, color: 'rgba(255, 241, 236, 0.72)', lineHeight: 1.4 }}
               >
                 {reauthReason ||
                   'Your session expired on this device. Continue with Google to resume right where you left off.'}
@@ -9929,9 +10159,9 @@ export default function TransactStudio({
                   );
                 }}
                 style={{
-                  background: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
-                  border: '1px solid rgba(254, 215, 170, 0.5)',
-                  color: '#fff7ed',
+                  background: '#ffefe9',
+                  border: '1px solid rgba(255, 239, 233, 0.2)',
+                  color: '#111111',
                   borderRadius: 10,
                   padding: '8px 14px',
                   fontSize: 12,
@@ -10186,16 +10416,16 @@ export default function TransactStudio({
                         padding: isCompactSettings ? '9px 14px' : '11px 13px',
                         borderRadius: 12,
                         border: active
-                          ? '1px solid rgba(255, 255, 255, 0.28)'
+                          ? '1px solid rgba(251, 52, 1, 0.52)'
                           : showSecurityKeyNeeded
-                            ? '1px solid rgba(251, 191, 36, 0.32)'
+                            ? '1px solid rgba(255, 92, 43, 0.38)'
                             : '1px solid transparent',
                         background: active
-                          ? 'rgba(255, 255, 255, 0.1)'
+                          ? 'rgba(251, 52, 1, 0.16)'
                           : showSecurityKeyNeeded
-                            ? 'rgba(245, 158, 11, 0.08)'
+                            ? 'rgba(251, 52, 1, 0.08)'
                             : 'transparent',
-                        color: active ? '#ffffff' : '#a3a3a3',
+                        color: active ? '#fff1ec' : '#a3a3a3',
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
@@ -10222,9 +10452,9 @@ export default function TransactStudio({
                               fontWeight: 700,
                               padding: '2px 7px',
                               borderRadius: 999,
-                              background: 'rgba(245, 158, 11, 0.22)',
-                              border: '1px solid rgba(251, 191, 36, 0.45)',
-                              color: '#fcd34d',
+                              background: 'rgba(251, 52, 1, 0.22)',
+                              border: '1px solid rgba(251, 52, 1, 0.52)',
+                              color: '#ffddd1',
                               letterSpacing: '0.02em',
                             }}
                           >
@@ -10316,11 +10546,11 @@ export default function TransactStudio({
                           gap: 12,
                           padding: '14px 16px',
                           borderRadius: 14,
-                          background: 'rgba(255, 148, 41, 0.1)',
-                          border: '1px solid rgba(255, 148, 41, 0.32)',
+                          background: 'rgba(251, 52, 1, 0.1)',
+                          border: '1px solid rgba(251, 52, 1, 0.36)',
                         }}
                       >
-                        <div style={{ fontSize: 13, color: '#fed7aa', lineHeight: 1.5 }}>
+                        <div style={{ fontSize: 13, color: '#ffddd1', lineHeight: 1.5 }}>
                           Signed in as <strong>{authSession.gmail}</strong>. Choose a name for your assistant to finish setting up your account.
                         </div>
                         <button
@@ -10328,13 +10558,13 @@ export default function TransactStudio({
                           onClick={() => setEditingAgentVoiceModal(true)}
                           style={{
                             alignSelf: 'flex-start',
-                            background: 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
-                            border: 'none',
-                            color: '#fff7ed',
+                            background: '#d42b00',
+                            border: '1px solid #d42b00',
+                            color: '#ffffff',
                             borderRadius: 999,
                             padding: '9px 18px',
                             fontSize: 12.5,
-                            fontWeight: 700,
+                            fontWeight: 600,
                             cursor: 'pointer',
                           }}
                         >
@@ -10506,7 +10736,7 @@ export default function TransactStudio({
                                 href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ color: '#7dd3fc', fontFamily: 'monospace', textDecoration: 'underline' }}
+                                style={{ color: '#ff8d69', fontFamily: 'monospace', textDecoration: 'underline' }}
                               >
                                 Inspect Object ↗
                               </a>
@@ -10531,14 +10761,14 @@ export default function TransactStudio({
                                   marginTop: 4,
                                   padding: '8px 10px',
                                   borderRadius: 10,
-                                  background: 'rgba(251, 191, 36, 0.08)',
-                                  border: '1px solid rgba(251, 191, 36, 0.24)',
+                                  background: 'rgba(251, 52, 1, 0.08)',
+                                  border: '1px solid rgba(251, 52, 1, 0.28)',
                                   display: 'flex',
                                   flexDirection: 'column',
                                   gap: 7,
                                 }}
                               >
-                                <div style={{ fontSize: 11.5, color: '#fde68a', lineHeight: 1.45 }}>
+                                <div style={{ fontSize: 11.5, color: '#ffddd1', lineHeight: 1.45 }}>
                                   Some older funds sit inside your <code>IIdentityV2.staged_balances</code> Bag (hidden from Suiscan Account view). Surface them onto your vault address with one sponsored tx so Suiscan shows your full portfolio.
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -10547,9 +10777,9 @@ export default function TransactStudio({
                                     disabled={unstagingVault}
                                     onClick={() => void handleUnstageLegacyBagToVaultAddress()}
                                     style={{
-                                      background: 'rgba(251, 191, 36, 0.16)',
-                                      border: '1px solid rgba(251, 191, 36, 0.42)',
-                                      color: '#fef3c7',
+                                      background: 'rgba(251, 52, 1, 0.18)',
+                                      border: '1px solid rgba(251, 52, 1, 0.48)',
+                                      color: '#fff1ec',
                                       borderRadius: 8,
                                       padding: '5px 11px',
                                       fontSize: 11.5,
@@ -10577,7 +10807,7 @@ export default function TransactStudio({
                                           href={unstageVaultStatus.txUrl}
                                           target="_blank"
                                           rel="noreferrer"
-                                          style={{ color: '#7dd3fc', textDecoration: 'underline' }}
+                                          style={{ color: '#ff8d69', textDecoration: 'underline' }}
                                         >
                                           View Tx ↗
                                         </a>
@@ -11086,8 +11316,8 @@ export default function TransactStudio({
                     {/* All Vault Balances */}
                     <div
                       style={{
-                        background: 'rgba(15, 23, 42, 0.64)',
-                        border: '1px solid rgba(56, 189, 248, 0.28)',
+                        background: 'rgba(14, 14, 14, 0.9)',
+                        border: '1px solid rgba(255, 255, 255, 0.1)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 22,
                         display: 'flex',
@@ -11096,7 +11326,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 15, fontWeight: 700, color: '#bae6fd' }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
                           Your Balances ({allProfileBalances.length})
                         </span>
                         <button
@@ -11104,9 +11334,9 @@ export default function TransactStudio({
                           disabled={profileHoldingsLoading}
                           onClick={() => void refreshProfileVaultData()}
                           style={{
-                            background: 'rgba(56, 189, 248, 0.14)',
-                            border: '1px solid rgba(56, 189, 248, 0.35)',
-                            color: '#7dd3fc',
+                            background: 'rgba(251, 52, 1, 0.14)',
+                            border: '1px solid rgba(251, 52, 1, 0.42)',
+                            color: '#ff8d69',
                             borderRadius: 8,
                             padding: '5px 11px',
                             fontSize: 11.5,
@@ -11149,10 +11379,10 @@ export default function TransactStudio({
                                 alignItems: 'center',
                                 gap: 10,
                                 background: isRowSelected
-                                  ? 'rgba(255, 148, 41, 0.12)'
+                                  ? 'rgba(251, 52, 1, 0.14)'
                                   : 'rgba(0, 0, 0, 0.32)',
                                 border: isRowSelected
-                                  ? '1px solid rgba(255, 148, 41, 0.65)'
+                                  ? '1px solid rgba(251, 52, 1, 0.62)'
                                   : '1px solid rgba(255, 255, 255, 0.08)',
                                 borderRadius: 12,
                                 padding: '10px 14px',
@@ -11192,9 +11422,9 @@ export default function TransactStudio({
                                         fontWeight: 700,
                                         padding: '2px 7px',
                                         borderRadius: 999,
-                                        background: 'rgba(245, 158, 11, 0.18)',
-                                        border: '1px solid rgba(251, 191, 36, 0.38)',
-                                        color: '#fcd34d',
+                                        background: 'rgba(251, 52, 1, 0.18)',
+                                        border: '1px solid rgba(251, 52, 1, 0.45)',
+                                        color: '#ffddd1',
                                       }}
                                     >
                                       Incoming
@@ -11209,7 +11439,7 @@ export default function TransactStudio({
                                 <span
                                   style={{
                                     fontSize: 11,
-                                    color: isRowSelected ? '#fdba74' : '#64748b',
+                                    color: isRowSelected ? '#ff5c2b' : '#64748b',
                                     fontWeight: 700,
                                   }}
                                 >
@@ -11225,9 +11455,8 @@ export default function TransactStudio({
                     {/* Spending Budget Calibration (Passkey Signed) */}
                     <div
                       style={{
-                        background:
-                          'linear-gradient(180deg, rgba(255, 138, 43, 0.09) 0%, rgba(16, 185, 129, 0.06) 100%)',
-                        border: '1px solid rgba(255, 148, 41, 0.36)',
+                        background: 'rgba(14, 14, 14, 0.9)',
+                        border: '1px solid rgba(255, 255, 255, 0.1)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 22,
                         display: 'flex',
@@ -11236,7 +11465,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 15, fontWeight: 700, color: '#fed7aa' }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
                           Spending Limit
                         </span>
                         <span
@@ -11249,17 +11478,17 @@ export default function TransactStudio({
                               ? 'rgba(244, 63, 94, 0.18)'
                               : hasSelectedCoinDedicatedPolicy
                               ? 'rgba(16, 185, 129, 0.16)'
-                              : 'rgba(56, 189, 248, 0.16)',
+                              : 'rgba(251, 52, 1, 0.16)',
                             border: isPolicyExpired
                               ? '1px solid rgba(244, 63, 94, 0.4)'
                               : hasSelectedCoinDedicatedPolicy
                               ? '1px solid rgba(52, 211, 153, 0.35)'
-                              : '1px solid rgba(56, 189, 248, 0.35)',
+                              : '1px solid rgba(251, 52, 1, 0.42)',
                             color: isPolicyExpired
                               ? '#fda4af'
                               : hasSelectedCoinDedicatedPolicy
                               ? '#6ee7b7'
-                              : '#7dd3fc',
+                              : '#ffb9a1',
                           }}
                         >
                           {isPolicyExpired
@@ -11316,15 +11545,15 @@ export default function TransactStudio({
                                     fontFamily: 'monospace',
                                     cursor: applyingPolicyBudget ? 'wait' : 'pointer',
                                     border: isActive
-                                      ? '1px solid rgba(255, 148, 41, 0.8)'
+                                      ? '1px solid rgba(251, 52, 1, 0.72)'
                                       : coin.hasDedicatedPolicy
-                                      ? '1px solid rgba(52, 211, 153, 0.3)'
+                                      ? '1px solid rgba(255, 141, 105, 0.32)'
                                       : '1px solid rgba(255, 255, 255, 0.12)',
                                     background: isActive
-                                      ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28) 0%, rgba(16, 185, 129, 0.22) 100%)'
+                                      ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
                                       : 'rgba(255, 255, 255, 0.05)',
-                                    color: isActive ? '#fff7ed' : '#cbd5e1',
-                                    boxShadow: isActive ? '0 0 12px rgba(255, 148, 41, 0.22)' : 'none',
+                                    color: isActive ? '#fff1ec' : '#cbd5e1',
+                                    boxShadow: isActive ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
                                     transition: 'all 0.15s ease',
                                   }}
                                 >
@@ -11334,9 +11563,9 @@ export default function TransactStudio({
                                       height: 6,
                                       borderRadius: '50%',
                                       background: isActive
-                                        ? '#fb923c'
+                                        ? '#fb3401'
                                         : coin.hasDedicatedPolicy
-                                        ? '#34d399'
+                                        ? '#ff8d69'
                                         : '#64748b',
                                     }}
                                   />
@@ -11431,10 +11660,10 @@ export default function TransactStudio({
                         style={{
                           width: '100%',
                           background: canSubmitPolicyBudget
-                            ? 'linear-gradient(135deg, #ff9429 0%, #10b981 100%)'
+                            ? '#d42b00'
                             : 'rgba(255, 255, 255, 0.08)',
-                          border: 'none',
-                          color: canSubmitPolicyBudget ? '#05060a' : '#94a3b8',
+                          border: canSubmitPolicyBudget ? '1px solid #d42b00' : 'none',
+                          color: canSubmitPolicyBudget ? '#ffffff' : '#94a3b8',
                           borderRadius: 12,
                           padding: '11px 16px',
                           fontSize: 13,
@@ -11500,8 +11729,8 @@ export default function TransactStudio({
                     {authSession.iwalletIdentityId && (
                       <div
                         style={{
-                          background: 'rgba(255, 138, 43, 0.08)',
-                          border: '1px solid rgba(255, 138, 43, 0.28)',
+                          background: 'rgba(14, 14, 14, 0.9)',
+                          border: '1px solid rgba(255, 255, 255, 0.1)',
                           borderRadius: 20,
                           padding: isMobile ? 18 : 22,
                           display: 'flex',
@@ -11509,10 +11738,10 @@ export default function TransactStudio({
                           gap: 10,
                         }}
                       >
-                        <div style={{ fontSize: 14, fontWeight: 700, color: '#ffb366' }}>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
                           Add Money to Your Balance
                         </div>
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.74)', lineHeight: 1.5 }}>
+                        <div style={{ fontSize: 12, color: 'rgba(255, 241, 236, 0.7)', lineHeight: 1.5 }}>
                           Send SUI or USDC from any wallet directly to{' '}
                           <strong>
                             {authSession.iwalletSuinsName ||
@@ -11536,9 +11765,9 @@ export default function TransactStudio({
                             style={{
                               flex: 1,
                               minWidth: 200,
-                              background: 'linear-gradient(135deg, #10b981, #059669)',
-                              border: 'none',
-                              color: '#05060a',
+                              background: '#d42b00',
+                              border: '1px solid #d42b00',
+                              color: '#ffffff',
                               borderRadius: 11,
                               padding: '10px 14px',
                               fontWeight: 700,
@@ -11623,10 +11852,10 @@ export default function TransactStudio({
                       key="import-zk-card"
                       style={{
                         background: !hasLocalKey && !isLegacySeal
-                          ? 'rgba(245, 158, 11, 0.08)'
+                          ? 'rgba(251, 52, 1, 0.09)'
                           : 'rgba(14, 14, 14, 0.88)',
                         border: !hasLocalKey && !isLegacySeal
-                          ? '1px solid rgba(251, 191, 36, 0.42)'
+                          ? '1px solid rgba(251, 52, 1, 0.45)'
                           : '1px solid rgba(255, 255, 255, 0.12)',
                         borderRadius: 20,
                         padding: isMobile ? 18 : 24,
@@ -11637,7 +11866,7 @@ export default function TransactStudio({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                        <span style={{ color: '#fff1ec', fontWeight: 700, fontSize: 15 }}>
                           Import ZK Key to This Device
                         </span>
                         <span
@@ -11646,9 +11875,9 @@ export default function TransactStudio({
                             fontWeight: 700,
                             padding: '3px 9px',
                             borderRadius: 999,
-                            background: 'rgba(56, 189, 248, 0.14)',
-                            border: '1px solid rgba(56, 189, 248, 0.34)',
-                            color: '#7dd3fc',
+                            background: 'rgba(251, 52, 1, 0.16)',
+                            border: '1px solid rgba(251, 52, 1, 0.4)',
+                            color: '#ff8d69',
                           }}
                         >
                           1-Click Local Verify
@@ -11704,9 +11933,9 @@ export default function TransactStudio({
                               alignItems: 'center',
                               justifyContent: 'center',
                               minHeight: 38,
-                              background: 'rgba(56, 189, 248, 0.14)',
-                              border: '1px solid rgba(56, 189, 248, 0.38)',
-                              color: '#7dd3fc',
+                              background: 'rgba(251, 52, 1, 0.14)',
+                              border: '1px solid rgba(251, 52, 1, 0.42)',
+                              color: '#ff8d69',
                               borderRadius: 10,
                               padding: '8px 14px',
                               fontSize: 12,
@@ -12004,9 +12233,9 @@ export default function TransactStudio({
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 minHeight: 38,
-                                background: 'rgba(56, 189, 248, 0.16)',
-                                border: '1px solid rgba(56, 189, 248, 0.42)',
-                                color: '#7dd3fc',
+                                background: 'rgba(251, 52, 1, 0.16)',
+                                border: '1px solid rgba(251, 52, 1, 0.44)',
+                                color: '#ff8d69',
                                 borderRadius: 10,
                                 padding: '8px 14px',
                                 fontSize: 12,
@@ -12028,9 +12257,9 @@ export default function TransactStudio({
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                   minHeight: 38,
-                                  background: 'rgba(255, 148, 41, 0.16)',
-                                  border: '1px solid rgba(253, 186, 116, 0.42)',
-                                  color: '#fed7aa',
+                                  background: 'rgba(255, 92, 43, 0.14)',
+                                  border: '1px solid rgba(255, 92, 43, 0.4)',
+                                  color: '#ffb9a1',
                                   borderRadius: 10,
                                   padding: '8px 14px',
                                   fontSize: 12,
@@ -12051,13 +12280,13 @@ export default function TransactStudio({
                                 flexDirection: 'column',
                                 gap: 6,
                                 background: 'rgba(0, 0, 0, 0.3)',
-                                border: '1px solid rgba(56, 189, 248, 0.28)',
+                                border: '1px solid rgba(251, 52, 1, 0.32)',
                                 borderRadius: 10,
                                 padding: '9px 11px',
                               }}
                             >
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                                <span style={{ fontSize: 11, fontWeight: 600, color: '#bae6fd' }}>
+                                <span style={{ fontSize: 11, fontWeight: 600, color: '#ffddd1' }}>
                                   Direct ZK Secret (select &amp; copy if needed)
                                 </span>
                                 <button
@@ -12279,7 +12508,7 @@ export default function TransactStudio({
                                 href={resetZkKeyTxUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ color: '#7dd3fc', textDecoration: 'underline', fontWeight: 600 }}
+                                style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 600 }}
                               >
                                 View on Suiscan ↗
                               </a>
@@ -12347,11 +12576,11 @@ export default function TransactStudio({
                           ) : localZkSecretStatus.activeSource === 'both' ||
                             localZkSecretStatus.activeSource === 'machine' ? (
                             <>
-                              Your ZK key is active in your <strong>Machine Vault</strong> (<code>{localZkSecretStatus.machineVaultDir || '~/.iwallet/zk-keys'}</code>) via the local loopback signer (<code>127.0.0.1:4789</code>). Any allowlisted origin (<code>localhost:3000</code>, <code>iwalet.vercel.app</code>) and browser on this machine shares it automatically — raw secrets never leave your disk or touch our backend.
+                              Your ZK key is active in your <strong>Machine Vault</strong> (<code>{localZkSecretStatus.machineVaultDir || '~/.iwallet/zk-keys'}</code>) via the local loopback signer (<code>127.0.0.1:4789</code>). Any allowlisted origin (<code>localhost:3000</code>, <code>iwalletfi.vercel.app</code>) and browser on this machine shares it automatically — raw secrets never leave your disk or touch our backend.
                             </>
                           ) : (
                             <>
-                              Your ZK private key lives strictly on your device (never stored on our backend). On desktop, run the local Machine Signer to share keys across <code>localhost:3000</code> and <code>iwalet.vercel.app</code> from <code>~/.iwallet/zk-keys/</code>; on mobile, keys are wrapped locally in WebCrypto IndexedDB.
+                              Your ZK private key lives strictly on your device (never stored on our backend). On desktop, run the local Machine Signer to share keys across <code>localhost:3000</code> and <code>iwalletfi.vercel.app</code> from <code>~/.iwallet/zk-keys/</code>; on mobile, keys are wrapped locally in WebCrypto IndexedDB.
                             </>
                           )}
                         </div>
@@ -12537,7 +12766,7 @@ export default function TransactStudio({
                               flexDirection: 'column',
                               gap: 8,
                               background: 'rgba(0, 0, 0, 0.26)',
-                              border: '1px solid rgba(251, 191, 36, 0.35)',
+                              border: '1px solid rgba(251, 52, 1, 0.36)',
                               borderRadius: 12,
                               padding: '10px 12px',
                             }}
@@ -12547,10 +12776,9 @@ export default function TransactStudio({
                               disabled={migratingToAes}
                               onClick={() => void handleMigrateVaultToAes()}
                               style={{
-                                background:
-                                  'linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(56, 189, 248, 0.2))',
-                                border: '1px solid rgba(52, 211, 153, 0.55)',
-                                color: '#a7f3d0',
+                                background: '#1c0600',
+                                border: '1px solid rgba(251, 52, 1, 0.45)',
+                                color: '#ffefe9',
                                 borderRadius: 11,
                                 padding: '10px 14px',
                                 fontSize: 12.5,
@@ -12836,6 +13064,7 @@ export default function TransactStudio({
             activeArtStudioTurnKey={activeArtStudioTurnKey}
             onActivateArtStudioTurn={setActiveArtStudioTurnKey}
             onNftArtworkSelectionChange={handleNftArtworkSelectionChange}
+            onA2UIAction={handleA2UIAction}
             renderTurnReceipts={renderTurnReceiptsCallback}
             renderActiveOverlayCards={renderActiveOverlayCardsCallback}
             />
@@ -12978,9 +13207,9 @@ export default function TransactStudio({
               disabled={signingPolicy}
               style={{
                 flex: 1,
-                background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
-                color: '#05060a',
-                border: 'none',
+                background: '#d42b00',
+                color: '#ffffff',
+                border: '1px solid #d42b00',
                 borderRadius: 12,
                 fontWeight: 600,
                 fontSize: 13,
@@ -13135,9 +13364,9 @@ export default function TransactStudio({
                     setTimeout(() => setCopiedReceiptField(''), 1500);
                   }}
                   style={{
-                    background: 'rgba(56, 189, 248, 0.14)',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
-                    color: '#7dd3fc',
+                    background: 'rgba(251, 52, 1, 0.14)',
+                    border: '1px solid rgba(251, 52, 1, 0.42)',
+                    color: '#ff8d69',
                     borderRadius: 6,
                     padding: '2px 8px',
                     fontSize: 10,
@@ -13193,9 +13422,9 @@ export default function TransactStudio({
                 type="submit"
                 disabled={provisioningBot || !effectiveUserAddress}
                 style={{
-                  background: 'linear-gradient(135deg, #38bdf8, #818cf8)',
-                  color: '#05060a',
-                  border: 'none',
+                  background: '#d42b00',
+                  color: '#ffffff',
+                  border: '1px solid #d42b00',
                   borderRadius: 12,
                   padding: '11px 14px',
                   fontWeight: 600,
@@ -13212,8 +13441,8 @@ export default function TransactStudio({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div
                 style={{
-                  background: 'rgba(56, 189, 248, 0.06)',
-                  border: '1px solid rgba(56, 189, 248, 0.2)',
+                  background: 'rgba(251, 52, 1, 0.08)',
+                  border: '1px solid rgba(251, 52, 1, 0.28)',
                   borderRadius: 12,
                   padding: '10px 12px',
                   fontSize: 12,
@@ -13228,7 +13457,7 @@ export default function TransactStudio({
                     href={`https://suiscan.xyz/testnet/account/${agentPortfolio.identityId}`}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'none' }}
+                    style={{ color: '#ff8d69', fontFamily: 'monospace', textDecoration: 'none' }}
                   >
                     {shortAddr(agentPortfolio.identityId)} ↗
                   </a>
@@ -13239,7 +13468,7 @@ export default function TransactStudio({
                     href={`https://suiscan.xyz/testnet/object/${agentPortfolio.identityId}`}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ color: '#7dd3fc', fontFamily: 'monospace', textDecoration: 'none' }}
+                    style={{ color: '#ffb9a1', fontFamily: 'monospace', textDecoration: 'none' }}
                   >
                     Inspect Object ↗
                   </a>
@@ -13365,12 +13594,12 @@ export default function TransactStudio({
                   type="submit"
                   disabled={sendingAsset}
                   style={{
-                    background: 'linear-gradient(135deg, #ff8a2b, #f97316)',
-                    border: 'none',
-                    color: '#05060a',
+                    background: '#d42b00',
+                    border: '1px solid #d42b00',
+                    color: '#ffffff',
                     borderRadius: 10,
                     padding: '9px 12px',
-                    fontWeight: 700,
+                    fontWeight: 600,
                     fontSize: 12,
                     cursor: 'pointer',
                   }}
@@ -13520,8 +13749,8 @@ export default function TransactStudio({
             right: 32,
             width: 460,
             maxHeight: '82vh',
-            background: 'rgba(10, 14, 24, 0.95)',
-            border: '1px solid rgba(96, 165, 250, 0.22)',
+            background: 'rgba(14, 10, 9, 0.96)',
+            border: '1px solid rgba(251, 52, 1, 0.28)',
             borderRadius: 22,
             padding: 20,
             backdropFilter: 'blur(8px)',
@@ -13575,12 +13804,12 @@ export default function TransactStudio({
                   style={{
                     flex: 1,
                     background: isTabActive
-                      ? 'linear-gradient(135deg, rgba(56,189,248,0.22), rgba(168,85,247,0.22))'
+                      ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.26), rgba(179, 35, 0, 0.24))'
                       : 'rgba(255,255,255,0.03)',
                     border: isTabActive
-                      ? '1px solid rgba(56,189,248,0.48)'
+                      ? '1px solid rgba(251, 52, 1, 0.56)'
                       : '1px solid rgba(255,255,255,0.08)',
-                    color: isTabActive ? '#f8fafc' : '#94a3b8',
+                    color: isTabActive ? '#fff1ec' : '#94a3b8',
                     padding: '6px 10px',
                     borderRadius: 999,
                     fontSize: 11,
@@ -13628,11 +13857,11 @@ export default function TransactStudio({
                 }}
                 style={{
                   flex: 1,
-                  background: onlyMyAddress ? 'rgba(168,85,247,0.18)' : 'rgba(255,255,255,0.03)',
+                  background: onlyMyAddress ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255,255,255,0.03)',
                   border: onlyMyAddress
-                    ? '1px solid rgba(168,85,247,0.45)'
+                    ? '1px solid rgba(251, 52, 1, 0.48)'
                     : '1px solid rgba(255,255,255,0.08)',
-                  color: onlyMyAddress ? '#c084fc' : '#94a3b8',
+                  color: onlyMyAddress ? '#ff8d69' : '#94a3b8',
                   padding: '5px 10px',
                   borderRadius: 999,
                   fontSize: 11,
@@ -13650,11 +13879,11 @@ export default function TransactStudio({
                 }}
                 style={{
                   flex: 1,
-                  background: !onlyMyAddress ? 'rgba(56,189,248,0.16)' : 'rgba(255,255,255,0.03)',
+                  background: !onlyMyAddress ? 'rgba(251, 52, 1, 0.16)' : 'rgba(255,255,255,0.03)',
                   border: !onlyMyAddress
-                    ? '1px solid rgba(56,189,248,0.4)'
+                    ? '1px solid rgba(251, 52, 1, 0.45)'
                     : '1px solid rgba(255,255,255,0.08)',
-                  color: !onlyMyAddress ? '#38bdf8' : '#94a3b8',
+                  color: !onlyMyAddress ? '#ff8d69' : '#94a3b8',
                   padding: '5px 10px',
                   borderRadius: 999,
                   fontSize: 11,
@@ -13685,9 +13914,9 @@ export default function TransactStudio({
               <button
                 onClick={() => setActiveDrawer('launch')}
                 style={{
-                  background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
-                  color: '#05060a',
-                  border: 'none',
+                  background: '#d42b00',
+                  color: '#ffffff',
+                  border: '1px solid #d42b00',
                   padding: '8px 16px',
                   borderRadius: 999,
                   fontSize: 12,
@@ -13713,12 +13942,12 @@ export default function TransactStudio({
                         onClick={() => setSelectedTokenSymbol(t.token_symbol)}
                         style={{
                           background: isSel
-                            ? 'linear-gradient(135deg, rgba(56,189,248,0.25), rgba(168,85,247,0.25))'
+                            ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28), rgba(179, 35, 0, 0.26))'
                             : 'rgba(255,255,255,0.04)',
                           border: isSel
-                            ? '1px solid rgba(56,189,248,0.5)'
+                            ? '1px solid rgba(251, 52, 1, 0.56)'
                             : '1px solid rgba(255,255,255,0.08)',
-                          color: isSel ? '#f8fafc' : '#94a3b8',
+                          color: isSel ? '#fff1ec' : '#94a3b8',
                           padding: '6px 12px',
                           borderRadius: 999,
                           fontSize: 11,
@@ -13728,7 +13957,7 @@ export default function TransactStudio({
                         }}
                       >
                         ${t.token_symbol}{' '}
-                        {isMine && <span style={{ color: '#c084fc' }}>★ </span>}
+                        {isMine && <span style={{ color: '#ff5c2b' }}>★ </span>}
                         <span style={{ opacity: 0.7, fontWeight: 400 }}>
                           ({t.reserveSui.toFixed(2)} SUI)
                         </span>
@@ -13772,7 +14001,7 @@ export default function TransactStudio({
                           href={`https://suiscan.xyz/testnet/object/${activeToken.tunnel_object_id}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#38bdf8', textDecoration: 'underline' }}
+                          style={{ color: '#ff8d69', textDecoration: 'underline' }}
                           title={activeToken.tunnel_object_id}
                         >
                           Tunnel: {shortAddr(activeToken.tunnel_object_id)} ↗
@@ -13783,7 +14012,7 @@ export default function TransactStudio({
                           href={`https://suiscan.xyz/testnet/tx/${activeToken.publish_digest}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#a78bfa', textDecoration: 'underline' }}
+                          style={{ color: '#ffb9a1', textDecoration: 'underline' }}
                           title={`Publish Tx: ${activeToken.publish_digest}`}
                         >
                           Publish Tx ↗
@@ -13794,7 +14023,7 @@ export default function TransactStudio({
                           href={`https://suiscan.xyz/testnet/tx/${activeToken.tunnel_digest}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#34d399', textDecoration: 'underline' }}
+                          style={{ color: '#ff5c2b', textDecoration: 'underline' }}
                           title={`Open Tunnel Tx: ${activeToken.tunnel_digest}`}
                         >
                           Tunnel Tx ↗
@@ -13816,7 +14045,7 @@ export default function TransactStudio({
                           href={`https://suiscan.xyz/testnet/object/${currentAccount.address}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ color: '#93c5fd', textDecoration: 'underline' }}
+                          style={{ color: '#ffddd1', textDecoration: 'underline' }}
                           title={`Your iWallet (IIdentityV2) on Suiscan Testnet: ${currentAccount.address}`}
                         >
                           iWallet: {shortAddr(currentAccount.address)} ↗
@@ -13834,9 +14063,12 @@ export default function TransactStudio({
                       background:
                         activeToken.status === 'ACTIVE_TUNNEL'
                           ? 'rgba(52, 211, 153, 0.14)'
-                          : 'rgba(96, 165, 250, 0.14)',
-                      color: activeToken.status === 'ACTIVE_TUNNEL' ? '#34d399' : '#60a5fa',
-                      border: '1px solid rgba(52, 211, 153, 0.3)',
+                          : 'rgba(251, 52, 1, 0.16)',
+                      color: activeToken.status === 'ACTIVE_TUNNEL' ? '#34d399' : '#ff8d69',
+                      border:
+                        activeToken.status === 'ACTIVE_TUNNEL'
+                          ? '1px solid rgba(52, 211, 153, 0.3)'
+                          : '1px solid rgba(251, 52, 1, 0.4)',
                     }}
                   >
                     {activeToken.status}
@@ -13867,7 +14099,7 @@ export default function TransactStudio({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b' }}>Curve Reserve</div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: '#38bdf8', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#ff8d69', marginTop: 2 }}>
                       {activeToken.reserveSui.toFixed(3)} SUI
                     </div>
                   </div>
@@ -13880,7 +14112,7 @@ export default function TransactStudio({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b' }}>Implied MCap</div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: '#c084fc', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#ffb9a1', marginTop: 2 }}>
                       {activeToken.marketCapSui.toFixed(2)} SUI
                     </div>
                   </div>
@@ -13898,7 +14130,7 @@ export default function TransactStudio({
                     }}
                   >
                     <span>Cetus CLMM Graduation Target (500 SUI)</span>
-                    <span style={{ color: '#34d399', fontWeight: 600 }}>
+                    <span style={{ color: '#ff5c2b', fontWeight: 600 }}>
                       {activeToken.graduationProgressPct.toFixed(2)}%
                     </span>
                   </div>
@@ -13915,7 +14147,7 @@ export default function TransactStudio({
                       style={{
                         height: '100%',
                         width: `${Math.max(3, activeToken.graduationProgressPct)}%`,
-                        background: 'linear-gradient(90deg, #38bdf8, #a855f7, #34d399)',
+                        background: 'linear-gradient(90deg, #b32300, #fb3401, #ff8d69)',
                         borderRadius: 999,
                         transition: 'width 0.4s ease',
                       }}
@@ -13939,12 +14171,12 @@ export default function TransactStudio({
                     style={{
                       flex: 1,
                       background:
-                        chartTab === tab.id ? 'rgba(96,165,250,0.16)' : 'rgba(255,255,255,0.03)',
+                        chartTab === tab.id ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255,255,255,0.03)',
                       border:
                         chartTab === tab.id
-                          ? '1px solid rgba(96,165,250,0.4)'
+                          ? '1px solid rgba(251, 52, 1, 0.5)'
                           : '1px solid rgba(255,255,255,0.07)',
-                      color: chartTab === tab.id ? '#93c5fd' : '#94a3b8',
+                      color: chartTab === tab.id ? '#fff1ec' : '#94a3b8',
                       padding: '7px 8px',
                       borderRadius: 10,
                       fontSize: 11,
@@ -13989,9 +14221,9 @@ export default function TransactStudio({
                           setTimeout(() => setCopiedSpec(false), 1800);
                         }}
                         style={{
-                          background: 'rgba(56,189,248,0.15)',
-                          border: '1px solid rgba(56,189,248,0.35)',
-                          color: '#38bdf8',
+                          background: 'rgba(251, 52, 1, 0.16)',
+                          border: '1px solid rgba(251, 52, 1, 0.42)',
+                          color: '#ff8d69',
                           padding: '3px 9px',
                           borderRadius: 8,
                           fontSize: 10,
@@ -14005,7 +14237,7 @@ export default function TransactStudio({
                     <pre
                       style={{
                         fontSize: 10,
-                        color: '#a5b4fc',
+                        color: '#ffb9a1',
                         background: 'rgba(255,255,255,0.02)',
                         padding: 10,
                         borderRadius: 10,
@@ -14059,10 +14291,13 @@ export default function TransactStudio({
                         style={{
                           background:
                             tradeAmountSui === preset
-                              ? 'rgba(56,189,248,0.2)'
+                              ? 'rgba(251, 52, 1, 0.2)'
                               : 'rgba(255,255,255,0.05)',
-                          border: '1px solid rgba(255,255,255,0.1)',
-                          color: tradeAmountSui === preset ? '#38bdf8' : '#cbd5e1',
+                          border:
+                            tradeAmountSui === preset
+                              ? '1px solid rgba(251, 52, 1, 0.5)'
+                              : '1px solid rgba(255,255,255,0.1)',
+                          color: tradeAmountSui === preset ? '#ff8d69' : '#cbd5e1',
                           padding: '3px 8px',
                           borderRadius: 6,
                           fontSize: 10,
@@ -14140,9 +14375,9 @@ export default function TransactStudio({
                     onClick={() => handleDirectCurveTrade('BUY', activeToken)}
                     style={{
                       flex: 1,
-                      background: 'rgba(56, 189, 248, 0.12)',
-                      color: '#38bdf8',
-                      border: '1px solid rgba(56, 189, 248, 0.3)',
+                      background: 'rgba(251, 52, 1, 0.14)',
+                      color: '#ff8d69',
+                      border: '1px solid rgba(251, 52, 1, 0.42)',
                       borderRadius: 10,
                       fontWeight: 600,
                       fontSize: 11,
@@ -14159,9 +14394,9 @@ export default function TransactStudio({
                     onClick={() => handleDirectCurveTrade('SELL', activeToken)}
                     style={{
                       flex: 1,
-                      background: 'rgba(168, 85, 247, 0.12)',
-                      color: '#c084fc',
-                      border: '1px solid rgba(168, 85, 247, 0.3)',
+                      background: 'rgba(179, 35, 0, 0.18)',
+                      color: '#ffb9a1',
+                      border: '1px solid rgba(255, 92, 43, 0.36)',
                       borderRadius: 10,
                       fontWeight: 600,
                       fontSize: 11,
@@ -14201,9 +14436,9 @@ export default function TransactStudio({
                     style={{
                       flex: 1,
                       background: activeToken.isGraduated
-                        ? 'linear-gradient(135deg, #38bdf8, #a855f7)'
+                        ? '#d42b00'
                         : 'rgba(255,255,255,0.03)',
-                      color: activeToken.isGraduated ? '#05060a' : '#475569',
+                      color: activeToken.isGraduated ? '#ffffff' : '#475569',
                       border: '1px solid rgba(255,255,255,0.08)',
                       borderRadius: 10,
                       fontSize: 11,
@@ -14277,10 +14512,10 @@ export default function TransactStudio({
                                 padding: '4px 8px',
                                 borderRadius: 6,
                                 background: isMyTx
-                                  ? 'rgba(56, 189, 248, 0.1)'
+                                  ? 'rgba(251, 52, 1, 0.12)'
                                   : 'rgba(255, 255, 255, 0.02)',
                                 border: isMyTx
-                                  ? '1px solid rgba(56, 189, 248, 0.25)'
+                                  ? '1px solid rgba(251, 52, 1, 0.32)'
                                   : '1px solid rgba(255, 255, 255, 0.04)',
                               }}
                             >
@@ -14292,13 +14527,13 @@ export default function TransactStudio({
                                         ? '#34d399'
                                         : tr.side === 'SELL'
                                         ? '#f43f5e'
-                                        : '#60a5fa',
+                                        : '#ff5c2b',
                                   }}
                                 >
                                   {tr.side}
                                 </strong>{' '}
                                 {(Number(tr.sui_amount_mist) / 1_000_000_000).toFixed(3)} SUI •{' '}
-                                <span style={{ color: isMyTx ? '#38bdf8' : '#94a3b8' }}>
+                                <span style={{ color: isMyTx ? '#ff8d69' : '#94a3b8' }}>
                                   {isMyTx ? '👛 You' : shortAddr(tr.trader)}
                                 </span>
                               </span>
@@ -14308,7 +14543,7 @@ export default function TransactStudio({
                                   target="_blank"
                                   rel="noreferrer"
                                   style={{
-                                    color: '#93c5fd',
+                                    color: '#ffb9a1',
                                     fontFamily: 'monospace',
                                     textDecoration: 'underline',
                                   }}
@@ -14374,7 +14609,7 @@ export default function TransactStudio({
                   padding: '10px 12px',
                   borderRadius: 12,
                   background:
-                    m.role === 'user' ? 'rgba(96,165,250,0.12)' : 'rgba(255,255,255,0.03)',
+                    m.role === 'user' ? 'rgba(251, 52, 1, 0.12)' : 'rgba(255,255,255,0.03)',
                   color: '#e2e8f0',
                   whiteSpace: 'pre-wrap',
                 }}
@@ -14398,7 +14633,7 @@ export default function TransactStudio({
                       🧾 {r.title}
                     </div>
                     {r.transactions.map((tx, ti) => (
-                      <div key={ti} style={{ fontSize: 10, color: '#93c5fd', fontFamily: 'monospace', marginTop: 4 }}>
+                      <div key={ti} style={{ fontSize: 10, color: '#ffb9a1', fontFamily: 'monospace', marginTop: 4 }}>
                         {tx.label}: {tx.digest}
                       </div>
                     ))}
@@ -14647,7 +14882,7 @@ export default function TransactStudio({
                               href={nameAvailability.suinsExplorerUrl}
                               target="_blank"
                               rel="noreferrer"
-                              style={{ color: '#93c5fd', textDecoration: 'underline', fontWeight: 600 }}
+                              style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 600 }}
                             >
                               Verify on Suiscan ↗
                             </a>
@@ -14809,11 +15044,11 @@ export default function TransactStudio({
                     style={{
                       background: isBlockedByCheck
                         ? 'rgba(255, 255, 255, 0.12)'
-                        : 'linear-gradient(135deg, #ff9429 0%, #e04f00 100%)',
+                        : '#d42b00',
                       border: isBlockedByCheck
                         ? '1px solid rgba(253, 164, 175, 0.35)'
-                        : '1px solid rgba(255, 214, 165, 0.55)',
-                      color: '#fff7ed',
+                        : '1px solid #d42b00',
+                      color: '#ffffff',
                       borderRadius: 12,
                       padding: '12px 18px',
                       fontSize: 13.5,
@@ -15066,7 +15301,7 @@ export default function TransactStudio({
                         style={{
                           background: 'transparent',
                           border: 'none',
-                          color: '#93c5fd',
+                          color: '#ff8d69',
                           fontSize: 10.5,
                           textDecoration: 'underline',
                           cursor: 'pointer',
@@ -15101,13 +15336,13 @@ export default function TransactStudio({
                     disabled={sweepBusy || !sweepDestinationInput.trim()}
                     onClick={handlePrepareAssetSweep}
                     style={{
-                      background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
-                      border: '1px solid rgba(253, 230, 138, 0.45)',
-                      color: '#05060a',
+                      background: '#d42b00',
+                      border: '1px solid #d42b00',
+                      color: '#ffffff',
                       borderRadius: 12,
                       padding: '11px 16px',
                       fontSize: 13,
-                      fontWeight: 700,
+                      fontWeight: 600,
                       cursor: sweepBusy ? 'wait' : 'pointer',
                     }}
                   >

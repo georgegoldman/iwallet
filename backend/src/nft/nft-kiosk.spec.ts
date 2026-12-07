@@ -29,6 +29,7 @@ import {
   gasStationAddress,
   PREFUND_TX_GAS_BUDGET_MIST,
 } from '../gas-station/gas-station.service.js';
+import { computeObjectIdTagV7 } from '../iwallet_zk.js';
 import { NFT_KIOSK_TOOLS } from '../mcp/tools/nft-kiosk.tool.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
 import {
@@ -47,6 +48,11 @@ import {
   sanitizeUserFacingReply,
   unwrapUserActionableToolError,
 } from '../agent/user-error-sanitizer.js';
+import {
+  mergeSelectedNftArtworkIntoToolArgs,
+  sanitizeSelectedNftArtwork,
+  shouldInterceptNftToolForPictureSelection,
+} from '../agent/agent.service.js';
 import { validatePlanAgainstCards } from '../orchestrator/capability-cards.js';
 import { evaluateRiskGuard } from '../orchestrator/risk-guard.js';
 import { OrchestratorBlackboard } from '../orchestrator/blackboard.js';
@@ -601,10 +607,21 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
   });
 
   it('calculates vault gas share above 0.05 SUI allowance, renders single-PTB init launch, and enforces vault balance & device pause', async () => {
-    // 1. <= 0.05 SUI -> 100% Gas Station sponsored, vault pays 0
-    const cheap = computeVaultGasShareMist({ estimatedMist: 30_000_000n });
-    assert.equal(cheap.vaultShareMist, 0n);
-    assert.equal(cheap.sponsoredMist, 30_000_000n);
+    // 1. Empty / new iWallet (0 SUI) with <= 0.05 SUI gas -> 100% Gas Station sponsored, vault pays 0
+    const cheapNewWallet = computeVaultGasShareMist({
+      estimatedMist: 30_000_000n,
+      vaultSuiBalanceMist: 0n,
+    });
+    assert.equal(cheapNewWallet.vaultShareMist, 0n);
+    assert.equal(cheapNewWallet.sponsoredMist, 30_000_000n);
+
+    // Funded iWallet (1 SUI) with 0.03 SUI gas -> vault reimburses 100% (0.03 + 0.012 = 0.042 SUI), Gas Station drains 0!
+    const cheapFundedWallet = computeVaultGasShareMist({
+      estimatedMist: 30_000_000n,
+      vaultSuiBalanceMist: 1_000_000_000n,
+    });
+    assert.equal(cheapFundedWallet.vaultShareMist, 42_000_000n);
+    assert.equal(cheapFundedWallet.sponsoredMist, 0n);
 
     const boundary = computeVaultGasShareMist({ estimatedMist: GAS_SPONSOR_ALLOWANCE_MIST });
     assert.equal(boundary.vaultShareMist, 0n);
@@ -652,7 +669,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
         symbol: 'CRL',
         description: 'Racing community drop',
         url: 'https://api.dicebear.com/11.x/adventurer/svg?seed=crl',
-        projectUrl: 'https://paywithiwallet.vercel.app/',
+        projectUrl: 'https://iwalletfi.vercel.app/',
         maxSupply: 100,
         mintPriceMist: 0,
         royaltyBps: 100,
@@ -705,16 +722,16 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     // Verify v2.4 & v2.3 encode url/website as vector<u8> bytes (matching Sui create-nft url::new_unsafe_from_bytes)
     // while keeping v2.2 backward-compatible with String
     const v24Tx = new Transaction();
-    const v24Arg = encodeMoveUrlArg(v24Tx, 'https://paywithiwallet.vercel.app/', '2.4');
-    const v23Arg = encodeMoveUrlArg(v24Tx, 'https://paywithiwallet.vercel.app/', '2.3');
-    const v22Arg = encodeMoveUrlArg(v24Tx, 'https://paywithiwallet.vercel.app/', '2.2');
+    const v24Arg = encodeMoveUrlArg(v24Tx, 'https://iwalletfi.vercel.app/', '2.4');
+    const v23Arg = encodeMoveUrlArg(v24Tx, 'https://iwalletfi.vercel.app/', '2.3');
+    const v22Arg = encodeMoveUrlArg(v24Tx, 'https://iwalletfi.vercel.app/', '2.2');
     assert.ok(v24Arg && v23Arg && v22Arg);
     const inputs = v24Tx.getData().inputs as any[];
     assert.equal(inputs.length, 3);
     assert.equal(inputs[0].Pure.bytes, inputs[1].Pure.bytes);
     assert.equal(inputs[0].Pure.bytes, inputs[2].Pure.bytes);
     assert.equal(resolveDefaultNftProjectUrl(), DEFAULT_NFT_WEBSITE_URL);
-    assert.equal(resolveDefaultNftProjectUrl('https://iwallet.sui'), 'https://paywithiwallet.vercel.app/');
+    assert.equal(resolveDefaultNftProjectUrl('https://iwallet.sui'), 'https://iwalletfi.vercel.app/');
 
     // Direct 0x2::display_registry PTB helper emits new_with_publisher -> set -> share -> transferObjects
     const directDispTx = new Transaction();
@@ -735,13 +752,13 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.ok(moveTargets.some((t) => t.endsWith('::display_registry::new_with_publisher')));
     assert.ok(moveTargets.filter((t) => t.endsWith('::display_registry::set')).length === 8);
     assert.ok(moveTargets.some((t) => t.endsWith('::display_registry::share')));
-    // Ensure legacy https://iwallet.sui was upgraded to https://paywithiwallet.vercel.app/ in Display V2
+    // Ensure legacy https://iwallet.sui was upgraded to https://iwalletfi.vercel.app/ in Display V2
     const pureStrings = (dispData.inputs as any[])
       .filter((inp) => inp.$kind === 'Pure' && typeof inp.Pure?.bytes === 'string')
       .map((inp) => Buffer.from(inp.Pure.bytes, 'base64').toString('utf8'));
     assert.ok(
-      pureStrings.some((s) => s.includes('https://paywithiwallet.vercel.app/')),
-      'Expected Display V2 project_url pure input to contain https://paywithiwallet.vercel.app/'
+      pureStrings.some((s) => s.includes('https://iwalletfi.vercel.app/')),
+      'Expected Display V2 project_url pure input to contain https://iwalletfi.vercel.app/'
     );
     assert.ok(
       pureStrings.some((s) => s.includes('{website}')),
@@ -773,7 +790,53 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     let lastShareMist = 0n;
     let txCalls = 0;
 
-    const cheapSvc = new NftKioskService({
+    // 4a. Brand-new / empty iWallet (0 SUI) with <= 0.05 SUI tx -> Gas Station sponsors 100%
+    const newWalletSvc = new NftKioskService({
+      resolveProtocolConfig: async () => ({
+        packageId: '0xpkgshared',
+        transferPolicyId: '0xpolshared',
+        nftType: '0xpkgshared::collection::IWalletNft',
+      }),
+      resolveUserVault: async () => ({
+        identityId: ALICE.agentId!,
+        agentName: 'alice',
+        ownerAddress: ALICE.address!,
+        gmail: ALICE.gmail!,
+        suiBalanceMist: 0n,
+      }),
+      estimateGasMist: async () => ({
+        estimatedMist: 20_000_000n,
+        budgetMist: 50_000_000n,
+        availableMist: 5_000_000_000n,
+      }),
+      appendVaultGasShare: async (_tx, p) => {
+        gasShareCalls += 1;
+        lastRecipient = p.recipientAddress;
+        lastShareMist = p.vaultShareMist;
+        return { ok: true };
+      },
+      executeTx: async () => {
+        txCalls += 1;
+        return {
+          digest: 'DigestNewWalletLaunch',
+          createdObjects: [
+            { objectId: '0xcollnewwallet', objectType: '0xpkgshared::collection::NftCollection' },
+            { objectId: '0xcapnewwallet', objectType: '0xpkgshared::collection::CollectionAdminCap' },
+          ],
+        };
+      },
+    });
+    const newWalletRes: any = await newWalletSvc.launchCollection(ALICE, {
+      name: 'New Wallet Free',
+      symbol: 'NWF',
+      deploymentMode: 'shared_fast',
+    });
+    assert.equal(newWalletRes.status, 'launched');
+    assert.equal(txCalls, 1);
+    assert.equal(gasShareCalls, 0);
+
+    // 4b. Funded iWallet (10 SUI) with 0.02 SUI tx -> vault reimburses 100% (0.032 SUI) to Gas Station in same PTB!
+    const fundedCheapSvc = new NftKioskService({
       resolveProtocolConfig: async () => ({
         packageId: '0xpkgshared',
         transferPolicyId: '0xpolshared',
@@ -808,14 +871,17 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
         };
       },
     });
-    const cheapRes: any = await cheapSvc.launchCollection(ALICE, {
+    const cheapRes: any = await fundedCheapSvc.launchCollection(ALICE, {
       name: 'Cheap Shared',
       symbol: 'CHP',
       deploymentMode: 'shared_fast',
     });
     assert.equal(cheapRes.status, 'launched');
-    assert.equal(txCalls, 1);
-    assert.equal(gasShareCalls, 0);
+    assert.equal(txCalls, 2);
+    assert.equal(gasShareCalls, 1);
+    assert.equal(lastRecipient, gasStationAddress);
+    assert.equal(lastShareMist, 32_000_000n); // 0.02 + 0.012 overhead = 100% reimbursed, 0 Gas Station drain
+    gasShareCalls = 0;
 
     // 5. > 0.05 SUI with low vault balance throws clean user-actionable INSUFFICIENT_IWALLET_BALANCE
     const poorSvc = new NftKioskService({
@@ -888,7 +954,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(executedOnPause, false);
     assert.equal(gasShareCalls, 1);
     assert.equal(lastRecipient, gasStationAddress);
-    assert.equal(lastShareMist, 1_113_000_000n);
+    assert.equal(lastShareMist, 1_163_000_000n); // 1.1505 + 0.012 overhead = 1.163 SUI (100% vault-funded)
 
     // 7. Receipt includes Network fee from your iWallet & Sponsored by iWallet metrics
     const feeReceipt = buildReceiptFromStep({
@@ -1110,7 +1176,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(readyToLaunch, null);
   });
 
-  it('allows any other user (BOB) to mint a customized NFT from ALICE launched v2.4 collection via mint_public_to_kiosk with website=https://paywithiwallet.vercel.app/ and DiceBear url', async () => {
+  it('allows any other user (BOB) to mint a customized NFT from ALICE launched v2.4 collection via mint_public_to_kiosk with website=https://iwalletfi.vercel.app/ and DiceBear url', async () => {
     const MOCK_PKG = '0x000000000000000000000000000000000000000000000000000000000000cafe';
     const MOCK_POL = '0x000000000000000000000000000000000000000000000000000000000000beef';
     const MOCK_COLL = '0x00000000cafe0001'; // valid hex for Sui PTB, <40 hex so excluded from live Launchpad UI
@@ -1143,6 +1209,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
         budgetMist: 50_000_000n,
         availableMist: 5_000_000_000n,
       }),
+      appendVaultGasShare: async () => ({ ok: true }),
       executeTx: async (tx) => {
         const data = tx.getData();
         const moveCalls = data.commands.filter((c: any) => c.$kind === 'MoveCall');
@@ -1211,7 +1278,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     });
     assert.equal(launched.status, 'launched');
     assert.equal(launched.collection.collection_id, MOCK_COLL);
-    assert.equal(launched.website, 'https://paywithiwallet.vercel.app/');
+    assert.equal(launched.website, 'https://iwalletfi.vercel.app/');
     assert.equal(
       capturedArgCounts.create_collection,
       10,
@@ -1252,7 +1319,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(minted.status, 'minted');
     assert.equal(minted.mintMode, 'public_mint');
     assert.equal(minted.publicMintPaidSui, 0);
-    assert.equal(minted.website, 'https://paywithiwallet.vercel.app/');
+    assert.equal(minted.website, 'https://iwalletfi.vercel.app/');
     assert.ok(
       capturedTargets.some((t) => t.endsWith('::collection::mint_public_to_kiosk')),
       `Expected public mint to call mint_public_to_kiosk, got: ${capturedTargets.join(', ')}`
@@ -1263,8 +1330,8 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
       'v2.4 mint_public_to_kiosk must pass 15 MoveCall args (including website: vector<u8> after url)'
     );
     assert.ok(
-      capturedMintPureStrings.some((s) => s.includes('https://paywithiwallet.vercel.app/')),
-      'v2.4 mint PTB must encode https://paywithiwallet.vercel.app/ for the website attribute'
+      capturedMintPureStrings.some((s) => s.includes('https://iwalletfi.vercel.app/')),
+      'v2.4 mint PTB must encode https://iwalletfi.vercel.app/ for the website attribute'
     );
     assert.ok(
       capturedMintPureStrings.some((s) => s.includes('api.dicebear.com/11.x/voxel-bot/svg?seed=bob-pick-ed-7')),
@@ -1278,7 +1345,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(minted.nfts.length, 2);
     assert.equal(minted.nfts[0].name, 'Bob Custom Racer #1');
     assert.equal(minted.nfts[1].name, 'Bob Custom Racer #2');
-    assert.equal(minted.nfts[0].project_url, 'https://paywithiwallet.vercel.app/');
+    assert.equal(minted.nfts[0].project_url, 'https://iwalletfi.vercel.app/');
     assert.ok(
       String(minted.nfts[0].image_url || '').includes('seed=bob-pick-ed-7'),
       `Unit #1 must use exact picked seed bob-pick-ed-7, got ${minted.nfts[0].image_url}`
@@ -1291,5 +1358,324 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(minted.nfts[0].owner_identity_id, BOB.agentId);
     assert.doesNotThrow(() => assertNftOwnership(minted.nfts[0], BOB.agentId!, BOB));
     assert.throws(() => assertNftOwnership(minted.nfts[0], ALICE.agentId!, ALICE), /Forbidden/i);
+  });
+
+  it('opens the NFT picture picker before minting without artwork and preserves custom company/DAO projectUrl', () => {
+    // 1. Plain mint prompt with no selected art -> opens picture picker with intent="mint"
+    const plainMint = parseOpenNftArtStudioFastPath('Mint an iWallet NFT to @david', null);
+    assert.ok(plainMint);
+    assert.equal(plainMint?.intent, 'mint');
+    assert.equal(plainMint?.mode, 'dicebear');
+
+    // 2. Mint prompt mentioning an organization website URL (NOT an image URL) still opens picture picker & pre-fills projectUrl!
+    const orgMint = parseOpenNftArtStudioFastPath(
+      'Mint 2 VIP event tickets for Acme DAO at https://acme.xyz/events',
+      null
+    );
+    assert.ok(orgMint);
+    assert.equal(orgMint?.intent, 'mint');
+    assert.equal(orgMint?.quantity, 2);
+    assert.equal(orgMint?.templateKind, 'event_ticket');
+    assert.equal(orgMint?.projectUrl, 'https://acme.xyz/events');
+
+    // 3. Mint prompt with an explicit image URL proceeds directly without reopening the picker
+    const explicitImgMint = parseOpenNftArtStudioFastPath(
+      'Mint an NFT with image https://acme.xyz/badge.png and website https://acme.xyz',
+      null
+    );
+    assert.equal(explicitImgMint, null);
+
+    // 4. Studio drawer dispatch containing a 0x collection ID proceeds directly
+    const studioMint = parseOpenNftArtStudioFastPath(
+      'Mint 1 NFT "Acme #2" from collection "Acme" (0x0000000000000000000000000000cafe) with tier="Standard", locked directly in my Sui Kiosk',
+      null
+    );
+    assert.equal(studioMint, null);
+
+    // 5. sanitizeSelectedNftArtwork & mergeSelectedNftArtworkIntoToolArgs deterministically preserve projectUrl & picture
+    const sanitized = sanitizeSelectedNftArtwork({
+      mode: 'upload',
+      customImageUrls: ['https://acme.xyz/nft-1.png'],
+      projectUrl: 'acme.xyz/drop',
+    });
+    assert.ok(sanitized);
+    assert.equal(sanitized?.projectUrl, 'https://acme.xyz/drop');
+
+    const mergedArgs = mergeSelectedNftArtworkIntoToolArgs(
+      'mint_nft',
+      { name: 'Acme Genesis #1', quantity: 1 },
+      sanitized
+    );
+    assert.deepEqual(mergedArgs.customImageUrls, ['https://acme.xyz/nft-1.png']);
+    assert.equal(mergedArgs.projectUrl, 'https://acme.xyz/drop');
+    assert.equal(mergedArgs.website, 'https://acme.xyz/drop');
+
+    // Explicit toolArgs website override is never clobbered
+    const explicitOverride = mergeSelectedNftArtworkIntoToolArgs(
+      'launch_nft_collection',
+      { name: 'Custom DAO', projectUrl: 'https://otherdao.org' },
+      sanitized
+    );
+    assert.equal(explicitOverride.projectUrl, 'https://otherdao.org');
+
+    // 6. Natural phrasing without literal "mint" (including typos like "collect" or bare "from test2")
+    //    opens the A2UI picture picker pre-filled with collectionRef="test2" and quantity=7/10!
+    const naturalMint = parseOpenNftArtStudioFastPath(
+      'i want to 7 more nft from test2 collection',
+      null
+    );
+    assert.ok(naturalMint);
+    assert.equal(naturalMint?.intent, 'mint');
+    assert.equal(naturalMint?.quantity, 7);
+    assert.equal(naturalMint?.collectionRef, 'test2');
+    assert.equal(naturalMint?.collectionName, 'test2');
+
+    const typoCollectMint = parseOpenNftArtStudioFastPath(
+      'i want to 10 more nft from test2 collect',
+      // Passive/stale DiceBear style with zero picked avatars must NEVER bypass the collection avatar picker!
+      { mode: 'dicebear', collectionName: 'test2', dicebearStyle: 'lorelei' }
+    );
+    assert.ok(typoCollectMint);
+    assert.equal(typoCollectMint?.intent, 'mint');
+    assert.equal(typoCollectMint?.quantity, 10);
+    assert.equal(typoCollectMint?.collectionRef, 'test2');
+    assert.equal(typoCollectMint?.collectionName, 'test2');
+
+    // Once user actually picked avatars (dicebearEditionSeeds), minting proceeds directly
+    const pickedSeedsMint = parseOpenNftArtStudioFastPath(
+      'i want to 10 more nft from test2 collect',
+      {
+        mode: 'dicebear',
+        collectionName: 'test2',
+        dicebearStyle: 'lorelei',
+        dicebearEditionSeeds: ['test2-ed-22', 'test2-ed-23'],
+      }
+    );
+    assert.equal(pickedSeedsMint, null);
+
+    // 7. Hard server-side picture-selection gate intercepts premature LLM mint_nft calls without user artwork
+    assert.equal(
+      shouldInterceptNftToolForPictureSelection({
+        toolName: 'mint_nft',
+        toolArgs: { collectionRef: 'test2', quantity: 7 },
+        userInput: 'drop 7 extra test2 nfts into my kiosk',
+        selectedNftArtwork: null,
+      }),
+      true
+    );
+    assert.equal(
+      shouldInterceptNftToolForPictureSelection({
+        toolName: 'mint_nft',
+        toolArgs: { collectionRef: 'test2', quantity: 10 },
+        userInput: 'i want to 10 more nft from test2 collect',
+        selectedNftArtwork: { mode: 'dicebear', collectionName: 'test2', dicebearStyle: 'lorelei' },
+      }),
+      true
+    );
+    assert.equal(
+      shouldInterceptNftToolForPictureSelection({
+        toolName: 'mint_nft',
+        toolArgs: { collectionRef: 'test2', quantity: 7 },
+        userInput: 'drop 7 extra test2 nfts into my kiosk',
+        selectedNftArtwork: sanitized,
+      }),
+      false
+    );
+    assert.equal(
+      shouldInterceptNftToolForPictureSelection({
+        toolName: 'mint_nft',
+        toolArgs: { collectionRef: 'test2', quantity: 1, url: 'https://acme.xyz/pic.png' },
+        userInput: 'mint one with my picture',
+        selectedNftArtwork: null,
+      }),
+      false
+    );
+  });
+
+  it('defaults NFT minting to V7 IIdentityV2 vault ownership and executes ZK-proven V7 mutate & transfer PTBs', async () => {
+    // 1. Verify TypeScript 64-bit tag matches Move object_id_tag_v7 bit-for-bit (little-endian first 8 bytes)
+    assert.equal(
+      computeObjectIdTagV7('0x0102030405060708000000000000000000000000000000000000000000000000'),
+      0x0807060504030201n
+    );
+
+    const MOCK_PKG = '0x000000000000000000000000000000000000000000000000000000000000d00d';
+    const MOCK_POL = '0x000000000000000000000000000000000000000000000000000000000000b00b';
+    const MOCK_COLL = '0x00000000d00d0001';
+    const MOCK_CAP = '0x00000000d00d0002';
+    const MOCK_NFT = '0x00000000000000000000000000000000000000000000000000000000d00d0009';
+    const MOCK_ALICE_ID = '0x00000000000000000000000000000000000000000000000000000000000a11ce';
+    const MOCK_BOB_ID = '0x0000000000000000000000000000000000000000000000000000000000000b0b';
+    const MOCK_NFT_TYPE = `${MOCK_PKG}::collection::IWalletNft`;
+
+    const capturedMoves: string[] = [];
+    const capturedMintAddressArgs: string[] = [];
+    let proofCalls = 0;
+
+    const svc = new NftKioskService({
+      resolveProtocolConfig: async () => ({
+        packageId: MOCK_PKG,
+        nftType: MOCK_NFT_TYPE,
+        transferPolicyId: MOCK_POL,
+        transferPolicyCapId: '0x00000000d00d0003',
+        publisherId: '0x00000000d00d0004',
+        schemaVersion: '2.5',
+      }),
+      resolveUserVault: async () => ({
+        identityId: MOCK_ALICE_ID,
+        agentName: 'alice',
+        ownerAddress: ALICE.address!,
+        gmail: ALICE.gmail!,
+        suiBalanceMist: 5_000_000_000n,
+      }),
+      inspectObjectOwner: async (objectId) => ({
+        ownerAddress: objectId === MOCK_NFT ? MOCK_ALICE_ID : null,
+        version: '42',
+        digest: '98ZFvhS84qxfL6unYqfcysKN2rAtqxzZr1DFCx7sFnyT',
+      }),
+      resolveVaultObjectProof: async () => {
+        proofCalls += 1;
+        return {
+          ok: true,
+          identityId: MOCK_ALICE_ID,
+          proof: {
+            nonceHex: `0x${'11'.repeat(32)}`,
+            proofBytesHex: `0x${'22'.repeat(128)}`,
+            publicInputsBytesHex: `0x${'33'.repeat(64)}`,
+          },
+        };
+      },
+      resolveRecipient: async () => ({
+        address: MOCK_BOB_ID,
+        label: '@bob',
+        isExternal: false,
+      }),
+      executeTx: async (tx) => {
+        const data = tx.getData();
+        const targets = data.commands
+          .filter((c: any) => c.$kind === 'MoveCall')
+          .map((c: any) => `${c.MoveCall.package}::${c.MoveCall.module}::${c.MoveCall.function}`);
+        capturedMoves.push(...targets);
+
+        for (const cmd of data.commands) {
+          if (cmd.$kind === 'MoveCall' && cmd.MoveCall.function === 'mint_to_address') {
+            const addrArg = cmd.MoveCall.arguments[2];
+            if (addrArg?.$kind === 'Input') {
+              const inp = data.inputs[addrArg.Input];
+              if (inp?.$kind === 'Pure' && typeof inp.Pure?.bytes === 'string') {
+                const hex = `0x${Buffer.from(inp.Pure.bytes, 'base64').toString('hex')}`;
+                capturedMintAddressArgs.push(hex);
+              }
+            }
+          }
+        }
+
+        if (targets.some((t) => t.endsWith('::collection::create_collection'))) {
+          return {
+            digest: 'LaunchVaultV7',
+            createdObjects: [
+              { objectId: MOCK_COLL, objectType: `${MOCK_PKG}::collection::NftCollection` },
+              { objectId: MOCK_CAP, objectType: `${MOCK_PKG}::collection::CollectionAdminCap` },
+            ],
+          };
+        }
+        if (targets.some((t) => t.endsWith('::collection::mint_to_address'))) {
+          return {
+            digest: 'MintVaultV7',
+            createdObjects: [{ objectId: MOCK_NFT, objectType: MOCK_NFT_TYPE }],
+          };
+        }
+        return { digest: 'VaultOpV7', createdObjects: [] };
+      },
+    });
+
+    const launched: any = await svc.launchCollection(ALICE, {
+      name: 'Vault Native Drop',
+      symbol: 'VND',
+      deploymentMode: 'shared_fast',
+      maxSupply: 50,
+    });
+    assert.equal(launched.status, 'launched');
+    assert.equal(launched.collection.lock_in_kiosk_default, false);
+
+    // Default mint (no lockInKiosk flag) MUST mint directly to AddressOwner(vault.identityId)
+    const minted: any = await svc.mintNft(ALICE, {
+      collectionRef: MOCK_COLL,
+      name: 'Vault Native #1',
+      url: 'https://cdn.example.com/vault-1.png',
+    });
+    assert.equal(minted.status, 'minted');
+    assert.equal(minted.custodyState, 'WALLET');
+    assert.equal(minted.kioskId, null);
+    assert.ok(capturedMoves.some((t) => t.endsWith('::collection::mint_to_address')));
+    assert.ok(
+      capturedMintAddressArgs.includes(MOCK_ALICE_ID),
+      `Expected mint_to_address recipient to be IIdentityV2 ${MOCK_ALICE_ID}, got ${capturedMintAddressArgs.join(', ')}`
+    );
+
+    // In-place mutation on V7 IIdentityV2-owned NFT must withdraw with proof, mutate, and return to vault
+    capturedMoves.length = 0;
+    const mutated: any = await svc.manipulateNft(ALICE, {
+      nftRef: MOCK_NFT,
+      tier: 'Mythic',
+    });
+    assert.equal(mutated.status, 'manipulated');
+    assert.equal(proofCalls, 1);
+    assert.ok(capturedMoves.some((t) => t.endsWith('::prototype::withdraw_object_with_proof_v7')));
+    assert.ok(capturedMoves.some((t) => t.endsWith('::collection::mutate_metadata')));
+    assert.ok(capturedMoves.some((t) => t.endsWith('::prototype::return_object_to_vault_v7')));
+
+    // Transfer of V7 IIdentityV2-owned NFT must enforce recipient inside Move via transfer_object_with_proof_v7
+    capturedMoves.length = 0;
+    const transferred: any = await svc.transferNft(ALICE, MOCK_NFT, '@bob');
+    assert.equal(transferred.status, 'transferred');
+    assert.equal(proofCalls, 2);
+    assert.ok(capturedMoves.some((t) => t.endsWith('::prototype::transfer_object_with_proof_v7')));
+  });
+
+  it('classifies generic NFT creation/mint prompts for the intelligent collection chooser while keeping explicit collection flows direct', () => {
+    // 1. Generic "create an nft" / "mint 3 nfts" -> offers existing collections or create-new choice
+    const genericCreate = parseOpenNftArtStudioFastPath('i want to create an nft', null);
+    assert.ok(genericCreate);
+    assert.equal(genericCreate.shouldOfferCollectionChooser, true);
+    assert.equal(genericCreate.explicitNewCollectionRequest, false);
+    assert.equal(genericCreate.collectionRef, undefined);
+
+    const genericBatchCreate = parseOpenNftArtStudioFastPath('create 3 nfts to @david', null);
+    assert.ok(genericBatchCreate);
+    assert.equal(genericBatchCreate.shouldOfferCollectionChooser, true);
+    assert.equal(genericBatchCreate.quantity, 3);
+    assert.equal(genericBatchCreate.recipientAddress, '@david');
+
+    const genericMint = parseOpenNftArtStudioFastPath('mint 5 nfts', null);
+    assert.ok(genericMint);
+    assert.equal(genericMint.shouldOfferCollectionChooser, true);
+    assert.equal(genericMint.intent, 'mint');
+    assert.equal(genericMint.quantity, 5);
+
+    // 2. Explicit "create a new collection" / "launch a collection" -> skips chooser and opens Launch Studio directly
+    const explicitNew = parseOpenNftArtStudioFastPath('create a new nft collection', null);
+    assert.ok(explicitNew);
+    assert.equal(explicitNew.explicitNewCollectionRequest, true);
+    assert.equal(explicitNew.shouldOfferCollectionChooser, false);
+    assert.equal(explicitNew.intent, 'launch');
+
+    const namedNew = parseOpenNftArtStudioFastPath(
+      'Create an NFT collection called Car Racing Lagos',
+      null
+    );
+    assert.ok(namedNew);
+    assert.equal(namedNew.explicitNewCollectionRequest, true);
+    assert.equal(namedNew.shouldOfferCollectionChooser, false);
+    assert.equal(namedNew.intent, 'launch');
+    assert.equal(namedNew.collectionName, 'Car Racing Lagos');
+
+    // 3. Explicit existing collection target ("create an nft from test2") -> routes directly to mint from test2
+    const targetedCreate = parseOpenNftArtStudioFastPath('create 2 nfts from test2', null);
+    assert.ok(targetedCreate);
+    assert.equal(targetedCreate.intent, 'mint');
+    assert.equal(targetedCreate.collectionRef, 'test2');
+    assert.equal(targetedCreate.quantity, 2);
+    assert.equal(targetedCreate.shouldOfferCollectionChooser, false);
   });
 });

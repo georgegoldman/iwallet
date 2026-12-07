@@ -410,4 +410,168 @@ module iwallet::prototype_tests {
 
         test_scenario::end(scenario);
     }
+
+    public struct DummyNft has key, store {
+        id: sui::object::UID,
+        label: std::string::String,
+    }
+
+    #[test]
+    fun test_iidentity_v7_object_custody_and_owner_receive() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        // Verify deterministic little-endian 64-bit tag derivation matches TypeScript BCS u64
+        let sample_id = sui::object::id_from_address(@0x0102030405060708000000000000000000000000000000000000000000000000);
+        assert!(prototype::object_id_tag_v7(sample_id) == 0x0807060504030201u64, 40);
+
+        let vault_addr = {
+            let ctx = test_scenario::ctx(&mut scenario);
+            prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            )
+        };
+
+        // Mint an NFT and settle directly onto IIdentityV2's own Sui address (`AddressOwner(vault_addr)`)
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let nft = DummyNft {
+                id: sui::object::new(test_scenario::ctx(&mut scenario)),
+                label: string::utf8(b"test2 #1"),
+            };
+            prototype::return_object_to_vault_v7(&mut identity, nft);
+            test_scenario::return_shared(identity);
+        };
+
+        // Verify the NFT lives directly at `vault_addr` and the Passkey owner can withdraw it
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let mut nft_ids = test_scenario::ids_for_address<DummyNft>(vault_addr);
+            assert!(vector::length(&nft_ids) == 1, 41);
+            let nid = vector::pop_back(&mut nft_ids);
+            let recv = test_scenario::receiving_ticket_by_id<DummyNft>(nid);
+            let nft = prototype::owner_receive_object_v7(&mut identity, recv, test_scenario::ctx(&mut scenario));
+            assert!(nft.label == string::utf8(b"test2 #1"), 42);
+            sui::transfer::public_transfer(nft, passkey_owner);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::ENotOwner)]
+    fun test_iidentity_v7_owner_receive_rejects_non_owner() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        let vault_addr = {
+            let ctx = test_scenario::ctx(&mut scenario);
+            prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            )
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let nft = DummyNft {
+                id: sui::object::new(test_scenario::ctx(&mut scenario)),
+                label: string::utf8(b"vault nft"),
+            };
+            prototype::return_object_to_vault_v7(&mut identity, nft);
+            test_scenario::return_shared(identity);
+        };
+
+        // Gas station (non-owner) must be rejected by owner_receive_object_v7
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let mut nft_ids = test_scenario::ids_for_address<DummyNft>(vault_addr);
+            let nid = vector::pop_back(&mut nft_ids);
+            let recv = test_scenario::receiving_ticket_by_id<DummyNft>(nid);
+            let nft = prototype::owner_receive_object_v7(&mut identity, recv, test_scenario::ctx(&mut scenario));
+            sui::transfer::public_transfer(nft, gas_station);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::EIntentMismatch)]
+    fun test_iidentity_v7_withdraw_with_proof_rejects_mismatched_intent() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        let vault_addr = {
+            let ctx = test_scenario::ctx(&mut scenario);
+            prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_agent"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            )
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let nft = DummyNft {
+                id: sui::object::new(test_scenario::ctx(&mut scenario)),
+                label: string::utf8(b"zk protected"),
+            };
+            prototype::return_object_to_vault_v7(&mut identity, nft);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let clock = sui::clock::create_for_testing(test_scenario::ctx(&mut scenario));
+            let mut nft_ids = test_scenario::ids_for_address<DummyNft>(vault_addr);
+            let nid = vector::pop_back(&mut nft_ids);
+            let recv = test_scenario::receiving_ticket_by_id<DummyNft>(nid);
+            let nft = prototype::withdraw_object_with_proof_v7(
+                &mut identity,
+                vector[0u8],
+                vector[0u8], // bogus public_inputs -> must abort with EIntentMismatch
+                x"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+                recv,
+                @0xCAFE,
+                &clock,
+            );
+            sui::transfer::public_transfer(nft, @0xCAFE);
+            sui::clock::destroy_for_testing(clock);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
 }
