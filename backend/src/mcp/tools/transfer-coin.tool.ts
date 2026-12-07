@@ -49,7 +49,7 @@ export const transferCoinSchema = {
     .boolean()
     .default(false)
     .describe(
-      'Set true after the user confirms a fuzzy platform match OR confirms an external off-platform `0x...` / `.sui` transfer preview. Exact on-platform `@username` / `.iwallet.sui` matches execute autonomously inside Passkey guardrails.'
+      'Set true after the user confirms a fuzzy platform username suggestion. Exact on-platform (`@username`, `.iwallet.sui`), saved contact alias, and explicit off-platform (`0x...`, `.sui`) transfers execute autonomously within iWallet spending limits without extra confirmation.'
     ),
   agentName: z
     .string()
@@ -200,7 +200,6 @@ export async function executeTransferCoin(
     asset,
     amount,
     amountRaw,
-    confirmed,
     enforcePolicy,
   }: z.infer<z.ZodObject<typeof transferCoinSchema>>,
   user: AuthUser,
@@ -309,53 +308,6 @@ export async function executeTransferCoin(
           score: m.score,
         })),
         instruction: `Nothing was sent. "${resolution.candidateDomain}" is not registered on-chain, but the closest on-chain user is "@${best.label}" (${best.name}). Spell the username out letter-by-letter ("${spelled.spelledDash}") and ask: "I couldn't find ${resolution.candidateDomain} on-chain. Did you mean ${spelled.spelledDash} (@${best.label} — ${best.name}) to send ${amountPhrase}?" Wait for explicit confirmation, then call send_asset with recipientAddress="${best.name}" and confirmed=true.`,
-      });
-    }
-
-    // External off-platform addresses & external .sui domains require BOTH `confirmed` AND
-    // server-side authorization (`serverAuthorizedExternal` or `runWithServerConfirmedTransfer`)
-    // so an LLM hallucinating `confirmed: true` can NEVER bypass the confirmation card.
-    const externalServerAuthorized = Boolean(
-      confirmed && (deps?.serverAuthorizedExternal === true || isServerConfirmedTransferActive())
-    );
-
-    if (resolution.status === 'address' && resolution.isExternal && !externalServerAuthorized) {
-      return asText({
-        status: 'NEEDS_CONFIRMATION',
-        sent: false,
-        exactMatch: true,
-        isExternal: true,
-        recipientType: 'external_address',
-        heard: rawInput,
-        handle: 'External Sui Wallet',
-        domain: resolution.targetAddress,
-        targetAddress: resolution.targetAddress,
-        shortAddress: resolution.shortAddress,
-        spelledLetters: '',
-        spelledSpeech: '',
-        asset: assetDisplay,
-        amount: amountDisplay || undefined,
-        instruction: `Nothing was sent yet. Ask the user to confirm sending ${amountPhrase} to external Sui address ${resolution.shortAddress} by tapping Confirm on screen or replying "yes".`,
-      });
-    }
-
-    if (resolution.status === 'external_suins' && resolution.isExternal && !externalServerAuthorized) {
-      return asText({
-        status: 'NEEDS_CONFIRMATION',
-        sent: false,
-        exactMatch: true,
-        isExternal: true,
-        recipientType: 'external_suins',
-        heard: rawInput,
-        handle: resolution.domain,
-        domain: resolution.domain,
-        targetAddress: resolution.targetAddress,
-        shortAddress: resolution.shortAddress,
-        spelledLetters: '',
-        spelledSpeech: '',
-        asset: assetDisplay,
-        amount: amountDisplay || undefined,
-        instruction: `Nothing was sent yet. "${resolution.domain}" resolves on public SuiNS to external Sui wallet ${resolution.shortAddress}. Ask the user to confirm sending ${amountPhrase} to ${resolution.domain} (${resolution.shortAddress}) by tapping Confirm on screen or replying "yes".`,
       });
     }
 
@@ -502,7 +454,7 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
     agent: 'wallet',
     risk: 'F',
     description:
-      'Sends SUI, USDC, DBUSDC, DEEP, or any held/launched token from the user iWallet `IIdentityV2` vault via BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2`) to any on-platform `@username` / `<name>.iwallet.sui`, saved contact alias, OR off-platform external `.sui` domain / `0x...` Sui address within Passkey spending limits (pauses once for confirmation preview on external off-platform addresses/domains or fuzzy typos).',
+      'Sends SUI, USDC, DBUSDC, DEEP, or any held/launched token from the user iWallet `IIdentityV2` vault via BN254 Groth16 ZK Proof (`prototype::withdraw_with_proof_v2`) to any on-platform `@username` / `<name>.iwallet.sui`, saved contact alias, OR off-platform external `.sui` domain / `0x...` Sui address autonomously within Passkey spending limits (only fuzzy username typos pause to clarify).',
     schema: transferCoinSchema,
     handler: (args, user) => executeTransferCoin(args, user),
   }),

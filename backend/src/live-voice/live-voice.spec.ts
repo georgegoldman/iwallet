@@ -1755,7 +1755,7 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.equal(resps2.length, 0);
   });
 
-  it('enforces 3s voice cancel window in AgentService (stop aborts, yes releases early, external skips window)', async () => {
+  it('enforces 3s voice cancel window in AgentService (stop aborts, yes releases early, autonomous sends use window)', async () => {
     const { AgentService, TurnCancelledError, willExecuteWithoutPreview } = await import(
       '../agent/agent.service.js'
     );
@@ -1768,9 +1768,9 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
         recipientAddress: '0x8ccf6fecdb03b838efb46d586940f426ad974d82a5e84a357a79bea4f04c1c1b',
         amount: 1,
       }),
-      false
+      true
     );
-    assert.equal(willExecuteWithoutPreview('send_asset', { recipientAddress: 'alice.sui', amount: 1 }), false);
+    assert.equal(willExecuteWithoutPreview('send_asset', { recipientAddress: 'alice.sui', amount: 1 }), true);
     assert.equal(willExecuteWithoutPreview('get_agent_wallet_assets', {}), false);
 
     let mcpCalls = 0;

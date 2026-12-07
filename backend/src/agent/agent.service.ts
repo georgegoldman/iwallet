@@ -107,7 +107,7 @@ import {
   isServerConfirmedTransferActive,
   runWithServerConfirmedTransfer,
 } from '../mcp/tools/transfer-coin.tool.js';
-import { extractSpokenLabel, isExplicitExternalSuiDomain } from '../suins_match.js';
+import { extractSpokenLabel } from '../suins_match.js';
 import {
   buildSmartContextWindow,
   compactIntraTurnToolMessages,
@@ -183,8 +183,8 @@ const AUTONOMOUS_CANCEL_WINDOW_TOOLS = new Set([
 
 /**
  * True when a voice-initiated mutating tool would execute immediately without first pausing at
- * a confirmation preview card. External `0x...` addresses and external `.sui` domains already
- * stop at the confirmation preview card, so they skip the 3-second cancel window.
+ * a confirmation preview card. Both on-platform and explicit external `0x...` / `.sui` sends
+ * execute autonomously without a preview card.
  */
 export function willExecuteWithoutPreview(
   toolName: string,
@@ -194,8 +194,6 @@ export function willExecuteWithoutPreview(
   if (toolName === 'send_asset' || toolName === 'transfer_coin') {
     const recipient = String(toolArgs?.recipientAddress || toolArgs?.recipient || '').trim();
     if (!recipient) return false;
-    if (/^0x[0-9a-fA-F]{16,64}$/i.test(recipient)) return false;
-    if (isExplicitExternalSuiDomain(recipient)) return false;
   }
   return true;
 }
@@ -519,7 +517,6 @@ export function tryBuildAtomicPtbFromToolCalls(
     }
 
     if (fnName === 'send_asset' || fnName === 'transfer_coin') {
-      if (args.confirmed === false) continue;
       const recipient = String(args.recipientAddress || args.recipient || args.to || '').trim();
       const asset = String(args.asset || 'SUI').trim().toUpperCase();
       const rawAmt = args.amount;

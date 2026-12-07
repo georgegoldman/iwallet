@@ -294,7 +294,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(capRes.action, 'awaiting_user');
     assert.equal(capRes.code, 'EXCEEDS_POLICY_BUDGET');
 
-    // Risk Guard pauses external transfer_nft until confirmed and blocks hallucinated external addresses
+    // Risk Guard blocks hallucinated external addresses on transfer_nft while allowing explicitly provided recipients autonomously
     const extUnverified = evaluateRiskGuard(
       {
         id: 't2',
@@ -313,7 +313,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(extUnverified.action, 'reject');
     assert.equal(extUnverified.code, 'UNVERIFIED_RECIPIENT');
 
-    const extNeedsConfirm = evaluateRiskGuard(
+    const extAllowed = evaluateRiskGuard(
       {
         id: 't3',
         specialist: 'nft',
@@ -325,8 +325,7 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
       },
       { userUtterance: 'Transfer Cyber Sui #1 to external.sui', blackboard: bb }
     );
-    assert.equal(extNeedsConfirm.action, 'awaiting_user');
-    assert.equal(extNeedsConfirm.code, 'NEEDS_EXTERNAL_CONFIRMATION');
+    assert.equal(extAllowed.action, 'allow');
   });
 
   it('builds structured ExecutionReceipts for NFT collection launch, manipulation, listing, and Kiosk purchase', () => {

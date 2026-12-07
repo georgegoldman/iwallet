@@ -645,7 +645,12 @@ export function checkTasksFusibility(
 
     if (isPredictionBuyCapability(task)) {
       const marketId = String(inputs.marketId || '').trim();
-      const packageId = String(inputs.packageId || process.env.PREDICTION_PACKAGE_ID || '').trim();
+      const packageId = String(
+        inputs.packageId ||
+          process.env.PREDICTION_PROTOCOL_PACKAGE_ID ||
+          process.env.PREDICTION_PACKAGE_ID ||
+          ''
+      ).trim();
       const outcomeIndex = Number(inputs.outcomeIndex);
       const amountSui = parsePositiveAmount(inputs.amountSui ?? inputs.amount);
       if (

@@ -113,7 +113,7 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
     risk: 'R',
     readOnly: true,
     description:
-      'Lists every on-chain verified `<name>.iwallet.sui` user on the iWallet platform (`@username`) or fuzzy-matches a spoken/typed name against on-chain users only. For transfers, prefer calling `send_asset` directly with `confirmed: false` so it resolves on-chain and produces the spelled-out confirmation preview.',
+      'Lists every on-chain verified `<name>.iwallet.sui` user on the iWallet platform (`@username`) or fuzzy-matches a spoken/typed name against on-chain users only. For transfers, prefer calling `send_asset` directly so it resolves on-chain and executes autonomously within iWallet spending limits (pausing only on fuzzy username typos).',
     schema: {
       query: z
         .string()

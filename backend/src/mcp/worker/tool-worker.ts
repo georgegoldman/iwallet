@@ -1,5 +1,4 @@
-import dns from 'node:dns';
-dns.setDefaultResultOrder('ipv4first');
+import '../../bootstrap-env.js';
 import { z } from 'zod';
 import {
   createExecutionContext,

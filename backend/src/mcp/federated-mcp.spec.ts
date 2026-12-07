@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createExecutionContext, type AuthUser } from '../auth/user-context.js';
+import {
+  verifySignedZkBundleToken,
+  verifySignedZkIntentToken,
+} from '../zk/zk-intent.js';
 import { McpService } from './mcp.service.js';
 import { createWalletKioskLaunchMcpServer } from './servers/wallet-kiosk-launch.mcp-server.js';
 import { createPredictionMcpServer } from './servers/prediction.mcp-server.js';
 import { MCP_TOOLS, MCP_SERVER_DOMAINS, resolveMcpServerDomain } from './tools/index.js';
 import { withMcpIdempotency } from './tools/envelope.js';
+import { buildScopedWorkerEnv } from './worker/session-runner.js';
+
+const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -185,9 +194,19 @@ test('Zero-Mutating-REST & Strict MCP-Only Architectural Boundary Guards', () =>
     assert.equal(src.includes('predictionMarketServiceSingleton'), false, `${rel} must invoke Prediction tools strictly via MCP`);
   }
 
-  // 3. session-runner.ts MUST allowlist NFT_, MOVE_, PREDICTION_, TMPDIR for isolated workers
+  // 3. session-runner.ts MUST allowlist critical worker env prefixes including SESSION_SECRET
   const runnerSrc = fs.readFileSync(path.resolve(__dirname, './worker/session-runner.ts'), 'utf8');
-  for (const prefix of ["'NFT_'", "'MOVE_'", "'PREDICTION_'", "'TMPDIR'"]) {
+  for (const prefix of [
+    "'SESSION_SECRET'",
+    "'NFT_'",
+    "'MOVE_'",
+    "'PREDICTION_'",
+    "'AUTOPILOT_'",
+    "'GAS_SPONSOR_'",
+    "'BACKEND_PUBLIC_URL'",
+    "'FRONTEND_URL'",
+    "'TMPDIR'",
+  ]) {
     assert.ok(runnerSrc.includes(prefix), `session-runner.ts must preserve ${prefix} in ALLOWED_WORKER_ENV_PREFIXES`);
   }
 
@@ -195,5 +214,99 @@ test('Zero-Mutating-REST & Strict MCP-Only Architectural Boundary Guards', () =>
   for (const tool of MCP_TOOLS) {
     const domain = resolveMcpServerDomain(tool);
     assert.ok(MCP_SERVER_DOMAINS.includes(domain));
+  }
+});
+
+test('Isolated MCP worker subprocess shares parent SESSION_SECRET so ZK intent & bundle tokens verify without signature mismatch', async () => {
+  const prevSecret = process.env.SESSION_SECRET;
+  const prevUnrelated = process.env.UNRELATED_ARBITRARY_SECRET;
+  const runtimeSecret = 'railway-runtime-session-secret-0123456789abcdef0123456789abcdef';
+
+  try {
+    process.env.SESSION_SECRET = runtimeSecret;
+    process.env.UNRELATED_ARBITRARY_SECRET = 'must-not-leak-to-worker';
+
+    const scoped = buildScopedWorkerEnv('sess-hmac-parity', TEST_USER);
+    assert.equal(
+      scoped.SESSION_SECRET,
+      runtimeSecret,
+      'buildScopedWorkerEnv must propagate SESSION_SECRET so worker and parent sign/verify with the exact same HMAC key'
+    );
+    assert.equal(
+      scoped.UNRELATED_ARBITRARY_SECRET,
+      undefined,
+      'buildScopedWorkerEnv must still filter out non-allowlisted environment variables'
+    );
+
+    // Also verify fallback injection when process.env.SESSION_SECRET is unset (DB-backed secret mode)
+    delete process.env.SESSION_SECRET;
+    const fallbackSecret = 'db-persisted-hmac-secret-fedcba9876543210fedcba9876543210';
+    const scopedFallback = buildScopedWorkerEnv('sess-hmac-fallback', TEST_USER, fallbackSecret);
+    assert.equal(scopedFallback.SESSION_SECRET, fallbackSecret);
+
+    // End-to-end cross-process signing check: sign inside a child process using scoped worker env,
+    // then verify inside the parent process with runtimeSecret.
+    process.env.SESSION_SECRET = runtimeSecret;
+    const zkIntentPath = path.resolve(__dirname, '../zk/zk-intent.ts');
+    const childCode = `
+      import { createSignedZkIntentToken, createSignedZkBundleToken } from ${JSON.stringify(zkIntentPath)};
+      const intent = await createSignedZkIntentToken({
+        sub: 'tester@iwallet.sui',
+        action: 'send_asset',
+        agentName: 'tester',
+        identityId: '0x2222222222222222222222222222222222222222222222222222222222222222',
+        identityHashHex: '0x' + 'aa'.repeat(32),
+        identityHashLeHex: 'aa'.repeat(32),
+        asset: 'SUI',
+        coinType: '0x2::sui::SUI',
+        amountBase: '10000000000',
+        amountHuman: '10 SUI',
+        recipient: '0x3333333333333333333333333333333333333333333333333333333333333333',
+        suinsRecipient: 'onyedikachi.iwallet.sui',
+        nonceHex: '0x' + '11'.repeat(32),
+        intentHashHex: '0x' + '22'.repeat(32),
+        actionPayload: {},
+      });
+      const bundle = await createSignedZkBundleToken({
+        sub: 'tester@iwallet.sui',
+        agentName: 'tester',
+        identityId: '0x2222222222222222222222222222222222222222222222222222222222222222',
+        identityHashHex: '0x' + 'aa'.repeat(32),
+        identityHashLeHex: 'aa'.repeat(32),
+        summary: 'Atomic send',
+        legsSummary: ['Send 10 SUI'],
+        legs: [{ kind: 'transfer', asset: 'SUI', amount: 10 }],
+        proofRequests: [],
+      });
+      process.stdout.write(JSON.stringify({ intentToken: intent.intentToken, bundleToken: bundle.bundleToken }));
+    `;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', childCode],
+      {
+        cwd: path.resolve(__dirname, '../..'),
+        env: buildScopedWorkerEnv('sess-hmac-e2e', TEST_USER),
+      }
+    );
+    const { intentToken, bundleToken } = JSON.parse(stdout.trim());
+
+    const verifiedIntent = await verifySignedZkIntentToken(intentToken, ['tester@iwallet.sui']);
+    assert.equal(verifiedIntent.action, 'send_asset');
+    assert.equal(verifiedIntent.amountHuman, '10 SUI');
+
+    const verifiedBundle = await verifySignedZkBundleToken(bundleToken, ['tester@iwallet.sui']);
+    assert.equal(verifiedBundle.summary, 'Atomic send');
+
+    // Verify mismatched secret gives a clear actionable error instead of raw jose message
+    process.env.SESSION_SECRET = 'different-parent-secret-9999999999999999999999999999999999999999';
+    await assert.rejects(
+      () => verifySignedZkIntentToken(intentToken, ['tester@iwallet.sui']),
+      /signature mismatch/i
+    );
+  } finally {
+    if (prevSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = prevSecret;
+    if (prevUnrelated === undefined) delete process.env.UNRELATED_ARBITRARY_SECRET;
+    else process.env.UNRELATED_ARBITRARY_SECRET = prevUnrelated;
   }
 });

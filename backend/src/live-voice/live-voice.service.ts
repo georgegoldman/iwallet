@@ -592,7 +592,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
           name: 'user_decision',
           ...asyncBehavior,
           description:
-            'Applies the user choice to an active task: cancel, confirm a paused external transfer, modify with new parameters, or choose an option.',
+            'Applies the user choice to an active task: cancel, confirm a fuzzy username clarification, modify with new parameters, or choose an option.',
           parameters: {
             type: Type.OBJECT,
             properties: {
@@ -939,7 +939,7 @@ export class LiveVoiceSessionBridge {
     promise: Promise<AgentTurnResult | null>;
   } | null = null;
   private readonly speculativeBalanceTtlMs = 4_000;
-  private cancelWindowMs = 3000;
+  private cancelWindowMs = Math.max(0, Number(process.env.GEMINI_LIVE_CANCEL_WINDOW_MS || 0));
   private readonly inFlightWorkers = new Map<string, Promise<CoalescedWorkerOutcome>>();
   private readonly recentReadOnlyWorkers = new Map<
     string,

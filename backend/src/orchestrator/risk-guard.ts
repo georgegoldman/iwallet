@@ -70,21 +70,23 @@ export interface RiskGuardContext {
  * Deterministic Risk Guard (pure code — NEVER an LLM).
  * Runs before EVERY `commit` task.
  *
- * Autonomy boundary (user-approved):
- * - Routine in-policy sends (on-platform @handle / .iwallet.sui), swaps, and safe prep steps
- *   return `{ action: 'allow' }` without asking.
+ * Autonomy boundary (full iWallet autonomy):
+ * - ALL in-policy iWallet operations (sends to @handles / .iwallet.sui / explicit 0x... / .sui,
+ *   swaps, DeepBook orders, perps, yield/LP/staking, prediction bets, token launches, bonding curve
+ *   trades, NFT mint/launch/list/buy/transfer/burn, and atomic PTBs) return `{ action: 'allow' }`
+ *   autonomously with zero human approval prompt once required parameters are known.
  * - Rejects any LLM-invented raw 0x address or .sui domain not grounded in the user utterance
- *   or a verified blackboard entity.
- * - Pauses (`awaiting_user`) for external off-platform addresses/domains unless `serverAuthorizedExternal`
- *   has been explicitly granted by the server via `user_decision(confirm)`.
- * - Pauses (`awaiting_user`, `offerPasskeyDirectSend: true`) when an amount exceeds a known spending cap.
+ *   or a verified blackboard entity (`UNVERIFIED_RECIPIENT`).
+ * - Pauses (`awaiting_user`, `offerPasskeyDirectSend: true`) ONLY when an amount exceeds the
+ *   on-chain IIdentityV2 spending cap (`EXCEEDS_POLICY_BUDGET`).
  */
 export function evaluateRiskGuard(
   task: PlannedTaskSpec,
   ctx: RiskGuardContext
 ): RiskGuardEvaluation {
   if (task.kind !== 'commit') {
-    // Even on risk 'C' NFT transfers to external off-platform addresses, enforce recipient grounding & confirmation
+    // Even on risk 'C' NFT transfers to external off-platform addresses, block LLM-hallucinated
+    // recipients while allowing explicitly provided or verified recipients autonomously.
     if (task.capability === 'transfer_nft') {
       const recipient = extractRecipientFromTask(task);
       if (recipient && isExternalRecipientTarget(recipient)) {
@@ -96,18 +98,6 @@ export function evaluateRiskGuard(
             code: 'UNVERIFIED_RECIPIENT',
             reason: `Blocked unverified NFT recipient "${recipient}": recipient must come from the user or a verified resolution step.`,
             recipientLabel: recipient,
-          };
-        }
-        if (!ctx.blackboard.isExternalAuthorized) {
-          const shortTarget =
-            recipient.startsWith('0x') && recipient.length > 14
-              ? `${recipient.slice(0, 6)}…${recipient.slice(-5)}`
-              : recipient;
-          return {
-            action: 'awaiting_user',
-            code: 'NEEDS_EXTERNAL_CONFIRMATION',
-            reason: `Please confirm transferring this NFT to external wallet ${shortTarget}. Say confirm to proceed or cancel to stop.`,
-            recipientLabel: shortTarget,
           };
         }
       }
@@ -176,20 +166,6 @@ export function evaluateRiskGuard(
           code: 'UNVERIFIED_RECIPIENT',
           reason: `Blocked unverified recipient "${recipient}": recipient must come from the user or a verified resolution step.`,
           recipientLabel: recipient,
-        };
-      }
-
-      // External off-platform addresses require explicit server-side confirmation
-      if (external && !ctx.blackboard.isExternalAuthorized) {
-        const shortTarget =
-          recipient.startsWith('0x') && recipient.length > 14
-            ? `${recipient.slice(0, 6)}…${recipient.slice(-5)}`
-            : recipient;
-        return {
-          action: 'awaiting_user',
-          code: 'NEEDS_EXTERNAL_CONFIRMATION',
-          reason: `Please confirm sending to external wallet ${shortTarget}. Say confirm to proceed or cancel to stop.`,
-          recipientLabel: shortTarget,
         };
       }
     }

@@ -135,10 +135,25 @@ export async function verifySignedZkIntentToken(
   expectedCallerKeys: string[]
 ): Promise<PendingZkIntentPayload> {
   const secret = await getIntentHmacSecret();
-  const { payload } = await jwtVerify(intentToken, secret, {
-    issuer: INTENT_ISSUER,
-    audience: INTENT_AUDIENCE,
-  });
+  let payload: Record<string, unknown>;
+  try {
+    const verified = await jwtVerify(intentToken, secret, {
+      issuer: INTENT_ISSUER,
+      audience: INTENT_AUDIENCE,
+    });
+    payload = verified.payload as Record<string, unknown>;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'ERR_JWT_EXPIRED') {
+      throw new Error('ZK intent expired. Re-issue your request to generate a fresh intent.');
+    }
+    if (code === 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED') {
+      throw new Error(
+        'ZK intent expired or invalidated (signature mismatch). Dismiss this card and re-issue your request.'
+      );
+    }
+    throw err;
+  }
 
   const raw = (payload as { intent?: PendingZkIntentPayload }).intent;
   if (!raw || !raw.intentId || !raw.identityId || !raw.nonceHex || !raw.intentHashHex) {
@@ -218,10 +233,25 @@ export async function verifySignedZkBundleToken(
   expectedCallerKeys: string[]
 ): Promise<PendingZkBundlePayload> {
   const secret = await getIntentHmacSecret();
-  const { payload } = await jwtVerify(bundleToken, secret, {
-    issuer: BUNDLE_ISSUER,
-    audience: INTENT_AUDIENCE,
-  });
+  let payload: Record<string, unknown>;
+  try {
+    const verified = await jwtVerify(bundleToken, secret, {
+      issuer: BUNDLE_ISSUER,
+      audience: INTENT_AUDIENCE,
+    });
+    payload = verified.payload as Record<string, unknown>;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'ERR_JWT_EXPIRED') {
+      throw new Error('ZK bundle expired. Re-issue your request to generate a fresh atomic bundle.');
+    }
+    if (code === 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED') {
+      throw new Error(
+        'ZK bundle expired or invalidated (signature mismatch). Dismiss this card and re-issue your request.'
+      );
+    }
+    throw err;
+  }
 
   const raw = (payload as { bundle?: PendingZkBundlePayload }).bundle;
   if (

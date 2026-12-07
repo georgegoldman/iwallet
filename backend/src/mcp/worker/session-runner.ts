@@ -7,6 +7,7 @@ import {
   sanitizeSessionSegment,
   type AuthUser,
 } from '../../auth/user-context.js';
+import { getBackendHmacSecretString } from '../../auth/hmac-secret.js';
 import { acquireParentIdentityLock } from '../../iwallet/identity-tx-queue.js';
 import type { McpToolResult } from '../tools/types.js';
 
@@ -40,7 +41,7 @@ export interface SessionSubprocess {
 const activeSessions = new Map<string, SessionSubprocess>();
 const spawningSessions = new Map<string, Promise<SessionSubprocess>>();
 
-const ALLOWED_WORKER_ENV_PREFIXES = [
+export const ALLOWED_WORKER_ENV_PREFIXES = [
   'PATH',
   'HOME',
   'TMPDIR',
@@ -49,11 +50,14 @@ const ALLOWED_WORKER_ENV_PREFIXES = [
   'XDG_CACHE_HOME',
   'NODE_',
   'TSX_',
+  'SESSION_SECRET',
   'SUI_',
   'MOVE_',
   'NFT_',
   'PREDICTION_',
   'DEFI_',
+  'AUTOPILOT_',
+  'PERPS_',
   'SUPABASE_',
   'DATABASE_',
   'PG',
@@ -61,27 +65,54 @@ const ALLOWED_WORKER_ENV_PREFIXES = [
   'OPENROUTER_',
   'GEMINI_',
   'GOOGLE_',
+  'COINGECKO_',
+  'MARKET_RESEARCH_',
+  'EMBEDDING_',
+  'ORCHESTRATOR_',
   'SUINS_',
   'LAUNCHPAD_',
   'IWALLET_',
+  'MASTER_PASSWORD',
   'CETUS_',
   'AFTERMATH_',
   'BLUEFIN_',
   'TRADEPORT_',
   'SEAL_',
   'GAS_STATION_',
+  'GAS_SPONSOR_',
+  'MEMWAL_',
+  'CHAT_',
+  'BACKEND_PUBLIC_URL',
+  'PUBLIC_BACKEND_URL',
+  'FRONTEND_URL',
+  'PUBLIC_APP_URL',
+  'RAILWAY_',
+  'VERCEL_',
+  'GITHUB_SHA',
+  'APP_',
   'PORT',
   'TZ',
   'LANG',
 ];
 
-function buildScopedWorkerEnv(sessionId: string, user: AuthUser): Record<string, string> {
+export function buildScopedWorkerEnv(
+  sessionId: string,
+  user: AuthUser,
+  resolvedHmacSecret?: string
+): Record<string, string> {
   const scopedEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v !== 'string') continue;
     if (ALLOWED_WORKER_ENV_PREFIXES.some((prefix) => k === prefix || k.startsWith(prefix))) {
       scopedEnv[k] = v;
     }
+  }
+  if (
+    (!scopedEnv.SESSION_SECRET || scopedEnv.SESSION_SECRET.trim().length < 32) &&
+    resolvedHmacSecret &&
+    resolvedHmacSecret.trim().length >= 32
+  ) {
+    scopedEnv.SESSION_SECRET = resolvedHmacSecret.trim();
   }
   scopedEnv.IWALLET_SESSION_ID = sanitizeSessionSegment(sessionId) || sessionId;
   scopedEnv.IWALLET_SESSION_USER = JSON.stringify(user);
@@ -130,9 +161,21 @@ async function spawnSessionSubprocess(
   const frozenUser = Object.freeze({ ...user });
   const execArgv = isCompiledJs ? [] : ['--import', 'tsx'];
 
+  // Always propagate the parent's active HMAC signing key to isolated MCP workers so
+  // ZK intent tokens, atomic PTB bundle tokens, and Passkey tx tickets signed inside the
+  // worker subprocess ALWAYS verify against the exact same key in the main HTTP server.
+  let resolvedHmacSecret: string | undefined;
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 32) {
+    try {
+      resolvedHmacSecret = await getBackendHmacSecretString();
+    } catch {
+      // Worker will resolve via its own getBackendHmacSecretString() fallback
+    }
+  }
+
   const child = fork(WORKER_SCRIPT_PATH, [], {
     execArgv,
-    env: buildScopedWorkerEnv(sessionId, frozenUser),
+    env: buildScopedWorkerEnv(sessionId, frozenUser, resolvedHmacSecret),
     stdio: ['pipe', 'inherit', 'inherit', 'ipc'],
   });
 

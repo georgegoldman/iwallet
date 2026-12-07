@@ -689,9 +689,12 @@ export async function executePendingZkBundleOnServer(params: {
   deps?: AtomicPtbDeps;
 }) {
   const caller = currentUser();
-  const expectedKeys = [caller?.gmail || '', caller?.address || '', caller?.agentId || ''].filter(
-    Boolean
-  );
+  const expectedKeys = [
+    caller?.gmail || '',
+    caller?.address || '',
+    caller?.agentId || '',
+    caller?.sub || '',
+  ].filter(Boolean);
   const bundle = await verifySignedZkBundleToken(params.bundleToken, expectedKeys);
 
   if (!Array.isArray(params.proofs)) {
@@ -791,9 +794,12 @@ export async function executePendingZkIntentOnServer(
     return executePendingZkBundleOnServer(params);
   }
   const caller = currentUser();
-  const expectedKeys = [caller?.gmail || '', caller?.address || '', caller?.agentId || ''].filter(
-    Boolean
-  );
+  const expectedKeys = [
+    caller?.gmail || '',
+    caller?.address || '',
+    caller?.agentId || '',
+    caller?.sub || '',
+  ].filter(Boolean);
   const intent = await verifySignedZkIntentToken(params.intentToken, expectedKeys);
 
   if (params.nonceHex.trim().toLowerCase() !== intent.nonceHex.trim().toLowerCase()) {

@@ -141,7 +141,7 @@ describe('Unified On-Platform & Off-Platform Transfers', () => {
     assert.equal(selfErr.reason, 'self_vault');
   });
 
-  it('pauses for 1-click confirmation on unconfirmed external 0x... and .sui transfers, then executes once confirmed=true', async () => {
+  it('executes explicit external 0x... and .sui transfers autonomously without user confirmation pause', async () => {
     let sentArgs: Record<string, any> | null = null;
     const baseDeps = {
       findAgentFn: async () =>
@@ -172,86 +172,47 @@ describe('Unified On-Platform & Off-Platform Transfers', () => {
       },
     };
 
-    // 1. Unconfirmed external 0x... -> NEEDS_CONFIRMATION (nothing sent yet)
-    const unconfHex = await executeTransferCoin(
+    // 1. Explicit external 0x... executes autonomously with zero approval pause (even with confirmed=false)
+    const hexOut = await executeTransferCoin(
       { recipientAddress: EXTERNAL_SLUSH, asset: 'SUI', amount: 1.5, confirmed: false, enforcePolicy: true },
       TEST_USER,
       baseDeps
     );
-    assert.equal(sentArgs, null);
-    const parsedHex = JSON.parse(unconfHex.content[0].text);
-    assert.equal(parsedHex.status, 'NEEDS_CONFIRMATION');
+    assert.equal((sentArgs as Record<string, any> | null)?.recipientAddress, EXTERNAL_SLUSH);
+    const parsedHex = JSON.parse(hexOut.content[0].text);
+    assert.equal(parsedHex.digest, 'ExtTxDigest123');
     assert.equal(parsedHex.isExternal, true);
     assert.equal(parsedHex.recipientType, 'external_address');
-    assert.equal(parsedHex.targetAddress, EXTERNAL_SLUSH);
 
-    // 2a. LLM-hallucinated confirmed=true WITHOUT serverAuthorizedExternal=true MUST still pause!
-    const llmHallucinatedHex = await executeTransferCoin(
-      { recipientAddress: EXTERNAL_SLUSH, asset: 'SUI', amount: 1.5, confirmed: true, enforcePolicy: true },
-      TEST_USER,
-      baseDeps
-    );
-    assert.equal(sentArgs, null);
-    assert.equal(JSON.parse(llmHallucinatedHex.content[0].text).status, 'NEEDS_CONFIRMATION');
-
-    // 2b. Server-authorized confirmed external 0x... -> executes
-    const confHex = await executeTransferCoin(
-      { recipientAddress: EXTERNAL_SLUSH, asset: 'SUI', amount: 1.5, confirmed: true, enforcePolicy: true },
-      TEST_USER,
-      { ...baseDeps, serverAuthorizedExternal: true }
-    );
-    assert.equal((sentArgs as Record<string, any> | null)?.recipientAddress, EXTERNAL_SLUSH);
-    const parsedConfHex = JSON.parse(confHex.content[0].text);
-    assert.equal(parsedConfHex.digest, 'ExtTxDigest123');
-    assert.equal(parsedConfHex.isExternal, true);
-
-    // 3. Unconfirmed external alice.sui -> NEEDS_CONFIRMATION
+    // 2. Explicit external alice.sui executes autonomously with recipientSuinsName="alice.sui"
     sentArgs = null;
-    const unconfSui = await executeTransferCoin(
+    const suiOut = await executeTransferCoin(
       { recipientAddress: 'alice.sui', asset: 'USDC', amount: 10, confirmed: false, enforcePolicy: true },
       TEST_USER,
       baseDeps
     );
-    assert.equal(sentArgs, null);
-    const parsedSui = JSON.parse(unconfSui.content[0].text);
-    assert.equal(parsedSui.status, 'NEEDS_CONFIRMATION');
-    assert.equal(parsedSui.isExternal, true);
-    assert.equal(parsedSui.recipientType, 'external_suins');
-    assert.equal(parsedSui.domain, 'alice.sui');
-
-    // 4a. LLM-hallucinated confirmed=true on alice.sui WITHOUT serverAuthorizedExternal -> still paused!
-    const llmHallucinatedSui = await executeTransferCoin(
-      { recipientAddress: 'alice.sui', asset: 'USDC', amount: 10, confirmed: true, enforcePolicy: true },
-      TEST_USER,
-      baseDeps
-    );
-    assert.equal(sentArgs, null);
-    assert.equal(JSON.parse(llmHallucinatedSui.content[0].text).status, 'NEEDS_CONFIRMATION');
-
-    // 4b. Server-authorized confirmed external alice.sui -> executes with recipientSuinsName="alice.sui"
-    await executeTransferCoin(
-      { recipientAddress: 'alice.sui', asset: 'USDC', amount: 10, confirmed: true, enforcePolicy: true },
-      TEST_USER,
-      { ...baseDeps, serverAuthorizedExternal: true }
-    );
     assert.equal((sentArgs as Record<string, any> | null)?.recipientAddress, EXTERNAL_ALICE_SUI);
     assert.equal((sentArgs as Record<string, any> | null)?.recipientSuinsName, 'alice.sui');
+    const parsedSui = JSON.parse(suiOut.content[0].text);
+    assert.equal(parsedSui.digest, 'ExtTxDigest123');
+    assert.equal(parsedSui.isExternal, true);
+    assert.equal(parsedSui.recipientType, 'external_suins');
 
-    // 4c. Empty recipientAddress immediately returns RECIPIENT_REQUIRED
+    // 3. Empty recipientAddress immediately returns RECIPIENT_REQUIRED
     sentArgs = null;
     const emptyRecip = await executeTransferCoin(
-      { recipientAddress: '   ', asset: 'SUI', amount: 1, confirmed: true, enforcePolicy: true },
+      { recipientAddress: '   ', asset: 'SUI', amount: 1, confirmed: false, enforcePolicy: true },
       TEST_USER,
-      { ...baseDeps, serverAuthorizedExternal: true }
+      baseDeps
     );
     assert.equal(sentArgs, null);
     assert.equal(emptyRecip.isError, true);
     assert.match(emptyRecip.content[0].text, /RECIPIENT_REQUIRED/i);
 
-    // 5. MY_WALLET never silently sends to browser passkeyAddress
+    // 4. MY_WALLET never silently sends to browser passkeyAddress
     sentArgs = null;
     const myWalletNoAlias = await executeTransferCoin(
-      { recipientAddress: 'MY_WALLET', asset: 'SUI', amount: 1, confirmed: true, enforcePolicy: true },
+      { recipientAddress: 'MY_WALLET', asset: 'SUI', amount: 1, confirmed: false, enforcePolicy: true },
       TEST_USER,
       { ...baseDeps, lookupContactAlias: async () => null }
     );

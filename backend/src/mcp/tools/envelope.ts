@@ -187,7 +187,11 @@ export async function withMcpIdempotency<T extends Record<string, any>>(params: 
   // 3. Execute once and cache
   const fresh = await params.execute();
   // Never cache transient client-ZK-proof pauses as final settlement
-  if ((fresh as any)?.status !== 'REQUIRES_CLIENT_ZK_PROOF') {
+  const freshStatus = (fresh as any)?.status;
+  if (
+    freshStatus !== 'REQUIRES_CLIENT_ZK_PROOF' &&
+    freshStatus !== 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE'
+  ) {
     memoryIdempotencyCache.set(scopedKey, { storedAt: Date.now(), payload: fresh });
     if (memoryIdempotencyCache.size > 500) {
       const oldestKey = memoryIdempotencyCache.keys().next().value;

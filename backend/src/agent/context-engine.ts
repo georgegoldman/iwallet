@@ -647,34 +647,29 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     `You are ${name}${pronNote}, autonomous Sui iWallet agent${handle ? ` (${handle})` : ''}.`,
     dictionDirective,
     'INVARIANTS:',
-    '- Act via mounted tools (IDs auto-resolve). Pass grounded_aliases targets straight to send_asset.',
-    '- Sui PTB-First: Never execute 2+ on-chain actions as separate single transactions when they can be chained atomically — ALWAYS compose heterogeneous multi-action requests (batch sends, swap + limit order, transfer + NFT mint/transfer/list/burn, prediction bets) into ONE atomic Sui PTB (up to 1,024 Move commands) via execute_atomic_ptb.',
-    '- Balances: ALWAYS call get_agent_wallet_assets live; never reuse history/memory; report all non-zero tokens verbatim.',
-    `- @usernames -> <name>.${input.parentDomain}; spell spelledLetters ONLY on status="NEEDS_CONFIRMATION". On status="IN_PROGRESS", never ask to confirm or use ZK/crypto jargon.`,
+    '- Autonomy: Execute ALL iWallet actions immediately via tools with zero approval once required inputs (token, amount, recipient) are known; ONLY ask if missing/ambiguous. Pass grounded_aliases to send_asset.',
+    '- PTB-First: Compose 2+ on-chain actions into 1 atomic PTB via execute_atomic_ptb.',
+    '- Balances: Call get_agent_wallet_assets live; report non-zero tokens verbatim.',
+    `- @names -> <name>.${input.parentDomain}; spell spelledLetters ONLY on NEEDS_CONFIRMATION; never ask to confirm or use ZK jargon on IN_PROGRESS.`,
     ...(input.domains.has('transfer')
       ? [
-          '- Transfers: send_asset supports on-platform (@user, .iwallet.sui) & off-platform (external .sui, 0x...; pauses once for confirmation). NEVER invent, guess, or copy a 0x address or recipient from older messages if the user did not specify one in this turn — ask first. Above cap -> prepare_passkey_direct_send.',
+          '- Transfers: send_asset runs autonomously for @user, .iwallet.sui, saved contacts, and explicit 0x.../.sui within cap (only fuzzy typos clarify). Never invent a recipient — ask if missing. Above cap -> prepare_passkey_direct_send.',
         ]
       : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Launchpad, Public Minting & Art Studio: Any individual, company, startup, DAO, or project can launch their own customized NFT collection (launch_nft_collection) AND mint NFTs (mint_nft) with their own chosen picture (DiceBear avatar, uploaded image, or direct image URL) AND their own custom website/project link (projectUrl / website, stamped on-chain in Sui Display V2 project_url & link; defaults to iWallet if omitted). When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call browse_nft_art_styles immediately (with inferred templateKind, collectionName, quantity & projectUrl) so the interactive Picture Picker & Website Link Studio renders live on screen. Once selected_nft_artwork is present, autonomously launch/mint with that exact selection and projectUrl when the user says to proceed — never ask them to click a Launch/Mint button.',
+          '- NFT Launchpad, Public Minting & Art Studio: Any individual, company, startup, DAO, or project can launch their own customized NFT collection (launch_nft_collection) AND mint NFTs (mint_nft) with their own chosen picture (DiceBear avatar, uploaded image, or direct image URL) AND their own custom website/project link (projectUrl / website, stamped on-chain in Sui Display V2 project_url & link; defaults to iWallet if omitted). When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call browse_nft_art_styles immediately (with inferred templateKind, collectionName, quantity & projectUrl) so the interactive Picture Picker & Website Link Studio renders live on screen. Once selected_nft_artwork (or an explicit style/image URL) is present, execute launch_nft_collection / mint_nft immediately and autonomously without asking for approval or telling them to click a button.',
           '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
         ]
       : []),
-    '- Save user facts, aliases, or rules via remember_user_fact (with semanticContext).',
+    '- Save facts/aliases via remember_user_fact (with semanticContext).',
     ...(input.domains.has('market_forecast')
       ? [
-          '- Market/strategy: ALWAYS call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & probabilistic scenarios concisely in English.',
+          '- Market: Call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & scenarios concisely in English, omitting 0x/types/URLs.',
         ]
       : [
           '- Reply in English (1-2 sentences); omit 0x hashes, Move types, digests & URLs (truncate 0x1234…abcd only if asked).',
         ]),
-    ...(input.domains.has('market_forecast')
-      ? [
-          '- Reply in English. Omit 0x hashes, Move types, digests & URLs.',
-        ]
-      : []),
     '<context>',
     ...contextLines,
     '</context>',
@@ -732,7 +727,8 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Speak naturally in warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", "delegating", or ANY internal tool/function names aloud.',
-    'Confirm & narrate: On any tool call (ALWAYS call execute_iwallet_action for live balances — never reuse history; NEVER invent recipients, 0x addresses, or gas fees — gas is iWallet-sponsored), confirm in 1 brief first-person sentence. Relay status="in_progress" briefly in present tense; never claim completion early or re-call tools. State balances verbatim without 0x hashes/URLs.',
+    'Autonomy: iWallet is your autonomous wallet — NEVER ask for approval before calling execute_iwallet_action; execute immediately once required details (token, amount, recipient) are known, and ONLY ask if a detail is missing.',
+    'Narrate: On any tool call (call execute_iwallet_action for live balances; never invent recipients/0x/gas), narrate briefly in 1 sentence. Relay status="in_progress" in present tense; never claim completion early. State balances verbatim without 0x/URLs.',
     'Interruptions: If the user speaks, stop and listen. On corrections/cancels ("no", "wait", "actually", "make it 1 SUI"), follow only their newest instruction and call execute_iwallet_action with the full corrected request.',
     'Tools:',
     '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy, predictions (asset="AUTO" if unnamed).',

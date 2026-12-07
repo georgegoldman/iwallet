@@ -16,6 +16,7 @@ import {
 } from '../iwallet_zk.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
 import { verifyGoogleIdToken } from './google-jwt.js';
+import { getBackendHmacSecret } from './hmac-secret.js';
 import type { AuthUser } from './user-context.js';
 
 const ISSUER = 'iwallet-backend';
@@ -148,36 +149,15 @@ export class AuthService {
   }
 
   private async getSecret(): Promise<Uint8Array> {
-    if (!this.secretPromise) {
-      this.secretPromise = (async () => {
-        if (this.ephemeralTestMode) {
-          return new TextEncoder().encode(crypto.randomBytes(48).toString('hex'));
-        }
-        const configured = (process.env.SESSION_SECRET || '').trim();
-        if (configured.length >= 32) {
-          return new TextEncoder().encode(configured);
-        }
-        try {
-          const persisted = (await getProtocolObjectId('backend_jwt_session_secret', '')).trim();
-          if (persisted.length >= 32) {
-            return new TextEncoder().encode(persisted);
-          }
-          const generated = crypto.randomBytes(48).toString('hex');
-          await saveProtocolObjectId(
-            'backend_jwt_session_secret',
-            generated,
-            'Persisted HMAC secret for 30-day backend session JWTs'
-          );
-          return new TextEncoder().encode(generated);
-        } catch {
-          console.warn(
-            '[auth] SESSION_SECRET is missing and DB secret lookup failed: using ephemeral secret.'
-          );
-          return new TextEncoder().encode(crypto.randomBytes(48).toString('hex'));
-        }
-      })();
+    if (this.ephemeralTestMode) {
+      if (!this.secretPromise) {
+        this.secretPromise = Promise.resolve(
+          new TextEncoder().encode(crypto.randomBytes(48).toString('hex'))
+        );
+      }
+      return this.secretPromise;
     }
-    return this.secretPromise;
+    return getBackendHmacSecret();
   }
 
   // ---------------------------------------------------------------- sessions

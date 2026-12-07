@@ -288,7 +288,7 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     assert.match(out.spokenBrief, /12\.39 SUI/);
   });
 
-  it('enforces Risk Guard deterministically: blocks LLM-invented address, pauses external confirm, allows autonomous on-platform send', () => {
+  it('enforces Risk Guard deterministically: blocks LLM-invented address, allows autonomous on-platform & explicit external sends within cap', () => {
     const bb = new OrchestratorBlackboard(
       'plan-1',
       OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-rg')
@@ -333,7 +333,7 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     assert.equal(inventedGuard.action, 'reject');
     assert.equal(inventedGuard.code, 'UNVERIFIED_RECIPIENT');
 
-    // 3. External address explicitly provided by user -> paused until serverAuthorizedExternal
+    // 3. External address explicitly provided by user -> allowed autonomously within spending cap!
     const extAddr = '0x8ccf6fecdb03b838efb46d586940f426ad974d82a5e84a357a79bea4f04c1c1b';
     const extBb = new OrchestratorBlackboard(
       'plan-2',
@@ -349,20 +349,65 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
       dependsOn: [],
       kind: 'commit',
     };
-    const extPause = evaluateRiskGuard(extTask, {
-      userUtterance: `Send 2 SUI to ${extAddr}`,
-      blackboard: extBb,
-    });
-    assert.equal(extPause.action, 'awaiting_user');
-    assert.equal(extPause.code, 'NEEDS_EXTERNAL_CONFIRMATION');
-
-    // After server-side user_decision(confirm), Risk Guard allows it
-    extBb.recordUserDecision('confirm');
     const extAllowed = evaluateRiskGuard(extTask, {
       userUtterance: `Send 2 SUI to ${extAddr}`,
       blackboard: extBb,
+      policyMaxAmount: 10,
     });
     assert.equal(extAllowed.action, 'allow');
+
+    // 3b. Full iWallet Autonomy across ALL action domains (swaps, DeepBook orders, perps, yield,
+    // prediction markets, token launchpad, bonding curves, NFT mint/list/buy/transfer/burn)
+    const autonomousCases: Array<{ task: PlannedTaskSpec; utterance: string }> = [
+      {
+        utterance: 'Swap 2 SUI to USDC',
+        task: { id: 'a1', specialist: 'wallet', capability: 'swap', goal: 'Swap 2 SUI to USDC', inputs: { fromAsset: 'SUI', toAsset: 'USDC', amount: 2 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: 'Place a limit buy order for 2 SUI at 1.5 USDC',
+        task: { id: 'a2', specialist: 'deepbook', capability: 'place_limit_order', goal: 'Place limit order', inputs: { poolKey: 'SUI_DBUSDC', side: 'BUY', price: 1.5, quantity: 2 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: 'Open a 2x long SUI perp with 3 USD collateral',
+        task: { id: 'a3', specialist: 'perps', capability: 'open_perp_position', goal: 'Open perp', inputs: { market: 'SUI-PERP', side: 'LONG', leverage: 2, collateralUsd: 3 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: 'Stake 2 SUI for afSUI',
+        task: { id: 'a4', specialist: 'yield', capability: 'stake_lst', goal: 'Stake SUI', inputs: { amount: 2 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: 'Bet 2 SUI on YES in market 0x1111',
+        task: { id: 'a5', specialist: 'prediction', capability: 'buy_outcome_shares', goal: 'Buy shares', inputs: { marketId: '0x1111', outcome: 'YES', amountSui: 2 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: 'Buy 1 SUI of PEPE on bonding curve',
+        task: { id: 'a6', specialist: 'launchpad', capability: 'buy_from_curve', goal: 'Buy curve', inputs: { tokenSymbol: 'PEPE', amount: 1 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: 'Purchase NFT #1 for 2 SUI',
+        task: { id: 'a7', specialist: 'nft', capability: 'purchase_kiosk_nft', goal: 'Purchase NFT', inputs: { nftRef: 'NFT #1', priceSui: 2 }, dependsOn: [], kind: 'commit' },
+      },
+      {
+        utterance: `Transfer Cyber Sui #1 to ${extAddr}`,
+        task: { id: 'a8', specialist: 'nft', capability: 'transfer_nft', goal: `Transfer NFT to ${extAddr}`, inputs: { nftRef: 'Cyber Sui #1', recipientAddress: extAddr }, dependsOn: [], kind: 'prepare' },
+      },
+      {
+        utterance: 'Burn Cyber Sui #1',
+        task: { id: 'a9', specialist: 'nft', capability: 'burn_nft', goal: 'Burn NFT', inputs: { nftRef: 'Cyber Sui #1' }, dependsOn: [], kind: 'prepare' },
+      },
+    ];
+    for (const c of autonomousCases) {
+      const res = evaluateRiskGuard(c.task, {
+        userUtterance: c.utterance,
+        blackboard: extBb,
+        policyMaxAmount: 10,
+      });
+      assert.equal(
+        res.action,
+        'allow',
+        `Expected full autonomy (action="allow") for ${c.task.specialist}.${c.task.capability}, got ${res.action} (${res.code || ''})`
+      );
+    }
 
     // 4. Over spending cap -> awaiting_user offering Passkey Direct Send
     const overCapGuard = evaluateRiskGuard(
