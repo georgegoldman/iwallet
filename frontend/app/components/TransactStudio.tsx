@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import { useRouter } from 'next/navigation';
 import { Transaction } from '@mysten/sui/transactions';
 import AnonLiveHud from './AnonLiveHud';
@@ -2940,6 +2942,12 @@ export default function TransactStudio({
 
   // Chat Room Search (Hybrid Local + Server Message DAG Index) & Inline Receipt Expansion
   const chatSearchRef = useRef<ChatSearchOverlayHandle | null>(null);
+  const headerRowRef = useRef<HTMLDivElement | null>(null);
+  const headerLeftBtnsRef = useRef<HTMLDivElement | null>(null);
+  const headerTitleRef = useRef<HTMLDivElement | null>(null);
+  const headerProfileRef = useRef<HTMLButtonElement | null>(null);
+  const [headerTitleShiftPx, setHeaderTitleShiftPx] = useState(0);
+  const [headerTitleMaxWidthPx, setHeaderTitleMaxWidthPx] = useState<number | null>(null);
   const stageRef = useRef<SpatialConversationStageHandle | null>(null);
   const archiveWindowCacheRef = useRef<
     Map<string, { focusNodeId: string; messages: ChatMessage[] }>
@@ -10850,6 +10858,54 @@ export default function TransactStudio({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authSession, isSettingsView, chatSearchOpen, editingAgentVoiceModal, deleteAgentModalOpen]);
 
+  // Compute exact GPU translate3d shift for the desktop header title when search opens so it
+  // glides smoothly in lockstep with zero flexbox reflow and a crisp professional gap.
+  useIsomorphicLayoutEffect(() => {
+    const computeShift = () => {
+      if (!chatSearchOpen || isMobile || isSettingsView || !authSession) {
+        setHeaderTitleShiftPx(0);
+        setHeaderTitleMaxWidthPx(null);
+        return;
+      }
+      const rowEl = headerRowRef.current;
+      const titleEl = headerTitleRef.current;
+      if (!rowEl || !titleEl) {
+        setHeaderTitleShiftPx(0);
+        setHeaderTitleMaxWidthPx(null);
+        return;
+      }
+      const rowW = rowEl.clientWidth;
+      const titleLeft = titleEl.offsetLeft;
+      const titleW = titleEl.offsetWidth;
+      const titleRight = titleLeft + titleW;
+      const targetSearchW = sidebarOpen
+        ? Math.min(440, Math.max(240, window.innerWidth - 480))
+        : Math.min(440, Math.max(260, window.innerWidth - 380));
+      const profileW =
+        !sidebarOpen && headerProfileRef.current ? headerProfileRef.current.offsetWidth + 8 : 0;
+      const searchFinalLeft = rowW - profileW - targetSearchW;
+      const professionalGap = 16; // + 12px title button right padding = 28px crisp visual gap
+      const neededShift = Math.max(0, Math.ceil(titleRight + professionalGap - searchFinalLeft));
+      const leftEdge =
+        !sidebarOpen && headerLeftBtnsRef.current
+          ? headerLeftBtnsRef.current.offsetWidth + 16
+          : 0;
+      const maxShift = Math.max(0, Math.floor(titleLeft - leftEdge));
+      const nextShift = Math.min(neededShift, maxShift);
+      setHeaderTitleShiftPx(nextShift);
+      setHeaderTitleMaxWidthPx(
+        neededShift > maxShift
+          ? Math.max(96, Math.floor(searchFinalLeft - professionalGap - leftEdge))
+          : null
+      );
+    };
+
+    computeShift();
+    if (!chatSearchOpen || isMobile || isSettingsView) return;
+    window.addEventListener('resize', computeShift);
+    return () => window.removeEventListener('resize', computeShift);
+  }, [chatSearchOpen, isMobile, isSettingsView, authSession, sidebarOpen, activeConversationMeta.title]);
+
   const latestAgentMessage =
     liveOutputText || [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
 
@@ -11807,7 +11863,9 @@ export default function TransactStudio({
         }}
       >
         <div
+          ref={headerRowRef}
           style={{
+            position: 'relative',
             width: '100%',
             maxWidth: isSettingsView ? 1000 : '100%',
             display: 'flex',
@@ -11818,9 +11876,17 @@ export default function TransactStudio({
           }}
         >
         {/* Left: Sidebar Toggle & New Chat (Studio) OR Minimal Back + Settings Breadcrumb (Settings) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: isSettingsView ? 10 : 8, minWidth: 0, flex: '1 1 0' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: isSettingsView ? 10 : 8,
+            minWidth: 0,
+            flex: '1 1 0',
+          }}
+        >
           {authSession && !isSettingsView && (!sidebarOpen || isMobile) && (
-            <>
+            <div ref={headerLeftBtnsRef} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <button
                 type="button"
                 onClick={() => setSidebarOpen((v) => !v)}
@@ -11870,7 +11936,7 @@ export default function TransactStudio({
                   <line x1="8" y1="12" x2="16" y2="12" />
                 </svg>
               </button>
-            </>
+            </div>
           )}
           {isSettingsView && (() => {
             const isMobileSectionDetail = isCompactSettings && !mobileSettingsShowList;
@@ -11952,9 +12018,26 @@ export default function TransactStudio({
           })()}
         </div>
 
-        {/* Center: Clean Editable Title on Active Chat (shown cleanly on mobile too when search is closed) */}
+        {/* Center: Clean Editable Title on Active Chat (GPU translate3d glide in lockstep with expanding search) */}
         {authSession && !isSettingsView && !showKimiHero && !(isMobile && chatSearchOpen) && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: 0 }}>
+          <div
+            ref={headerTitleRef}
+            className={`iw-header-title-slot${!isMobile && chatSearchOpen ? ' is-yielding' : ''}`}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flex: '0 1 auto',
+              minWidth: 0,
+              maxWidth: headerTitleMaxWidthPx ?? undefined,
+              overflow: 'hidden',
+              transform:
+                !isMobile && headerTitleShiftPx > 0
+                  ? `translate3d(-${headerTitleShiftPx}px, 0, 0)`
+                  : 'translate3d(0, 0, 0)',
+              opacity: !isMobile && chatSearchOpen ? 0.88 : 1,
+            }}
+          >
             {headerRenamingTitle ? (
               <input
                 type="text"
@@ -12046,6 +12129,7 @@ export default function TransactStudio({
               ref={chatSearchRef}
               isOpen={chatSearchOpen}
               isMobile={isMobile}
+              sidebarOpen={sidebarOpen}
               themeMode={themeMode}
               agentDisplayName={
                 authSession.agentCallName ||
@@ -12111,6 +12195,7 @@ export default function TransactStudio({
           )}
           {!isSettingsView && (!sidebarOpen || isMobile) && (
           <button
+            ref={headerProfileRef}
             type="button"
             onClick={() => {
               if (authSession) {

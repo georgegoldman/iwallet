@@ -17,6 +17,7 @@ export interface ChatSearchOverlayHandle {
 export interface ChatSearchOverlayProps {
   isOpen: boolean;
   isMobile: boolean;
+  sidebarOpen?: boolean;
   themeMode?: StudioThemeMode;
   agentDisplayName: string;
   query: string;
@@ -122,6 +123,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     {
       isOpen,
       isMobile,
+      sidebarOpen = false,
       themeMode = 'light',
       agentDisplayName,
       query,
@@ -240,7 +242,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     const collapsedWidth = isMobile ? '36px' : '74px';
     const expandedWidth = isMobile
       ? 'calc(100vw - 92px)'
-      : 'min(460px, calc(100vw - 360px))';
+      : sidebarOpen
+        ? 'clamp(240px, calc(100vw - 480px), 440px)'
+        : 'clamp(260px, calc(100vw - 380px), 440px)';
 
     return (
       <div
@@ -259,17 +263,16 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
         <style>{`
           .iw-search-pill {
             transition:
-              width 360ms cubic-bezier(0.22, 1, 0.36, 1),
-              background-color 220ms ease,
-              border-color 220ms ease,
-              box-shadow 280ms ease;
+              width 240ms cubic-bezier(0.2, 0.9, 0.3, 1),
+              background-color 180ms ease,
+              border-color 180ms ease;
+            will-change: width;
           }
           .iw-search-pill:not(.is-open) {
             transition:
-              width 280ms cubic-bezier(0.32, 0.72, 0, 1),
-              background-color 200ms ease,
-              border-color 200ms ease,
-              box-shadow 200ms ease;
+              width 200ms cubic-bezier(0.32, 0.72, 0, 1),
+              background-color 160ms ease,
+              border-color 160ms ease;
           }
           .iw-search-pill:not(.is-open):hover {
             background: ${theme.isDark ? 'rgba(24, 24, 28, 0.92)' : '#f3f4f6'} !important;
@@ -316,10 +319,25 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             background: rgba(255, 255, 255, 0.16);
             border-radius: 999px;
           }
+          .iw-header-title-slot {
+            transition:
+              transform 240ms cubic-bezier(0.2, 0.9, 0.3, 1),
+              opacity 180ms ease;
+            will-change: transform;
+          }
+          .iw-header-title-slot:not(.is-yielding) {
+            transition:
+              transform 200ms cubic-bezier(0.32, 0.72, 0, 1),
+              opacity 180ms ease;
+          }
+          .iw-header-title-slot.is-yielding:hover {
+            opacity: 1 !important;
+          }
           @media (prefers-reduced-motion: reduce) {
             .iw-search-pill,
             .iw-search-drawer,
-            .iw-search-tray-collapse {
+            .iw-search-tray-collapse,
+            .iw-header-title-slot {
               transition: none !important;
             }
           }
@@ -341,8 +359,6 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             border: isOpen
               ? `1px solid ${theme.composerFocusBorder}`
               : `1px solid ${theme.composerBorder}`,
-            backdropFilter: isMobile ? 'none' : 'blur(12px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(12px)',
             boxShadow: isOpen ? theme.popoverShadow : 'none',
             display: 'flex',
             alignItems: 'center',
