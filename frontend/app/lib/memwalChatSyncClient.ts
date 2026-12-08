@@ -25,8 +25,11 @@ export interface MemWalPullResponse {
   accountId: string | null;
   namespace: string | null;
   segments: ChatDagPortableSegment[];
+  scannedSegmentIds?: string[];
   durableSegmentIds?: string[];
   nextCursor: string | null;
+  olderCursor?: string | null;
+  highWaterCursor?: string | null;
   hasMore?: boolean;
   chatConversations?: Array<Record<string, any>>;
   deletedConversationIds?: string[];
@@ -58,6 +61,7 @@ export async function pullChatDagSegmentsFromMemWal(params: {
   cursor?: string | null;
   knownSegmentIds?: string[];
   includeInventory?: boolean;
+  limit?: number;
   signal?: AbortSignal;
 }): Promise<MemWalPullResponse | null> {
   try {
@@ -66,8 +70,9 @@ export async function pullChatDagSegmentsFromMemWal(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         cursor: params.cursor || null,
-        knownSegmentIds: (params.knownSegmentIds || []).slice(-1200),
+        knownSegmentIds: (params.knownSegmentIds || []).slice(-4000),
         includeInventory: Boolean(params.includeInventory),
+        ...(params.limit ? { limit: params.limit } : {}),
       }),
       cache: 'no-store',
       signal: params.signal,

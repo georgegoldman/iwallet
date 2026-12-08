@@ -25,9 +25,11 @@ const SUI_CLOCK_OBJECT_ID = '0x0000000000000000000000000000000000000000000000000
 const ENVELOPE_HEADER_PREFIX = 'IWALLET_CHAT_DAG_SEGMENT_V1';
 const SPONSORED_ACCOUNT_GAS_BUDGET_MIST = 25_000_000n; // 0.025 SUI max budget (actual ~0.003 SUI)
 const DURABLE_CURSOR_PREFIX = 'db:';
+const DURABLE_BEFORE_CURSOR_PREFIX = 'db_before:';
 const DURABLE_CURSOR_OVERLAP_MS = 5_000;
+const DEFAULT_DURABLE_PULL_PAGE_LIMIT = 60;
 const MEMWAL_RATE_LIMIT_COOLDOWN_MS = 90_000;
-const MEMWAL_LEGACY_PULL_TIMEOUT_MS = 8_000;
+const MEMWAL_LEGACY_PULL_TIMEOUT_MS = 4_000;
 
 const TESTNET_SEAL_SERVERS = [
   {
@@ -121,6 +123,8 @@ export interface DurableSyncSegmentStore {
     baseRoomKey: string;
     aliasRoomKeys?: ReadonlyArray<string>;
     sinceServerSeq: number;
+    beforeServerSeq?: number;
+    order?: 'asc' | 'desc';
     limit: number;
     includeInventory?: boolean;
   }): Promise<{
@@ -191,8 +195,109 @@ function parseDurableCursorSeq(cursor?: string | null): number {
   return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
 }
 
+function parseDurableBeforeCursorSeq(cursor?: string | null): number {
+  const raw = String(cursor || '').trim();
+  if (!raw.startsWith(DURABLE_BEFORE_CURSOR_PREFIX)) return 0;
+  const num = Number(raw.slice(DURABLE_BEFORE_CURSOR_PREFIX.length));
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
+}
+
 function formatDurableCursor(serverSeq: number): string {
   return `${DURABLE_CURSOR_PREFIX}${Math.max(1, Math.floor(serverSeq))}`;
+}
+
+function formatDurableBeforeCursor(serverSeq: number): string {
+  return `${DURABLE_BEFORE_CURSOR_PREFIX}${Math.max(1, Math.floor(serverSeq))}`;
+}
+
+function mergeDedupNodePayload(
+  a: Record<string, any>,
+  b: Record<string, any>
+): Record<string, any> {
+  const merged: Record<string, any> = { ...(a || {}), ...(b || {}) };
+  for (const key of ['receipts', 'charts', 'steps', 'a2uiSurfaces'] as const) {
+    const arrA = Array.isArray(a?.[key]) ? a[key] : [];
+    const arrB = Array.isArray(b?.[key]) ? b[key] : [];
+    if (arrA.length > 0 || arrB.length > 0) {
+      merged[key] = arrB.length >= arrA.length ? arrB : arrA;
+    }
+  }
+  if (a?.nftArtStudio && !b?.nftArtStudio) merged.nftArtStudio = a.nftArtStudio;
+  if (a?.workerTrace && !b?.workerTrace) merged.workerTrace = a.workerTrace;
+  return merged;
+}
+
+function deduplicateSegmentsNodes(
+  segments: ReadonlyArray<PortableChatDagSegment>
+): PortableChatDagSegment[] {
+  if (segments.length <= 1) return [...segments];
+
+  // First pass: merge duplicate nodeIds across segments in this page response so each node
+  // carries its earliest authentic createdAtMs and richest payload/text.
+  const canonicalNodeByKey = new Map<string, Record<string, any>>();
+  for (const seg of segments) {
+    for (const node of seg.nodes || []) {
+      const nodeId = typeof node?.nodeId === 'string' ? node.nodeId : '';
+      if (!nodeId) continue;
+      const key = `${seg.roomKey}::${nodeId}`;
+      const existing = canonicalNodeByKey.get(key);
+      if (!existing) {
+        canonicalNodeByKey.set(key, node);
+        continue;
+      }
+      const exMs = Number(existing.createdAtMs || 0);
+      const inMs = Number(node.createdAtMs || 0);
+      const bestMs =
+        exMs > 0 && inMs > 0 ? Math.min(exMs, inMs) : Math.max(exMs, inMs);
+      const exText = String(existing.contentText || '');
+      const inText = String(node.contentText || '');
+      const bestText =
+        inText && (!exText || exText.startsWith('[') || inText.length > exText.length)
+          ? inText
+          : exText;
+      const bestDisplayTs = existing.displayTimestamp || node.displayTimestamp || null;
+      canonicalNodeByKey.set(key, {
+        ...existing,
+        ...node,
+        createdAtMs: bestMs,
+        contentText: bestText,
+        displayTimestamp: bestDisplayTs,
+        payload: mergeDedupNodePayload(existing.payload || {}, node.payload || {}),
+      });
+    }
+  }
+
+  // Second pass: emit each unique nodeId and edge AT MOST ONCE across the response.
+  const emittedNodes = new Set<string>();
+  const emittedEdges = new Set<string>();
+  const compacted: PortableChatDagSegment[] = [];
+  for (const seg of segments) {
+    const nextNodes: Array<Record<string, any>> = [];
+    for (const node of seg.nodes || []) {
+      const nodeId = typeof node?.nodeId === 'string' ? node.nodeId : '';
+      if (!nodeId) continue;
+      const key = `${seg.roomKey}::${nodeId}`;
+      if (emittedNodes.has(key)) continue;
+      emittedNodes.add(key);
+      nextNodes.push(canonicalNodeByKey.get(key) || node);
+    }
+    const nextEdges: Array<Record<string, any>> = [];
+    for (const edge of seg.edges || []) {
+      if (!edge?.parentId || !edge?.childId) continue;
+      const eKey = `${seg.roomKey}::${edge.parentId}::${edge.childId}::${edge.edgeKind || 'follows'}`;
+      if (emittedEdges.has(eKey)) continue;
+      emittedEdges.add(eKey);
+      nextEdges.push(edge);
+    }
+    if (nextNodes.length > 0 || nextEdges.length > 0) {
+      compacted.push({
+        ...seg,
+        nodes: nextNodes,
+        edges: nextEdges,
+      });
+    }
+  }
+  return compacted;
 }
 
 function createInMemoryDurableSegmentStore(): DurableSyncSegmentStore {
@@ -232,20 +337,76 @@ function createInMemoryDurableSegmentStore(): DurableSyncSegmentStore {
         return { rows: [], durableSegmentIds: [], hasMore: false };
       }
       const all = Array.from(mergedBySegId.values()).sort((a, b) => a.serverSeq - b.serverSeq);
+      const durableSegmentIds = all.map((r) => r.segmentId);
+
+      if (params.order === 'desc') {
+        const beforeSeq = Number(params.beforeServerSeq || 0);
+        const descAll = [...all].reverse();
+        const filtered = beforeSeq > 0 ? descAll.filter((r) => r.serverSeq < beforeSeq) : descAll;
+        const sliced = filtered.slice(0, params.limit);
+        return {
+          rows: sliced,
+          durableSegmentIds,
+          hasMore: filtered.length > params.limit,
+        };
+      }
+
       const overlapSince =
         params.sinceServerSeq > 0 ? Math.max(0, params.sinceServerSeq - DURABLE_CURSOR_OVERLAP_MS) : 0;
-      const filtered = overlapSince > 0 ? all.filter((r) => r.serverSeq >= overlapSince) : all;
-      const sliced = filtered.slice(0, params.limit);
+      let filtered = overlapSince > 0 ? all.filter((r) => r.serverSeq >= overlapSince) : all;
+      let sliced = filtered.slice(0, params.limit);
+      let hasMore = filtered.length > params.limit;
+      // Cursor stall guard: if >limit segments exist inside the 5s overlap window, strictly advance past sinceServerSeq
+      if (
+        hasMore &&
+        params.sinceServerSeq > 0 &&
+        sliced.length > 0 &&
+        sliced[sliced.length - 1]!.serverSeq <= params.sinceServerSeq
+      ) {
+        filtered = all.filter((r) => r.serverSeq > params.sinceServerSeq);
+        sliced = filtered.slice(0, params.limit);
+        hasMore = filtered.length > params.limit;
+      }
       return {
         rows: sliced,
-        durableSegmentIds: all.map((r) => r.segmentId),
-        hasMore: filtered.length > params.limit,
+        durableSegmentIds,
+        hasMore,
       };
     },
   };
 }
 
 function createSupabaseDurableSegmentStore(): DurableSyncSegmentStore {
+  const parseSupabaseRows = (
+    cleanBase: string,
+    bounded: ReadonlyArray<any>
+  ): DurableSyncSegmentRecord[] => {
+    const parsedRows: DurableSyncSegmentRecord[] = [];
+    for (const r of bounded) {
+      const p =
+        r?.payload_json && typeof r.payload_json === 'object'
+          ? (r.payload_json as Record<string, any>)
+          : null;
+      const segId =
+        (typeof p?.segmentId === 'string' && p.segmentId.trim()) ||
+        String(r?.content_hash || '').replace(/^sync_segment:/, '');
+      const envelope = typeof p?.envelope === 'string' ? p.envelope : '';
+      if (!segId || !envelope) continue;
+      parsedRows.push({
+        segmentId: segId,
+        targetRoomKey: resolveScopedSegmentRoomKey(cleanBase, p?.targetRoomKey),
+        sourceRoomKey: extractBaseRoomKey(r?.room_key) || cleanBase,
+        minClock: Number(p?.minClock || 0),
+        maxClock: Number(p?.maxClock || 0),
+        createdAtMs: Number(r?.created_at_ms || Date.now()),
+        nodeCount: Number(p?.nodeCount || 0),
+        serverSeq: Number(r?.lamport_clock || 0),
+        encryptedEnvelope: envelope,
+      });
+    }
+    return parsedRows;
+  };
+
   return {
     async upsertSegments(params) {
       const cleanBase = extractBaseRoomKey(params.baseRoomKey);
@@ -309,77 +470,86 @@ function createSupabaseDurableSegmentStore(): DurableSyncSegmentStore {
           )
         )
       );
-      const limit = Math.min(Math.max(Math.floor(params.limit || 200), 1), 500);
+      const limit = Math.min(Math.max(Math.floor(params.limit || DEFAULT_DURABLE_PULL_PAGE_LIMIT), 1), 250);
+      const isDesc = params.order === 'desc';
+      const beforeSeq = Number(params.beforeServerSeq || 0);
       const overlapSince =
-        params.sinceServerSeq > 0 ? Math.max(0, params.sinceServerSeq - DURABLE_CURSOR_OVERLAP_MS) : 0;
+        !isDesc && params.sinceServerSeq > 0
+          ? Math.max(0, params.sinceServerSeq - DURABLE_CURSOR_OVERLAP_MS)
+          : 0;
 
-      let query = sb
-        .from('chat_dag_nodes')
-        .select('room_key, lamport_clock, created_at_ms, payload_json, content_hash')
-        .eq('node_kind', DURABLE_SYNC_NODE_KIND)
-        .order('lamport_clock', { ascending: true })
-        .limit(limit + 1);
+      const buildPageQuery = (strictGtSince?: number) => {
+        let q = sb
+          .from('chat_dag_nodes')
+          .select('room_key, lamport_clock, created_at_ms, payload_json, content_hash')
+          .eq('node_kind', DURABLE_SYNC_NODE_KIND)
+          .order('lamport_clock', { ascending: !isDesc })
+          .limit(limit + 1);
+        q = roomKeys.length > 1 ? q.in('room_key', roomKeys) : q.eq('room_key', cleanBase);
+        if (isDesc) {
+          if (beforeSeq > 0) q = q.lt('lamport_clock', beforeSeq);
+        } else if (strictGtSince && strictGtSince > 0) {
+          q = q.gt('lamport_clock', strictGtSince);
+        } else if (overlapSince > 0) {
+          q = q.gte('lamport_clock', overlapSince);
+        }
+        return q;
+      };
 
-      query = roomKeys.length > 1 ? query.in('room_key', roomKeys) : query.eq('room_key', cleanBase);
-
-      if (overlapSince > 0) {
-        query = query.gte('lamport_clock', overlapSince);
-      }
-
-      const inventoryQueryBase =
-        overlapSince > 0 && params.includeInventory
-          ? sb
-              .from('chat_dag_nodes')
-              .select('content_hash')
-              .eq('node_kind', DURABLE_SYNC_NODE_KIND)
-              .order('lamport_clock', { ascending: false })
-              .limit(1200)
-          : null;
+      // ALWAYS fetch the complete content_hash inventory whenever includeInventory is requested
+      // (including initial cursor=null pulls!) so reconciliation never sees a truncated subset.
+      const inventoryQueryBase = params.includeInventory
+        ? sb
+            .from('chat_dag_nodes')
+            .select('content_hash')
+            .eq('node_kind', DURABLE_SYNC_NODE_KIND)
+            .order('lamport_clock', { ascending: false })
+            .limit(5000)
+        : null;
       const inventoryPromise = inventoryQueryBase
         ? roomKeys.length > 1
           ? inventoryQueryBase.in('room_key', roomKeys)
           : inventoryQueryBase.eq('room_key', cleanBase)
         : null;
 
-      const [rowsRes, invRes] = await Promise.all([query, inventoryPromise]);
+      const [rowsRes, invRes] = await Promise.all([buildPageQuery(), inventoryPromise]);
       if (rowsRes.error) {
         throw new Error(`Supabase durable sync segment query failed: ${rowsRes.error.message}`);
       }
 
-      const rawRows = Array.isArray(rowsRes.data) ? rowsRes.data : [];
-      const hasMore = rawRows.length > limit;
-      const bounded = hasMore ? rawRows.slice(0, limit) : rawRows;
+      let rawRows = Array.isArray(rowsRes.data) ? rowsRes.data : [];
+      let hasMore = rawRows.length > limit;
+      let bounded = hasMore ? rawRows.slice(0, limit) : rawRows;
+      let parsedRows = parseSupabaseRows(cleanBase, bounded);
 
-      const parsedRows: DurableSyncSegmentRecord[] = [];
-      for (const r of bounded) {
-        const p =
-          r?.payload_json && typeof r.payload_json === 'object'
-            ? (r.payload_json as Record<string, any>)
-            : null;
-        const segId =
-          (typeof p?.segmentId === 'string' && p.segmentId.trim()) ||
-          String(r?.content_hash || '').replace(/^sync_segment:/, '');
-        const envelope = typeof p?.envelope === 'string' ? p.envelope : '';
-        if (!segId || !envelope) continue;
-        parsedRows.push({
-          segmentId: segId,
-          targetRoomKey: resolveScopedSegmentRoomKey(cleanBase, p?.targetRoomKey),
-          sourceRoomKey: extractBaseRoomKey(r?.room_key) || cleanBase,
-          minClock: Number(p?.minClock || 0),
-          maxClock: Number(p?.maxClock || 0),
-          createdAtMs: Number(r?.created_at_ms || Date.now()),
-          nodeCount: Number(p?.nodeCount || 0),
-          serverSeq: Number(r?.lamport_clock || 0),
-          encryptedEnvelope: envelope,
-        });
+      // Cursor stall guard: if >limit segments sit inside the 5s overlap window in forward ASC mode,
+      // re-query strictly after `sinceServerSeq` so pagination always makes forward progress.
+      if (
+        !isDesc &&
+        hasMore &&
+        params.sinceServerSeq > 0 &&
+        parsedRows.length > 0 &&
+        parsedRows[parsedRows.length - 1]!.serverSeq <= params.sinceServerSeq
+      ) {
+        const strictRes = await buildPageQuery(params.sinceServerSeq);
+        if (!strictRes.error && Array.isArray(strictRes.data)) {
+          rawRows = strictRes.data;
+          hasMore = rawRows.length > limit;
+          bounded = hasMore ? rawRows.slice(0, limit) : rawRows;
+          parsedRows = parseSupabaseRows(cleanBase, bounded);
+        }
       }
 
       let durableSegmentIds: string[];
       if (invRes && !invRes.error && Array.isArray(invRes.data)) {
-        durableSegmentIds = invRes.data
-          .map((r: any) => String(r?.content_hash || '').replace(/^sync_segment:/, '').trim())
-          .filter(Boolean);
-      } else if (overlapSince === 0) {
+        durableSegmentIds = Array.from(
+          new Set(
+            invRes.data
+              .map((r: any) => String(r?.content_hash || '').replace(/^sync_segment:/, '').trim())
+              .filter(Boolean)
+          )
+        );
+      } else if (!hasMore && params.sinceServerSeq === 0 && beforeSeq === 0) {
         durableSegmentIds = parsedRows.map((r) => r.segmentId);
       } else {
         durableSegmentIds = [];
@@ -1533,14 +1703,18 @@ export class MemWalChatSyncService {
     cursor?: string | null;
     knownSegmentIds?: ReadonlyArray<string>;
     includeInventory?: boolean;
+    limit?: number;
   }): Promise<{
     provisioned: boolean;
     canonicalRoomKey: string;
     accountId: string | null;
     namespace: string | null;
     segments: PortableChatDagSegment[];
+    scannedSegmentIds: string[];
     durableSegmentIds: string[];
     nextCursor: string | null;
+    olderCursor: string | null;
+    highWaterCursor: string | null;
     hasMore: boolean;
   }> {
     const cleanRoom = extractBaseRoomKey(params.roomKey);
@@ -1551,8 +1725,11 @@ export class MemWalChatSyncService {
         accountId: null,
         namespace: null,
         segments: [],
+        scannedSegmentIds: [],
         durableSegmentIds: [],
         nextCursor: null,
+        olderCursor: null,
+        highWaterCursor: null,
         hasMore: false,
       };
     }
@@ -1566,20 +1743,36 @@ export class MemWalChatSyncService {
     );
     const knownIds = new Set((params.knownSegmentIds || []).map((s) => String(s)));
     const segmentsById = new Map<string, PortableChatDagSegment>();
+    const scannedSegmentIdSet = new Set<string>();
     const sinceServerSeq = parseDurableCursorSeq(params.cursor);
+    const beforeServerSeq = parseDurableBeforeCursorSeq(params.cursor);
+    // Initial full pulls (`cursor === null`) and backfill pages (`db_before:<seq>`) walk NEWEST-FIRST
+    // so phones & fresh devices render today's latest turns in ~250ms instead of waiting for old history.
+    const isNewestFirstMode = sinceServerSeq === 0;
+    const pageLimit = Math.min(
+      Math.max(Math.floor(params.limit || DEFAULT_DURABLE_PULL_PAGE_LIMIT), 1),
+      250
+    );
+
     let maxDurableSeq = sinceServerSeq;
+    let minDurableSeq = Number.POSITIVE_INFINITY;
     let durableSegmentIds: string[] = [];
     let hasMore = false;
     let durableLoaded = false;
+    let durableRowCount = 0;
 
     // 1. Include any hot ephemeral segments pushed moments ago across all verified account aliases
-    for (const aliasKey of accountRoomKeys) {
-      for (const staged of this.getStagedSegmentsInMemory(aliasKey)) {
-        if (!knownIds.has(staged.segmentId)) {
-          segmentsById.set(staged.segmentId, {
-            ...staged,
-            roomKey: resolveScopedSegmentRoomKey(cleanRoom, staged.roomKey),
-          });
+    //    (skip during `db_before:` historical backfill pages so older pages stay clean)
+    if (beforeServerSeq === 0) {
+      for (const aliasKey of accountRoomKeys) {
+        for (const staged of this.getStagedSegmentsInMemory(aliasKey)) {
+          scannedSegmentIdSet.add(staged.segmentId);
+          if (!knownIds.has(staged.segmentId)) {
+            segmentsById.set(staged.segmentId, {
+              ...staged,
+              roomKey: resolveScopedSegmentRoomKey(cleanRoom, staged.roomKey),
+            });
+          }
         }
       }
     }
@@ -1592,14 +1785,21 @@ export class MemWalChatSyncService {
           baseRoomKey: cleanRoom,
           aliasRoomKeys: accountRoomKeys,
           sinceServerSeq,
-          limit: 250,
-          includeInventory: Boolean(params.includeInventory || sinceServerSeq === 0),
+          beforeServerSeq,
+          order: isNewestFirstMode ? 'desc' : 'asc',
+          limit: pageLimit,
+          includeInventory: Boolean(
+            params.includeInventory || (sinceServerSeq === 0 && beforeServerSeq === 0)
+          ),
         });
         durableLoaded = true;
         durableSegmentIds = listed.durableSegmentIds;
         hasMore = listed.hasMore;
+        durableRowCount = listed.rows.length;
         for (const row of listed.rows) {
+          scannedSegmentIdSet.add(row.segmentId);
           if (row.serverSeq > maxDurableSeq) maxDurableSeq = row.serverSeq;
+          if (row.serverSeq > 0 && row.serverSeq < minDurableSeq) minDurableSeq = row.serverSeq;
           if (knownIds.has(row.segmentId)) continue;
           const decryptBase = row.sourceRoomKey || cleanRoom;
           let decoded: PortableChatDagSegment | null = null;
@@ -1642,6 +1842,7 @@ export class MemWalChatSyncService {
       (Boolean(this.testDeps?.createMemWalClient) ||
         (!this.memwalBackfilledRooms.has(cleanRoom) &&
           sinceServerSeq === 0 &&
+          beforeServerSeq === 0 &&
           !this.isMemWalCoolingDown(cleanRoom)));
 
     if (account && shouldQueryMemWal) {
@@ -1654,7 +1855,9 @@ export class MemWalChatSyncService {
 
       if (seeds) {
         const legacyCursor =
-          params.cursor && !String(params.cursor).startsWith(DURABLE_CURSOR_PREFIX)
+          params.cursor &&
+          !String(params.cursor).startsWith(DURABLE_CURSOR_PREFIX) &&
+          !String(params.cursor).startsWith(DURABLE_BEFORE_CURSOR_PREFIX)
             ? params.cursor
             : null;
 
@@ -1671,6 +1874,7 @@ export class MemWalChatSyncService {
             });
             legacyMemWalCursor = memRes.nextCursor;
             for (const seg of memRes.segments) {
+              scannedSegmentIdSet.add(seg.segmentId);
               if (!knownIds.has(seg.segmentId) && !segmentsById.has(seg.segmentId)) {
                 segmentsById.set(seg.segmentId, seg);
               }
@@ -1679,8 +1883,9 @@ export class MemWalChatSyncService {
             this.recordMemWalError(cleanRoom, err, 'pull');
           }
         } else {
-          // Non-blocking bounded legacy Walrus hydration: wait up to 8s; if slower, finish in background
-          // and persist into durable store so next pull picks it up instantaneously.
+          // One-time legacy Walrus historical backfill:
+          // - If Supabase already served durable segments, run strictly in background (0ms latency penalty!).
+          // - Only wait briefly (4s cap) when Supabase returned 0 durable rows (brand-new migration from Walrus).
           let inflight = this.memwalBackfillInFlight.get(cleanRoom);
           if (!inflight) {
             inflight = this.pullFromMemWalRelayer({
@@ -1703,35 +1908,47 @@ export class MemWalChatSyncService {
             this.memwalBackfillInFlight.set(cleanRoom, inflight);
           }
 
-          const boundedMemWalSegs = await Promise.race<PortableChatDagSegment[] | null>([
-            inflight,
-            new Promise<null>((resolve) =>
-              setTimeout(() => resolve(null), MEMWAL_LEGACY_PULL_TIMEOUT_MS)
-            ),
-          ]);
-          if (Array.isArray(boundedMemWalSegs)) {
-            for (const seg of boundedMemWalSegs) {
-              if (!knownIds.has(seg.segmentId) && !segmentsById.has(seg.segmentId)) {
-                segmentsById.set(seg.segmentId, seg);
+          if (durableRowCount === 0) {
+            const boundedMemWalSegs = await Promise.race<PortableChatDagSegment[] | null>([
+              inflight,
+              new Promise<null>((resolve) =>
+                setTimeout(() => resolve(null), MEMWAL_LEGACY_PULL_TIMEOUT_MS)
+              ),
+            ]);
+            if (Array.isArray(boundedMemWalSegs)) {
+              for (const seg of boundedMemWalSegs) {
+                scannedSegmentIdSet.add(seg.segmentId);
+                if (!knownIds.has(seg.segmentId) && !segmentsById.has(seg.segmentId)) {
+                  segmentsById.set(seg.segmentId, seg);
+                }
               }
-            }
-            if (boundedMemWalSegs.length > 0 && durableSegmentIds.length === 0) {
-              durableSegmentIds = boundedMemWalSegs.map((s) => s.segmentId);
+              if (boundedMemWalSegs.length > 0 && durableSegmentIds.length === 0) {
+                durableSegmentIds = boundedMemWalSegs.map((s) => s.segmentId);
+              }
             }
           }
         }
       }
     }
 
-    const orderedSegments = Array.from(segmentsById.values()).sort((a, b) => {
+    const rawOrderedSegments = Array.from(segmentsById.values()).sort((a, b) => {
       if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
       return a.minClock - b.minClock;
     });
+    const orderedSegments = deduplicateSegmentsNodes(rawOrderedSegments);
 
+    const highWaterCursor =
+      beforeServerSeq === 0 && maxDurableSeq > 0 ? formatDurableCursor(maxDurableSeq) : null;
+    const olderCursor =
+      isNewestFirstMode && hasMore && Number.isFinite(minDurableSeq) && minDurableSeq > 0
+        ? formatDurableBeforeCursor(minDurableSeq)
+        : null;
     const nextCursor =
-      maxDurableSeq > 0
-        ? formatDurableCursor(maxDurableSeq)
-        : legacyMemWalCursor || (params.cursor || null);
+      beforeServerSeq > 0
+        ? olderCursor
+        : maxDurableSeq > 0
+          ? formatDurableCursor(maxDurableSeq)
+          : legacyMemWalCursor || (params.cursor || null);
 
     const provisioned = Boolean(
       account || (durableLoaded && (durableSegmentIds.length > 0 || orderedSegments.length > 0))
@@ -1743,8 +1960,11 @@ export class MemWalChatSyncService {
       accountId: account?.accountId || (provisioned ? `durable:${cleanRoom.slice(0, 16)}` : null),
       namespace: account?.namespace || (provisioned ? this.getConfiguredNamespace() : null),
       segments: orderedSegments,
+      scannedSegmentIds: Array.from(scannedSegmentIdSet),
       durableSegmentIds,
       nextCursor,
+      olderCursor,
+      highWaterCursor,
       hasMore,
     };
   }

@@ -1,5 +1,6 @@
 import './bootstrap-env.js';
 import 'reflect-metadata';
+import zlib from 'node:zlib';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
@@ -58,11 +59,35 @@ async function bootstrap() {
     maxAge: 600,
   });
 
-  // Standard production HTTP security headers
-  app.use((_req: any, res: any, next: any) => {
+  // Standard production HTTP security headers + lightweight gzip compression for large JSON sync payloads
+  app.use((req: any, res: any, next: any) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const acceptEncoding = String(req.headers?.['accept-encoding'] || '').toLowerCase();
+    if (acceptEncoding.includes('gzip') && typeof res.json === 'function') {
+      const origJson = res.json.bind(res);
+      res.json = (body: any) => {
+        if (res.headersSent || res.getHeader('Content-Encoding')) {
+          return origJson(body);
+        }
+        try {
+          const jsonStr = JSON.stringify(body);
+          if (typeof jsonStr === 'string' && jsonStr.length >= 1024) {
+            const gz = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 6 });
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Encoding', 'gzip');
+            res.vary?.('Accept-Encoding');
+            res.setHeader('Content-Length', String(gz.length));
+            return res.send(gz);
+          }
+        } catch {
+          // Fall back to standard Express JSON serializer on any unexpected edge case
+        }
+        return origJson(body);
+      };
+    }
     next();
   });
 

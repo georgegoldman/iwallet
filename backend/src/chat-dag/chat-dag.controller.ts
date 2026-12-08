@@ -543,8 +543,11 @@ export class ChatDagController {
           provisioned: false,
           canonicalRoomKey: null,
           segments: [],
+          scannedSegmentIds: [],
           durableSegmentIds: [],
           nextCursor: null,
+          olderCursor: null,
+          highWaterCursor: null,
           hasMore: false,
           chatConversations: [],
           deletedConversationIds: [],
@@ -552,9 +555,11 @@ export class ChatDagController {
       }
       const cursor = typeof body?.cursor === 'string' && body.cursor.trim() ? body.cursor.trim() : null;
       const knownSegmentIds = Array.isArray(body?.knownSegmentIds)
-        ? body.knownSegmentIds.map((s: unknown) => String(s)).slice(0, 1200)
+        ? body.knownSegmentIds.map((s: unknown) => String(s)).slice(0, 5000)
         : [];
       const includeInventory = Boolean(body?.includeInventory);
+      const limitRaw = Number(body?.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 250) : undefined;
 
       const pulled = await this.memwalSync.pullSegments({
         roomKey,
@@ -565,6 +570,7 @@ export class ChatDagController {
         cursor,
         knownSegmentIds,
         includeInventory,
+        ...(limit ? { limit } : {}),
       });
 
       let chatConversations: Array<Record<string, any>> = [];

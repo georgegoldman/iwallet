@@ -40,6 +40,7 @@ import {
   type ServerChatSearchHit,
 } from '../lib/chatSearch';
 import {
+  DURABLE_RECONCILE_VERSION,
   getLocalChatDagEngine,
   resolveLocalRoomKey,
 } from '../lib/localChatDagStore';
@@ -3358,7 +3359,6 @@ export default function TransactStudio({
     const prependItems: ChatMessage[] = [];
     const insertAfterByIdx = new Map<number, ChatMessage[]>();
     const appendItems: ChatMessage[] = [];
-    const serverEvictedAtFront = serverLen >= SERVER_MAX_MESSAGES && firstMatchedServerIdx === 0;
     let maxServerMs = 0;
     for (let i = 0; i < serverLen; i++) {
       const ms = serverCopy[i]!.createdAtMs;
@@ -3376,7 +3376,6 @@ export default function TransactStudio({
       if (isStrictlyNewerThanServer) {
         appendItems.push(u.item);
       } else if (firstMatchedLocalPos >= 0 && u.localPos < firstMatchedLocalPos) {
-        if (serverEvictedAtFront) continue;
         prependItems.push(u.item);
       } else if (
         lastMatchedLocalPos >= 0 &&
@@ -4154,7 +4153,7 @@ export default function TransactStudio({
                       const baseMeta = await engine.getSyncMeta(resolvedBaseForMeta);
                       const nextSynced = Array.from(
                         new Set([...baseMeta.syncedSegmentIds, batch.segment.segmentId])
-                      ).slice(-1000);
+                      ).slice(-4000);
                       await engine.updateSyncMeta(resolvedBaseForMeta, {
                         syncedSegmentIds: nextSynced,
                         lastMemWalPushAtMs: Date.now(),
@@ -4210,6 +4209,18 @@ export default function TransactStudio({
     if (effectiveUserAddress && effectiveUserAddress.trim().toLowerCase() !== baseLocalChatRoomKey) {
       prevAliases.add(effectiveUserAddress.trim().toLowerCase());
     }
+    if (
+      authSession?.iwalletIdentityId &&
+      authSession.iwalletIdentityId.trim().toLowerCase() !== baseLocalChatRoomKey
+    ) {
+      prevAliases.add(authSession.iwalletIdentityId.trim().toLowerCase());
+    }
+    if (
+      authSession?.passkeyAddress &&
+      authSession.passkeyAddress.trim().toLowerCase() !== baseLocalChatRoomKey
+    ) {
+      prevAliases.add(authSession.passkeyAddress.trim().toLowerCase());
+    }
     previousBaseRoomKeysRef.current.add(baseLocalChatRoomKey);
 
     if (prevAliases.size === 0) return;
@@ -4244,7 +4255,15 @@ export default function TransactStudio({
     return () => {
       cancelled = true;
     };
-  }, [baseLocalChatRoomKey, fallbackLocalChatRoomKey, effectiveGmail, effectiveUserAddress, flushPendingChatSync]);
+  }, [
+    baseLocalChatRoomKey,
+    fallbackLocalChatRoomKey,
+    effectiveGmail,
+    effectiveUserAddress,
+    authSession?.iwalletIdentityId,
+    authSession?.passkeyAddress,
+    flushPendingChatSync,
+  ]);
 
   const activeConversationMeta = React.useMemo(
     () =>
@@ -4807,24 +4826,52 @@ export default function TransactStudio({
           if (!currentBase) break;
           const baseMeta = await engine.getSyncMeta(currentBase);
           const needsReconcile = durableReconciledForRoomRef.current !== currentBase;
+          const needsUpgradeFullPull =
+            (baseMeta.durableReconcileVersion ?? 0) < DURABLE_RECONCILE_VERSION;
 
-          let pageCursor: string | null = baseMeta.lastMemWalCursor;
-          let knownSegIds = [...baseMeta.syncedSegmentIds];
+          // If this device is upgrading from an older sync schema (< v4) or has no forward `db:` cursor,
+          // start a newest-first full reconciliation pass (`cursor = null`) so any previously missed
+          // segments or stale cursors self-heal immediately (Page 0 renders latest turns in ~250ms).
+          const storedCursor =
+            baseMeta.lastMemWalCursor && baseMeta.lastMemWalCursor.startsWith('db:')
+              ? baseMeta.lastMemWalCursor
+              : null;
+          let pageCursor: string | null = needsUpgradeFullPull ? null : storedCursor;
+          const startedIncremental = Boolean(pageCursor);
+          let knownSegIds = needsUpgradeFullPull ? [] : [...baseMeta.syncedSegmentIds];
           const serverDurableIds = new Set<string>();
+          const confirmedRemoteNodeIds = new Set<string>();
           let sawDurableInventory = false;
           let resolvedBaseRoom = currentBase;
-          let activeRoomUpdated = false;
+          let activeRoomUpdatedEver = false;
           let activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeConversationIdRef.current);
           const touchedThreadRooms = new Map<string, string>(); // convId -> targetRoomKey
           let mergedDeletedSet = new Set<string>(deletedConversationIdsRef.current);
+          let highWaterCursor: string | null = storedCursor;
+          let didCatchUpReset = false;
+          let backfillIncomplete = false;
 
-          for (let page = 0; page < 5; page += 1) {
+          const refreshActiveStageFromLocalDag = async (targetRoom: string) => {
+            if (conversationSwitchEpochRef.current !== reqEpoch) return;
+            const refreshed = await engine.reconstructRoomMessages(targetRoom, {
+              maxMessages: 2000,
+            });
+            if (conversationSwitchEpochRef.current !== reqEpoch) return;
+            const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
+            setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
+          };
+
+          for (let page = 0; page < 30; page += 1) {
+            const prevPageCursor = pageCursor;
             const pulled = await pullChatDagSegmentsFromMemWal({
               cursor: pageCursor,
               knownSegmentIds: knownSegIds,
-              includeInventory: page === 0 && needsReconcile,
+              includeInventory: page === 0 && (needsReconcile || !pageCursor),
             });
-            if (!pulled?.ok) break;
+            if (!pulled?.ok) {
+              if (!startedIncremental || didCatchUpReset) backfillIncomplete = true;
+              break;
+            }
 
             if (pulled.canonicalRoomKey) {
               const canon = pulled.canonicalRoomKey.trim().toLowerCase();
@@ -4834,6 +4881,16 @@ export default function TransactStudio({
                   setCanonicalServerRoomKey(canon);
                 }
               }
+            }
+
+            if (pulled.highWaterCursor && pulled.highWaterCursor.startsWith('db:')) {
+              highWaterCursor = pulled.highWaterCursor;
+            } else if (
+              pulled.nextCursor &&
+              pulled.nextCursor.startsWith('db:') &&
+              (!highWaterCursor || prevPageCursor === null || prevPageCursor.startsWith('db:'))
+            ) {
+              highWaterCursor = pulled.nextCursor;
             }
 
             // Merge cross-device conversation titles, pins, and deletion tombstones on every pull
@@ -4876,7 +4933,7 @@ export default function TransactStudio({
             }
 
             if (Array.isArray(pulled.durableSegmentIds)) {
-              if (page === 0 && (needsReconcile || !pageCursor)) {
+              if (page === 0 && (needsReconcile || !prevPageCursor)) {
                 sawDurableInventory = true;
               }
               for (const sid of pulled.durableSegmentIds) {
@@ -4885,14 +4942,23 @@ export default function TransactStudio({
             }
 
             const pulledSegments = Array.isArray(pulled.segments) ? pulled.segments : [];
+            const scannedIds = Array.isArray(pulled.scannedSegmentIds)
+              ? pulled.scannedSegmentIds.filter(Boolean)
+              : [];
             activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeConversationIdRef.current);
+            let pageActiveUpdated = page === 0 && resolvedBaseRoom !== currentBase;
 
-            if (pulledSegments.length > 0) {
+            if (pulledSegments.length > 0 || scannedIds.length > 0) {
               // Group segments by canonical local roomKey (extracting `::thread::<convId>` safely)
               const segsByRoom = new Map<string, typeof pulledSegments>();
-              const newlySeenSegIds: string[] = [];
+              const newlySeenSegIds: string[] = [...scannedIds];
               for (const seg of pulledSegments) {
                 if (seg.segmentId) newlySeenSegIds.push(seg.segmentId);
+                for (const rawNode of seg.nodes || []) {
+                  if (typeof rawNode?.nodeId === 'string' && rawNode.nodeId) {
+                    confirmedRemoteNodeIds.add(rawNode.nodeId);
+                  }
+                }
                 const rawSegRoom = String(seg.roomKey || '').trim().toLowerCase();
                 const threadMarkerIdx = rawSegRoom.lastIndexOf('::thread::');
                 const convId =
@@ -4914,38 +4980,70 @@ export default function TransactStudio({
                   roomKey: segRoom,
                   segments: roomSegs,
                   source: 'memwal_restore',
-                  ...(segRoom === resolvedBaseRoom && pulled.nextCursor
-                    ? { nextMemWalCursor: pulled.nextCursor }
-                    : {}),
                 });
                 if (
                   (ingested.insertedNodes > 0 || ingested.updatedNodes > 0) &&
                   (segRoom === activeTargetRoom || segRoom === reqRoomKey)
                 ) {
-                  activeRoomUpdated = true;
+                  pageActiveUpdated = true;
+                  activeRoomUpdatedEver = true;
                 }
               }
 
-              knownSegIds = Array.from(new Set([...knownSegIds, ...newlySeenSegIds])).slice(-1000);
-              await engine.updateSyncMeta(resolvedBaseRoom, {
-                syncedSegmentIds: knownSegIds,
-                ...(pulled.nextCursor ? { lastMemWalCursor: pulled.nextCursor } : {}),
-                lastMemWalPullAtMs: Date.now(),
-              });
-            } else if (pulled.nextCursor) {
-              await engine.updateSyncMeta(resolvedBaseRoom, {
-                lastMemWalCursor: pulled.nextCursor,
-                lastMemWalPullAtMs: Date.now(),
-              });
+              if (newlySeenSegIds.length > 0) {
+                knownSegIds = Array.from(new Set([...knownSegIds, ...newlySeenSegIds])).slice(-4000);
+              }
             }
 
-            if (pulled.nextCursor) {
-              pageCursor = pulled.nextCursor;
+            // Progressive rendering: paint Page 0 (latest turns!) and each subsequent page immediately
+            // instead of blocking the user until all historical pages finish downloading.
+            if (pageActiveUpdated) {
+              activeRoomUpdatedEver = true;
+              await refreshActiveStageFromLocalDag(activeTargetRoom);
             }
-            if (!pulled.hasMore || pulledSegments.length === 0) {
-              break;
+
+            // Advance pagination cursor cleanly — NEVER break just because pulledSegments.length === 0
+            // when the server reports hasMore === true (all rows on this page may already be in knownSegIds).
+            const nextPageCursor =
+              pulled.olderCursor && pulled.olderCursor.startsWith('db_before:')
+                ? pulled.olderCursor
+                : pulled.nextCursor;
+
+            if (pulled.hasMore && nextPageCursor && nextPageCursor !== prevPageCursor) {
+              pageCursor = nextPageCursor;
+              continue;
             }
+
+            // Self-healing catch-up: if an incremental `db:` poll revealed that the server's durable
+            // inventory contains segment IDs missing from this device's knownSegIds, immediately run
+            // a newest-first catch-up pass (`cursor = null`) to fetch ONLY those missing segments.
+            if (startedIncremental && !didCatchUpReset && sawDurableInventory && serverDurableIds.size > 0) {
+              const knownSet = new Set(knownSegIds);
+              let hasMissingFromServer = false;
+              for (const sid of serverDurableIds) {
+                if (!knownSet.has(sid)) {
+                  hasMissingFromServer = true;
+                  break;
+                }
+              }
+              if (hasMissingFromServer) {
+                didCatchUpReset = true;
+                pageCursor = null;
+                continue;
+              }
+            }
+
+            break;
           }
+
+          // Persist updated knownSegmentIds & forward high-water cursor once pagination finishes cleanly
+          await engine.updateSyncMeta(resolvedBaseRoom, {
+            syncedSegmentIds: knownSegIds.slice(-4000),
+            ...(!backfillIncomplete && highWaterCursor && highWaterCursor.startsWith('db:')
+              ? { lastMemWalCursor: highWaterCursor }
+              : {}),
+            lastMemWalPullAtMs: Date.now(),
+          });
 
           // Synthesize or refresh sidebar conversation metadata for every thread that received remote segments
           if (touchedThreadRooms.size > 0) {
@@ -5044,28 +5142,22 @@ export default function TransactStudio({
             }
           }
 
-          // Re-render active conversation stage if the active thread received updates
-          if (activeRoomUpdated && conversationSwitchEpochRef.current === reqEpoch) {
-            const refreshed = await engine.reconstructRoomMessages(activeTargetRoom, {
-              maxMessages: 2000,
+          // Mirror active thread snapshot to local machine daemon (`:4789`) if updated
+          if (activeRoomUpdatedEver && conversationSwitchEpochRef.current === reqEpoch) {
+            const snap = await engine.exportRoomSnapshot(activeTargetRoom);
+            void mirrorChatDagToLocalMachineDaemon({
+              roomKey: snap.roomKey,
+              nodes: snap.nodes,
+              edges: snap.edges,
+              searchDocs: snap.searchDocs,
+              syncMeta: snap.syncMeta,
             });
-            if (conversationSwitchEpochRef.current === reqEpoch) {
-              const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
-              setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
-              const snap = await engine.exportRoomSnapshot(activeTargetRoom);
-              void mirrorChatDagToLocalMachineDaemon({
-                roomKey: snap.roomKey,
-                nodes: snap.nodes,
-                edges: snap.edges,
-                searchDocs: snap.searchDocs,
-                syncMeta: snap.syncMeta,
-              });
-            }
           }
 
-          // 4. Self-heal any stranded local messages (e.g. from earlier degraded MemWal windows)
-          //    by comparing ALL local rooms of this user against the server's durable segment inventory.
-          if (needsReconcile && sawDurableInventory && resolvedBaseRoom) {
+          // 4. Self-heal any stranded local messages (e.g. from offline phone/laptop sessions or earlier
+          //    degraded MemWal windows) by comparing ALL local rooms of this user against the server's
+          //    complete durable inventory + confirmed remote nodeIds (never re-uploading synced nodes).
+          if (needsReconcile && sawDurableInventory && !backfillIncomplete && resolvedBaseRoom) {
             durableReconciledForRoomRef.current = resolvedBaseRoom;
             const allLocalRooms = await engine.listAllRoomKeys().catch(() => [] as string[]);
             const threadPrefix = `${resolvedBaseRoom}::thread::`;
@@ -5088,7 +5180,12 @@ export default function TransactStudio({
             const roomsNeedingPush: string[] = [];
             for (const rk of candidateRooms) {
               const requeued = await engine
-                .requeueNodesMissingFromServer(rk, serverDurableIds)
+                .requeueNodesMissingFromServer(
+                  rk,
+                  serverDurableIds,
+                  DURABLE_RECONCILE_VERSION,
+                  confirmedRemoteNodeIds
+                )
                 .catch(() => 0);
               if (requeued > 0) {
                 roomsNeedingPush.push(rk);
@@ -5097,7 +5194,7 @@ export default function TransactStudio({
                 if (pendingExisting.length > 0) {
                   roomsNeedingPush.push(rk);
                 } else {
-                  await engine.markDurableReconciled(rk).catch(() => {});
+                  await engine.markDurableReconciled(rk, DURABLE_RECONCILE_VERSION).catch(() => {});
                 }
               }
             }
@@ -5270,9 +5367,8 @@ export default function TransactStudio({
                 sessionId: sessionStoreSessionId,
                 source: 'legacy_seed',
                 messages: sanitizeHydratedMessages(data.messages),
-                enqueueMemWalSync: true,
+                enqueueMemWalSync: false,
               });
-              void flushPendingChatSync([seedBaseRoom]);
             }
           }
         }
@@ -5330,8 +5426,13 @@ export default function TransactStudio({
     if (!authChecked || !authSession || reauthRequired) return;
     if (!effectiveUserAddress && !effectiveGmail) return;
 
-    const handleVisibleOrFocus = () => {
-      if (document.visibilityState === 'hidden') return;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') {
+        // Mobile Safari/Chrome freezes background tabs immediately when switching apps or locking screen;
+        // flush any pending local segments right away using `keepalive: true`.
+        void flushPendingChatSync(undefined, { keepalive: true });
+        return;
+      }
       void syncFromLocalDeviceAndMemWal('focus');
       void flushPendingChatSync();
     };
@@ -5340,12 +5441,21 @@ export default function TransactStudio({
       void flushPendingChatSync();
     };
 
-    document.addEventListener('visibilitychange', handleVisibleOrFocus);
-    window.addEventListener('focus', handleVisibleOrFocus);
+    // Calm 12s visibility-gated incremental pull catches any cross-device turn even if a mobile
+    // WebSocket notification was dropped during network handoff or background sleep.
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (memWalPullInFlightRef.current) return;
+      void syncFromLocalDeviceAndMemWal('heartbeat');
+    }, 12_000);
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('online', handleOnline);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
-      window.removeEventListener('focus', handleVisibleOrFocus);
+      window.clearInterval(heartbeatTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
     };
   }, [
@@ -5478,7 +5588,7 @@ export default function TransactStudio({
     const syncTimer = setTimeout(() => {
       if (cancelled || reauthRequired) return;
       void flushPendingChatSync([localChatRoomKey]);
-    }, 850);
+    }, 150);
 
     return () => {
       cancelled = true;

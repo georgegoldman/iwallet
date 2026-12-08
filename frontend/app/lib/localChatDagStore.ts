@@ -154,8 +154,9 @@ const TRANSFER_TYPES = new Set(['TRANSFER', 'RECEIVE']);
 const SWAP_TYPES = new Set(['SWAP', 'BUY', 'SELL', 'LIMIT_ORDER', 'CANCEL_ORDER']);
 const LAUNCH_TYPES = new Set(['LAUNCH', 'CLOSE', 'GRADUATE', 'POLICY', 'VALIDATION']);
 
-const MAX_SEGMENT_JSON_BYTES = 9_500;
-const MAX_NODES_PER_SEGMENT = 20;
+const MAX_SEGMENT_JSON_BYTES = 48_000;
+const MAX_NODES_PER_SEGMENT = 50;
+export const DURABLE_RECONCILE_VERSION = 4;
 
 function bytesToHex(bytes: Uint8Array): string {
   let out = '';
@@ -1662,12 +1663,12 @@ export class LocalChatDagEngine {
         ...meta,
         headNodeIds: latestHead,
         maxLamportClock: maxClock,
-        syncedSegmentIds: Array.from(syncedSegSet).slice(-1000),
+        syncedSegmentIds: Array.from(syncedSegSet).slice(-4000),
         lastMemWalCursor: params.nextMemWalCursor ?? meta.lastMemWalCursor,
         lastMemWalPullAtMs:
           params.source === 'memwal_restore' ? nowMs : meta.lastMemWalPullAtMs,
         ...(params.source === 'memwal_restore' && existingNodes.length === 0
-          ? { durableReconcileVersion: 3 }
+          ? { durableReconcileVersion: DURABLE_RECONCILE_VERSION }
           : {}),
       });
 
@@ -2162,7 +2163,9 @@ export class LocalChatDagEngine {
       }
       flushBatch();
 
-      return batches;
+      // Emit NEWEST batches first so mobile/spotty networks always upload the latest turns
+      // in the very first HTTP round-trip even if the app is backgrounded mid-sync.
+      return batches.reverse();
     });
   }
 
@@ -2199,9 +2202,11 @@ export class LocalChatDagEngine {
       syncedSet.add(params.segmentId);
       await this.driver.putSyncMeta({
         ...meta,
-        syncedSegmentIds: Array.from(syncedSet).slice(-1000),
+        syncedSegmentIds: Array.from(syncedSet).slice(-4000),
         lastMemWalPushAtMs: nowMs,
-        ...(params.markDurableReconciled ? { durableReconcileVersion: 3 } : {}),
+        ...(params.markDurableReconciled
+          ? { durableReconcileVersion: DURABLE_RECONCILE_VERSION }
+          : {}),
       });
     });
   }
@@ -2347,7 +2352,8 @@ export class LocalChatDagEngine {
   async requeueNodesMissingFromServer(
     roomKey: string,
     serverDurableSegmentIds: ReadonlySet<string>,
-    targetReconcileVersion = 3
+    targetReconcileVersion = DURABLE_RECONCILE_VERSION,
+    confirmedRemoteNodeIds?: ReadonlySet<string>
   ): Promise<number> {
     const cleanRoom = roomKey.trim().toLowerCase();
     if (!cleanRoom) return 0;
@@ -2374,15 +2380,6 @@ export class LocalChatDagEngine {
 
       if (!needsReconcile) return 0;
 
-      // Prune stale unconfirmed segment IDs (e.g. from earlier degraded MemWal pushes) so once
-      // freshly packed segments are durably acked, future reconciles converge to 0 cleanly.
-      if (confirmedSegs.length !== (meta.syncedSegmentIds || []).length) {
-        await this.driver.putSyncMeta({
-          ...meta,
-          syncedSegmentIds: confirmedSegs,
-        });
-      }
-
       const alreadyPendingNodeIds = new Set(
         jobs
           .filter((j) => j.status === 'pending' || j.status === 'processing')
@@ -2392,6 +2389,10 @@ export class LocalChatDagEngine {
       const jobsToPut: LocalChatIngestJob[] = [];
       for (const n of nodes) {
         if (alreadyPendingNodeIds.has(n.nodeId)) continue;
+        // Never re-upload nodes that were already restored from the server or confirmed present
+        // on the server during this pull — prevents duplicate segment bloat across devices.
+        if (n.source === 'memwal_restore' && serverDurableSegmentIds.size > 0) continue;
+        if (confirmedRemoteNodeIds?.has(n.nodeId)) continue;
         alreadyPendingNodeIds.add(n.nodeId);
         jobsToPut.push({
           roomKey: cleanRoom,
@@ -2403,6 +2404,19 @@ export class LocalChatDagEngine {
           updatedAtMs: nowMs,
         });
       }
+
+      // Prune stale unconfirmed segment IDs; if zero missing local nodes remain, mark reconciled now.
+      if (
+        confirmedSegs.length !== (meta.syncedSegmentIds || []).length ||
+        (jobsToPut.length === 0 && (meta.durableReconcileVersion ?? 0) < targetReconcileVersion)
+      ) {
+        await this.driver.putSyncMeta({
+          ...meta,
+          syncedSegmentIds: confirmedSegs,
+          ...(jobsToPut.length === 0 ? { durableReconcileVersion: targetReconcileVersion } : {}),
+        });
+      }
+
       if (jobsToPut.length > 0) {
         await this.driver.putJobs(jobsToPut);
       }
@@ -2410,7 +2424,7 @@ export class LocalChatDagEngine {
     });
   }
 
-  async markDurableReconciled(roomKey: string, version = 3): Promise<void> {
+  async markDurableReconciled(roomKey: string, version = DURABLE_RECONCILE_VERSION): Promise<void> {
     const cleanRoom = roomKey.trim().toLowerCase();
     if (!cleanRoom) return;
     await this.updateSyncMeta(cleanRoom, { durableReconcileVersion: version });

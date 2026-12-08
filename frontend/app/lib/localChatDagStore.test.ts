@@ -500,4 +500,85 @@ describe('LocalChatDagEngine (local device chat_dag_* + chat_ingest_queue + chat
       );
     }
   });
+
+  it('orders pending sync batches newest-first and skips already-synced remote nodes during reconciliation', async () => {
+    const device = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const roomKey = '0xreconcile00000000000000000000000000000000000000000000000000001';
+
+    // 1. Ingest 65 local messages (exceeding MAX_NODES_PER_SEGMENT=50 -> splits into 2 batches)
+    const msgs = Array.from({ length: 65 }, (_, i) => ({
+      id: `m_${String(i + 1).padStart(3, '0')}`,
+      role: i % 2 === 0 ? 'user' : 'agent',
+      text: `Turn message #${i + 1}`,
+      createdAtMs: 1_796_500_000_000 + i * 10,
+    }));
+    await device.ingestMessages({ roomKey, source: 'live', messages: msgs });
+    const batches = await device.buildPendingMemWalSegments(roomKey);
+    assert.ok(batches.length >= 2);
+    // First batch emitted MUST contain the newest message (`m_065`), so mobile always pushes latest first!
+    assert.ok(
+      batches[0]!.segment.nodes.some((n) => n.nodeId === 'm_065'),
+      'Expected newest batch first'
+    );
+
+    // 2. Ack all batches, then simulate a reconcile where m_001..m_064 are confirmed on server,
+    //    and a brand-new remote node (`remote_001`) was restored from the server, while `m_065` is missing.
+    for (const b of batches) {
+      await device.ackMemWalSegmentBatch({
+        roomKey,
+        jobIds: b.jobIds,
+        segmentId: b.segment.segmentId,
+        markDurableReconciled: true,
+      });
+    }
+    await device.ingestPortableSegments({
+      roomKey,
+      source: 'memwal_restore',
+      segments: [
+        {
+          segmentId: 'seg_remote_only',
+          roomKey,
+          minClock: 99,
+          maxClock: 99,
+          createdAtMs: 1_796_500_999_000,
+          nodes: [
+            {
+              nodeId: 'remote_001',
+              roomKey,
+              userAddress: null,
+              userGmail: null,
+              vaultId: null,
+              nodeKind: 'user_prompt',
+              role: 'user',
+              parentIds: [],
+              lamportClock: 99,
+              createdAtMs: 1_796_500_999_000,
+              displayTimestamp: null,
+              contentText: 'From another device',
+              payload: {},
+              contentHash: 'hash_remote_001',
+              source: 'memwal_restore',
+              sessionId: null,
+            },
+          ],
+          edges: [],
+        },
+      ],
+    });
+
+    const confirmedNodeIds = new Set(msgs.slice(0, 64).map((m) => m.id));
+    const requeued = await device.requeueNodesMissingFromServer(
+      roomKey,
+      new Set(['seg_remote_only']),
+      99,
+      confirmedNodeIds
+    );
+    assert.equal(requeued, 1, 'Only the single unconfirmed local node m_065 should be requeued');
+    const deltaBatches = await device.buildPendingMemWalSegments(roomKey);
+    assert.equal(deltaBatches.length, 1);
+    assert.deepEqual(
+      deltaBatches[0]!.segment.nodes.map((n) => n.nodeId),
+      ['m_065']
+    );
+  });
 });
