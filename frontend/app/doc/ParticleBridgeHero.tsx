@@ -629,10 +629,24 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
       geometry.setAttribute('aAlpha', new THREE.BufferAttribute(cloud.alpha, 1));
       geometry.setAttribute('aSize', new THREE.BufferAttribute(cloud.size, 1));
 
+      const isDocumentLight = () =>
+        typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
+
       const uniforms = {
         uPixelRatio: { value: dpr },
         uScaleFactor: { value: height < 310 ? 0.88 : 1.0 },
+        uIsLight: { value: isDocumentLight() ? 1.0 : 0.0 },
       };
+
+      const themeObserver = new MutationObserver(() => {
+        uniforms.uIsLight.value = isDocumentLight() ? 1.0 : 0.0;
+      });
+      if (typeof document !== 'undefined') {
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-theme'],
+        });
+      }
 
       const material = new THREE.ShaderMaterial({
         uniforms,
@@ -662,6 +676,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
           }
         `,
         fragmentShader: `
+          uniform float uIsLight;
           varying float vAlpha;
           varying float vEnergy;
           void main() {
@@ -669,10 +684,17 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
             float d = length(c);
             if (d > 0.5) discard;
             float core = pow(smoothstep(0.5, 0.14, d), 1.15);
-            vec3 restCol = vec3(0.90, 0.91, 0.93);
-            vec3 pulseCol = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.52, 0.36), clamp(vEnergy * 0.55, 0.0, 0.42));
-            vec3 col = mix(restCol, pulseCol, clamp(vEnergy * 0.9, 0.0, 1.0));
-            gl_FragColor = vec4(col, vAlpha * core);
+            // Dark mode: luminous silver-white stipple with vermilion ember pulse
+            vec3 darkRest = vec3(0.90, 0.91, 0.93);
+            vec3 darkPulse = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.52, 0.36), clamp(vEnergy * 0.55, 0.0, 0.42));
+            vec3 darkCol = mix(darkRest, darkPulse, clamp(vEnergy * 0.9, 0.0, 1.0));
+            // Light mode: gallery-grade charcoal-ink stipple with architectural vermilion pulse
+            vec3 lightRest = vec3(0.09, 0.11, 0.16);
+            vec3 lightPulse = mix(vec3(0.14, 0.16, 0.22), vec3(0.85, 0.20, 0.04), clamp(vEnergy * 0.72, 0.0, 0.65));
+            vec3 lightCol = mix(lightRest, lightPulse, clamp(vEnergy * 0.9, 0.0, 1.0));
+            vec3 col = mix(darkCol, lightCol, uIsLight);
+            float alphaBoost = mix(1.0, 1.18, uIsLight);
+            gl_FragColor = vec4(col, clamp(vAlpha * core * alphaBoost, 0.0, 1.0));
           }
         `,
       });
@@ -886,6 +908,7 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
 
       return () => {
         isCancelled = true;
+        themeObserver.disconnect();
         if (animId) window.cancelAnimationFrame(animId);
         document.removeEventListener('visibilitychange', onVisibility);
         window.removeEventListener('resize', onResize);
@@ -923,8 +946,9 @@ const ParticleBridgeHero = forwardRef<ParticleBridgeHeroHandle, ParticleBridgeHe
             touchAction: 'pan-y',
           }}
         />
-        {/* Seamless obsidian edge dissolve */}
+        {/* Seamless theme-aware edge dissolve */}
         <div
+          className="iw-bridge-dissolve"
           style={{
             position: 'absolute',
             inset: 0,

@@ -2,43 +2,18 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
+import ThemeBootScreen from './ThemeBootScreen';
 
 export type StudioInitialView = 'hub' | 'voice' | 'chat' | 'settings';
 
-function StudioBootShell() {
-  return (
-    <div
-      style={{
-        minHeight: '100dvh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#0a0a0a',
-      }}
-    >
-      <style>{`
-        @keyframes iwalletStudioSpin {
-          0% { transform: rotate(0deg); }
-          100% { transform: rotate(360deg); }
-        }
-      `}</style>
-      <div
-        style={{
-          width: 38,
-          height: 38,
-          borderRadius: '50%',
-          border: '2px solid rgba(251, 52, 1, 0.16)',
-          borderTopColor: '#fb3401',
-          animation: 'iwalletStudioSpin 0.85s linear infinite',
-        }}
-      />
-    </div>
-  );
-}
-
 const DynamicTransactStudio = dynamic(() => import('./TransactStudio'), {
   ssr: false,
-  loading: () => <StudioBootShell />,
+  loading: () => <ThemeBootScreen variant="studio" />,
+});
+
+const DynamicSettingsStudio = dynamic(() => import('./TransactStudio'), {
+  ssr: false,
+  loading: () => <ThemeBootScreen variant="settings" />,
 });
 
 export default function TransactStudioClientLoader({
@@ -46,5 +21,8 @@ export default function TransactStudioClientLoader({
 }: {
   initialView?: StudioInitialView;
 }) {
+  if (initialView === 'settings') {
+    return <DynamicSettingsStudio initialView="settings" />;
+  }
   return <DynamicTransactStudio initialView={initialView} />;
 }

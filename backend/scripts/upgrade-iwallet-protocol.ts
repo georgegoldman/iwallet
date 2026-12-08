@@ -150,7 +150,7 @@ async function main() {
       ? [sponsorSignature]
       : [senderSignature, sponsorSignature];
 
-  console.log('Executing sponsored Move V7 upgrade on Sui Testnet...');
+  console.log('Executing sponsored Move V8 upgrade on Sui Testnet...');
   const execRes = await gasStationClient.executeTransaction({
     transaction: txBytes,
     signatures,
@@ -173,7 +173,7 @@ async function main() {
     }
   }
 
-  console.log('\n✅ Upgraded iwallet-protocol (V7) on Sui Testnet!');
+  console.log('\n✅ Upgraded iwallet-protocol (V8) on Sui Testnet!');
   console.log('  txDigest:       ', digestStr);
   console.log('  newPackageId:   ', newPackageId);
   console.log('  originalId:     ', process.env.IWALLET_STRUCT_PACKAGE_ID || '0x534f3baa38daa6ea4865d5f0ae33cd36d6a3a23cebb7e4b604c633112f2acd0d');

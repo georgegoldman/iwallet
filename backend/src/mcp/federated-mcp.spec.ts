@@ -50,6 +50,8 @@ test('Federated McpService mounts all 4 Layer 4 domain MCP servers with zero dup
     assert.equal(mcpService.getTools().length, MCP_TOOLS.length);
     assert.equal(mcpService.getDomainForTool('list_nft_templates'), 'wallet-kiosk-launch');
     assert.equal(mcpService.getDomainForTool('resolve_token_metadata'), 'wallet-kiosk-launch');
+    assert.equal(mcpService.getDomainForTool('manage_bulk_payout_list'), 'wallet-kiosk-launch');
+    assert.equal(mcpService.getDomainForTool('execute_bulk_transfer'), 'wallet-kiosk-launch');
     assert.equal(mcpService.getDomainForTool('get_best_swap_quote'), 'spot-perps');
     assert.equal(mcpService.getDomainForTool('open_perp_position'), 'spot-perps');
     assert.equal(mcpService.getDomainForTool('list_yield_opportunities'), 'yield-lp');

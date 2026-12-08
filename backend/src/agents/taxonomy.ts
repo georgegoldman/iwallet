@@ -40,20 +40,20 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'resolve_transfer_recipient',
     owner: 'identity',
-    grantedTo: ['wallet', 'nft'],
-    reason: 'resolves @username / .iwallet.sui / external recipients in one run for transfers, NFT gifts, and exclusive Kiosk offers',
+    grantedTo: ['wallet', 'payroll', 'nft'],
+    reason: 'resolves @username / .iwallet.sui / external recipients in one run for transfers, bulk payouts, NFT gifts, and exclusive Kiosk offers',
   },
   {
     tool: 'get_agent_wallet_assets',
     owner: 'wallet',
-    grantedTo: ['deepbook', 'perps', 'yield', 'prediction', 'nft'],
-    reason: 'read-only vault balance check before DeFi trades, perps margin, LP/yield deposits, prediction bets, or Kiosk purchases',
+    grantedTo: ['payroll', 'deepbook', 'perps', 'yield', 'prediction', 'nft'],
+    reason: 'read-only vault balance check before bulk payouts, DeFi trades, perps margin, LP/yield deposits, prediction bets, or Kiosk purchases',
   },
   {
     tool: 'resolve_token_metadata',
     owner: 'wallet',
-    grantedTo: ['deepbook', 'yield', 'prediction'],
-    reason: 'resolves arbitrary Sui Coin<T> tickers and Move type tags before composing spot, yield, or prediction PTBs',
+    grantedTo: ['payroll', 'deepbook', 'yield', 'prediction'],
+    reason: 'resolves arbitrary Sui Coin<T> tickers and Move type tags before composing bulk payouts, spot, yield, or prediction PTBs',
   },
   {
     tool: 'get_sui_price',
@@ -93,6 +93,20 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'atomic_ptb',
     ],
     compoundCapabilities: ['swap', 'atomic_ptb'],
+  },
+  payroll: {
+    id: 'payroll',
+    kind: 'core',
+    name: 'Bulk Payout Agent',
+    summary:
+      'Conversational multi-recipient bulk payment & payroll specialist: builds, edits, removes, equally splits, previews, validates, and atomically executes batch SUI/USDC/token payouts in ONE Sui PTB (respecting V8 Trusted Allowlist cap exemptions with automatic 1-tap Passkey batch fallback when over cap).',
+    specialization:
+      'Conversational bulk payments, payroll lists, equal splits, and atomic multi-recipient transfers',
+    capabilities: [
+      'manage_bulk_payout_list',
+      'execute_bulk_transfer',
+      'prepare_passkey_bulk_transfer',
+    ],
   },
   deepbook: {
     id: 'deepbook',
@@ -660,6 +674,7 @@ export type LegacyTurnDomain =
   | 'market_forecast'
   | 'chart_viz'
   | 'transfer'
+  | 'bulk_transfer'
   | 'history'
   | 'deepbook_trade'
   | 'launchpad_curve'
@@ -715,6 +730,11 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...pick('wallet', ['send_asset', 'prepare_passkey_direct_send', 'resolve_transfer_recipient']),
       ...pick('identity', ['find_platform_names', 'resolve_suins_name']),
       ...pick('policy', ['add_allowlisted_address']),
+    ],
+    bulk_transfer: [
+      ...canonical('payroll'),
+      ...pick('payroll', ['resolve_transfer_recipient', 'get_agent_wallet_assets', 'resolve_token_metadata']),
+      ...pick('identity', ['find_platform_names']),
     ],
     history: pick('wallet', ['get_iwallet_onchain_history']),
     deepbook_trade: [...canonical('deepbook')],

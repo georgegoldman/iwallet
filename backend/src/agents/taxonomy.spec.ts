@@ -38,7 +38,7 @@ function buildFullOpenAITools() {
 
 describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
   it('assigns every registered MCP tool to exactly one agent with valid risk and passes boot integrity', () => {
-    assert.equal(MCP_TOOLS.length, 91, `Expected 91 registered MCP tools, got ${MCP_TOOLS.length}`);
+    assert.equal(MCP_TOOLS.length, 95, `Expected 95 registered MCP tools, got ${MCP_TOOLS.length}`);
     assert.doesNotThrow(() => assertTaxonomyIntegrity(MCP_TOOLS));
 
     // Every registered tool appears in OWNER_BY_TOOL and in exactly one TOOLS_BY_AGENT bucket
@@ -93,6 +93,14 @@ describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
     assert.equal(predictionCard?.movesFunds, true);
     assert.ok(predictionCard?.capabilities.includes('buy_outcome_shares'));
     assert.ok(predictionCard?.readGrants.includes('get_agent_wallet_assets'));
+
+    const payrollCard = cards.find((c) => c.id === 'payroll');
+    assert.equal(payrollCard?.movesFunds, true);
+    assert.ok(payrollCard?.capabilities.includes('manage_bulk_payout_list'));
+    assert.ok(payrollCard?.capabilities.includes('execute_bulk_transfer'));
+    assert.ok(payrollCard?.capabilities.includes('prepare_passkey_bulk_transfer'));
+    assert.ok(payrollCard?.readGrants.includes('resolve_transfer_recipient'));
+    assert.ok(payrollCard?.readGrants.includes('get_agent_wallet_assets'));
   });
 
   it('enforces risk vs readOnly consistency and rejects mutating tools in READ_GRANTS', () => {

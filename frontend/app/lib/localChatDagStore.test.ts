@@ -279,4 +279,31 @@ describe('LocalChatDagEngine (local device chat_dag_* + chat_ingest_queue + chat
     // Today stays strictly at the bottom
     assert.equal(reconstructed[5]?.id, 'today-uuid-1');
   });
+
+  it('deleteRoom deletes only the targeted conversation thread without touching sibling threads', async () => {
+    const engine = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const mainRoom = '0xabc123';
+    const threadRoom = '0xabc123::thread::conv_payroll';
+
+    await engine.ingestMessages({
+      roomKey: mainRoom,
+      messages: [
+        { id: 'm1', role: 'user', text: 'Main thread message', createdAtMs: 1000 },
+      ],
+    });
+    await engine.ingestMessages({
+      roomKey: threadRoom,
+      messages: [
+        { id: 't1', role: 'user', text: 'Payroll thread message', createdAtMs: 2000 },
+      ],
+    });
+
+    await engine.deleteRoom(threadRoom);
+
+    const remainingMain = await engine.reconstructRoomMessages(mainRoom);
+    const remainingThread = await engine.reconstructRoomMessages(threadRoom);
+    assert.equal(remainingMain.length, 1);
+    assert.equal(remainingMain[0]?.text, 'Main thread message');
+    assert.equal(remainingThread.length, 0);
+  });
 });

@@ -8,6 +8,7 @@ import {
   type ChatSearchFilter,
   type ChatSearchResult,
 } from '../lib/chatSearch';
+import { getStudioTheme, type StudioThemeMode } from '../lib/studioTheme';
 
 export interface ChatSearchOverlayHandle {
   focusInput: () => void;
@@ -16,6 +17,7 @@ export interface ChatSearchOverlayHandle {
 export interface ChatSearchOverlayProps {
   isOpen: boolean;
   isMobile: boolean;
+  themeMode?: StudioThemeMode;
   agentDisplayName: string;
   query: string;
   filter: ChatSearchFilter;
@@ -120,6 +122,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     {
       isOpen,
       isMobile,
+      themeMode = 'light',
       agentDisplayName,
       query,
       filter,
@@ -143,6 +146,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
     },
     ref
   ) {
+    const theme = getStudioTheme(themeMode);
     const rootRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
     const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
@@ -268,12 +272,12 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               box-shadow 200ms ease;
           }
           .iw-search-pill:not(.is-open):hover {
-            background: rgba(24, 24, 24, 0.92) !important;
-            border-color: rgba(255, 255, 255, 0.24) !important;
+            background: ${theme.isDark ? 'rgba(24, 24, 28, 0.92)' : '#f3f4f6'} !important;
+            border-color: ${theme.composerFocusBorder} !important;
           }
           .iw-search-icon-btn:hover {
-            color: #f5f5f5 !important;
-            background: rgba(255, 255, 255, 0.08) !important;
+            color: ${theme.textPrimary} !important;
+            background: ${theme.iconBtnHoverBg} !important;
           }
           .iw-search-drawer {
             transform-origin: top center;
@@ -297,7 +301,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             grid-template-rows: 1fr;
           }
           .iw-search-result-row:hover {
-            background: rgba(255, 255, 255, 0.04) !important;
+            background: ${theme.popoverRowHoverBg} !important;
           }
           .luma-chat-search-chips::-webkit-scrollbar {
             display: none;
@@ -333,13 +337,13 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             width: isOpen ? expandedWidth : collapsedWidth,
             height: 36,
             borderRadius: 999,
-            background: isOpen ? 'rgba(13, 13, 13, 0.96)' : 'rgba(16, 16, 16, 0.78)',
+            background: isOpen ? theme.popoverBg : theme.composerBg,
             border: isOpen
-              ? '1px solid rgba(255, 255, 255, 0.22)'
-              : '1px solid rgba(255, 255, 255, 0.14)',
-            backdropFilter: isMobile ? 'none' : 'blur(14px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
-            boxShadow: isOpen ? '0 10px 28px rgba(0, 0, 0, 0.48)' : 'none',
+              ? `1px solid ${theme.composerFocusBorder}`
+              : `1px solid ${theme.composerBorder}`,
+            backdropFilter: isMobile ? 'none' : 'blur(12px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(12px)',
+            boxShadow: isOpen ? theme.popoverShadow : 'none',
             display: 'flex',
             alignItems: 'center',
             overflow: 'hidden',
@@ -365,7 +369,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               height: 34,
               border: 'none',
               background: 'transparent',
-              color: isOpen ? '#f5f5f5' : '#a3a3a3',
+              color: isOpen ? theme.textPrimary : theme.textSecondary,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -375,9 +379,20 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               transition: 'color 200ms ease',
             }}
           >
-            <span className="material-symbols-rounded" style={{ fontSize: 17, lineHeight: 1 }}>
-              search
-            </span>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <line x1="20" y1="20" x2="16.65" y2="16.65" />
+            </svg>
             {!isOpen && (hasQueryOrFilter || viewingHistoricalWindow) && (
               <span
                 aria-hidden="true"
@@ -479,7 +494,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 minWidth: 0,
                 background: 'transparent',
                 border: 'none',
-                color: '#f5f5f5',
+                color: theme.textPrimary,
                 fontSize: isMobile ? 16 : 13,
                 outline: 'none',
                 letterSpacing: '-0.005em',
@@ -534,9 +549,19 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                     transition: 'color 0.14s ease, background 0.14s ease',
                   }}
                 >
-                  <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
-                    keyboard_arrow_up
-                  </span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="18 15 12 9 6 15" />
+                  </svg>
                 </button>
                 <button
                   type="button"
@@ -562,9 +587,19 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                     transition: 'color 0.14s ease, background 0.14s ease',
                   }}
                 >
-                  <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
-                    keyboard_arrow_down
-                  </span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
                 </button>
               </div>
             )}
@@ -611,9 +646,21 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 transition: 'color 0.14s ease, background 0.14s ease',
               }}
             >
-              <span className="material-symbols-rounded" style={{ fontSize: 15 }}>
-                tune
-              </span>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="4" y1="6" x2="20" y2="6" />
+                <line x1="7" y1="12" x2="17" y2="12" />
+                <line x1="10" y1="18" x2="14" y2="18" />
+              </svg>
               {filter !== 'all' && (
                 <span
                   aria-hidden="true"
@@ -661,9 +708,20 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                 transition: 'color 0.14s ease, background 0.14s ease',
               }}
             >
-              <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
-                close
-              </span>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
             </button>
           </div>
         </div>
@@ -679,10 +737,10 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             right: 0,
             width: '100%',
             zIndex: 45,
-            background: '#0b0b0b',
-            border: '1px solid rgba(255, 255, 255, 0.11)',
+            background: theme.popoverBg,
+            border: `1px solid ${theme.popoverBorder}`,
             borderRadius: 14,
-            boxShadow: '0 22px 54px rgba(0, 0, 0, 0.8)',
+            boxShadow: theme.popoverShadow,
             overflow: 'hidden',
             opacity: showDrawer ? 1 : 0,
             transform: showDrawer ? 'translateY(0) scale(1)' : 'translateY(-6px) scale(0.985)',
@@ -722,9 +780,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                       fontWeight: 500,
                       whiteSpace: 'nowrap',
                       cursor: 'pointer',
-                      background: active ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                      background: active ? theme.sidebarActiveBg : 'transparent',
                       border: 'none',
-                      color: active ? '#f5f5f5' : '#8a8a8a',
+                      color: active ? theme.textPrimary : theme.textSecondary,
                       transition: 'background 0.14s ease, color 0.14s ease',
                     }}
                   >
@@ -800,19 +858,52 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
               >
                 {loadingArchiveWindow && (
                   <div
+                    role="status"
+                    aria-label="Loading historical messages"
                     style={{
-                      fontSize: 11.5,
-                      color: '#d4d4d4',
-                      padding: '8px 12px',
-                      borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
-                      background: 'rgba(255, 255, 255, 0.03)',
+                      padding: '10px 12px',
+                      borderBottom: `1px solid ${theme.popoverBorder}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
                     }}
                   >
-                    Loading historical messages…
+                    <div className="iw-shimmer" style={{ width: '42%', height: 9, borderRadius: 999 }} />
+                    <div className="iw-shimmer" style={{ width: '78%', height: 11, borderRadius: 6 }} />
                   </div>
                 )}
 
             {results.length === 0 ? (
+              isSearchingServer ? (
+                <div
+                  role="status"
+                  aria-label="Searching chat history"
+                  style={{
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  {[0, 1, 2].map((row) => (
+                    <div
+                      key={row}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        padding: '4px 2px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                        <div className="iw-shimmer" style={{ width: row === 1 ? 62 : 76, height: 9, borderRadius: 999 }} />
+                        <div className="iw-shimmer" style={{ width: 48, height: 8, borderRadius: 999 }} />
+                      </div>
+                      <div className="iw-shimmer" style={{ width: row === 0 ? '88%' : row === 1 ? '72%' : '81%', height: 11, borderRadius: 6 }} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
               <div
                 style={{
                   padding: '18px 14px',
@@ -821,25 +912,23 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   flexDirection: 'column',
                   alignItems: 'center',
                   gap: 8,
-                  color: 'rgba(255, 247, 237, 0.65)',
+                  color: theme.textMuted,
                   fontSize: 12.5,
                 }}
               >
                 <span>
-                  {isSearchingServer
-                    ? 'Searching indexed chat history…'
-                    : query.trim()
-                      ? `No matches for "${query.trim()}"${filter !== 'all' ? ` in ${filter}` : ''}.`
-                      : `No ${filter} found in this chat yet.`}
+                  {query.trim()
+                    ? `No matches for "${query.trim()}"${filter !== 'all' ? ` in ${filter}` : ''}.`
+                    : `No ${filter} found in this chat yet.`}
                 </span>
                 {filter !== 'all' && query.trim() && (
                   <button
                     type="button"
                     onClick={() => onFilterChange('all')}
                     style={{
-                      background: 'rgba(251, 52, 1, 0.18)',
-                      border: '1px solid rgba(251, 52, 1, 0.45)',
-                      color: '#ffddd1',
+                      background: theme.accentSoftBg,
+                      border: `1px solid ${theme.accentBorder}`,
+                      color: theme.accent,
                       borderRadius: 999,
                       padding: '5px 12px',
                       fontSize: 11.5,
@@ -851,6 +940,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                   </button>
                 )}
               </div>
+              )
             ) : (
               results.map((item, idx) => {
                 const isSelected = idx === activeIndex;
@@ -973,7 +1063,7 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                         style={{
                           fontSize: 12.5,
                           fontWeight: 600,
-                          color: '#fff7ed',
+                          color: theme.textPrimary,
                           lineHeight: 1.35,
                         }}
                       >
@@ -987,8 +1077,8 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
                         fontSize: 12.5,
                         lineHeight: 1.45,
                         color: item.receiptSummary
-                          ? 'rgba(255, 247, 237, 0.78)'
-                          : 'rgba(255, 247, 237, 0.92)',
+                          ? theme.textSecondary
+                          : theme.textPrimary,
                         wordBreak: 'break-word',
                       }}
                     >

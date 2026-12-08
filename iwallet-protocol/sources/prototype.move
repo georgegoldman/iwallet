@@ -59,6 +59,22 @@ public struct CoinPolicyUpdatedEvent has copy, drop {
     expiration_ms: u64,
 }
 
+public struct TrustedRecipientKey has copy, drop, store {
+    recipient: address,
+}
+
+public struct TrustedRecipientEntry has store, drop {
+    /// Optional per-recipient expiration timestamp in ms (`0` = inherits master policy expiration).
+    expiration_ms: u64,
+}
+
+public struct TrustedRecipientUpdatedEvent has copy, drop {
+    identity_id: address,
+    recipient: address,
+    trusted: bool,
+    expiration_ms: u64,
+}
+
 public struct IdentityCreated has copy, drop {
     id: address,
     msg: String,
@@ -301,42 +317,50 @@ public fun withdraw_with_proof_v2<T>(
     ctx: &mut TxContext,
 ): coin::Coin<T> {
 
-    // Verify an active un-revoked master policy exists and check recipient allow-list.
+    // Verify an active un-revoked master policy exists and check recipient allow-list / V8 trusted bypass.
     assert!(option::is_some(&identity.active_policy), EPolicyExpired);
     let now_ms = sui::clock::timestamp_ms(clock);
     let coin_key = canonical_coin_key<T>();
+    let is_trusted = is_trusted_recipient_internal(identity, recipient, now_ms);
     let has_coin_policy = {
         let policy_ref = option::borrow(&identity.active_policy);
         assert!(!policy_ref.revoked, EPolicyExpired);
-        assert!(
-            std::vector::is_empty(&policy_ref.allow_recipients) ||
-            std::vector::contains(&policy_ref.allow_recipients, &recipient),
-            EInvalidProtocolScope
-        );
-        dynamic_field::exists<CoinPolicyKey>(&identity.id, CoinPolicyKey { coin_type: coin_key })
+        if (is_trusted) {
+            assert!(now_ms <= policy_ref.expiration_ms, EPolicyExpired);
+            false
+        } else {
+            assert!(
+                std::vector::is_empty(&policy_ref.allow_recipients) ||
+                std::vector::contains(&policy_ref.allow_recipients, &recipient),
+                EInvalidProtocolScope
+            );
+            dynamic_field::exists<CoinPolicyKey>(&identity.id, CoinPolicyKey { coin_type: coin_key })
+        }
     };
 
-    if (has_coin_policy) {
-        let coin_policy = dynamic_field::borrow_mut<CoinPolicyKey, CoinPolicyCap>(
-            &mut identity.id,
-            CoinPolicyKey { coin_type: coin_key }
-        );
-        assert!(now_ms <= coin_policy.expiration_ms, EPolicyExpired);
-        assert!(
-            coin_policy.amount_spent <= coin_policy.budget_cap &&
-            amount <= coin_policy.budget_cap - coin_policy.amount_spent,
-            EBudgetExceeded
-        );
-        coin_policy.amount_spent = coin_policy.amount_spent + amount;
-    } else {
-        let policy = option::borrow_mut(&mut identity.active_policy);
-        assert!(now_ms <= policy.expiration_ms, EPolicyExpired);
-        assert!(
-            policy.amount_spent <= policy.budget_cap &&
-            amount <= policy.budget_cap - policy.amount_spent,
-            EBudgetExceeded
-        );
-        policy.amount_spent = policy.amount_spent + amount;
+    if (!is_trusted) {
+        if (has_coin_policy) {
+            let coin_policy = dynamic_field::borrow_mut<CoinPolicyKey, CoinPolicyCap>(
+                &mut identity.id,
+                CoinPolicyKey { coin_type: coin_key }
+            );
+            assert!(now_ms <= coin_policy.expiration_ms, EPolicyExpired);
+            assert!(
+                coin_policy.amount_spent <= coin_policy.budget_cap &&
+                amount <= coin_policy.budget_cap - coin_policy.amount_spent,
+                EBudgetExceeded
+            );
+            coin_policy.amount_spent = coin_policy.amount_spent + amount;
+        } else {
+            let policy = option::borrow_mut(&mut identity.active_policy);
+            assert!(now_ms <= policy.expiration_ms, EPolicyExpired);
+            assert!(
+                policy.amount_spent <= policy.budget_cap &&
+                amount <= policy.budget_cap - policy.amount_spent,
+                EBudgetExceeded
+            );
+            policy.amount_spent = policy.amount_spent + amount;
+        };
     };
 
     assert!(!identity.used_nonces.contains(nonce), ENonceAlreadyUsed);
@@ -688,12 +712,14 @@ public fun withdraw_object_with_proof_v7<T: key + store>(
     assert!(option::is_some(&identity.active_policy), EPolicyExpired);
     let now_ms = sui::clock::timestamp_ms(clock);
     let vault_addr = identity.id.uid_to_address();
+    let is_trusted = is_trusted_recipient_internal(identity, recipient, now_ms);
     {
         let policy_ref = option::borrow(&identity.active_policy);
         assert!(!policy_ref.revoked, EPolicyExpired);
         assert!(now_ms <= policy_ref.expiration_ms, EPolicyExpired);
         assert!(
             recipient == vault_addr ||
+            is_trusted ||
             std::vector::is_empty(&policy_ref.allow_recipients) ||
             std::vector::contains(&policy_ref.allow_recipients, &recipient),
             EInvalidProtocolScope
@@ -766,4 +792,171 @@ public fun transfer_object_with_proof_v7<T: key + store>(
         clock,
     );
     transfer::public_transfer(obj, recipient);
+}
+
+// ── V8: Per-Vault Trusted Recipient Allowlist (Cap-Exempt / Zero-Passkey Autonomous Transfers) ──
+
+fun is_trusted_recipient_internal(
+    identity: &IIdentityV2,
+    recipient: address,
+    now_ms: u64,
+): bool {
+    let key = TrustedRecipientKey { recipient };
+    if (!dynamic_field::exists<TrustedRecipientKey>(&identity.id, key)) {
+        return false
+    };
+    let entry = dynamic_field::borrow<TrustedRecipientKey, TrustedRecipientEntry>(&identity.id, key);
+    entry.expiration_ms == 0 || now_ms <= entry.expiration_ms
+}
+
+fun upsert_trusted_recipient_internal(
+    identity: &mut IIdentityV2,
+    recipient: address,
+    expiration_ms: u64,
+) {
+    assert!(recipient != @0x0, EInvalidProtocolScope);
+    let key = TrustedRecipientKey { recipient };
+    let entry = TrustedRecipientEntry { expiration_ms };
+    if (dynamic_field::exists<TrustedRecipientKey>(&identity.id, key)) {
+        let existing = dynamic_field::borrow_mut<TrustedRecipientKey, TrustedRecipientEntry>(
+            &mut identity.id,
+            key
+        );
+        *existing = entry;
+    } else {
+        dynamic_field::add(&mut identity.id, key, entry);
+    };
+    event::emit(TrustedRecipientUpdatedEvent {
+        identity_id: identity.id.uid_to_address(),
+        recipient,
+        trusted: true,
+        expiration_ms,
+    });
+}
+
+/// Checks whether `recipient` is currently on this vault's V8 cap-exempt trusted allowlist.
+public fun is_trusted_recipient_v8(
+    identity: &IIdentityV2,
+    recipient: address,
+    clock: &sui::clock::Clock,
+): bool {
+    is_trusted_recipient_internal(identity, recipient, sui::clock::timestamp_ms(clock))
+}
+
+/// Adds or updates a cap-exempt trusted recipient on `IIdentityV2` (Passkey owner only).
+/// Transfers to trusted recipients still require a valid BN254 Groth16 ZK proof bound to
+/// `(nonce, amount, recipient)` and an active un-revoked master policy, but bypass the agent
+/// spending budget cap without requiring per-transfer Passkey validation.
+public fun add_trusted_recipient_v8(
+    identity: &mut IIdentityV2,
+    recipient: address,
+    expiration_ms: u64,
+    ctx: &TxContext,
+) {
+    assert!(ctx.sender() == identity.owner, ENotOwner);
+    upsert_trusted_recipient_internal(identity, recipient, expiration_ms);
+}
+
+/// Removes a recipient from `IIdentityV2`'s V8 cap-exempt trusted allowlist (Passkey owner only).
+public fun remove_trusted_recipient_v8(
+    identity: &mut IIdentityV2,
+    recipient: address,
+    ctx: &TxContext,
+) {
+    assert!(ctx.sender() == identity.owner, ENotOwner);
+    let key = TrustedRecipientKey { recipient };
+    if (dynamic_field::exists<TrustedRecipientKey>(&identity.id, key)) {
+        let _ = dynamic_field::remove<TrustedRecipientKey, TrustedRecipientEntry>(&mut identity.id, key);
+    };
+    event::emit(TrustedRecipientUpdatedEvent {
+        identity_id: identity.id.uid_to_address(),
+        recipient,
+        trusted: false,
+        expiration_ms: 0,
+    });
+}
+
+/// Batch-adds multiple cap-exempt trusted recipients in a single Passkey-signed call (Passkey owner only).
+public fun set_trusted_recipients_v8(
+    identity: &mut IIdentityV2,
+    recipients: vector<address>,
+    expiration_ms: u64,
+    ctx: &TxContext,
+) {
+    assert!(ctx.sender() == identity.owner, ENotOwner);
+    let len = vector::length(&recipients);
+    let mut i = 0;
+    while (i < len) {
+        let addr = *vector::borrow(&recipients, i);
+        if (addr != @0x0) {
+            upsert_trusted_recipient_internal(identity, addr, expiration_ms);
+        };
+        i = i + 1;
+    };
+}
+
+/// Creates a new non-custodial `IIdentityV2` for `owner` with initial policy + optional
+/// default-seeded cap-exempt `trusted_recipients` (each removable anytime by `owner`).
+public fun create_iidentity_for_owner_v8(
+    name: String,
+    owner: address,
+    identity_hash: vector<u8>,
+    vk_bytes: vector<u8>,
+    budget_cap: u64,
+    allow_recipients: vector<address>,
+    trusted_recipients: vector<address>,
+    expiration_ms: u64,
+    ctx: &mut TxContext,
+): address {
+    assert!(owner != @0x0 && owner != ctx.sender(), ENotOwner);
+    let pvk = groth16::prepare_verifying_key(&groth16::bn254(), &vk_bytes);
+
+    let id_uid = object::new(ctx);
+    let addr = id_uid.uid_to_address();
+
+    let policy = AgentPolicy {
+        budget_cap,
+        amount_spent: 0,
+        daily_limit: budget_cap,
+        spent_today: 0,
+        last_reset_timestamp: 0,
+        allow_recipients,
+        expiration_ms,
+        revoked: false,
+    };
+
+    let mut identity = IIdentityV2 {
+        id: id_uid,
+        name,
+        owner,
+        identity_hash,
+        pvk,
+        used_nonces: table::new<vector<u8>, bool>(ctx),
+        staged_balances: bag::new(ctx),
+        active_policy: option::some(policy),
+        prev_identity: @0x0,
+    };
+
+    let tlen = vector::length(&trusted_recipients);
+    let mut i = 0;
+    while (i < tlen) {
+        let taddr = *vector::borrow(&trusted_recipients, i);
+        if (taddr != @0x0) {
+            upsert_trusted_recipient_internal(&mut identity, taddr, 0);
+        };
+        i = i + 1;
+    };
+
+    event::emit(IdentityCreated {
+        id: addr,
+        msg: b"identity created for owner".to_string(),
+    });
+    event::emit(PolicyUpdatedEvent {
+        identity_id: addr,
+        budget_cap,
+        expiration_ms,
+    });
+
+    transfer::share_object(identity);
+    addr
 }

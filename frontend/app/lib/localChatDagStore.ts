@@ -530,6 +530,7 @@ export interface LocalChatDagDriver {
   putSearchDocs(docs: LocalChatSearchDocument[]): Promise<void>;
   getSyncMeta(roomKey: string): Promise<LocalChatSyncMeta | null>;
   putSyncMeta(meta: LocalChatSyncMeta): Promise<void>;
+  deleteRoom(roomKey: string): Promise<void>;
 }
 
 /**
@@ -625,6 +626,22 @@ export class InMemoryChatDagDriver implements LocalChatDagDriver {
       headNodeIds: [...meta.headNodeIds],
       syncedSegmentIds: [...meta.syncedSegmentIds],
     });
+  }
+
+  async deleteRoom(roomKey: string): Promise<void> {
+    for (const [k, v] of this.nodes.entries()) {
+      if (v.roomKey === roomKey) this.nodes.delete(k);
+    }
+    for (const [k, v] of this.edges.entries()) {
+      if (v.roomKey === roomKey) this.edges.delete(k);
+    }
+    for (const [k, v] of this.jobs.entries()) {
+      if (v.roomKey === roomKey) this.jobs.delete(k);
+    }
+    for (const [k, v] of this.searchDocs.entries()) {
+      if (v.roomKey === roomKey) this.searchDocs.delete(k);
+    }
+    this.meta.delete(roomKey);
   }
 }
 
@@ -817,6 +834,42 @@ class IndexedDbChatDagDriver implements LocalChatDagDriver {
     } catch {
       this.useFallback = true;
       await this.fallback.putSyncMeta(meta);
+    }
+  }
+
+  async deleteRoom(roomKey: string): Promise<void> {
+    if (this.useFallback) return this.fallback.deleteRoom(roomKey);
+    try {
+      const db = await this.openDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(
+          [STORE_NODES, STORE_EDGES, STORE_QUEUE, STORE_SEARCH, STORE_META],
+          'readwrite'
+        );
+        const deleteIndexedStore = (storeName: string) => {
+          const store = tx.objectStore(storeName);
+          const idx = store.index('by_room');
+          const req = idx.openKeyCursor(IDBKeyRange.only(roomKey));
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              store.delete(cursor.primaryKey);
+              cursor.continue();
+            }
+          };
+        };
+        deleteIndexedStore(STORE_NODES);
+        deleteIndexedStore(STORE_EDGES);
+        deleteIndexedStore(STORE_QUEUE);
+        deleteIndexedStore(STORE_SEARCH);
+        tx.objectStore(STORE_META).delete(roomKey);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('deleteRoom aborted'));
+      });
+    } catch {
+      this.useFallback = true;
+      await this.fallback.deleteRoom(roomKey);
     }
   }
 }
@@ -1987,6 +2040,18 @@ export class LocalChatDagEngine {
       searchDocs: sortDagNodesDeterministic(searchDocs).map((d) => stripPk(d)),
       syncMeta,
     };
+  }
+
+  /**
+   * Permanently deletes a single conversation thread's local DAG room (nodes, edges, jobs,
+   * search index, and sync metadata) without touching any other thread or shared account memory.
+   */
+  async deleteRoom(roomKey: string): Promise<void> {
+    const cleanRoom = roomKey.trim().toLowerCase();
+    if (!cleanRoom) return;
+    await this.withRoomLock(cleanRoom, async () => {
+      await this.driver.deleteRoom(cleanRoom);
+    });
   }
 }
 

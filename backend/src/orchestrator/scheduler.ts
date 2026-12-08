@@ -116,7 +116,7 @@ const SINGLE_READ_FAST_LANE_MAP: Partial<Record<TurnDomain, { specialist: AgentI
 };
 
 const MUTATING_OR_COMPOUND_HINT_RE =
-  /\b(?:and\s+then|then\s+|after\s+that|remember|forget|send|transfer|swap|buy|sell|launch|deploy|mint|limit\s+order|market\s+order|(?:place|submit|create)\s+(?:a\s+)?(?:limit|market)?\s*order|cancel|deposit|withdraw|stage|allowlist|policy|confirm|close\s+tunnel|graduate)\b/i;
+  /\b(?:and\s+then|then\s+|after\s+that|remember|forget|send|transfer|pay|bulk|payroll|payout|batch|split|swap|buy|sell|launch|deploy|mint|limit\s+order|market\s+order|(?:place|submit|create)\s+(?:a\s+)?(?:limit|market)?\s*order|cancel|deposit|withdraw|stage|allowlist|policy|confirm|close\s+tunnel|graduate)\b/i;
 
 const DIRECT_COMMIT_COMPOUND_OR_ALIAS_RE =
   /\b(?:and\b|then\b|after\b|also\b|remember\b|forget\b|if\b|when\b|plus\b|before\b|while\b|or\b|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|slush|personal\s+wallet|external\s+wallet|contact|alias|passkey|direct\s+send|limit\s+order|all\b|max\b|everything|entire|worth\s+of|quote|estimate|simulate|how\s+much|what(?:'s|\s+is)|should\s+i|can\s+i|check|show)\b|[$€£₦¥₹]/i;
@@ -323,6 +323,7 @@ export interface SchedulerRunInput {
   selectedNftArtwork?: any;
   blackboard: OrchestratorBlackboard;
   policyMaxAmount?: number | null;
+  trustedRecipients?: string[];
   onProgress?: (event: any) => void;
   onMemoryAdvance?: (nextState: any) => void;
   onTaskStatus?: (task: PlannedTaskSpec, status: string, result?: TaskResult) => void;
@@ -705,6 +706,7 @@ export class OrchestratorScheduler {
               userUtterance: input.request,
               blackboard: input.blackboard,
               policyMaxAmount: input.policyMaxAmount,
+              trustedRecipients: input.trustedRecipients,
             });
             if (guard.action !== 'allow') {
               blockedGuard = {
@@ -990,6 +992,7 @@ export class OrchestratorScheduler {
         userUtterance: input.request,
         blackboard: input.blackboard,
         policyMaxAmount: input.policyMaxAmount,
+        trustedRecipients: input.trustedRecipients,
       });
 
       if (guard.action === 'reject') {

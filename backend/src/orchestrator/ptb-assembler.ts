@@ -28,13 +28,17 @@ import {
   assembleIWalletZkWithdrawalWithClientProof,
   attachIWalletTraceLink,
   buildIWalletZkWithdrawalInTx,
+  checkLoopbackMachineSignerKey,
   computeObjectIdTagV7,
+  createZkWithdrawalPrefetchContext,
   getAgentCustodyMode,
   prepareIWalletZkWithdrawalIntent,
+  prewarmZkWithdrawalPrefetchContext,
   requestProofFromLoopbackMachineSigner,
   resolveIWalletAgent,
   tryAppendVaultGasReimbursementToTx,
   withVaultMutationLock,
+  type ZkWithdrawalPrefetchContext,
 } from '../iwallet_zk.js';
 import {
   createSignedZkBundleToken,
@@ -278,6 +282,7 @@ export interface AssembleAtomicPtbResult {
   withdrawnCount: number;
   unstagedCoinTypes: string[];
   reservedSuiMist: bigint;
+  vaultSuiBalanceMist?: bigint;
   deferredSuiUnstage?: {
     identityId: string;
     coinType: string;
@@ -990,6 +995,34 @@ export async function assembleAtomicPtb(
   let withdrawnCount = 0;
   let reservedSuiMist = 0n;
 
+  // Shared per-bundle RPC snapshot so N-leg bundles (e.g. bulk payouts) fetch vault portfolio,
+  // staged Bag entries, coin policies, and V8 trusted-recipient flags in 1 parallel wave instead of N serial loops.
+  const usingRealWithdrawalAssembly =
+    !deps.assembleWithClientProof && !deps.buildServerWithdrawal;
+  const execPrefetch: ZkWithdrawalPrefetchContext | undefined = usingRealWithdrawalAssembly
+    ? createZkWithdrawalPrefetchContext()
+    : undefined;
+  if (execPrefetch) {
+    const assetsToWarm: string[] = [];
+    const recipientsToWarm: string[] = [];
+    for (const leg of params.legs) {
+      if (leg.kind === 'transfer') {
+        if (leg.asset) assetsToWarm.push(leg.asset);
+        if (leg.recipientAddress) recipientsToWarm.push(leg.recipientAddress);
+      } else if (leg.kind === 'autopilot_session_boot') {
+        if (leg.asset) assetsToWarm.push(leg.asset);
+      } else if (leg.kind === 'prediction_buy_shares') {
+        assetsToWarm.push('SUI');
+        if (leg.marketId) recipientsToWarm.push(leg.marketId);
+      }
+    }
+    await prewarmZkWithdrawalPrefetchContext(execPrefetch, {
+      agentName: agentName || undefined,
+      assets: assetsToWarm,
+      recipients: recipientsToWarm,
+    }).catch(() => {});
+  }
+
   const withdrawLeg = async (
     legIndex: number,
     req: {
@@ -1014,6 +1047,7 @@ export async function assembleAtomicPtb(
           autoAllowlist: req.autoAllowlist,
           skipStaging,
           deferUnstage: true,
+          ...(execPrefetch ? { prefetchedContext: execPrefetch } : {}),
           nonceHex: clientProof.nonceHex,
           proofBytesHex: clientProof.proofBytesHex,
           publicInputsBytesHex: clientProof.publicInputsBytesHex,
@@ -1027,6 +1061,7 @@ export async function assembleAtomicPtb(
           autoAllowlist: req.autoAllowlist,
           skipStaging,
           deferUnstage: true,
+          ...(execPrefetch ? { prefetchedContext: execPrefetch } : {}),
         });
 
     withdrawnCount += 1;
@@ -1363,6 +1398,11 @@ export async function assembleAtomicPtb(
     );
   }
 
+  const vaultSuiBalanceMist =
+    execPrefetch?.portfolio?.sui?.balanceMist !== undefined
+      ? BigInt(execPrefetch.portfolio.sui.balanceMist || '0')
+      : undefined;
+
   return {
     identityId,
     agentName,
@@ -1370,6 +1410,7 @@ export async function assembleAtomicPtb(
     withdrawnCount,
     unstagedCoinTypes,
     reservedSuiMist,
+    ...(vaultSuiBalanceMist !== undefined ? { vaultSuiBalanceMist } : {}),
     ...(deferredSuiUnstage ? { deferredSuiUnstage } : {}),
     ptbCommandCount,
     ptbMaxCommands: MAX_SUI_PTB_COMMANDS,
@@ -1425,7 +1466,34 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
   if (!effectiveClientProofs && custodyMode === 'user-machine') {
     const proofRequests: PendingZkBundleProofRequest[] = [];
     const loopbackProofs: PtbClientLegProof[] = [];
-    let allProvenViaLoopback = true;
+    // Probe loopback signer ONCE up front when not mocked, and pre-warm shared on-chain
+    // portfolio/policy/trusted-recipient data in parallel so N-leg prepare stays fast.
+    let allProvenViaLoopback = deps.tryLoopbackProof
+      ? true
+      : await checkLoopbackMachineSignerKey(agent.identity_hash_hex);
+    const prepPrefetch: ZkWithdrawalPrefetchContext | undefined = !deps.prepareWithdrawalIntent
+      ? createZkWithdrawalPrefetchContext(agent)
+      : undefined;
+    if (prepPrefetch) {
+      const assetsToWarm: string[] = [];
+      const recipientsToWarm: string[] = [];
+      for (const leg of params.legs) {
+        if (leg.kind === 'transfer') {
+          if (leg.asset) assetsToWarm.push(leg.asset);
+          if (leg.recipientAddress) recipientsToWarm.push(leg.recipientAddress);
+        } else if (leg.kind === 'autopilot_session_boot') {
+          if (leg.asset) assetsToWarm.push(leg.asset);
+        } else if (leg.kind === 'prediction_buy_shares') {
+          assetsToWarm.push('SUI');
+          if (leg.marketId) recipientsToWarm.push(leg.marketId);
+        }
+      }
+      await prewarmZkWithdrawalPrefetchContext(prepPrefetch, {
+        agentName: agent.name,
+        assets: assetsToWarm,
+        recipients: recipientsToWarm,
+      }).catch(() => {});
+    }
 
     for (let i = 0; i < params.legs.length; i += 1) {
       const leg = params.legs[i]!;
@@ -1581,6 +1649,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         recipientAddress: withdrawalReq.recipientAddress,
         recipientSuinsName: withdrawalReq.recipientSuinsName,
         autoAllowlist: withdrawalReq.autoAllowlist,
+        ...(prepPrefetch ? { prefetchedContext: prepPrefetch } : {}),
       });
 
       const reqItem: PendingZkBundleProofRequest = {
@@ -1703,6 +1772,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
     });
 
     let gasBudgetMist: bigint | undefined;
+    let gasSimAlreadyVerifiedTx = false;
     if (shouldReimburseVaultGas) {
       const reimb = await tryAppendVaultGasReimbursementToTx(tx, {
         agentName: agent.name,
@@ -1711,12 +1781,18 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         reservedSuiMist: assembled.reservedSuiMist,
         alreadyStagedSuiInTx: Boolean(assembled.deferredSuiUnstage),
         stagedSuiBagKey: assembled.deferredSuiUnstage?.bagKey,
+        ...(assembled.vaultSuiBalanceMist !== undefined
+          ? { vaultSuiBalanceMist: assembled.vaultSuiBalanceMist }
+          : {}),
       });
       gasBudgetMist = reimb.recommendedBudgetMist;
+      if (reimb.estimatedGasMist > 0n && reimb.reimbursedMist === 0n && !assembled.deferredSuiUnstage) {
+        gasSimAlreadyVerifiedTx = true;
+      }
     }
 
-    let dryRunChecked = false;
-    if (params.dryRunBeforeExecute) {
+    let dryRunChecked = gasSimAlreadyVerifiedTx;
+    if (params.dryRunBeforeExecute && !gasSimAlreadyVerifiedTx) {
       const sim = await dryRunAtomicPtb(tx, gasStationAddress, deps);
       dryRunChecked = true;
       if (!sim.ok) {

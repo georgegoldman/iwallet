@@ -188,10 +188,31 @@ export async function upsertAgentFactInDb(
     throw new Error(`upsertAgentFactInDb: ${error.message}`);
   }
   const mapped = mapFactRow(data as Record<string, any>);
+  invalidateFactsCacheForScope(agentId, userKey);
   console.log(
     `💾 [Memory SQL Fact] scope=${scope.agentLabel || agentId.slice(0, 10)}(${agentId.slice(0, 10)} => ${userKey.slice(0, 12)}) | ${mapped.factKey} = ${mapped.factValue} (${mapped.source})`
   );
   return mapped;
+}
+
+const FACTS_CACHE_TTL_MS = 20_000;
+const factsCacheByScope = new Map<string, { facts: AgentUserFact[]; expiresAt: number }>();
+
+function isFactsCacheEnabled(): boolean {
+  return (
+    !process.env.NODE_TEST_CONTEXT &&
+    !process.argv.some((a) => a === '--test' || a.endsWith('.spec.ts') || a.endsWith('.test.ts'))
+  );
+}
+
+function invalidateFactsCacheForScope(agentId: string, userKey?: string): void {
+  if (!userKey) {
+    for (const k of factsCacheByScope.keys()) {
+      if (k.startsWith(`${agentId}::`)) factsCacheByScope.delete(k);
+    }
+    return;
+  }
+  factsCacheByScope.delete(`${agentId}::${userKey}`);
 }
 
 export async function listAgentFactsFromDb(
@@ -199,6 +220,17 @@ export async function listAgentFactsFromDb(
   opts: { category?: FactCategory; limit?: number; pinnedOnly?: boolean } = {}
 ): Promise<AgentUserFact[]> {
   const { agentId, userKey } = assertValidScope(scope);
+  const limit = Math.min(100, Math.max(1, opts.limit ?? 40));
+  const isUnfiltered = !opts.category && !opts.pinnedOnly;
+  const cacheKey = `${agentId}::${userKey}`;
+
+  if (isUnfiltered && isFactsCacheEnabled()) {
+    const cached = factsCacheByScope.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.facts.slice(0, limit);
+    }
+  }
+
   let q = sb
     .from('agent_user_facts')
     .select('*')
@@ -212,11 +244,11 @@ export async function listAgentFactsFromDb(
     q = q.eq('pinned', true);
   }
 
-  const limit = Math.min(100, Math.max(1, opts.limit ?? 40));
+  const fetchLimit = isUnfiltered && isFactsCacheEnabled() ? Math.max(limit, 40) : limit;
   const { data, error } = await q
     .order('importance', { ascending: false })
     .order('updated_at', { ascending: false })
-    .limit(limit);
+    .limit(fetchLimit);
 
   if (error) {
     if (isMissingMemorySchemaError(error.message)) {
@@ -225,7 +257,15 @@ export async function listAgentFactsFromDb(
     }
     throw new Error(`listAgentFactsFromDb: ${error.message}`);
   }
-  return ((data as Record<string, any>[]) || []).map(mapFactRow);
+  const rows = ((data as Record<string, any>[]) || []).map(mapFactRow);
+  if (isUnfiltered && isFactsCacheEnabled()) {
+    if (factsCacheByScope.size > 128) factsCacheByScope.clear();
+    factsCacheByScope.set(cacheKey, {
+      facts: rows,
+      expiresAt: Date.now() + FACTS_CACHE_TTL_MS,
+    });
+  }
+  return rows.slice(0, limit);
 }
 
 export async function searchAgentFactsKeywordFromDb(
@@ -243,6 +283,22 @@ export async function searchAgentFactsKeywordFromDb(
 
   if (terms.length === 0) {
     return listAgentFactsFromDb(scope, { limit });
+  }
+
+  // When the complete per-scope fact table (< 40 rows) is already cached in RAM,
+  // filter in-memory in <0.1ms instead of burning a redundant ~350ms Supabase query per turn.
+  if (isFactsCacheEnabled()) {
+    const cached = factsCacheByScope.get(`${agentId}::${userKey}`);
+    if (cached && cached.expiresAt > Date.now() && cached.facts.length < 40) {
+      return cached.facts
+        .filter((f) => {
+          const k = f.factKey.toLowerCase();
+          const v = f.factValue.toLowerCase();
+          const c = String(f.category || '').toLowerCase();
+          return terms.some((t) => k.includes(t) || v.includes(t) || c.includes(t));
+        })
+        .slice(0, Math.min(50, Math.max(1, limit)));
+    }
   }
 
   const orClauses: string[] = [];
@@ -299,6 +355,7 @@ export async function deleteAgentFactFromDb(
     if (isMissingMemorySchemaError(error.message)) return 0;
     throw new Error(`deleteAgentFactFromDb: ${error.message}`);
   }
+  invalidateFactsCacheForScope(agentId, userKey);
   return Array.isArray(data) ? data.length : 0;
 }
 
@@ -542,6 +599,8 @@ export async function purgeAgentMemoriesInDb(params: {
     throw new Error(`purgeAgentMemoriesInDb semantic: ${sRes.error.message}`);
   }
 
+  invalidateFactsCacheForScope(agentId, cleanUserKey || undefined);
+
   return {
     deletedFacts: Array.isArray(fRes.data) ? fRes.data.length : 0,
     deletedSemantic: Array.isArray(sRes.data) ? sRes.data.length : 0,
@@ -568,6 +627,8 @@ export async function bindUnassignedMemoriesToOnboardedAgent(params: {
   ];
 
   for (const oldAgent of candidateOldAgents) {
+    invalidateFactsCacheForScope(oldAgent);
+    invalidateFactsCacheForScope(agentId, ownerAddr);
     await sb
       .from('agent_user_facts')
       .update({

@@ -519,6 +519,7 @@ export async function getRecentAssetTransfers(
 
 export type VaultTransactionProtocol =
   | 'iwallet'
+  | 'payroll'
   | 'deepbook'
   | 'memcoin'
   | 'suins'
@@ -981,6 +982,40 @@ export interface IWalletUserAgentRecord {
   created_at: string;
 }
 
+const LATEST_AGENT_CACHE_TTL_MS = 15_000;
+const latestAgentCache = new Map<
+  string,
+  { value: IWalletUserAgentRecord | undefined; expiresAt: number }
+>();
+const latestAgentInFlight = new Map<string, Promise<IWalletUserAgentRecord | undefined>>();
+
+function isLatestAgentCacheEnabled(): boolean {
+  return (
+    !process.env.NODE_TEST_CONTEXT &&
+    !process.argv.some((a) => a === '--test' || a.endsWith('.spec.ts') || a.endsWith('.test.ts'))
+  );
+}
+
+export function invalidateLatestIWalletAgentCache(keys?: Array<string | null | undefined>): void {
+  if (!keys || keys.length === 0) {
+    latestAgentCache.clear();
+    return;
+  }
+  const normalized = new Set(keys.map((k) => (k || '').trim().toLowerCase()).filter(Boolean));
+  for (const [k, entry] of latestAgentCache.entries()) {
+    const val = entry.value;
+    if (
+      normalized.has(k) ||
+      (val?.user_address && normalized.has(val.user_address.toLowerCase())) ||
+      (val?.identity_id && normalized.has(val.identity_id.toLowerCase())) ||
+      (val?.authorized_gmail && normalized.has(val.authorized_gmail.toLowerCase())) ||
+      (val?.suins_name && normalized.has(val.suins_name.toLowerCase()))
+    ) {
+      latestAgentCache.delete(k);
+    }
+  }
+}
+
 export async function saveIWalletUserAgentToDb(params: {
   userAddress: string;
   agentName: string;
@@ -1036,6 +1071,12 @@ export async function saveIWalletUserAgentToDb(params: {
     },
     { overwrite }
   );
+  invalidateLatestIWalletAgentCache([
+    params.userAddress,
+    params.identityId,
+    params.authorizedGmail,
+    params.suinsName,
+  ]);
 }
 
 export async function getIWalletAgentsForUser(userOrGmail: string): Promise<IWalletUserAgentRecord[]> {
@@ -1056,16 +1097,46 @@ export async function getLatestIWalletAgentForUser(
 ): Promise<IWalletUserAgentRecord | undefined> {
   if (!userOrGmail || !userOrGmail.trim()) return undefined;
   const q = userOrGmail.trim().toLowerCase();
-  const rows = must(
-    await sb
-      .from('iwallet_user_agents')
-      .select('*')
-      .or(['user_address', 'identity_id', 'authorized_gmail'].map((c) => ciEq(c, q)).join(','))
-      .order('id', { ascending: false })
-      .limit(1),
-    'getLatestIWalletAgentForUser'
-  ) as IWalletUserAgentRecord[] | null;
-  return rows?.[0];
+  if (isLatestAgentCacheEnabled()) {
+    const cached = latestAgentCache.get(q);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    const inflight = latestAgentInFlight.get(q);
+    if (inflight) return inflight;
+  }
+
+  const work = (async () => {
+    const rows = must(
+      await sb
+        .from('iwallet_user_agents')
+        .select('*')
+        .or(['user_address', 'identity_id', 'authorized_gmail'].map((c) => ciEq(c, q)).join(','))
+        .order('id', { ascending: false })
+        .limit(1),
+      'getLatestIWalletAgentForUser'
+    ) as IWalletUserAgentRecord[] | null;
+    const hit = rows?.[0];
+    if (isLatestAgentCacheEnabled()) {
+      if (latestAgentCache.size > 256) latestAgentCache.clear();
+      const entry = { value: hit, expiresAt: Date.now() + LATEST_AGENT_CACHE_TTL_MS };
+      latestAgentCache.set(q, entry);
+      if (hit?.user_address) latestAgentCache.set(hit.user_address.toLowerCase(), entry);
+      if (hit?.identity_id) latestAgentCache.set(hit.identity_id.toLowerCase(), entry);
+      if (hit?.authorized_gmail) latestAgentCache.set(hit.authorized_gmail.toLowerCase(), entry);
+    }
+    return hit;
+  })();
+
+  if (!isLatestAgentCacheEnabled()) return work;
+  latestAgentInFlight.set(q, work);
+  try {
+    return await work;
+  } finally {
+    if (latestAgentInFlight.get(q) === work) {
+      latestAgentInFlight.delete(q);
+    }
+  }
 }
 
 export async function getIWalletAgentByNameOrId(
@@ -1196,6 +1267,7 @@ export async function updateIWalletAgentUsernameInDb(params: {
     await sb.from('iwallet_user_agents').update(patch).ilike('identity_id', likeEscape(idClean)),
     'updateIWalletAgentUsernameInDb'
   );
+  invalidateLatestIWalletAgentCache([idClean, params.suinsName]);
 }
 
 export async function updateIWalletAgentBudgetInDb(params: {
@@ -1211,6 +1283,7 @@ export async function updateIWalletAgentBudgetInDb(params: {
       .ilike('identity_id', likeEscape(idClean)),
     'updateIWalletAgentBudgetInDb'
   );
+  invalidateLatestIWalletAgentCache([idClean]);
 }
 
 export async function updateIWalletAgentIdentityHashInDb(params: {
@@ -1239,6 +1312,7 @@ export async function updateIWalletAgentIdentityHashInDb(params: {
       .ilike('identity_id', likeEscape(idClean)),
     'updateIWalletAgentIdentityHashInDb'
   );
+  invalidateLatestIWalletAgentCache([idClean]);
 }
 
 export async function unlinkDeletedIWalletAgentInDb(params: {
@@ -1276,6 +1350,7 @@ export async function unlinkDeletedIWalletAgentInDb(params: {
       'unlinkDeletedIWalletAgentInDb user_policies by user'
     );
   }
+  invalidateLatestIWalletAgentCache([idClean, params.userAddress]);
 }
 
 // =========================================================

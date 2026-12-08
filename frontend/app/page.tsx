@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import DocLandingView from './doc/DocLandingView';
 import TransactStudioClientLoader from './components/TransactStudioClientLoader';
+import ThemeBootScreen from './components/ThemeBootScreen';
 import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
@@ -30,34 +31,7 @@ export default function RootPage() {
 
   // Prevent flash while hydrating localStorage auth state
   if (authState === 'checking') {
-    return (
-      <div
-        style={{
-          minHeight: '100dvh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: '#0a0a0a',
-        }}
-      >
-        <style>{`
-          @keyframes iwalletSpinOuter {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-          }
-        `}</style>
-        <div
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: '50%',
-            border: '2px solid rgba(251, 52, 1, 0.16)',
-            borderTopColor: '#fb3401',
-            animation: 'iwalletSpinOuter 0.85s linear infinite',
-          }}
-        />
-      </div>
-    );
+    return <ThemeBootScreen />;
   }
 
   // Authenticated users render the Studio directly at `/`

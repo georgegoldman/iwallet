@@ -50,6 +50,8 @@ export function rotateTabSessionId(): string {
 
 export interface StudioSliceState {
   composerDraft: string;
+  activeConversationId: string;
+  sidebarOpen: boolean;
   activeDrawer: PersistedDrawerId;
   marketDrawerView: PersistedMarketView;
   selectedTokenSymbol: string;
@@ -83,6 +85,8 @@ export interface SessionStoreState {
 
 const DEFAULT_STUDIO_SLICE: StudioSliceState = {
   composerDraft: '',
+  activeConversationId: 'main',
+  sidebarOpen: false,
   activeDrawer: 'none',
   marketDrawerView: 'tokens',
   selectedTokenSymbol: '',

@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Transaction } from '@mysten/sui/transactions';
-import RustThreeOrb from './RustThreeOrb';
+import AnonLiveHud from './AnonLiveHud';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
 import { VaultSendAssetsCard } from './VaultSendAssetsCard';
@@ -16,6 +16,7 @@ import {
 } from '../lib/liveTurnReducer';
 import AppUpdateFlashBanner from './AppUpdateFlashBanner';
 import IWalletLogo from './IWalletLogo';
+import ThemeBootScreen from './ThemeBootScreen';
 import SpatialConversationStage, {
   formatTurnClockTime,
   sanitizeAgentDisplayText,
@@ -42,6 +43,31 @@ import {
   getLocalChatDagEngine,
   resolveLocalRoomKey,
 } from '../lib/localChatDagStore';
+import ConversationSidebar from './ConversationSidebar';
+import {
+  getStudioTheme,
+  STUDIO_SLASH_COMMANDS,
+  type StudioSlashCommand,
+  type StudioThemeMode,
+} from '../lib/studioTheme';
+import {
+  DEFAULT_CONVERSATION_TITLE,
+  MAIN_CONVERSATION_ID,
+  buildMessagePreview,
+  createConversationMeta,
+  deriveInstantConversationTitle,
+  isEmptyDraftConversation,
+  loadConversationState,
+  loadThreadComposerDraft,
+  mergeConversationStates,
+  pruneAbandonedEmptyDrafts,
+  requestAiConversationTitle,
+  resolveThreadRoomKey,
+  sanitizeConversationTitle,
+  saveConversationState,
+  saveThreadComposerDraft,
+  type ChatConversationMeta,
+} from '../lib/chatConversations';
 import {
   loadChatDagFromLocalMachineDaemon,
   mirrorChatDagToLocalMachineDaemon,
@@ -63,7 +89,7 @@ import type {
   SelectedNftArtworkClient,
 } from '../lib/dicebearCatalog';
 import FrostedGrainBackdrop from './FrostedGrainBackdrop';
-import { useResetIsolationBoundary } from '../providers';
+import { useResetIsolationBoundary, useStudioTheme } from '../providers';
 import { useSessionStore } from '../lib/sessionStore';
 import {
   useIsolatedAgentPortfolioQuery,
@@ -108,6 +134,7 @@ import {
   executePendingZkBundle,
   executePendingZkIntent,
   executePolicyBudgetUpdate,
+  executeTrustedRecipientUpdate,
   executeZkKeyReset,
   fetchAccountHistory,
   fetchAccountHoldings,
@@ -122,9 +149,11 @@ import {
   OnChainIWalletVerification,
   PendingOwnerSendState,
   PlatformDirectoryUser,
+  PreparedTrustedRecipientUpdate,
   prepareAccountAssetSweep,
   prepareOwnerDirectSend,
   preparePolicyBudgetUpdate,
+  prepareTrustedRecipientUpdate,
   prepareZkKeyReset,
   processGoogleOAuthCallbackHash,
   provisionAgentIWallet,
@@ -137,6 +166,7 @@ import {
   signSponsoredSweepTransaction,
   startGoogleOAuthRedirect,
   SUINS_PARENT_DOMAIN,
+  TrustedRecipientSummary,
   unstageLegacyVaultBalances,
   VaultHoldingSummary,
   verifyIIdentityOnChain,
@@ -897,6 +927,10 @@ const ComposerBar = React.memo(function ComposerBar({
   interactionLevel = 0,
   interactionLevelRef,
   orbPaused = false,
+  themeMode = 'light',
+  centeredHero = false,
+  draftInjection = null,
+  conversationId,
   initialDraft = '',
   onDraftChange,
 }: {
@@ -926,18 +960,48 @@ const ComposerBar = React.memo(function ComposerBar({
   interactionLevel?: number;
   interactionLevelRef?: React.RefObject<number>;
   orbPaused?: boolean;
+  themeMode?: StudioThemeMode;
+  centeredHero?: boolean;
+  draftInjection?: { text: string; nonce: number } | null;
+  conversationId?: string;
   initialDraft?: string;
   onDraftChange?: (draft: string) => void;
 }) {
+  const theme = getStudioTheme(themeMode);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const [chatInput, setChatInput] = useState(() => initialDraft || '');
   const lastAppliedDraftRef = useRef<string>(initialDraft || '');
+  const lastConvIdRef = useRef<string | undefined>(conversationId);
+  const lastInjectNonceRef = useRef<number>(0);
 
   useEffect(() => {
+    if (draftInjection && draftInjection.nonce !== lastInjectNonceRef.current) {
+      lastInjectNonceRef.current = draftInjection.nonce;
+      setChatInput(draftInjection.text);
+      window.requestAnimationFrame(() => {
+        if (inputRef.current) {
+          inputRef.current.focus();
+          const len = draftInjection.text.length;
+          inputRef.current.setSelectionRange(len, len);
+          syncComposerHeight(inputRef.current);
+        }
+      });
+    }
+  }, [draftInjection]);
+
+  useEffect(() => {
+    if (conversationId !== lastConvIdRef.current) {
+      lastConvIdRef.current = conversationId;
+      lastAppliedDraftRef.current = initialDraft || '';
+      setChatInput(initialDraft || '');
+      return;
+    }
     if (initialDraft !== lastAppliedDraftRef.current) {
       lastAppliedDraftRef.current = initialDraft;
       setChatInput((prev) => (prev.trim() ? prev : initialDraft));
     }
-  }, [initialDraft]);
+  }, [initialDraft, conversationId]);
 
   useEffect(() => {
     onDraftChange?.(chatInput);
@@ -951,8 +1015,31 @@ const ComposerBar = React.memo(function ComposerBar({
   const [fileStatusMsg, setFileStatusMsg] = useState<string | null>(null);
   const soonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+
+  const syncComposerHeight = useCallback(
+    (el?: HTMLTextAreaElement | null) => {
+      const target = el ?? inputRef.current;
+      if (!target) return;
+      const maxHeight = isMobile ? 160 : 210;
+      target.style.height = 'auto';
+      const nextHeight = Math.min(target.scrollHeight, maxHeight);
+      target.style.height = `${nextHeight}px`;
+      target.style.overflowY = target.scrollHeight > maxHeight ? 'auto' : 'hidden';
+    },
+    [isMobile]
+  );
+
+  useEffect(() => {
+    syncComposerHeight();
+  }, [chatInput, syncComposerHeight]);
+
+  useEffect(() => {
+    const onResize = () => syncComposerHeight();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [syncComposerHeight]);
 
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionSpan, setMentionSpan] = useState<{ start: number; end: number } | null>(null);
@@ -1138,6 +1225,8 @@ const ComposerBar = React.memo(function ComposerBar({
     setChatInput('');
     if (inputRef.current) {
       inputRef.current.value = '';
+      inputRef.current.style.height = 'auto';
+      inputRef.current.style.overflowY = 'hidden';
     }
     onDraftChange?.('');
     setAttachedFile(null);
@@ -1160,6 +1249,40 @@ const ComposerBar = React.memo(function ComposerBar({
     onSendPrompt,
   ]);
 
+  const trimmedForSlash = chatInput.trimStart();
+  const slashMatch = /^\/([a-zA-Z0-9_-]*)$/.exec(trimmedForSlash);
+  const slashOpen = Boolean(slashMatch && !mentionOpen);
+  const slashFilter = (slashMatch?.[1] || '').toLowerCase();
+  const filteredSlashCommands = React.useMemo(
+    () =>
+      slashOpen
+        ? STUDIO_SLASH_COMMANDS.filter(
+            (c) =>
+              !slashFilter ||
+              c.command.toLowerCase().includes(slashFilter) ||
+              c.label.toLowerCase().includes(slashFilter) ||
+              c.description.toLowerCase().includes(slashFilter)
+          )
+        : [],
+    [slashOpen, slashFilter]
+  );
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashFilter, slashOpen]);
+
+  const applySlashCommand = useCallback((cmd: StudioSlashCommand) => {
+    setChatInput(cmd.template);
+    window.requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        const len = cmd.template.length;
+        inputRef.current.setSelectionRange(len, len);
+        syncComposerHeight(inputRef.current);
+      }
+    });
+  }, []);
+
   return (
     <form
       ref={formRef}
@@ -1170,22 +1293,155 @@ const ComposerBar = React.memo(function ComposerBar({
       }}
       style={{
         width: '100%',
-        maxWidth: 580,
+        maxWidth: centeredHero ? 740 : 760,
+        margin: '0 auto',
         flexShrink: 0,
         zIndex: 35,
-        background:
-          'linear-gradient(180deg, rgba(16, 16, 16, 0.95) 0%, rgba(10, 10, 10, 0.99) 100%)',
-        border: '1px solid rgba(255, 255, 255, 0.14)',
-        borderRadius: 26,
-        padding: '16px 16px 13px',
-        boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72)',
+        background: theme.composerBg,
+        border: `1px solid ${composerFocused ? theme.composerFocusBorder : theme.composerBorder}`,
+        borderRadius: isMobile ? 20 : 22,
+        padding: centeredHero
+          ? isMobile
+            ? '14px 14px 10px'
+            : '18px 18px 13px'
+          : isMobile
+            ? '11px 12px 9px'
+            : '14px 16px 11px',
+        boxShadow: theme.composerShadow,
         display: 'flex',
         flexDirection: 'column',
-        gap: 13,
+        gap: centeredHero ? (isMobile ? 10 : 14) : isMobile ? 8 : 10,
         boxSizing: 'border-box',
         position: 'relative',
+        transition: 'border-color 0.18s ease, box-shadow 0.2s ease, background 0.2s ease',
       }}
     >
+      {slashOpen && filteredSlashCommands.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="iWallet skills and commands"
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            ...(centeredHero && !isMobile ? { top: 'calc(100% + 10px)' } : { bottom: 'calc(100% + 8px)' }),
+            background: theme.popoverBg,
+            border: `1px solid ${theme.popoverBorder}`,
+            borderRadius: 16,
+            padding: 8,
+            boxShadow: theme.popoverShadow,
+            zIndex: 82,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+            maxHeight: 'min(290px, 44dvh)',
+            overflowY: 'auto',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '3px 8px 6px',
+              fontSize: 11,
+              fontWeight: 600,
+              color: theme.textMuted,
+              letterSpacing: '0.03em',
+            }}
+          >
+            <span>SKILLS &amp; ACTIONS</span>
+            <span>Enter to select</span>
+          </div>
+          {filteredSlashCommands.map((cmd, idx) => {
+            const active = idx === slashIndex;
+            return (
+              <button
+                key={cmd.command}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onMouseEnter={() => setSlashIndex(idx)}
+                onMouseDown={(ev) => {
+                  ev.preventDefault();
+                  applySlashCommand(cmd);
+                }}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '8px 10px',
+                  borderRadius: 10,
+                  border: 'none',
+                  background: active ? theme.popoverRowHoverBg : 'transparent',
+                  color: theme.textPrimary,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <span
+                    style={{
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: 7,
+                      background: theme.accentSoftBg,
+                      color: theme.accent,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {cmd.command}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: theme.textPrimary,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <span>{cmd.label}</span>
+                      {cmd.badge && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 600,
+                            padding: '1px 5px',
+                            borderRadius: 5,
+                            background: theme.badgeNewBg,
+                            color: theme.badgeNewText,
+                          }}
+                        >
+                          {cmd.badge}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: theme.textMuted,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {cmd.description}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {mentionOpen && (
         <div
           role="listbox"
@@ -1194,12 +1450,12 @@ const ComposerBar = React.memo(function ComposerBar({
             position: 'absolute',
             left: 0,
             right: 0,
-            bottom: 'calc(100% + 10px)',
-            background: 'linear-gradient(180deg, rgba(18, 18, 18, 0.98) 0%, rgba(10, 10, 10, 0.99) 100%)',
-            border: '1px solid rgba(255, 255, 255, 0.18)',
-            borderRadius: 18,
+            ...(centeredHero && !isMobile ? { top: 'calc(100% + 10px)' } : { bottom: 'calc(100% + 8px)' }),
+            background: theme.popoverBg,
+            border: `1px solid ${theme.popoverBorder}`,
+            borderRadius: 16,
             padding: 10,
-            boxShadow: '0 22px 60px rgba(0, 0, 0, 0.78)',
+            boxShadow: theme.popoverShadow,
             backdropFilter: 'blur(12px)',
             zIndex: 80,
             display: 'flex',
@@ -1215,29 +1471,29 @@ const ComposerBar = React.memo(function ComposerBar({
               justifyContent: 'space-between',
               alignItems: 'center',
               padding: '2px 6px 4px',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+              borderBottom: `1px solid ${theme.dividerLine}`,
               fontSize: 10.5,
-              color: '#d4d4d4',
+              color: theme.textSecondary,
               fontWeight: 700,
               letterSpacing: '0.06em',
             }}
           >
             <span>PEOPLE</span>
-            <span style={{ color: '#94a3b8', fontWeight: 500 }}>
+            <span style={{ color: theme.textMuted, fontWeight: 500 }}>
               {mentionLoading ? 'Loading…' : `${filteredMentionUsers.length} available`}
             </span>
           </div>
 
           {mentionError ? (
-            <div style={{ fontSize: 11.5, color: '#fda4af', padding: '6px 8px' }}>
+            <div style={{ fontSize: 11.5, color: '#e11d48', padding: '6px 8px' }}>
               {mentionError}
             </div>
           ) : mentionLoading && filteredMentionUsers.length === 0 ? (
-            <div style={{ fontSize: 11.5, color: '#cbd5e1', padding: '8px 8px' }}>
+            <div style={{ fontSize: 11.5, color: theme.textSecondary, padding: '8px 8px' }}>
               Loading people…
             </div>
           ) : filteredMentionUsers.length === 0 ? (
-            <div style={{ fontSize: 11.5, color: '#94a3b8', padding: '8px 8px' }}>
+            <div style={{ fontSize: 11.5, color: theme.textMuted, padding: '8px 8px' }}>
               No one matching @{mentionQuery || ''} found.
             </div>
           ) : (
@@ -1262,12 +1518,12 @@ const ComposerBar = React.memo(function ComposerBar({
                     justifyContent: 'space-between',
                     gap: 10,
                     padding: '8px 10px',
-                    borderRadius: 12,
+                    borderRadius: 11,
                     border: active
-                      ? '1px solid rgba(255, 148, 41, 0.5)'
+                      ? `1px solid ${theme.accentBorder}`
                       : '1px solid transparent',
-                    background: active ? 'rgba(255, 148, 41, 0.14)' : 'rgba(255, 255, 255, 0.02)',
-                    color: '#fff7ed',
+                    background: active ? theme.popoverRowHoverBg : 'transparent',
+                    color: theme.textPrimary,
                     cursor: 'pointer',
                     textAlign: 'left',
                   }}
@@ -1275,27 +1531,26 @@ const ComposerBar = React.memo(function ComposerBar({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                     <div
                       style={{
-                        width: 34,
-                        height: 34,
+                        width: 32,
+                        height: 32,
                         borderRadius: '50%',
                         flexShrink: 0,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        fontSize: 13,
+                        fontSize: 12.5,
                         fontWeight: 700,
-                        color: '#fff7ed',
+                        color: '#ffffff',
                         background: u.isSelf
-                          ? 'linear-gradient(135deg, rgba(148, 163, 184, 0.28), rgba(71, 85, 105, 0.42))'
+                          ? '#64748b'
                           : 'linear-gradient(135deg, #fb3401 0%, #b32300 100%)',
-                        border: '1px solid rgba(255, 255, 255, 0.16)',
                       }}
                     >
                       {initial}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 13.5, fontWeight: 700, color: '#ffedd5' }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 650, color: theme.textPrimary }}>
                           {u.handle}
                         </span>
                         <span
@@ -1305,7 +1560,7 @@ const ComposerBar = React.memo(function ComposerBar({
                             height: 14,
                             borderRadius: '50%',
                             background: '#10b981',
-                            color: '#04120c',
+                            color: '#ffffff',
                             display: 'inline-flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -1320,9 +1575,9 @@ const ComposerBar = React.memo(function ComposerBar({
                           style={{
                             fontSize: 11,
                             fontFamily: 'monospace',
-                            color: '#34d399',
+                            color: '#059669',
                             background: 'rgba(16, 185, 129, 0.12)',
-                            border: '1px solid rgba(52, 211, 153, 0.28)',
+                            border: '1px solid rgba(16, 185, 129, 0.28)',
                             borderRadius: 999,
                             padding: '1px 7px',
                           }}
@@ -1330,10 +1585,10 @@ const ComposerBar = React.memo(function ComposerBar({
                           {u.domain}
                         </span>
                         {u.isSelf && (
-                          <span style={{ fontSize: 10, color: '#94a3b8' }}>(You)</span>
+                          <span style={{ fontSize: 10, color: theme.textMuted }}>(You)</span>
                         )}
                       </div>
-                      <span style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'monospace' }}>
+                      <span style={{ fontSize: 10.5, color: theme.textMuted, fontFamily: 'monospace' }}>
                         {u.spelled}
                       </span>
                     </div>
@@ -1355,12 +1610,12 @@ const ComposerBar = React.memo(function ComposerBar({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            background: 'rgba(251, 52, 1, 0.14)',
-            border: '1px solid rgba(251, 52, 1, 0.4)',
-            borderRadius: 16,
+            background: theme.isDark ? 'rgba(251, 52, 1, 0.14)' : '#fff5f2',
+            border: theme.isDark ? '1px solid rgba(251, 52, 1, 0.4)' : '1px solid #fecaca',
+            borderRadius: 14,
             padding: '9px 12px',
             fontSize: 12,
-            color: '#ffddd1',
+            color: theme.isDark ? '#ffddd1' : '#991b1b',
           }}
         >
           <span style={{ lineHeight: 1.35 }}>
@@ -1397,12 +1652,12 @@ const ComposerBar = React.memo(function ComposerBar({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            background: 'rgba(251, 191, 36, 0.1)',
-            border: '1px solid rgba(251, 191, 36, 0.32)',
+            background: theme.isDark ? 'rgba(251, 191, 36, 0.1)' : '#fffbeb',
+            border: theme.isDark ? '1px solid rgba(251, 191, 36, 0.32)' : '1px solid #fde68a',
             borderRadius: 14,
             padding: '7px 11px',
             fontSize: 11.5,
-            color: '#fde68a',
+            color: theme.isDark ? '#fde68a' : '#92400e',
           }}
         >
           <span style={{ lineHeight: 1.35 }}>
@@ -1431,9 +1686,12 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
       )}
 
-      <input
+      <textarea
         ref={inputRef}
+        data-chat-composer-input="true"
+        rows={centeredHero ? 2 : 1}
         value={chatInput}
+        onFocus={() => setComposerFocused(true)}
         onClick={(e) => {
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
         }}
@@ -1441,6 +1699,7 @@ const ComposerBar = React.memo(function ComposerBar({
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
         }}
         onBlur={(e) => {
+          setComposerFocused(false);
           const next = e.relatedTarget as Node | null;
           if (!next || !formRef.current?.contains(next)) {
             setMentionQuery(null);
@@ -1451,6 +1710,33 @@ const ComposerBar = React.memo(function ComposerBar({
           updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
         }}
         onKeyDown={(e) => {
+          if (slashOpen && filteredSlashCommands.length > 0) {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setChatInput('');
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setSlashIndex(
+                (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
+              );
+              return;
+            }
+            if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+              const picked = filteredSlashCommands[slashIndex] || filteredSlashCommands[0];
+              if (picked) {
+                e.preventDefault();
+                applySlashCommand(picked);
+                return;
+              }
+            }
+          }
           if (mentionOpen) {
             if (e.key === 'Escape') {
               e.preventDefault();
@@ -1486,21 +1772,34 @@ const ComposerBar = React.memo(function ComposerBar({
           const next = e.target.value;
           setChatInput(next);
           updateMentionFromValue(next, e.target.selectionStart);
+          syncComposerHeight(e.currentTarget);
         }}
         placeholder={
           isMobile
-            ? 'Ask anything or type @ to pay…'
-            : 'Ask anything or type @ to send money (e.g. send 30 SUI to @david)'
+            ? 'Type "/" for skills or @ to pay…'
+            : 'Type "/" to invoke skills, @ to pay, or ask iWallet anything…'
         }
         style={{
           width: '100%',
           background: 'transparent',
           border: 'none',
-          color: '#fff7ed',
+          color: theme.textPrimary,
+          fontFamily: 'inherit',
           fontSize: isMobile ? 16 : 15,
+          lineHeight: 1.5,
+          minHeight: centeredHero ? 44 : 24,
+          padding: 0,
+          margin: 0,
+          resize: 'none',
+          overflowY: 'hidden',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+          maxHeight: isMobile ? 160 : 210,
           outline: 'none',
           cursor: 'text',
           opacity: 1,
+          display: 'block',
+          boxSizing: 'border-box',
         }}
       />
 
@@ -1515,9 +1814,9 @@ const ComposerBar = React.memo(function ComposerBar({
             maxWidth: '100%',
             padding: '5px 10px 5px 12px',
             borderRadius: 999,
-            background: 'rgba(16, 185, 129, 0.14)',
-            border: '1px solid rgba(52, 211, 153, 0.38)',
-            color: '#a7f3d0',
+            background: theme.isDark ? 'rgba(16, 185, 129, 0.14)' : '#f0fdf4',
+            border: theme.isDark ? '1px solid rgba(52, 211, 153, 0.38)' : '1px solid #bbf7d0',
+            color: theme.isDark ? '#a7f3d0' : '#166534',
             fontSize: 11.5,
           }}
         >
@@ -1529,7 +1828,7 @@ const ComposerBar = React.memo(function ComposerBar({
               fontWeight: 600,
             }}
           >
-            📎 {attachedFile.name} • Saved to memory
+            {attachedFile.name} · Saved to memory
           </span>
           <button
             type="button"
@@ -1537,10 +1836,10 @@ const ComposerBar = React.memo(function ComposerBar({
             style={{
               background: 'none',
               border: 'none',
-              color: '#6ee7b7',
+              color: theme.isDark ? '#6ee7b7' : '#15803d',
               cursor: 'pointer',
               fontSize: 13,
-              padding: '0 2px',
+              padding: '2px 4px',
               lineHeight: 1,
               flexShrink: 0,
             }}
@@ -1579,35 +1878,46 @@ const ComposerBar = React.memo(function ComposerBar({
             }}
             className="luma-composer-icon-btn"
             style={{
-              width: 46,
-              height: 46,
+              width: isMobile ? 38 : 34,
+              height: isMobile ? 38 : 34,
               borderRadius: '50%',
-              background: attachedFile
-                ? 'rgba(251, 52, 1, 0.18)'
-                : 'rgba(255, 255, 255, 0.08)',
-              border: attachedFile
-                ? '1px solid rgba(251, 52, 1, 0.52)'
-                : '1px solid rgba(255, 255, 255, 0.16)',
-              color: attachedFile ? '#ff8d69' : '#e5e5e5',
+              background: attachedFile ? theme.accentSoftBg : 'transparent',
+              border: attachedFile ? `1px solid ${theme.accentBorder}` : '1px solid transparent',
+              color: attachedFile ? theme.accent : theme.iconBtnText,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: ingestingFile ? 'wait' : 'pointer',
               flexShrink: 0,
               overflow: 'hidden',
-              transition: 'background 0.18s ease, border-color 0.18s ease, transform 0.15s ease',
+              transition: 'background 0.15s ease, color 0.15s ease',
             }}
-            title="Attach a note or document"
+            title="Attach a file or note to memory"
           >
-            <span
-              className="material-symbols-rounded"
-              style={{
-                fontSize: 24,
-                fontVariationSettings: "'OPSZ' 24, 'wght' 450",
-              }}
-            >
-              {ingestingFile ? 'hourglass_top' : 'attachment'}
-            </span>
+            {ingestingFile ? (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                style={{ opacity: 0.72 }}
+              >
+                <path d="M5 22h14" />
+                <path d="M5 2h14" />
+                <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" />
+                <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
+              </svg>
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            )}
           </button>
 
           {fileStatusMsg && (
@@ -1618,16 +1928,30 @@ const ComposerBar = React.memo(function ComposerBar({
                 padding: '5px 11px',
                 borderRadius: 999,
                 background: fileStatusMsg.startsWith('✓')
-                  ? 'rgba(16, 185, 129, 0.16)'
-                  : 'rgba(251, 52, 1, 0.18)',
+                  ? theme.isDark
+                    ? 'rgba(16, 185, 129, 0.16)'
+                    : '#f0fdf4'
+                  : theme.isDark
+                    ? 'rgba(251, 52, 1, 0.18)'
+                    : '#fff5f2',
                 border: fileStatusMsg.startsWith('✓')
-                  ? '1px solid rgba(52, 211, 153, 0.4)'
-                  : '1px solid rgba(251, 52, 1, 0.45)',
-                color: fileStatusMsg.startsWith('✓') ? '#6ee7b7' : '#ffb9a1',
+                  ? theme.isDark
+                    ? '1px solid rgba(52, 211, 153, 0.4)'
+                    : '1px solid #bbf7d0'
+                  : theme.isDark
+                    ? '1px solid rgba(251, 52, 1, 0.45)'
+                    : '1px solid #fecaca',
+                color: fileStatusMsg.startsWith('✓')
+                  ? theme.isDark
+                    ? '#6ee7b7'
+                    : '#166534'
+                  : theme.isDark
+                    ? '#ffb9a1'
+                    : '#991b1b',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                maxWidth: isMobile ? 180 : 320,
+                maxWidth: isMobile ? 168 : 320,
               }}
             >
               {fileStatusMsg}
@@ -1638,381 +1962,216 @@ const ComposerBar = React.memo(function ComposerBar({
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0 }}>
           {(() => {
             const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
-            const showDuplexOrb = Boolean(isLiveActive || isStartingMic);
-            const canTapInterrupt = Boolean(showDuplexOrb && aiState === 'speaking' && onInterruptSpeaking);
-            const livePillLabel = isStartingMic
-              ? 'Starting Live Duplex…'
-              : isLiveMuted
-                ? aiState === 'speaking'
-                  ? 'Muted · assistant speaking'
-                  : aiState === 'thinking'
-                    ? 'Muted · working…'
-                    : 'Live Duplex • Muted'
-                : aiState === 'speaking'
-                  ? canTapInterrupt
-                    ? 'Speaking · Tap to interrupt'
-                    : 'Live Duplex • Speaking'
-                  : aiState === 'thinking'
-                    ? 'Live Duplex • Thinking'
-                    : 'Live Duplex • Listening';
+            const showDuplexHud = Boolean(isLiveActive || isStartingMic);
+            const canTapInterrupt = Boolean(showDuplexHud && aiState === 'speaking' && onInterruptSpeaking);
 
             return (
               <>
-                {showDuplexOrb ? (
+                {showDuplexHud ? (
+                  <AnonLiveHud
+                    aiState={isStartingMic ? 'thinking' : aiState}
+                    isStartingMic={Boolean(isStartingMic)}
+                    isLiveMuted={Boolean(isLiveMuted)}
+                    audioLevel={interactionLevel}
+                    audioLevelRef={interactionLevelRef}
+                    paused={orbPaused}
+                    isMobile={isMobile}
+                    theme={theme}
+                    canTapInterrupt={canTapInterrupt}
+                    onInterruptSpeaking={onInterruptSpeaking}
+                    onToggleMute={onToggleMute}
+                    onStartVoice={onStartVoice}
+                    onEndVoice={onEndVoice}
+                  />
+                ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (canTapInterrupt && onInterruptSpeaking) {
-                          onInterruptSpeaking();
-                          return;
-                        }
-                        if (onToggleMute) {
-                          onToggleMute();
-                          return;
-                        }
-                        onStartVoice();
-                      }}
-                      title={
-                        canTapInterrupt
-                          ? 'Click to interrupt AI and speak now (click orb to mute/unmute mic)'
-                          : isLiveMuted
-                            ? 'Microphone muted — click to unmute (assistant keeps working)'
-                            : 'Live Duplex active — click to mute your microphone'
-                      }
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 7,
-                        padding: isMobile ? '5px 9px' : '5px 12px',
-                        borderRadius: 999,
-                        background: canTapInterrupt
-                          ? 'linear-gradient(135deg, rgba(255, 92, 43, 0.26) 0%, rgba(220, 44, 0, 0.24) 100%)'
-                          : isLiveMuted
-                            ? 'linear-gradient(135deg, rgba(179, 35, 0, 0.22) 0%, rgba(122, 24, 0, 0.26) 100%)'
-                            : 'linear-gradient(135deg, rgba(251, 52, 1, 0.18) 0%, rgba(179, 35, 0, 0.2) 100%)',
-                        border: canTapInterrupt
-                          ? '1px solid rgba(255, 92, 43, 0.6)'
-                          : isLiveMuted
-                            ? '1px solid rgba(255, 141, 105, 0.46)'
-                            : '1px solid rgba(251, 52, 1, 0.5)',
-                        color: isLiveMuted ? '#ffb9a1' : '#fff1ec',
-                        fontSize: isMobile ? 10.5 : 11,
-                        fontWeight: 600,
-                        letterSpacing: '0.02em',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        boxShadow: canTapInterrupt
-                          ? '0 0 18px rgba(251, 52, 1, 0.34)'
-                          : isLiveMuted
-                            ? '0 0 14px rgba(179, 35, 0, 0.26)'
-                            : '0 0 18px rgba(251, 52, 1, 0.26)',
-                      }}
-                    >
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: '50%',
-                          background: isLiveMuted
-                            ? '#ffb9a1'
-                            : aiState === 'speaking'
-                              ? '#ff5c2b'
-                              : aiState === 'thinking'
-                                ? '#ff8d69'
-                                : '#fb3401',
-                          boxShadow: isLiveMuted
-                            ? '0 0 8px rgba(255, 185, 161, 0.8)'
-                            : aiState === 'speaking'
-                              ? '0 0 10px rgba(255, 92, 43, 0.95)'
-                              : aiState === 'thinking'
-                                ? '0 0 10px rgba(255, 141, 105, 0.95)'
-                                : '0 0 10px rgba(251, 52, 1, 0.95)',
-                          animation: 'spatialPulseDot 1.2s ease-in-out infinite',
-                        }}
-                      />
-                      <span>
-                        {isMobile
-                          ? canTapInterrupt
-                            ? 'Interrupt'
-                            : isLiveMuted
-                              ? 'Muted'
-                              : aiState === 'thinking'
-                                ? 'Thinking…'
-                                : 'Live Duplex'
-                          : livePillLabel}
-                      </span>
-                    </button>
-                    {onEndVoice && (
+                    {needsTapToResume && onResumeVoice ? (
                       <button
                         type="button"
-                        onClick={onEndVoice}
-                        aria-label="End live voice session"
-                        title="End live voice session and release microphone"
+                        onClick={onResumeVoice}
+                        title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
-                          gap: 4,
-                          padding: isMobile ? '5px 8px' : '5px 10px',
-                          borderRadius: 999,
-                          background: 'rgba(225, 29, 72, 0.16)',
-                          border: '1px solid rgba(251, 113, 133, 0.42)',
-                          color: '#ffe4e6',
-                          fontSize: isMobile ? 10.5 : 11,
-                          fontWeight: 700,
-                          letterSpacing: '0.02em',
+                          gap: 7,
+                          height: 32,
+                          padding: isMobile ? '0 10px' : '0 12px',
+                          borderRadius: 9,
+                          background: theme.isDark ? '#141418' : '#f7f8fa',
+                          border: `1px solid ${theme.isDark ? 'rgba(255, 255, 255, 0.18)' : '#d1d5db'}`,
+                          color: theme.textPrimary,
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          letterSpacing: '0.08em',
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        <span aria-hidden="true">✕</span>
-                        {!isMobile && <span>End</span>}
-                      </button>
-                    )}
-                  </>
-                ) : needsTapToResume && onResumeVoice ? (
-                  <button
-                    type="button"
-                    onClick={onResumeVoice}
-                    title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      padding: isMobile ? '5px 10px' : '5px 13px',
-                      borderRadius: 999,
-                      background:
-                        'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.28) 100%)',
-                      border: '1px solid rgba(251, 52, 1, 0.62)',
-                      color: '#fff1ec',
-                      fontSize: isMobile ? 10.5 : 11,
-                      fontWeight: 700,
-                      letterSpacing: '0.02em',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                      boxShadow: '0 0 20px rgba(251, 52, 1, 0.34)',
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: '50%',
-                        background: '#ff5c2b',
-                        boxShadow: '0 0 10px rgba(251, 52, 1, 0.95)',
-                        animation: 'spatialPulseDot 1.1s ease-in-out infinite',
-                      }}
-                    />
-                    <span>{isMobile ? 'Tap to resume' : 'Voice paused · Tap to resume'}</span>
-                  </button>
-                ) : isLiveRecovering ? (
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: isMobile ? '5px 9px' : '5px 12px',
-                      borderRadius: 999,
-                      background: 'rgba(251, 52, 1, 0.16)',
-                      border: '1px solid rgba(251, 52, 1, 0.42)',
-                      color: '#ffb9a1',
-                      fontSize: isMobile ? 10.5 : 11,
-                      fontWeight: 600,
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    Reconnecting voice…
-                  </span>
-                ) : null}
-
-                <button
-                  type="button"
-                  aria-pressed={showDuplexOrb ? isLiveMuted : false}
-                  aria-label={
-                    showDuplexOrb
-                      ? isLiveMuted
-                        ? 'Unmute microphone'
-                        : 'Mute microphone'
-                      : 'Start Gemini Live voice'
-                  }
-                  onClick={() => {
-                    if (showDuplexOrb && onToggleMute) {
-                      onToggleMute();
-                      return;
-                    }
-                    onStartVoice();
-                  }}
-                  className="luma-composer-mic-btn"
-                  style={{
-                    width: 48,
-                    height: 48,
-                    padding: 0,
-                    borderRadius: '50%',
-                    background: showDuplexOrb
-                      ? isLiveMuted
-                        ? '#1c0600'
-                        : '#141414'
-                      : canSendComposer
-                        ? 'rgba(255, 255, 255, 0.08)'
-                        : '#fb3401',
-                    border: showDuplexOrb
-                      ? isLiveMuted
-                        ? '1px solid rgba(255, 168, 140, 0.45)'
-                        : '1px solid rgba(251, 52, 1, 0.55)'
-                      : canSendComposer
-                        ? '1px solid rgba(255, 255, 255, 0.14)'
-                        : '1px solid #fb3401',
-                    color: showDuplexOrb
-                      ? '#ffefe9'
-                      : canSendComposer
-                        ? '#e5e5e5'
-                        : '#ffffff',
-                    boxShadow: 'none',
-                    opacity: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    pointerEvents: 'auto',
-                    flexShrink: 0,
-                    position: 'relative',
-                    overflow: 'hidden',
-                    transition:
-                      'background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, opacity 0.18s ease',
-                  }}
-                  title={
-                    prewarming
-                      ? 'Preparing Gemini Live… Click to start voice now'
-                      : showDuplexOrb
-                        ? isLiveMuted
-                          ? 'Microphone muted — click to unmute (assistant keeps working)'
-                          : 'Live Duplex Active — click orb to mute your microphone (assistant keeps working)'
-                        : isSessionReady
-                          ? 'Gemini Live Connected — Click Mic to Start Live Duplex Voice'
-                          : isStandbyWake
-                            ? 'Standby — Click Mic to Speak'
-                            : liveError
-                              ? `Start Gemini Live Voice (${liveError})`
-                              : 'Start Gemini Live Voice'
-                  }
-                >
-                  {/* Lazy-mounted active Duplex Orb: dimmed with mic_off overlay when muted */}
-                  {showDuplexOrb && (
-                    <span
-                      aria-hidden={!showDuplexOrb}
-                      style={{
-                        position: 'absolute',
-                        width: 32,
-                        height: 32,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        opacity: isLiveMuted ? 0.42 : 1,
-                        transition: 'opacity 0.18s ease',
-                        pointerEvents: 'none',
-                      }}
-                    >
-                      {isMobile ? (
                         <span
+                          aria-hidden="true"
                           style={{
-                            width: 24,
-                            height: 24,
-                            borderRadius: '50%',
-                            background:
-                              aiState === 'speaking'
-                                ? 'radial-gradient(circle at 35% 30%, #fff1ec 0%, #ff5c2b 45%, #fb3401 78%, #7a1800 100%)'
-                                : aiState === 'thinking'
-                                  ? 'radial-gradient(circle at 35% 30%, #ffddd1 0%, #ff8d69 52%, #dc2c00 100%)'
-                                  : 'radial-gradient(circle at 35% 30%, #ffddd1 0%, #fb3401 52%, #b32300 86%, #3d0c00 100%)',
-                            boxShadow:
-                              aiState === 'speaking'
-                                ? '0 0 14px rgba(255, 92, 43, 0.85)'
-                                : '0 0 12px rgba(251, 52, 1, 0.7)',
-                            animation: 'spatialPulseDot 1.15s ease-in-out infinite',
+                            width: 5,
+                            height: 5,
+                            borderRadius: 1,
+                            background: '#fb3401',
+                            animation: 'spatialPulseDot 1.2s ease-in-out infinite',
                           }}
                         />
-                      ) : (
-                        <RustThreeOrb
-                          aiState={isStartingMic ? 'thinking' : aiState}
-                          audioLevel={interactionLevel}
-                          audioLevelRef={interactionLevelRef}
-                          size={32}
-                          keepSphereVisible={true}
-                          paused={orbPaused}
+                        <span>{isMobile ? 'RESUME' : 'PAUSED · RESUME'}</span>
+                      </button>
+                    ) : isLiveRecovering ? (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          height: 32,
+                          padding: isMobile ? '0 9px' : '0 11px',
+                          borderRadius: 9,
+                          background: theme.isDark ? '#141418' : '#f7f8fa',
+                          border: `1px solid ${theme.isDark ? 'rgba(255, 255, 255, 0.12)' : '#e5e7eb'}`,
+                          color: theme.textSecondary,
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontSize: 10,
+                          fontWeight: 600,
+                          letterSpacing: '0.08em',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 5,
+                            height: 5,
+                            borderRadius: 1,
+                            background: theme.textSecondary,
+                            animation: 'spatialPulseDot 1.2s ease-in-out infinite',
+                          }}
                         />
-                      )}
-                    </span>
-                  )}
+                        <span>RECONNECTING</span>
+                      </span>
+                    ) : null}
 
-                  {showDuplexOrb && isLiveMuted && (
-                    <span
-                      className="material-symbols-rounded"
-                      aria-hidden="true"
+                    {!isMobile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatInput('/');
+                          window.requestAnimationFrame(() => {
+                            inputRef.current?.focus();
+                          });
+                        }}
+                        title="Skills and actions (/)"
+                        aria-label="Open skills menu"
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: 8,
+                          border: 'none',
+                          background: 'transparent',
+                          color: theme.textMuted,
+                          fontSize: 13.5,
+                          fontFamily: 'monospace',
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        /
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-pressed={false}
+                      aria-label="Start Gemini Live voice"
+                      onClick={onStartVoice}
+                      className="luma-composer-mic-btn"
                       style={{
-                        position: 'absolute',
-                        fontSize: 20,
-                        color: '#ffddd1',
-                        textShadow: '0 1px 6px rgba(0, 0, 0, 0.85)',
-                        pointerEvents: 'none',
+                        width: 34,
+                        height: 34,
+                        padding: 0,
+                        borderRadius: 10,
+                        background: 'transparent',
+                        border: '1px solid transparent',
+                        color: theme.textPrimary,
+                        boxShadow: 'none',
+                        opacity: 1,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        pointerEvents: 'auto',
+                        flexShrink: 0,
+                        position: 'relative',
+                        transition: 'background 0.16s ease, color 0.16s ease',
                       }}
+                      title={
+                        prewarming
+                          ? 'Preparing live voice… Click to start now'
+                          : isSessionReady
+                            ? 'Live Voice Ready — Click to Speak'
+                            : isStandbyWake
+                              ? 'Standby — Click Mic to Speak'
+                              : liveError
+                                ? `Start Live Voice (${liveError})`
+                                : 'Start Live Voice'
+                      }
                     >
-                      mic_off
-                    </span>
-                  )}
-
-                  {/* Mic icon shown whenever Live Duplex is OFF */}
-                  <span
-                    className="material-symbols-rounded"
-                    style={{
-                      fontSize: 25,
-                      fontVariationSettings: "'OPSZ' 24, 'wght' 500",
-                      opacity: showDuplexOrb ? 0 : 1,
-                      transform: showDuplexOrb ? 'scale(0.6)' : 'scale(1)',
-                      transition: 'opacity 0.18s ease, transform 0.2s ease',
-                      pointerEvents: 'none',
-                    }}
-                  >
-                    mic
-                  </span>
-                </button>
+                      <svg
+                        width="17"
+                        height="17"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                        <line x1="12" y1="19" x2="12" y2="22" />
+                      </svg>
+                    </button>
+                  </>
+                )}
               </>
             );
           })()}
 
-          {canSendComposer && (
-            <button
-              type="submit"
-              className="luma-composer-mic-btn"
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: '50%',
-                background: '#fb3401',
-                border: '1px solid #fb3401',
-                boxShadow: 'none',
-                color: '#ffffff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                flexShrink: 0,
-                overflow: 'hidden',
-              }}
-              title="Send message"
-            >
-              <span
-                className="material-symbols-rounded"
-                style={{
-                  fontSize: 24,
-                  fontVariationSettings: "'OPSZ' 24, 'wght' 500",
-                }}
-              >
-                arrow_upward
-              </span>
-            </button>
-          )}
+          {/* Always-visible circular Kimi Send Arrow button */}
+          <button
+            type="submit"
+            disabled={!canSendComposer}
+            aria-label="Send message"
+            className="luma-composer-mic-btn"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: '50%',
+              background: canSendComposer ? theme.sendActiveBg : theme.sendIdleBg,
+              border: 'none',
+              boxShadow: 'none',
+              color: canSendComposer ? theme.sendActiveText : theme.sendIdleText,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: canSendComposer ? 'pointer' : 'default',
+              flexShrink: 0,
+              overflow: 'hidden',
+              transition: 'background 0.16s ease, color 0.16s ease, transform 0.12s ease',
+            }}
+            title="Send message"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="12" y1="19" x2="12" y2="5" />
+              <polyline points="5 12 12 5 19 12" />
+            </svg>
+          </button>
         </div>
       </div>
     </form>
@@ -2124,6 +2283,10 @@ export default function TransactStudio({
     }
     return 'profile';
   });
+  const [mobileSettingsShowList, setMobileSettingsShowList] = useState<boolean>(() => {
+    const urlTab = readSettingsTabFromUrl();
+    return !urlTab || urlTab === 'profile';
+  });
   const [voicePersona, setVoicePersona] = useState<UserVoicePersonaClient>(() => {
     const saved = initialSettingsSnap?.voicePersona;
     if (saved && saved.voiceName) {
@@ -2150,6 +2313,7 @@ export default function TransactStudio({
   const reconnectPersonaRef = useRef<((previewPrompt?: string) => Promise<boolean>) | null>(null);
   const sendTextTurnToLiveRef = useRef<((text: string) => boolean) | null>(null);
   const syncTextTurnToLiveRef = useRef<((userText: string, agentReply: string) => void) | null>(null);
+  const markConversationContextDirtyRef = useRef<(() => void) | null>(null);
   const isLiveMutedRef = useRef(false);
   const [agentCallNameInput, setAgentCallNameInput] = useState('');
   const [agentPronunciationInput, setAgentPronunciationInput] = useState('');
@@ -2211,6 +2375,16 @@ export default function TransactStudio({
     exactMatch: boolean;
   } | null>(null);
   const [pendingOwnerSend, setPendingOwnerSend] = useState<PendingOwnerSendState | null>(null);
+  const [pendingTrustedRecipient, setPendingTrustedRecipient] =
+    useState<PreparedTrustedRecipientUpdate | null>(null);
+  const [trustedRecipientBusy, setTrustedRecipientBusy] = useState(false);
+  const [trustedRecipientError, setTrustedRecipientError] = useState<string | null>(null);
+  const [trustedRecipients, setTrustedRecipients] = useState<TrustedRecipientSummary[]>([]);
+  const [platformGasStationAddr, setPlatformGasStationAddr] = useState<string | null>(null);
+  const [newTrustedRecipientInput, setNewTrustedRecipientInput] = useState('');
+  const [trustedAllowlistBusy, setTrustedAllowlistBusy] = useState(false);
+  const [trustedAllowlistError, setTrustedAllowlistError] = useState<string | null>(null);
+  const [trustedAllowlistSuccess, setTrustedAllowlistSuccess] = useState<string | null>(null);
   const [selectedNftArtwork, setSelectedNftArtwork] = useState<SelectedNftArtworkClient | null>(null);
   const [activeArtStudioTurnKey, setActiveArtStudioTurnKey] = useState<string | null>(null);
   const selectedNftArtworkRef = useRef<SelectedNftArtworkClient | null>(null);
@@ -2267,6 +2441,7 @@ export default function TransactStudio({
   const [provingIntentId, setProvingIntentId] = useState<string | null>(null);
   const [provingStage, setProvingStage] = useState<'proving' | 'submitting' | null>(null);
   const provingIntentRef = useRef<string | null>(null);
+  const zkSubmitAbortRef = useRef<AbortController | null>(null);
   const attemptedAutoProveIdsRef = useRef<Set<string>>(new Set());
   const pendingIntentsHydratedKeyRef = useRef<string>('');
   const recoveryPassInputRef = useRef<HTMLInputElement | null>(null);
@@ -2336,8 +2511,9 @@ export default function TransactStudio({
     router.push(route);
   };
 
-  const openSettings = (tab: SettingsTabId = 'profile') => {
+  const openSettings = (tab: SettingsTabId = 'profile', directToDetail = false) => {
     setSettingsTab(tab);
+    setMobileSettingsShowList(!directToDetail);
     navigateView('settings', tab);
   };
   const [activeDrawer, setActiveDrawer] = useState<
@@ -2707,10 +2883,56 @@ export default function TransactStudio({
   const [latestReceipt, setLatestReceipt] = useState<ExecutionReceipt | null>(null);
   const [copiedReceiptField, setCopiedReceiptField] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    Array.isArray(initialStudioSnap?.messages) && initialStudioSnap.messages.length > 0
+    (!initialStudioSnap?.activeConversationId ||
+      initialStudioSnap.activeConversationId === MAIN_CONVERSATION_ID) &&
+    Array.isArray(initialStudioSnap?.messages) &&
+    initialStudioSnap.messages.length > 0
       ? sanitizeHydratedMessages(initialStudioSnap.messages)
       : []
   );
+
+  // Layered Multi-Conversation Threads (Gemini / Claude / ChatGPT sidebar UX)
+  const [conversations, setConversations] = useState<ChatConversationMeta[]>(() => [
+    createConversationMeta({
+      id: MAIN_CONVERSATION_ID,
+      title: DEFAULT_CONVERSATION_TITLE,
+      titleSource: 'default',
+    }),
+  ]);
+  const [activeConversationId, setActiveConversationId] = useState<string>(
+    () => initialStudioSnap?.activeConversationId || MAIN_CONVERSATION_ID
+  );
+  const [deletedConversationIds, setDeletedConversationIds] = useState<string[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof initialStudioSnap?.sidebarOpen === 'boolean' ? initialStudioSnap.sidebarOpen : false
+  );
+  const activeConversationIdRef = useRef<string>(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  const conversationsRef = useRef<ChatConversationMeta[]>(conversations);
+  conversationsRef.current = conversations;
+  const deletedConversationIdsRef = useRef<string[]>(deletedConversationIds);
+  deletedConversationIdsRef.current = deletedConversationIds;
+  const conversationSwitchEpochRef = useRef<number>(0);
+  const messagesBelongToConvIdRef = useRef<string>(activeConversationId);
+  const hydratedConversationsUserKeyRef = useRef<string | null>(null);
+  const aiTitledConvIdsRef = useRef<Set<string>>(new Set());
+  const lastSyncedConvMetaJsonRef = useRef<string>('');
+  const [headerRenamingTitle, setHeaderRenamingTitle] = useState<boolean>(false);
+  const [headerRenameDraft, setHeaderRenameDraft] = useState<string>('');
+  const {
+    themePreference,
+    themeMode,
+    theme: studioTheme,
+    setThemePreference,
+  } = useStudioTheme();
+  const [composerDraftInjection, setComposerDraftInjection] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
+
+  const injectComposerPrompt = useCallback((text: string) => {
+    setComposerDraftInjection((prev) => ({ text, nonce: (prev?.nonce || 0) + 1 }));
+  }, []);
 
   // Chat Room Search (Hybrid Local + Server Message DAG Index) & Inline Receipt Expansion
   const chatSearchRef = useRef<ChatSearchOverlayHandle | null>(null);
@@ -2736,6 +2958,7 @@ export default function TransactStudio({
     null
   );
   const [loadingArchiveWindow, setLoadingArchiveWindow] = useState(false);
+  const [isHydratingThread, setIsHydratingThread] = useState(false);
   const [expandedReceiptTurnKeys, setExpandedReceiptTurnKeys] = useState<Record<string, boolean>>(
     {}
   );
@@ -3255,6 +3478,12 @@ export default function TransactStudio({
       if (Array.isArray(isolatedPoliciesQuery.data.coinPolicies)) {
         setCoinPolicies(isolatedPoliciesQuery.data.coinPolicies);
       }
+      if (Array.isArray(isolatedPoliciesQuery.data.trustedRecipients)) {
+        setTrustedRecipients(isolatedPoliciesQuery.data.trustedRecipients);
+      }
+      if (isolatedPoliciesQuery.data.gasStationAddress) {
+        setPlatformGasStationAddr(isolatedPoliciesQuery.data.gasStationAddress);
+      }
     }
   }, [isolatedPoliciesQuery.data]);
 
@@ -3350,6 +3579,8 @@ export default function TransactStudio({
         ? { messages: serializableMessages as Array<Record<string, any>> }
         : {}),
       composerDraft: composerDraftRef.current,
+      activeConversationId: activeConversationIdRef.current,
+      sidebarOpen,
       activeDrawer,
       marketDrawerView,
       selectedTokenSymbol,
@@ -3384,6 +3615,7 @@ export default function TransactStudio({
   }, [
     workspaceUserKey,
     messages,
+    sidebarOpen,
     activeDrawer,
     marketDrawerView,
     selectedTokenSymbol,
@@ -3475,6 +3707,11 @@ export default function TransactStudio({
         composerDraftRef.current = savedStudio.composerDraft;
         setComposerDraft(savedStudio.composerDraft);
       }
+      if (typeof savedStudio.sidebarOpen === 'boolean') {
+        setSidebarOpen(savedStudio.sidebarOpen);
+      } else if (typeof window !== 'undefined' && window.innerWidth >= 1140) {
+        setSidebarOpen(true);
+      }
       if (savedStudio.activeDrawer && isValidDrawerId(savedStudio.activeDrawer)) {
         setActiveDrawer(savedStudio.activeDrawer);
       }
@@ -3505,12 +3742,19 @@ export default function TransactStudio({
       if (savedStudio.pendingConfirmation?.domain) {
         setPendingConfirmation((prev) => prev || (savedStudio.pendingConfirmation as any));
       }
-      if (Array.isArray(savedStudio.messages) && savedStudio.messages.length > 0) {
+      if (
+        (!savedStudio.activeConversationId ||
+          savedStudio.activeConversationId === activeConversationIdRef.current) &&
+        Array.isArray(savedStudio.messages) &&
+        savedStudio.messages.length > 0
+      ) {
         const cleanedLocal = sanitizeHydratedMessages(savedStudio.messages);
         if (cleanedLocal.length > 0) {
           setMessages((prev) => (prev.length > 0 ? prev : cleanedLocal));
         }
       }
+    } else if (typeof window !== 'undefined' && window.innerWidth >= 1140) {
+      setSidebarOpen(true);
     }
   }, [authChecked, authSession, workspaceUserKey]);
 
@@ -3585,6 +3829,8 @@ export default function TransactStudio({
     if (typeof window === 'undefined' || !authChecked || !authSession || !workspaceUserKey) return;
     patchStudioStore({
       composerDraft: composerDraftRef.current,
+      activeConversationId,
+      sidebarOpen,
       activeDrawer,
       marketDrawerView,
       selectedTokenSymbol,
@@ -3608,7 +3854,12 @@ export default function TransactStudio({
       sessionStorage.removeItem('iwallet_messages');
       sessionStorage.removeItem('iwallet_luma_volume');
       setLatestReceipt(null);
-      const savedMsgs = loadStudioWorkspace(workspaceUserKey)?.messages;
+      const savedStudioForMsgs = loadStudioWorkspace(workspaceUserKey);
+      const savedMsgs =
+        !savedStudioForMsgs?.activeConversationId ||
+        savedStudioForMsgs.activeConversationId === activeConversationIdRef.current
+          ? savedStudioForMsgs?.messages
+          : undefined;
       if (Array.isArray(savedMsgs) && savedMsgs.length > 0) {
         const cleaned = sanitizeHydratedMessages(savedMsgs);
         if (cleaned.length > 0) {
@@ -3634,6 +3885,8 @@ export default function TransactStudio({
     authChecked,
     authSession,
     workspaceUserKey,
+    activeConversationId,
+    sidebarOpen,
     activeDrawer,
     marketDrawerView,
     selectedTokenSymbol,
@@ -3781,7 +4034,7 @@ export default function TransactStudio({
     maxBudgetSui: maxBudgetSui || '0.5',
   };
 
-  const localChatRoomKey = React.useMemo(
+  const baseLocalChatRoomKey = React.useMemo(
     () =>
       resolveLocalRoomKey({
         userAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
@@ -3790,6 +4043,445 @@ export default function TransactStudio({
       }),
     [verifiedPasskeyOwner, authSession?.passkeyAddress, effectiveUserAddress, effectiveGmail]
   );
+
+  const localChatRoomKey = React.useMemo(
+    () => resolveThreadRoomKey(baseLocalChatRoomKey, activeConversationId),
+    [baseLocalChatRoomKey, activeConversationId]
+  );
+  const localChatRoomKeyRef = useRef<string>(localChatRoomKey);
+  localChatRoomKeyRef.current = localChatRoomKey;
+
+  const activeConversationMeta = React.useMemo(
+    () =>
+      conversations.find((c) => c.id === activeConversationId) ||
+      conversations[0] ||
+      createConversationMeta({ id: MAIN_CONVERSATION_ID, title: DEFAULT_CONVERSATION_TITLE }),
+    [conversations, activeConversationId]
+  );
+
+  // Hydrate per-user conversation list immediately from localStorage when user resolves
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authChecked || !authSession || !workspaceUserKey) return;
+    if (hydratedConversationsUserKeyRef.current === workspaceUserKey) return;
+    hydratedConversationsUserKeyRef.current = workspaceUserKey;
+
+    const stored = loadConversationState(workspaceUserKey);
+    if (stored && stored.conversations.length > 0) {
+      setConversations(stored.conversations);
+      setDeletedConversationIds(stored.deletedIds);
+      const nextActive = stored.activeConversationId || stored.conversations[0]!.id;
+      messagesBelongToConvIdRef.current = nextActive;
+      activeConversationIdRef.current = nextActive;
+      setActiveConversationId(nextActive);
+      const savedDraft = loadThreadComposerDraft(workspaceUserKey, nextActive);
+      if (savedDraft && !composerDraftRef.current) {
+        composerDraftRef.current = savedDraft;
+        setComposerDraft(savedDraft);
+      }
+      if (nextActive !== MAIN_CONVERSATION_ID) {
+        setMessages([]);
+      }
+    } else {
+      const initialMain = createConversationMeta({
+        id: MAIN_CONVERSATION_ID,
+        title: DEFAULT_CONVERSATION_TITLE,
+        titleSource: 'default',
+      });
+      setConversations([initialMain]);
+      setDeletedConversationIds([]);
+      messagesBelongToConvIdRef.current = MAIN_CONVERSATION_ID;
+      activeConversationIdRef.current = MAIN_CONVERSATION_ID;
+      setActiveConversationId(MAIN_CONVERSATION_ID);
+    }
+  }, [authChecked, authSession, workspaceUserKey]);
+
+  // Persist conversation list per user in localStorage on every metadata update
+  useEffect(() => {
+    if (typeof window === 'undefined' || !workspaceUserKey) return;
+    if (hydratedConversationsUserKeyRef.current !== workspaceUserKey) return;
+    saveConversationState(workspaceUserKey, {
+      conversations,
+      activeConversationId,
+      deletedIds: deletedConversationIds,
+    });
+  }, [workspaceUserKey, conversations, activeConversationId, deletedConversationIds]);
+
+  // Keep active conversation metadata (title, preview, count, updatedAt) synchronized with messages
+  // Works seamlessly for BOTH text chat and Gemini Live voice turns!
+  useEffect(() => {
+    if (messagesBelongToConvIdRef.current !== activeConversationId) return;
+    const convId = activeConversationId;
+    const cleanMsgs = messages.filter(
+      (m) => typeof m.text === 'string' && m.text.trim().length > 0
+    );
+    if (cleanMsgs.length === 0) return;
+
+    const firstUser = cleanMsgs.find((m) => m.role === 'user');
+    const firstAgent = cleanMsgs.find((m) => m.role === 'agent');
+    const lastMsg = cleanMsgs[cleanMsgs.length - 1]!;
+    const latestTs =
+      typeof lastMsg.createdAtMs === 'number' && Number.isFinite(lastMsg.createdAtMs)
+        ? lastMsg.createdAtMs
+        : Date.now();
+    const preview = buildMessagePreview(lastMsg.text);
+
+    setConversations((prev) => {
+      const existing = prev.find((c) => c.id === convId);
+      const base =
+        existing ||
+        createConversationMeta({
+          id: convId,
+          title: DEFAULT_CONVERSATION_TITLE,
+          titleSource: 'default',
+          nowMs: latestTs,
+        });
+
+      let nextTitle = base.title;
+      let nextSource = base.titleSource;
+      if (base.titleSource === 'default' && firstUser?.text) {
+        const derived = deriveInstantConversationTitle(firstUser.text);
+        if (derived !== DEFAULT_CONVERSATION_TITLE) {
+          nextTitle = derived;
+          nextSource = 'heuristic';
+        }
+      } else if (base.titleSource === 'default' && cleanMsgs.length > 0 && convId === MAIN_CONVERSATION_ID) {
+        nextTitle = 'General Conversation';
+        nextSource = 'heuristic';
+      }
+
+      const nextUpdatedAt = Math.max(base.updatedAtMs, latestTs);
+      if (
+        existing &&
+        existing.title === nextTitle &&
+        existing.titleSource === nextSource &&
+        existing.messageCount === cleanMsgs.length &&
+        existing.lastMessagePreview === preview &&
+        existing.updatedAtMs === nextUpdatedAt
+      ) {
+        return prev;
+      }
+
+      const updated: ChatConversationMeta = {
+        ...base,
+        title: nextTitle,
+        titleSource: nextSource,
+        messageCount: cleanMsgs.length,
+        lastMessagePreview: preview,
+        updatedAtMs: nextUpdatedAt,
+      };
+      if (!existing) return [updated, ...prev];
+      return prev.map((c) => (c.id === convId ? updated : c));
+    });
+
+    // Background non-blocking AI title polish (fires once per new thread after first turn pair)
+    const currentMeta = conversationsRef.current.find((c) => c.id === convId);
+    const eligibleForAiTitle =
+      Boolean(firstUser?.text) &&
+      Boolean(firstAgent?.text) &&
+      !aiTitledConvIdsRef.current.has(convId) &&
+      (!currentMeta ||
+        currentMeta.titleSource === 'default' ||
+        currentMeta.titleSource === 'heuristic') &&
+      !reauthRequired;
+
+    if (eligibleForAiTitle && firstUser?.text) {
+      aiTitledConvIdsRef.current.add(convId);
+      const userSample = firstUser.text;
+      const agentSample = firstAgent?.text || '';
+      void requestAiConversationTitle(userSample, agentSample).then((aiTitle) => {
+        if (!aiTitle) return;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId && c.titleSource !== 'user'
+              ? { ...c, title: aiTitle, titleSource: 'ai' }
+              : c
+          )
+        );
+      });
+    }
+  }, [messages, activeConversationId, reauthRequired]);
+
+  // Debounced cross-device sync of conversation titles/pins/tombstones into user_records.preferences_json
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!authChecked || !authSession || !userRecordsHydratedRef.current || reauthRequired) return;
+    if (!effectiveUserAddress && !effectiveGmail) return;
+
+    const persistableConvs = conversations
+      .filter((c) => !isEmptyDraftConversation(c))
+      .slice(0, 100);
+    const compactPayload = JSON.stringify({
+      chatConversations: persistableConvs,
+      deletedConversationIds: deletedConversationIds.slice(-100),
+    });
+    if (compactPayload === lastSyncedConvMetaJsonRef.current) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      void backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preferences: {
+            chatConversations: persistableConvs,
+            deletedConversationIds: deletedConversationIds.slice(-100),
+          },
+        }),
+      })
+        .then((res) => {
+          if (!cancelled && res.ok) {
+            lastSyncedConvMetaJsonRef.current = compactPayload;
+          }
+        })
+        .catch(() => {
+          // Silent background sync — retries on next update
+        });
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    authChecked,
+    authSession,
+    reauthRequired,
+    effectiveUserAddress,
+    effectiveGmail,
+    conversations,
+    deletedConversationIds,
+  ]);
+
+  const switchToConversationThread = useCallback(
+    async (targetId: string, opts?: { isBrandNew?: boolean; focusComposer?: boolean }) => {
+      const prevConvId = activeConversationIdRef.current;
+      const prevRoomKey = localChatRoomKeyRef.current;
+      const prevMsgs = messagesRef.current;
+      const targetRoomKey = resolveThreadRoomKey(baseLocalChatRoomKey, targetId);
+
+      // If abandoning an untouched empty "New Chat" draft to another conversation, let it vanish cleanly (Gemini style)
+      const prevMeta = conversationsRef.current.find((c) => c.id === prevConvId);
+      const abandoningEmptyDraft =
+        prevConvId !== targetId &&
+        prevMsgs.length === 0 &&
+        isEmptyDraftConversation(prevMeta);
+
+      if (abandoningEmptyDraft) {
+        if (workspaceUserKey && prevConvId) {
+          saveThreadComposerDraft(workspaceUserKey, prevConvId, '');
+        }
+        setConversations((prev) => pruneAbandonedEmptyDrafts(prev, targetId));
+      } else {
+        // Persist outgoing thread draft & flush outgoing messages before switching
+        if (workspaceUserKey && prevConvId) {
+          saveThreadComposerDraft(workspaceUserKey, prevConvId, composerDraftRef.current);
+        }
+        if (prevRoomKey && prevMsgs.length > 0 && prevConvId !== targetId) {
+          const engine = getLocalChatDagEngine();
+          void engine
+            .ingestMessages({
+              roomKey: prevRoomKey,
+              userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+              userGmail: effectiveGmail,
+              vaultId: effectiveUserAddress,
+              sessionId: sessionStoreSessionId,
+              source: 'live',
+              messages: sanitizeHydratedMessages(prevMsgs),
+            })
+            .catch(() => {});
+        }
+      }
+
+      const epoch = ++conversationSwitchEpochRef.current;
+      messagesBelongToConvIdRef.current = targetId;
+      activeConversationIdRef.current = targetId;
+      setActiveConversationId(targetId);
+
+      // Clear per-thread transient UI state
+      setHeaderRenamingTitle(false);
+      setPendingConfirmation(null);
+      setPendingOwnerSend(null);
+      setPendingTrustedRecipient(null);
+      setHistoricalWindowMessages(null);
+      setChatSearchOpen(false);
+      setChatSearchQuery('');
+      setChatSearchJumpTurnKey(null);
+      setLiveTranscript('');
+      setLiveOutputText('');
+      setLiveProgressRun(null);
+      setLatestReceipt(null);
+
+      // Restore target thread's composer draft
+      const nextDraft = workspaceUserKey ? loadThreadComposerDraft(workspaceUserKey, targetId) : '';
+      composerDraftRef.current = nextDraft;
+      setComposerDraft(nextDraft);
+
+      // Mark Gemini Live idle context dirty so voice picks up the newly selected thread
+      if (prevConvId !== targetId) {
+        markConversationContextDirtyRef.current?.();
+      }
+
+      if (opts?.isBrandNew) {
+        setIsHydratingThread(false);
+        setMessages([]);
+        if (opts.focusComposer) {
+          window.setTimeout(() => {
+            document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
+          }, 40);
+        }
+        return;
+      }
+
+      // Show calm skeleton shimmer while hydrating thread from local IndexedDB
+      setIsHydratingThread(true);
+      setMessages([]);
+      if (!targetRoomKey) {
+        setIsHydratingThread(false);
+        return;
+      }
+      try {
+        const engine = getLocalChatDagEngine();
+        const loaded = await engine.reconstructRoomMessages(targetRoomKey, { maxMessages: 2000 });
+        if (conversationSwitchEpochRef.current !== epoch) return;
+        setMessages(sanitizeHydratedMessages(loaded as ChatMessage[]));
+      } catch {
+        if (conversationSwitchEpochRef.current === epoch) {
+          setMessages([]);
+        }
+      } finally {
+        if (conversationSwitchEpochRef.current === epoch) {
+          setIsHydratingThread(false);
+        }
+      }
+      if (opts?.focusComposer) {
+        window.setTimeout(() => {
+          document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
+        }, 40);
+      }
+    },
+    [
+      baseLocalChatRoomKey,
+      workspaceUserKey,
+      verifiedPasskeyOwner,
+      effectiveUserAddress,
+      effectiveGmail,
+      sessionStoreSessionId,
+    ]
+  );
+
+  const handleSelectConversation = useCallback(
+    (conversationId: string) => {
+      if (conversationId === activeConversationIdRef.current) return;
+      if (isSettingsView) {
+        navigateView('chat');
+      }
+      void switchToConversationThread(conversationId);
+    },
+    [isSettingsView, switchToConversationThread]
+  );
+
+  const handleCreateNewConversation = useCallback(() => {
+    if (isSettingsView) {
+      navigateView('chat');
+    }
+    // If already sitting on an unused blank "New Chat", reuse it cleanly instead of spawning duplicates
+    const current = conversationsRef.current.find((c) => c.id === activeConversationIdRef.current);
+    if (
+      current &&
+      current.titleSource === 'default' &&
+      current.messageCount === 0 &&
+      messagesRef.current.length === 0
+    ) {
+      window.setTimeout(() => {
+        document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
+      }, 40);
+      return;
+    }
+
+    const fresh = createConversationMeta({
+      title: DEFAULT_CONVERSATION_TITLE,
+      titleSource: 'default',
+      nowMs: Date.now(),
+    });
+    setConversations((prev) => [fresh, ...pruneAbandonedEmptyDrafts(prev)]);
+    void switchToConversationThread(fresh.id, { isBrandNew: true, focusComposer: true });
+  }, [isSettingsView, switchToConversationThread]);
+
+  const handleRenameConversation = useCallback((conversationId: string, nextTitle: string) => {
+    const clean = sanitizeConversationTitle(nextTitle);
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === conversationId
+          ? { ...c, title: clean, titleSource: 'user', updatedAtMs: Math.max(c.updatedAtMs, Date.now()) }
+          : c
+      )
+    );
+  }, []);
+
+  const handleTogglePinConversation = useCallback((conversationId: string) => {
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === conversationId
+          ? { ...c, pinned: !c.pinned, updatedAtMs: Math.max(c.updatedAtMs, Date.now()) }
+          : c
+      )
+    );
+  }, []);
+
+  const handleDeleteConversation = useCallback(
+    (conversationId: string) => {
+      const roomToDelete = resolveThreadRoomKey(baseLocalChatRoomKey, conversationId);
+      if (roomToDelete) {
+        void getLocalChatDagEngine().deleteRoom(roomToDelete).catch(() => {});
+      }
+      if (workspaceUserKey) {
+        saveThreadComposerDraft(workspaceUserKey, conversationId, '');
+      }
+      if (conversationId !== MAIN_CONVERSATION_ID) {
+        setDeletedConversationIds((prev) =>
+          prev.includes(conversationId) ? prev : [...prev, conversationId].slice(-120)
+        );
+      }
+
+      const remaining = conversationsRef.current.filter((c) => c.id !== conversationId);
+      if (remaining.length === 0) {
+        const replacement = createConversationMeta({
+          title: DEFAULT_CONVERSATION_TITLE,
+          titleSource: 'default',
+          nowMs: Date.now(),
+        });
+        setConversations([replacement]);
+        void switchToConversationThread(replacement.id, { isBrandNew: true, focusComposer: true });
+        return;
+      }
+
+      setConversations(remaining);
+      if (activeConversationIdRef.current === conversationId) {
+        void switchToConversationThread(remaining[0]!.id);
+      }
+    },
+    [baseLocalChatRoomKey, workspaceUserKey, switchToConversationThread]
+  );
+
+  // Global keyboard shortcuts matching Gemini / Claude / ChatGPT:
+  // Cmd/Ctrl+B toggles conversations sidebar; Cmd/Ctrl+Shift+O starts a New Chat
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authSession || isSettingsView) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'b' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if (key === 'o' && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        handleCreateNewConversation();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authSession, isSettingsView, handleCreateNewConversation]);
 
   const memWalPullInFlightRef = useRef<boolean>(false);
   const memWalPushInFlightRef = useRef<boolean>(false);
@@ -3838,13 +4530,16 @@ export default function TransactStudio({
   const syncFromLocalDeviceAndMemWal = useCallback(
     async (reason?: string) => {
       if (typeof window === 'undefined' || !localChatRoomKey) return;
+      const reqEpoch = conversationSwitchEpochRef.current;
+      const reqRoomKey = localChatRoomKey;
       const engine = getLocalChatDagEngine();
 
       // 1. Hydrate immediately from local device IndexedDB (`chat_dag_nodes`)
       try {
-        const localMsgs = await engine.reconstructRoomMessages(localChatRoomKey, {
+        const localMsgs = await engine.reconstructRoomMessages(reqRoomKey, {
           maxMessages: 2000,
         });
+        if (conversationSwitchEpochRef.current !== reqEpoch) return;
         if (localMsgs.length > 0) {
           const sanitizedLocal = sanitizeHydratedMessages(localMsgs as ChatMessage[]);
           setMessages((prev) => mergeClientAndServerMessages(sanitizedLocal, prev).merged);
@@ -3856,15 +4551,16 @@ export default function TransactStudio({
       // 2. On initial mount, also hydrate from `~/.iwallet/chat-dag/` if local machine daemon (:4789) is running
       if (reason === 'mount') {
         try {
-          const daemonSnap = await loadChatDagFromLocalMachineDaemon(localChatRoomKey);
+          const daemonSnap = await loadChatDagFromLocalMachineDaemon(reqRoomKey);
+          if (conversationSwitchEpochRef.current !== reqEpoch) return;
           if (daemonSnap && Array.isArray(daemonSnap.chat_dag_nodes) && daemonSnap.chat_dag_nodes.length > 0) {
             const imported = await engine.ingestPortableSegments({
-              roomKey: localChatRoomKey,
+              roomKey: reqRoomKey,
               source: 'daemon_mirror',
               segments: [
                 {
                   segmentId: 'daemon_local_snapshot',
-                  roomKey: localChatRoomKey,
+                  roomKey: reqRoomKey,
                   minClock: 0,
                   maxClock: Number(daemonSnap.syncMeta?.maxLamportClock || 0),
                   createdAtMs: Date.now(),
@@ -3873,10 +4569,12 @@ export default function TransactStudio({
                 },
               ],
             });
+            if (conversationSwitchEpochRef.current !== reqEpoch) return;
             if (imported.insertedNodes > 0) {
-              const hydratedFromDaemon = await engine.reconstructRoomMessages(localChatRoomKey, {
+              const hydratedFromDaemon = await engine.reconstructRoomMessages(reqRoomKey, {
                 maxMessages: 2000,
               });
+              if (conversationSwitchEpochRef.current !== reqEpoch) return;
               const sanitizedDaemon = sanitizeHydratedMessages(hydratedFromDaemon as ChatMessage[]);
               setMessages((prev) => mergeClientAndServerMessages(sanitizedDaemon, prev).merged);
             }
@@ -3890,26 +4588,41 @@ export default function TransactStudio({
       if (!memWalPullInFlightRef.current && !reauthRequired) {
         memWalPullInFlightRef.current = true;
         try {
-          const meta = await engine.getSyncMeta(localChatRoomKey);
+          const meta = await engine.getSyncMeta(reqRoomKey);
           const pulled = await pullChatDagSegmentsFromMemWal({
             cursor: meta.lastMemWalCursor,
             knownSegmentIds: meta.syncedSegmentIds,
           });
           if (pulled?.ok && Array.isArray(pulled.segments) && pulled.segments.length > 0) {
-            const ingested = await engine.ingestPortableSegments({
-              roomKey: localChatRoomKey,
-              segments: pulled.segments,
-              source: 'memwal_restore',
-              nextMemWalCursor: pulled.nextCursor,
-            });
-            if (ingested.insertedNodes > 0) {
-              const refreshed = await engine.reconstructRoomMessages(localChatRoomKey, {
+            // Group restored cross-device segments by their exact thread roomKey
+            const segsByRoom = new Map<string, typeof pulled.segments>();
+            for (const seg of pulled.segments) {
+              const segRoom = (seg.roomKey || baseLocalChatRoomKey || reqRoomKey).trim().toLowerCase();
+              const bucket = segsByRoom.get(segRoom) || [];
+              bucket.push(seg);
+              segsByRoom.set(segRoom, bucket);
+            }
+            let activeRoomInserted = 0;
+            for (const [segRoom, roomSegs] of segsByRoom.entries()) {
+              const ingested = await engine.ingestPortableSegments({
+                roomKey: segRoom,
+                segments: roomSegs,
+                source: 'memwal_restore',
+                nextMemWalCursor: pulled.nextCursor,
+              });
+              if (segRoom === reqRoomKey) {
+                activeRoomInserted += ingested.insertedNodes;
+              }
+            }
+            if (activeRoomInserted > 0 && conversationSwitchEpochRef.current === reqEpoch) {
+              const refreshed = await engine.reconstructRoomMessages(reqRoomKey, {
                 maxMessages: 2000,
               });
+              if (conversationSwitchEpochRef.current !== reqEpoch) return;
               const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
               setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
               // Mirror newly restored cross-device turns into `~/.iwallet/chat-dag/` if daemon is active
-              const snap = await engine.exportRoomSnapshot(localChatRoomKey);
+              const snap = await engine.exportRoomSnapshot(reqRoomKey);
               void mirrorChatDagToLocalMachineDaemon({
                 roomKey: snap.roomKey,
                 nodes: snap.nodes,
@@ -3919,7 +4632,7 @@ export default function TransactStudio({
               });
             }
           } else if (pulled?.nextCursor) {
-            await engine.updateSyncMeta(localChatRoomKey, {
+            await engine.updateSyncMeta(reqRoomKey, {
               lastMemWalCursor: pulled.nextCursor,
               lastMemWalPullAtMs: Date.now(),
             });
@@ -3931,7 +4644,7 @@ export default function TransactStudio({
         }
       }
     },
-    [localChatRoomKey, reauthRequired]
+    [localChatRoomKey, baseLocalChatRoomKey, reauthRequired]
   );
 
   const syncChatFromUserRecords = useCallback(
@@ -4019,16 +4732,46 @@ export default function TransactStudio({
           });
         }
 
+        // Merge cross-device titled conversation directory from Supabase `user_records.preferences_json`
+        if (
+          data.preferences &&
+          typeof data.preferences === 'object' &&
+          (Array.isArray(data.preferences.chatConversations) ||
+            Array.isArray(data.preferences.deletedConversationIds))
+        ) {
+          const mergedConvs = mergeConversationStates(
+            {
+              conversations: conversationsRef.current,
+              activeConversationId: activeConversationIdRef.current,
+              deletedIds: deletedConversationIdsRef.current,
+            },
+            {
+              conversations: data.preferences.chatConversations,
+              deletedIds: data.preferences.deletedConversationIds,
+            }
+          );
+          if (mergedConvs.conversations.length > 0) {
+            lastSyncedConvMetaJsonRef.current = JSON.stringify({
+              chatConversations: mergedConvs.conversations.slice(0, 100),
+              deletedConversationIds: mergedConvs.deletedIds.slice(-100),
+            });
+            setConversations(mergedConvs.conversations);
+            setDeletedConversationIds(mergedConvs.deletedIds);
+          }
+        }
+
         // One-time read-only seed: migrate any pre-existing Supabase `user_records` chat history
-        // into Local IndexedDB (`chat_dag_*`) + `~/.iwallet/chat-dag/` + silent MemWal backup
+        // into the legacy `'main'` conversation room (`baseLocalChatRoomKey`)
         if (Array.isArray(data.messages) && data.messages.length > 0) {
-          setMessages((prev) => mergeClientAndServerMessages(data.messages, prev).merged);
-          if (localChatRoomKey) {
+          if (activeConversationIdRef.current === MAIN_CONVERSATION_ID) {
+            setMessages((prev) => mergeClientAndServerMessages(data.messages, prev).merged);
+          }
+          if (baseLocalChatRoomKey) {
             const engine = getLocalChatDagEngine();
-            const meta = await engine.getSyncMeta(localChatRoomKey);
+            const meta = await engine.getSyncMeta(baseLocalChatRoomKey);
             if (!meta.seededFromLegacyServer) {
               await engine.ingestMessages({
-                roomKey: localChatRoomKey,
+                roomKey: baseLocalChatRoomKey,
                 userAddress: verifiedPasskeyOwner || effectiveUserAddress,
                 userGmail: effectiveGmail,
                 vaultId: effectiveUserAddress,
@@ -4066,6 +4809,7 @@ export default function TransactStudio({
       effectiveUserAddress,
       verifiedPasskeyOwner,
       effectiveGmail,
+      baseLocalChatRoomKey,
       localChatRoomKey,
       sessionStoreSessionId,
       syncFromLocalDeviceAndMemWal,
@@ -4188,6 +4932,7 @@ export default function TransactStudio({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!localChatRoomKey || messages.length === 0) return;
+    if (messagesBelongToConvIdRef.current !== activeConversationId) return;
 
     let cancelled = false;
     const engine = getLocalChatDagEngine();
@@ -4258,6 +5003,7 @@ export default function TransactStudio({
     };
   }, [
     messages,
+    activeConversationId,
     localChatRoomKey,
     verifiedPasskeyOwner,
     effectiveUserAddress,
@@ -4299,6 +5045,21 @@ export default function TransactStudio({
       const detail = (ev as CustomEvent).detail;
       if (detail && 'session' in detail && detail.session === null) {
         resetIsolationBoundary();
+        hydratedConversationsUserKeyRef.current = null;
+        aiTitledConvIdsRef.current.clear();
+        lastSyncedConvMetaJsonRef.current = '';
+        conversationSwitchEpochRef.current += 1;
+        messagesBelongToConvIdRef.current = MAIN_CONVERSATION_ID;
+        activeConversationIdRef.current = MAIN_CONVERSATION_ID;
+        setActiveConversationId(MAIN_CONVERSATION_ID);
+        setConversations([
+          createConversationMeta({
+            id: MAIN_CONVERSATION_ID,
+            title: DEFAULT_CONVERSATION_TITLE,
+            titleSource: 'default',
+          }),
+        ]);
+        setDeletedConversationIds([]);
         setAuthSession(null);
         setOnChainIWallet(null);
         setAgentPortfolio(null);
@@ -4315,6 +5076,21 @@ export default function TransactStudio({
             prev.gmail.toLowerCase() !== detail.session.gmail.toLowerCase()
           ) {
             resetIsolationBoundary();
+            hydratedConversationsUserKeyRef.current = null;
+            aiTitledConvIdsRef.current.clear();
+            lastSyncedConvMetaJsonRef.current = '';
+            conversationSwitchEpochRef.current += 1;
+            messagesBelongToConvIdRef.current = MAIN_CONVERSATION_ID;
+            activeConversationIdRef.current = MAIN_CONVERSATION_ID;
+            setActiveConversationId(MAIN_CONVERSATION_ID);
+            setConversations([
+              createConversationMeta({
+                id: MAIN_CONVERSATION_ID,
+                title: DEFAULT_CONVERSATION_TITLE,
+                titleSource: 'default',
+              }),
+            ]);
+            setDeletedConversationIds([]);
             setOnChainIWallet(null);
             setAgentPortfolio(null);
             setMessages([]);
@@ -4944,6 +5720,12 @@ export default function TransactStudio({
       }
       if (Array.isArray(holdingsRes?.coinPolicies)) {
         setCoinPolicies(holdingsRes.coinPolicies);
+      }
+      if (Array.isArray(holdingsRes?.trustedRecipients)) {
+        setTrustedRecipients(holdingsRes.trustedRecipients);
+      }
+      if (holdingsRes?.gasStationAddress) {
+        setPlatformGasStationAddr(holdingsRes.gasStationAddress);
       }
     } finally {
       setProfileHoldingsLoading(false);
@@ -5594,20 +6376,22 @@ export default function TransactStudio({
       };
 
       let res;
+      const submitController = new AbortController();
+      zkSubmitAbortRef.current = submitController;
       if (isAtomicBundle) {
         const provedBundle = await provePendingZkBundleOnDevice({
           bundle: intent,
           passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
         });
         markSubmittingOnSui();
-        res = await executePendingZkBundle(provedBundle);
+        res = await executePendingZkBundle(provedBundle, { signal: submitController.signal });
       } else {
         const provedIntent = await provePendingZkIntentOnDevice({
           intent,
           passkeyAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
         });
         markSubmittingOnSui();
-        res = await executePendingZkIntent(provedIntent);
+        res = await executePendingZkIntent(provedIntent, { signal: submitController.signal });
       }
       setPendingZkIntents((prev) => prev.filter((item) => item.intentId !== intent.intentId));
       setLocalZkSecretStatus((prev) => ({
@@ -5713,6 +6497,9 @@ export default function TransactStudio({
           activeSource: 'none',
         }));
         setIntentProveError(null);
+      } else if (/^ZK_SUBMIT_CANCELLED$/i.test(msg)) {
+        setPendingZkIntents((prev) => prev.filter((item) => item.intentId !== intent.intentId));
+        setIntentProveError(null);
       } else if (/ZK intent expired/i.test(msg)) {
         setIntentProveError(
           'This pending action expired (>5 min). Dismiss it and ask me to try again.'
@@ -5721,6 +6508,7 @@ export default function TransactStudio({
         setIntentProveError(msg);
       }
     } finally {
+      zkSubmitAbortRef.current = null;
       provingIntentRef.current = null;
       setProvingIntentId(null);
       setProvingStage(null);
@@ -6611,7 +7399,7 @@ export default function TransactStudio({
       clampBudgetIncrease(Number.isFinite(requested) ? requested : scale.floorSui, scale.floorSui, scale.maxSui)
     );
     setActiveDrawer('none');
-    openSettings('vault');
+    openSettings('vault', true);
   }
 
   async function handleLaunchFormSubmit(e: React.FormEvent) {
@@ -6906,6 +7694,8 @@ export default function TransactStudio({
     }
 
     const userMsgId = createChatMsgId();
+    const originConvId = activeConversationIdRef.current;
+    const originRoomKey = localChatRoomKeyRef.current;
     const activePendingConfirm = pendingConfirmation;
     const recentHistory = messages
       .filter(
@@ -6960,12 +7750,13 @@ export default function TransactStudio({
 
     setAiState('thinking');
     const chatReqStartedAt = Date.now();
+    const chatRunId = `chat-${chatReqStartedAt}`;
     setLiveProgressRun({
       workerLabel: 'iWallet',
       startedAtMs: chatReqStartedAt,
       steps: [
         {
-          runId: `chat-${chatReqStartedAt}`,
+          runId: chatRunId,
           worker: 'wallet-execution-agent',
           workerLabel: 'iWallet',
           stageId: 'chat_exec',
@@ -7040,55 +7831,94 @@ export default function TransactStudio({
             : undefined;
         const a2uiSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
 
+        const switchedAwayMidFlight = activeConversationIdRef.current !== originConvId;
         const firstPendingZkId =
           Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
             ? String(data.pendingZkIntents[0]?.intentId || '') || undefined
             : undefined;
-        if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
-          enqueuePendingZkIntents(data.pendingZkIntents);
-          setPendingConfirmation(null);
-          setPendingOwnerSend(null);
-        } else if (data.pendingOwnerSend) {
-          setPendingOwnerSend(data.pendingOwnerSend);
-          setOwnerSendError(null);
-          setPendingConfirmation(null);
-        } else if (
-          data.pendingConfirmation &&
-          (data.pendingConfirmation.domain || data.pendingConfirmation.targetAddress)
-        ) {
-          setPendingConfirmation(data.pendingConfirmation);
-          setPendingOwnerSend(null);
-        } else {
-          setPendingConfirmation(null);
-          setPendingOwnerSend(null);
+        if (!switchedAwayMidFlight) {
+          if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
+            enqueuePendingZkIntents(data.pendingZkIntents);
+            setPendingConfirmation(null);
+            setPendingOwnerSend(null);
+            setPendingTrustedRecipient(null);
+          } else if (data.pendingTrustedRecipient) {
+            setPendingTrustedRecipient(data.pendingTrustedRecipient);
+            setTrustedRecipientError(null);
+            setPendingOwnerSend(null);
+            setPendingConfirmation(null);
+          } else if (data.pendingOwnerSend) {
+            setPendingOwnerSend(data.pendingOwnerSend);
+            setOwnerSendError(null);
+            setPendingTrustedRecipient(null);
+            setPendingConfirmation(null);
+          } else if (
+            data.pendingConfirmation &&
+            (data.pendingConfirmation.domain || data.pendingConfirmation.targetAddress)
+          ) {
+            setPendingConfirmation(data.pendingConfirmation);
+            setPendingOwnerSend(null);
+            setPendingTrustedRecipient(null);
+          } else {
+            setPendingConfirmation(null);
+            setPendingOwnerSend(null);
+            setPendingTrustedRecipient(null);
+          }
         }
         const chatAgentMsgId = createChatMsgId();
-        if (nftArtStudio || a2uiSurfaces.length > 0) {
-          setSelectedNftArtwork(null);
-          setActiveArtStudioTurnKey(chatAgentMsgId);
-        } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
-          setSelectedNftArtwork(null);
-          setActiveArtStudioTurnKey(null);
-        }
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: chatAgentMsgId,
-            createdAtMs: Date.now(),
-            role: 'agent',
-            text: sanitizeAgentDisplayText(String(data.reply || '')),
-            timestamp: formatTurnClockTime(),
-            steps: data.steps || [],
-            receipts: recs.length > 0 ? recs : undefined,
-            charts: charts.length > 0 ? charts : undefined,
-            ...(nftArtStudio ? { nftArtStudio } : {}),
-            ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
-            animateReveal: true,
-            ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
-          },
-        ]);
-        if (typeof data.reply === 'string' && data.reply.trim()) {
-          syncTextTurnToLiveRef.current?.(effectiveText, data.reply);
+        const agentReplyMsg: ChatMessage = {
+          id: chatAgentMsgId,
+          createdAtMs: Date.now(),
+          role: 'agent',
+          text: sanitizeAgentDisplayText(String(data.reply || '')),
+          timestamp: formatTurnClockTime(),
+          steps: data.steps || [],
+          receipts: recs.length > 0 ? recs : undefined,
+          charts: charts.length > 0 ? charts : undefined,
+          ...(nftArtStudio ? { nftArtStudio } : {}),
+          ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
+          animateReveal: true,
+          ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
+        };
+        if (switchedAwayMidFlight) {
+          // Persist the completed reply silently into the originating conversation's DAG room
+          if (originRoomKey) {
+            void getLocalChatDagEngine()
+              .ingestMessages({
+                roomKey: originRoomKey,
+                userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+                userGmail: effectiveGmail,
+                vaultId: effectiveUserAddress,
+                sessionId: sessionStoreSessionId,
+                source: 'live',
+                messages: sanitizeHydratedMessages([agentReplyMsg]),
+              })
+              .catch(() => {});
+          }
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === originConvId
+                ? {
+                    ...c,
+                    lastMessagePreview: buildMessagePreview(agentReplyMsg.text),
+                    messageCount: c.messageCount + 1,
+                    updatedAtMs: Math.max(c.updatedAtMs, Date.now()),
+                  }
+                : c
+            )
+          );
+        } else {
+          if (nftArtStudio || a2uiSurfaces.length > 0) {
+            setSelectedNftArtwork(null);
+            setActiveArtStudioTurnKey(chatAgentMsgId);
+          } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
+            setSelectedNftArtwork(null);
+            setActiveArtStudioTurnKey(null);
+          }
+          setMessages((prev) => [...prev, agentReplyMsg]);
+          if (typeof data.reply === 'string' && data.reply.trim()) {
+            syncTextTurnToLiveRef.current?.(effectiveText, data.reply);
+          }
         }
         fetchMarketFeed();
         fetchAgentPortfolio();
@@ -7138,7 +7968,9 @@ export default function TransactStudio({
       }
       setAiState(restoredIdleOrLiveState());
     } finally {
-      setLiveProgressRun(null);
+      setLiveProgressRun((prev) =>
+        prev?.steps?.some((s) => s.runId === chatRunId) ? null : prev
+      );
       setVoiceStatus(
         isLiveActiveRef.current
           ? 'Gemini Live Active — speak naturally anytime (click Orb to turn mic off)'
@@ -7537,6 +8369,7 @@ export default function TransactStudio({
     cancelTask: cancelLiveTask,
     sendTextTurnToLive,
     syncTextTurnToLive,
+    markConversationContextDirty,
   } = useGeminiLiveVoice({
     volumePct: lumaVolume,
     ttsEnabled,
@@ -7549,6 +8382,13 @@ export default function TransactStudio({
     activeHistoryContext: null,
     pendingConfirmation,
     selectedNftArtwork,
+    recentChatTurns: messages
+      .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
+      .slice(-12)
+      .map((m) => ({
+        role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
+        content: m.text.trim().slice(0, 400),
+      })),
     onAiStateChange: (nextState) => {
       setAiState(nextState);
     },
@@ -7708,9 +8548,16 @@ export default function TransactStudio({
         enqueuePendingZkIntents(payload.pendingZkIntents);
         setPendingConfirmation(null);
         setPendingOwnerSend(null);
+        setPendingTrustedRecipient(null);
+      } else if (payload.pendingTrustedRecipient) {
+        setPendingTrustedRecipient(payload.pendingTrustedRecipient);
+        setTrustedRecipientError(null);
+        setPendingOwnerSend(null);
+        setPendingConfirmation(null);
       } else if (payload.pendingOwnerSend) {
         setPendingOwnerSend(payload.pendingOwnerSend);
         setOwnerSendError(null);
+        setPendingTrustedRecipient(null);
         setPendingConfirmation(null);
       } else if (
         payload.pendingConfirmation &&
@@ -7718,9 +8565,11 @@ export default function TransactStudio({
       ) {
         setPendingConfirmation(payload.pendingConfirmation);
         setPendingOwnerSend(null);
+        setPendingTrustedRecipient(null);
       } else {
         setPendingConfirmation(null);
         setPendingOwnerSend(null);
+        setPendingTrustedRecipient(null);
       }
 
       const fallbackPendingTranscript = (
@@ -7930,6 +8779,7 @@ export default function TransactStudio({
   reconnectPersonaRef.current = reconnectWithUpdatedPersona;
   sendTextTurnToLiveRef.current = sendTextTurnToLive;
   syncTextTurnToLiveRef.current = syncTextTurnToLive;
+  markConversationContextDirtyRef.current = markConversationContextDirty;
   const stopLiveSessionRef = useRef<(() => void) | null>(null);
   stopLiveSessionRef.current = () => stopLiveSession({ closeSocket: true });
 
@@ -8205,11 +9055,13 @@ export default function TransactStudio({
                       flexDirection: 'column',
                       borderRadius: 14,
                       overflow: 'hidden',
-                      background: 'rgba(18, 10, 8, 0.9)',
-                      border: '1px solid rgba(251, 52, 1, 0.36)',
-                      boxShadow: '0 8px 22px rgba(0, 0, 0, 0.42)',
+                      background: studioTheme.isDark ? '#14141a' : '#ffffff',
+                      border: `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
+                      boxShadow: studioTheme.isDark
+                        ? '0 6px 18px rgba(0, 0, 0, 0.38)'
+                        : '0 2px 10px rgba(15, 23, 42, 0.06)',
                       textDecoration: 'none',
-                      color: '#fff7ed',
+                      color: studioTheme.textPrimary,
                     }}
                   >
                     <div
@@ -8217,7 +9069,7 @@ export default function TransactStudio({
                         position: 'relative',
                         width: '100%',
                         aspectRatio: '1 / 1',
-                        background: 'rgba(8, 12, 22, 0.92)',
+                        background: studioTheme.isDark ? '#0e0e12' : '#f3f4f6',
                         overflow: 'hidden',
                       }}
                     >
@@ -8241,11 +9093,13 @@ export default function TransactStudio({
                             padding: '2px 6px',
                             borderRadius: 999,
                             fontSize: 9.5,
-                            fontFamily: 'monospace',
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                             fontWeight: 700,
-                            background: 'rgba(8, 12, 22, 0.82)',
-                            border: '1px solid rgba(255, 255, 255, 0.16)',
-                            color: '#e2e8f0',
+                            background: studioTheme.isDark
+                              ? 'rgba(14, 14, 18, 0.84)'
+                              : 'rgba(255, 255, 255, 0.92)',
+                            border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#e5e7eb'}`,
+                            color: studioTheme.isDark ? '#e4e4e7' : '#111827',
                           }}
                         >
                           #{item.edition}
@@ -8265,7 +9119,7 @@ export default function TransactStudio({
                         style={{
                           fontSize: 10.5,
                           fontWeight: 600,
-                          color: '#f8fafc',
+                          color: studioTheme.textPrimary,
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -8278,7 +9132,7 @@ export default function TransactStudio({
                           style={{
                             fontSize: 9.5,
                             fontWeight: 700,
-                            color: '#6ee7b7',
+                            color: studioTheme.isDark ? '#34d399' : '#047857',
                             whiteSpace: 'nowrap',
                           }}
                         >
@@ -8296,7 +9150,7 @@ export default function TransactStudio({
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'center',
-              gap: 8,
+              gap: 7,
             }}
           >
             {txLinks.map((tx, idx) => (
@@ -8309,18 +9163,18 @@ export default function TransactStudio({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '4px 11px',
+                  padding: '4.5px 11px',
                   borderRadius: 999,
-                  background: 'rgba(32, 16, 8, 0.82)',
-                  border: '1px solid rgba(255, 247, 237, 0.2)',
-                  color: '#fed7aa',
+                  background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
+                  border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#e5e7eb'}`,
+                  color: studioTheme.isDark ? '#f4f4f5' : '#111827',
                   fontSize: 11.5,
-                  fontWeight: 500,
+                  fontWeight: 550,
                   textDecoration: 'none',
-                  letterSpacing: '0.01em',
+                  letterSpacing: '0.005em',
                 }}
               >
-                <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+                <span style={{ color: studioTheme.isDark ? '#34d399' : '#059669', fontWeight: 700 }}>✓</span>
                 <span>{txLinks.length > 1 ? tx.label : 'View on Suiscan'} ↗</span>
               </a>
             ))}
@@ -8331,15 +9185,19 @@ export default function TransactStudio({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,
-                padding: '4px 10px',
+                padding: '4.5px 10.5px',
                 borderRadius: 999,
                 background: isExpanded
-                  ? 'rgba(255, 148, 41, 0.22)'
-                  : 'rgba(32, 16, 8, 0.78)',
+                  ? studioTheme.isDark
+                    ? '#23232c'
+                    : '#f3f4f6'
+                  : studioTheme.isDark
+                    ? '#14141a'
+                    : '#ffffff',
                 border: isExpanded
-                  ? '1px solid rgba(253, 186, 116, 0.52)'
-                  : '1px solid rgba(255, 247, 237, 0.16)',
-                color: isExpanded ? '#fff7ed' : 'rgba(255, 247, 237, 0.78)',
+                  ? `1px solid ${studioTheme.isDark ? '#3a3a46' : '#cfd3dc'}`
+                  : `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
+                color: isExpanded ? studioTheme.textPrimary : studioTheme.textSecondary,
                 fontSize: 11.5,
                 fontWeight: 500,
                 cursor: 'pointer',
@@ -8351,13 +9209,13 @@ export default function TransactStudio({
             {isSearchFocused && primaryDigest && !isExpanded && (
               <span
                 style={{
-                  padding: '3px 9px',
+                  padding: '3.5px 9px',
                   borderRadius: 999,
-                  background: 'rgba(251, 191, 36, 0.14)',
-                  border: '1px solid rgba(251, 191, 36, 0.35)',
-                  color: '#fde68a',
+                  background: studioTheme.isDark ? '#1c1c24' : '#f3f4f6',
+                  border: `1px solid ${studioTheme.isDark ? '#32323e' : '#d1d5db'}`,
+                  color: studioTheme.textSecondary,
                   fontSize: 10.5,
-                  fontFamily: 'monospace',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                 }}
                 title={primaryDigest}
               >
@@ -8369,10 +9227,10 @@ export default function TransactStudio({
                 type="button"
                 onClick={handleOpenMarketDrawer}
                 style={{
-                  background: 'rgba(32, 16, 8, 0.78)',
-                  border: '1px solid rgba(255, 247, 237, 0.16)',
-                  color: '#fff7ed',
-                  padding: '4px 11px',
+                  background: studioTheme.isDark ? '#14141a' : '#ffffff',
+                  border: `1px solid ${studioTheme.isDark ? '#262630' : '#e5e7eb'}`,
+                  color: studioTheme.textPrimary,
+                  padding: '4.5px 11px',
                   borderRadius: 999,
                   fontSize: 11.5,
                   fontWeight: 500,
@@ -8399,7 +9257,7 @@ export default function TransactStudio({
         </div>
       );
     },
-    [expandedReceiptTurnKeys, handleOpenMarketDrawer, toggleReceiptDetailsForTurn]
+    [expandedReceiptTurnKeys, handleOpenMarketDrawer, studioTheme, toggleReceiptDetailsForTurn]
   );
 
   // =========================================================================
@@ -8652,13 +9510,16 @@ export default function TransactStudio({
         passkeySignature,
       });
       setPendingOwnerSend(null);
+      const isBulkDone = Boolean(res.isBulk && Array.isArray(res.bulkRecipients) && res.bulkRecipients.length > 0);
       setMessages((prev) => [
         ...prev,
         {
           id: createChatMsgId(),
           createdAtMs: Date.now(),
           role: 'agent',
-          text: `Sent ${res.amountFormatted} to ${res.recipientDisplay} via Passkey Direct Send.`,
+          text: isBulkDone
+            ? `Bulk paid ${res.amountFormatted} across ${res.bulkRecipients!.length} recipients in 1 atomic Passkey transaction.`
+            : `Sent ${res.amountFormatted} to ${res.recipientDisplay} via Passkey Direct Send.`,
           receipt: res.receipt,
           receipts: res.receipt ? [res.receipt] : undefined,
           timestamp: formatTurnClockTime(),
@@ -8673,6 +9534,120 @@ export default function TransactStudio({
     }
   }, [pendingOwnerSend, authSession?.passkeyPublicKey]);
 
+  const handleAuthorizeChatTrustedRecipient = useCallback(async () => {
+    if (!pendingTrustedRecipient?.trustTicket || !pendingTrustedRecipient?.txBytesBase64) return;
+    if (!authSession?.passkeyPublicKey) {
+      setTrustedRecipientError(
+        'Passkey public key missing on this session. Recover your Passkey in Settings first.'
+      );
+      return;
+    }
+    setTrustedRecipientBusy(true);
+    setTrustedRecipientError(null);
+    try {
+      const passkeySignature = await signSponsoredPasskeyTransaction(
+        pendingTrustedRecipient.txBytesBase64,
+        authSession.passkeyPublicKey
+      );
+      const res = await executeTrustedRecipientUpdate({
+        trustTicket: pendingTrustedRecipient.trustTicket,
+        txBytesBase64: pendingTrustedRecipient.txBytesBase64,
+        passkeySignature,
+      });
+      setPendingTrustedRecipient(null);
+      if (Array.isArray(res.trustedRecipients)) {
+        setTrustedRecipients(res.trustedRecipients);
+      }
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: createChatMsgId(),
+          createdAtMs: Date.now(),
+          role: 'agent',
+          text:
+            res.action === 'remove'
+              ? `Removed ${res.recipientDisplay} from your on-chain Trusted Allowlist.`
+              : `Added ${res.recipientDisplay} to your on-chain Trusted Allowlist — future sends to this address will execute autonomously without Passkey validation.`,
+          receipt: res.receipt,
+          receipts: res.receipt ? [res.receipt] : undefined,
+          timestamp: formatTurnClockTime(),
+        },
+      ]);
+      void refreshProfileVaultData();
+    } catch (err) {
+      setTrustedRecipientError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTrustedRecipientBusy(false);
+    }
+  }, [pendingTrustedRecipient, authSession?.passkeyPublicKey]);
+
+  const handlePrepareTrustFromOwnerSend = useCallback(async () => {
+    const target = pendingOwnerSend?.recipientAddress;
+    if (!target) return;
+    setOwnerSendBusy(true);
+    setOwnerSendError(null);
+    try {
+      const prepared = await prepareTrustedRecipientUpdate({
+        action: 'add',
+        recipient: target,
+      });
+      setPendingTrustedRecipient(prepared);
+      setTrustedRecipientError(null);
+    } catch (err) {
+      setOwnerSendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOwnerSendBusy(false);
+    }
+  }, [pendingOwnerSend?.recipientAddress]);
+
+  const handleProfileTrustedRecipientAction = useCallback(
+    async (action: 'add' | 'remove', rawRecipient: string) => {
+      const target = rawRecipient.trim();
+      if (!target) {
+        setTrustedAllowlistError('Enter a Sui address (0x...), @username, .iwallet.sui, or .sui domain.');
+        return;
+      }
+      if (!authSession?.passkeyPublicKey) {
+        setTrustedAllowlistError(
+          'Passkey public key missing on this session. Recover your Passkey in Settings first.'
+        );
+        return;
+      }
+      setTrustedAllowlistBusy(true);
+      setTrustedAllowlistError(null);
+      setTrustedAllowlistSuccess(null);
+      try {
+        const prepared = await prepareTrustedRecipientUpdate({ action, recipient: target });
+        const passkeySignature = await signSponsoredPasskeyTransaction(
+          prepared.txBytesBase64,
+          authSession.passkeyPublicKey
+        );
+        const res = await executeTrustedRecipientUpdate({
+          trustTicket: prepared.trustTicket,
+          txBytesBase64: prepared.txBytesBase64,
+          passkeySignature,
+        });
+        if (Array.isArray(res.trustedRecipients)) {
+          setTrustedRecipients(res.trustedRecipients);
+        }
+        if (action === 'add') {
+          setNewTrustedRecipientInput('');
+          setTrustedAllowlistSuccess(
+            `Added ${res.recipientDisplay} — future sends won't require Passkey validation.`
+          );
+        } else {
+          setTrustedAllowlistSuccess(`Removed ${res.recipientDisplay} from Trusted Allowlist.`);
+        }
+        void refreshProfileVaultData();
+      } catch (err) {
+        setTrustedAllowlistError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setTrustedAllowlistBusy(false);
+      }
+    },
+    [authSession?.passkeyPublicKey]
+  );
+
   const renderActiveOverlayCardsCallback = useCallback(() => {
     const confirmTargetDisplay = pendingConfirmation
       ? pendingConfirmation.recipientType === 'external_address'
@@ -8682,7 +9657,7 @@ export default function TransactStudio({
           : `${pendingConfirmation.handle} (${pendingConfirmation.domain})`
       : '';
     return (
-      <>
+      <div className="iw-light-adapt" style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
         {/* Sleek Frosted Pill Recipient Confirmation Actions (On-Platform Fuzzy & Off-Platform External Preview) */}
         {pendingConfirmation && (
           <div
@@ -8824,9 +9799,11 @@ export default function TransactStudio({
               }}
             >
               <span style={{ fontWeight: 700 }}>
-                {pendingOwnerSend.mode === 'prepared'
-                  ? 'Passkey Direct Send Ready (No Agent Cap)'
-                  : 'Exceeds Agent Limit — Send Directly with Passkey?'}
+                {pendingOwnerSend.isBulk
+                  ? `Passkey Atomic Bulk Payout Ready (${pendingOwnerSend.recipientCount || pendingOwnerSend.bulkRecipients?.length || 0} Recipients · 1 Sui PTB)`
+                  : pendingOwnerSend.mode === 'prepared'
+                    ? 'Passkey Direct Send Ready (No Agent Cap)'
+                    : 'Exceeds Agent Limit — Send Directly with Passkey?'}
               </span>
               <span
                 style={{
@@ -8843,12 +9820,59 @@ export default function TransactStudio({
                 {pendingOwnerSend.amountFormatted ||
                   `${pendingOwnerSend.amount || ''} ${pendingOwnerSend.symbol}`}{' '}
                 →{' '}
-                {pendingOwnerSend.recipientDomain ||
-                  pendingOwnerSend.shortAddress ||
-                  pendingOwnerSend.recipientDisplay ||
-                  shortAddr(pendingOwnerSend.recipientAddress)}
+                {pendingOwnerSend.isBulk
+                  ? `${pendingOwnerSend.recipientCount || pendingOwnerSend.bulkRecipients?.length || 0} recipients`
+                  : pendingOwnerSend.recipientDomain ||
+                    pendingOwnerSend.shortAddress ||
+                    pendingOwnerSend.recipientDisplay ||
+                    shortAddr(pendingOwnerSend.recipientAddress)}
               </span>
             </div>
+
+            {pendingOwnerSend.isBulk &&
+              Array.isArray(pendingOwnerSend.bulkRecipients) &&
+              pendingOwnerSend.bulkRecipients.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    maxHeight: 140,
+                    overflowY: 'auto',
+                    padding: '6px 8px',
+                    borderRadius: 10,
+                    background: 'rgba(15, 10, 6, 0.65)',
+                    border: '1px solid rgba(253, 186, 116, 0.18)',
+                    fontSize: 11.5,
+                    color: 'rgba(255, 247, 237, 0.86)',
+                  }}
+                >
+                  {pendingOwnerSend.bulkRecipients.slice(0, 15).map((item, idx) => (
+                    <div
+                      key={`${item.recipientAddress}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {idx + 1}. {item.recipientDomain || item.recipientDisplay || item.shortAddress}
+                        {item.note ? ` (${item.note})` : ''}
+                      </span>
+                      <span style={{ fontFamily: 'monospace', color: '#fed7aa', flexShrink: 0 }}>
+                        {item.amountFormatted}
+                      </span>
+                    </div>
+                  ))}
+                  {pendingOwnerSend.bulkRecipients.length > 15 && (
+                    <div style={{ fontSize: 10.5, color: 'rgba(255, 247, 237, 0.56)' }}>
+                      +{pendingOwnerSend.bulkRecipients.length - 15} more recipients in this atomic PTB
+                    </div>
+                  )}
+                </div>
+              )}
 
             {ownerSendError && (
               <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
@@ -8878,7 +9902,9 @@ export default function TransactStudio({
                 >
                   {ownerSendBusy
                     ? 'Signing with Passkey & Sending…'
-                    : `✓ Authorize with Passkey & Send ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol}`}
+                    : pendingOwnerSend.isBulk
+                      ? `✓ Authorize with Passkey & Pay All (${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol})`
+                      : `✓ Authorize with Passkey & Send ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol}`}
                 </button>
               ) : (
                 <button
@@ -8902,6 +9928,28 @@ export default function TransactStudio({
                   {ownerSendBusy
                     ? 'Preparing Passkey Transaction…'
                     : 'Prepare Passkey Direct Send'}
+                </button>
+              )}
+              {!pendingOwnerSend.isBulk && (
+                <button
+                  type="button"
+                  disabled={ownerSendBusy}
+                  onClick={() => void handlePrepareTrustFromOwnerSend()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 13px',
+                    borderRadius: 999,
+                    background: 'rgba(16, 185, 129, 0.14)',
+                    border: '1px solid rgba(52, 211, 153, 0.36)',
+                    color: '#a7f3d0',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: ownerSendBusy ? 'wait' : 'pointer',
+                  }}
+                >
+                  <span>☆ Trust Address (Skip Passkey Next Time)</span>
                 </button>
               )}
               <button
@@ -8931,9 +9979,113 @@ export default function TransactStudio({
           </div>
         )}
 
+        {/* Inline V8 Trusted Allowlist Card (1-Time Passkey to Add/Remove Cap-Exempt Address) */}
+        {pendingTrustedRecipient && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              marginTop: 6,
+              padding: '11px 14px',
+              borderRadius: 15,
+              background: 'rgba(6, 24, 18, 0.9)',
+              border: '1px solid rgba(52, 211, 153, 0.42)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                fontSize: 12,
+                color: '#a7f3d0',
+              }}
+            >
+              <span style={{ fontWeight: 700 }}>
+                {pendingTrustedRecipient.action === 'remove'
+                  ? 'Remove from Trusted Allowlist (Passkey)'
+                  : 'Add to Trusted Allowlist — Skip Passkey on Future Sends'}
+              </span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(16, 185, 129, 0.18)',
+                  color: '#d1fae5',
+                }}
+              >
+                {pendingTrustedRecipient.recipientDomain ||
+                  pendingTrustedRecipient.recipientDisplay ||
+                  pendingTrustedRecipient.shortAddress}
+              </span>
+            </div>
+
+            {trustedRecipientError && (
+              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
+                {trustedRecipientError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <button
+                type="button"
+                disabled={trustedRecipientBusy}
+                onClick={() => void handleAuthorizeChatTrustedRecipient()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '7px 15px',
+                  borderRadius: 999,
+                  background: pendingTrustedRecipient.action === 'remove' ? '#be123c' : '#059669',
+                  border: `1px solid ${pendingTrustedRecipient.action === 'remove' ? '#e11d48' : '#10b981'}`,
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: trustedRecipientBusy ? 'wait' : 'pointer',
+                }}
+              >
+                {trustedRecipientBusy
+                  ? 'Signing with Passkey…'
+                  : pendingTrustedRecipient.action === 'remove'
+                    ? `✓ Authorize with Passkey & Remove`
+                    : `✓ Authorize with Passkey & Trust ${pendingTrustedRecipient.shortAddress}`}
+              </button>
+              <button
+                type="button"
+                disabled={trustedRecipientBusy}
+                onClick={() => {
+                  setPendingTrustedRecipient(null);
+                  setTrustedRecipientError(null);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 13px',
+                  borderRadius: 999,
+                  background: 'rgba(10, 20, 16, 0.78)',
+                  border: '1px solid rgba(255, 247, 237, 0.16)',
+                  color: 'rgba(255, 247, 237, 0.72)',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>✕ Cancel</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Pending On-Device ZK Proof Authorization Card */}
         {renderPendingZkIntentsBanner()}
-      </>
+      </div>
     );
   }, [
     pendingConfirmation,
@@ -8942,6 +10094,11 @@ export default function TransactStudio({
     ownerSendError,
     handlePrepareChatOwnerSend,
     handleAuthorizeChatOwnerSend,
+    handlePrepareTrustFromOwnerSend,
+    pendingTrustedRecipient,
+    trustedRecipientBusy,
+    trustedRecipientError,
+    handleAuthorizeChatTrustedRecipient,
     aiState,
     pendingZkIntents,
     liveProgressRun,
@@ -9242,10 +10399,21 @@ export default function TransactStudio({
         : Array.isArray(activeIntent.actionPayload?.legsSummary)
           ? (activeIntent.actionPayload.legsSummary as string[])
           : [];
-      if (!compact && Boolean(liveProgressRun) && !(isAtomicBundle && bundleLegs.length > 0)) {
+      const isNewerChatRunning = Boolean(
+        liveProgressRun?.steps?.some((s) => s.runId.startsWith('chat-'))
+      );
+      if (!compact && Boolean(liveProgressRun) && !isNewerChatRunning && !(isAtomicBundle && bundleLegs.length > 0)) {
         return null;
       }
       const activeUi = describePendingZkIntentUi(activeIntent);
+      const headingLabel = isNewerChatRunning
+        ? pendingZkIntents.length > 1
+          ? `Previous transaction settling on-chain (1 of ${pendingZkIntents.length})…`
+          : 'Previous transaction still settling on-chain…'
+        : provingStage === 'submitting'
+          ? activeUi.submittingLabel
+          : activeUi.bannerLabel;
+      const isDark = studioTheme.isDark;
       return (
         <div
           className="iwallet-zk-banner"
@@ -9254,8 +10422,8 @@ export default function TransactStudio({
             maxWidth: compact ? '100%' : 560,
             boxSizing: 'border-box',
             marginTop: 8,
-            background: 'rgba(16, 185, 129, 0.1)',
-            border: '1px solid rgba(52, 211, 153, 0.36)',
+            background: isDark ? 'rgba(16, 185, 129, 0.1)' : '#f0fdf4',
+            border: isDark ? '1px solid rgba(52, 211, 153, 0.34)' : '1px solid #bbf7d0',
             borderRadius: 14,
             padding: compactLayout ? '9px 12px' : '10px 14px',
             display: 'flex',
@@ -9265,16 +10433,42 @@ export default function TransactStudio({
             gap: isAtomicBundle && bundleLegs.length > 0 ? 6 : 10,
             flexWrap: 'wrap',
             fontSize: 12,
-            color: '#a7f3d0',
+            color: isDark ? '#a7f3d0' : '#166534',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 600 }}>
-              {provingStage === 'submitting' ? activeUi.submittingLabel : activeUi.bannerLabel}
+              {headingLabel}
             </span>
-            <span style={{ fontSize: 11, color: 'rgba(167, 243, 208, 0.72)' }}>
-              {isAtomicBundle ? 'All in one go' : 'Just a moment'}
-            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 11, color: isDark ? 'rgba(167, 243, 208, 0.76)' : '#15803d' }}>
+                {pendingZkIntents.length > 1
+                  ? `${pendingZkIntents.length} queued`
+                  : isAtomicBundle
+                    ? 'All in one go'
+                    : 'Just a moment'}
+              </span>
+              {provingStage === 'submitting' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    zkSubmitAbortRef.current?.abort(new Error('ZK_SUBMIT_CANCELLED'));
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: `1px solid ${isDark ? 'rgba(167, 243, 208, 0.28)' : '#86efac'}`,
+                    color: isDark ? '#a7f3d0' : '#166534',
+                    borderRadius: 999,
+                    padding: '2px 8px',
+                    fontSize: 10.5,
+                    fontWeight: 550,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
           </div>
           {isAtomicBundle && bundleLegs.length > 0 && (
             <ul
@@ -9283,7 +10477,7 @@ export default function TransactStudio({
                 paddingLeft: 18,
                 fontSize: 11.5,
                 lineHeight: 1.45,
-                color: 'rgba(209, 250, 229, 0.9)',
+                color: isDark ? 'rgba(209, 250, 229, 0.9)' : '#14532d',
               }}
             >
               {bundleLegs.map((legText, idx) => (
@@ -9462,7 +10656,7 @@ export default function TransactStudio({
                 </button>
                 <button
                   type="button"
-                  onClick={() => openSettings('security')}
+                  onClick={() => openSettings('security', true)}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -9783,34 +10977,7 @@ export default function TransactStudio({
   };
 
   if (!authChecked || !authSession) {
-    return (
-      <div
-        style={{
-          minHeight: '100dvh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: '#0a0a0a',
-        }}
-      >
-        <style>{`
-          @keyframes iwalletSpinOuter {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-          }
-        `}</style>
-        <div
-          style={{
-            width: 38,
-            height: 38,
-            borderRadius: '50%',
-            border: '2px solid rgba(255, 255, 255, 0.14)',
-            borderTopColor: '#ffffff',
-            animation: 'iwalletSpinOuter 0.85s linear infinite',
-          }}
-        />
-      </div>
-    );
+    return <ThemeBootScreen variant={isSettingsView ? 'settings' : 'studio'} />;
   }
 
   const isChatEnvironmentActive = Boolean(
@@ -9826,157 +10993,367 @@ export default function TransactStudio({
       pendingZkIntents.length > 0
   );
 
+  const showKimiHero = Boolean(
+    !isSettingsView &&
+      !isHydratingThread &&
+      !loadingArchiveWindow &&
+      stageDisplayMessages.length === 0 &&
+      !liveTranscript.trim() &&
+      !liveOutputText.trim() &&
+      aiState === 'idle' &&
+      !isLiveActive &&
+      !isStartingMic &&
+      !pendingConfirmation &&
+      !pendingOwnerSend &&
+      !pendingTrustedRecipient &&
+      pendingZkIntents.length === 0
+  );
+
   return (
     <div
       style={{
         minHeight: '100dvh',
         height: '100dvh',
-        backgroundColor: '#0a0a0a',
-        backgroundImage:
-          studioView === 'settings'
-            ? 'radial-gradient(ellipse 68% 42% at 50% 0%, rgba(255, 255, 255, 0.05) 0%, #0a0a0a 48%, #060606 100%)'
-            : studioView === 'chat'
-            ? 'radial-gradient(ellipse 72% 45% at 50% 0%, rgba(255, 255, 255, 0.06) 0%, #0a0a0a 45%, #060606 100%)'
-            : studioView === 'voice'
-            ? 'radial-gradient(circle at 50% 34%, rgba(255, 255, 255, 0.085) 0%, rgba(20, 20, 20, 0.92) 38%, #0a0a0a 72%, #050505 100%)'
-            : 'radial-gradient(ellipse 75% 50% at 50% 18%, rgba(255, 255, 255, 0.065) 0%, #0c0c0c 46%, #080808 80%, #050505 100%)',
-        boxShadow: isMobile
-          ? 'none'
-          : 'inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 0 80px rgba(0, 0, 0, 0.72)',
-        color: '#f5f5f5',
+        width: '100%',
+        maxWidth: '100%',
+        backgroundColor: studioTheme.canvasBg,
+        backgroundImage: studioTheme.isDark
+          ? 'radial-gradient(ellipse 70% 42% at 50% 0%, rgba(255, 255, 255, 0.045) 0%, #0b0b0d 55%, #070709 100%)'
+          : 'none',
+        boxShadow: 'none',
+        color: studioTheme.textPrimary,
         display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
+        flexDirection: 'row',
         position: 'relative',
         overflow: 'hidden',
-        transition: 'background-image 0.4s ease, box-shadow 0.4s ease',
+        overscrollBehavior: 'none',
+        transition: 'background-color 0.22s ease, color 0.22s ease',
       }}
     >
-      {/* Frosted Etched-Glass, Diffused Warm Silhouette & Analog Film-Grain Backdrop */}
-      <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView} />
+      {/* Subtle film-grain backdrop only in dark mode */}
+      {studioTheme.isDark && (
+        <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView} />
+      )}
 
-      {/* Non-Reloading New Feature Flash Banner (preserves all Studio & Settings work) */}
-      <AppUpdateFlashBanner onBeforeRefresh={flushAllWorkspaceState} isMobile={isMobile} />
+      {/* Kimi-Modeled Collapsible Navigation & Layered Titled Conversations Sidebar */}
+      {authSession && !isSettingsView && (
+        <ConversationSidebar
+          isOpen={sidebarOpen}
+          isMobile={isMobile}
+          themeMode={themeMode}
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          agentDisplayName={
+            authSession.agentCallName ||
+            (authSession.iwalletSuinsName
+              ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+              : 'iWallet AI')
+          }
+          userDisplayName={
+            authSession.googleName ||
+            (authSession.iwalletSuinsName
+              ? authSession.iwalletSuinsName.split('.')[0]
+              : authSession.gmail?.split('@')[0]) ||
+            'Account'
+          }
+          userHandle={
+            authSession.iwalletSuinsName ||
+            (authSession.gmail ? authSession.gmail.split('@')[0] : undefined)
+          }
+          userAvatarUrl={authSession.googlePicture || null}
+          onSelect={handleSelectConversation}
+          onCreateNew={handleCreateNewConversation}
+          onRename={handleRenameConversation}
+          onTogglePin={handleTogglePinConversation}
+          onDelete={handleDeleteConversation}
+          onOpenSettings={(tab) => openSettings(tab || 'profile', Boolean(tab))}
+          onClose={() => setSidebarOpen(false)}
+        />
+      )}
 
-      {/* ULTRA-MINIMALISTIC TOP HEADER */}
+      {/* Main Studio Column */}
+      <div
+        style={{
+          flex: 1,
+          width: '100%',
+          maxWidth: '100%',
+          minWidth: 0,
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          position: 'relative',
+          overflow: 'hidden',
+          overscrollBehavior: 'none',
+          zIndex: 2,
+        }}
+      >
+      {/* SLEEK KIMI-MODELED MINIMAL TOP BAR (or Crisp Bordered Settings Bar) */}
       <header
         className="luma-header"
         style={{
           position: 'relative',
           width: '100%',
-          maxWidth: 1180,
+          maxWidth: '100%',
           margin: '0 auto',
-          padding: isMobile ? '16px 18px' : '22px 32px',
+          padding: isSettingsView
+            ? isMobile
+              ? '10px 16px'
+              : '12px 32px'
+            : isMobile
+              ? '12px 14px'
+              : '14px 22px',
           boxSizing: 'border-box',
           display: 'flex',
-          justifyContent: 'space-between',
+          justifyContent: 'center',
           alignItems: 'center',
           zIndex: 40,
-          gap: 12,
+          flexShrink: 0,
+          background: isSettingsView ? studioTheme.canvasBg : 'transparent',
+          borderBottom: isSettingsView ? `1px solid ${studioTheme.sidebarBorder}` : 'none',
         }}
       >
-        {/* Left: Minimal Brand Button + Contextual Back to Studio Pill */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            onClick={() => navigateView('hub')}
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: '50%',
-              background: 'rgba(14, 14, 14, 0.92)',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              backdropFilter: 'blur(8px)',
-              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.35)',
-              flexShrink: 0,
-            }}
-            title="iWallet Studio"
-          >
-            <IWalletLogo variant="mark" size={14} title="iWallet" />
-          </div>
-          {isSettingsView && (
-            <button
-              type="button"
-              onClick={() => navigateView('hub')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                background: 'rgba(255, 255, 255, 0.06)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                color: '#f5f5f5',
-                padding: isMobile ? '7px 11px' : '7px 14px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-                backdropFilter: 'blur(12px)',
-                WebkitBackdropFilter: 'blur(12px)',
-              }}
-            >
-              <span>←</span>
-              <span>{isNarrowMobile ? 'Studio' : 'Back to Studio'}</span>
-            </button>
+        <div
+          style={{
+            width: '100%',
+            maxWidth: isSettingsView ? 1000 : '100%',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            minWidth: 0,
+          }}
+        >
+        {/* Left: Sidebar Toggle & New Chat (Studio) OR Minimal Back + Settings Breadcrumb (Settings) */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: isSettingsView ? 10 : 8, minWidth: 0, flex: '1 1 0' }}>
+          {authSession && !isSettingsView && (!sidebarOpen || isMobile) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen((v) => !v)}
+                title={sidebarOpen ? 'Collapse sidebar (⌘B)' : 'Open sidebar (⌘B)'}
+                aria-label={sidebarOpen ? 'Collapse sidebar' : 'Open sidebar'}
+                style={{
+                  width: isMobile ? 38 : 34,
+                  height: isMobile ? 38 : 34,
+                  borderRadius: 10,
+                  background: 'transparent',
+                  border: isMobile ? 'none' : `1px solid ${studioTheme.composerBorder}`,
+                  color: studioTheme.textPrimary,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <svg width={isMobile ? '19' : '16'} height={isMobile ? '19' : '16'} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="3" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateNewConversation}
+                title="New chat (⌘⇧O)"
+                aria-label="New chat"
+                style={{
+                  width: isMobile ? 38 : 34,
+                  height: isMobile ? 38 : 34,
+                  borderRadius: 10,
+                  background: 'transparent',
+                  border: isMobile ? 'none' : `1px solid ${studioTheme.composerBorder}`,
+                  color: studioTheme.textPrimary,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <svg width={isMobile ? '18' : '15'} height={isMobile ? '18' : '15'} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <line x1="12" y1="8" x2="12" y2="16" />
+                  <line x1="8" y1="12" x2="16" y2="12" />
+                </svg>
+              </button>
+            </>
           )}
+          {isSettingsView && (() => {
+            const isMobileSectionDetail = isCompactSettings && !mobileSettingsShowList;
+            const activeSectionTitle =
+              settingsTab === 'profile'
+                ? 'Account'
+                : settingsTab === 'voice'
+                  ? 'Voice & Style'
+                  : settingsTab === 'vault'
+                    ? 'Balances & Limits'
+                    : settingsTab === 'memory'
+                      ? 'Memory'
+                      : 'Security';
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isMobileSectionDetail) {
+                      setMobileSettingsShowList(true);
+                      if (settingsMainRef.current) settingsMainRef.current.scrollTop = 0;
+                    } else {
+                      navigateView('hub');
+                    }
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    background: 'transparent',
+                    border: 'none',
+                    color: studioTheme.textSecondary,
+                    padding: '6px 8px 6px 2px',
+                    minHeight: 36,
+                    borderRadius: 8,
+                    fontSize: 13.5,
+                    fontWeight: 550,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="19" y1="12" x2="5" y2="12" />
+                    <polyline points="12 19 5 12 12 5" />
+                  </svg>
+                  <span>
+                    {isMobileSectionDetail
+                      ? 'Settings'
+                      : isCompactSettings
+                        ? 'Studio'
+                        : 'Back to Studio'}
+                  </span>
+                </button>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 1,
+                    height: 16,
+                    background: studioTheme.sidebarBorder,
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    letterSpacing: '-0.01em',
+                    color: studioTheme.textPrimary,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {isMobileSectionDetail ? activeSectionTitle : 'Settings'}
+                </span>
+              </>
+            );
+          })()}
         </div>
 
-        {/* Right: Clean Identity Pill (Navigates to Dedicated /settings Page) */}
+        {/* Center: Clean Editable Title on Active Chat (shown cleanly on mobile too when search is closed) */}
+        {authSession && !isSettingsView && !showKimiHero && !(isMobile && chatSearchOpen) && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: 0 }}>
+            {headerRenamingTitle ? (
+              <input
+                type="text"
+                autoFocus
+                value={headerRenameDraft}
+                onChange={(e) => setHeaderRenameDraft(e.target.value)}
+                onBlur={() => {
+                  if (headerRenameDraft.trim()) {
+                    handleRenameConversation(activeConversationId, headerRenameDraft);
+                  }
+                  setHeaderRenamingTitle(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (headerRenameDraft.trim()) {
+                      handleRenameConversation(activeConversationId, headerRenameDraft);
+                    }
+                    setHeaderRenamingTitle(false);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setHeaderRenamingTitle(false);
+                  }
+                }}
+                maxLength={60}
+                aria-label="Rename active conversation"
+                style={{
+                  maxWidth: isMobile ? 160 : 320,
+                  padding: '5px 12px',
+                  borderRadius: 10,
+                  background: studioTheme.composerBg,
+                  border: `1px solid ${studioTheme.composerFocusBorder}`,
+                  color: studioTheme.textPrimary,
+                  fontSize: 13,
+                  fontWeight: 550,
+                  outline: 'none',
+                  textAlign: 'center',
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setHeaderRenameDraft(activeConversationMeta.title);
+                  setHeaderRenamingTitle(true);
+                }}
+                title={`${activeConversationMeta.title} — Click to rename`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  maxWidth: isMobile ? 160 : 340,
+                  padding: '5px 12px',
+                  borderRadius: 10,
+                  background: 'transparent',
+                  border: '1px solid transparent',
+                  color: studioTheme.textSecondary,
+                  fontSize: 13,
+                  fontWeight: 550,
+                  cursor: 'pointer',
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  whiteSpace: 'nowrap',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {activeConversationMeta.title}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Right: Quiet Search + Theme Switch (when sidebar closed) + Compact Profile Pill (when sidebar closed/settings) */}
         <div
           className="luma-header-actions"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: isMobile ? 6 : 10,
+            gap: isMobile ? 6 : 8,
             justifyContent: 'flex-end',
             minWidth: 0,
+            flex: '1 1 0',
           }}
         >
-          {!authSession && (
-            <a
-              href="https://x.com/iwalletfi"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Follow iWallet on X (@iwalletfi)"
-              title="Follow @iwalletfi on X"
-              className="iw-header-x-link"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                background: 'rgba(16, 16, 16, 0.72)',
-                border: '1px solid rgba(255, 255, 255, 0.14)',
-                color: '#d4d4d4',
-                textDecoration: 'none',
-                backdropFilter: 'blur(10px)',
-                WebkitBackdropFilter: 'blur(10px)',
-                flexShrink: 0,
-                transition: 'background 0.16s ease, border-color 0.16s ease, color 0.16s ease',
-              }}
-            >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-              </svg>
-            </a>
-          )}
           {authSession && !isSettingsView && (
             <ChatSearchOverlay
               ref={chatSearchRef}
               isOpen={chatSearchOpen}
               isMobile={isMobile}
+              themeMode={themeMode}
               agentDisplayName={
                 authSession.agentCallName ||
                 (authSession.iwalletSuinsName
@@ -10017,70 +11394,88 @@ export default function TransactStudio({
               onClose={handleCloseChatSearch}
             />
           )}
+          {isSettingsView && isCompactSettings && !mobileSettingsShowList && authSession && (
+            <button
+              type="button"
+              onClick={() => navigateView('hub')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                background: 'transparent',
+                border: 'none',
+                color: studioTheme.textMuted,
+                borderRadius: 8,
+                padding: '6px 8px',
+                minHeight: 36,
+                fontSize: 13,
+                fontWeight: 550,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Done
+            </button>
+          )}
+          {!isSettingsView && (!sidebarOpen || isMobile) && (
           <button
             type="button"
             onClick={() => {
               if (authSession) {
-                if (isSettingsView) {
-                  navigateView('hub');
-                } else {
-                  openSettings('profile');
-                }
+                openSettings('profile');
               } else {
                 router.push('/login');
               }
             }}
+            aria-label={authSession ? 'Open Settings' : 'Log in'}
             style={{
               display: 'flex',
               alignItems: 'center',
+              justifyContent: 'center',
               gap: 8,
-              background: authSession
-                ? isSettingsView
-                  ? 'rgba(251, 52, 1, 0.14)'
-                  : 'rgba(16, 16, 16, 0.86)'
-                : '#d42b00',
-              border: authSession
-                ? isSettingsView
-                  ? '1px solid rgba(251, 52, 1, 0.45)'
-                  : '1px solid rgba(255, 255, 255, 0.16)'
-                : '1px solid #d42b00',
-              borderWidth: isMobile && chatSearchOpen && !isSettingsView ? 0 : 1,
-              color: authSession ? (isSettingsView ? '#ffefe9' : '#f5f5f5') : '#ffffff',
+              background: isMobile && authSession ? 'transparent' : studioTheme.composerBg,
+              border:
+                isMobile && (chatSearchOpen || authSession)
+                  ? 'none'
+                  : `1px solid ${studioTheme.composerBorder}`,
+              color: studioTheme.textPrimary,
+              width: isMobile && authSession ? (chatSearchOpen ? 0 : 36) : undefined,
+              height: isMobile && authSession ? 36 : undefined,
               padding:
-                isMobile && chatSearchOpen && !isSettingsView
+                isMobile && chatSearchOpen
                   ? 0
-                  : authSession
-                    ? '6px 14px 6px 8px'
-                    : '8px 14px',
-              marginLeft: isMobile && chatSearchOpen && !isSettingsView ? -6 : 0,
+                  : isMobile && authSession
+                    ? 0
+                    : '5px 12px 5px 6px',
+              marginLeft: isMobile && chatSearchOpen ? -6 : 0,
               borderRadius: 999,
               fontSize: 12,
-              fontWeight: 600,
+              fontWeight: 550,
               cursor: 'pointer',
               maxWidth: isMobile
-                ? chatSearchOpen && !isSettingsView
+                ? chatSearchOpen
                   ? 0
-                  : isSettingsView
-                    ? 148
-                    : 205
-                : 320,
+                  : authSession
+                    ? 36
+                    : 110
+                : 260,
               minWidth: 0,
-              opacity: isMobile && chatSearchOpen && !isSettingsView ? 0 : 1,
+              opacity: isMobile && chatSearchOpen ? 0 : 1,
               overflow: isMobile ? 'hidden' : undefined,
-              pointerEvents: isMobile && chatSearchOpen && !isSettingsView ? 'none' : 'auto',
+              pointerEvents: isMobile && chatSearchOpen ? 'none' : 'auto',
               transition: isMobile
-                ? 'max-width 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, padding 260ms cubic-bezier(0.22, 1, 0.36, 1), margin-left 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+                ? 'max-width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, padding 220ms cubic-bezier(0.22, 1, 0.36, 1)'
                 : undefined,
-              backdropFilter: 'blur(8px)',
-              boxShadow: authSession
-                ? '0 8px 24px rgba(0, 0, 0, 0.42)'
-                : 'none',
+              boxShadow:
+                isMobile && authSession
+                  ? 'none'
+                  : studioTheme.isDark
+                    ? '0 2px 10px rgba(0, 0, 0, 0.35)'
+                    : '0 1px 2px rgba(15, 23, 42, 0.05)',
+              flexShrink: 0,
             }}
             title={
               authSession
-                ? isSettingsView
-                  ? 'Return to Studio'
-                  : `Open Settings (${authSession.gmail})`
+                ? `Open Settings (${authSession.gmail})`
                 : 'Log in'
             }
           >
@@ -10089,44 +11484,69 @@ export default function TransactStudio({
                 src={authSession.googlePicture}
                 alt=""
                 referrerPolicy="no-referrer"
+                className="iw-shimmer"
                 style={{
-                  width: 20,
-                  height: 20,
+                  width: isMobile ? 28 : 20,
+                  height: isMobile ? 28 : 20,
                   borderRadius: '50%',
                   objectFit: 'cover',
-                  border: '1px solid rgba(255, 255, 255, 0.26)',
+                  border: `1px solid ${studioTheme.composerBorder}`,
                   flexShrink: 0,
                 }}
               />
+            ) : authSession ? (
+              <span
+                style={{
+                  width: isMobile ? 28 : 20,
+                  height: isMobile ? 28 : 20,
+                  borderRadius: '50%',
+                  background: studioTheme.isDark ? '#27272e' : '#111827',
+                  color: '#ffffff',
+                  fontSize: isMobile ? 12 : 10.5,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {(authSession.googleName || authSession.gmail || 'U').slice(0, 1).toUpperCase()}
+              </span>
             ) : (
               <span
                 style={{
                   width: 8,
                   height: 8,
                   borderRadius: '50%',
-                  background: authSession ? '#34d399' : '#fff7ed',
-                  boxShadow: authSession ? '0 0 8px #34d399' : 'none',
+                  background: studioTheme.textMuted,
                   flexShrink: 0,
                 }}
               />
             )}
             {authSession ? (
-              <span
-                style={{
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  minWidth: 0,
-                }}
-              >
-                {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail}
-              </span>
+              !isMobile && (
+                <span
+                  style={{
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    minWidth: 0,
+                  }}
+                >
+                  {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail}
+                </span>
+              )
             ) : (
               <span>Log in</span>
             )}
           </button>
+          )}
+        </div>
         </div>
       </header>
+
+      {/* Non-Reloading New Feature Flash Banner (anchored neatly below header, preserves all Studio & Settings work) */}
+      <AppUpdateFlashBanner onBeforeRefresh={flushAllWorkspaceState} isMobile={isMobile} />
 
       {authSession && reauthRequired && (
         <div
@@ -10222,300 +11642,620 @@ export default function TransactStudio({
             zIndex: 12,
             flex: 1,
             width: '100%',
+            maxWidth: '100%',
             minHeight: 0,
             overflowY: 'auto',
             overflowX: 'hidden',
             WebkitOverflowScrolling: 'touch',
-            overscrollBehaviorY: 'contain',
+            overscrollBehavior: 'contain',
+            touchAction: 'pan-y',
             boxSizing: 'border-box',
-            padding: isMobile ? '4px 16px 36px' : '6px 32px 44px',
+            padding: isCompactSettings
+              ? '16px 16px calc(44px + env(safe-area-inset-bottom, 0px))'
+              : '28px 32px 64px',
           }}
         >
           <style>{`
             .iwallet-settings-scroll {
               scrollbar-width: thin;
-              scrollbar-color: rgba(255, 247, 237, 0.16) transparent;
+              scrollbar-color: var(--iw-border-strong) transparent;
+            }
+            @media (min-width: 841px) {
+              .iwallet-settings-scroll {
+                scrollbar-gutter: stable both-edges;
+              }
             }
             .iwallet-settings-scroll::-webkit-scrollbar {
-              width: 5px;
-              height: 5px;
+              width: 6px;
+              height: 6px;
             }
             .iwallet-settings-scroll::-webkit-scrollbar-track {
               background: transparent;
             }
             .iwallet-settings-scroll::-webkit-scrollbar-thumb {
-              background: rgba(255, 247, 237, 0.16);
+              background: var(--iw-border-strong);
               border-radius: 999px;
-            }
-            .iwallet-settings-scroll::-webkit-scrollbar-thumb:hover {
-              background: rgba(253, 186, 116, 0.34);
             }
           `}</style>
 
           <div
             style={{
               width: '100%',
-              maxWidth: 1080,
+              maxWidth: 1000,
               margin: '0 auto',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: isMobile ? 16 : 22,
+              minWidth: 0,
             }}
           >
-            {/* Top Settings Identity Banner */}
-            <div
-              style={{
-                background: 'rgba(14, 14, 14, 0.88)',
-                border: '1px solid rgba(255, 186, 120, 0.22)',
-                borderRadius: 22,
-                padding: isMobile ? '16px 18px' : '20px 24px',
-                backdropFilter: 'blur(18px)',
-                WebkitBackdropFilter: 'blur(18px)',
-                display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 14,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-                {authSession.googlePicture && (
-                  <img
-                    src={authSession.googlePicture}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    style={{
-                      width: 46,
-                      height: 46,
-                      borderRadius: '50%',
-                      border: '1px solid rgba(52, 211, 153, 0.48)',
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
-                <div style={{ minWidth: 0 }}>
+            {(() => {
+              const settingsNavItems = [
+                {
+                  id: 'profile' as const,
+                  title: 'Account',
+                  subtitle:
+                    themePreference === 'system'
+                      ? 'Profile, handle & System theme'
+                      : themePreference === 'dark'
+                        ? 'Profile, handle & Dark theme'
+                        : 'Profile, handle & Light theme',
+                },
+                {
+                  id: 'voice' as const,
+                  title: 'Voice & Style',
+                  subtitle: `${voicePersona.voiceName} · ${voicePersona.gender}`,
+                },
+                {
+                  id: 'vault' as const,
+                  title: 'Balances & Limits',
+                  subtitle: 'Spending caps & trusted allowlist',
+                },
+                {
+                  id: 'memory' as const,
+                  title: 'Memory',
+                  subtitle: 'Saved contacts & preferences',
+                },
+                {
+                  id: 'security' as const,
+                  title: 'Security',
+                  subtitle:
+                    localZkSecretStatus.checked &&
+                    !localZkSecretStatus.hasLocalSecret &&
+                    authSession.custodyMode !== 'agent-seal'
+                      ? 'Device ZK key required'
+                      : 'ZK key backup & rotation',
+                },
+              ];
+
+              const renderNavIcon = (id: SettingsTabId, opacity: number, size = 15) => {
+                if (id === 'profile') {
+                  return (
+                    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
+                      <circle cx="12" cy="8" r="4" />
+                      <path d="M4 20a8 8 0 0 1 16 0" />
+                    </svg>
+                  );
+                }
+                if (id === 'voice') {
+                  return (
+                    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
+                      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                      <line x1="12" y1="19" x2="12" y2="22" />
+                    </svg>
+                  );
+                }
+                if (id === 'vault') {
+                  return (
+                    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
+                      <rect x="2" y="5" width="20" height="14" rx="2" />
+                      <line x1="2" y1="10" x2="22" y2="10" />
+                    </svg>
+                  );
+                }
+                if (id === 'memory') {
+                  return (
+                    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
+                      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                    </svg>
+                  );
+                }
+                return (
+                  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity, flexShrink: 0 }}>
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                );
+              };
+
+              if (isCompactSettings && mobileSettingsShowList) {
+                return (
                   <div
                     style={{
                       display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      flexWrap: 'wrap',
+                      flexDirection: 'column',
+                      gap: 16,
+                      width: '100%',
+                      minWidth: 0,
                     }}
                   >
-                    <h1
+                    {/* Mobile Profile Summary Card */}
+                    <div
                       style={{
-                        margin: 0,
-                        fontSize: isMobile ? 19 : 22,
-                        fontWeight: 700,
-                        letterSpacing: '-0.02em',
-                        color: '#fff7ed',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 13,
+                        padding: '14px 16px',
+                        borderRadius: 16,
+                        background: studioTheme.isDark ? '#111114' : '#ffffff',
+                        border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
+                        minWidth: 0,
                       }}
                     >
-                      {authSession.googleName || authSession.gmail}
-                    </h1>
-                    {authSession.iwalletSuinsName && (
-                      <span
-                        style={{
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          fontWeight: 700,
-                          padding: '3px 10px',
-                          borderRadius: 999,
-                          background: 'rgba(16, 185, 129, 0.16)',
-                          border: '1px solid rgba(52, 211, 153, 0.38)',
-                          color: '#6ee7b7',
-                        }}
+                      {authSession.googlePicture ? (
+                        <img
+                          src={authSession.googlePicture}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          style={{
+                            width: 44,
+                            height: 44,
+                            borderRadius: '50%',
+                            objectFit: 'cover',
+                            border: `1px solid ${studioTheme.composerBorder}`,
+                            flexShrink: 0,
+                          }}
+                        />
+                      ) : (
+                        <span
+                          style={{
+                            width: 44,
+                            height: 44,
+                            borderRadius: '50%',
+                            background: studioTheme.isDark ? '#27272e' : '#111827',
+                            color: '#ffffff',
+                            fontSize: 16,
+                            fontWeight: 600,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {(authSession.googleName || authSession.gmail || 'U').slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                      <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <span
+                          style={{
+                            fontSize: 15,
+                            fontWeight: 600,
+                            letterSpacing: '-0.01em',
+                            color: studioTheme.textPrimary,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {authSession.googleName || authSession.gmail}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 12.5,
+                            fontFamily: authSession.iwalletSuinsName
+                              ? 'ui-monospace, SFMono-Regular, Menlo, monospace'
+                              : 'inherit',
+                            color: studioTheme.textMuted,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {authSession.iwalletSuinsName || authSession.gmail}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Native Mobile Vertical Settings Menu (no horizontal slider) */}
+                    <nav
+                      aria-label="Settings sections"
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        borderRadius: 16,
+                        overflow: 'hidden',
+                        background: studioTheme.isDark ? '#111114' : '#ffffff',
+                        border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
+                      }}
+                    >
+                      {settingsNavItems.map((item, idx) => {
+                        const showSecurityKeyNeeded =
+                          item.id === 'security' &&
+                          localZkSecretStatus.checked &&
+                          !localZkSecretStatus.hasLocalSecret &&
+                          authSession.custodyMode !== 'agent-seal';
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSettingsTab(item.id);
+                              setMobileSettingsShowList(false);
+                              if (settingsMainRef.current) settingsMainRef.current.scrollTop = 0;
+                            }}
+                            style={{
+                              width: '100%',
+                              textAlign: 'left',
+                              padding: '13px 16px',
+                              minHeight: 58,
+                              border: 'none',
+                              borderTop:
+                                idx === 0
+                                  ? 'none'
+                                  : `1px solid ${studioTheme.isDark ? '#1f1f26' : '#f1f3f5'}`,
+                              background: 'transparent',
+                              color: studioTheme.textPrimary,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 12,
+                            }}
+                          >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0, flex: 1 }}>
+                              <span
+                                style={{
+                                  width: 34,
+                                  height: 34,
+                                  borderRadius: 10,
+                                  background: studioTheme.isDark ? '#19191f' : '#f3f4f6',
+                                  color: studioTheme.textSecondary,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {renderNavIcon(item.id, 0.9, 16)}
+                              </span>
+                              <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                                <span
+                                  style={{
+                                    fontSize: 14.5,
+                                    fontWeight: 550,
+                                    color: studioTheme.textPrimary,
+                                    letterSpacing: '-0.01em',
+                                  }}
+                                >
+                                  {item.title}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    color: showSecurityKeyNeeded
+                                      ? studioTheme.accent
+                                      : studioTheme.textMuted,
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    textTransform: item.id === 'voice' ? 'capitalize' : undefined,
+                                  }}
+                                >
+                                  {item.subtitle}
+                                </span>
+                              </span>
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                              {showSecurityKeyNeeded && (
+                                <span
+                                  title="Device ZK key needed"
+                                  style={{
+                                    width: 7,
+                                    height: 7,
+                                    borderRadius: '50%',
+                                    background: studioTheme.accent,
+                                  }}
+                                />
+                              )}
+                              <svg
+                                width="15"
+                                height="15"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.9"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                                style={{ color: studioTheme.textMuted, opacity: 0.7 }}
+                              >
+                                <polyline points="9 18 15 12 9 6" />
+                              </svg>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </nav>
+
+                    {/* Single Quiet Sign-Out Action (Mobile Settings Index) */}
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      style={{
+                        width: '100%',
+                        minHeight: 50,
+                        padding: '12px 16px',
+                        borderRadius: 14,
+                        background: studioTheme.isDark ? '#111114' : '#ffffff',
+                        border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
+                        color: studioTheme.textSecondary,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        fontSize: 14,
+                        fontWeight: 550,
+                      }}
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        style={{ opacity: 0.78 }}
                       >
-                        {authSession.iwalletSuinsName}
-                      </span>
-                    )}
+                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                        <polyline points="16 17 21 12 16 7" />
+                        <line x1="21" y1="12" x2="9" y2="12" />
+                      </svg>
+                      <span>Sign out</span>
+                    </button>
                   </div>
-                  <div
-                    style={{
-                      fontSize: 12.5,
-                      color: 'rgba(255, 247, 237, 0.62)',
-                      marginTop: 4,
-                    }}
-                  >
-                    Account Settings
-                  </div>
-                </div>
-              </div>
+                );
+              }
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  style={{
-                    background: 'rgba(244, 63, 94, 0.14)',
-                    border: '1px solid rgba(244, 63, 94, 0.36)',
-                    color: '#fda4af',
-                    borderRadius: 999,
-                    padding: '8px 16px',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Sign Out
-                </button>
-              </div>
-            </div>
-
-            {/* Two-Column Settings Workspace (Sidebar + Active Section) */}
+              return (
+            /* Refined Sticky-Sidebar Two-Column Settings Workspace (Desktop) / Full-Width Detail (Mobile) */
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: isCompactSettings ? '1fr' : '240px minmax(0, 1fr)',
-                gap: isCompactSettings ? 14 : 22,
+                gridTemplateColumns: isCompactSettings ? 'minmax(0, 1fr)' : '220px minmax(0, 1fr)',
+                gap: isCompactSettings ? 0 : 36,
                 alignItems: 'start',
+                width: '100%',
+                minWidth: 0,
               }}
             >
-              <nav
-                aria-label="Settings sections"
-                className="iwallet-settings-scroll"
+              {!isCompactSettings && (
+              <aside
                 style={{
-                  display: 'flex',
-                  flexDirection: isCompactSettings ? 'row' : 'column',
-                  gap: 6,
-                  overflowX: isCompactSettings ? 'auto' : 'visible',
-                  background: 'rgba(14, 14, 14, 0.86)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  borderRadius: 18,
-                  padding: 8,
-                  backdropFilter: 'blur(16px)',
-                  WebkitBackdropFilter: 'blur(16px)',
-                }}
-              >
-                {(
-                  [
-                    {
-                      id: 'profile' as const,
-                      title: 'Account',
-                      sub: 'Profile & username',
-                    },
-                    {
-                      id: 'voice' as const,
-                      title: 'Voice & Style',
-                      sub: `${voicePersona.voiceName} • ${voicePersona.gender}`,
-                    },
-                    {
-                      id: 'vault' as const,
-                      title: 'Balances & Limits',
-                      sub: 'Spending limit & add money',
-                    },
-                    {
-                      id: 'memory' as const,
-                      title: 'Memory',
-                      sub: 'Saved contacts & notes',
-                    },
-                    {
-                      id: 'security' as const,
-                      title: 'Security',
-                      sub: 'Export & import ZK key',
-                    },
-                  ]
-                ).map((item) => {
-                  const active = settingsTab === item.id;
-                  const showSecurityKeyNeeded =
-                    item.id === 'security' &&
-                    localZkSecretStatus.checked &&
-                    !localZkSecretStatus.hasLocalSecret &&
-                    authSession.custodyMode !== 'agent-seal';
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setSettingsTab(item.id)}
-                      style={{
-                        textAlign: 'left',
-                        padding: isCompactSettings ? '9px 14px' : '11px 13px',
-                        borderRadius: 12,
-                        border: active
-                          ? '1px solid rgba(251, 52, 1, 0.52)'
-                          : showSecurityKeyNeeded
-                            ? '1px solid rgba(255, 92, 43, 0.38)'
-                            : '1px solid transparent',
-                        background: active
-                          ? 'rgba(251, 52, 1, 0.16)'
-                          : showSecurityKeyNeeded
-                            ? 'rgba(251, 52, 1, 0.08)'
-                            : 'transparent',
-                        color: active ? '#fff1ec' : '#a3a3a3',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 2,
-                        whiteSpace: isCompactSettings ? 'nowrap' : 'normal',
-                        flexShrink: 0,
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: 13,
-                          fontWeight: active ? 700 : 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                        }}
-                      >
-                        <span>{item.title}</span>
-                        {showSecurityKeyNeeded && (
-                          <span
-                            style={{
-                              fontSize: 9.5,
-                              fontWeight: 700,
-                              padding: '2px 7px',
-                              borderRadius: 999,
-                              background: 'rgba(251, 52, 1, 0.22)',
-                              border: '1px solid rgba(251, 52, 1, 0.52)',
-                              color: '#ffddd1',
-                              letterSpacing: '0.02em',
-                            }}
-                          >
-                            Key needed
-                          </span>
-                        )}
-                      </span>
-                      {!isCompactSettings && (
-                        <span
-                          style={{
-                            fontSize: 11,
-                            color: active
-                              ? 'rgba(254, 215, 170, 0.85)'
-                              : 'rgba(255, 247, 237, 0.46)',
-                          }}
-                        >
-                          {item.sub}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-
-              {/* Active Settings Panel */}
-              <div
-                style={{
-                  minWidth: 0,
+                  position: 'sticky',
+                  top: 24,
+                  background: 'transparent',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 16,
+                  minWidth: 0,
+                }}
+              >
+                {/* Compact Identity Header in Sidebar */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '2px 8px 14px',
+                    borderBottom: `1px solid ${studioTheme.sidebarBorder}`,
+                    minWidth: 0,
+                  }}
+                >
+                  {authSession.googlePicture ? (
+                    <img
+                      src={authSession.googlePicture}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: '50%',
+                        objectFit: 'cover',
+                        border: `1px solid ${studioTheme.composerBorder}`,
+                        flexShrink: 0,
+                      }}
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: '50%',
+                        background: studioTheme.isDark ? '#27272e' : '#111827',
+                        color: '#ffffff',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {(authSession.googleName || authSession.gmail || 'U').slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <span
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                        letterSpacing: '-0.01em',
+                        color: studioTheme.textPrimary,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {authSession.googleName || authSession.gmail}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        fontFamily: authSession.iwalletSuinsName
+                          ? 'ui-monospace, SFMono-Regular, Menlo, monospace'
+                          : 'inherit',
+                        color: studioTheme.textMuted,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {authSession.iwalletSuinsName || authSession.gmail}
+                    </span>
+                  </div>
+                </div>
+
+                <nav
+                  aria-label="Settings sections"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                  }}
+                >
+                  {settingsNavItems.map((item) => {
+                    const active = settingsTab === item.id;
+                    const showSecurityKeyNeeded =
+                      item.id === 'security' &&
+                      localZkSecretStatus.checked &&
+                      !localZkSecretStatus.hasLocalSecret &&
+                      authSession.custodyMode !== 'agent-seal';
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setSettingsTab(item.id);
+                          if (settingsMainRef.current) settingsMainRef.current.scrollTop = 0;
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '8px 10px',
+                          borderRadius: 9,
+                          border: 'none',
+                          background: active
+                            ? studioTheme.isDark
+                              ? '#1a1a21'
+                              : '#f3f4f6'
+                            : 'transparent',
+                          color: active ? studioTheme.textPrimary : studioTheme.textSecondary,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                          fontSize: 13,
+                          fontWeight: active ? 600 : 500,
+                          transition: 'background-color 0.14s ease, color 0.14s ease',
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+                          {renderNavIcon(item.id, active ? 0.95 : 0.65, 15)}
+                          <span>{item.title}</span>
+                        </span>
+                        {showSecurityKeyNeeded && (
+                          <span
+                            title="Device ZK key needed"
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: '50%',
+                              background: studioTheme.accent,
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div
+                  style={{
+                    paddingTop: 10,
+                    borderTop: `1px solid ${studioTheme.sidebarBorder}`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      borderRadius: 9,
+                      border: 'none',
+                      background: 'transparent',
+                      color: studioTheme.textMuted,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 9,
+                      fontSize: 13,
+                      fontWeight: 500,
+                      transition: 'color 0.14s ease',
+                    }}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      style={{ opacity: 0.72 }}
+                    >
+                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                      <polyline points="16 17 21 12 16 7" />
+                      <line x1="21" y1="12" x2="9" y2="12" />
+                    </svg>
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </aside>
+              )}
+
+              {/* Active Settings Panel (unified mature styling across all tabs in Light & Dark) */}
+              <div
+                className="iw-light-adapt iw-settings-mature"
+                style={{
+                  minWidth: 0,
+                  width: '100%',
+                  maxWidth: '100%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 20,
                 }}
               >
                 {settingsTab === 'profile' && (
-                  <div
+                  <>
+                  <section
+                    aria-label="Account details"
                     style={{
-                      background: 'rgba(14, 14, 14, 0.9)',
-                      border: '1px solid rgba(52, 211, 153, 0.32)',
-                      borderRadius: 20,
+                      background: studioTheme.isDark ? '#111114' : '#ffffff',
+                      border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
+                      borderRadius: 16,
                       padding: isMobile ? 18 : 24,
-                      backdropFilter: 'blur(18px)',
-                      WebkitBackdropFilter: 'blur(18px)',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: 14,
+                      gap: 16,
                     }}
                   >
                     <div
@@ -10525,31 +12265,56 @@ export default function TransactStudio({
                         alignItems: 'center',
                         flexWrap: 'wrap',
                         gap: 10,
-                        paddingBottom: 10,
-                        borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                        paddingBottom: 14,
+                        borderBottom: `1px solid ${studioTheme.isDark ? '#222229' : '#eceef2'}`,
                       }}
                     >
                       <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                        <div
+                          style={{
+                            fontSize: 15.5,
+                            fontWeight: 650,
+                            letterSpacing: '-0.01em',
+                            color: studioTheme.textPrimary,
+                          }}
+                        >
                           Account Details
                         </div>
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.6)', marginTop: 2 }}>
-                          Your email, payment username, and assistant name.
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            color: studioTheme.textMuted,
+                            marginTop: 2,
+                          }}
+                        >
+                          Your email, payment handle, and assistant identity.
                         </div>
                       </div>
                       {authSession.iwalletIdentityId && (
                         <span
                           style={{
-                            fontSize: 11,
-                            fontWeight: 700,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 11.5,
+                            fontWeight: 550,
                             padding: '4px 10px',
                             borderRadius: 999,
-                            background: 'rgba(16, 185, 129, 0.18)',
-                            border: '1px solid rgba(52, 211, 153, 0.42)',
-                            color: '#6ee7b7',
+                            background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
+                            border: `1px solid ${studioTheme.isDark ? '#272730' : '#e5e7eb'}`,
+                            color: studioTheme.textSecondary,
                           }}
                         >
-                          ✓ Active
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 6,
+                              height: 6,
+                              borderRadius: '50%',
+                              background: '#10b981',
+                            }}
+                          />
+                          <span>Active</span>
                         </span>
                       )}
                     </div>
@@ -10561,24 +12326,24 @@ export default function TransactStudio({
                           flexDirection: 'column',
                           gap: 12,
                           padding: '14px 16px',
-                          borderRadius: 14,
-                          background: 'rgba(251, 52, 1, 0.1)',
-                          border: '1px solid rgba(251, 52, 1, 0.36)',
+                          borderRadius: 12,
+                          background: studioTheme.isDark ? '#16161c' : '#f9fafb',
+                          border: `1px solid ${studioTheme.isDark ? '#272730' : '#e5e7eb'}`,
                         }}
                       >
-                        <div style={{ fontSize: 13, color: '#ffddd1', lineHeight: 1.5 }}>
-                          Signed in as <strong>{authSession.gmail}</strong>. Choose a name for your assistant to finish setting up your account.
+                        <div style={{ fontSize: 13, color: studioTheme.textSecondary, lineHeight: 1.5 }}>
+                          Signed in as <strong style={{ color: studioTheme.textPrimary }}>{authSession.gmail}</strong>. Choose a name for your assistant to finish setting up your account.
                         </div>
                         <button
                           type="button"
                           onClick={() => setEditingAgentVoiceModal(true)}
                           style={{
                             alignSelf: 'flex-start',
-                            background: '#d42b00',
-                            border: '1px solid #d42b00',
-                            color: '#ffffff',
-                            borderRadius: 999,
-                            padding: '9px 18px',
+                            background: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                            border: 'none',
+                            color: studioTheme.isDark ? '#111114' : '#ffffff',
+                            borderRadius: 9,
+                            padding: '8px 16px',
                             fontSize: 12.5,
                             fontWeight: 600,
                             cursor: 'pointer',
@@ -10588,18 +12353,47 @@ export default function TransactStudio({
                         </button>
                       </div>
                     ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 13, fontSize: 13 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Email:</span>
-                          <span style={{ color: '#fff7ed', fontWeight: 600 }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', fontSize: 13 }}>
+                        {/* Email row */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 12,
+                            flexWrap: 'wrap',
+                            padding: '11px 0',
+                            borderBottom: `1px solid ${studioTheme.isDark ? '#1d1d24' : '#f1f3f5'}`,
+                          }}
+                        >
+                          <span style={{ color: studioTheme.textMuted, fontWeight: 500 }}>Email</span>
+                          <span style={{ color: studioTheme.textPrimary, fontWeight: 550 }}>
                             {authSession.gmail}
                           </span>
                         </div>
 
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span style={{ color: '#a7f3d0', fontWeight: 600 }}>Username:</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontFamily: 'monospace', color: '#34d399', fontWeight: 700 }}>
+                        {/* Payment Handle row */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 12,
+                            flexWrap: 'wrap',
+                            padding: '11px 0',
+                            borderBottom: `1px solid ${studioTheme.isDark ? '#1d1d24' : '#f1f3f5'}`,
+                          }}
+                        >
+                          <span style={{ color: studioTheme.textMuted, fontWeight: 500 }}>Payment handle</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span
+                              style={{
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                fontSize: 12.5,
+                                color: studioTheme.textPrimary,
+                                fontWeight: 550,
+                              }}
+                            >
                               {authSession.iwalletSuinsName || 'Not set'}
                             </span>
                             {authSession.iwalletSuinsName && (
@@ -10611,37 +12405,39 @@ export default function TransactStudio({
                                   setTimeout(() => setCopiedReceiptField(''), 1500);
                                 }}
                                 style={{
-                                  background: 'rgba(255,255,255,0.09)',
-                                  border: '1px solid rgba(255,255,255,0.2)',
-                                  color: '#fff7ed',
+                                  background: studioTheme.isDark ? '#18181f' : '#ffffff',
+                                  border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#d1d5db'}`,
+                                  color: studioTheme.textSecondary,
                                   borderRadius: 7,
                                   padding: '3px 9px',
-                                  fontSize: 11,
+                                  fontSize: 11.5,
+                                  fontWeight: 500,
                                   cursor: 'pointer',
                                 }}
                               >
-                                {copiedReceiptField === authSession.iwalletSuinsName ? '✓ Copied' : 'Copy'}
+                                {copiedReceiptField === authSession.iwalletSuinsName ? 'Copied' : 'Copy'}
                               </button>
                             )}
                           </div>
                         </div>
 
+                        {/* Assistant Name row */}
                         <div
                           style={{
-                            borderTop: '1px solid rgba(52, 211, 153, 0.2)',
-                            paddingTop: 12,
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
-                            gap: 10,
+                            gap: 12,
                             flexWrap: 'wrap',
+                            padding: '11px 0',
+                            borderBottom: `1px solid ${studioTheme.isDark ? '#1d1d24' : '#f1f3f5'}`,
                           }}
                         >
-                          <span style={{ color: '#fed7aa', fontWeight: 600 }}>
-                            Assistant Name:
+                          <span style={{ color: studioTheme.textMuted, fontWeight: 500 }}>
+                            Assistant name
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ color: '#34d399', fontWeight: 700 }}>
+                            <span style={{ color: studioTheme.textPrimary, fontWeight: 550 }}>
                               {authSession.agentCallName || 'Not set'}
                               {authSession.agentPronunciation &&
                               authSession.agentPronunciation !== authSession.agentCallName
@@ -10653,17 +12449,25 @@ export default function TransactStudio({
                                 type="button"
                                 onClick={handlePreviewPronunciation}
                                 style={{
-                                  background: 'rgba(16, 185, 129, 0.16)',
-                                  border: '1px solid rgba(52, 211, 153, 0.35)',
-                                  color: '#6ee7b7',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  background: studioTheme.isDark ? '#18181f' : '#ffffff',
+                                  border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#d1d5db'}`,
+                                  color: studioTheme.textSecondary,
                                   borderRadius: 7,
-                                  padding: '4px 9px',
-                                  fontSize: 11,
+                                  padding: '3px 9px',
+                                  fontSize: 11.5,
+                                  fontWeight: 500,
                                   cursor: 'pointer',
                                 }}
                                 title="Hear pronunciation"
                               >
-                                🔊 Listen
+                                <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                                </svg>
+                                <span>Listen</span>
                               </button>
                             )}
                             <button
@@ -10678,12 +12482,13 @@ export default function TransactStudio({
                                 setEditingAgentVoiceModal(true);
                               }}
                               style={{
-                                background: 'rgba(255,255,255,0.1)',
-                                border: '1px solid rgba(255,255,255,0.22)',
-                                color: '#fff7ed',
+                                background: studioTheme.isDark ? '#18181f' : '#ffffff',
+                                border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#d1d5db'}`,
+                                color: studioTheme.textPrimary,
                                 borderRadius: 7,
-                                padding: '4px 10px',
-                                fontSize: 11,
+                                padding: '3px 10px',
+                                fontSize: 11.5,
+                                fontWeight: 500,
                                 cursor: 'pointer',
                               }}
                             >
@@ -10692,33 +12497,64 @@ export default function TransactStudio({
                           </div>
                         </div>
 
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ color: '#fed7aa', fontWeight: 600 }}>Balance:</span>
-                          <span style={{ fontFamily: 'monospace', color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                        {/* Vault Balance row */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 12,
+                            padding: '11px 0',
+                          }}
+                        >
+                          <span style={{ color: studioTheme.textMuted, fontWeight: 500 }}>Vault balance</span>
+                          <span
+                            style={{
+                              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                              fontVariantNumeric: 'tabular-nums',
+                              color: studioTheme.textPrimary,
+                              fontWeight: 600,
+                              fontSize: 13.5,
+                            }}
+                          >
                             {activeAgentSui}
                           </span>
                         </div>
 
+                        {/* Explorer & Vault Address Disclosure */}
                         <details
                           style={{
-                            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-                            paddingTop: 10,
+                            borderTop: `1px solid ${studioTheme.isDark ? '#1d1d24' : '#f1f3f5'}`,
+                            paddingTop: 12,
+                            marginTop: 2,
                             fontSize: 12,
-                            color: 'rgba(255, 247, 237, 0.65)',
+                            color: studioTheme.textSecondary,
                           }}
                         >
-                          <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'rgba(254, 215, 170, 0.78)' }}>
-                            Show wallet address &amp; receipt links
+                          <summary
+                            style={{
+                              cursor: 'pointer',
+                              fontWeight: 550,
+                              color: studioTheme.textSecondary,
+                              userSelect: 'none',
+                            }}
+                          >
+                            Wallet address &amp; explorer links
                           </summary>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 10 }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span>Vault Coins &amp; Activity (Suiscan):</span>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span style={{ color: studioTheme.textMuted }}>Vault address (Suiscan)</span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                 <a
                                   href={`https://suiscan.xyz/testnet/account/${verifiedIdentityId || authSession.iwalletIdentityId}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  style={{ color: '#ffb366', fontFamily: 'monospace', textDecoration: 'underline' }}
+                                  style={{
+                                    color: studioTheme.textPrimary,
+                                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                    textDecoration: 'underline',
+                                    textUnderlineOffset: 3,
+                                  }}
                                 >
                                   {shortAddr(verifiedIdentityId || authSession.iwalletIdentityId || '')} ↗
                                 </a>
@@ -10731,42 +12567,52 @@ export default function TransactStudio({
                                     setTimeout(() => setCopiedReceiptField(''), 1500);
                                   }}
                                   style={{
-                                    background: 'rgba(255,255,255,0.09)',
-                                    border: '1px solid rgba(255,255,255,0.2)',
-                                    color: '#fff7ed',
+                                    background: studioTheme.isDark ? '#18181f' : '#ffffff',
+                                    border: `1px solid ${studioTheme.isDark ? '#2a2a34' : '#d1d5db'}`,
+                                    color: studioTheme.textSecondary,
                                     borderRadius: 7,
-                                    padding: '3px 9px',
+                                    padding: '2.5px 9px',
                                     fontSize: 11,
                                     cursor: 'pointer',
                                   }}
                                 >
                                   {copiedReceiptField === (verifiedIdentityId || authSession.iwalletIdentityId)
-                                    ? '✓ Copied'
+                                    ? 'Copied'
                                     : 'Copy'}
                                 </button>
                               </div>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                              <span>IIdentityV2 Object (Policy &amp; State):</span>
+                              <span style={{ color: studioTheme.textMuted }}>IIdentityV2 object</span>
                               <a
                                 href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                style={{ color: '#ff8d69', fontFamily: 'monospace', textDecoration: 'underline' }}
+                                style={{
+                                  color: studioTheme.textPrimary,
+                                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                  textDecoration: 'underline',
+                                  textUnderlineOffset: 3,
+                                }}
                               >
-                                Inspect Object ↗
+                                Inspect object ↗
                               </a>
                             </div>
                             {authSession.gasStationTxDigest && (
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                                <span>Setup Receipt:</span>
+                                <span style={{ color: studioTheme.textMuted }}>Setup receipt</span>
                                 <a
                                   href={`https://suiscan.xyz/testnet/tx/${authSession.gasStationTxDigest}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  style={{ color: '#6ee7b7', fontFamily: 'monospace', textDecoration: 'underline' }}
+                                  style={{
+                                    color: studioTheme.textPrimary,
+                                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                    textDecoration: 'underline',
+                                    textUnderlineOffset: 3,
+                                  }}
                                 >
-                                  View Receipt ↗
+                                  View receipt ↗
                                 </a>
                               </div>
                             )}
@@ -10775,17 +12621,17 @@ export default function TransactStudio({
                               <div
                                 style={{
                                   marginTop: 4,
-                                  padding: '8px 10px',
+                                  padding: '10px 12px',
                                   borderRadius: 10,
-                                  background: 'rgba(251, 52, 1, 0.08)',
-                                  border: '1px solid rgba(251, 52, 1, 0.28)',
+                                  background: studioTheme.isDark ? '#16161c' : '#f9fafb',
+                                  border: `1px solid ${studioTheme.isDark ? '#272730' : '#e5e7eb'}`,
                                   display: 'flex',
                                   flexDirection: 'column',
-                                  gap: 7,
+                                  gap: 8,
                                 }}
                               >
-                                <div style={{ fontSize: 11.5, color: '#ffddd1', lineHeight: 1.45 }}>
-                                  Some older funds sit inside your <code>IIdentityV2.staged_balances</code> Bag (hidden from Suiscan Account view). Surface them onto your vault address with one sponsored tx so Suiscan shows your full portfolio.
+                                <div style={{ fontSize: 11.5, color: studioTheme.textSecondary, lineHeight: 1.45 }}>
+                                  Some older funds sit inside your <code>IIdentityV2.staged_balances</code> Bag. Surface them onto your vault address with one sponsored transaction so Suiscan shows your full portfolio.
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                                   <button
@@ -10793,17 +12639,17 @@ export default function TransactStudio({
                                     disabled={unstagingVault}
                                     onClick={() => void handleUnstageLegacyBagToVaultAddress()}
                                     style={{
-                                      background: 'rgba(251, 52, 1, 0.18)',
-                                      border: '1px solid rgba(251, 52, 1, 0.48)',
-                                      color: '#fff1ec',
+                                      background: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                                      border: 'none',
+                                      color: studioTheme.isDark ? '#111114' : '#ffffff',
                                       borderRadius: 8,
-                                      padding: '5px 11px',
+                                      padding: '5px 12px',
                                       fontSize: 11.5,
-                                      fontWeight: 600,
+                                      fontWeight: 550,
                                       cursor: unstagingVault ? 'wait' : 'pointer',
                                     }}
                                   >
-                                    {unstagingVault ? 'Surfacing on Suiscan…' : 'Surface Legacy Bag on Suiscan'}
+                                    {unstagingVault ? 'Surfacing on Suiscan…' : 'Surface legacy balance'}
                                   </button>
                                   {unstageVaultStatus && (
                                     <span
@@ -10811,10 +12657,10 @@ export default function TransactStudio({
                                         fontSize: 11,
                                         color:
                                           unstageVaultStatus.kind === 'error'
-                                            ? '#fda4af'
+                                            ? '#be123c'
                                             : unstageVaultStatus.kind === 'success'
-                                              ? '#6ee7b7'
-                                              : '#fed7aa',
+                                              ? '#047857'
+                                              : studioTheme.textSecondary,
                                       }}
                                     >
                                       {unstageVaultStatus.text}{' '}
@@ -10823,7 +12669,7 @@ export default function TransactStudio({
                                           href={unstageVaultStatus.txUrl}
                                           target="_blank"
                                           rel="noreferrer"
-                                          style={{ color: '#ff8d69', textDecoration: 'underline' }}
+                                          style={{ color: studioTheme.textPrimary, textDecoration: 'underline' }}
                                         >
                                           View Tx ↗
                                         </a>
@@ -10837,45 +12683,420 @@ export default function TransactStudio({
                         </details>
                       </div>
                     )}
-                  </div>
-                )}
+                  </section>
 
-                {settingsTab === 'voice' && (
-                  <div
+                  {/* Mature System-Wide Appearance Card (Light, Dark, System) */}
+                  <section
+                    aria-label="Appearance"
                     style={{
-                      background: 'rgba(22, 13, 8, 0.78)',
-                      border: '1px solid rgba(255, 186, 120, 0.28)',
-                      borderRadius: 20,
+                      background: studioTheme.isDark ? '#111114' : '#ffffff',
+                      border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
+                      borderRadius: 16,
                       padding: isMobile ? 18 : 24,
-                      backdropFilter: 'blur(18px)',
-                      WebkitBackdropFilter: 'blur(18px)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 16,
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                        paddingBottom: 14,
+                        borderBottom: `1px solid ${studioTheme.isDark ? '#222229' : '#eceef2'}`,
+                      }}
+                    >
                       <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                        <div
+                          style={{
+                            fontSize: 15.5,
+                            fontWeight: 650,
+                            letterSpacing: '-0.01em',
+                            color: studioTheme.textPrimary,
+                          }}
+                        >
+                          Appearance
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            color: studioTheme.textMuted,
+                            marginTop: 2,
+                          }}
+                        >
+                          Choose how iWallet looks across Studio, Settings, and all pages.
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 550,
+                          color: studioTheme.textSecondary,
+                          background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
+                          border: `1px solid ${studioTheme.isDark ? '#272730' : '#e5e7eb'}`,
+                          padding: '4px 10px',
+                          borderRadius: 999,
+                        }}
+                      >
+                        {themePreference === 'system'
+                          ? `System · ${themeMode === 'dark' ? 'Dark' : 'Light'}`
+                          : themePreference === 'dark'
+                            ? 'Dark'
+                            : 'Light'}
+                      </span>
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label="Interface theme"
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                        gap: isMobile ? 8 : 12,
+                      }}
+                    >
+                      {(
+                        [
+                          {
+                            pref: 'system' as const,
+                            label: 'System',
+                            caption: 'Match device',
+                          },
+                          {
+                            pref: 'light' as const,
+                            label: 'Light',
+                            caption: 'Daylight canvas',
+                          },
+                          {
+                            pref: 'dark' as const,
+                            label: 'Dark',
+                            caption: 'Matte obsidian',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = themePreference === opt.pref;
+                        const isSplit = opt.pref === 'system';
+                        const previewDark = opt.pref === 'dark';
+                        return (
+                          <button
+                            key={opt.pref}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => setThemePreference(opt.pref)}
+                            style={{
+                              textAlign: 'left',
+                              padding: isMobile ? 7 : 10,
+                              borderRadius: isMobile ? 12 : 13,
+                              background: active
+                                ? studioTheme.isDark
+                                  ? '#17171d'
+                                  : '#f9fafb'
+                                : studioTheme.isDark
+                                  ? '#121216'
+                                  : '#ffffff',
+                              border: active
+                                ? `1.5px solid ${studioTheme.isDark ? '#e4e4e7' : '#111827'}`
+                                : `1px solid ${studioTheme.isDark ? '#26262e' : '#e5e7eb'}`,
+                              boxShadow: active
+                                ? studioTheme.isDark
+                                  ? '0 0 0 2px #23232b'
+                                  : '0 0 0 2px #f3f4f6'
+                                : 'none',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: isMobile ? 7 : 10,
+                              transition: 'border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease',
+                            }}
+                          >
+                            {/* Architectural miniature workspace preview (explicit hex colors preserved in both themes) */}
+                            {isSplit ? (
+                              <div
+                                aria-hidden="true"
+                                style={{
+                                  width: '100%',
+                                  height: isMobile ? 52 : 76,
+                                  borderRadius: 7,
+                                  border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#dfe2e8'}`,
+                                  overflow: 'hidden',
+                                  display: 'flex',
+                                }}
+                              >
+                                {/* Left half: crisp Light preview */}
+                                <div
+                                  style={{
+                                    width: '50%',
+                                    height: '100%',
+                                    background: '#ffffff',
+                                    display: 'flex',
+                                    borderRight: '1px solid #d4d7dd',
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      width: '44%',
+                                      height: '100%',
+                                      background: '#f8f9fb',
+                                      borderRight: '1px solid #eceef2',
+                                      padding: '9px 6px',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: 5,
+                                    }}
+                                  >
+                                    <div style={{ width: 8, height: 8, borderRadius: 2.5, background: '#111827' }} />
+                                    <div style={{ width: '80%', height: 3.5, borderRadius: 999, background: '#d1d5db', marginTop: 3 }} />
+                                    <div style={{ width: '62%', height: 3.5, borderRadius: 999, background: '#d1d5db' }} />
+                                  </div>
+                                  <div
+                                    style={{
+                                      flex: 1,
+                                      padding: '10px 6px 8px',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      justifyContent: 'space-between',
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                      <div style={{ width: '80%', height: 4.5, borderRadius: 999, background: '#111827', opacity: 0.78 }} />
+                                      <div style={{ width: '60%', height: 4, borderRadius: 999, background: '#e5e7eb' }} />
+                                    </div>
+                                    <div style={{ width: '100%', height: 14, borderRadius: '999px 0 0 999px', background: '#ffffff', border: '1px solid #dce0e6', borderRight: 'none' }} />
+                                  </div>
+                                </div>
+                                {/* Right half: matte Obsidian Dark preview */}
+                                <div
+                                  style={{
+                                    width: '50%',
+                                    height: '100%',
+                                    background: '#0e0e12',
+                                    padding: '10px 8px 8px 6px',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    justifyContent: 'space-between',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                    <div style={{ alignSelf: 'flex-end', width: '62%', height: 6.5, borderRadius: 999, background: '#26262f' }} />
+                                    <div style={{ width: '78%', height: 4.5, borderRadius: 999, background: '#e4e4e7', opacity: 0.78 }} />
+                                  </div>
+                                  <div
+                                    style={{
+                                      width: '100%',
+                                      height: 14,
+                                      borderRadius: '0 999px 999px 0',
+                                      background: '#18181f',
+                                      border: '1px solid #2e2e38',
+                                      borderLeft: 'none',
+                                      paddingRight: 3,
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'flex-end',
+                                    }}
+                                  >
+                                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#e4e4e7' }} />
+                                  </div>
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                aria-hidden="true"
+                                style={{
+                                  width: '100%',
+                                  height: isMobile ? 52 : 76,
+                                  borderRadius: 7,
+                                  background: previewDark ? '#0e0e12' : '#ffffff',
+                                  border: `1px solid ${previewDark ? '#27272f' : '#e5e7eb'}`,
+                                  overflow: 'hidden',
+                                  display: 'flex',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    width: '28%',
+                                    height: '100%',
+                                    background: previewDark ? '#15151a' : '#f8f9fb',
+                                    borderRight: `1px solid ${previewDark ? '#23232b' : '#eceef2'}`,
+                                    padding: '9px 7px',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: 5,
+                                  }}
+                                >
+                                  <div style={{ width: 8, height: 8, borderRadius: 2.5, background: previewDark ? '#e4e4e7' : '#111827' }} />
+                                  <div style={{ width: '82%', height: 3.5, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db', marginTop: 3 }} />
+                                  <div style={{ width: '64%', height: 3.5, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db' }} />
+                                  <div style={{ width: '72%', height: 3.5, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db' }} />
+                                </div>
+                                <div
+                                  style={{
+                                    flex: 1,
+                                    padding: '10px 10px 8px',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    justifyContent: 'space-between',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                    <div style={{ alignSelf: 'flex-end', width: '44%', height: 6.5, borderRadius: 999, background: previewDark ? '#26262f' : '#e5e7eb' }} />
+                                    <div style={{ width: '68%', height: 4.5, borderRadius: 999, background: previewDark ? '#e4e4e7' : '#111827', opacity: 0.78 }} />
+                                    <div style={{ width: '50%', height: 4, borderRadius: 999, background: previewDark ? '#26262f' : '#e5e7eb' }} />
+                                  </div>
+                                  <div
+                                    style={{
+                                      width: '100%',
+                                      height: 15,
+                                      borderRadius: 999,
+                                      background: previewDark ? '#18181f' : '#ffffff',
+                                      border: `1px solid ${previewDark ? '#2e2e38' : '#dce0e6'}`,
+                                      padding: '0 3px 0 7px',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                    }}
+                                  >
+                                    <div style={{ width: '36%', height: 3, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db' }} />
+                                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: previewDark ? '#e4e4e7' : '#111827' }} />
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Card footer: label, calm caption, monochrome radio indicator */}
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: isMobile ? 4 : 8,
+                                padding: '0 2px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    fontSize: isMobile ? 12 : 13,
+                                    fontWeight: active ? 650 : 550,
+                                    color: studioTheme.textPrimary,
+                                  }}
+                                >
+                                  {opt.label}
+                                </span>
+                                {!isMobile && (
+                                  <span
+                                    style={{
+                                      fontSize: 11,
+                                      color: studioTheme.textMuted,
+                                      whiteSpace: 'nowrap',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                    }}
+                                  >
+                                    {opt.caption}
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: isMobile ? 15 : 17,
+                                  height: isMobile ? 15 : 17,
+                                  borderRadius: '50%',
+                                  background: active
+                                    ? studioTheme.isDark
+                                      ? '#f4f4f5'
+                                      : '#111827'
+                                    : 'transparent',
+                                  border: active
+                                    ? 'none'
+                                    : `1.5px solid ${studioTheme.isDark ? '#3f3f46' : '#d1d5db'}`,
+                                  color: studioTheme.isDark ? '#111114' : '#ffffff',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {active && (
+                                  <svg
+                                    width="10.5"
+                                    height="10.5"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.8"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <polyline points="20 6 9 17 4 12" />
+                                  </svg>
+                                )}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                  </>
+                )}
+
+                {settingsTab === 'voice' && (
+                  <section
+                    aria-label="Assistant voice and speaking style"
+                    style={{
+                      background: studioTheme.isDark ? '#111114' : '#ffffff',
+                      border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
+                      borderRadius: 16,
+                      padding: isMobile ? 18 : 24,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 16,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        paddingBottom: 14,
+                        borderBottom: `1px solid ${studioTheme.isDark ? '#222229' : '#eceef2'}`,
+                      }}
+                    >
+                      <div>
+                        <div
+                          style={{
+                            fontSize: 15.5,
+                            fontWeight: 650,
+                            letterSpacing: '-0.01em',
+                            color: studioTheme.textPrimary,
+                          }}
+                        >
                           Assistant Voice &amp; Speaking Style
                         </div>
-                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
+                        <div style={{ fontSize: 12.5, color: studioTheme.textMuted, marginTop: 2 }}>
                           Pick how your assistant sounds and speaks with you.
                         </div>
                       </div>
                       <span
                         style={{
-                          fontSize: 11,
-                          fontWeight: 700,
-                          padding: '4px 11px',
+                          fontSize: 11.5,
+                          fontWeight: 550,
+                          padding: '4px 10px',
                           borderRadius: 999,
-                          background: 'rgba(52, 211, 153, 0.14)',
-                          border: '1px solid rgba(52, 211, 153, 0.34)',
-                          color: '#6ee7b7',
+                          background: studioTheme.isDark ? '#18181f' : '#f3f4f6',
+                          border: `1px solid ${studioTheme.isDark ? '#2a2a33' : '#e5e7eb'}`,
+                          color: studioTheme.textPrimary,
                           textTransform: 'capitalize',
                         }}
                       >
-                        {voicePersona.voiceName} • {voicePersona.gender}
+                        {voicePersona.voiceName} · {voicePersona.gender}
                       </span>
                     </div>
 
@@ -10883,11 +13104,11 @@ export default function TransactStudio({
                       style={{
                         display: 'grid',
                         gridTemplateColumns: '1fr 1fr',
-                        gap: 8,
-                        background: 'rgba(12, 8, 6, 0.58)',
-                        padding: 5,
-                        borderRadius: 12,
-                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                        gap: 6,
+                        background: studioTheme.isDark ? '#0c0c0f' : '#f3f4f6',
+                        padding: 4,
+                        borderRadius: 11,
+                        border: `1px solid ${studioTheme.isDark ? '#23232b' : '#e5e7eb'}`,
                       }}
                     >
                       {(['feminine', 'masculine'] as const).map((g) => {
@@ -10913,21 +13134,28 @@ export default function TransactStudio({
                             }}
                             style={{
                               padding: '9px 12px',
-                              borderRadius: 9,
+                              borderRadius: 8,
                               border: selected
-                                ? '1px solid rgba(255, 196, 138, 0.45)'
+                                ? `1px solid ${studioTheme.isDark ? '#32323c' : '#d1d5db'}`
                                 : '1px solid transparent',
                               background: selected
-                                ? 'linear-gradient(135deg, rgba(255, 148, 41, 0.28), rgba(180, 72, 12, 0.28))'
+                                ? studioTheme.isDark
+                                  ? '#1c1c23'
+                                  : '#ffffff'
                                 : 'transparent',
-                              color: selected ? '#fff7ed' : 'rgba(254, 215, 170, 0.68)',
+                              color: selected ? studioTheme.textPrimary : studioTheme.textSecondary,
+                              boxShadow:
+                                selected && !studioTheme.isDark
+                                  ? '0 1px 2px rgba(15, 23, 42, 0.06)'
+                                  : 'none',
                               fontSize: 12.5,
-                              fontWeight: 700,
+                              fontWeight: selected ? 600 : 500,
                               cursor: 'pointer',
                               textTransform: 'capitalize',
+                              transition: 'background-color 0.14s ease, color 0.14s ease',
                             }}
                           >
-                            {g === 'masculine' ? '♂ Masculine Voices' : '♀ Feminine Voices'}
+                            {g === 'masculine' ? 'Masculine Voices' : 'Feminine Voices'}
                           </button>
                         );
                       })}
@@ -10953,15 +13181,20 @@ export default function TransactStudio({
                               padding: '12px 14px',
                               borderRadius: 12,
                               background: active
-                                ? 'rgba(56, 36, 24, 0.92)'
-                                : 'rgba(15, 11, 9, 0.55)',
+                                ? studioTheme.isDark
+                                  ? '#18181f'
+                                  : '#f8f9fb'
+                                : studioTheme.isDark
+                                  ? '#0e0e11'
+                                  : '#ffffff',
                               border: active
-                                ? '1px solid rgba(52, 211, 153, 0.52)'
-                                : '1px solid rgba(255, 255, 255, 0.1)',
+                                ? `1.5px solid ${studioTheme.isDark ? '#e4e4e7' : '#111827'}`
+                                : `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
                               cursor: 'pointer',
                               display: 'flex',
                               flexDirection: 'column',
                               gap: 4,
+                              transition: 'border-color 0.14s ease, background-color 0.14s ease',
                             }}
                           >
                             <div
@@ -10969,15 +13202,32 @@ export default function TransactStudio({
                                 display: 'flex',
                                 justifyContent: 'space-between',
                                 alignItems: 'center',
-                                fontSize: 13,
-                                fontWeight: 700,
-                                color: active ? '#fff7ed' : '#fed7aa',
+                                fontSize: 13.5,
+                                fontWeight: 600,
+                                color: studioTheme.textPrimary,
                               }}
                             >
                               <span>{opt.label}</span>
-                              {active && <span style={{ color: '#34d399', fontSize: 12 }}>✓</span>}
+                              {active && (
+                                <span
+                                  style={{
+                                    width: 18,
+                                    height: 18,
+                                    borderRadius: '50%',
+                                    background: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                                    color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  ✓
+                                </span>
+                              )}
                             </div>
-                            <span style={{ fontSize: 11.5, color: 'rgba(254, 215, 170, 0.7)' }}>
+                            <span style={{ fontSize: 12, color: studioTheme.textSecondary, lineHeight: 1.4 }}>
                               {opt.tagline}
                             </span>
                           </button>
@@ -10986,8 +13236,8 @@ export default function TransactStudio({
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.35fr 1fr', gap: 12 }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                        <label style={{ fontSize: 12, fontWeight: 600, color: studioTheme.textSecondary }}>
                           Diction &amp; Delivery
                         </label>
                         <select
@@ -11000,25 +13250,33 @@ export default function TransactStudio({
                             setVoicePersonaStatus(null);
                           }}
                           style={{
-                            background: 'rgba(12, 8, 6, 0.85)',
-                            border: '1px solid rgba(255, 214, 165, 0.24)',
+                            width: '100%',
+                            background: studioTheme.isDark ? '#0e0e11' : '#ffffff',
+                            border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#d1d5db'}`,
                             borderRadius: 10,
                             padding: '9px 11px',
-                            color: '#fff7ed',
-                            fontSize: 12.5,
+                            color: studioTheme.textPrimary,
+                            fontSize: 13,
                             outline: 'none',
                           }}
                         >
                           {DICTION_OPTIONS_CATALOG.map((d) => (
-                            <option key={d.id} value={d.id} style={{ background: '#18110d', color: '#fff7ed' }}>
+                            <option
+                              key={d.id}
+                              value={d.id}
+                              style={{
+                                background: studioTheme.isDark ? '#141418' : '#ffffff',
+                                color: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                              }}
+                            >
                               {d.label}
                             </option>
                           ))}
                         </select>
                       </div>
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                        <label style={{ fontSize: 12, fontWeight: 600, color: studioTheme.textSecondary }}>
                           English Accent
                         </label>
                         <select
@@ -11031,17 +13289,25 @@ export default function TransactStudio({
                             setVoicePersonaStatus(null);
                           }}
                           style={{
-                            background: 'rgba(12, 8, 6, 0.85)',
-                            border: '1px solid rgba(255, 214, 165, 0.24)',
+                            width: '100%',
+                            background: studioTheme.isDark ? '#0e0e11' : '#ffffff',
+                            border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#d1d5db'}`,
                             borderRadius: 10,
                             padding: '9px 11px',
-                            color: '#fff7ed',
-                            fontSize: 12.5,
+                            color: studioTheme.textPrimary,
+                            fontSize: 13,
                             outline: 'none',
                           }}
                         >
                           {ACCENT_OPTIONS_CATALOG.map((a) => (
-                            <option key={a.id} value={a.id} style={{ background: '#18110d', color: '#fff7ed' }}>
+                            <option
+                              key={a.id}
+                              value={a.id}
+                              style={{
+                                background: studioTheme.isDark ? '#141418' : '#ffffff',
+                                color: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                              }}
+                            >
                               {a.label}
                             </option>
                           ))}
@@ -11049,8 +13315,8 @@ export default function TransactStudio({
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <label style={{ fontSize: 11.5, fontWeight: 600, color: '#fed7aa' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                      <label style={{ fontSize: 12, fontWeight: 600, color: studioTheme.textSecondary }}>
                         Custom Persona &amp; Tone (Optional)
                       </label>
                       <input
@@ -11063,146 +13329,107 @@ export default function TransactStudio({
                         }}
                         placeholder="e.g. Address me as Chief, speak with crisp private-banker diction"
                         style={{
-                          background: 'rgba(12, 8, 6, 0.78)',
-                          border: '1px solid rgba(255, 214, 165, 0.22)',
+                          width: '100%',
+                          background: studioTheme.isDark ? '#0e0e11' : '#ffffff',
+                          border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#d1d5db'}`,
                           borderRadius: 10,
                           padding: '9px 12px',
-                          color: '#fff7ed',
-                          fontSize: 12.5,
+                          color: studioTheme.textPrimary,
+                          fontSize: 13,
                           outline: 'none',
                         }}
                       />
                     </div>
 
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 12,
-                        padding: '10px 12px',
-                        borderRadius: 12,
-                        background: echoProtectionEnabled
-                          ? 'rgba(16, 185, 129, 0.08)'
-                          : 'rgba(255, 255, 255, 0.04)',
-                        border: echoProtectionEnabled
-                          ? '1px solid rgba(52, 211, 153, 0.32)'
-                          : '1px solid rgba(255, 214, 165, 0.16)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: '#fff7ed' }}>
-                          Speaker Echo Shield
-                        </span>
-                        <span style={{ fontSize: 11, color: 'rgba(254, 215, 170, 0.72)', lineHeight: 1.4 }}>
-                          Pauses microphone upload while the AI speaks so speaker audio never echoes back into the voice field. Turn off only if wearing headphones for voice barge-in.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={echoProtectionEnabled}
-                        onClick={() => setEchoProtectionEnabled((prev) => !prev)}
-                        style={{
-                          width: 44,
-                          height: 24,
-                          borderRadius: 999,
-                          padding: 2,
-                          border: echoProtectionEnabled
-                            ? '1px solid rgba(52, 211, 153, 0.65)'
-                            : '1px solid rgba(255, 255, 255, 0.24)',
-                          background: echoProtectionEnabled
-                            ? 'rgba(16, 185, 129, 0.42)'
-                            : 'rgba(255, 255, 255, 0.12)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: echoProtectionEnabled ? 'flex-end' : 'flex-start',
-                          cursor: 'pointer',
-                          flexShrink: 0,
-                          transition: 'background 0.18s ease, border-color 0.18s ease',
-                        }}
-                        title={
-                          echoProtectionEnabled
+                    {(
+                      [
+                        {
+                          label: 'Speaker Echo Shield',
+                          desc: 'Pauses microphone upload while the AI speaks so speaker audio never echoes back into the voice field. Turn off only if wearing headphones for voice barge-in.',
+                          checked: echoProtectionEnabled,
+                          onToggle: () => setEchoProtectionEnabled((prev) => !prev),
+                          title: echoProtectionEnabled
                             ? 'Speaker Echo Shield is ON (recommended for speakers)'
-                            : 'Speaker Echo Shield is OFF (full-duplex headphones mode)'
-                        }
-                      >
-                        <span
-                          style={{
-                            width: 18,
-                            height: 18,
-                            borderRadius: '50%',
-                            background: echoProtectionEnabled ? '#6ee7b7' : '#cbd5e1',
-                            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
-                          }}
-                        />
-                      </button>
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 12,
-                        padding: '10px 12px',
-                        borderRadius: 12,
-                        background: bargeInEnabled
-                          ? 'rgba(16, 185, 129, 0.08)'
-                          : 'rgba(255, 255, 255, 0.04)',
-                        border: bargeInEnabled
-                          ? '1px solid rgba(52, 211, 153, 0.32)'
-                          : '1px solid rgba(255, 214, 165, 0.16)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: '#fff7ed' }}>
-                          Voice Interruption (Barge-In)
-                        </span>
-                        <span style={{ fontSize: 11, color: 'rgba(254, 215, 170, 0.72)', lineHeight: 1.4 }}>
-                          Speak over the AI at any time to stop playback, cancel an action, or change your mind—even while Speaker Echo Shield is on.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={bargeInEnabled}
-                        onClick={() => setBargeInEnabled((prev) => !prev)}
-                        style={{
-                          width: 44,
-                          height: 24,
-                          borderRadius: 999,
-                          padding: 2,
-                          border: bargeInEnabled
-                            ? '1px solid rgba(52, 211, 153, 0.65)'
-                            : '1px solid rgba(255, 255, 255, 0.24)',
-                          background: bargeInEnabled
-                            ? 'rgba(16, 185, 129, 0.42)'
-                            : 'rgba(255, 255, 255, 0.12)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: bargeInEnabled ? 'flex-end' : 'flex-start',
-                          cursor: 'pointer',
-                          flexShrink: 0,
-                          transition: 'background 0.18s ease, border-color 0.18s ease',
-                        }}
-                        title={
-                          bargeInEnabled
+                            : 'Speaker Echo Shield is OFF (full-duplex headphones mode)',
+                        },
+                        {
+                          label: 'Voice Interruption (Barge-In)',
+                          desc: 'Speak over the AI at any time to stop playback, cancel an action, or change your mind—even while Speaker Echo Shield is on.',
+                          checked: bargeInEnabled,
+                          onToggle: () => setBargeInEnabled((prev) => !prev),
+                          title: bargeInEnabled
                             ? 'Voice interruption is ON — speak anytime to interrupt or cancel'
-                            : 'Voice interruption is OFF — wait for AI speech to finish before speaking'
-                        }
+                            : 'Voice interruption is OFF — wait for AI speech to finish before speaking',
+                        },
+                        {
+                          label: 'Keep Screen Awake During Voice & Agent Tasks',
+                          desc: 'Uses Screen Wake Lock to prevent mobile OS sleep from killing active two-way voice sessions or ongoing tasks. Auto-releases when idle.',
+                          checked: keepScreenAwake,
+                          onToggle: () => setKeepScreenAwake((prev) => !prev),
+                          title: keepScreenAwake
+                            ? 'Screen Wake Lock enabled during active voice and agent tasks'
+                            : 'Screen Wake Lock disabled',
+                        },
+                      ] as const
+                    ).map((toggleRow) => (
+                      <div
+                        key={toggleRow.label}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 14,
+                          padding: '12px 14px',
+                          borderRadius: 12,
+                          background: studioTheme.isDark ? '#0e0e11' : '#f9fafb',
+                          border: `1px solid ${studioTheme.isDark ? '#23232b' : '#e5e7eb'}`,
+                        }}
                       >
-                        <span
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1, minWidth: 0 }}>
+                          <span style={{ fontSize: 13, fontWeight: 600, color: studioTheme.textPrimary }}>
+                            {toggleRow.label}
+                          </span>
+                          <span style={{ fontSize: 12, color: studioTheme.textSecondary, lineHeight: 1.45 }}>
+                            {toggleRow.desc}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={toggleRow.checked}
+                          onClick={toggleRow.onToggle}
+                          title={toggleRow.title}
                           style={{
-                            width: 18,
-                            height: 18,
-                            borderRadius: '50%',
-                            background: bargeInEnabled ? '#6ee7b7' : '#cbd5e1',
-                            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
+                            width: 44,
+                            height: 24,
+                            borderRadius: 999,
+                            padding: 2,
+                            border: 'none',
+                            background: toggleRow.checked
+                              ? '#10b981'
+                              : studioTheme.isDark
+                                ? '#32323c'
+                                : '#d1d5db',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: toggleRow.checked ? 'flex-end' : 'flex-start',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                            transition: 'background-color 0.16s ease',
                           }}
-                        />
-                      </button>
-                    </div>
+                        >
+                          <span
+                            style={{
+                              width: 20,
+                              height: 20,
+                              borderRadius: '50%',
+                              background: '#ffffff',
+                              boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)',
+                            }}
+                          />
+                        </button>
+                      </div>
+                    ))}
 
                     <div
                       style={{
@@ -11210,92 +13437,28 @@ export default function TransactStudio({
                         justifyContent: 'space-between',
                         alignItems: 'center',
                         gap: 12,
-                        padding: '10px 12px',
-                        borderRadius: 12,
-                        background: keepScreenAwake
-                          ? 'rgba(16, 185, 129, 0.08)'
-                          : 'rgba(255, 255, 255, 0.04)',
-                        border: keepScreenAwake
-                          ? '1px solid rgba(52, 211, 153, 0.32)'
-                          : '1px solid rgba(255, 214, 165, 0.16)',
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: '#fff7ed' }}>
-                          Keep Screen Awake During Voice &amp; Agent Tasks
-                        </span>
-                        <span style={{ fontSize: 11, color: 'rgba(254, 215, 170, 0.72)', lineHeight: 1.4 }}>
-                          Uses Screen Wake Lock to prevent mobile OS sleep from killing active two-way voice sessions or ongoing tasks. Auto-releases when idle.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={keepScreenAwake}
-                        onClick={() => setKeepScreenAwake((prev) => !prev)}
-                        style={{
-                          width: 44,
-                          height: 24,
-                          borderRadius: 999,
-                          padding: 2,
-                          border: keepScreenAwake
-                            ? '1px solid rgba(52, 211, 153, 0.65)'
-                            : '1px solid rgba(255, 255, 255, 0.24)',
-                          background: keepScreenAwake
-                            ? 'rgba(16, 185, 129, 0.42)'
-                            : 'rgba(255, 255, 255, 0.12)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: keepScreenAwake ? 'flex-end' : 'flex-start',
-                          cursor: 'pointer',
-                          flexShrink: 0,
-                          transition: 'background 0.18s ease, border-color 0.18s ease',
-                        }}
-                        title={
-                          keepScreenAwake
-                            ? 'Screen Wake Lock enabled during active voice and agent tasks'
-                            : 'Screen Wake Lock disabled'
-                        }
-                      >
-                        <span
-                          style={{
-                            width: 18,
-                            height: 18,
-                            borderRadius: '50%',
-                            background: keepScreenAwake ? '#6ee7b7' : '#cbd5e1',
-                            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
-                          }}
-                        />
-                      </button>
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 10,
                         flexWrap: 'wrap',
-                        paddingTop: 4,
+                        paddingTop: 6,
                       }}
                     >
-                      <span style={{ fontSize: 11.5, color: 'rgba(254, 215, 170, 0.72)', flex: 1, minWidth: 180 }}>
+                      <span style={{ fontSize: 12, color: studioTheme.textMuted, flex: 1, minWidth: 180, lineHeight: 1.45 }}>
                         {voicePersonaStatus ||
                           'Or say hands-free in Studio: "Switch to a masculine executive voice"'}
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           disabled={savingVoicePersona}
                           onClick={() => void handleSaveVoicePersona(false)}
                           style={{
-                            borderRadius: 999,
+                            borderRadius: 10,
                             padding: '8px 16px',
-                            fontSize: 12,
-                            fontWeight: 600,
-                            background: 'rgba(255, 255, 255, 0.06)',
-                            border: '1px solid rgba(255, 255, 255, 0.16)',
-                            color: '#fed7aa',
+                            minHeight: 36,
+                            fontSize: 12.5,
+                            fontWeight: 550,
+                            background: studioTheme.isDark ? '#18181f' : '#ffffff',
+                            border: `1px solid ${studioTheme.isDark ? '#2d2d37' : '#d1d5db'}`,
+                            color: studioTheme.textPrimary,
                             cursor: savingVoicePersona ? 'wait' : 'pointer',
                           }}
                         >
@@ -11309,22 +13472,22 @@ export default function TransactStudio({
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 7,
-                            borderRadius: 999,
-                            padding: '8px 18px',
-                            fontSize: 12,
+                            borderRadius: 10,
+                            padding: '8px 16px',
+                            minHeight: 36,
+                            fontSize: 12.5,
                             fontWeight: 600,
-                            background: 'rgba(56, 36, 24, 0.94)',
-                            border: '1px solid rgba(255, 214, 165, 0.36)',
-                            color: '#fed7aa',
+                            background: studioTheme.isDark ? '#f4f4f5' : '#111827',
+                            border: 'none',
+                            color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
                             cursor: savingVoicePersona ? 'wait' : 'pointer',
                           }}
                         >
-                          <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
                           <span>{savingVoicePersona ? 'Saving…' : 'Save & Hear Live'}</span>
                         </button>
                       </div>
                     </div>
-                  </div>
+                  </section>
                 )}
 
                 {settingsTab === 'vault' && (
@@ -11364,7 +13527,35 @@ export default function TransactStudio({
                         </button>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {allProfileBalances.map((bal) => {
+                        {profileHoldingsLoading && profileHoldings.length === 0 && !onChainIWallet ? (
+                          <div
+                            role="status"
+                            aria-label="Loading vault balances"
+                            style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                          >
+                            {[0, 1].map((row) => (
+                              <div
+                                key={row}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 12,
+                                  padding: '12px 14px',
+                                  borderRadius: 12,
+                                  border: '1px solid var(--iw-border, #e5e7eb)',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <div className="iw-shimmer" style={{ width: 42, height: 14, borderRadius: 6 }} />
+                                  <div className="iw-shimmer" style={{ width: row === 0 ? 78 : 64, height: 11, borderRadius: 6 }} />
+                                </div>
+                                <div className="iw-shimmer" style={{ width: 86, height: 14, borderRadius: 6 }} />
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                        allProfileBalances.map((bal) => {
                           const hasIncoming = (() => {
                             try {
                               return BigInt(bal.receivingRaw || '0') > 0n;
@@ -11464,7 +13655,8 @@ export default function TransactStudio({
                               </div>
                             </button>
                           );
-                        })}
+                        })
+                        )}
                       </div>
                     </div>
 
@@ -11709,12 +13901,269 @@ export default function TransactStudio({
                       </button>
                     </div>
 
+                    {/* V8 On-Chain Trusted Allowlist (No Passkey Required for Future Sends) */}
+                    {authSession.iwalletIdentityId && (
+                      <div
+                        style={{
+                          background: 'rgba(14, 14, 14, 0.9)',
+                          border: '1px solid rgba(52, 211, 153, 0.22)',
+                          borderRadius: 20,
+                          padding: isMobile ? 18 : 22,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 12,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                              Trusted Allowlist (No Passkey Needed)
+                            </span>
+                            <span style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.4 }}>
+                              On-chain cap-exempt recipients: your AI executes transfers of any size
+                              to these addresses via ZK proof with zero Passkey prompts.
+                            </span>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                              padding: '3px 10px',
+                              borderRadius: 999,
+                              background: 'rgba(16, 185, 129, 0.16)',
+                              border: '1px solid rgba(52, 211, 153, 0.35)',
+                              color: '#6ee7b7',
+                            }}
+                          >
+                            {trustedRecipients.filter((r) => !r.isExpired).length} trusted
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          <input
+                            type="text"
+                            value={newTrustedRecipientInput}
+                            onChange={(e) => setNewTrustedRecipientInput(e.target.value)}
+                            placeholder="0x... address, @username, or name.sui"
+                            disabled={trustedAllowlistBusy}
+                            style={{
+                              flex: '1 1 210px',
+                              minWidth: 0,
+                              background: 'rgba(0, 0, 0, 0.4)',
+                              border: '1px solid rgba(255, 255, 255, 0.14)',
+                              borderRadius: 11,
+                              padding: '9px 12px',
+                              fontSize: 12.5,
+                              color: '#f8fafc',
+                              outline: 'none',
+                              fontFamily: 'monospace',
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              trustedAllowlistBusy ||
+                              !newTrustedRecipientInput.trim() ||
+                              !authSession.passkeyPublicKey
+                            }
+                            onClick={() =>
+                              void handleProfileTrustedRecipientAction('add', newTrustedRecipientInput)
+                            }
+                            style={{
+                              padding: '9px 15px',
+                              borderRadius: 11,
+                              background:
+                                !trustedAllowlistBusy &&
+                                newTrustedRecipientInput.trim() &&
+                                authSession.passkeyPublicKey
+                                  ? '#059669'
+                                  : 'rgba(255, 255, 255, 0.08)',
+                              border: '1px solid rgba(52, 211, 153, 0.42)',
+                              color: '#ffffff',
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {trustedAllowlistBusy ? 'Signing…' : '+ Trust (Passkey)'}
+                          </button>
+                        </div>
+
+                        {platformGasStationAddr &&
+                          !trustedRecipients.some(
+                            (r) =>
+                              !r.isExpired &&
+                              r.recipient.toLowerCase() === platformGasStationAddr.toLowerCase()
+                          ) && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                disabled={trustedAllowlistBusy || !authSession.passkeyPublicKey}
+                                onClick={() =>
+                                  void handleProfileTrustedRecipientAction(
+                                    'add',
+                                    platformGasStationAddr
+                                  )
+                                }
+                                style={{
+                                  padding: '5px 11px',
+                                  borderRadius: 999,
+                                  background: 'rgba(16, 185, 129, 0.12)',
+                                  border: '1px solid rgba(52, 211, 153, 0.34)',
+                                  color: '#a7f3d0',
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
+                                }}
+                              >
+                                + Quick-Trust Gas Station ({shortAddr(platformGasStationAddr)})
+                              </button>
+                            </div>
+                          )}
+
+                        {trustedAllowlistError && (
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: '#fda4af',
+                              background: 'rgba(244, 63, 94, 0.14)',
+                              border: '1px solid rgba(244, 63, 94, 0.35)',
+                              borderRadius: 10,
+                              padding: '8px 12px',
+                            }}
+                          >
+                            {trustedAllowlistError}
+                          </div>
+                        )}
+
+                        {trustedAllowlistSuccess && (
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: '#6ee7b7',
+                              background: 'rgba(16, 185, 129, 0.14)',
+                              border: '1px solid rgba(52, 211, 153, 0.38)',
+                              borderRadius: 10,
+                              padding: '8px 12px',
+                            }}
+                          >
+                            {trustedAllowlistSuccess}
+                          </div>
+                        )}
+
+                        {trustedRecipients.length === 0 ? (
+                          <div style={{ fontSize: 12, color: '#64748b' }}>
+                            No trusted addresses on-chain yet. Add your personal wallet, Gas Station,
+                            or frequent recipients once with Passkey so future transfers skip Passkey.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {trustedRecipients.map((entry) => (
+                              <div
+                                key={entry.recipient}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '8px 11px',
+                                  borderRadius: 11,
+                                  background: 'rgba(255, 255, 255, 0.04)',
+                                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    minWidth: 0,
+                                    flexWrap: 'wrap',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontSize: 12,
+                                      fontFamily: 'monospace',
+                                      color: '#e2e8f0',
+                                    }}
+                                  >
+                                    {shortAddr(entry.recipient)}
+                                  </span>
+                                  {entry.isGasStation && (
+                                    <span
+                                      style={{
+                                        fontSize: 10,
+                                        padding: '2px 7px',
+                                        borderRadius: 999,
+                                        background: 'rgba(251, 52, 1, 0.16)',
+                                        color: '#ffb9a1',
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      Gas Station
+                                    </span>
+                                  )}
+                                  <span
+                                    style={{
+                                      fontSize: 10,
+                                      padding: '2px 7px',
+                                      borderRadius: 999,
+                                      background: entry.isExpired
+                                        ? 'rgba(244, 63, 94, 0.16)'
+                                        : 'rgba(16, 185, 129, 0.16)',
+                                      color: entry.isExpired ? '#fda4af' : '#6ee7b7',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    {entry.isExpired ? 'Expired' : 'No Passkey'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={trustedAllowlistBusy || !authSession.passkeyPublicKey}
+                                  onClick={() =>
+                                    void handleProfileTrustedRecipientAction(
+                                      'remove',
+                                      entry.recipient
+                                    )
+                                  }
+                                  style={{
+                                    padding: '4px 10px',
+                                    borderRadius: 8,
+                                    background: 'rgba(244, 63, 94, 0.12)',
+                                    border: '1px solid rgba(244, 63, 94, 0.3)',
+                                    color: '#fda4af',
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    cursor: trustedAllowlistBusy ? 'wait' : 'pointer',
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Send Assets (On & Off Platform — ZK Proof or Passkey Direct Send) */}
                     {authSession.iwalletIdentityId && (
                       <VaultSendAssetsCard
                         balances={allProfileBalances}
                         activePolicy={activePolicyInfo}
                         coinPolicies={coinPolicies}
+                        trustedRecipients={trustedRecipients}
                         passkeyPublicKey={authSession.passkeyPublicKey}
                         isMobile={isMobile}
                         onRefreshBalances={() => {
@@ -12907,66 +15356,51 @@ export default function TransactStudio({
                         </div>
                       </div>
 
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 10,
-                          paddingTop: 8,
-                          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-                        }}
-                      >
-                        {authSession.iwalletIdentityId ? (
+                      {authSession.iwalletIdentityId && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'flex-start',
+                            alignItems: 'center',
+                            gap: 10,
+                            paddingTop: 10,
+                            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                          }}
+                        >
                           <button
                             type="button"
                             onClick={openDeleteAgentModal}
                             style={{
-                              background: 'rgba(244, 63, 94, 0.1)',
-                              border: '1px solid rgba(244, 63, 94, 0.35)',
+                              background: 'rgba(244, 63, 94, 0.08)',
+                              border: '1px solid rgba(244, 63, 94, 0.28)',
                               color: '#fda4af',
-                              borderRadius: 11,
-                              padding: '9px 14px',
+                              borderRadius: 9,
+                              padding: '7px 13px',
                               fontSize: 12,
-                              fontWeight: 600,
+                              fontWeight: 550,
                               cursor: 'pointer',
                             }}
                           >
                             Remove Assistant…
                           </button>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleLogout}
-                          style={{
-                            background: 'rgba(244, 63, 94, 0.16)',
-                            border: '1px solid rgba(244, 63, 94, 0.4)',
-                            color: '#fda4af',
-                            borderRadius: 11,
-                            padding: '9px 18px',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Sign Out
-                        </button>
-                      </div>
+                        </div>
+                      )}
                     </div>
                   </>
                   );
                 })()}
               </div>
             </div>
+              );
+            })()}
           </div>
         </main>
       ) : (
       /* =========================================================
-          SINGLE ULTRA-MINIMALISTIC VIEW
-          Spatial Corner-Orb Conversation Stage + Single Minimal Pill Input
+          SLEEK KIMI-MODELED STUDIO STAGE
+          Centered Brand Wordmark + Elevated Composer + Tucked Tray + Chips on Empty Chat
+          Clean Full-Height Conversation Stream + Docked Composer on Active Chat
          ========================================================= */
       <main
         className="luma-main"
@@ -12975,163 +15409,318 @@ export default function TransactStudio({
           zIndex: 12,
           flex: 1,
           width: '100%',
-          maxWidth: 980,
+          maxWidth: showKimiHero ? 880 : 860,
           margin: '0 auto',
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'space-between',
+          justifyContent: showKimiHero ? 'center' : 'space-between',
           alignItems: 'center',
-          gap: 12,
-          padding: isMobile ? '6px 14px 20px' : '8px 28px 28px',
+          gap: showKimiHero ? 0 : 12,
+          padding: isMobile ? '6px 14px 18px' : '8px 28px 24px',
           boxSizing: 'border-box',
           minHeight: 0,
         }}
       >
-        <div
-          className="luma-center-scroll"
-          style={{
-            flex: 1,
-            width: '100%',
-            minHeight: 0,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            padding: 0,
-            boxSizing: 'border-box',
-          }}
-        >
-          <SpatialConversationStage
-            ref={stageRef}
-            aiState={aiState}
-            isMobile={isMobile}
-            agentDisplayName={
-              authSession.agentCallName ||
-              (authSession.iwalletSuinsName
-                ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
-                : 'iWallet AI')
-            }
-            wakeSubdomainLabel={wakeSubdomainLabel}
-            messages={stageDisplayMessages}
-            liveTranscript={liveTranscript}
-            liveOutputText={liveOutputText}
-            voiceStatus={voiceStatus}
-            liveProgressRun={liveProgressRun}
-            liveError={liveError}
-            liveAvailable={liveAvailable}
-            isLiveActive={isLiveActive}
-            isStandbyWake={isStandbyWake}
-            isLiveConnecting={isLiveConnecting}
-            isLiveMuted={isLiveMuted}
-            hasOverlayCards={Boolean(
-              pendingConfirmation || pendingOwnerSend || pendingZkIntents.length > 0
-            )}
-            searchQuery={chatSearchOpen ? chatSearchQuery : ''}
-            matchedTurnKeys={chatSearchOpen ? matchedChatTurnKeys : undefined}
-            activeJumpTurnKey={chatSearchJumpTurnKey}
-            jumpNonce={chatSearchJumpNonce}
-            isSearchOpen={chatSearchOpen}
-            viewingHistoricalWindow={Boolean(historicalWindowMessages)}
-            onReturnToLatest={handleReturnToLatestFromStage}
-            onCancelLiveTurn={stableCancelLiveTurn}
-            activeArtStudioTurnKey={activeArtStudioTurnKey}
-            onActivateArtStudioTurn={setActiveArtStudioTurnKey}
-            onNftArtworkSelectionChange={handleNftArtworkSelectionChange}
-            onA2UIAction={handleA2UIAction}
-            renderTurnReceipts={renderTurnReceiptsCallback}
-            renderActiveOverlayCards={renderActiveOverlayCardsCallback}
-            />
-        </div>
-
-        {/* Bottom Composer centered cleanly at 640px max-width */}
-        <div style={{ width: '100%', maxWidth: 640, margin: '0 auto' }}>
-          {activeLiveTasks.length > 0 && (
+        {showKimiHero ? (
+          <>
             <div
               style={{
+                flex: 1,
+                width: '100%',
                 display: 'flex',
-                flexWrap: 'wrap',
-                gap: 6,
-                marginBottom: 8,
+                flexDirection: 'column',
+                alignItems: 'center',
                 justifyContent: 'center',
+                paddingBottom: isMobile ? 24 : 52,
+                boxSizing: 'border-box',
               }}
             >
-              {activeLiveTasks
-                .filter((t) => !t.parentTaskId)
-                .slice(-3)
-                .map((task) => (
-                  <div
-                    key={task.taskId}
+              {/* Restrained, Mature Centered Brand Mark */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: isMobile ? 9 : 11,
+                  marginBottom: isMobile ? 22 : 28,
+                  userSelect: 'none',
+                }}
+              >
+                <IWalletLogo variant="mark" size={isMobile ? 20 : 24} title="iWallet" />
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: isMobile ? 26 : 32,
+                    fontWeight: 650,
+                    letterSpacing: '-0.035em',
+                    lineHeight: 1,
+                    color: studioTheme.textPrimary,
+                  }}
+                >
+                  iWallet
+                </h1>
+              </div>
+
+              {/* Single Pure Elevated Rounded-2xl Composer Card */}
+              <div style={{ width: '100%', maxWidth: 680, margin: '0 auto' }}>
+                <ComposerBar
+                  audioPermission={audioPermission}
+                  requestingAudio={requestingAudio}
+                  onRequestAudio={stableRequestAudio}
+                  onStartVoice={stableStartVoice}
+                  onToggleMute={stableToggleLiveMute}
+                  onEndVoice={stableEndVoice}
+                  onInterruptSpeaking={stableInterruptVoice}
+                  onResumeVoice={stableResumeVoice}
+                  onRetryWakeLock={stableRetryWakeLock}
+                  onSendPrompt={stableSendPrompt}
+                  isAuthenticated={Boolean(authSession)}
+                  isMobile={isMobile}
+                  isSessionReady={isSessionReady}
+                  isLiveActive={isLiveActive}
+                  isLiveMuted={isLiveMuted}
+                  isStartingMic={isStartingMic}
+                  isStandbyWake={isStandbyWake}
+                  isLiveConnecting={isLiveConnecting}
+                  isLiveRecovering={isLiveRecovering}
+                  needsTapToResume={needsTapToResume}
+                  wakeLockStatus={wakeLockStatus}
+                  liveError={liveError}
+                  aiState={aiState}
+                  interactionLevelRef={interactionLevelRef}
+                  orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
+                  themeMode={themeMode}
+                  centeredHero={true}
+                  draftInjection={composerDraftInjection}
+                  conversationId={activeConversationId}
+                  initialDraft={composerDraft}
+                  onDraftChange={handleComposerDraftChange}
+                />
+              </div>
+            </div>
+
+            {/* Quiet Minimal Footer Utility Line */}
+            <div
+              style={{
+                fontSize: 12,
+                color: studioTheme.textMuted,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 14,
+                paddingBottom: 2,
+                flexWrap: 'wrap',
+              }}
+            >
+              {liveError ? (
+                <span>{liveError}</span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('wallet')}
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      padding: '4px 10px',
-                      borderRadius: 999,
-                      background: 'rgba(255, 255, 255, 0.08)',
-                      border: '1px solid rgba(255, 255, 255, 0.14)',
-                      color: 'rgba(255, 255, 255, 0.9)',
-                      fontSize: 12,
+                      background: 'transparent',
+                      border: 'none',
+                      padding: isMobile ? '8px 6px' : '4px 4px',
+                      color: studioTheme.textMuted,
+                      fontSize: 12.5,
+                      cursor: 'pointer',
                     }}
                   >
-                    <span>{task.narrationText || task.progressLabel || task.status}</span>
-                    {task.cancellable && (
-                      <button
-                        type="button"
-                        onClick={() => cancelLiveTask(task.taskId)}
+                    Wallet
+                  </button>
+                  <span style={{ opacity: 0.35 }}>·</span>
+                  <button
+                    type="button"
+                    onClick={() => openSettings('vault', true)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      padding: isMobile ? '8px 6px' : '4px 4px',
+                      color: studioTheme.textMuted,
+                      fontSize: 12.5,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Allowlist
+                  </button>
+                  <span style={{ opacity: 0.35 }}>·</span>
+                  <button
+                    type="button"
+                    onClick={() => openSettings('memory', true)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      padding: isMobile ? '8px 6px' : '4px 4px',
+                      color: studioTheme.textMuted,
+                      fontSize: 12.5,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Memory
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              className="luma-center-scroll"
+              style={{
+                flex: 1,
+                width: '100%',
+                maxWidth: 780,
+                minHeight: 0,
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                padding: 0,
+                boxSizing: 'border-box',
+              }}
+            >
+              <SpatialConversationStage
+                ref={stageRef}
+                aiState={aiState}
+                isMobile={isMobile}
+                themeMode={themeMode}
+                hideEmptyPrompt={true}
+                agentDisplayName={
+                  authSession.agentCallName ||
+                  (authSession.iwalletSuinsName
+                    ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+                    : 'iWallet AI')
+                }
+                wakeSubdomainLabel={wakeSubdomainLabel}
+                messages={stageDisplayMessages}
+                liveTranscript={liveTranscript}
+                liveOutputText={liveOutputText}
+                voiceStatus={voiceStatus}
+                liveProgressRun={liveProgressRun}
+                liveError={liveError}
+                liveAvailable={liveAvailable}
+                isLiveActive={isLiveActive}
+                isStandbyWake={isStandbyWake}
+                isLiveConnecting={isLiveConnecting}
+                isLiveMuted={isLiveMuted}
+                hasOverlayCards={Boolean(
+                  pendingConfirmation || pendingOwnerSend || pendingTrustedRecipient || pendingZkIntents.length > 0
+                )}
+                searchQuery={chatSearchOpen ? chatSearchQuery : ''}
+                matchedTurnKeys={chatSearchOpen ? matchedChatTurnKeys : undefined}
+                activeJumpTurnKey={chatSearchJumpTurnKey}
+                jumpNonce={chatSearchJumpNonce}
+                isSearchOpen={chatSearchOpen}
+                viewingHistoricalWindow={Boolean(historicalWindowMessages)}
+                isLoadingMessages={isHydratingThread || loadingArchiveWindow}
+                onReturnToLatest={handleReturnToLatestFromStage}
+                onCancelLiveTurn={stableCancelLiveTurn}
+                activeArtStudioTurnKey={activeArtStudioTurnKey}
+                onActivateArtStudioTurn={setActiveArtStudioTurnKey}
+                onNftArtworkSelectionChange={handleNftArtworkSelectionChange}
+                onA2UIAction={handleA2UIAction}
+                renderTurnReceipts={renderTurnReceiptsCallback}
+                renderActiveOverlayCards={renderActiveOverlayCardsCallback}
+              />
+            </div>
+
+            {/* Bottom Kimi Composer Docked Cleanly at 760px */}
+            <div style={{ width: '100%', maxWidth: 760, margin: '0 auto' }}>
+              {activeLiveTasks.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 6,
+                    marginBottom: 8,
+                    justifyContent: 'center',
+                  }}
+                >
+                  {activeLiveTasks
+                    .filter((t) => !t.parentTaskId)
+                    .slice(-3)
+                    .map((task) => (
+                      <div
+                        key={task.taskId}
                         style={{
-                          background: 'rgba(255, 255, 255, 0.12)',
-                          border: 'none',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '4px 10px',
                           borderRadius: 999,
-                          color: '#fff',
-                          cursor: 'pointer',
-                          fontSize: 11,
-                          padding: '2px 7px',
+                          background: studioTheme.dividerPillBg,
+                          border: `1px solid ${studioTheme.dividerPillBorder}`,
+                          color: studioTheme.textPrimary,
+                          fontSize: 12,
                         }}
                       >
-                        ✕ Cancel
-                      </button>
-                    )}
-                  </div>
-                ))}
+                        <span>{task.narrationText || task.progressLabel || task.status}</span>
+                        {task.cancellable && (
+                          <button
+                            type="button"
+                            onClick={() => cancelLiveTask(task.taskId)}
+                            style={{
+                              background: studioTheme.sidebarHoverBg,
+                              border: 'none',
+                              borderRadius: 999,
+                              color: studioTheme.textPrimary,
+                              cursor: 'pointer',
+                              fontSize: 11,
+                              padding: '2px 7px',
+                            }}
+                          >
+                            ✕ Cancel
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              )}
+              <ComposerBar
+                audioPermission={audioPermission}
+                requestingAudio={requestingAudio}
+                onRequestAudio={stableRequestAudio}
+                onStartVoice={stableStartVoice}
+                onToggleMute={stableToggleLiveMute}
+                onEndVoice={stableEndVoice}
+                onInterruptSpeaking={stableInterruptVoice}
+                onResumeVoice={stableResumeVoice}
+                onRetryWakeLock={stableRetryWakeLock}
+                onSendPrompt={stableSendPrompt}
+                isAuthenticated={Boolean(authSession)}
+                isMobile={isMobile}
+                isSessionReady={isSessionReady}
+                isLiveActive={isLiveActive}
+                isLiveMuted={isLiveMuted}
+                isStartingMic={isStartingMic}
+                isStandbyWake={isStandbyWake}
+                isLiveConnecting={isLiveConnecting}
+                isLiveRecovering={isLiveRecovering}
+                needsTapToResume={needsTapToResume}
+                wakeLockStatus={wakeLockStatus}
+                liveError={liveError}
+                aiState={aiState}
+                interactionLevelRef={interactionLevelRef}
+                orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
+                themeMode={themeMode}
+                centeredHero={false}
+                draftInjection={composerDraftInjection}
+                conversationId={activeConversationId}
+                initialDraft={composerDraft}
+                onDraftChange={handleComposerDraftChange}
+              />
             </div>
-          )}
-          <ComposerBar
-            audioPermission={audioPermission}
-            requestingAudio={requestingAudio}
-            onRequestAudio={stableRequestAudio}
-            onStartVoice={stableStartVoice}
-            onToggleMute={stableToggleLiveMute}
-            onEndVoice={stableEndVoice}
-            onInterruptSpeaking={stableInterruptVoice}
-            onResumeVoice={stableResumeVoice}
-            onRetryWakeLock={stableRetryWakeLock}
-            onSendPrompt={stableSendPrompt}
-            isAuthenticated={Boolean(authSession)}
-            isMobile={isMobile}
-            isSessionReady={isSessionReady}
-            isLiveActive={isLiveActive}
-            isLiveMuted={isLiveMuted}
-            isStartingMic={isStartingMic}
-            isStandbyWake={isStandbyWake}
-            isLiveConnecting={isLiveConnecting}
-            isLiveRecovering={isLiveRecovering}
-            needsTapToResume={needsTapToResume}
-            wakeLockStatus={wakeLockStatus}
-            liveError={liveError}
-            aiState={aiState}
-            interactionLevelRef={interactionLevelRef}
-            orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
-            initialDraft={composerDraft}
-            onDraftChange={handleComposerDraftChange}
-          />
-        </div>
+          </>
+        )}
       </main>
       )}
 
       {/* MINIMAL POPOVER DRAWER: RISK SEAL */}
       {activeDrawer === 'seal' && (
         <div
-          className="luma-drawer"
+          className="luma-drawer iw-light-adapt"
           style={{
             position: 'fixed',
             top: 76,
@@ -13198,7 +15787,7 @@ export default function TransactStudio({
       {/* MINIMAL POPOVER DRAWER: UNIQUE PER-WALLET IWALLET VAULT */}
       {activeDrawer === 'wallet' && (
         <div
-          className="luma-drawer"
+          className="luma-drawer iw-light-adapt"
           style={{
             position: 'fixed',
             top: 76,
@@ -14541,7 +17130,7 @@ export default function TransactStudio({
       {/* MINIMAL POPOVER DRAWER: EXECUTION LOGS */}
       {activeDrawer === 'logs' && (
         <div
-          className="luma-drawer"
+          className="luma-drawer iw-light-adapt"
           style={{
             position: 'fixed',
             top: 76,
@@ -14656,7 +17245,7 @@ export default function TransactStudio({
           }}
         >
           <div
-            className="luma-modal-card"
+            className="luma-modal-card iw-light-adapt"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
@@ -15131,7 +17720,7 @@ export default function TransactStudio({
           }}
         >
           <div
-            className="luma-modal-card"
+            className="luma-modal-card iw-light-adapt"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
@@ -15419,6 +18008,7 @@ export default function TransactStudio({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -979,13 +979,20 @@ export async function provePendingZkIntentOnDevice(params: {
   intent: PendingZkIntentClient;
   passkeyAddress?: string | null;
   customVkJson?: Record<string, any>;
+  /** Optional pre-resolved bundle proving cache to avoid re-probing signer & re-decrypting IndexedDB per leg. */
+  sharedContext?: {
+    machineProbe?: Awaited<ReturnType<typeof probeLocalMachineSigner>>;
+    localSecret?: LocalZkSecretRecord | null;
+    vkJson?: Record<string, any>;
+    snarkjs?: any;
+  };
 }): Promise<{
   intentToken: string;
   nonceHex: string;
   proofBytesHex: string;
   publicInputsBytesHex: string;
 }> {
-  const { intent } = params;
+  const { intent, sharedContext } = params;
   const nonce = hexToBytes(intent.nonceHex);
   if (nonce.length !== 32) {
     throw new Error('Invalid nonce in pending ZK intent.');
@@ -1002,7 +1009,11 @@ export async function provePendingZkIntentOnDevice(params: {
 
   // 1. Prefer the OS-level Machine Vault signer (127.0.0.1:4789 -> ~/.iwallet/zk-keys/) if available
   // so raw zk_secret/salt stay strictly on disk and work across localhost + iwalletfi.vercel.app.
-  const machineProbe = await probeLocalMachineSigner(intent.identityHashHex);
+  const machineProbe =
+    sharedContext?.machineProbe ?? (await probeLocalMachineSigner(intent.identityHashHex));
+  if (sharedContext && !sharedContext.machineProbe) {
+    sharedContext.machineProbe = machineProbe;
+  }
   if (machineProbe.reachable && machineProbe.hasMatchingKey) {
     const machineProof = await proveIntentWithLocalMachineSigner({
       intentToken: intent.intentToken,
@@ -1021,11 +1032,17 @@ export async function provePendingZkIntentOnDevice(params: {
   }
 
   // 2. Fallback to browser WebCrypto IndexedDB + client WASM Groth16 proving (mobile & remote browsers)
-  const localSecret = await loadLocalZkSecret({
-    identityHashHex: intent.identityHashHex,
-    identityId: intent.identityId,
-    passkeyAddress: params.passkeyAddress,
-  });
+  const localSecret =
+    sharedContext?.localSecret !== undefined
+      ? sharedContext.localSecret
+      : await loadLocalZkSecret({
+          identityHashHex: intent.identityHashHex,
+          identityId: intent.identityId,
+          passkeyAddress: params.passkeyAddress,
+        });
+  if (sharedContext && sharedContext.localSecret === undefined) {
+    sharedContext.localSecret = localSecret;
+  }
   if (!localSecret) {
     throw new Error(
       `NO_LOCAL_ZK_KEY: No ZK key is loaded on this machine or browser for identity ${intent.identityHashHex.slice(0, 12)}... Export your ZK secret from Settings → Security on your original device and import it here — or reset your ZK key with your Passkey in Settings → Security.`
@@ -1060,14 +1077,21 @@ export async function provePendingZkIntentOnDevice(params: {
     intent_hash: intentField.toString(),
   };
 
-  const snarkjs = await loadDynamicZkModule(() => import('snarkjs'), 'snarkjs');
+  const snarkjs =
+    sharedContext?.snarkjs ?? (await loadDynamicZkModule(() => import('snarkjs'), 'snarkjs'));
+  if (sharedContext && !sharedContext.snarkjs) {
+    sharedContext.snarkjs = snarkjs;
+  }
   const { proof, publicSignals } = await snarkjs.groth16.fullProve(
     circuitInput,
     DEFAULT_CIRCUIT_WASM_URL,
     DEFAULT_CIRCUIT_ZKEY_URL
   );
 
-  const vkJson = await loadCircuitVerificationKey(params.customVkJson);
+  const vkJson = sharedContext?.vkJson ?? (await loadCircuitVerificationKey(params.customVkJson));
+  if (sharedContext && !sharedContext.vkJson) {
+    sharedContext.vkJson = vkJson;
+  }
   const isValid = await snarkjs.groth16.verify(vkJson, publicSignals, proof);
   if (!isValid) {
     throw new Error('Client-side Groth16 proof failed local verification_key.json verification.');
@@ -1116,6 +1140,13 @@ export async function provePendingZkBundleOnDevice(params: {
     publicInputsBytesHex: string;
   }> = [];
 
+  const sharedContext: {
+    machineProbe?: Awaited<ReturnType<typeof probeLocalMachineSigner>>;
+    localSecret?: LocalZkSecretRecord | null;
+    vkJson?: Record<string, any>;
+    snarkjs?: any;
+  } = {};
+
   for (const req of requests) {
     const legIntent: PendingZkIntentClient = {
       intentId: req.intentId,
@@ -1141,6 +1172,7 @@ export async function provePendingZkBundleOnDevice(params: {
       intent: legIntent,
       passkeyAddress: params.passkeyAddress,
       customVkJson: params.customVkJson,
+      sharedContext,
     });
     proofs.push({
       legIndex: req.legIndex,

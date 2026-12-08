@@ -574,4 +574,296 @@ module iwallet::prototype_tests {
 
         test_scenario::end(scenario);
     }
+
+    #[test]
+    fun test_iidentity_v8_trusted_allowlist_lifecycle_and_seeding() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let treasury = @0xCAFE;
+        let temporary = @0xBEEF;
+        let random_addr = @0xDEAD;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        // 1. Seed gas_station as default trusted recipient on vault creation
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v8(
+                string::utf8(b"alice_v8"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                vector[gas_station],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        // 2. Owner inspects seeded trust, adds permanent + expiring trusted recipients, then removes
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let mut clock = sui::clock::create_for_testing(test_scenario::ctx(&mut scenario));
+            sui::clock::set_for_testing(&mut clock, 500);
+
+            assert!(prototype::is_trusted_recipient_v8(&identity, gas_station, &clock), 100);
+            assert!(!prototype::is_trusted_recipient_v8(&identity, treasury, &clock), 101);
+            assert!(!prototype::is_trusted_recipient_v8(&identity, random_addr, &clock), 102);
+
+            // Add permanent trusted recipient (expiration_ms = 0) and short-lived one (1_000)
+            prototype::add_trusted_recipient_v8(&mut identity, treasury, 0, test_scenario::ctx(&mut scenario));
+            prototype::add_trusted_recipient_v8(&mut identity, temporary, 1_000, test_scenario::ctx(&mut scenario));
+            assert!(prototype::is_trusted_recipient_v8(&identity, treasury, &clock), 103);
+            assert!(prototype::is_trusted_recipient_v8(&identity, temporary, &clock), 104);
+
+            // Advance clock past temporary expiry -> temporary expires, permanent stays active
+            sui::clock::set_for_testing(&mut clock, 1_001);
+            assert!(prototype::is_trusted_recipient_v8(&identity, treasury, &clock), 105);
+            assert!(!prototype::is_trusted_recipient_v8(&identity, temporary, &clock), 106);
+
+            // Owner can remove seeded gas_station or treasury anytime
+            prototype::remove_trusted_recipient_v8(&mut identity, gas_station, test_scenario::ctx(&mut scenario));
+            assert!(!prototype::is_trusted_recipient_v8(&identity, gas_station, &clock), 107);
+
+            // Batch-add restores multiple trusted recipients at once
+            prototype::set_trusted_recipients_v8(
+                &mut identity,
+                vector[gas_station, random_addr],
+                0,
+                test_scenario::ctx(&mut scenario),
+            );
+            assert!(prototype::is_trusted_recipient_v8(&identity, gas_station, &clock), 108);
+            assert!(prototype::is_trusted_recipient_v8(&identity, random_addr, &clock), 109);
+
+            sui::clock::destroy_for_testing(clock);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::ENotOwner)]
+    fun test_iidentity_v8_add_trusted_rejects_non_owner() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v2(
+                string::utf8(b"alice_v8"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        // Non-owner (gas_station) must be rejected by add_trusted_recipient_v8
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::add_trusted_recipient_v8(&mut identity, @0xCAFE, 0, test_scenario::ctx(&mut scenario));
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::ENotOwner)]
+    fun test_iidentity_v8_remove_trusted_rejects_non_owner() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v8(
+                string::utf8(b"alice_v8"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                vector[gas_station],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::remove_trusted_recipient_v8(&mut identity, gas_station, test_scenario::ctx(&mut scenario));
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::EIntentMismatch)]
+    fun test_iidentity_v8_trusted_recipient_bypasses_budget_cap_to_zk_verification() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let trusted_dest = @0xCAFE;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        // 0.5 SUI agent cap, trusted_dest on V8 trusted allowlist
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v8(
+                string::utf8(b"alice_v8"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                vector[trusted_dest],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        // Attempting 10 SUI (20x over 0.5 SUI cap) to trusted_dest MUST bypass EBudgetExceeded
+        // and reach Groth16 intent verification (EIntentMismatch with dummy inputs).
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let clock = sui::clock::create_for_testing(test_scenario::ctx(&mut scenario));
+            let c = prototype::withdraw_with_proof_v2<SUI>(
+                &mut identity,
+                vector[0u8],
+                vector[0u8],
+                x"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+                10_000_000_000, // 10 SUI > 0.5 SUI cap
+                option::none(),
+                trusted_dest,
+                string::utf8(b"0x2::sui::SUI"),
+                &clock,
+                test_scenario::ctx(&mut scenario),
+            );
+            coin::burn_for_testing(c);
+            sui::clock::destroy_for_testing(clock);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::EBudgetExceeded)]
+    fun test_iidentity_v8_untrusted_recipient_still_enforces_budget_cap() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let trusted_dest = @0xCAFE;
+        let untrusted_dest = @0xDEAD;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v8(
+                string::utf8(b"alice_v8"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                vector[trusted_dest],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        // Attempting 10 SUI to untrusted_dest MUST still abort with EBudgetExceeded
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let clock = sui::clock::create_for_testing(test_scenario::ctx(&mut scenario));
+            let c = prototype::withdraw_with_proof_v2<SUI>(
+                &mut identity,
+                vector[0u8],
+                vector[0u8],
+                x"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+                10_000_000_000,
+                option::none(),
+                untrusted_dest,
+                string::utf8(b"0x2::sui::SUI"),
+                &clock,
+                test_scenario::ctx(&mut scenario),
+            );
+            coin::burn_for_testing(c);
+            sui::clock::destroy_for_testing(clock);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
+
+    #[test]
+    #[expected_failure(abort_code = prototype::EPolicyExpired)]
+    fun test_iidentity_v8_revoked_policy_blocks_even_trusted_recipient() {
+        let gas_station = @0xA11CE;
+        let passkey_owner = @0xB0B;
+        let trusted_dest = @0xCAFE;
+        let mut scenario = test_scenario::begin(gas_station);
+        let identity_hash = x"97d8b48e16ff7ec89977462f3e26382c3b802e7848ef8c835c8635cff749b80f";
+
+        {
+            let ctx = test_scenario::ctx(&mut scenario);
+            let _addr = prototype::create_iidentity_for_owner_v8(
+                string::utf8(b"alice_v8"),
+                passkey_owner,
+                identity_hash,
+                sample_vk_bytes(),
+                500_000_000,
+                vector[],
+                vector[trusted_dest],
+                9_999_999_999_999,
+                ctx,
+            );
+        };
+
+        // Passkey owner revokes policy -> kill switch must stop even trusted_dest
+        test_scenario::next_tx(&mut scenario, passkey_owner);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            prototype::revoke_policy_v2(&mut identity, test_scenario::ctx(&mut scenario));
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::next_tx(&mut scenario, gas_station);
+        {
+            let mut identity = test_scenario::take_shared<IIdentityV2>(&scenario);
+            let clock = sui::clock::create_for_testing(test_scenario::ctx(&mut scenario));
+            let c = prototype::withdraw_with_proof_v2<SUI>(
+                &mut identity,
+                vector[0u8],
+                vector[0u8],
+                x"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+                10_000_000_000,
+                option::none(),
+                trusted_dest,
+                string::utf8(b"0x2::sui::SUI"),
+                &clock,
+                test_scenario::ctx(&mut scenario),
+            );
+            coin::burn_for_testing(c);
+            sui::clock::destroy_for_testing(clock);
+            test_scenario::return_shared(identity);
+        };
+
+        test_scenario::end(scenario);
+    }
 }

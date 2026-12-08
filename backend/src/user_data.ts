@@ -615,6 +615,18 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
         await sb.from('user_records').update(updatePatch).eq('user_address', canonicalAddr),
         'saveUserRecordToDb metadata update'
       );
+      invalidateUserRecordCache([
+        canonicalAddr,
+        requestedAddr,
+        incomingMail,
+        storedMail,
+        p.iwalletIdentityId,
+        existing?.iwallet_identity_id,
+        p.iwalletSuinsName,
+        existing?.iwallet_suins_name,
+        p.agentCallName,
+        existing?.agent_call_name,
+      ]);
       return;
     }
 
@@ -638,6 +650,19 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
     for (const dupAddr of duplicateAddrsToClean) {
       await sb.from('user_records').delete().eq('user_address', dupAddr);
     }
+    invalidateUserRecordCache([
+      canonicalAddr,
+      requestedAddr,
+      incomingMail,
+      storedMail,
+      p.iwalletIdentityId,
+      existing?.iwallet_identity_id,
+      p.iwalletSuinsName,
+      existing?.iwallet_suins_name,
+      p.agentCallName,
+      existing?.agent_call_name,
+      ...duplicateAddrsToClean,
+    ]);
   });
 }
 
@@ -672,6 +697,30 @@ function appendRecentChatTurnsToRam(
 
 export function isSupabaseChatMessagesWriteEnabled(): boolean {
   return (process.env.CHAT_MESSAGES_SUPABASE_WRITE_ENABLED || 'false').trim().toLowerCase() === 'true';
+}
+
+/**
+ * Records recent turns into the per-account RAM cache so text chat, client-owned live turns,
+ * and Gemini Live reconnects share immediate conversational continuity without writing duplicate
+ * chat_messages_json blobs to Supabase.
+ */
+export function recordRecentChatTurnsInRam(params: {
+  userAddress?: string | null;
+  gmail?: string | null;
+  turns: ReadonlyArray<{ role: 'user' | 'assistant'; content: string; timestamp?: string }>;
+}): void {
+  const addr = params.userAddress?.trim().toLowerCase() || '';
+  const mail = params.gmail?.trim().toLowerCase() || '';
+  if (!addr && !mail) return;
+  const cleanTurns = (params.turns || [])
+    .map((t) => ({
+      role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
+      content: String(t.content || '').trim().slice(0, 800),
+      ...(typeof t.timestamp === 'string' ? { timestamp: t.timestamp } : {}),
+    }))
+    .filter((t) => t.content.length > 0);
+  if (cleanTurns.length === 0) return;
+  appendRecentChatTurnsToRam([addr, mail ? `gmail:${mail}` : null, mail], cleanTurns);
 }
 
 export async function appendChatTurnToUserRecordInDb(params: {
@@ -867,6 +916,72 @@ export async function saveScopedPendingConfirmationToDb(params: {
   });
 }
 
+const BULK_PAYOUT_DRAFT_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+/**
+ * Reads the user's active conversational bulk payout draft from `user_records.preferences_json.bulkPayoutDraft`.
+ * Survives across isolated per-turn MCP subprocesses and multi-turn conversations without extra DB migrations.
+ */
+export async function getBulkPayoutDraftFromDb<T extends Record<string, any>>(params: {
+  userAddress?: string | null;
+  gmail?: string | null;
+}): Promise<T | null> {
+  const addr = params.userAddress?.trim().toLowerCase() || '';
+  const mail = params.gmail?.trim().toLowerCase() || '';
+  if (!addr && !mail) return null;
+
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+  if (!rec?.preferences_json) return null;
+
+  const prefs = safeParseJsonObject(rec.preferences_json);
+  const entry = prefs.bulkPayoutDraft;
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.expiresAt === 'number' && entry.expiresAt < Date.now()) {
+    return null;
+  }
+  const { expiresAt: _exp, ...rest } = entry;
+  return rest as T;
+}
+
+/**
+ * Persists or clears (`draft: null`) the user's active conversational bulk payout draft.
+ */
+export async function saveBulkPayoutDraftToDb(params: {
+  userAddress?: string | null;
+  gmail?: string | null;
+  draft: Record<string, any> | null;
+}): Promise<void> {
+  const addr = params.userAddress?.trim().toLowerCase() || '';
+  const mail = params.gmail?.trim().toLowerCase() || '';
+  if (!addr && !mail) return;
+
+  const rec =
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
+
+  const targetAddr = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
+  if (!targetAddr) return;
+
+  const prefs = safeParseJsonObject(rec?.preferences_json);
+  const nextPrefs: Record<string, any> = { ...prefs };
+  if (params.draft) {
+    nextPrefs.bulkPayoutDraft = {
+      ...params.draft,
+      expiresAt: Date.now() + BULK_PAYOUT_DRAFT_TTL_MS,
+    };
+  } else {
+    delete nextPrefs.bulkPayoutDraft;
+  }
+
+  await saveUserRecordToDb({
+    userAddress: targetAddr,
+    gmailEmail: mail || rec?.gmail_email || null,
+    preferencesJson: JSON.stringify(nextPrefs),
+  });
+}
+
 export async function getRecentChatHistoryFromDb(
   userAddress?: string | null,
   gmail?: string | null,
@@ -923,6 +1038,7 @@ export async function updateUserRecordUsernameInDb(params: {
     patch.gas_station_tx_digest = params.gasStationTxDigest;
   }
   must(await sb.from('user_records').update(patch).eq('user_address', addr), 'updateUserRecordUsernameInDb');
+  invalidateUserRecordCache([addr, params.iwalletSuinsName, params.agentCallName]);
 }
 
 function stripPasskeyFromPreferences(rawPrefs?: string | null): string | null {
@@ -997,25 +1113,109 @@ export async function clearUserRecordAgentFieldsInDb(params: {
       q.ilike('gmail_email', likeEscape(mail))
     );
   }
+  invalidateUserRecordCache([addr, mail]);
+}
+
+const USER_RECORD_CACHE_TTL_MS = 15_000;
+const MAX_USER_RECORD_CACHE_KEYS = 256;
+const userRecordCache = new Map<string, { record: UserRecord | null; expiresAt: number }>();
+const userRecordInFlight = new Map<string, Promise<UserRecord | null>>();
+
+function isUserRecordCacheEnabled(): boolean {
+  return (
+    !process.env.NODE_TEST_CONTEXT &&
+    !process.argv.some((a) => a === '--test' || a.endsWith('.spec.ts') || a.endsWith('.test.ts'))
+  );
+}
+
+export function invalidateUserRecordCache(keys?: ReadonlyArray<string | null | undefined>): void {
+  if (!keys || keys.length === 0) {
+    userRecordCache.clear();
+    return;
+  }
+  const targets = new Set(
+    keys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+  );
+  if (targets.size === 0) return;
+  for (const [cacheKey, entry] of userRecordCache.entries()) {
+    if (targets.has(cacheKey)) {
+      userRecordCache.delete(cacheKey);
+      continue;
+    }
+    const r = entry.record;
+    if (
+      r &&
+      (targets.has((r.user_address || '').toLowerCase()) ||
+        targets.has((r.gmail_email || '').toLowerCase()) ||
+        targets.has((r.iwallet_identity_id || '').toLowerCase()) ||
+        targets.has((r.iwallet_suins_name || '').toLowerCase()))
+    ) {
+      userRecordCache.delete(cacheKey);
+    }
+  }
 }
 
 export async function getUserRecordByAddressOrEmail(query?: string | null): Promise<UserRecord | null> {
   const q = query?.trim().toLowerCase();
   if (!q) return null;
-  const rows = must(
-    await sb
-      .from('user_records')
-      .select('*')
-      .or(
-        ['user_address', 'gmail_email', 'iwallet_suins_name', 'iwallet_identity_id', 'agent_call_name']
-          .map((c) => ciEq(c, q))
-          .join(',')
-      )
-      .order('updated_at', { ascending: false })
-      .limit(1),
-    'getUserRecordByAddressOrEmail'
-  ) as UserRecord[] | null;
-  return rows?.[0] ?? null;
+
+  const useCache = isUserRecordCacheEnabled();
+  if (useCache) {
+    const cached = userRecordCache.get(q);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.record;
+    }
+    const inflight = userRecordInFlight.get(q);
+    if (inflight) {
+      return inflight;
+    }
+  }
+
+  const fetchPromise = (async (): Promise<UserRecord | null> => {
+    const rows = must(
+      await sb
+        .from('user_records')
+        .select('*')
+        .or(
+          ['user_address', 'gmail_email', 'iwallet_suins_name', 'iwallet_identity_id', 'agent_call_name']
+            .map((c) => ciEq(c, q))
+            .join(',')
+        )
+        .order('updated_at', { ascending: false })
+        .limit(1),
+      'getUserRecordByAddressOrEmail'
+    ) as UserRecord[] | null;
+    const record = rows?.[0] ?? null;
+
+    if (useCache) {
+      const expiresAt = Date.now() + USER_RECORD_CACHE_TTL_MS;
+      const storeKeys = new Set<string>([q]);
+      if (record?.user_address) storeKeys.add(record.user_address.toLowerCase());
+      if (record?.gmail_email) storeKeys.add(record.gmail_email.toLowerCase());
+      if (record?.iwallet_identity_id) storeKeys.add(record.iwallet_identity_id.toLowerCase());
+      if (record?.iwallet_suins_name) storeKeys.add(record.iwallet_suins_name.toLowerCase());
+      if (userRecordCache.size > MAX_USER_RECORD_CACHE_KEYS) {
+        userRecordCache.clear();
+      }
+      for (const k of storeKeys) {
+        userRecordCache.set(k, { record, expiresAt });
+      }
+    }
+
+    return record;
+  })();
+
+  if (useCache) {
+    userRecordInFlight.set(q, fetchPromise);
+    try {
+      return await fetchPromise;
+    } finally {
+      if (userRecordInFlight.get(q) === fetchPromise) {
+        userRecordInFlight.delete(q);
+      }
+    }
+  }
+  return fetchPromise;
 }
 
 export async function getAllUserRecordsFromDb(): Promise<UserRecord[]> {

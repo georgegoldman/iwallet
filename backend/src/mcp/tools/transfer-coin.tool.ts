@@ -15,7 +15,11 @@ import {
   allowlistIWalletRecipient,
   findIWalletAgentStrict,
 } from '../../index.js';
-import { prepareIWalletOwnerDirectSend } from '../../account/account-lifecycle.js';
+import {
+  prepareIWalletOwnerDirectSend,
+  prepareIWalletTrustedRecipientUpdate,
+} from '../../account/account-lifecycle.js';
+import { listTrustedRecipientsOnChain } from '../../iwallet_zk.js';
 import { getLatestPolicyFromDb } from '../../db.js';
 import { resolveAgentMemoryScope } from '../../memory/memory.scope.js';
 import { listAgentFactsFromDb } from '../../memory/memory.store.js';
@@ -522,25 +526,94 @@ export const TRANSFER_COIN_TOOLS: McpToolDefinition<any>[] = [
     agent: 'policy',
     risk: 'C',
     description:
-      'Adds a recipient Sui address to the iWallet `IIdentityV2` on-chain policy `allow_list` via `prototype::update_policy_allow_list_v2`.',
+      'Manages the V8 cap-exempt Trusted Allowlist on the user iWallet `IIdentityV2` (`prototype::add_trusted_recipient_v8` / `remove_trusted_recipient_v8`). Addresses on the Trusted Allowlist bypass the agent spending cap and require ZERO Passkey validation on future sends (Groth16 ZK proof only). Supports action="add" (default), "remove", or "list" for any 0x... address, @username, .iwallet.sui, .sui domain, or "gas_station".',
     schema: {
       addressToAllow: z
         .string()
-        .describe('The 0x... Sui address to allowlist on the IIdentityV2 vault policy'),
+        .optional()
+        .describe(
+          'The 0x... Sui address, @username, .iwallet.sui, .sui domain, or "gas_station" to add/remove on the V8 Trusted Allowlist (omit when action="list")'
+        ),
+      action: z
+        .enum(['add', 'remove', 'list'])
+        .optional()
+        .default('add')
+        .describe('Action to perform: "add" (default), "remove", or "list" current on-chain trusted addresses'),
+      expirationDays: z
+        .number()
+        .optional()
+        .describe('Optional expiration in days for this trusted entry (0 or omitted = inherits master policy expiration)'),
       agentName: z.string().optional().describe('Optional iWallet agent name'),
     },
-    handler: async ({ addressToAllow }, user) => {
+    handler: async ({ addressToAllow, action, expirationDays }, user) => {
       try {
+        const mode = action || 'add';
         const activeIWallet = await findIWalletAgentStrict(
           user.address || user.agentId || user.gmail
         );
-        const result = await allowlistIWalletRecipient({
-          recipient: addressToAllow,
-          agentName: activeIWallet?.name || undefined,
-        });
-        return asText(result);
+
+        if (mode === 'list') {
+          const identityId = activeIWallet?.identity_id || user.agentId || '';
+          if (!identityId) {
+            throw new Error('No active iWallet vault found for your account.');
+          }
+          const trustedRecipients = await listTrustedRecipientsOnChain(identityId);
+          return asText({
+            status: 'ok',
+            identityId,
+            trustedRecipients,
+            count: trustedRecipients.length,
+          });
+        }
+
+        let target = String(addressToAllow || '').trim();
+        if (!target) {
+          throw new Error(
+            'Specify the Sui address (0x...), @username, .iwallet.sui, .sui domain, or "gas_station" to update your Trusted Allowlist.'
+          );
+        }
+        if (
+          !/^0x/i.test(target) &&
+          !target.toLowerCase().endsWith('.sui') &&
+          !target.startsWith('@') &&
+          !/^gas[\s_]?station$/i.test(target)
+        ) {
+          const aliasHit = await resolveContactAliasFromMemoryDb(target, user).catch(() => null);
+          if (aliasHit) target = aliasHit;
+        }
+
+        try {
+          const prepared = await prepareIWalletTrustedRecipientUpdate({
+            action: mode === 'remove' ? 'remove' : 'add',
+            recipient: target,
+            expirationDays,
+          });
+          const destLabel = prepared.recipientDomain
+            ? `${prepared.recipientDomain} (${prepared.shortAddress})`
+            : prepared.recipientDisplay;
+          return asText({
+            status: 'REQUIRES_PASSKEY_TRUSTED_RECIPIENT',
+            completedOnChain: false,
+            pendingTrustedRecipient: prepared,
+            instruction:
+              mode === 'remove'
+                ? `Do NOT claim it is removed yet. Tell the user you prepared a Passkey confirmation to remove ${destLabel} from their Trusted Allowlist and ask them to tap "Authorize with Passkey" on screen.`
+                : `Do NOT claim it is added yet. Tell the user you prepared a 1-time Passkey confirmation to add ${destLabel} to their Trusted Allowlist so future sends to it won't need Passkey validation, and ask them to tap "Authorize with Passkey" on screen.`,
+          });
+        } catch (prepErr: any) {
+          const prepMsg = String(prepErr?.message || prepErr || '');
+          // Legacy non-Passkey gas-station-owned vaults fall back to direct relayer allowlist
+          if (mode === 'add' && /legacy|Passkey-owned|PASSKEY_REQUIRED/i.test(prepMsg)) {
+            const result = await allowlistIWalletRecipient({
+              recipient: target,
+              agentName: activeIWallet?.name || undefined,
+            });
+            return asText(result);
+          }
+          throw prepErr;
+        }
       } catch (error) {
-        return asError('Error allowlisting address on IIdentityV2', error);
+        return asError('Error updating Trusted Allowlist on IIdentityV2', error);
       }
     },
   }),

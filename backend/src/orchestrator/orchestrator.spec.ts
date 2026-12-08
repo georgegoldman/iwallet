@@ -421,6 +421,23 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     assert.equal(overCapGuard.action, 'awaiting_user');
     assert.equal(overCapGuard.code, 'EXCEEDS_POLICY_BUDGET');
     assert.equal(overCapGuard.offerPasskeyDirectSend, true);
+
+    // 5. V8 Trusted Allowlist recipient bypasses spending cap -> autonomous action="allow" (zero Passkey)
+    const trustedAddr = '0xa35de887586ac1a9e644bc8f1b24a0d54c6eea66b8feef8bfd94297adde8d479';
+    const trustedOverCapGuard = evaluateRiskGuard(
+      {
+        ...onPlatformTask,
+        goal: `Send 50 SUI to ${trustedAddr}`,
+        inputs: { recipientAddress: trustedAddr, amount: 50, asset: 'SUI' },
+      },
+      {
+        userUtterance: `Send 50 SUI to ${trustedAddr}`,
+        blackboard: bb,
+        policyMaxAmount: 0.5,
+        trustedRecipients: [trustedAddr],
+      }
+    );
+    assert.equal(trustedOverCapGuard.action, 'allow');
   });
 
   it('runs compound parallel DAG ("balance and remember I like USDC") and keeps blackboard slices isolated with rollback', async () => {

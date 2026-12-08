@@ -1199,15 +1199,31 @@ export async function fetchOnChainIWalletForAddress(
   const derivedName = deriveDefaultBotNameForUser(cleanUser).toLowerCase();
 
   try {
-    const listRes = await (client as any).listTransactions({
-      filter: {
-        function: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
-      },
-      limit: 50,
-      include: { transaction: true, effects: true, objectTypes: true },
-    });
+    const [v8ListRes, v2ListRes] = await Promise.all([
+      (client as any)
+        .listTransactions({
+          filter: {
+            function: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
+          },
+          limit: 50,
+          include: { transaction: true, effects: true, objectTypes: true },
+        })
+        .catch(() => ({ transactions: [] })),
+      (client as any)
+        .listTransactions({
+          filter: {
+            function: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
+          },
+          limit: 50,
+          include: { transaction: true, effects: true, objectTypes: true },
+        })
+        .catch(() => ({ transactions: [] })),
+    ]);
 
-    const txs = [...(listRes.transactions || [])].reverse();
+    const txs = [
+      ...[...(v8ListRes.transactions || [])].reverse(),
+      ...[...(v2ListRes.transactions || [])].reverse(),
+    ];
     for (const item of txs) {
       const tx = (item as any).Transaction || item;
       if (!tx?.status?.success) continue;
@@ -1924,6 +1940,138 @@ export async function listAllCoinPoliciesOnChain(
     cursor = res.cursor;
   }
   return results;
+}
+
+export interface OnChainTrustedRecipient {
+  recipient: string;
+  expirationMs: number;
+  isExpired: boolean;
+  isGasStation: boolean;
+}
+
+const TRUSTED_RECIPIENT_KEY_BCS = bcs.struct('TrustedRecipientKey', {
+  recipient: bcs.fixedArray(32, bcs.u8()),
+});
+
+const TRUSTED_RECIPIENT_ENTRY_BCS = bcs.struct('TrustedRecipientEntry', {
+  expiration_ms: bcs.u64(),
+});
+
+/**
+ * Lists all V8 cap-exempt `TrustedRecipientEntry` dynamic fields attached to an `IIdentityV2` UID.
+ * Transfers to any active (non-expired) trusted recipient bypass the agent spending cap on-chain
+ * while still requiring a valid BN254 Groth16 ZK proof and an active un-revoked master policy.
+ */
+export async function listTrustedRecipientsOnChain(
+  identityId: string
+): Promise<OnChainTrustedRecipient[]> {
+  if (!identityId) return [];
+  const results: OnChainTrustedRecipient[] = [];
+  const seen = new Set<string>();
+  const nowMs = Date.now();
+  const gasStationLower = agentAddress.toLowerCase();
+  let cursor: string | undefined;
+
+  for (let page = 0; page < 10; page++) {
+    const res = await (client as any)
+      .listDynamicFields?.({ parentId: identityId, cursor })
+      .catch(() => null);
+    const entries = (res?.dynamicFields || []).filter((df: any) =>
+      String(df?.valueType || '').endsWith('::prototype::TrustedRecipientEntry')
+    );
+
+    const parsed = await Promise.all(
+      entries.map(async (df: any) => {
+        try {
+          let recipientAddr = '';
+          if (df?.name?.bcs instanceof Uint8Array) {
+            const decodedKey = TRUSTED_RECIPIENT_KEY_BCS.parse(df.name.bcs);
+            if (Array.isArray(decodedKey?.recipient) && decodedKey.recipient.length === 32) {
+              recipientAddr = normalizeSuiAddress(
+                '0x' + Buffer.from(decodedKey.recipient).toString('hex')
+              ).toLowerCase();
+            }
+          }
+          if (!recipientAddr) return null;
+
+          let expirationMs = 0;
+          const dfDetail = await (client as any)
+            .getDynamicField?.({ parentId: identityId, name: df.name })
+            .catch(() => null);
+          const valBcs = dfDetail?.dynamicField?.value?.bcs;
+          if (valBcs instanceof Uint8Array) {
+            const decodedEntry = TRUSTED_RECIPIENT_ENTRY_BCS.parse(valBcs);
+            expirationMs = Number(decodedEntry?.expiration_ms || 0);
+          }
+
+          return {
+            recipient: recipientAddr,
+            expirationMs,
+            isExpired: expirationMs > 0 && nowMs > expirationMs,
+            isGasStation: recipientAddr === gasStationLower,
+          } satisfies OnChainTrustedRecipient;
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    for (const item of parsed) {
+      if (item && !seen.has(item.recipient)) {
+        seen.add(item.recipient);
+        results.push(item);
+      }
+    }
+    if (!res?.hasNextPage || !res?.cursor) break;
+    cursor = res.cursor;
+  }
+
+  return results;
+}
+
+/**
+ * Checks whether `recipient` is on `identityId`'s active V8 cap-exempt Trusted Allowlist.
+ * Uses `prototype::is_trusted_recipient_v8` on-chain simulation with a dynamic-field fallback
+ * (returning `false` safely on pre-V8 deployments).
+ */
+export async function isTrustedRecipientOnChain(
+  identityId: string,
+  recipient: string,
+  packageId: string = IWALLET_PACKAGE_ID
+): Promise<boolean> {
+  if (!identityId || !recipient) return false;
+  let normalized = '';
+  try {
+    normalized = normalizeSuiAddress(recipient).toLowerCase();
+  } catch {
+    return false;
+  }
+
+  try {
+    const tx = new Transaction();
+    tx.setSender(agentAddress);
+    tx.moveCall({
+      target: `${packageId}::prototype::is_trusted_recipient_v8`,
+      arguments: [tx.object(identityId), tx.pure.address(normalized), tx.object('0x6')],
+    });
+    const sim = await client.simulateTransaction({
+      transaction: tx,
+      include: { commandResults: true },
+    });
+    const retBytes = sim.commandResults?.[0]?.returnValues?.[0]?.bcs;
+    if (retBytes) {
+      return Boolean(bcs.bool().parse(retBytes));
+    }
+  } catch {
+    // Fallback to dynamic-field scan (safe on pre-V8 or transient simulation issues)
+  }
+
+  try {
+    const all = await listTrustedRecipientsOnChain(identityId);
+    return all.some((t) => !t.isExpired && t.recipient.toLowerCase() === normalized);
+  } catch {
+    return false;
+  }
 }
 
 export function formatExceedsPolicyBudgetMessage(params: {
@@ -3621,6 +3769,172 @@ export async function allowlistIWalletRecipient(params: {
  * 5. `if sufficient` -> Assert `availableInVaultRaw >= amountBase`
  * 6. `pull funds for txn from iwallet` -> Append `prototype::withdraw_with_proof_v2<T>` to pull `withdrawnCoin: Coin<T>`
  */
+export interface ZkWithdrawalPrefetchContext {
+  agent?: StoredIWalletAgent;
+  portfolio?: Awaited<ReturnType<typeof getIWalletVaultPortfolio>>;
+  /** `null` indicates we already checked the identity object and found an empty/unreadable staged bag. */
+  bagEntries?: Array<{ bagKey: string; coinType: string }> | null;
+  resolvedAssets: Map<string, Awaited<ReturnType<typeof resolveIWalletCoinType>>>;
+  stagedBalances: Map<
+    string,
+    { primaryBagKey: string | null; perKeyBalances: Array<{ bagKey: string; balanceMist: bigint }> }
+  >;
+  coinPolicies: Map<string, Awaited<ReturnType<typeof readCoinPolicyOnChain>>>;
+  trustedRecipients: Map<string, boolean>;
+}
+
+export function createZkWithdrawalPrefetchContext(
+  agent?: StoredIWalletAgent
+): ZkWithdrawalPrefetchContext {
+  return {
+    ...(agent ? { agent } : {}),
+    resolvedAssets: new Map(),
+    stagedBalances: new Map(),
+    coinPolicies: new Map(),
+    trustedRecipients: new Map(),
+  };
+}
+
+/**
+ * Pre-warms shared on-chain vault state (portfolio, staged bag entries, coin policies,
+ * and V8 trusted-recipient allowlist checks) in parallel so N-leg atomic PTB bundles
+ * pay ~1 parallel RPC wave instead of N x 10 serial Sui gRPC round-trips.
+ */
+export async function prewarmZkWithdrawalPrefetchContext(
+  prefetch: ZkWithdrawalPrefetchContext,
+  params: {
+    agentName?: string;
+    assets?: string[];
+    recipients?: string[];
+  }
+): Promise<ZkWithdrawalPrefetchContext> {
+  const agent = prefetch.agent ?? (await resolveIWalletAgent(params.agentName));
+  prefetch.agent = agent;
+  const identityId = String(agent.identity_id || '').trim();
+  if (!identityId) return prefetch;
+  const packageId = IWALLET_PACKAGE_ID;
+
+  const uniqueAssets = Array.from(
+    new Set(
+      (params.assets || [])
+        .map((a) => String(a || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const uniqueRecipients = Array.from(
+    new Set(
+      (params.recipients || [])
+        .map((r) => String(r || '').trim())
+        .filter((r) => r.startsWith('0x') && r.length >= 10)
+        .map((r) => r.toLowerCase())
+    )
+  );
+
+  const tasks: Promise<unknown>[] = [];
+
+  if (!prefetch.portfolio) {
+    tasks.push(
+      getIWalletVaultPortfolio(agent.name)
+        .then((p) => {
+          prefetch.portfolio = p;
+        })
+        .catch(() => {})
+    );
+  }
+
+  if (prefetch.bagEntries === undefined) {
+    tasks.push(
+      (async () => {
+        try {
+          const objRes = await client
+            .getObject({ objectId: identityId, include: { json: true } })
+            .catch(() => null);
+          const jsonObj = (objRes?.object?.json as Record<string, any>) || {};
+          const rawBagId =
+            jsonObj.staged_balances?.id?.id ||
+            jsonObj.staged_balances?.fields?.id?.id ||
+            jsonObj.staged_balances?.id ||
+            '';
+          const bagSize = Number(
+            jsonObj.staged_balances?.size ?? jsonObj.staged_balances?.fields?.size ?? 0
+          );
+          if (typeof rawBagId === 'string' && rawBagId.startsWith('0x') && bagSize > 0) {
+            prefetch.bagEntries = await listStagedBalanceBagEntries(rawBagId);
+          } else {
+            prefetch.bagEntries = null;
+          }
+        } catch {
+          prefetch.bagEntries = null;
+        }
+      })()
+    );
+  }
+
+  for (const rawAsset of uniqueAssets) {
+    const assetKey = rawAsset.toLowerCase();
+    if (!prefetch.resolvedAssets.has(assetKey)) {
+      tasks.push(
+        resolveIWalletCoinType(rawAsset)
+          .then((meta) => {
+            prefetch.resolvedAssets.set(assetKey, meta);
+            prefetch.resolvedAssets.set(meta.coinType.toLowerCase(), meta);
+          })
+          .catch(() => {})
+      );
+    }
+  }
+
+  for (const recLower of uniqueRecipients) {
+    if (!prefetch.trustedRecipients.has(recLower)) {
+      tasks.push(
+        isTrustedRecipientOnChain(identityId, recLower, packageId)
+          .then((trusted) => {
+            prefetch.trustedRecipients.set(recLower, trusted);
+          })
+          .catch(() => {})
+      );
+    }
+  }
+
+  await Promise.all(tasks);
+
+  // Follow-up wave (parallel): read unique coin policies + canonical staged bag keys
+  const followUps: Promise<unknown>[] = [];
+  const resolvedCoinTypes = Array.from(
+    new Set(Array.from(prefetch.resolvedAssets.values()).map((m) => m.coinType))
+  );
+  for (const coinType of resolvedCoinTypes) {
+    const ctKey = coinType.toLowerCase();
+    if (!prefetch.coinPolicies.has(ctKey)) {
+      followUps.push(
+        readCoinPolicyOnChain(identityId, coinType, packageId)
+          .then((cp) => {
+            prefetch.coinPolicies.set(ctKey, cp);
+          })
+          .catch(() => {})
+      );
+    }
+    if (
+      Array.isArray(prefetch.bagEntries) &&
+      prefetch.bagEntries.length > 0 &&
+      !prefetch.stagedBalances.has(ctKey)
+    ) {
+      followUps.push(
+        readCanonicalStagedBalanceMist(identityId, coinType, packageId, prefetch.bagEntries)
+          .then((canon) => {
+            prefetch.stagedBalances.set(ctKey, canon);
+          })
+          .catch(() => {})
+      );
+    }
+  }
+  if (followUps.length > 0) {
+    await Promise.all(followUps);
+  }
+
+  return prefetch;
+}
+
 async function resolveZkWithdrawalContext(params: {
   agentName?: string;
   asset?: string;
@@ -3629,8 +3943,13 @@ async function resolveZkWithdrawalContext(params: {
   recipientAddress?: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  prefetchedContext?: ZkWithdrawalPrefetchContext;
 }) {
-  const agent = await resolveIWalletAgent(params.agentName);
+  const prefetch = params.prefetchedContext;
+  const agent = prefetch?.agent ?? (await resolveIWalletAgent(params.agentName));
+  if (prefetch && !prefetch.agent) {
+    prefetch.agent = agent;
+  }
   if (!agent.identity_id) {
     throw new Error(`Agent '${agent.name}' has no on-chain IIdentityV2 object ID registered`);
   }
@@ -3651,7 +3970,16 @@ async function resolveZkWithdrawalContext(params: {
     throw new Error(`Invalid recipient Sui address: "${recipient}"`);
   }
 
-  const resolvedAsset = await resolveIWalletCoinType(params.asset || agent.coin_type || 'SUI');
+  const assetInput = params.asset || agent.coin_type || 'SUI';
+  const assetInputKey = String(assetInput).trim().toLowerCase();
+  let resolvedAsset = prefetch?.resolvedAssets.get(assetInputKey);
+  if (!resolvedAsset) {
+    resolvedAsset = await resolveIWalletCoinType(assetInput);
+    if (prefetch) {
+      prefetch.resolvedAssets.set(assetInputKey, resolvedAsset);
+      prefetch.resolvedAssets.set(resolvedAsset.coinType.toLowerCase(), resolvedAsset);
+    }
+  }
   const divisor = Math.pow(10, resolvedAsset.decimals);
   const packageId = IWALLET_PACKAGE_ID;
   const idHashLeHex = (
@@ -3685,7 +4013,10 @@ async function resolveZkWithdrawalContext(params: {
   }
 
   const fetchVaultBalanceAndPolicy = async () => {
-    const portfolio = await getIWalletVaultPortfolio(agent.name);
+    const portfolio = prefetch?.portfolio ?? (await getIWalletVaultPortfolio(agent.name));
+    if (prefetch && !prefetch.portfolio) {
+      prefetch.portfolio = portfolio;
+    }
     const policy = portfolio.activePolicy;
     const targetHolding =
       resolvedAsset.symbol === 'SUI'
@@ -3767,53 +4098,74 @@ async function resolveZkWithdrawalContext(params: {
     if ((policy as any).revoked) {
       throw new Error('POLICY_REVOKED: The active iWallet AgentPolicy has been revoked by the Passkey owner.');
     }
-    const coinPolicy = await readCoinPolicyOnChain(agent.identity_id!, resolvedAsset.coinType, packageId);
-    if (coinPolicy) {
-      if (coinPolicy.isExpired) {
-        throw new Error(
-          `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. Open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
-        );
-      }
-      const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');
-      const spentRaw = BigInt(coinPolicy.amountSpentRaw || '0');
-      if (spentRaw + amountBase > capRaw) {
-        throw new Error(
-          formatExceedsPolicyBudgetMessage({
-            symbol: resolvedAsset.symbol,
-            decimals: resolvedAsset.decimals,
-            amountBase,
-            budgetCapRaw: capRaw,
-            amountSpentRaw: spentRaw,
-            hasDedicatedPolicy: true,
-          })
-        );
-      }
-    } else {
+    const recLower = recipient.toLowerCase();
+    let isTrusted = prefetch?.trustedRecipients.get(recLower);
+    if (isTrusted === undefined) {
+      isTrusted = await isTrustedRecipientOnChain(agent.identity_id!, recipient, packageId);
+      prefetch?.trustedRecipients.set(recLower, isTrusted);
+    }
+    if (isTrusted) {
       if (policy.isExpired) {
         throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
       }
-      const capMist = BigInt(policy.budgetCapMist || '0');
-      const spentMist = BigInt(policy.amountSpentMist || '0');
-      if (spentMist + amountBase > capMist) {
+      // V8 Trusted Recipient Allowlist: bypasses agent spending cap & restrictive allow_recipients
+      // so the AI executes autonomously via BN254 Groth16 ZK proof with zero Passkey validation.
+    } else {
+      const ctKey = resolvedAsset.coinType.toLowerCase();
+      let coinPolicy = prefetch?.coinPolicies.has(ctKey)
+        ? prefetch.coinPolicies.get(ctKey)
+        : undefined;
+      if (!prefetch?.coinPolicies.has(ctKey)) {
+        coinPolicy = await readCoinPolicyOnChain(agent.identity_id!, resolvedAsset.coinType, packageId);
+        prefetch?.coinPolicies.set(ctKey, coinPolicy);
+      }
+      if (coinPolicy) {
+        if (coinPolicy.isExpired) {
+          throw new Error(
+            `POLICY_EXPIRED: The ${resolvedAsset.symbol} spending policy has expired. Open your Profile to renew your ${resolvedAsset.symbol} Spending Budget with Passkey.`
+          );
+        }
+        const capRaw = BigInt(coinPolicy.budgetCapRaw || '0');
+        const spentRaw = BigInt(coinPolicy.amountSpentRaw || '0');
+        if (spentRaw + amountBase > capRaw) {
+          throw new Error(
+            formatExceedsPolicyBudgetMessage({
+              symbol: resolvedAsset.symbol,
+              decimals: resolvedAsset.decimals,
+              amountBase,
+              budgetCapRaw: capRaw,
+              amountSpentRaw: spentRaw,
+              hasDedicatedPolicy: true,
+            })
+          );
+        }
+      } else {
+        if (policy.isExpired) {
+          throw new Error('POLICY_EXPIRED: The active iWallet AgentPolicy has expired.');
+        }
+        const capMist = BigInt(policy.budgetCapMist || '0');
+        const spentMist = BigInt(policy.amountSpentMist || '0');
+        if (spentMist + amountBase > capMist) {
+          throw new Error(
+            formatExceedsPolicyBudgetMessage({
+              symbol: resolvedAsset.symbol,
+              decimals: resolvedAsset.decimals,
+              amountBase,
+              budgetCapRaw: capMist,
+              amountSpentRaw: spentMist,
+              hasDedicatedPolicy: false,
+            })
+          );
+        }
+      }
+      if (
+        policy.allowRecipients.length > 0 &&
+        !policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())
+      ) {
         throw new Error(
-          formatExceedsPolicyBudgetMessage({
-            symbol: resolvedAsset.symbol,
-            decimals: resolvedAsset.decimals,
-            amountBase,
-            budgetCapRaw: capMist,
-            amountSpentRaw: spentMist,
-            hasDedicatedPolicy: false,
-          })
+          `RECIPIENT_NOT_ALLOWLISTED: Recipient ${recipient} is not in the Passkey owner's allowlist.`
         );
       }
-    }
-    if (
-      policy.allowRecipients.length > 0 &&
-      !policy.allowRecipients.some((a) => a.toLowerCase() === recipient.toLowerCase())
-    ) {
-      throw new Error(
-        `RECIPIENT_NOT_ALLOWLISTED: Recipient ${recipient} is not in the Passkey owner's allowlist.`
-      );
     }
   }
 
@@ -3821,30 +4173,50 @@ async function resolveZkWithdrawalContext(params: {
   let resolvedBagKey = resolvedAsset.coinType;
   let perKeyBalances: Array<{ bagKey: string; balanceMist: bigint }> = [];
   try {
-    const objRes = await client
-      .getObject({ objectId: agent.identity_id, include: { json: true } })
-      .catch(() => null);
-    const jsonObj = (objRes?.object?.json as Record<string, any>) || {};
-    const rawBagId =
-      jsonObj.staged_balances?.id?.id ||
-      jsonObj.staged_balances?.fields?.id?.id ||
-      jsonObj.staged_balances?.id ||
-      '';
-    const bagSize = Number(
-      jsonObj.staged_balances?.size ?? jsonObj.staged_balances?.fields?.size ?? 0
-    );
-    if (typeof rawBagId === 'string' && rawBagId.startsWith('0x') && bagSize > 0) {
-      const entries = await listStagedBalanceBagEntries(rawBagId);
-      const canonRes = await readCanonicalStagedBalanceMist(
-        agent.identity_id,
-        resolvedAsset.coinType,
-        packageId,
-        entries
-      );
-      if (canonRes.primaryBagKey) {
-        resolvedBagKey = canonRes.primaryBagKey;
+    const ctKey = resolvedAsset.coinType.toLowerCase();
+    const cachedStaged = prefetch?.stagedBalances.get(ctKey);
+    if (cachedStaged) {
+      if (cachedStaged.primaryBagKey) {
+        resolvedBagKey = cachedStaged.primaryBagKey;
       }
-      perKeyBalances = canonRes.perKeyBalances;
+      perKeyBalances = cachedStaged.perKeyBalances;
+    } else {
+      let entries = prefetch?.bagEntries;
+      if (entries === undefined) {
+        const objRes = await client
+          .getObject({ objectId: agent.identity_id, include: { json: true } })
+          .catch(() => null);
+        const jsonObj = (objRes?.object?.json as Record<string, any>) || {};
+        const rawBagId =
+          jsonObj.staged_balances?.id?.id ||
+          jsonObj.staged_balances?.fields?.id?.id ||
+          jsonObj.staged_balances?.id ||
+          '';
+        const bagSize = Number(
+          jsonObj.staged_balances?.size ?? jsonObj.staged_balances?.fields?.size ?? 0
+        );
+        if (typeof rawBagId === 'string' && rawBagId.startsWith('0x') && bagSize > 0) {
+          entries = await listStagedBalanceBagEntries(rawBagId);
+        } else {
+          entries = null;
+        }
+        if (prefetch) {
+          prefetch.bagEntries = entries;
+        }
+      }
+      if (Array.isArray(entries) && entries.length > 0) {
+        const canonRes = await readCanonicalStagedBalanceMist(
+          agent.identity_id,
+          resolvedAsset.coinType,
+          packageId,
+          entries
+        );
+        prefetch?.stagedBalances.set(ctKey, canonRes);
+        if (canonRes.primaryBagKey) {
+          resolvedBagKey = canonRes.primaryBagKey;
+        }
+        perKeyBalances = canonRes.perKeyBalances;
+      }
     }
   } catch {
     // fallback to resolvedAsset.coinType
@@ -4077,6 +4449,7 @@ export async function prepareIWalletZkWithdrawalIntent(params: {
   recipientAddress?: string;
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
+  prefetchedContext?: ZkWithdrawalPrefetchContext;
 }) {
   const ctx = await resolveZkWithdrawalContext(params);
   const nonce = crypto.randomBytes(32);
@@ -4105,6 +4478,7 @@ export async function assembleIWalletZkWithdrawalWithClientProof(
     autoAllowlist?: boolean;
     skipStaging?: boolean;
     deferUnstage?: boolean;
+    prefetchedContext?: ZkWithdrawalPrefetchContext;
     nonceHex: string;
     proofBytesHex: string;
     publicInputsBytesHex: string;
@@ -4160,6 +4534,7 @@ export async function buildIWalletZkWithdrawalInTx(
     autoAllowlist?: boolean;
     skipStaging?: boolean;
     deferUnstage?: boolean;
+    prefetchedContext?: ZkWithdrawalPrefetchContext;
   }
 ) {
   const ctx = await resolveZkWithdrawalContext(params);
@@ -4222,6 +4597,49 @@ export function resolveLoopbackMachineSignerUrl(override?: string): string | nul
   }
 }
 
+const LOOPBACK_UNREACHABLE_NEGATIVE_TTL_MS = 5_000;
+const loopbackUnreachableUntilByOrigin = new Map<string, number>();
+
+/**
+ * Fast, side-effect-free reachability & key-presence check against the loopback Machine Vault signer.
+ * Uses a short 5s negative cache when the default loopback origin is unreachable so repeated checks
+ * inside multi-leg bundles or gas-reimbursement hooks cost 0ms instead of stacking failed probes or RPCs.
+ */
+export async function checkLoopbackMachineSignerKey(
+  identityHashHex: string,
+  signerUrlOverride?: string
+): Promise<boolean> {
+  const signerUrl = resolveLoopbackMachineSignerUrl(signerUrlOverride);
+  if (!signerUrl || !identityHashHex) return false;
+
+  const useNegativeCache = !signerUrlOverride;
+  if (useNegativeCache) {
+    const blockedUntil = loopbackUnreachableUntilByOrigin.get(signerUrl) || 0;
+    if (blockedUntil > Date.now()) {
+      return false;
+    }
+  }
+
+  try {
+    const statusRes = await fetch(
+      `${signerUrl}/keys/status?identityHashHex=${encodeURIComponent(identityHashHex)}`,
+      { method: 'GET', signal: AbortSignal.timeout(450) }
+    );
+    if (useNegativeCache) loopbackUnreachableUntilByOrigin.delete(signerUrl);
+    if (!statusRes.ok) return false;
+    const statusJson = (await statusRes.json().catch(() => null)) as Record<string, any> | null;
+    return Boolean(statusJson?.ok && statusJson?.available);
+  } catch {
+    if (useNegativeCache) {
+      loopbackUnreachableUntilByOrigin.set(
+        signerUrl,
+        Date.now() + LOOPBACK_UNREACHABLE_NEGATIVE_TTL_MS
+      );
+    }
+    return false;
+  }
+}
+
 /**
  * Calls the machine-local loopback signer (`127.0.0.1:4789`) to autonomously generate a BN254
  * Groth16 proof from `~/.iwallet/zk-keys/` without raw secrets ever entering backend memory.
@@ -4240,17 +4658,8 @@ export async function requestProofFromLoopbackMachineSigner(
   const signerUrl = resolveLoopbackMachineSignerUrl(signerUrlOverride);
   if (!signerUrl) return null;
 
-  try {
-    const statusRes = await fetch(
-      `${signerUrl}/keys/status?identityHashHex=${encodeURIComponent(intent.identityHashHex)}`,
-      { method: 'GET', signal: AbortSignal.timeout(600) }
-    );
-    if (!statusRes.ok) return null;
-    const statusJson = (await statusRes.json().catch(() => null)) as Record<string, any> | null;
-    if (!statusJson?.ok || !statusJson?.available) return null;
-  } catch {
-    return null;
-  }
+  const hasKey = await checkLoopbackMachineSignerKey(intent.identityHashHex, signerUrlOverride);
+  if (!hasKey) return null;
 
   try {
     const proveRes = await fetch(`${signerUrl}/prove`, {
@@ -4298,8 +4707,19 @@ export async function tryProveIntentViaLocalMachineSigner(params: {
   recipientSuinsName?: string;
   autoAllowlist?: boolean;
   signerUrlOverride?: string;
+  prefetchedContext?: ZkWithdrawalPrefetchContext;
 }): Promise<LocalMachineDirectProof | null> {
   if (!resolveLoopbackMachineSignerUrl(params.signerUrlOverride)) return null;
+  // Fast-fail BEFORE running 10+ Sui RPCs in prepareIWalletZkWithdrawalIntent when loopback signer is offline
+  const cachedAgent =
+    params.prefetchedContext?.agent ?? (await resolveIWalletAgent(params.agentName).catch(() => null));
+  if (cachedAgent?.identity_hash_hex) {
+    const available = await checkLoopbackMachineSignerKey(
+      cachedAgent.identity_hash_hex,
+      params.signerUrlOverride
+    );
+    if (!available) return null;
+  }
   const prep = await prepareIWalletZkWithdrawalIntent({
     agentName: params.agentName,
     asset: params.asset,
@@ -4308,6 +4728,7 @@ export async function tryProveIntentViaLocalMachineSigner(params: {
     recipientAddress: params.recipientAddress,
     recipientSuinsName: params.recipientSuinsName,
     autoAllowlist: params.autoAllowlist,
+    prefetchedContext: params.prefetchedContext,
   });
   return requestProofFromLoopbackMachineSigner(
     {
@@ -4573,6 +4994,25 @@ export async function tryAppendVaultGasReimbursementToTx(
     return { reimbursedMist: 0n, estimatedGasMist: 0n };
   }
 
+  // Fast-exit BEFORE running gas simulation + vault portfolio RPCs when this user-machine vault
+  // cannot sign a background gas reimbursement proof (e.g. browser user without loopback signer).
+  let preResolvedAgent: StoredIWalletAgent | null = null;
+  try {
+    preResolvedAgent = await resolveIWalletAgent(params.agentName);
+    if (getAgentCustodyMode(preResolvedAgent) === 'user-machine') {
+      const canProveGasLocally = await checkLoopbackMachineSignerKey(
+        preResolvedAgent.identity_hash_hex
+      );
+      if (!canProveGasLocally) {
+        finalizeDeferredUnstageIfNeeded();
+        return { reimbursedMist: 0n, estimatedGasMist: 0n };
+      }
+    }
+  } catch {
+    finalizeDeferredUnstageIfNeeded();
+    return { reimbursedMist: 0n, estimatedGasMist: 0n };
+  }
+
   let estimate: { estimatedMist: bigint; budgetMist: bigint; availableMist: bigint } | null = null;
   try {
     estimate = await estimateSponsoredGasBudgetMist(tx);
@@ -4606,7 +5046,7 @@ export async function tryAppendVaultGasReimbursementToTx(
   }
 
   try {
-    const agent = await resolveIWalletAgent(params.agentName);
+    const agent = preResolvedAgent ?? (await resolveIWalletAgent(params.agentName));
     const custodyMode = getAgentCustodyMode(agent);
     let gasProof: LocalMachineDirectProof | undefined;
 
@@ -5634,6 +6074,9 @@ export async function provisionNewIWalletAgent(options: {
   authorizedGmail?: string;
   budgetCapMist?: string | number | bigint;
   allowRecipients?: string[];
+  /** V8 default-seeded cap-exempt trusted addresses (defaults to `[gasStationAddress]`, removable anytime by Passkey owner). */
+  trustedRecipients?: string[];
+  seedDefaultTrustedRecipients?: boolean;
   expirationHours?: number;
   forceNew?: boolean;
   clientCommitment?: {
@@ -5942,30 +6385,77 @@ export async function provisionNewIWalletAgent(options: {
     vkBytes = verificationKeyToBytes(CIRCUIT_VK_PATH);
   }
 
-  // Atomic Gas-Station-sponsored Move call creating IIdentityV2 with owner = userOwner (Passkey)
-  // and setting the active AgentPolicy + public identity_hash & pvk.
-  const tx1 = new Transaction();
-  tx1.moveCall({
-    target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
-    arguments: [
-      tx1.pure.string(name),
-      tx1.pure.address(userOwner),
-      tx1.pure.vector('u8', Array.from(identityHashLE)),
-      tx1.pure.vector('u8', Array.from(vkBytes)),
-      tx1.pure.u64(budgetCap),
-      tx1.pure.vector('address', allowRecipients),
-      tx1.pure.u64(BigInt(expirationMs)),
-    ],
-  });
+  // Atomic Gas-Station-sponsored Move call creating IIdentityV2 with owner = userOwner (Passkey),
+  // active AgentPolicy + public identity_hash & pvk, and optional V8 default-seeded trusted recipients
+  // (e.g. Gas Station, removable anytime by the Passkey owner).
+  const seededTrustedRecipients = Array.from(
+    new Set(
+      [
+        ...(options.seedDefaultTrustedRecipients !== false ? [agentAddress] : []),
+        ...(Array.isArray(options.trustedRecipients) ? options.trustedRecipients : []),
+      ]
+        .map((a) => {
+          try {
+            const norm = normalizeSuiAddress(String(a || '').trim()).toLowerCase();
+            return norm !== ZERO_ADDR ? norm : '';
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean)
+    )
+  );
 
-  const res1 = await sponsorAndSignTransaction(tx1, {
-    include: { effects: true, objectTypes: true },
-  });
-
-  if (res1.$kind === 'FailedTransaction') {
-    throw new Error(
-      `create_iidentity_for_owner_v2 failed: ${res1.FailedTransaction.status.error?.message}`
-    );
+  let res1: Awaited<ReturnType<typeof sponsorAndSignTransaction>>;
+  try {
+    const tx1 = new Transaction();
+    tx1.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
+      arguments: [
+        tx1.pure.string(name),
+        tx1.pure.address(userOwner),
+        tx1.pure.vector('u8', Array.from(identityHashLE)),
+        tx1.pure.vector('u8', Array.from(vkBytes)),
+        tx1.pure.u64(budgetCap),
+        tx1.pure.vector('address', allowRecipients),
+        tx1.pure.vector('address', seededTrustedRecipients),
+        tx1.pure.u64(BigInt(expirationMs)),
+      ],
+    });
+    res1 = await sponsorAndSignTransaction(tx1, {
+      include: { effects: true, objectTypes: true },
+    });
+    if (res1.$kind === 'FailedTransaction') {
+      throw new Error(
+        `create_iidentity_for_owner_v8 failed: ${res1.FailedTransaction.status.error?.message}`
+      );
+    }
+  } catch (v8Err: any) {
+    const errMsg = String(v8Err?.message || v8Err || '');
+    if (!/FunctionNotFound|could not find function|create_iidentity_for_owner_v8|LINKER_ERROR/i.test(errMsg)) {
+      throw v8Err;
+    }
+    const tx1Fallback = new Transaction();
+    tx1Fallback.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
+      arguments: [
+        tx1Fallback.pure.string(name),
+        tx1Fallback.pure.address(userOwner),
+        tx1Fallback.pure.vector('u8', Array.from(identityHashLE)),
+        tx1Fallback.pure.vector('u8', Array.from(vkBytes)),
+        tx1Fallback.pure.u64(budgetCap),
+        tx1Fallback.pure.vector('address', allowRecipients),
+        tx1Fallback.pure.u64(BigInt(expirationMs)),
+      ],
+    });
+    res1 = await sponsorAndSignTransaction(tx1Fallback, {
+      include: { effects: true, objectTypes: true },
+    });
+    if (res1.$kind === 'FailedTransaction') {
+      throw new Error(
+        `create_iidentity_for_owner_v2 failed: ${res1.FailedTransaction.status.error?.message}`
+      );
+    }
   }
   await client.waitForTransaction({ result: res1 });
 

@@ -5,6 +5,7 @@ import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import {
   ActivityHandling,
   Behavior,
+  EndSensitivity,
   FunctionResponseScheduling,
   GoogleGenAI,
   Modality,
@@ -61,7 +62,11 @@ import {
   type AgentProgressEvent,
   type MarketResearchReport,
 } from '../market-research/market-research.service.js';
-import { getUserVoicePersonaFromDb, saveUserVoicePersonaToDb } from '../user_data.js';
+import {
+  getUserVoicePersonaFromDb,
+  recordRecentChatTurnsInRam,
+  saveUserVoicePersonaToDb,
+} from '../user_data.js';
 import {
   getConfiguredGeminiApiKey,
   inspectGeminiEnvVars,
@@ -749,7 +754,8 @@ export function buildGeminiLiveConnectConfig(params: {
         disabled: false,
         ...(params.tunedVad
           ? {
-              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
               prefixPaddingMs: 200,
             }
           : {}),
@@ -1276,30 +1282,12 @@ export class LiveVoiceSessionBridge {
       }
     }
 
-    // Queue post-worker spoken updates (final settlement, awaiting_user, saga step advance)
+    // Queue post-worker spoken updates (final settlement, awaiting_user, saga step advance).
+    // Never push silent `sendClientContent({ turnComplete: false })` mid-session into Gemini Live:
+    // interleaving unclosed `clientContent` turns with `realtimeInput` audio stalls server VAD.
     if (notification.spoken) {
       this.pendingOrchestratorPushes.push(notification);
       this.flushPendingOrchestratorPushes();
-    } else if (
-      !activeCall &&
-      this.geminiSession &&
-      typeof this.geminiSession.sendClientContent === 'function' &&
-      !this.clientPlaybackSpeaking &&
-      !this.pendingInputTranscript.trim()
-    ) {
-      try {
-        this.geminiSession.sendClientContent({
-          turns: [
-            {
-              role: 'user',
-              parts: [{ text: `[Live context update — silent]: ${notification.text}` }],
-            },
-          ],
-          turnComplete: false,
-        });
-      } catch {
-        // Non-fatal
-      }
     }
   }
 
@@ -1323,15 +1311,7 @@ export class LiveVoiceSessionBridge {
     const lastAt = this.lastSpokenPushByTaskId.get(next.taskId) || 0;
     const isSagaAdvance = next.phase === 'saga_advance';
     if (!isSagaAdvance && nowMs - lastAt < 15_000) {
-      // Rate limit: <= 1 spoken push per task per 15s (deliver as silent context instead)
-      try {
-        this.geminiSession.sendClientContent({
-          turns: [{ role: 'user', parts: [{ text: `[Live update]: ${next.text}` }] }],
-          turnComplete: false,
-        });
-      } catch {
-        // Ignore
-      }
+      // Rate limit: <= 1 spoken push per task per 15s (skip silent clientContent injection so VAD stays clean)
       return;
     }
 
@@ -1570,35 +1550,23 @@ export class LiveVoiceSessionBridge {
       if ('selectedNftArtwork' in msg) {
         const cleanArt = sanitizeSelectedNftArtwork(msg.selectedNftArtwork);
         this.selectedNftArtwork = cleanArt;
-        const sig = cleanArt ? JSON.stringify(cleanArt) : '';
-        if (
-          cleanArt &&
-          sig !== this.lastSyncedArtworkSig &&
-          this.geminiSession &&
-          typeof this.geminiSession.sendClientContent === 'function'
-        ) {
-          this.lastSyncedArtworkSig = sig;
-          const summary =
-            cleanArt.mode === 'upload' && cleanArt.customImageUrls?.length
-              ? `User uploaded ${cleanArt.customImageUrls.length} custom NFT image(s) in the Art Studio card.`
-              : `User selected DiceBear style "${cleanArt.dicebearStyle}" (palette "${cleanArt.dicebearPaletteId || 'default'}", ${cleanArt.dicebearAnimated ? 'animated ' : ''}${cleanArt.dicebearFormat || 'svg'}) in the Art Studio card.`;
-          try {
-            this.geminiSession.sendClientContent({
-              turns: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text: `[SILENT UI CONTEXT UPDATE — DO NOT SPEAK UNTIL USER TALKS]: ${summary} When the user asks to launch, create, or mint, call execute_iwallet_action immediately without asking them to click any button.`,
-                    },
-                  ],
-                },
-              ],
-              turnComplete: false,
-            });
-          } catch {
-            // Non-fatal if preview model ignores silent context update
-          }
+        this.lastSyncedArtworkSig = cleanArt ? JSON.stringify(cleanArt) : '';
+      }
+      if (Array.isArray(msg.recentChatTurns) && msg.recentChatTurns.length > 0) {
+        const cleanTurns = msg.recentChatTurns
+          .slice(-16)
+          .map((t: any) => ({
+            role: t?.role === 'user' ? ('user' as const) : ('assistant' as const),
+            content: String(t?.content || '').trim().slice(0, 500),
+          }))
+          .filter((t: { content: string }) => t.content.length > 0);
+        if (cleanTurns.length > 0) {
+          this.seedConversationHistory(cleanTurns);
+          recordRecentChatTurnsInRam({
+            userAddress: this.user.address,
+            gmail: this.user.gmail,
+            turns: cleanTurns,
+          });
         }
       }
       return;
@@ -1724,7 +1692,12 @@ export class LiveVoiceSessionBridge {
     }
 
     // Silent Cross-Modal Sync: when the user uses HTTP /api/chat (e.g. Studio buttons or typing
-    // while mic is muted/standby), mirror the completed turn into Gemini Live's session context.
+    // while mic is muted/standby), record the completed turn in server-side conversationHistory &
+    // recovery snapshot so tool workers stay 100% synced.
+    // IMPORTANT: Do NOT call `geminiSession.sendClientContent({ ..., turnComplete: false })` here!
+    // On `gemini-2.5-flash-native-audio-preview-*`, repeated mid-session `sendClientContent` calls
+    // with `turnComplete: false` leave the upstream turn state unclosed and cause subsequent
+    // `sendRealtimeInput` mic audio bursts to be silently ignored.
     if (
       msg.type === 'sync_text_turn' &&
       typeof msg.userText === 'string' &&
@@ -1734,26 +1707,15 @@ export class LiveVoiceSessionBridge {
       const aText = msg.agentReply.trim();
       if (uText) this.pushHistory('user', uText);
       if (aText) this.pushHistory('assistant', aText);
+      recordRecentChatTurnsInRam({
+        userAddress: this.user.address,
+        gmail: this.user.gmail,
+        turns: [
+          ...(uText ? [{ role: 'user' as const, content: uText }] : []),
+          ...(aText ? [{ role: 'assistant' as const, content: aText }] : []),
+        ],
+      });
       this.persistRecoverySnapshot();
-      if (
-        uText &&
-        aText &&
-        this.geminiSession &&
-        this.activeWorkerCount === 0 &&
-        typeof this.geminiSession.sendClientContent === 'function'
-      ) {
-        try {
-          this.geminiSession.sendClientContent({
-            turns: [
-              { role: 'user', parts: [{ text: uText.slice(0, 400) }] },
-              { role: 'model', parts: [{ text: sanitizeSinglePersonaText(aText).slice(0, 400) }] },
-            ],
-            turnComplete: false,
-          });
-        } catch {
-          // Non-fatal if upstream stream is temporarily busy
-        }
-      }
       return;
     }
 
@@ -2344,6 +2306,7 @@ export class LiveVoiceSessionBridge {
       let nftArtStudio: NftArtStudioPayload | null = null;
       let a2uiSurfaces: any[] = [];
       let pendingOwnerSend: any = null;
+      let pendingTrustedRecipient: any = null;
       let pendingZkIntents: any[] = [];
       let asset: string | undefined;
       let horizon: string | undefined;
@@ -2374,6 +2337,7 @@ export class LiveVoiceSessionBridge {
           }));
         this.pendingConfirmation = turnRes.pendingConfirmation || null;
         pendingOwnerSend = turnRes.pendingOwnerSend || null;
+        pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
         replyText = turnRes.reply;
         spokenReply = sanitizeForSpeech(turnRes.reply) || 'Done. Check your screen for details.';
@@ -2412,6 +2376,7 @@ export class LiveVoiceSessionBridge {
         pendingDeposit: null,
         pendingConfirmation: this.pendingConfirmation,
         ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
+        ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
         pendingZkIntents,
         updatedVoicePersona: null,
       };
@@ -2658,6 +2623,7 @@ export class LiveVoiceSessionBridge {
     let batchPendingDeposit: any = null;
     let batchPendingConfirmation: PendingConfirmationState | null = this.pendingConfirmation;
     let batchPendingOwnerSend: any = null;
+    let batchPendingTrustedRecipient: any = null;
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
     let batchNftArtStudio: NftArtStudioPayload | null = null;
@@ -2846,6 +2812,9 @@ export class LiveVoiceSessionBridge {
                 if (out.policyId) batchPolicyId = out.policyId;
                 if (out.pendingDeposit) batchPendingDeposit = out.pendingDeposit;
                 if (out.pendingOwnerSend) batchPendingOwnerSend = out.pendingOwnerSend;
+                if (out.pendingTrustedRecipient) {
+                  batchPendingTrustedRecipient = out.pendingTrustedRecipient;
+                }
                 if (out.updatedVoicePersona) batchUpdatedVoicePersona = out.updatedVoicePersona;
                 if (out.historyPanel) batchHistoryPanel = out.historyPanel;
                 if (out.selectedHistoryRow !== undefined) {
@@ -3209,6 +3178,9 @@ export class LiveVoiceSessionBridge {
                 if (orchOutcome.pendingOwnerSend) {
                   batchPendingOwnerSend = orchOutcome.pendingOwnerSend;
                 }
+                if (orchOutcome.pendingTrustedRecipient) {
+                  batchPendingTrustedRecipient = orchOutcome.pendingTrustedRecipient;
+                }
                 if (orchOutcome.updatedVoicePersona) {
                   batchUpdatedVoicePersona = orchOutcome.updatedVoicePersona;
                 }
@@ -3453,6 +3425,9 @@ export class LiveVoiceSessionBridge {
             if (turnRes.policyId) batchPolicyId = turnRes.policyId;
             if (turnRes.pendingDeposit) batchPendingDeposit = turnRes.pendingDeposit;
             if (turnRes.pendingOwnerSend) batchPendingOwnerSend = turnRes.pendingOwnerSend;
+            if (turnRes.pendingTrustedRecipient) {
+              batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
+            }
             if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
 
             this.pushHistory('user', requestText);
@@ -3620,6 +3595,9 @@ export class LiveVoiceSessionBridge {
           pendingDeposit: batchPendingDeposit,
           pendingConfirmation: batchPendingConfirmation,
           ...(batchPendingOwnerSend ? { pendingOwnerSend: batchPendingOwnerSend } : {}),
+          ...(batchPendingTrustedRecipient
+            ? { pendingTrustedRecipient: batchPendingTrustedRecipient }
+            : {}),
           pendingZkIntents: batchZkIntents,
           updatedVoicePersona: batchUpdatedVoicePersona,
           ...(batchHistoryPanel ? { historyPanel: batchHistoryPanel } : {}),
@@ -4126,15 +4104,7 @@ export class LiveVoiceService implements OnModuleDestroy {
           resumption: boolean;
         }> = [
           {
-            client: aiAlpha,
-            affective: true,
-            hints: true,
-            nonBlocking: true,
-            tunedVad: true,
-            lowLatencyThinking: true,
-            resumption: true,
-          },
-          {
+            // Fast primary connect (~700ms vs ~2.8s when customVocabulary hints are included)
             client: aiAlpha,
             affective: true,
             hints: false,

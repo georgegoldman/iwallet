@@ -27,11 +27,13 @@ import {
   getPlatformNftByIdOrName,
   getPredictionMarketByIdOrQuery,
   getProtocolObjectId,
+  recordAssetTransfer,
   recordTokenTrade,
   recordVaultTransaction,
   saveLaunchedTokenToDb,
   updateTokenLastBoughtCoin,
 } from '../db.js';
+import { saveBulkPayoutDraftToDb } from '../user_data.js';
 import { nftKioskServiceSingleton } from '../nft/nft-kiosk.service.js';
 import { predictionMarketServiceSingleton } from '../prediction/prediction.service.js';
 import { compileDynamicToken, resolveMemcoinPackageForObject } from '../index.js';
@@ -756,6 +758,40 @@ export async function executePendingZkBundleOnServer(params: {
   }
 
   markZkBundleRedeemed(bundle.bundleId, bundle.expiresAt);
+
+  const bundleLegs = Array.isArray(bundle.legs) ? bundle.legs : [];
+  const isBulkTransferBundle =
+    bundleLegs.length > 0 &&
+    bundleLegs.every((l: any) => l?.kind === 'transfer') &&
+    bundleLegs.some((l: any) => String(l?.taskId || '').startsWith('bulk_'));
+  if (isBulkTransferBundle && !params.deps) {
+    const caller = currentUser();
+    await Promise.all([
+      ...bundle.proofRequests.map((req) =>
+        recordAssetTransfer({
+          direction: 'SEND',
+          assetSymbol: req.asset || 'SUI',
+          coinType: req.coinType || '0x2::sui::SUI',
+          amountFormatted: req.amountHuman || '',
+          amountRaw: req.amountBase || '0',
+          senderAddress: execRes.identityId || bundle.identityId,
+          recipientAddress: req.recipient,
+          txDigest: execRes.digest,
+          policyObjectId: execRes.identityId || bundle.identityId,
+        }).catch(() => {})
+      ),
+      ...(caller
+        ? [
+            saveBulkPayoutDraftToDb({
+              userAddress: caller.address,
+              gmail: caller.gmail,
+              draft: null,
+            }).catch(() => {}),
+          ]
+        : []),
+    ]);
+  }
+
   return {
     ok: true,
     intentId: bundle.bundleId,
@@ -765,8 +801,12 @@ export async function executePendingZkBundleOnServer(params: {
     toolArgs: {
       legs: bundle.legs,
       legsSummary: bundle.legsSummary,
+      isBulkTransfer: isBulkTransferBundle,
     },
-    result: execRes,
+    result: {
+      ...execRes,
+      ...(isBulkTransferBundle ? { isBulk: true, recipientCount: bundleLegs.length } : {}),
+    },
   };
 }
 

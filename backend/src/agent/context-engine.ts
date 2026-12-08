@@ -34,6 +34,7 @@ export type TurnDomain =
   | 'market_forecast'
   | 'chart_viz'
   | 'transfer'
+  | 'bulk_transfer'
   | 'history'
   | 'deepbook_trade'
   | 'launchpad_curve'
@@ -77,6 +78,8 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
   transfer:
     /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send)\b)/i,
+  bulk_transfer:
+    /\b(?:bulk\s*(?:pay|payment|payments|transfer|transfers|send|payout|payouts)|batch\s*(?:pay|payment|payments|transfer|transfers|send|payout|payouts)|mass\s*(?:pay|payment|transfer|payout)|payroll|payout\s*list|payment\s*list|pay\s+(?:these|all|everyone|them|my\s+team|a\s+list|multiple|several)|list\s+of\s+(?:accounts?|recipients?|people|wallets?|addresses?)|split\s+(?:\d+(?:\.\d+)?\s*[a-z$]*\s*)?(?:equally\s+)?(?:between|among|across)|divide\s+(?:\d+(?:\.\d+)?\s*[a-z$]*\s*)?(?:equally\s+)?(?:between|among|across))\b/i,
   history:
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
   deepbook_trade:
@@ -102,6 +105,8 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'predict_market_outlook',
   'monitor_sui_market',
   'send_asset',
+  'manage_bulk_payout_list',
+  'execute_bulk_transfer',
   'execute_atomic_ptb',
   'prepare_passkey_direct_send',
   'get_iwallet_onchain_history',
@@ -148,6 +153,12 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Absorb pending incoming coins/funds into the user IIdentityV2 staged_balances bag.',
   send_asset:
     'Send SUI, USDC, or custom tokens from IIdentityV2 to @username, <name>.iwallet.sui, explicit external <name>.sui, 0x address, or saved contact within Passkey spending limits.',
+  manage_bulk_payout_list:
+    'Bulk Payout Agent conversational list manager: add, set, update, remove, equally split, view, or clear a multi-recipient payout list across turns with instant recipient resolution & balance/cap validation.',
+  execute_bulk_transfer:
+    'Bulk Payout Agent atomic executor: pay multiple recipients (inline list, equal split, or active conversational payout list) in ONE atomic Sui PTB (autonomous ZK within cap or V8 Trusted Allowlist; auto-switches to 1-tap Passkey batch send if over cap).',
+  prepare_passkey_bulk_transfer:
+    'Bulk Payout Agent uncapped Passkey batch send: prepare 1 atomic owner_withdraw_v2 + splitCoins Sui PTB paying up to 150 recipients with ONE Passkey tap.',
   execute_atomic_ptb:
     'Chain 1..100+ heterogeneous Sui Move operations (transfers, batch sends, DeepBook swaps, limit orders, prediction bets, NFT mint/transfer/list/burn — up to 1,024 Move calls) into ONE atomic Sui Programmable Transaction Block (PTB). ALWAYS use this when executing 2+ on-chain actions.',
   prepare_passkey_direct_send:
@@ -157,7 +168,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   find_platform_names:
     'List or fuzzy-search verified on-chain @username (<name>.iwallet.sui) directory entries.',
   add_allowlisted_address:
-    'Add a 0x recipient address to the IIdentityV2 policy allowlist.',
+    'Add, remove, or list cap-exempt Trusted Allowlist addresses on IIdentityV2 (trusted addresses bypass the spending cap and need zero Passkey validation on future sends).',
   get_iwallet_onchain_history:
     'Fetch numbered on-chain transaction history rows for self or any @username / .iwallet.sui user.',
   launch_and_tunnel:
@@ -297,6 +308,7 @@ export function classifyTurnDomains(
   opts?: {
     hasPendingConfirmation?: boolean;
     hasActiveHistoryPanel?: boolean;
+    hasActiveBulkPayoutDraft?: boolean;
   }
 ): Set<TurnDomain> {
   const domains = new Set<TurnDomain>();
@@ -308,12 +320,22 @@ export function classifyTurnDomains(
   if (opts?.hasActiveHistoryPanel) {
     domains.add('history');
   }
+  if (opts?.hasActiveBulkPayoutDraft) {
+    domains.add('bulk_transfer');
+  }
 
   const scanText = (sample: string) => {
     for (const [domain, regex] of Object.entries(DOMAIN_PATTERNS) as Array<[TurnDomain, RegExp]>) {
       if (regex.test(sample)) {
         domains.add(domain);
       }
+    }
+    // Auto-mount bulk_transfer whenever 2+ distinct transfer targets appear in one utterance
+    const targetMatches = sample.match(
+      /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{16,64}\b)/gi
+    );
+    if (targetMatches && new Set(targetMatches.map((m) => m.toLowerCase())).size >= 2) {
+      domains.add('bulk_transfer');
     }
   };
 
@@ -508,6 +530,18 @@ export interface AgentContextPacketInput {
   pendingConfirmation?: PendingConfirmationState | null;
   activeHistoryContext?: ActiveHistoryContextPayload | null;
   selectedNftArtwork?: SelectedNftArtworkPayload | null;
+  activeBulkPayoutDraft?: {
+    draftId?: string;
+    title?: string;
+    items?: Array<{
+      recipientDisplay?: string;
+      recipientDomain?: string | null;
+      shortAddress?: string;
+      amountFormatted?: string;
+      asset?: string;
+      note?: string;
+    }>;
+  } | null;
   sharedMemory?: ImmutableSharedMemoryState | null;
 }
 
@@ -643,6 +677,26 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     );
   }
 
+  if (
+    input.activeBulkPayoutDraft &&
+    Array.isArray(input.activeBulkPayoutDraft.items) &&
+    input.activeBulkPayoutDraft.items.length > 0
+  ) {
+    const draft = input.activeBulkPayoutDraft;
+    contextLines.push(
+      `active_bulk_payout_draft: ${JSON.stringify({
+        title: draft.title || null,
+        itemCount: draft.items!.length,
+        items: draft.items!.slice(0, 20).map((it, idx) => ({
+          index: idx + 1,
+          recipient: it.recipientDomain || it.recipientDisplay || it.shortAddress,
+          amount: it.amountFormatted,
+          ...(it.note ? { note: it.note } : {}),
+        })),
+      })}\n  -> User has an active conversational bulk payout list. Use manage_bulk_payout_list to add/update/remove/split/view/clear entries, or call execute_bulk_transfer() with no items to pay everyone in this list atomically right away.`
+    );
+  }
+
   return [
     `You are ${name}${pronNote}, autonomous Sui iWallet agent${handle ? ` (${handle})` : ''}.`,
     dictionDirective,
@@ -653,7 +707,12 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     `- @names -> <name>.${input.parentDomain}; spell spelledLetters ONLY on NEEDS_CONFIRMATION; never ask to confirm or use ZK jargon on IN_PROGRESS.`,
     ...(input.domains.has('transfer')
       ? [
-          '- Transfers: send_asset runs autonomously for @user, .iwallet.sui, saved contacts, and explicit 0x.../.sui within cap (only fuzzy typos clarify). Never invent a recipient — ask if missing. Above cap -> prepare_passkey_direct_send.',
+          '- Transfers: send_asset runs autonomously for @user, .iwallet.sui, saved contacts, and explicit 0x.../.sui within cap OR for ANY amount to a V8 Trusted Allowlist address (zero Passkey needed). Only fuzzy typos clarify. Never invent a recipient — ask if missing. Above cap for non-trusted recipients -> prepare_passkey_direct_send. Use add_allowlisted_address (action="add"|"remove"|"list") when the user asks to allowlist/trust an address so it skips Passkey validation.',
+        ]
+      : []),
+    ...(input.domains.has('bulk_transfer')
+      ? [
+          '- Bulk Payout Agent (payroll): For multi-recipient payments, payroll lists, or equal splits: (1) If the user gives a complete list with explicit intent to pay now ("pay @a 0.5 SUI and @b 0.2 SUI", "split 2 SUI between @a, @b, @c and send"), call execute_bulk_transfer IMMEDIATELY and autonomously in 1 atomic PTB (zero approval prompt). (2) If the user is building or editing a list conversationally ("I want to pay a list: start with @a 0.5 SUI", "add @b 0.2 SUI", "change @a to 0.8", "remove @b", "show the list"), call manage_bulk_payout_list and summarize the updated list & totals clearly; as soon as they say "pay them" / "send it" / "go ahead", call execute_bulk_transfer() to pay the saved list atomically in 1 Sui PTB. (3) If non-trusted totals exceed cap, execute_bulk_transfer automatically prepares a single 1-tap Passkey batch send — never claim it is sent until authorized.',
         ]
       : []),
     ...(input.domains.has('nft')
@@ -683,6 +742,8 @@ export interface LiveVoiceContextPacketInput {
   suinsName: string | null;
   voicePersona: UserVoicePersona;
   memoryPromptBlock: string;
+  /** Durable per-account activity summary (recent vault transactions, owned NFT collections, active drafts). */
+  accountMemoryBlock?: string | null;
   recentHistory: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
   sharedMemory?: ImmutableSharedMemoryState | null;
 }
@@ -732,11 +793,12 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     'Interruptions: If the user speaks, stop and listen. On corrections/cancels ("no", "wait", "actually", "make it 1 SUI"), follow only their newest instruction and call execute_iwallet_action with the full corrected request.',
     'Tools:',
     '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy, predictions (asset="AUTO" if unnamed).',
-    '- execute_iwallet_action(request): balances, swaps, DeepBook, price, charts, NFTs & DiceBear Art Studio, transfers, history, curves, voice, memory.',
+    '- execute_iwallet_action(request): balances, swaps, DeepBook, price, charts, NFTs & Art Studio, transfers, bulk pay/payroll, history, curves, voice, memory.',
     '- task_status(taskId?): active task status.',
     '- user_decision(decision, taskId?, detail?): cancel/confirm/modify/choose.',
     '- navigate_history_panel(action, rowNumber?, category?): control open History panel.',
     ...sharedContextLines,
+    ...(input.accountMemoryBlock ? [input.accountMemoryBlock.trim()] : []),
     ...(input.memoryPromptBlock ? [input.memoryPromptBlock.trim()] : []),
     ...continuityLines,
   ].join('\n');
@@ -920,14 +982,31 @@ export function shapeToolObservationForLlm(
     });
   }
 
-  if (toolName === 'prepare_passkey_direct_send') {
+  if (toolName === 'add_allowlisted_address') {
+    if (parsed.status === 'REQUIRES_PASSKEY_TRUSTED_RECIPIENT' && parsed.pendingTrustedRecipient) {
+      const p = parsed.pendingTrustedRecipient;
+      return JSON.stringify({
+        status: 'REQUIRES_PASSKEY_TRUSTED_RECIPIENT',
+        completedOnChain: false,
+        action: p.action || 'add',
+        recipient: p.recipientDomain || p.recipientDisplay || shortHex(p.recipientAddress),
+        instruction:
+          parsed.instruction ||
+          'The Trusted Allowlist update has NOT executed yet. Ask the user in 1 concise sentence to tap "Authorize with Passkey" on screen.',
+      });
+    }
+  }
+
+  if (toolName === 'prepare_passkey_direct_send' || toolName === 'prepare_passkey_bulk_transfer') {
     if (parsed.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed.pendingOwnerSend) {
       const p = parsed.pendingOwnerSend;
       return JSON.stringify({
         status: 'REQUIRES_PASSKEY_DIRECT_SEND',
         completedOnChain: false,
+        isBulk: Boolean(p.isBulk),
+        recipientCount: p.recipientCount || 1,
         isExternal: Boolean(p.isExternal),
-        recipient: p.recipientDomain || p.shortAddress || shortHex(p.recipientAddress),
+        recipient: p.recipientDomain || p.recipientDisplay || p.shortAddress || shortHex(p.recipientAddress),
         amount: p.amountFormatted,
         asset: p.symbol,
         instruction:
@@ -935,6 +1014,70 @@ export function shapeToolObservationForLlm(
           'The transfer has NOT executed yet. Ask the user in 1 concise sentence to tap "Authorize with Passkey" on screen to sign and send directly.',
       });
     }
+  }
+
+  if (toolName === 'manage_bulk_payout_list') {
+    return JSON.stringify({
+      status: parsed.status,
+      action: parsed.action,
+      title: parsed.title || null,
+      itemCount: parsed.itemCount ?? 0,
+      items: Array.isArray(parsed.items) ? parsed.items.slice(0, 20) : [],
+      ...(Array.isArray(parsed.removed) && parsed.removed.length > 0 ? { removed: parsed.removed } : {}),
+      ...(Array.isArray(parsed.unresolvedItems) && parsed.unresolvedItems.length > 0
+        ? { unresolvedItems: parsed.unresolvedItems }
+        : {}),
+      totalsByAsset: Array.isArray(parsed.totalsByAsset) ? parsed.totalsByAsset : [],
+      insufficientAssets: Array.isArray(parsed.insufficientAssets) ? parsed.insufficientAssets : [],
+      policyAssessment: parsed.policyAssessment || null,
+      message: parsed.message || null,
+    });
+  }
+
+  if (toolName === 'execute_bulk_transfer') {
+    if (parsed.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed.pendingOwnerSend) {
+      const p = parsed.pendingOwnerSend;
+      return JSON.stringify({
+        status: 'REQUIRES_PASSKEY_DIRECT_SEND',
+        completedOnChain: false,
+        isBulk: true,
+        recipientCount: parsed.recipientCount || p.recipientCount || 0,
+        amount: p.amountFormatted,
+        reason: parsed.reason || null,
+        instruction:
+          parsed.instruction ||
+          'The bulk payout has NOT executed yet. Ask the user to tap "Authorize with Passkey" on screen to send all transfers in 1 atomic transaction.',
+      });
+    }
+    if (parsed.status === 'NEEDS_RECIPIENT_CLARIFICATION' || parsed.status === 'EMPTY_PAYOUT_LIST') {
+      return JSON.stringify({
+        status: parsed.status,
+        completedOnChain: false,
+        unresolvedItems: parsed.unresolvedItems || [],
+        message: parsed.message,
+      });
+    }
+    if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') {
+      return JSON.stringify({
+        status: 'IN_PROGRESS',
+        completedOnChain: false,
+        isBulk: true,
+        recipientCount: parsed.recipientCount || 0,
+        suggestedReply:
+          parsed.message || 'Sending your bulk payout together in one atomic transaction right now.',
+        uiAction:
+          'Bulk payout is in progress right now and has NOT finished yet — do NOT ask for approval and NEVER claim it is complete yet. Reply in 1 warm present-tense sentence with zero ZK jargon.',
+      });
+    }
+    return JSON.stringify({
+      status: parsed.status || (parsed.digest ? 'CONFIRMED' : 'OK'),
+      isBulk: true,
+      recipientCount: parsed.recipientCount || 0,
+      totalFormatted: parsed.totalFormatted || null,
+      trustedCount: parsed.trustedCount || 0,
+      summary: parsed.summary || null,
+      uiReceiptDisplayed: Boolean(parsed.digest),
+    });
   }
 
   if (toolName === 'get_iwallet_onchain_history') {
@@ -1748,15 +1891,95 @@ export function tryDeterministicToolReply(
     return null;
   }
 
-  if (step.tool === 'prepare_passkey_direct_send') {
+  if (step.tool === 'add_allowlisted_address') {
+    if (parsed.status === 'REQUIRES_PASSKEY_TRUSTED_RECIPIENT' && parsed.pendingTrustedRecipient) {
+      const prep = parsed.pendingTrustedRecipient;
+      const destLabel =
+        prep.recipientDomain && prep.shortAddress
+          ? `${prep.recipientDomain} (${prep.shortAddress})`
+          : prep.recipientDisplay || prep.shortAddress || 'that address';
+      return prep.action === 'remove'
+        ? `Ready to remove ${destLabel} from your Trusted Allowlist — tap Authorize with Passkey on screen.`
+        : `Ready to add ${destLabel} to your Trusted Allowlist so future transfers won't need Passkey validation — tap Authorize with Passkey on screen.`;
+    }
+    if (parsed.status === 'ok' && Array.isArray(parsed.trustedRecipients)) {
+      if (parsed.trustedRecipients.length === 0) {
+        return 'Your Trusted Allowlist is currently empty. You can add trusted addresses in Profile or ask me to add one.';
+      }
+      const labels = parsed.trustedRecipients
+        .map((r: any) => (r.isGasStation ? `Gas Station (${shortHex(r.recipient)})` : shortHex(r.recipient)))
+        .join(', ');
+      return `Your on-chain Trusted Allowlist (${parsed.trustedRecipients.length}): ${labels}.`;
+    }
+    return null;
+  }
+
+  if (step.tool === 'prepare_passkey_direct_send' || step.tool === 'prepare_passkey_bulk_transfer') {
     if (parsed.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed.pendingOwnerSend) {
       const prep = parsed.pendingOwnerSend;
+      if (prep.isBulk) {
+        const count = Number(prep.recipientCount || prep.bulkRecipients?.length || 0);
+        return `I've got your bulk payout of ${prep.amountFormatted || prep.symbol} to ${count} recipients ready — tap Authorize with Passkey on screen to send them all in one atomic transaction.`;
+      }
       const destLabel =
         prep.recipientDomain && prep.shortAddress
           ? `${prep.recipientDomain} (${prep.shortAddress})`
           : prep.recipientDomain || prep.shortAddress || 'your recipient';
       const amt = prep.amountFormatted || `${prep.amount || ''} ${prep.symbol || 'SUI'}`.trim();
       return `I've got your transfer of ${amt} to ${destLabel} ready — tap Authorize with Passkey on screen to send it.`;
+    }
+    return null;
+  }
+
+  if (step.tool === 'manage_bulk_payout_list') {
+    if (parsed.status === 'DRAFT_CLEARED') {
+      return 'Cleared your bulk payout list.';
+    }
+    if (parsed.status === 'DRAFT_READY' || parsed.status === 'DRAFT_UPDATED_WITH_ISSUES') {
+      const items: Array<Record<string, any>> = Array.isArray(parsed.items) ? parsed.items : [];
+      const totals: Array<Record<string, any>> = Array.isArray(parsed.totalsByAsset)
+        ? parsed.totalsByAsset
+        : [];
+      const totalStr = totals.map((t) => t.totalFormatted).filter(Boolean).join(' + ');
+      const issues: Array<Record<string, any>> = Array.isArray(parsed.unresolvedItems)
+        ? parsed.unresolvedItems
+        : [];
+      if (items.length === 0 && issues.length === 0) {
+        return 'Your bulk payout list is currently empty. Tell me who you want to pay and how much whenever you are ready.';
+      }
+      const itemSummary = items
+        .slice(0, 6)
+        .map((it) => `${it.recipient}: ${it.amountFormatted}`)
+        .join(', ');
+      const more = items.length > 6 ? ` (+${items.length - 6} more)` : '';
+      const issueClause =
+        issues.length > 0
+          ? ` Please clarify: ${issues.map((u) => u.message).join(' ')}`
+          : parsed.policyAssessment?.requiresPasskey
+            ? ' When you say pay them, I will prepare a single 1-tap Passkey batch transaction.'
+            : ' Say "pay them now" whenever you want me to send everything in one atomic transaction.';
+      return `Your bulk payout list has ${items.length} recipient${items.length === 1 ? '' : 's'}${totalStr ? ` (${totalStr} total)` : ''}: ${itemSummary}${more}.${issueClause}`;
+    }
+    return null;
+  }
+
+  if (step.tool === 'execute_bulk_transfer') {
+    if (parsed.status === 'REQUIRES_PASSKEY_DIRECT_SEND' && parsed.pendingOwnerSend) {
+      const prep = parsed.pendingOwnerSend;
+      const count = Number(parsed.recipientCount || prep.recipientCount || 0);
+      const reasonLead = parsed.reason ? `${parsed.reason} ` : '';
+      return `${reasonLead}I've prepared a single atomic Passkey batch payout of ${prep.amountFormatted} to ${count} recipients — tap Authorize with Passkey on screen to send them all at once.`;
+    }
+    if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF_BUNDLE') {
+      return (
+        parsed.message ||
+        `I'm sending your bulk payout to all ${parsed.recipientCount || ''} recipients together in one atomic transaction right now — just a moment.`
+      );
+    }
+    if (parsed.digest || parsed.status === 'CONFIRMED') {
+      const count = Number(parsed.recipientCount || 0);
+      const total = parsed.totalFormatted || 'your payout';
+      return `Paid ${total} across ${count} recipient${count === 1 ? '' : 's'} atomically in one transaction.`;
     }
     return null;
   }
@@ -1968,6 +2191,35 @@ export function tryDeterministicToolReply(
           : "I'm completing your token purchase right now — just a moment.";
       }
       return describePendingZkIntentConversational(parsed.pendingZkIntent);
+    }
+    if (parsed.digest || parsed.status === 'CONFIRMED') {
+      if (step.tool === 'swap_on_deepbook') {
+        const fromA = String(parsed.fromAsset || step.args?.fromAsset || '').toUpperCase();
+        const toA = String(parsed.toAsset || step.args?.toAsset || '').toUpperCase();
+        const inAmt = parsed.inputAmount ?? step.args?.amount ?? '';
+        const outAmt = parsed.estimatedOutput ?? '';
+        return outAmt
+          ? `Swapped ${inAmt} ${fromA} for ~${outAmt} ${toA} on DeepBook.`
+          : `Completed your ${inAmt} ${fromA} to ${toA} swap on DeepBook.`;
+      }
+      if (step.tool === 'place_deepbook_limit_order') {
+        const side = String(parsed.side || step.args?.side || 'limit').toLowerCase();
+        const pool = String(parsed.poolKey || step.args?.poolKey || 'DeepBook');
+        return `Placed your ${side} limit order on ${pool}.`;
+      }
+      if (step.tool === 'mint_nft') {
+        const qty = Number(parsed.quantity || parsed.mintedNfts?.length || step.args?.quantity || 1);
+        const collName = parsed.collection?.name || parsed.collectionName || step.args?.collectionRef || 'your collection';
+        return `Minted ${qty} NFT${qty === 1 ? '' : 's'} from ${collName} into your Sui Kiosk.`;
+      }
+      if (step.tool === 'launch_nft_collection') {
+        const collName = parsed.collection?.name || step.args?.name || 'your NFT collection';
+        return `Launched "${collName}" on Sui Testnet.`;
+      }
+      if (step.tool === 'purchase_kiosk_nft') {
+        const nftName = parsed.nft?.name || 'your NFT';
+        return `Purchased ${nftName} from the Kiosk and placed it in your Sui Kiosk.`;
+      }
     }
     return null;
   }

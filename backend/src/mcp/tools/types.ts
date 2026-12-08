@@ -10,6 +10,7 @@ export interface McpToolResult {
 
 export const REGISTERED_AGENT_IDS = [
   'wallet',
+  'payroll',
   'deepbook',
   'perps',
   'yield',

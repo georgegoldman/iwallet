@@ -175,6 +175,20 @@ export class AgentController {
     }
   }
 
+  // Lightweight async conversation title generator for sidebar threads
+  @Post('chat/title')
+  @HttpCode(200)
+  async chatTitle(@Body() body: Record<string, any>) {
+    requireExecutionContext();
+    const firstUserMessage = String(body?.firstUserMessage || body?.message || '').trim();
+    const firstAgentReply = String(body?.firstAgentReply || body?.reply || '').trim();
+    if (!firstUserMessage) {
+      return { ok: true, title: 'New Chat' };
+    }
+    const title = await this.agent.generateConversationTitle(firstUserMessage, firstAgentReply);
+    return { ok: true, title };
+  }
+
   // A2UI v1.0 `renderer_to_agent` deterministic typed action endpoint
   @Post('a2ui/action')
   @HttpCode(200)

@@ -258,7 +258,10 @@ export class OrchestratorBlackboard {
 
     // Filter entities relevant to the specialist's domain
     const relevantKinds = new Set<ResolvedEntity['kind']>(
-      task.specialist === 'wallet' || task.specialist === 'identity' || task.specialist === 'policy'
+      task.specialist === 'wallet' ||
+        task.specialist === 'payroll' ||
+        task.specialist === 'identity' ||
+        task.specialist === 'policy'
         ? ['recipient', 'asset', 'amount']
         : task.specialist === 'nft'
           ? ['recipient', 'asset', 'amount', 'object']

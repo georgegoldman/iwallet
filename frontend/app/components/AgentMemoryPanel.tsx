@@ -544,7 +544,30 @@ export default function AgentMemoryPanel({
               gap: 6,
             }}
           >
-            {activeTab === 'facts' ? (
+            {loading && !snapshot ? (
+              <div
+                role="status"
+                aria-label="Loading saved memory"
+                style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 0' }}
+              >
+                {[0, 1, 2].map((row) => (
+                  <div
+                    key={row}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: '1px solid var(--iw-border, #e5e7eb)',
+                    }}
+                  >
+                    <div className="iw-shimmer" style={{ width: row === 1 ? 68 : 84, height: 10, borderRadius: 999, flexShrink: 0 }} />
+                    <div className="iw-shimmer" style={{ flex: 1, height: 11, borderRadius: 6 }} />
+                  </div>
+                ))}
+              </div>
+            ) : activeTab === 'facts' ? (
               displayedFacts.length === 0 ? (
                 <div style={{ fontSize: 11, color: '#94a3b8', padding: '6px 2px' }}>
                   No saved details yet. Tell your assistant e.g.{' '}

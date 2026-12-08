@@ -19,8 +19,12 @@ import { MCP_TOOLS_BY_NAME } from './tools/index.js';
 import { MCP_SERVER_DOMAINS, type McpServerDomain } from './tools/types.js';
 import {
   closeUserSessionSubprocess,
+  getWarmUserSessionId,
+  isWarmWorkerPoolEnabled,
   listActiveSessionSubprocesses,
+  prewarmUserSessionSubprocess,
   shutdownAllSessionSubprocesses,
+  touchWarmSessionIdleTimer,
 } from './worker/session-runner.js';
 
 export interface McpToolExecutionOutput<T = any> {
@@ -186,18 +190,28 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Primary execution boundary: attaches an isolated per-turn `McpUserSession` (`mcpClient`)
+   * Non-blocking per-user worker pre-warm so the first mutating tool call executes in ~1ms
+   * instead of paying a ~3s cold Node subprocess fork.
+   */
+  prewarmForUser(user: AuthUser): void {
+    prewarmUserSessionSubprocess(user);
+  }
+
+  /**
+   * Primary execution boundary: attaches an isolated per-user `McpUserSession` (`mcpClient`)
    * to a frozen `AgentExecutionContext`, routes each tool call to its owning Layer 4 Domain
-   * MCP Server, runs `fn(scopedCtx)` inside `AsyncLocalStorage`, and tears down ephemeral
-   * child processes unconditionally in `finally`.
+   * MCP Server, and runs `fn(scopedCtx)` inside `AsyncLocalStorage`.
    */
   async withExecutionContext<T>(
     ctx: AgentExecutionContext,
     fn: (scopedCtx: Readonly<AgentExecutionContext<McpUserSession>>) => Promise<T>
   ): Promise<T> {
     assertExecutionContextParity(ctx);
+    const useWarmPool = isWarmWorkerPoolEnabled();
     const shortParentSession = sanitizeSessionSegment(ctx.sessionId).slice(0, 14) || 'turn';
-    const mcpSessionId = `${getAuthSessionPrefix(ctx.user)}-${shortParentSession}-${crypto.randomUUID().slice(0, 8)}`;
+    const mcpSessionId = useWarmPool
+      ? getWarmUserSessionId(ctx.user)
+      : `${getAuthSessionPrefix(ctx.user)}-${shortParentSession}-${crypto.randomUUID().slice(0, 8)}`;
 
     try {
       const mcpClient: McpUserSession = Object.freeze({
@@ -278,7 +292,11 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
 
       return await runWithExecutionContext(scopedCtx, () => fn(scopedCtx));
     } finally {
-      await closeUserSessionSubprocess(mcpSessionId, 'turn-finally-teardown');
+      if (useWarmPool) {
+        touchWarmSessionIdleTimer(mcpSessionId);
+      } else {
+        await closeUserSessionSubprocess(mcpSessionId, 'turn-finally-teardown');
+      }
     }
   }
 

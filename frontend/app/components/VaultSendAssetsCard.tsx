@@ -11,6 +11,7 @@ import {
   submitVaultZkSend,
   type PreparedOwnerDirectSend,
   type ResolvedTransferRecipientApiResponse,
+  type TrustedRecipientSummary,
 } from '../lib/googleAuth';
 
 export interface VaultSendBalanceItem {
@@ -50,6 +51,7 @@ interface VaultSendAssetsCardProps {
   balances: VaultSendBalanceItem[];
   activePolicy?: VaultSendActivePolicy | null;
   coinPolicies?: VaultSendCoinPolicy[];
+  trustedRecipients?: TrustedRecipientSummary[];
   passkeyPublicKey?: string | null;
   isMobile?: boolean;
   onRefreshBalances?: () => void | Promise<void>;
@@ -88,6 +90,7 @@ export function VaultSendAssetsCard({
   balances,
   activePolicy,
   coinPolicies = [],
+  trustedRecipients = [],
   passkeyPublicKey,
   isMobile = false,
   onRefreshBalances,
@@ -260,7 +263,18 @@ export function VaultSendAssetsCard({
     return Number.isFinite(n) && n > 0 ? n : 0;
   }, [amountInput, sendAll, availableHuman]);
 
+  const isRecipientTrusted = useMemo(() => {
+    const targetAddr = (resolvedRecipient?.targetAddress || '').trim().toLowerCase();
+    if (!targetAddr || !Array.isArray(trustedRecipients) || trustedRecipients.length === 0) {
+      return false;
+    }
+    return trustedRecipients.some(
+      (t) => !t.isExpired && t.recipient.trim().toLowerCase() === targetAddr
+    );
+  }, [resolvedRecipient, trustedRecipients]);
+
   const exceedsAgentCap =
+    !isRecipientTrusted &&
     parsedAmountNum > 0 &&
     (remainingPolicyInfo.expired || parsedAmountNum > remainingPolicyInfo.remainingHuman + 1e-12);
 
@@ -736,7 +750,12 @@ export function VaultSendAssetsCard({
           }}
         >
           <span>
-            {exceedsAgentCap ? (
+            {isRecipientTrusted ? (
+              <span style={{ color: '#6ee7b7' }}>
+                <strong>Trusted Allowlist (No Agent Cap)</strong> — sends to this address run
+                autonomously via ZK proof with zero Passkey validation.
+              </span>
+            ) : exceedsAgentCap ? (
               <span style={{ color: '#fcd34d' }}>
                 Exceeds remaining agent limit (
                 {formatTrimmedAmount(remainingPolicyInfo.remainingHuman, selectedBalance.decimals) ||

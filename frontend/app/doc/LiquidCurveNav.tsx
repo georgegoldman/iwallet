@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import IWalletLogo from '../components/IWalletLogo';
+import { useStudioTheme } from '../providers';
 
 interface NavLinkItem {
   label: string;
@@ -120,6 +121,8 @@ function buildLiquidCurtainPath(
 
 export default function LiquidCurveNav() {
   const router = useRouter();
+  const { theme } = useStudioTheme();
+  const isLight = !theme.isDark;
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [overlayInteractive, setOverlayInteractive] = useState(false);
@@ -394,7 +397,7 @@ export default function LiquidCurveNav() {
         <style>{`
           .iw-mobile-trigger {
             position: fixed;
-            top: 14px;
+            top: calc(14px + env(safe-area-inset-top, 0px));
             right: 16px;
             z-index: 9030;
             width: 40px;
@@ -422,6 +425,7 @@ export default function LiquidCurveNav() {
             width: 100%;
             background: #ffffff;
             border-radius: 1px;
+            transition: background-color 180ms ease;
           }
           .iw-mobile-close-x {
             position: relative;
@@ -454,7 +458,7 @@ export default function LiquidCurveNav() {
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            padding: 20px 24px calc(28px + env(safe-area-inset-bottom, 0px));
+            padding: calc(16px + env(safe-area-inset-top, 0px)) 24px calc(28px + env(safe-area-inset-bottom, 0px));
             transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), visibility 280ms ease;
           }
           .iw-mobile-brand {
@@ -515,6 +519,32 @@ export default function LiquidCurveNav() {
           }
           .iw-mobile-footer-link:first-child {
             color: var(--iw-brand-500, #fb3401);
+          }
+          html[data-theme="light"] .iw-mobile-bars span,
+          html[data-theme="light"] .iw-mobile-close-x::before,
+          html[data-theme="light"] .iw-mobile-close-x::after {
+            background: #111827;
+          }
+          html[data-theme="light"] .iw-mobile-overlay {
+            background: #ffffff;
+            color: #111827;
+          }
+          html[data-theme="light"] .iw-mobile-brand,
+          html[data-theme="light"] .iw-mobile-link {
+            color: #111827;
+          }
+          html[data-theme="light"] .iw-mobile-link:hover,
+          html[data-theme="light"] .iw-mobile-link:active {
+            color: #d42b00;
+          }
+          html[data-theme="light"] .iw-mobile-footer-link {
+            color: #4b5563;
+          }
+          html[data-theme="light"] .iw-mobile-footer-link:hover {
+            color: #111827;
+          }
+          html[data-theme="light"] .iw-mobile-footer-link:first-child {
+            color: #d42b00;
           }
         `}</style>
 
@@ -662,9 +692,9 @@ export default function LiquidCurveNav() {
           display: block;
           height: 1.5px;
           width: 100%;
-          background: #ffffff;
+          background: ${isLight ? '#111827' : '#ffffff'};
           border-radius: 1px;
-          transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+          transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, background-color 200ms ease;
         }
         .iw-edge-trigger:hover .iw-hamburger-bars span:nth-child(1) {
           transform: translateX(-2px);
@@ -690,7 +720,7 @@ export default function LiquidCurveNav() {
           left: 0;
           width: 100%;
           height: 1.6px;
-          background: #0a0a0a;
+          background: ${isLight ? '#111827' : '#f4f4f5'};
           border-radius: 1px;
         }
         .iw-close-glyph::before {
@@ -709,14 +739,14 @@ export default function LiquidCurveNav() {
           flex-direction: column;
           justify-content: space-between;
           padding: 32px 44px 40px;
-          color: #ffffff;
+          color: ${isLight ? '#111827' : '#ffffff'};
         }
         .iw-liquid-brand {
           display: inline-flex;
           align-items: center;
           gap: 10px;
           text-decoration: none;
-          color: #ffffff;
+          color: ${isLight ? '#111827' : '#ffffff'};
           font-size: 13px;
           font-weight: 600;
           letter-spacing: 0.06em;
@@ -786,13 +816,13 @@ export default function LiquidCurveNav() {
             </clipPath>
           </defs>
 
-          <path ref={blackPathRef} fill="#000000" d="" />
+          <path ref={blackPathRef} fill={isLight ? '#f9fafb' : '#0b0b0d'} d="" />
           <path
             ref={rimPathRef}
             fill="none"
-            stroke="#ffffff"
+            stroke={isLight ? '#111827' : '#ffffff'}
             strokeWidth="1"
-            strokeOpacity="0.24"
+            strokeOpacity={isLight ? '0.16' : '0.2'}
             d=""
           />
         </svg>
@@ -849,8 +879,14 @@ export default function LiquidCurveNav() {
                         onMouseLeave={() => setHoveredPrimaryIdx(null)}
                         className="iw-liquid-primary-link"
                         style={{
-                          color: isHovered ? '#ff5c2b' : '#ffffff',
-                          opacity: easedP * (dimmed ? 0.36 : 1),
+                          color: isHovered
+                            ? isLight
+                              ? '#d42b00'
+                              : '#ff5c2b'
+                            : isLight
+                              ? '#111827'
+                              : '#ffffff',
+                          opacity: easedP * (dimmed ? 0.34 : 1),
                           transform: `translate3d(${((1 - easedP) * 56 + (isHovered ? 12 : 0)).toFixed(1)}px, 0, 0)`,
                         }}
                       >
@@ -883,7 +919,13 @@ export default function LiquidCurveNav() {
                         onMouseLeave={() => setHoveredSecondaryIdx(null)}
                         className="iw-liquid-secondary-link"
                         style={{
-                          color: isActive ? '#fb3401' : 'rgba(255, 255, 255, 0.48)',
+                          color: isActive
+                            ? isLight
+                              ? '#d42b00'
+                              : '#fb3401'
+                            : isLight
+                              ? '#6b7280'
+                              : 'rgba(255, 255, 255, 0.48)',
                         }}
                       >
                         {item.label}
@@ -899,7 +941,13 @@ export default function LiquidCurveNav() {
                       onMouseLeave={() => setHoveredSecondaryIdx(null)}
                       className="iw-liquid-secondary-link"
                       style={{
-                        color: isActive ? '#fb3401' : 'rgba(255, 255, 255, 0.48)',
+                        color: isActive
+                          ? isLight
+                            ? '#d42b00'
+                            : '#fb3401'
+                          : isLight
+                            ? '#6b7280'
+                            : 'rgba(255, 255, 255, 0.48)',
                       }}
                     >
                       {item.label}
@@ -913,14 +961,21 @@ export default function LiquidCurveNav() {
           <div aria-hidden="true" style={{ height: 12 }} />
         </div>
 
-        {/* Top-Layer Inverse White Right-Edge Close Meniscus */}
+        {/* Top-Layer Theme-Matched Right-Edge Close Meniscus */}
         <svg
           ref={closeSvgRef}
           className="iw-liquid-svg"
           preserveAspectRatio="none"
           style={{ zIndex: 9015 }}
         >
-          <path ref={whiteClosePathRef} fill="#ffffff" d="" style={{ opacity: 0 }} />
+          <path
+            ref={whiteClosePathRef}
+            fill={isLight ? '#eceef2' : '#191920'}
+            stroke={isLight ? 'rgba(17, 24, 39, 0.16)' : 'rgba(255, 255, 255, 0.16)'}
+            strokeWidth="1"
+            d=""
+            style={{ opacity: 0 }}
+          />
         </svg>
       </div>
 

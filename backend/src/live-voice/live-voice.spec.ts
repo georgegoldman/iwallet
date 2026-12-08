@@ -1886,6 +1886,38 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     });
     assert.deepEqual(primaryCfg.thinkingConfig, { thinkingBudget: 0 });
     assert.equal(primaryCfg.realtimeInputConfig.automaticActivityDetection.silenceDurationMs, 450);
+    assert.equal(
+      primaryCfg.realtimeInputConfig.automaticActivityDetection.startOfSpeechSensitivity,
+      'START_SENSITIVITY_HIGH'
+    );
+    assert.equal(
+      primaryCfg.realtimeInputConfig.automaticActivityDetection.endOfSpeechSensitivity,
+      'END_SENSITIVITY_HIGH'
+    );
+
+    // Ensure sync_text_turn updates history without injecting mid-session sendClientContent(turnComplete:false)
+    // which stalls Gemini 2.5 Native Audio VAD after text-chat turns.
+    const { socket: syncSock } = createMockClientSocket();
+    const { session: syncSession, clientContents: syncClientContents } = createMockGeminiSession();
+    const syncBridge = new LiveVoiceSessionBridge(TEST_USER, syncSock, {
+      async runAgentTurn() {
+        return { reply: 'ok', steps: [], receipts: [], policyId: '' };
+      },
+    });
+    syncBridge.attachGeminiSession(syncSession, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+    syncBridge.handleClientMessage(
+      JSON.stringify({
+        type: 'sync_text_turn',
+        userText: 'what is my balance?',
+        agentReply: 'You currently have 2.00 SUI and 0.00 USDC.',
+      })
+    );
+    assert.equal(
+      syncClientContents.length,
+      0,
+      'sync_text_turn must NOT send mid-session sendClientContent(turnComplete:false) into Gemini Live audio stream'
+    );
+    syncBridge.close();
 
     const fallbackCfg = buildGeminiLiveConnectConfig({
       speechLang: 'en-US',

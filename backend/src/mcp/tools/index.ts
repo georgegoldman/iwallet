@@ -1,4 +1,5 @@
 import { TRANSFER_COIN_TOOLS } from './transfer-coin.tool.js';
+import { BULK_TRANSFER_TOOLS } from './bulk-transfer.tool.js';
 import { ATOMIC_PTB_TOOLS } from './atomic-ptb.tool.js';
 import { SWAP_COIN_TOOLS } from './swap-coin.tool.js';
 import { DEEPBOOK_TOOLS } from './deepbook.tool.js';
@@ -20,6 +21,7 @@ import type { McpToolDefinition } from './types.js';
 export * from './types.js';
 export {
   TRANSFER_COIN_TOOLS,
+  BULK_TRANSFER_TOOLS,
   ATOMIC_PTB_TOOLS,
   SWAP_COIN_TOOLS,
   DEEPBOOK_TOOLS,
@@ -48,6 +50,7 @@ export {
  */
 export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...TRANSFER_COIN_TOOLS,
+  ...BULK_TRANSFER_TOOLS,
   ...ATOMIC_PTB_TOOLS,
   ...SWAP_COIN_TOOLS,
   ...DEEPBOOK_TOOLS,

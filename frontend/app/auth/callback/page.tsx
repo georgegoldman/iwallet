@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import ThemeBootScreen from '../../components/ThemeBootScreen';
 import {
   getStoredGoogleSession,
   processGoogleOAuthCallbackHash,
@@ -49,6 +50,10 @@ export default function AuthCallbackPage() {
     };
   }, [router]);
 
+  if (!authError) {
+    return <ThemeBootScreen label="Signing you in…" />;
+  }
+
   return (
     <div
       style={{
@@ -59,108 +64,46 @@ export default function AuthCallbackPage() {
         justifyContent: 'center',
         gap: 18,
         padding: 24,
-        background: '#0a0a0a',
-        color: '#f5f5f5',
+        background: 'var(--iw-bg)',
+        color: 'var(--iw-text)',
       }}
     >
-      <style>{`
-        @keyframes iwalletSpinOuter {
-          0% { transform: rotate(0deg); }
-          100% { transform: rotate(360deg); }
-        }
-        @keyframes iwalletSpinInner {
-          0% { transform: rotate(360deg) scale(0.92); opacity: 0.65; }
-          50% { transform: rotate(180deg) scale(1.06); opacity: 1; }
-          100% { transform: rotate(0deg) scale(0.92); opacity: 0.65; }
-        }
-        @keyframes iwalletCorePulse {
-          0%, 100% { transform: scale(0.85); opacity: 0.7; }
-          50% { transform: scale(1.15); opacity: 1; }
-        }
-      `}</style>
-
-      {authError ? (
-        <div
+      <div
+        style={{
+          maxWidth: 400,
+          background: 'var(--iw-surface)',
+          border: '1px solid rgba(244, 63, 94, 0.35)',
+          borderRadius: 14,
+          padding: '24px 22px',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          textAlign: 'center',
+          gap: 14,
+        }}
+      >
+        <div style={{ fontSize: 15, fontWeight: 700, color: '#e11d48' }}>
+          Couldn&apos;t Sign In
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--iw-text-secondary)', lineHeight: 1.5 }}>
+          {authError}
+        </div>
+        <Link
+          href="/login"
           style={{
-            maxWidth: 400,
-            background: '#0e0e0e',
-            border: '1px solid rgba(244, 63, 94, 0.35)',
-            borderRadius: 4,
-            padding: '24px 22px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            textAlign: 'center',
-            gap: 14,
+            background: '#111827',
+            border: '1px solid #111827',
+            color: '#ffffff',
+            padding: '10px 20px',
+            borderRadius: 10,
+            fontSize: 12.5,
+            fontWeight: 600,
+            textDecoration: 'none',
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 700, color: '#fda4af' }}>
-            Couldn&apos;t Sign In
-          </div>
-          <div style={{ fontSize: 12.5, color: '#a3a3a3', lineHeight: 1.5 }}>
-            {authError}
-          </div>
-          <Link
-            href="/login"
-            style={{
-              background: '#d42b00',
-              border: '1px solid #d42b00',
-              color: '#ffffff',
-              padding: '10px 20px',
-              borderRadius: 2,
-              fontSize: 12.5,
-              fontWeight: 500,
-              textDecoration: 'none',
-            }}
-          >
-            Back to Log in
-          </Link>
-        </div>
-      ) : (
-        <div
-          style={{
-            position: 'relative',
-            width: 68,
-            height: 68,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              borderRadius: '50%',
-              border: '2px solid rgba(251, 52, 1, 0.18)',
-              borderTopColor: '#fb3401',
-              borderRightColor: 'rgba(255, 92, 43, 0.6)',
-              animation: 'iwalletSpinOuter 0.9s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite',
-              boxShadow: '0 0 24px rgba(251, 52, 1, 0.24)',
-            }}
-          />
-          <div
-            style={{
-              position: 'absolute',
-              inset: 11,
-              borderRadius: '50%',
-              border: '1.5px solid rgba(251, 52, 1, 0.12)',
-              borderBottomColor: '#ff8d69',
-              animation: 'iwalletSpinInner 1.35s linear infinite',
-            }}
-          />
-          <div
-            style={{
-              width: 10,
-              height: 10,
-              borderRadius: '50%',
-              background: 'radial-gradient(circle, #ffddd1 0%, #fb3401 70%, transparent 100%)',
-              boxShadow: '0 0 14px rgba(251, 52, 1, 0.78)',
-              animation: 'iwalletCorePulse 1.2s ease-in-out infinite',
-            }}
-          />
-        </div>
-      )}
+          Back to Log in
+        </Link>
+      </div>
     </div>
   );
 }

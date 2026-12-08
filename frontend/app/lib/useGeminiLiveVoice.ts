@@ -53,6 +53,7 @@ class Pcm16kCaptureProcessor extends AudioWorkletProcessor {
     super();
     this._buffer = new Int16Array(1600); // 100ms @ 16kHz
     this._offset = 0;
+    this._sumSq = 0;
     this._resampleCarry = 0;
   }
 
@@ -62,20 +63,17 @@ class Pcm16kCaptureProcessor extends AudioWorkletProcessor {
     const channel = input[0];
     const ratio = sampleRate / 16000;
 
-    let sumSq = 0;
-    for (let i = 0; i < channel.length; i++) {
-      sumSq += channel[i] * channel[i];
-    }
-    const rms = Math.sqrt(sumSq / channel.length);
-
     if (Math.abs(ratio - 1) < 0.01) {
       for (let i = 0; i < channel.length; i++) {
         const s = Math.max(-1, Math.min(1, channel[i]));
+        this._sumSq += s * s;
         this._buffer[this._offset++] = s < 0 ? s * 0x8000 : s * 0x7fff;
         if (this._offset >= this._buffer.length) {
           const out = this._buffer.slice(0);
+          const rms = Math.sqrt(this._sumSq / this._buffer.length);
           this.port.postMessage({ pcm: out.buffer, rms }, [out.buffer]);
           this._offset = 0;
+          this._sumSq = 0;
         }
       }
     } else {
@@ -83,11 +81,14 @@ class Pcm16kCaptureProcessor extends AudioWorkletProcessor {
       while (pos < channel.length) {
         const idx = Math.floor(pos);
         const s = Math.max(-1, Math.min(1, channel[idx] || 0));
+        this._sumSq += s * s;
         this._buffer[this._offset++] = s < 0 ? s * 0x8000 : s * 0x7fff;
         if (this._offset >= this._buffer.length) {
           const out = this._buffer.slice(0);
+          const rms = Math.sqrt(this._sumSq / this._buffer.length);
           this.port.postMessage({ pcm: out.buffer, rms }, [out.buffer]);
           this._offset = 0;
+          this._sumSq = 0;
         }
         pos += ratio;
       }
@@ -164,6 +165,7 @@ export interface LiveTurnArtifactsPayload {
   } | null;
   pendingConfirmation?: any | null;
   pendingOwnerSend?: any | null;
+  pendingTrustedRecipient?: any | null;
   pendingZkIntents?: any[];
   historyPanel?: any | null;
   selectedHistoryRow?: number | null;
@@ -208,6 +210,8 @@ export interface UseGeminiLiveVoiceOptions {
   activeHistoryContext?: ActiveHistoryContextPayload | null;
   pendingConfirmation?: any | null;
   selectedNftArtwork?: SelectedNftArtworkClient | null;
+  /** Recent visible text/voice turns from local device chat history to hydrate shared session continuity. */
+  recentChatTurns?: Array<{ role: 'user' | 'assistant'; content: string }>;
   onAiStateChange: (state: 'idle' | 'listening' | 'thinking' | 'speaking') => void;
   onStatusText: (text: string) => void;
   onInputTranscript: (text: string, isFinal: boolean) => void;
@@ -275,6 +279,13 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   const hasPendingUserTranscriptRef = useRef<boolean>(false);
   const speechQuietSinceMsRef = useRef<number | null>(null);
   const localThinkingTriggeredRef = useRef<boolean>(false);
+  const speechBurstStartedAtMsRef = useRef<number | null>(null);
+  const speechBurstHadVoiceRef = useRef<boolean>(false);
+  const postBurstQuietSinceMsRef = useRef<number | null>(null);
+  const streamEndFlushedForBurstRef = useRef<boolean>(false);
+  const hadTextSyncWhileIdleRef = useRef<boolean>(false);
+  const hydratedRecentTurnsCountRef = useRef<number>(0);
+  const socketReadyAtMsRef = useRef<number>(0);
   const echoGateRef = useRef<EchoGateState>(createInitialEchoGateState());
   const lastSentPlaybackSpeakingRef = useRef<boolean>(false);
   const playbackReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -455,11 +466,20 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
   ]);
 
   const selectedNftArtworkKey = JSON.stringify(options.selectedNftArtwork || null);
+  const recentChatTurnsCount = Array.isArray(options.recentChatTurns) ? options.recentChatTurns.length : 0;
 
   // Sync visible History panel, pending confirmation, & inline NFT Art Studio selection whenever they change during a connected session
   useEffect(() => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const shouldIncludeTurns =
+      recentChatTurnsCount > 0 && recentChatTurnsCount > hydratedRecentTurnsCountRef.current;
+    if (shouldIncludeTurns) {
+      hydratedRecentTurnsCountRef.current = recentChatTurnsCount;
+      if (!isLiveActiveRef.current) {
+        hadTextSyncWhileIdleRef.current = true;
+      }
+    }
     try {
       ws.send(
         JSON.stringify({
@@ -467,6 +487,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
           activeHistoryContext: options.activeHistoryContext || null,
           pendingConfirmation: options.pendingConfirmation || null,
           selectedNftArtwork: options.selectedNftArtwork || null,
+          ...(shouldIncludeTurns
+            ? { recentChatTurns: (options.recentChatTurns || []).slice(-12) }
+            : {}),
         })
       );
     } catch {
@@ -478,6 +501,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     options.activeHistoryContext,
     options.pendingConfirmation,
     selectedNftArtworkKey,
+    recentChatTurnsCount,
   ]);
 
   const ensurePlaybackContext = useCallback(() => {
@@ -960,6 +984,7 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
 
             if (msg.type === 'session_ready') {
               isSessionReadyRef.current = true;
+              socketReadyAtMsRef.current = Date.now();
               setIsSessionReady(true);
               setIsConnecting(false);
               if (!isWorkerPendingRef.current) {
@@ -978,6 +1003,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                   activeHistoryContext: optsRef.current.activeHistoryContext || null,
                   pendingConfirmation: optsRef.current.pendingConfirmation || null,
                   selectedNftArtwork: optsRef.current.selectedNftArtwork || null,
+                  recentChatTurns: Array.isArray(optsRef.current.recentChatTurns)
+                    ? optsRef.current.recentChatTurns.slice(-12)
+                    : [],
                 })
               );
 
@@ -1022,6 +1050,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
               hasPendingUserTranscriptRef.current = false;
               speechQuietSinceMsRef.current = null;
               localThinkingTriggeredRef.current = false;
+              speechBurstStartedAtMsRef.current = null;
+              speechBurstHadVoiceRef.current = false;
+              postBurstQuietSinceMsRef.current = null;
+              streamEndFlushedForBurstRef.current = false;
               enqueuePcm24kAudio(msg.data);
               return;
             }
@@ -1034,6 +1066,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
                 hasPendingUserTranscriptRef.current = true;
                 speechQuietSinceMsRef.current = null;
                 localThinkingTriggeredRef.current = false;
+                speechBurstStartedAtMsRef.current = null;
+                speechBurstHadVoiceRef.current = false;
+                postBurstQuietSinceMsRef.current = null;
+                streamEndFlushedForBurstRef.current = false;
               } else {
                 hasPendingUserTranscriptRef.current = false;
                 speechQuietSinceMsRef.current = null;
@@ -1365,10 +1401,23 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         configureMobileAudioSession(true);
         ensurePlaybackContext();
 
-        // Prepare mic stream & 16kHz AudioWorklet while ensuring Gemini Live WS is connected
+        // Prepare mic stream & 16kHz AudioWorklet while ensuring Gemini Live WS is connected.
+        // If text chat turns ran while the pre-warmed socket sat idle (or the idle pre-warmed
+        // socket is >90s old), force a clean reconnect so Gemini Live loads the latest text
+        // history in systemInstruction with a 100% fresh audio VAD state.
         teardownMicCapturePipeline();
+        const idlePrewarmAgeMs =
+          !isLiveActiveRef.current && socketReadyAtMsRef.current > 0
+            ? Date.now() - socketReadyAtMsRef.current
+            : 0;
+        const shouldRefreshIdleSocket =
+          !isLiveActiveRef.current &&
+          (hadTextSyncWhileIdleRef.current || idlePrewarmAgeMs > 300_000);
+        if (shouldRefreshIdleSocket) {
+          hadTextSyncWhileIdleRef.current = false;
+        }
         const socketPromise = connectLiveSocket({
-          forceReconnect: Boolean(startOpts?.forceReconnect),
+          forceReconnect: Boolean(startOpts?.forceReconnect || shouldRefreshIdleSocket),
           silentErrors: Boolean(startOpts?.silentAutoResume),
         });
         const streamPromise = navigator.mediaDevices.getUserMedia({
@@ -1486,6 +1535,10 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
         echoGateRef.current = createInitialEchoGateState();
         bargeInDetectorRef.current.resetAll();
         bargeInUntilMsRef.current = 0;
+        speechBurstStartedAtMsRef.current = null;
+        speechBurstHadVoiceRef.current = false;
+        postBurstQuietSinceMsRef.current = null;
+        streamEndFlushedForBurstRef.current = false;
         syncPlaybackStateToServer(false);
         const startNowMs = Date.now();
         lastActivityAtRef.current = startNowMs;
@@ -1596,9 +1649,16 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
             syncPlaybackStateToServer(false);
           }
 
-          if (rmsVal >= 0.022) {
+          if (rmsVal >= 0.018) {
             lastActivityAtRef.current = nowMs;
             speechQuietSinceMsRef.current = null;
+            postBurstQuietSinceMsRef.current = null;
+            if (speechBurstStartedAtMsRef.current === null) {
+              speechBurstStartedAtMsRef.current = nowMs;
+              streamEndFlushedForBurstRef.current = false;
+            } else if (nowMs - speechBurstStartedAtMsRef.current >= 250) {
+              speechBurstHadVoiceRef.current = true;
+            }
             if (localThinkingTriggeredRef.current && !isSpeakingRef.current && !isWorkerPendingRef.current) {
               localThinkingTriggeredRef.current = false;
               optsRef.current.onAiStateChange('listening');
@@ -1619,6 +1679,31 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
               optsRef.current.onAiStateChange('thinking');
               optsRef.current.onStatusText('Got it — responding…');
             }
+          } else if (
+            speechBurstHadVoiceRef.current &&
+            !streamEndFlushedForBurstRef.current &&
+            !hasPendingUserTranscriptRef.current &&
+            !isSpeakingRef.current &&
+            !isWorkerPendingRef.current
+          ) {
+            // Safety flush: if user spoke clearly for >=250ms then paused >=950ms and Gemini's
+            // server VAD hasn't emitted any transcript/response yet (e.g. steady laptop fan noise),
+            // send a single `audio_stream_end` to flush the buffered audio turn immediately.
+            if (postBurstQuietSinceMsRef.current === null) {
+              postBurstQuietSinceMsRef.current = nowMs;
+            } else if (nowMs - postBurstQuietSinceMsRef.current >= 950) {
+              streamEndFlushedForBurstRef.current = true;
+              speechBurstStartedAtMsRef.current = null;
+              speechBurstHadVoiceRef.current = false;
+              postBurstQuietSinceMsRef.current = null;
+              try {
+                sock.send(JSON.stringify({ type: 'audio_stream_end' }));
+              } catch {
+                // Ignore send errors on closing socket
+              }
+            }
+          } else if (rmsVal < 0.014 && !speechBurstHadVoiceRef.current) {
+            speechBurstStartedAtMsRef.current = null;
           }
           micLevelRef.current = Math.max(0, Math.min(1, rmsVal));
           syncInteractionLevel();
@@ -2103,6 +2188,9 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     const cleanUser = String(userText || '').trim();
     const cleanReply = String(agentReply || '').trim();
     if (!cleanUser && !cleanReply) return;
+    if (!isLiveActiveRef.current) {
+      hadTextSyncWhileIdleRef.current = true;
+    }
     if (
       !isSessionReadyRef.current ||
       !wsRef.current ||
@@ -2122,6 +2210,18 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
       // Non-fatal cross-modal sync warning
     }
   }, []);
+
+  /**
+   * Marks the idle pre-warmed Live socket dirty when switching conversation threads so the
+   * next voice session boots cleanly with the newly selected thread's `recentChatTurns`
+   * alongside shared durable account memory.
+   */
+  const markConversationContextDirty = useCallback((): void => {
+    hadTextSyncWhileIdleRef.current = true;
+    if (isLiveActiveRef.current) {
+      endLiveSession();
+    }
+  }, [endLiveSession]);
 
   return {
     liveAvailable,
@@ -2150,5 +2250,6 @@ export function useGeminiLiveVoice(options: UseGeminiLiveVoiceOptions) {
     cancelTask,
     sendTextTurnToLive,
     syncTextTurnToLive,
+    markConversationContextDirty,
   };
 }

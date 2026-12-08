@@ -34,8 +34,8 @@ import type {
 } from './memory.types.js';
 
 const EXTRACTION_MODEL_ID = 'gpt-4o-mini';
-const RECALL_SQL_TIMEOUT_MS = 2200;
-const RECALL_VECTOR_TIMEOUT_MS = 4500;
+const RECALL_SQL_TIMEOUT_MS = 1200;
+const RECALL_VECTOR_TIMEOUT_MS = 950;
 const MAX_PROMPT_MEMORY_CHARS = 1350;
 export const MAX_INGEST_FILE_CHARS = 64 * 1024;
 export const LEARNED_USER_BRIEF_FACT_KEY = 'profile:learned_user_brief';
@@ -407,16 +407,27 @@ export async function recallAgentMemoryForTurn(
     [[], []] as [AgentUserFact[], AgentUserFact[]]
   );
 
-  const vectorPromise =
-    cleanQuery.length >= 4
-      ? withSoftTimeout(
-          embedMemoryText(cleanQuery)
-            .then((vec) => searchSemanticMemoriesInDb(scope, vec, { topK: 5, threshold: 0.25 }))
-            .catch(() => [] as AgentSemanticMemory[]),
-          RECALL_VECTOR_TIMEOUT_MS,
-          [] as AgentSemanticMemory[]
-        )
-      : Promise.resolve([] as AgentSemanticMemory[]);
+  // Only invoke the slow external OpenRouter/OpenAI embedding round-trip (~1.5s) when the query
+  // actually benefits from semantic vector recall (memory/recall/advisory/relationship queries).
+  // Explicit direct commands ("send 1 SUI to @david", "pay @a 0.5 SUI and @b 0.2 SUI", "mint NFT")
+  // get instant 0ms SQL facts (contacts/aliases/preferences) without waiting on vector embeddings.
+  const DIRECT_ACTION_NO_VECTOR_RE =
+    /^(?:please\s+)?(?:send|transfer|pay|tip|bulk|batch|split|swap|convert|mint|launch|list|delist|buy|sell|burn|stage|allowlist|whitelist|add|remove|update|change|clear|show\s+my\s+(?:balance|history|kiosk|payout|list))\b/i;
+  const EXPLICIT_MEMORY_OR_ALIAS_RE =
+    /\b(?:remember|recall|forget|memor(?:y|ies)|know\s+about\s+me|what\s+did\s+i|earlier|before|last\s+time|brother|sister|friend|wife|husband|partner|mom|dad|boss|colleague|slush|my\s+wallet|prefer(?:ence)?|rule|strategy|recommend|advice)\b/i;
+  const shouldRunVectorSearch =
+    cleanQuery.length >= 4 &&
+    (EXPLICIT_MEMORY_OR_ALIAS_RE.test(cleanQuery) || !DIRECT_ACTION_NO_VECTOR_RE.test(cleanQuery));
+
+  const vectorPromise = shouldRunVectorSearch
+    ? withSoftTimeout(
+        embedMemoryText(cleanQuery)
+          .then((vec) => searchSemanticMemoriesInDb(scope, vec, { topK: 5, threshold: 0.25 }))
+          .catch(() => [] as AgentSemanticMemory[]),
+        RECALL_VECTOR_TIMEOUT_MS,
+        [] as AgentSemanticMemory[]
+      )
+    : Promise.resolve([] as AgentSemanticMemory[]);
 
   const [[pinnedFacts, keywordFacts], semanticMemories] = await Promise.all([
     sqlPromise,

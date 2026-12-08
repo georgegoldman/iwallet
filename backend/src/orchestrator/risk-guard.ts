@@ -64,6 +64,8 @@ export interface RiskGuardContext {
   blackboard: OrchestratorBlackboard;
   /** Optional policy cap in SUI / asset units when known ahead of execution. */
   policyMaxAmount?: number | null;
+  /** Active V8 on-chain cap-exempt trusted recipient addresses (bypass agent spending cap). */
+  trustedRecipients?: string[];
 }
 
 /**
@@ -136,12 +138,53 @@ export function evaluateRiskGuard(
     }
   }
 
+  // Bulk Payout Agent (`payroll`) evaluates cumulative per-coin caps + V8 Trusted Allowlist
+  // inside BulkTransferService (and automatically switches to 1-tap Passkey Direct Batch Send
+  // if non-trusted totals exceed policy cap). Still block any LLM-hallucinated external addresses!
+  if (task.specialist === 'payroll') {
+    const inlineItems = Array.isArray(task.inputs?.items) ? task.inputs.items : [];
+    const splitRecipients = Array.isArray(task.inputs?.splitRecipients)
+      ? task.inputs.splitRecipients
+      : [];
+    const candidateRecipients: string[] = [
+      ...inlineItems
+        .map((it: any) => (typeof it?.recipient === 'string' ? it.recipient.trim() : ''))
+        .filter(Boolean),
+      ...splitRecipients
+        .map((r: any) => (typeof r === 'string' ? r.trim() : ''))
+        .filter(Boolean),
+    ];
+    for (const recipient of candidateRecipients) {
+      if (isExternalRecipientTarget(recipient)) {
+        const grounded = ctx.blackboard.hasVerifiedRecipient(recipient);
+        const inUtterance = ctx.userUtterance.toLowerCase().includes(recipient.toLowerCase());
+        if (!grounded && !inUtterance) {
+          return {
+            action: 'reject',
+            code: 'UNVERIFIED_RECIPIENT',
+            reason: `Blocked unverified bulk payout recipient "${recipient}": recipient must come from the user or a verified resolution step.`,
+            recipientLabel: recipient,
+          };
+        }
+      }
+    }
+    return { action: 'allow' };
+  }
+
+  const taskRecipient = extractRecipientFromTask(task);
+  const isTrustedCapExempt =
+    task.capability === 'send_asset' &&
+    Boolean(taskRecipient) &&
+    Array.isArray(ctx.trustedRecipients) &&
+    ctx.trustedRecipients.some((addr) => addr.trim().toLowerCase() === taskRecipient!.trim().toLowerCase());
+
   if (
     amount !== null &&
     typeof ctx.policyMaxAmount === 'number' &&
     ctx.policyMaxAmount > 0 &&
     amount > ctx.policyMaxAmount &&
-    task.capability !== 'passkey_direct_send'
+    task.capability !== 'passkey_direct_send' &&
+    !isTrustedCapExempt
   ) {
     return {
       action: 'awaiting_user',

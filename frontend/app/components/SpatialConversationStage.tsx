@@ -38,6 +38,7 @@ import {
   msUntilNextLocalMidnight,
   type DayDividerDescriptor,
 } from '../lib/chatTimestamps';
+import { getStudioTheme, type StudioThemeMode } from '../lib/studioTheme';
 
 export interface SpatialConversationStageHandle {
   jumpToTurn: (turnKey: string) => boolean;
@@ -60,6 +61,8 @@ export interface SpatialTurnMessage {
 export interface SpatialConversationStageProps {
   aiState: 'idle' | 'listening' | 'thinking' | 'speaking';
   isMobile: boolean;
+  themeMode?: StudioThemeMode;
+  hideEmptyPrompt?: boolean;
   agentDisplayName: string;
   wakeSubdomainLabel?: string;
   messages: SpatialTurnMessage[];
@@ -80,6 +83,7 @@ export interface SpatialConversationStageProps {
   jumpNonce?: number;
   isSearchOpen?: boolean;
   viewingHistoricalWindow?: boolean;
+  isLoadingMessages?: boolean;
   onReturnToLatest?: () => void;
   onCancelLiveTurn?: () => void;
   activeArtStudioTurnKey?: string | null;
@@ -276,12 +280,15 @@ function ProgressiveSpelledText({
 const SpatialDayDivider = React.memo(function SpatialDayDivider({
   divider,
   isMobile,
+  themeMode = 'light',
   registerDivider,
 }: {
   divider: DayDividerDescriptor;
   isMobile: boolean;
+  themeMode?: StudioThemeMode;
   registerDivider?: (key: string, el: HTMLDivElement | null, desc: DayDividerDescriptor) => void;
 }) {
+  const theme = getStudioTheme(themeMode);
   return (
     <div
       ref={(el) => registerDivider?.(divider.key, el, divider)}
@@ -303,9 +310,11 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
         style={{
           flex: 1,
           height: 1,
-          background: divider.isToday
-            ? 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.24) 100%)'
-            : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.1) 100%)',
+          background: theme.isDark
+            ? divider.isToday
+              ? 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.22) 100%)'
+              : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.09) 100%)'
+            : `linear-gradient(90deg, transparent 0%, ${theme.dividerLine} 100%)`,
         }}
       />
       <span
@@ -313,26 +322,16 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
-          padding: isMobile ? '3px 10px' : '4px 12px',
+          padding: isMobile ? '3px 10px' : '3.5px 12px',
           borderRadius: 999,
           fontSize: isMobile ? 10 : 10.5,
-          fontFamily: 'monospace',
           fontWeight: divider.isToday ? 600 : 500,
-          letterSpacing: '0.09em',
+          letterSpacing: '0.04em',
           textTransform: 'uppercase',
           whiteSpace: 'nowrap',
-          background: divider.isToday
-            ? 'rgba(255, 255, 255, 0.08)'
-            : 'rgba(14, 14, 14, 0.72)',
-          border: divider.isToday
-            ? '1px solid rgba(255, 255, 255, 0.24)'
-            : '1px solid rgba(255, 255, 255, 0.1)',
-          color: divider.isToday
-            ? '#f5f5f5'
-            : divider.isYesterday
-              ? '#a3a3a3'
-              : '#737373',
-          boxShadow: divider.isToday ? '0 2px 14px rgba(0, 0, 0, 0.35)' : undefined,
+          background: theme.dividerPillBg,
+          border: `1px solid ${theme.dividerPillBorder}`,
+          color: divider.isToday ? theme.textPrimary : theme.dividerPillText,
         }}
       >
         {divider.isToday && (
@@ -342,8 +341,7 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
               width: 5,
               height: 5,
               borderRadius: '50%',
-              background: '#ffffff',
-              boxShadow: '0 0 8px rgba(255, 255, 255, 0.7)',
+              background: theme.accent,
               flexShrink: 0,
             }}
           />
@@ -354,9 +352,11 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
         style={{
           flex: 1,
           height: 1,
-          background: divider.isToday
-            ? 'linear-gradient(90deg, rgba(255, 255, 255, 0.24) 0%, transparent 100%)'
-            : 'linear-gradient(90deg, rgba(255, 255, 255, 0.1) 0%, transparent 100%)',
+          background: theme.isDark
+            ? divider.isToday
+              ? 'linear-gradient(90deg, rgba(255, 255, 255, 0.22) 0%, transparent 100%)'
+              : 'linear-gradient(90deg, rgba(255, 255, 255, 0.09) 0%, transparent 100%)'
+            : `linear-gradient(90deg, ${theme.dividerLine} 0%, transparent 100%)`,
         }}
       />
     </div>
@@ -367,6 +367,7 @@ interface SpatialTurnRowProps {
   msg: SpatialTurnMessage;
   turnKey: string;
   isMobile: boolean;
+  themeMode?: StudioThemeMode;
   cleanAgentLabel: string;
   isLatestAgentMsg: boolean;
   isActiveSearchTurn: boolean;
@@ -393,6 +394,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   msg,
   turnKey,
   isMobile,
+  themeMode = 'light',
   cleanAgentLabel,
   isLatestAgentMsg,
   isActiveSearchTurn,
@@ -409,11 +411,70 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
 }: SpatialTurnRowProps) {
   const [isHovered, setIsHovered] = useState(false);
   const [isTapped, setIsTapped] = useState(false);
+  const [isCopied, setIsCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const theme = getStudioTheme(themeMode);
   const isUser = msg.role === 'user';
+  const copyPayload = (isUser ? msg.text : cleanSpatialProse(msg.text)).trim();
   const timeLabel = formatMessageDateTime(msg.createdAtMs, msg.timestamp);
   const fullTimeTooltip = formatTooltipFullDateTime(msg.createdAtMs, msg.timestamp);
   const isTimestampVisible = isHovered || isTapped || isActiveSearchTurn;
+  const isActionRowVisible =
+    isCopied || isHovered || isTapped || isActiveSearchTurn || isMobile || !isUser;
+
+  const handleCopyMessage = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (!copyPayload) return;
+      const markCopied = () => {
+        setIsCopied(true);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setIsCopied(false), 1600);
+      };
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(copyPayload)
+          .then(markCopied)
+          .catch(() => {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = copyPayload;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              markCopied();
+            } catch {
+              // ignore
+            }
+          });
+      } else if (typeof document !== 'undefined') {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = copyPayload;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          markCopied();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [copyPayload]
+  );
 
   const renderedReceipts =
     !isUser && Array.isArray(msg.receipts) && msg.receipts.length > 0 && renderTurnReceipts
@@ -477,32 +538,42 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         alignSelf: isUser ? 'flex-end' : 'flex-start',
         maxWidth: hasWideWidget
           ? isMobile
-            ? '98%'
-            : '86%'
+            ? '100%'
+            : '92%'
           : isMobile
-            ? '88%'
+            ? isUser
+              ? '86%'
+              : '100%'
             : isUser
-              ? '50%'
-              : '56%',
+              ? '72%'
+              : '86%',
         width: hasWideWidget ? '100%' : undefined,
         display: 'flex',
         flexDirection: 'column',
         alignItems: isUser ? 'flex-end' : 'flex-start',
-        textAlign: isUser ? 'right' : 'left',
+        textAlign: isUser ? 'left' : 'left',
         gap: 6,
         cursor: 'pointer',
         contain: 'layout style',
         padding: isActiveSearchTurn ? '10px 14px' : isSearchMatchTurn ? '6px 10px' : undefined,
         borderRadius: isActiveSearchTurn || isSearchMatchTurn ? 16 : undefined,
         background: isActiveSearchTurn
-          ? 'rgba(255, 255, 255, 0.09)'
+          ? theme.isDark
+            ? 'rgba(255, 255, 255, 0.09)'
+            : 'rgba(251, 52, 1, 0.08)'
           : isSearchMatchTurn
-            ? 'rgba(255, 255, 255, 0.04)'
+            ? theme.isDark
+              ? 'rgba(255, 255, 255, 0.04)'
+              : 'rgba(251, 52, 1, 0.04)'
             : undefined,
         border: isActiveSearchTurn
-          ? '1px solid rgba(255, 255, 255, 0.36)'
+          ? theme.isDark
+            ? '1px solid rgba(255, 255, 255, 0.36)'
+            : '1px solid rgba(251, 52, 1, 0.35)'
           : isSearchMatchTurn
-            ? '1px solid rgba(255, 255, 255, 0.14)'
+            ? theme.isDark
+              ? '1px solid rgba(255, 255, 255, 0.14)'
+              : '1px solid rgba(251, 52, 1, 0.18)'
             : undefined,
         transition: 'background 0.18s ease, border-color 0.18s ease',
         animation: isPulsingTurn
@@ -512,29 +583,33 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
             : undefined,
       }}
     >
-      <div
-        style={{
-          fontSize: 10.5,
-          fontFamily: 'monospace',
-          letterSpacing: '0.12em',
-          color: isUser ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.65)',
-          textTransform: 'uppercase',
-        }}
-      >
-        {isUser ? 'YOU' : cleanAgentLabel}
-      </div>
+      {!isUser && (
+        <div
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            letterSpacing: '0.03em',
+            color: theme.agentLabel,
+          }}
+        >
+          {cleanAgentLabel}
+        </div>
+      )}
 
       <div
         style={{
-          fontSize: isMobile ? 16 : 19,
-          fontWeight: isUser ? 440 : 420,
-          lineHeight: 1.48,
-          letterSpacing: '-0.012em',
-          color: isUser ? 'rgba(255, 247, 237, 0.96)' : '#fff7ed',
+          fontSize: isMobile ? 15 : 15.5,
+          fontWeight: 420,
+          lineHeight: 1.62,
+          letterSpacing: '-0.008em',
+          color: isUser ? theme.userBubbleText : theme.agentText,
+          background: isUser ? theme.userBubbleBg : 'transparent',
+          border: isUser ? `1px solid ${theme.userBubbleBorder}` : 'none',
+          borderRadius: isUser ? '20px 20px 6px 20px' : 0,
+          padding: isUser ? '10px 16px' : 0,
           wordBreak: 'break-word',
           overflowWrap: 'anywhere',
           whiteSpace: 'pre-line',
-          textShadow: isMobile ? 'none' : '0 2px 20px rgba(0, 0, 0, 0.45)',
           userSelect: 'text',
         }}
       >
@@ -558,6 +633,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
 
       {turnA2uiSurfaces.length > 0 && (
         <div
+          className="iw-light-adapt"
           data-interactive-chart="true"
           style={{
             width: '100%',
@@ -591,6 +667,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
 
       {turnArtStudio && (
         <div
+          className="iw-light-adapt"
           data-interactive-chart="true"
           style={{
             width: '100%',
@@ -662,15 +739,15 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
             marginTop: 2,
             padding: '4px 10px',
             borderRadius: 999,
-            background: 'rgba(251, 52, 1, 0.08)',
-            border: '1px solid rgba(251, 52, 1, 0.28)',
+            background: theme.isDark ? '#18181f' : '#f8f9fb',
+            border: `1px solid ${theme.isDark ? '#2a2a34' : '#e5e7eb'}`,
             fontSize: 10.5,
-            fontFamily: 'monospace',
-            color: '#ffb9a1',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            color: theme.textSecondary,
             letterSpacing: '0.02em',
           }}
         >
-          <span style={{ color: '#34d399', fontWeight: 700 }}>✓</span>
+          <span style={{ color: theme.isDark ? '#34d399' : '#059669', fontWeight: 700 }}>✓</span>
           <span>
             {msg.workerTrace.workerLabel}
             {msg.workerTrace.memoryVersion ? ` • ${msg.workerTrace.memoryVersion}` : ''} •{' '}
@@ -680,27 +757,109 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
       )}
 
       <div
-        aria-hidden={!isTimestampVisible}
-        title={fullTimeTooltip}
         style={{
-          fontSize: 10,
-          fontFamily: 'monospace',
-          letterSpacing: '0.08em',
-          color: isUser ? 'rgba(255, 241, 236, 0.68)' : '#ff8d69',
-          textTransform: 'uppercase',
-          opacity: isTimestampVisible ? 1 : 0,
-          maxHeight: isTimestampVisible ? 22 : 0,
-          marginTop: isTimestampVisible ? 1 : -4,
-          transform: isTimestampVisible ? 'translateY(0)' : 'translateY(-3px)',
-          overflow: 'hidden',
-          lineHeight: 1.35,
-          transition:
-            'opacity 0.18s ease, max-height 0.18s ease, margin-top 0.18s ease, transform 0.18s ease',
-          pointerEvents: isTimestampVisible ? 'auto' : 'none',
+          display: 'flex',
+          alignItems: 'center',
+          flexDirection: isUser ? 'row-reverse' : 'row',
+          gap: 8,
+          minHeight: 24,
+          marginTop: 1,
+          opacity: isCopied
+            ? 1
+            : isHovered || isTapped || isActiveSearchTurn
+              ? 1
+              : isMobile
+                ? 0.72
+                : !isUser
+                  ? 0.52
+                  : 0,
+          transition: 'opacity 0.16s ease',
+          pointerEvents: isActionRowVisible ? 'auto' : 'none',
           userSelect: 'none',
         }}
       >
-        {timeLabel}
+        {copyPayload.length > 0 && (
+          <button
+            type="button"
+            onClick={handleCopyMessage}
+            aria-label={isCopied ? 'Copied message' : 'Copy message'}
+            title={isCopied ? 'Copied' : 'Copy message'}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              minWidth: isMobile ? 32 : undefined,
+              minHeight: isMobile ? 30 : undefined,
+              padding: isMobile ? '5px 8px' : '3px 7px',
+              borderRadius: 8,
+              border: 'none',
+              background: isCopied
+                ? theme.isDark
+                  ? 'rgba(255, 255, 255, 0.08)'
+                  : '#f3f4f6'
+                : 'transparent',
+              color: isCopied
+                ? theme.isDark
+                  ? '#e4e4e7'
+                  : '#111827'
+                : theme.textMuted,
+              fontSize: 11.5,
+              fontWeight: 500,
+              cursor: 'pointer',
+              transition: 'background-color 0.14s ease, color 0.14s ease',
+            }}
+          >
+            {isCopied ? (
+              <>
+                <svg
+                  width="12.5"
+                  height="12.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+                <span>Copied</span>
+              </>
+            ) : (
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.85"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+            )}
+          </button>
+        )}
+        <span
+          aria-hidden={!isTimestampVisible}
+          title={fullTimeTooltip}
+          style={{
+            fontSize: 10.5,
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            letterSpacing: '0.03em',
+            color: theme.textMuted,
+            opacity: isTimestampVisible ? 0.85 : 0,
+            transition: 'opacity 0.16s ease',
+            lineHeight: 1.3,
+          }}
+        >
+          {timeLabel}
+        </span>
       </div>
     </div>
   );
@@ -712,6 +871,8 @@ const SpatialConversationStage = React.memo(
       {
         aiState,
         isMobile,
+        themeMode = 'light',
+        hideEmptyPrompt = false,
         agentDisplayName,
         wakeSubdomainLabel,
         messages,
@@ -732,6 +893,7 @@ const SpatialConversationStage = React.memo(
         jumpNonce = 0,
         isSearchOpen = false,
         viewingHistoricalWindow = false,
+        isLoadingMessages = false,
         onReturnToLatest,
         onCancelLiveTurn,
         activeArtStudioTurnKey = null,
@@ -743,6 +905,7 @@ const SpatialConversationStage = React.memo(
       },
       ref
     ) {
+      const theme = getStudioTheme(themeMode);
       const scrollRef = useRef<HTMLDivElement | null>(null);
       const overlayAnchorRef = useRef<HTMLDivElement | null>(null);
       const turnNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -760,6 +923,16 @@ const SpatialConversationStage = React.memo(
       const [pulsingTurnKey, setPulsingTurnKey] = useState<string | null>(null);
       const [showScrollToBottom, setShowScrollToBottom] = useState(false);
       const [stickyDivider, setStickyDivider] = useState<DayDividerDescriptor | null>(null);
+      const [isScrollOverlayVisible, setIsScrollOverlayVisible] = useState(false);
+      const [isLatestBtnHovered, setIsLatestBtnHovered] = useState(false);
+      const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+      const lastScrollTopRef = useRef<number | null>(null);
+
+      useEffect(() => {
+        return () => {
+          if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
+        };
+      }, []);
       // Track client local "now" and roll over automatically at local midnight
       // (and on wake/tab focus) so "Today" / "Yesterday" dividers stay accurate.
       const [nowMs, setNowMs] = useState<number | null>(null);
@@ -957,6 +1130,7 @@ const SpatialConversationStage = React.memo(
 
   const isStageActive =
     hasConversationContent ||
+    Boolean(isLoadingMessages) ||
     aiState !== 'idle' ||
     isLiveActive ||
     isStandbyWake;
@@ -1076,6 +1250,16 @@ const SpatialConversationStage = React.memo(
     const el = scrollRef.current;
     if (!el) return;
     scheduleStickyDividerSync();
+    const curTop = el.scrollTop;
+    if (lastScrollTopRef.current !== null && Math.abs(curTop - lastScrollTopRef.current) >= 1) {
+      setIsScrollOverlayVisible(true);
+      if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = setTimeout(() => {
+        setIsScrollOverlayVisible(false);
+      }, 1150);
+    }
+    lastScrollTopRef.current = curTop;
+
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     userScrolledUpRef.current = distFromBottom > 95;
     const shouldShowBtn = distFromBottom > 180;
@@ -1208,13 +1392,13 @@ const SpatialConversationStage = React.memo(
           background: transparent;
         }
         .spatial-scroll-stream::-webkit-scrollbar-thumb {
-          background: rgba(255, 247, 237, 0.14);
+          background: ${theme.scrollThumb};
           border-radius: 999px;
         }
       `}</style>
 
-      {/* Subtle Empty-Stage Prompt (Only shown before any conversation or live audio begins) */}
-      {!isStageActive && (
+      {/* Subtle Empty-Stage Prompt (hidden when parent renders centered Kimi hero) */}
+      {!isStageActive && !hideEmptyPrompt && (
         <div
           style={{
             position: 'absolute',
@@ -1281,17 +1465,22 @@ const SpatialConversationStage = React.memo(
         </div>
       )}
 
-      {/* Floating Sticky Date Pill (sits above desktop top-fade mask when active day divider scrolls off-screen) */}
+      {/* Floating Sticky Date Pill (appears while scrolling in any Y direction, fades away once scroll settles) */}
       {isStageActive && stickyDivider && (
         <div
           aria-live="polite"
+          aria-hidden={!isScrollOverlayVisible}
           data-sticky-day-pill="true"
           data-day-key={stickyDivider.key}
           style={{
             position: 'absolute',
             top: isMobile ? 6 : 10,
             left: '50%',
-            transform: 'translateX(-50%)',
+            transform: isScrollOverlayVisible
+              ? 'translateX(-50%) translateY(0)'
+              : 'translateX(-50%) translateY(-6px)',
+            opacity: isScrollOverlayVisible ? 1 : 0,
+            transition: 'opacity 0.24s ease, transform 0.24s ease',
             zIndex: 14,
             pointerEvents: 'none',
             userSelect: 'none',
@@ -1310,20 +1499,14 @@ const SpatialConversationStage = React.memo(
               letterSpacing: '0.09em',
               textTransform: 'uppercase',
               whiteSpace: 'nowrap',
-              background: stickyDivider.isToday
-                ? 'rgba(18, 18, 18, 0.92)'
-                : 'rgba(14, 14, 14, 0.88)',
-              border: stickyDivider.isToday
-                ? '1px solid rgba(255, 255, 255, 0.28)'
-                : '1px solid rgba(255, 255, 255, 0.14)',
-              color: stickyDivider.isToday
-                ? '#f5f5f5'
-                : stickyDivider.isYesterday
-                  ? '#d4d4d4'
-                  : '#a3a3a3',
+              background: theme.dividerPillBg,
+              border: `1px solid ${theme.dividerPillBorder}`,
+              color: stickyDivider.isToday ? theme.textPrimary : theme.dividerPillText,
               backdropFilter: isMobile ? 'none' : 'blur(14px)',
               WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
-              boxShadow: '0 4px 18px rgba(0, 0, 0, 0.45)',
+              boxShadow: theme.isDark
+                ? '0 4px 18px rgba(0, 0, 0, 0.45)'
+                : '0 4px 14px rgba(15, 23, 42, 0.08)',
             }}
           >
             {stickyDivider.isToday && (
@@ -1333,8 +1516,7 @@ const SpatialConversationStage = React.memo(
                   width: 5,
                   height: 5,
                   borderRadius: '50%',
-                  background: '#ffffff',
-                  boxShadow: '0 0 8px rgba(255, 255, 255, 0.7)',
+                  background: theme.accent,
                   flexShrink: 0,
                 }}
               />
@@ -1402,16 +1584,42 @@ const SpatialConversationStage = React.memo(
                 style={{
                   padding: '5px 12px',
                   borderRadius: 999,
-                  background: 'rgba(255, 247, 237, 0.06)',
-                  border: '1px solid rgba(255, 247, 237, 0.16)',
-                  color: 'rgba(255, 247, 237, 0.72)',
-                  fontSize: 11,
-                  fontFamily: 'monospace',
+                  background: theme.dividerPillBg,
+                  border: `1px solid ${theme.dividerPillBorder}`,
+                  color: theme.textSecondary,
+                  fontSize: 11.5,
                   cursor: 'pointer',
                 }}
               >
                 ↑ Load earlier messages ({visibleStartIndex} older)
               </button>
+            </div>
+          )}
+
+          {isLoadingMessages && visibleMessages.length === 0 && (
+            <div
+              role="status"
+              aria-label="Loading conversation messages"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: isMobile ? 22 : 26,
+                padding: isMobile ? '12px 4px' : '16px 4px',
+                width: '100%',
+              }}
+            >
+              <div style={{ alignSelf: 'flex-end', width: isMobile ? '72%' : '56%', maxWidth: 340 }}>
+                <div className="iw-shimmer" style={{ width: '100%', height: 42, borderRadius: 18 }} />
+              </div>
+              <div style={{ alignSelf: 'flex-start', width: isMobile ? '92%' : '76%', maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 9 }}>
+                <div className="iw-shimmer" style={{ width: 88, height: 10, borderRadius: 999 }} />
+                <div className="iw-shimmer" style={{ width: '96%', height: 13, borderRadius: 6 }} />
+                <div className="iw-shimmer" style={{ width: '84%', height: 13, borderRadius: 6 }} />
+                <div className="iw-shimmer" style={{ width: '58%', height: 13, borderRadius: 6 }} />
+              </div>
+              <div style={{ alignSelf: 'flex-end', width: isMobile ? '64%' : '46%', maxWidth: 280 }}>
+                <div className="iw-shimmer" style={{ width: '100%', height: 38, borderRadius: 18 }} />
+              </div>
             </div>
           )}
 
@@ -1441,6 +1649,7 @@ const SpatialConversationStage = React.memo(
                     <SpatialDayDivider
                       divider={divider}
                       isMobile={isMobile}
+                      themeMode={themeMode}
                       registerDivider={registerDayDivider}
                     />
                   )}
@@ -1448,6 +1657,7 @@ const SpatialConversationStage = React.memo(
                     msg={msg}
                     turnKey={turnKey}
                     isMobile={isMobile}
+                    themeMode={themeMode}
                     cleanAgentLabel={cleanAgentLabel}
                     isLatestAgentMsg={isLatestAgentMsg}
                     isActiveSearchTurn={isActiveSearchTurn}
@@ -1473,6 +1683,7 @@ const SpatialConversationStage = React.memo(
             <SpatialDayDivider
               divider={todayDivider}
               isMobile={isMobile}
+              themeMode={themeMode}
               registerDivider={registerDayDivider}
             />
           )}
@@ -1519,14 +1730,17 @@ const SpatialConversationStage = React.memo(
 
                 <div
                   style={{
-                    fontSize: isMobile ? 16 : 19,
+                    fontSize: isMobile ? 15 : 15.5,
                     fontWeight: 440,
-                    lineHeight: 1.48,
-                    letterSpacing: '-0.012em',
-                    color: '#ffffff',
+                    lineHeight: 1.58,
+                    letterSpacing: '-0.008em',
+                    color: theme.userBubbleText,
+                    background: theme.userBubbleBg,
+                    border: `1px solid ${theme.userBubbleBorder}`,
+                    borderRadius: '20px 20px 6px 20px',
+                    padding: '10px 16px',
                     wordBreak: 'break-word',
                     overflowWrap: 'anywhere',
-                    textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
                   }}
                 >
                   {cleanSpatialProse(liveTranscript)}
@@ -1656,10 +1870,12 @@ const SpatialConversationStage = React.memo(
                     flexDirection: 'column',
                     gap: 7,
                     padding: '10px 13px',
-                    borderRadius: 12,
-                    background: 'rgba(14, 14, 14, 0.92)',
-                    border: '1px solid rgba(251, 52, 1, 0.28)',
-                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.36)',
+                    borderRadius: 14,
+                    background: theme.isDark ? 'rgba(20, 20, 24, 0.94)' : '#f8f9fb',
+                    border: `1px solid ${theme.isDark ? 'rgba(251, 52, 1, 0.28)' : '#e5e7eb'}`,
+                    boxShadow: theme.isDark
+                      ? '0 8px 24px rgba(0, 0, 0, 0.36)'
+                      : '0 4px 16px rgba(15, 23, 42, 0.05)',
                   }}
                 >
                   {liveProgressRun && liveProgressRun.steps.length > 0 ? (
@@ -1674,10 +1890,10 @@ const SpatialConversationStage = React.memo(
                           lineHeight: 1.4,
                           color:
                             step.status === 'done'
-                              ? 'rgba(255, 247, 237, 0.72)'
+                              ? theme.textSecondary
                               : step.status === 'error'
-                                ? '#fda4af'
-                                : 'rgba(255, 247, 237, 0.96)',
+                                ? '#e11d48'
+                                : theme.textPrimary,
                         }}
                       >
                         {step.status === 'done' ? (
@@ -1721,7 +1937,7 @@ const SpatialConversationStage = React.memo(
                         alignItems: 'center',
                         gap: 9,
                         fontSize: 13.5,
-                        color: '#fff1ec',
+                        color: theme.textPrimary,
                         lineHeight: 1.45,
                       }}
                     >
@@ -1809,15 +2025,14 @@ const SpatialConversationStage = React.memo(
                 </div>
                 <div
                   style={{
-                    fontSize: isMobile ? 16 : 19,
+                    fontSize: isMobile ? 15 : 15.5,
                     fontWeight: 420,
-                    lineHeight: 1.48,
-                    letterSpacing: '-0.012em',
-                    color: '#fff7ed',
+                    lineHeight: 1.62,
+                    letterSpacing: '-0.008em',
+                    color: theme.agentText,
                     wordBreak: 'break-word',
                     overflowWrap: 'anywhere',
                     whiteSpace: 'pre-line',
-                    textShadow: '0 2px 20px rgba(0, 0, 0, 0.45)',
                   }}
                 >
                   <ProgressiveSpelledText
@@ -1892,11 +2107,13 @@ const SpatialConversationStage = React.memo(
         </div>
       </div>
 
-      {/* Floating Return-to-Latest Pill when scrolled up or inspecting an archive DAG window */}
+      {/* Floating Return-to-Latest Pill (appears while scrolling along Y and fades once settled, stays visible on hover or archive window) */}
       {(showScrollToBottom || viewingHistoricalWindow) && isStageActive && (
         <button
           type="button"
           onClick={handleJumpToLatest}
+          onMouseEnter={() => setIsLatestBtnHovered(true)}
+          onMouseLeave={() => setIsLatestBtnHovered(false)}
           title={viewingHistoricalWindow ? 'Return to live conversation' : 'Jump to latest messages'}
           style={{
             position: 'absolute',
@@ -1908,18 +2125,26 @@ const SpatialConversationStage = React.memo(
             gap: 6,
             padding: '6px 13px',
             borderRadius: 999,
-            background: isMobile ? 'rgba(14, 14, 14, 0.96)' : 'rgba(16, 16, 16, 0.9)',
-            border: '1px solid rgba(255, 255, 255, 0.22)',
-            color: '#f5f5f5',
-            fontSize: 11.5,
+            background: theme.composerBg,
+            border: `1px solid ${theme.composerBorder}`,
+            color: theme.textPrimary,
+            fontSize: 12,
             fontWeight: 600,
             letterSpacing: '0.01em',
             cursor: 'pointer',
-            backdropFilter: isMobile ? 'none' : 'blur(14px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
-            boxShadow: isMobile
-              ? '0 6px 18px rgba(0, 0, 0, 0.5)'
-              : '0 10px 28px rgba(0, 0, 0, 0.55)',
+            backdropFilter: isMobile ? 'none' : 'blur(12px)',
+            WebkitBackdropFilter: isMobile ? 'none' : 'blur(12px)',
+            boxShadow: theme.composerShadow,
+            opacity: viewingHistoricalWindow || isScrollOverlayVisible || isLatestBtnHovered ? 1 : 0,
+            transform:
+              viewingHistoricalWindow || isScrollOverlayVisible || isLatestBtnHovered
+                ? 'translateY(0)'
+                : 'translateY(6px)',
+            pointerEvents:
+              viewingHistoricalWindow || isScrollOverlayVisible || isLatestBtnHovered
+                ? 'auto'
+                : 'none',
+            transition: 'opacity 0.24s ease, transform 0.24s ease',
           }}
         >
           <span>↓</span>

@@ -556,6 +556,7 @@ export class OrchestratorService implements OnModuleDestroy {
 
     let pendingConfirmation = input.pendingConfirmation ?? null;
     let pendingOwnerSend: OrchestratorRunOutcome['pendingOwnerSend'] = null;
+    let pendingTrustedRecipient: OrchestratorRunOutcome['pendingTrustedRecipient'] = null;
     let pendingDeposit: OrchestratorRunOutcome['pendingDeposit'] = null;
     let policyId = '';
     let updatedVoicePersona: OrchestratorRunOutcome['updatedVoicePersona'] = null;
@@ -569,6 +570,7 @@ export class OrchestratorService implements OnModuleDestroy {
     for (const r of results) {
       if (r.pendingConfirmation !== undefined) pendingConfirmation = r.pendingConfirmation;
       if (r.pendingOwnerSend) pendingOwnerSend = r.pendingOwnerSend;
+      if (r.pendingTrustedRecipient) pendingTrustedRecipient = r.pendingTrustedRecipient;
       if (r.pendingDeposit) pendingDeposit = r.pendingDeposit;
       if (r.policyId) policyId = r.policyId;
       if (r.updatedVoicePersona) updatedVoicePersona = r.updatedVoicePersona;
@@ -594,7 +596,8 @@ export class OrchestratorService implements OnModuleDestroy {
               .trim() || 'Done.';
 
     const isPasskeyPending =
-      pendingOwnerSend?.mode === 'prepared' && receipts.length === 0;
+      (pendingOwnerSend?.mode === 'prepared' || Boolean(pendingTrustedRecipient)) &&
+      receipts.length === 0;
     const isDeviceZkPending =
       pendingZkIntents.length > 0 && receipts.length === 0;
 
@@ -631,6 +634,7 @@ export class OrchestratorService implements OnModuleDestroy {
       awaitingUserReason: finalStatus === 'awaiting_user' ? brief.spokenBrief : undefined,
       pendingConfirmation,
       pendingOwnerSend,
+      pendingTrustedRecipient,
       pendingIntentIds: pendingIntentIds.length > 0 ? pendingIntentIds : undefined,
       pendingSendTicket,
       pendingChainTasks:
@@ -708,6 +712,7 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingConfirmation,
       pendingZkIntents,
       pendingOwnerSend,
+      ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
       pendingDeposit,
       policyId,
       updatedVoicePersona,

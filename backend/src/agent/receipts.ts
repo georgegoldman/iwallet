@@ -90,13 +90,11 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   const now = new Date().toISOString();
   const args = step.args || {};
 
-  if ((step.tool === 'atomic_ptb_bundle' || step.tool === 'execute_atomic_ptb') && parsed.digest) {
-    const legsSummary: string[] = Array.isArray(parsed.legsSummary)
-      ? parsed.legsSummary.map((s: unknown) => String(s))
-      : Array.isArray(args.legsSummary)
-        ? args.legsSummary.map((s: unknown) => String(s))
-        : [];
-    const legCount = legsSummary.length || (Array.isArray(parsed.legs) ? parsed.legs.length : 1);
+  if (step.tool === 'execute_bulk_transfer' && parsed.digest) {
+    const items: Array<Record<string, any>> = Array.isArray(parsed.items) ? parsed.items : [];
+    const recipientCount = Number(parsed.recipientCount || items.length || 1);
+    const totalFormatted = String(parsed.totalFormatted || 'Bulk Payout');
+    const trustedCount = Number(parsed.trustedCount || 0);
     const cmdCount =
       typeof parsed.ptbCommandCount === 'number' && parsed.ptbCommandCount > 0
         ? parsed.ptbCommandCount
@@ -106,27 +104,39 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         ? parsed.ptbMaxCommands
         : 1024;
     return {
-      type: 'SWAP',
-      title: `Atomic Sui PTB (${legCount} ${legCount === 1 ? 'Action' : 'Actions'}${cmdCount ? ` · ${cmdCount} Move Calls` : ''})`,
-      subtitle:
-        typeof parsed.summary === 'string' && parsed.summary.trim()
-          ? parsed.summary
-          : `Executed ${legCount} actions atomically in 1 Sui PTB`,
+      type: 'TRANSFER',
+      title: `Bulk Payout Receipt — ${totalFormatted} → ${recipientCount} Recipient${recipientCount === 1 ? '' : 's'}`,
+      subtitle: `1 Atomic Sui PTB • Gas-Station Sponsored • Groth16 ZK Verified`,
       status: 'CONFIRMED',
       timestamp: now,
       summarySteps:
-        legsSummary.length > 0
-          ? legsSummary
-          : [`Executed ${legCount} actions atomically via Groth16 ZK proofs in 1 Sui PTB`],
+        items.length > 0
+          ? [
+              ...items.slice(0, 25).map((item, idx) => {
+                const label = item.recipientDomain || item.recipientDisplay || item.shortAddress || 'recipient';
+                const trustTag = item.isTrustedAllowlisted ? ' • Trusted Allowlist' : '';
+                const noteTag = item.note ? ` (${item.note})` : '';
+                return `${idx + 1}. ${item.amountFormatted || `${item.amount} ${item.asset}`} → ${label}${noteTag}${trustTag}`;
+              }),
+              ...(items.length > 25
+                ? [`…and ${items.length - 25} additional recipients settled in the same atomic PTB`]
+                : []),
+            ]
+          : Array.isArray(parsed.legsSummary)
+            ? parsed.legsSummary.map((s: unknown) => String(s))
+            : [`Settled ${recipientCount} transfers atomically in 1 Sui PTB`],
       metrics: [
-        { label: 'Atomic Legs', value: String(legCount) },
+        { label: 'Recipients', value: String(recipientCount) },
+        { label: 'Total Paid', value: totalFormatted },
+        ...(trustedCount > 0
+          ? [{ label: 'Trusted Cap-Exempt', value: `${trustedCount}/${recipientCount} ✓` }]
+          : []),
         ...(cmdCount ? [{ label: 'PTB Commands', value: `${cmdCount} / ${maxCmds.toLocaleString()}` }] : []),
         { label: 'Settlement', value: '1 Atomic Sui PTB ✓' },
-        ...(parsed.dryRunChecked ? [{ label: 'Pre-flight', value: 'Dry-run verified ✓' }] : []),
       ],
       transactions: [
         {
-          label: 'Atomic Sui PTB',
+          label: 'Atomic Bulk Payout Tx',
           digest: String(parsed.digest),
           suiscanUrl:
             typeof parsed.suiscanUrl === 'string'
@@ -134,7 +144,82 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               : `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
         },
       ],
-      objects: [],
+      objects: items.slice(0, 12).map((item) => ({
+        label: `${item.recipientDomain || item.recipientDisplay || item.shortAddress} (${item.amountFormatted || item.asset})`,
+        id: String(item.recipientAddress || ''),
+        suiscanUrl: item.recipientAddress
+          ? `https://suiscan.xyz/testnet/account/${item.recipientAddress}`
+          : undefined,
+      })),
+    };
+  }
+
+  if ((step.tool === 'atomic_ptb_bundle' || step.tool === 'execute_atomic_ptb') && parsed.digest) {
+    const legsSummary: string[] = Array.isArray(parsed.legsSummary)
+      ? parsed.legsSummary.map((s: unknown) => String(s))
+      : Array.isArray(args.legsSummary)
+        ? args.legsSummary.map((s: unknown) => String(s))
+        : [];
+    const rawLegs: Array<Record<string, any>> = Array.isArray(parsed.legs)
+      ? parsed.legs
+      : Array.isArray(args.legs)
+        ? (args.legs as Array<Record<string, any>>)
+        : [];
+    const allTransferLegs =
+      rawLegs.length > 0 && rawLegs.every((l) => l && l.kind === 'transfer');
+    const isBulkTransfer = Boolean(parsed.isBulk || args.isBulkTransfer || (allTransferLegs && rawLegs.length >= 2));
+    const legCount = legsSummary.length || rawLegs.length || 1;
+    const cmdCount =
+      typeof parsed.ptbCommandCount === 'number' && parsed.ptbCommandCount > 0
+        ? parsed.ptbCommandCount
+        : null;
+    const maxCmds =
+      typeof parsed.ptbMaxCommands === 'number' && parsed.ptbMaxCommands > 0
+        ? parsed.ptbMaxCommands
+        : 1024;
+    return {
+      type: isBulkTransfer ? 'TRANSFER' : 'SWAP',
+      title: isBulkTransfer
+        ? `Bulk Payout Receipt (${legCount} Recipients${cmdCount ? ` · ${cmdCount} Move Calls` : ''})`
+        : `Atomic Sui PTB (${legCount} ${legCount === 1 ? 'Action' : 'Actions'}${cmdCount ? ` · ${cmdCount} Move Calls` : ''})`,
+      subtitle:
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary
+          : isBulkTransfer
+            ? `Settled ${legCount} transfers atomically in 1 Sui PTB`
+            : `Executed ${legCount} actions atomically in 1 Sui PTB`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps:
+        legsSummary.length > 0
+          ? legsSummary
+          : [`Executed ${legCount} actions atomically via Groth16 ZK proofs in 1 Sui PTB`],
+      metrics: [
+        { label: isBulkTransfer ? 'Recipients' : 'Atomic Legs', value: String(legCount) },
+        ...(cmdCount ? [{ label: 'PTB Commands', value: `${cmdCount} / ${maxCmds.toLocaleString()}` }] : []),
+        { label: 'Settlement', value: '1 Atomic Sui PTB ✓' },
+        ...(parsed.dryRunChecked ? [{ label: 'Pre-flight', value: 'Dry-run verified ✓' }] : []),
+      ],
+      transactions: [
+        {
+          label: isBulkTransfer ? 'Atomic Bulk Payout Tx' : 'Atomic Sui PTB',
+          digest: String(parsed.digest),
+          suiscanUrl:
+            typeof parsed.suiscanUrl === 'string'
+              ? parsed.suiscanUrl
+              : `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+        },
+      ],
+      objects: isBulkTransfer
+        ? rawLegs
+            .filter((l) => typeof l.recipientAddress === 'string' && l.recipientAddress.startsWith('0x'))
+            .slice(0, 12)
+            .map((l) => ({
+              label: String(l.recipientSuinsName || `${String(l.recipientAddress).slice(0, 6)}…${String(l.recipientAddress).slice(-4)}`),
+              id: String(l.recipientAddress),
+              suiscanUrl: `https://suiscan.xyz/testnet/account/${l.recipientAddress}`,
+            }))
+        : [],
     };
   }
 

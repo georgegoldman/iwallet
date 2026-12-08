@@ -6,7 +6,7 @@ const PREMATURE_COMPLETION_SENTENCE_RE =
   /\b(?:(?:that|the|your)\s+[^.!?]{0,48}?\b(?:swap|transfer|order|transaction|trade|launch|mint|buy|sell)\b[^.!?]{0,48}?\b(?:is\s+(?:now\s+|fully\s+)?(?:complete|completed|done|finished|confirmed)|has\s+(?:gone\s+through|been\s+(?:completed|confirmed|executed|placed|sent|swapped))|went\s+through)|(?:you(?:'ve|\s+have)|i(?:'ve|\s+have))\s+(?:successfully\s+)?(?:swapped|sent|transferred|placed|executed|completed|bought|sold|minted|launched)\b|successfully\s+(?:swapped|sent|transferred|placed|executed|completed|bought|sold|minted|launched)|all\s+(?:done|set)\s*(?:!|\.|,|$)|(?:is|are)\s+(?:now\s+|fully\s+)?(?:complete|completed|finished)\s*(?:now)?\s*(?:!|\.|,|$))/i;
 
 const INTERNAL_ARCHITECTURE_WORD_RE =
-  /\b(?:(?:specialist|wallet|market(?:\s+analyst)?|deepbook|identity|launchpad|nft|memory|policy|execution|prediction|voice)\s+)?(?:agents?|orchestrators?|specialists?|workers?)\b/gi;
+  /\b(?:(?:specialist|wallet|payroll|bulk\s+payout|market(?:\s+analyst)?|deepbook|identity|launchpad|nft|memory|policy|execution|prediction|voice)\s+)?(?:agents?|orchestrators?|specialists?|workers?)\b/gi;
 
 const INTERNAL_TOOL_CALL_PHRASE_RE =
   /\b(?:(?:executing|calling|running|invoking|using|via)\s+(?:the\s+)?)?(?:execute[_ ]?iwallet[_ ]?action|delegate[_ ]?market[_ ]?research|user[_ ]?decision|check[_ ]?task[_ ]?status|task[_ ]?status|navigate[_ ]?history[_ ]?panel|launch[_ ]?nft[_ ]?collection|browse[_ ]?nft[_ ]?art[_ ]?styles|mint[_ ]?nft)(?:\s+(?:function|tool))?\b/gi;
@@ -81,6 +81,15 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   }
   if (cap === 'passkey_direct_send' || cap === 'prepare_passkey_direct_send') {
     return "I'm preparing your Passkey direct transfer now.";
+  }
+  if (cap === 'manage_bulk_payout_list') {
+    return "I'm updating and verifying your bulk payout list right now.";
+  }
+  if (cap === 'execute_bulk_transfer') {
+    return "I'm verifying all recipients and preparing your atomic bulk payout now.";
+  }
+  if (cap === 'prepare_passkey_bulk_transfer') {
+    return "I'm preparing your Passkey atomic bulk payout right now.";
   }
   if (cap === 'swap' || cap === 'deepbook_swap' || cap === 'swap_on_deepbook' || cap === 'swap_coin') {
     return "I'm finding the best swap route on Sui right now.";
@@ -235,6 +244,20 @@ export function formatToolProgressLabel(
     }
     case 'prepare_passkey_direct_send':
       return "I'm preparing your Passkey direct transfer now.";
+    case 'manage_bulk_payout_list':
+      return "I'm verifying the recipients and updating your bulk payout list.";
+    case 'execute_bulk_transfer': {
+      const count = Array.isArray(args?.items)
+        ? args.items.length
+        : Array.isArray(args?.splitRecipients)
+          ? args.splitRecipients.length
+          : 0;
+      return count > 0
+        ? `I'm verifying all ${count} recipients and preparing your atomic bulk payout.`
+        : "I'm verifying every recipient on your payout list and preparing one atomic transaction.";
+    }
+    case 'prepare_passkey_bulk_transfer':
+      return "I'm preparing your single atomic Passkey bulk payout transaction.";
     case 'resolve_transfer_recipient':
     case 'resolve_suins_name':
     case 'find_platform_names':

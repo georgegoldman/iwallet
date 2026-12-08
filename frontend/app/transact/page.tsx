@@ -2,6 +2,7 @@
 
 import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import ThemeBootScreen from '../components/ThemeBootScreen';
 
 export default function TransactRedirectPage() {
   const router = useRouter();
@@ -11,15 +12,5 @@ export default function TransactRedirectPage() {
     router.replace(`/${hash}`);
   }, [router]);
 
-  return (
-    <div
-      style={{
-        minHeight: '100dvh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#0a0a0a',
-      }}
-    />
-  );
+  return <ThemeBootScreen />;
 }

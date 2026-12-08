@@ -4,7 +4,9 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import IWalletLogo from './IWalletLogo';
+import ThemeBootScreen from './ThemeBootScreen';
 import LiquidCurveNav from '../doc/LiquidCurveNav';
+import { useStudioTheme } from '../providers';
 import {
   getStoredGoogleSession,
   startGoogleOAuthRedirect,
@@ -13,6 +15,7 @@ import {
 
 export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
   const router = useRouter();
+  const { theme } = useStudioTheme();
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -38,17 +41,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
   };
 
   if (checkingAuth) {
-    return (
-      <div
-        style={{
-          minHeight: '100dvh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: '#0a0a0a',
-        }}
-      />
-    );
+    return <ThemeBootScreen variant="auth" />;
   }
 
   const isSignup = mode === 'signup';
@@ -63,8 +56,9 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        color: '#f5f5f5',
-        backgroundColor: '#0a0a0a',
+        color: theme.textPrimary,
+        backgroundColor: theme.canvasBg,
+        transition: 'background-color 0.2s ease, color 0.2s ease',
       }}
     >
       <style>{`
@@ -73,48 +67,49 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           100% { transform: rotate(360deg); }
         }
         .iw-google-cta {
-          background: var(--iw-p50, #ffefe9);
-          border: 1px solid rgba(255, 239, 233, 0.14);
-          color: #111111;
+          background: ${theme.isDark ? 'var(--iw-p50, #ffefe9)' : '#111827'};
+          border: 1px solid ${theme.isDark ? 'rgba(255, 239, 233, 0.14)' : '#111827'};
+          color: ${theme.isDark ? '#111111' : '#ffffff'};
         }
         .iw-google-cta:hover:not(:disabled) {
-          background: var(--iw-p75, #ffd6c7);
-          border-color: var(--iw-p100, #ffa88c);
+          background: ${theme.isDark ? 'var(--iw-p75, #ffd6c7)' : '#1f2937'};
+          border-color: ${theme.isDark ? 'var(--iw-p100, #ffa88c)' : '#1f2937'};
         }
         .iw-google-cta:active:not(:disabled) {
-          background: var(--iw-p100, #ffa88c);
-          border-color: var(--iw-p200, #ff6d42);
+          background: ${theme.isDark ? 'var(--iw-p100, #ffa88c)' : '#030712'};
+          border-color: ${theme.isDark ? 'var(--iw-p200, #ff6d42)' : '#030712'};
         }
         .iw-google-cta:disabled {
-          background: var(--iw-p75, #ffd6c7);
-          border-color: transparent;
-          color: #3a1207;
+          opacity: 0.7;
         }
       `}</style>
-      {/* Signature subtle monochrome grain + radial studio glow matching Home & Docs */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: 'fixed',
-          inset: 0,
-          pointerEvents: 'none',
-          opacity: 0.04,
-          backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.7) 0.55px, transparent 0.55px)',
-          backgroundSize: '3px 3px',
-          zIndex: 1,
-        }}
-      />
-      <div
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          inset: 0,
-          background:
-            'radial-gradient(ellipse 68% 50% at 50% 34%, rgba(255, 255, 255, 0.04) 0%, rgba(16, 16, 16, 0.38) 55%, #0a0a0a 100%)',
-          pointerEvents: 'none',
-          zIndex: 0,
-        }}
-      />
+      {theme.isDark && (
+        <>
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              pointerEvents: 'none',
+              opacity: 0.04,
+              backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.7) 0.55px, transparent 0.55px)',
+              backgroundSize: '3px 3px',
+              zIndex: 1,
+            }}
+          />
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background:
+                'radial-gradient(ellipse 68% 50% at 50% 34%, rgba(255, 255, 255, 0.04) 0%, rgba(16, 16, 16, 0.38) 55%, #0b0b0d 100%)',
+              pointerEvents: 'none',
+              zIndex: 0,
+            }}
+          />
+        </>
+      )}
 
       {/* Consistent Right-Edge Liquid Curve Navigation */}
       <LiquidCurveNav />
@@ -125,7 +120,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           width: '100%',
           maxWidth: 1060,
           margin: '0 auto',
-          padding: '20px 68px 0 24px',
+          padding: 'calc(16px + env(safe-area-inset-top, 0px)) 64px 0 20px',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
@@ -143,13 +138,13 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
             gap: 10,
             minHeight: 36,
             textDecoration: 'none',
-            color: '#f5f5f5',
+            color: theme.textPrimary,
             fontSize: 13,
-            fontWeight: 500,
+            fontWeight: 600,
             letterSpacing: '-0.01em',
           }}
         >
-          <span style={{ color: '#7c7c7c' }}>←</span>
+          <span style={{ color: theme.textMuted }}>←</span>
           <IWalletLogo variant="mark" size={14} />
           <span>iWallet</span>
         </Link>
@@ -171,11 +166,11 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           style={{
             width: '100%',
             maxWidth: 420,
-            background: '#0e0e0e',
-            border: '1px solid #1f1f1f',
-            borderRadius: 4,
+            background: theme.composerBg,
+            border: `1px solid ${theme.composerBorder}`,
+            borderRadius: 20,
             padding: 'clamp(30px, 6vw, 42px) clamp(24px, 5vw, 36px)',
-            boxShadow: '0 32px 96px rgba(0, 0, 0, 0.72)',
+            boxShadow: theme.composerShadow,
             display: 'flex',
             flexDirection: 'column',
             gap: 24,
@@ -185,10 +180,10 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
             <span
               style={{
                 fontSize: 10.5,
-                fontWeight: 500,
+                fontWeight: 600,
                 letterSpacing: '0.12em',
                 textTransform: 'uppercase',
-                color: '#666666',
+                color: theme.textMuted,
               }}
             >
               {isSignup ? 'Sui Testnet · Onboarding' : 'Sui Testnet · Access'}
@@ -200,7 +195,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 fontSize: 'clamp(28px, 6vw, 34px)',
                 fontWeight: 400,
                 letterSpacing: '-0.02em',
-                color: '#f5f5f5',
+                color: theme.textPrimary,
                 lineHeight: 1.18,
               }}
             >
@@ -211,7 +206,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 margin: 0,
                 fontSize: 13.5,
                 lineHeight: 1.6,
-                color: '#8f8f8f',
+                color: theme.textSecondary,
               }}
             >
               {isSignup
@@ -223,12 +218,12 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
           {errorMsg && (
             <div
               style={{
-                background: 'rgba(244, 63, 94, 0.1)',
-                border: '1px solid rgba(244, 63, 94, 0.35)',
-                borderRadius: 2,
+                background: theme.isDark ? 'rgba(244, 63, 94, 0.1)' : '#fff1f2',
+                border: theme.isDark ? '1px solid rgba(244, 63, 94, 0.35)' : '1px solid #fecdd3',
+                borderRadius: 10,
                 padding: '10px 12px',
                 fontSize: 12.5,
-                color: '#fda4af',
+                color: theme.isDark ? '#fda4af' : '#be123c',
                 lineHeight: 1.5,
               }}
             >
@@ -250,7 +245,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 justifyContent: 'center',
                 gap: 11,
                 padding: '13px 18px',
-                borderRadius: 2,
+                borderRadius: 12,
                 fontSize: 13.5,
                 fontWeight: 600,
                 letterSpacing: '-0.01em',
@@ -313,10 +308,10 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                 justifyContent: 'center',
                 gap: 10,
                 padding: '12px 18px',
-                borderRadius: 2,
-                background: '#141414',
-                border: '1px solid #242424',
-                color: '#666666',
+                borderRadius: 12,
+                background: theme.sidebarBg,
+                border: `1px solid ${theme.composerBorder}`,
+                color: theme.textMuted,
                 fontSize: 13,
                 fontWeight: 500,
                 cursor: 'not-allowed',
@@ -331,10 +326,10 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
                   fontSize: 9.5,
                   fontWeight: 600,
                   padding: '2px 6px',
-                  borderRadius: 2,
-                  background: '#1b1b1b',
-                  border: '1px solid #2c2c2c',
-                  color: '#888888',
+                  borderRadius: 6,
+                  background: theme.sidebarHoverBg,
+                  border: `1px solid ${theme.composerBorder}`,
+                  color: theme.textMuted,
                   letterSpacing: '0.08em',
                   textTransform: 'uppercase',
                 }}
@@ -346,13 +341,13 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
 
           <div
             style={{
-              borderTop: '1px solid #1a1a1a',
+              borderTop: `1px solid ${theme.dividerLine}`,
               paddingTop: 16,
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               fontSize: 12.5,
-              color: '#7c7c7c',
+              color: theme.textSecondary,
             }}
           >
             <span>{isSignup ? 'Already have an account?' : "Don't have an account?"}</span>
@@ -384,7 +379,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
       >
         <div
           style={{
-            borderTop: '1px solid #1a1a1a',
+            borderTop: `1px solid ${theme.dividerLine}`,
             paddingTop: 16,
             display: 'flex',
             justifyContent: 'space-between',
@@ -392,7 +387,7 @@ export default function AuthPortalView({ mode }: { mode: AuthFlowIntent }) {
             fontSize: 10.5,
             letterSpacing: '0.08em',
             textTransform: 'uppercase',
-            color: '#4f4f4f',
+            color: theme.textMuted,
           }}
         >
           <span>iWallet · Autonomous Sui Finance</span>

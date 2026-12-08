@@ -33,14 +33,17 @@ import {
   getLatestPolicyFromDb,
   getNftCollectionByIdOrName,
   listNftCollectionsFromDb,
+  listVaultTransactionsFromDb,
   type NftCollectionRecord,
 } from '../db.js';
 import {
   appendChatTurnToUserRecordInDb,
+  getBulkPayoutDraftFromDb,
   getRecentChatHistoryFromDb,
   getScopedPendingConfirmationFromDb,
   getUserAgentVoiceIdentity,
   getUserVoicePersonaFromDb,
+  recordRecentChatTurnsInRam,
   saveScopedPendingConfirmationToDb,
 } from '../user_data.js';
 import { type UserVoicePersona } from '../live-voice/voice-persona.js';
@@ -115,6 +118,7 @@ import {
 } from './context-window.js';
 import {
   buildReceiptFromStep,
+  sanitizeForSpeech,
   truncateHexAddressesInText,
   type ExecutionReceipt,
   type ToolExecutionStep,
@@ -164,6 +168,7 @@ export class TurnCancelledError extends Error {
 const AUTONOMOUS_CANCEL_WINDOW_TOOLS = new Set([
   'send_asset',
   'transfer_coin',
+  'execute_bulk_transfer',
   'swap_on_deepbook',
   'execute_spot_swap',
   'swap_coin',
@@ -209,6 +214,16 @@ function formatCancelWindowLabel(
     const asset = String(toolArgs?.asset || 'SUI').toUpperCase();
     const to = String(toolArgs?.recipientAddress || 'recipient');
     return `Sending ${amt}${asset} to ${to} in ${secs}s — say "stop" to cancel`;
+  }
+  if (toolName === 'execute_bulk_transfer') {
+    const count = Array.isArray(toolArgs?.items)
+      ? toolArgs.items.length
+      : Array.isArray(toolArgs?.splitRecipients)
+        ? toolArgs.splitRecipients.length
+        : 0;
+    return count > 0
+      ? `Sending bulk payout to ${count} recipients in ${secs}s — say "stop" to cancel`
+      : `Executing your bulk payout list in ${secs}s — say "stop" to cancel`;
   }
   if (toolName === 'swap_on_deepbook' || toolName === 'swap_coin') {
     const amt = toolArgs?.amount ? `${toolArgs.amount} ` : '';
@@ -873,6 +888,7 @@ export interface AgentTurnResult {
   } | null;
   pendingConfirmation?: PendingConfirmationState | null;
   pendingOwnerSend?: PendingOwnerSendPayload | null;
+  pendingTrustedRecipient?: Record<string, any> | null;
   pendingZkIntents?: Array<Record<string, any>>;
   updatedVoicePersona?: Record<string, any> | null;
   historyPanel?: Record<string, any> | null;
@@ -883,6 +899,7 @@ export interface AgentTurnResult {
 const BALANCE_MUTATING_TOOLS = new Set([
   'send_asset',
   'transfer_coin',
+  'execute_bulk_transfer',
   'swap_on_deepbook',
   'execute_spot_swap',
   'swap_coin',
@@ -1085,6 +1102,9 @@ export class AgentService {
   }> {
     const connectedUserAddr = user.address;
     const connectedGmail = user.gmail;
+    if (this.mcp instanceof McpService) {
+      this.mcp.prewarmForUser(user);
+    }
     const userIWallet = await findIWalletAgentStrict(
       connectedUserAddr || user.agentId || connectedGmail
     ).catch(() => null);
@@ -1092,13 +1112,45 @@ export class AgentService {
     const lookupAddr =
       connectedUserAddr || userIWallet?.owner_address || userIWallet?.identity_id || undefined;
     const lookupGmail = connectedGmail || userIWallet?.authorized_gmail || undefined;
-    const [voiceIdentity, voicePersona, recentHistory] = await Promise.all([
+    const identityId = userIWallet?.identity_id || user.agentId || null;
+    const [
+      voiceIdentity,
+      voicePersona,
+      recentHistory,
+      recalledMemory,
+      recentTxsRes,
+      ownedCollections,
+      activeBulkDraft,
+    ] = await Promise.all([
       getUserAgentVoiceIdentity(
         userIWallet?.identity_id || connectedUserAddr || undefined,
         lookupGmail
       ).catch(() => ({ callName: '', pronunciation: '' })),
       getUserVoicePersonaFromDb(lookupAddr, lookupGmail),
       getRecentChatHistoryFromDb(lookupAddr, lookupGmail, 16).catch(() => []),
+      this.memory
+        ? (this.memory.recallStartup
+            ? this.memory.recallStartup(user)
+            : this.memory.recallForTurn(user, 'user contacts preferences rules')
+          ).catch(() => ({ promptBlock: '' }))
+        : Promise.resolve({ promptBlock: '' }),
+      !isTestRunnerProcess() && (identityId || lookupAddr || lookupGmail)
+        ? listVaultTransactionsFromDb({
+            identityId: identityId || undefined,
+            userAddress: lookupAddr,
+            userGmail: lookupGmail,
+            limit: 8,
+          }).catch(() => ({ transactions: [], source: 'vault_transactions' as const }))
+        : Promise.resolve({ transactions: [], source: 'vault_transactions' as const }),
+      !isTestRunnerProcess() && identityId
+        ? listNftCollectionsFromDb({ creatorIdentityId: identityId, limit: 8 }).catch(() => [])
+        : Promise.resolve([] as NftCollectionRecord[]),
+      !isTestRunnerProcess()
+        ? getBulkPayoutDraftFromDb<{ title?: string; items?: Array<{ recipientDisplay?: string; recipientDomain?: string | null; amountFormatted?: string }> }>({
+            userAddress: lookupAddr,
+            gmail: lookupGmail,
+          }).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const labelFromSuins = userIWallet?.suins_name ? userIWallet.suins_name.split('.')[0] : '';
     const callName = voiceIdentity.callName || labelFromSuins || 'iWallet Voice';
@@ -1106,13 +1158,51 @@ export class AgentService {
     const suinsName =
       userIWallet?.suins_name ||
       (callName !== 'iWallet Voice' ? `${callName.toLowerCase()}.${parentDom}` : null);
-    const identityId = userIWallet?.identity_id || user.agentId || null;
-    const recalledMemory = this.memory
-      ? await (this.memory.recallStartup
-          ? this.memory.recallStartup(user)
-          : this.memory.recallForTurn(user, 'user contacts preferences rules')
-        ).catch(() => ({ promptBlock: '' }))
-      : { promptBlock: '' };
+
+    // Build compact, durable per-account shared memory block (recent on-chain actions,
+    // owned NFT collections, and any active bulk payout draft) so Gemini Live knows what
+    // the user has done before across text, voice, and server restarts.
+    const accountLines: string[] = [];
+    if (ownedCollections.length > 0) {
+      const collList = ownedCollections
+        .slice(0, 6)
+        .map(
+          (c) =>
+            `"${c.name}" (${c.symbol}, ${c.minted_count || 0} minted${c.max_supply > 0 ? `/${c.max_supply}` : ''})`
+        )
+        .join('; ');
+      accountLines.push(`Owned NFT collections: ${collList}`);
+    }
+    const recentTxs = Array.isArray(recentTxsRes?.transactions) ? recentTxsRes.transactions : [];
+    if (recentTxs.length > 0) {
+      const txList = recentTxs
+        .slice(0, 6)
+        .map((t) => {
+          const cleanSummary = sanitizeForSpeech(t.summary || `${t.action} ${t.amount_formatted || ''}`)
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 90);
+          return cleanSummary;
+        })
+        .filter(Boolean)
+        .join(' | ');
+      if (txList) {
+        accountLines.push(`Recent account activity: ${txList}`);
+      }
+    }
+    if (activeBulkDraft?.items && activeBulkDraft.items.length > 0) {
+      const draftPreview = activeBulkDraft.items
+        .slice(0, 4)
+        .map((it) => `${it.recipientDomain || it.recipientDisplay}: ${it.amountFormatted}`)
+        .join(', ');
+      accountLines.push(
+        `Active bulk payout draft (${activeBulkDraft.items.length} recipients): ${draftPreview}`
+      );
+    }
+    const accountMemoryBlock =
+      accountLines.length > 0
+        ? `<account_memory>\n${accountLines.join('\n')}\n</account_memory>`
+        : '';
 
     const cleanHistory = recentHistory.map(({ role, content }) => ({ role, content }));
     if (this.memory?.syncAndDistillChatHistory && cleanHistory.length >= 4) {
@@ -1124,6 +1214,7 @@ export class AgentService {
       pronunciation,
       suinsName,
       voicePersona,
+      accountMemoryBlock,
       memoryPromptBlock: recalledMemory.promptBlock || '',
       recentHistory: cleanHistory.slice(-8),
       sharedMemory,
@@ -1171,6 +1262,18 @@ export class AgentService {
     const clientOwned = params.persistence === 'client-owned';
     const turnId = params.turnId?.trim();
     try {
+      // Always keep the per-account RAM recent-turns cache warm for Gemini Live / text handoff,
+      // even when the browser owns persistent local DAG storage (`client-owned`).
+      if (!isTestRunnerProcess() && (userText.trim() || agentText.trim())) {
+        recordRecentChatTurnsInRam({
+          userAddress: ctx.suiAddress,
+          gmail: ctx.user.gmail,
+          turns: [
+            ...(userText.trim() ? [{ role: 'user' as const, content: userText.trim() }] : []),
+            ...(agentText.trim() ? [{ role: 'assistant' as const, content: agentText.trim() }] : []),
+          ],
+        });
+      }
       // Never let unit tests write synthetic turns into the real Supabase `user_records` row, and never
       // let the server ALSO write a turn the live browser session already owns (that was the duplicate bubble).
       if (!clientOwned && !isTestRunnerProcess()) {
@@ -1326,6 +1429,7 @@ export class AgentService {
     pendingConfirmation: PendingConfirmationState | null;
     activeHistoryContext: ActiveHistoryContextPayload | null | undefined;
     selectedNftArtwork?: SelectedNftArtworkPayload | null;
+    activeBulkPayoutDraft?: Record<string, any> | null;
     sharedMemory?: ImmutableSharedMemoryState | null;
   }): Promise<string> {
     const { ctx, userInput, domains, recalledFacts, memoryPromptBlock } = params;
@@ -1336,10 +1440,14 @@ export class AgentService {
       domains.size === 0 ||
       domains.has('wallet_balance') ||
       domains.has('transfer') ||
+      domains.has('bulk_transfer') ||
       domains.has('history') ||
       domains.has('launchpad_curve');
 
-    const [userIWallet, latestToken] = await Promise.all([
+    const initialLookupAddr = connectedUserAddr || ctx.vaultId || undefined;
+    const initialLookupGmail = connectedGmail || undefined;
+
+    const [userIWallet, latestToken, voiceIdentity, userVoicePersona] = await Promise.all([
       needsVaultContext
         ? findIWalletAgentStrict(connectedUserAddr || ctx.vaultId || connectedGmail, undefined, {
             requireSpendCredentials: false,
@@ -1348,22 +1456,16 @@ export class AgentService {
       domains.has('launchpad_curve') && connectedUserAddr
         ? getLatestLaunchedToken(undefined, connectedUserAddr).catch(() => null)
         : Promise.resolve(null),
+      needsVaultContext
+        ? getUserAgentVoiceIdentity(initialLookupAddr, initialLookupGmail).catch(() => ({
+            callName: '',
+            pronunciation: '',
+          }))
+        : Promise.resolve({ callName: '', pronunciation: '' }),
+      getUserVoicePersonaFromDb(initialLookupAddr, initialLookupGmail),
     ]);
 
     const custodyMode = userIWallet ? getAgentCustodyMode(userIWallet) : 'user-machine';
-    const lookupAddr =
-      connectedUserAddr || userIWallet?.owner_address || userIWallet?.identity_id || undefined;
-    const lookupGmail = connectedGmail || userIWallet?.authorized_gmail || undefined;
-
-    const [voiceIdentity, userVoicePersona] = await Promise.all([
-      needsVaultContext
-        ? getUserAgentVoiceIdentity(
-            userIWallet?.identity_id || connectedUserAddr || undefined,
-            lookupGmail
-          ).catch(() => ({ callName: '', pronunciation: '' }))
-        : Promise.resolve({ callName: '', pronunciation: '' }),
-      getUserVoicePersonaFromDb(lookupAddr, lookupGmail),
-    ]);
 
     const labelFromSuins = userIWallet?.suins_name ? userIWallet.suins_name.split('.')[0] : '';
     const agentCallName = voiceIdentity.callName || labelFromSuins || '';
@@ -1386,6 +1488,7 @@ export class AgentService {
       pendingConfirmation: params.pendingConfirmation,
       activeHistoryContext: params.activeHistoryContext,
       selectedNftArtwork: params.selectedNftArtwork,
+      activeBulkPayoutDraft: params.activeBulkPayoutDraft,
       sharedMemory: params.sharedMemory,
     });
   }
@@ -1414,6 +1517,7 @@ export class AgentService {
 
     let blockedUnregisteredSubdomain = false;
     let pendingOwnerSend: PendingOwnerSendPayload | null = null;
+    let pendingTrustedRecipient: Record<string, any> | null = null;
     for (const s of steps) {
       const unwrapped = unwrapUserActionableToolError(s);
       if (!unwrapped.handled) continue;
@@ -1547,6 +1651,12 @@ export class AgentService {
             ...parsed.pendingOwnerSend,
           };
         }
+        if (
+          parsed?.status === 'REQUIRES_PASSKEY_TRUSTED_RECIPIENT' &&
+          parsed?.pendingTrustedRecipient
+        ) {
+          pendingTrustedRecipient = { ...parsed.pendingTrustedRecipient };
+        }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
           pendingZkIntents.push(parsed.pendingZkIntent);
         }
@@ -1591,7 +1701,13 @@ export class AgentService {
         pendingOwnerSend.shortAddress ||
         pendingOwnerSend.recipientDisplay ||
         'your recipient';
-      reply = `I've got your transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel} ready — tap "Authorize with Passkey" on screen to send it.`;
+      const isBulkSend = Boolean((pendingOwnerSend as any).isBulk);
+      const bulkCount = Number(
+        (pendingOwnerSend as any).recipientCount || (pendingOwnerSend as any).bulkRecipients?.length || 0
+      );
+      reply = isBulkSend
+        ? `I've got your bulk payout of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${bulkCount} recipients ready — tap "Authorize with Passkey" on screen to send them all in 1 atomic transaction.`
+        : `I've got your transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel} ready — tap "Authorize with Passkey" on screen to send it.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -1651,6 +1767,7 @@ export class AgentService {
     const needsPolicyLookup =
       pendingZkIntents.length > 0 ||
       Boolean(pendingOwnerSend) ||
+      Boolean(pendingTrustedRecipient) ||
       steps.some(
         (s) =>
           BALANCE_MUTATING_TOOLS.has(s.tool) ||
@@ -1677,6 +1794,7 @@ export class AgentService {
       pendingDeposit,
       pendingConfirmation,
       ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
+      ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
       pendingZkIntents,
       updatedVoicePersona,
       ...(historyPanel ? { historyPanel } : {}),
@@ -3064,6 +3182,9 @@ export class AgentService {
     }
 
     return runWithExecutionContext(ctx, async () => {
+      if (this.mcp instanceof McpService && !isTestRunnerProcess()) {
+        this.mcp.prewarmForUser(ctx.user);
+      }
       const hasClientHistory = Array.isArray(options?.history) && options.history.length > 0;
       const activeHistoryCtx = options?.activeHistoryContext;
       const preliminaryDomains = classifyTurnDomains(userInput, hasClientHistory ? options!.history : undefined, {
@@ -3079,13 +3200,19 @@ export class AgentService {
         promptBlock: '',
       };
 
-      const [serverPending, fetchedHistory, preloadedMemory] = await Promise.all([
+      const [serverPending, fetchedHistory, preloadedMemory, activeBulkPayoutDraft] = await Promise.all([
         this.readScopedPendingConfirmation(ctx),
         !hasClientHistory && this.memory
           ? getRecentChatHistoryFromDb(ctx.suiAddress, ctx.user.gmail, 36).catch(() => [])
           : Promise.resolve(hasClientHistory ? options!.history! : []),
         shouldPreloadMemory
           ? this.memory!.recallForTurn(ctx.user, userInput).catch(() => emptyMemory)
+          : Promise.resolve(null),
+        !isTestRunnerProcess()
+          ? getBulkPayoutDraftFromDb({
+              userAddress: ctx.suiAddress,
+              gmail: ctx.user.gmail,
+            }).catch(() => null)
           : Promise.resolve(null),
       ]);
 
@@ -3227,6 +3354,11 @@ export class AgentService {
       const domains = classifyTurnDomains(userInput, rawHistory, {
         hasPendingConfirmation: Boolean(activePending?.domain),
         hasActiveHistoryPanel: Boolean(activeHistoryCtx?.rows?.length),
+        hasActiveBulkPayoutDraft: Boolean(
+          activeBulkPayoutDraft &&
+            Array.isArray((activeBulkPayoutDraft as any).items) &&
+            (activeBulkPayoutDraft as any).items.length > 0
+        ),
       });
 
       const needsMemoryRecall = Boolean(this.memory) && shouldRecallMemoryForTurn(userInput, domains);
@@ -3262,6 +3394,7 @@ export class AgentService {
         pendingConfirmation: activePending,
         activeHistoryContext: activeHistoryCtx,
         selectedNftArtwork: options?.selectedNftArtwork ?? null,
+        activeBulkPayoutDraft,
         sharedMemory: options?.sharedMemory,
       });
 
@@ -3799,6 +3932,86 @@ export class AgentService {
 
       return finalized;
     });
+  }
+
+  /**
+   * Generates a crisp 2-6 word sidebar title for a conversation thread (Gemini/Claude/ChatGPT style).
+   * Strictly bounded by a 2.5s timeout with clean deterministic fallback so it never slows down UI.
+   */
+  async generateConversationTitle(
+    firstUserMessage: string,
+    firstAgentReply?: string
+  ): Promise<string> {
+    const cleanUser = String(firstUserMessage || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    if (!cleanUser) return 'New Chat';
+
+    const cleanReply = String(firstAgentReply || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220);
+
+    const fallback = cleanUser
+      .replace(
+        /^(?:hey|hi|hello|yo|ok|okay|please|can\s+you|could\s+you|would\s+you|i\s+want\s+to|i\s+need\s+to|help\s+me)\s+/i,
+        ''
+      )
+      .replace(/[.?!]+$/g, '')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 6)
+      .join(' ')
+      .slice(0, 52);
+
+    const fallbackTitle = fallback
+      ? fallback.charAt(0).toUpperCase() + fallback.slice(1)
+      : 'New Chat';
+
+    const apiKey = (process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
+    if (!apiKey || isTestRunnerProcess()) {
+      return fallbackTitle;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2600);
+      timer.unref?.();
+      try {
+        const res = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            temperature: 0.2,
+            max_tokens: 18,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Write a concise 2 to 5 word title for this wallet/AI conversation. Return ONLY the plain title with Title Case, no quotes, no emojis, no trailing period, no markdown.',
+              },
+              {
+                role: 'user',
+                content: cleanReply
+                  ? `User: ${cleanUser}\nAssistant: ${cleanReply}`
+                  : `User: ${cleanUser}`,
+              },
+            ],
+          },
+          { signal: controller.signal }
+        );
+        const raw = String(res.choices?.[0]?.message?.content || '')
+          .replace(/^["'`#\s*-]+|["'`.\s]+$/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 56);
+        return raw.length >= 2 ? raw : fallbackTitle;
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return fallbackTitle;
+    }
   }
 
   /**

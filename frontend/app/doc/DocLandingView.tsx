@@ -1067,7 +1067,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             padding-right: 18px;
           }
           .doc-topbar {
-            padding-top: 14px;
+            padding-top: calc(14px + env(safe-area-inset-top, 0px));
             padding-bottom: 14px;
           }
           .doc-sticky-nav {
@@ -1082,7 +1082,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             gap: 22px;
             margin-top: 0;
             padding-top: 72px;
-            padding-bottom: 40px;
+            padding-bottom: 28px;
           }
           .doc-opening-stage,
           .doc-opening-spacer {
@@ -1090,11 +1090,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             height: 100svh;
           }
           .doc-matrix {
-            gap: 24px 16px;
-            padding-bottom: 40px;
-          }
-          .doc-matrix-link {
-            min-height: 36px;
+            display: none;
           }
           .doc-hairline-footer {
             flex-direction: column;
@@ -1130,6 +1126,152 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
           .doc-matrix {
             grid-template-columns: 1fr;
           }
+        }
+        /* System-wide Light theme for Landing & Docs */
+        html[data-theme="light"] .doc-root {
+          background: #ffffff;
+          color: #111827;
+        }
+        html[data-theme="light"] .doc-grain {
+          opacity: 0;
+        }
+        html[data-theme="light"] .doc-scroll-progress {
+          background: rgba(17, 24, 39, 0.06);
+        }
+        html[data-theme="light"] .doc-topbar-wrap[data-scrolled="true"] {
+          background: rgba(255, 255, 255, 0.9);
+          border-bottom-color: #e5e7eb;
+        }
+        html[data-theme="light"] .doc-curtain-sheet {
+          background: linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0) 0%,
+            rgba(255, 255, 255, 0.78) 150px,
+            rgba(255, 255, 255, 0.96) 360px,
+            #ffffff 100%
+          );
+        }
+        html[data-theme="light"] .doc-hero-headline {
+          color: #6b7280;
+          text-shadow: none;
+        }
+        html[data-theme="light"] .doc-hero-headline strong,
+        html[data-theme="light"] [data-doc-scroll-ready="true"] .doc-hero-split[data-in-view="true"] .doc-hero-headline strong {
+          color: #111827;
+        }
+        html[data-theme="light"] [data-doc-scroll-ready="true"] .doc-hero-split .doc-hero-headline strong {
+          color: #6b7280;
+        }
+        html[data-theme="light"] [data-doc-scroll-ready="true"] .doc-hero-split::before {
+          background: linear-gradient(90deg, rgba(212, 43, 0, 0.55) 0%, rgba(212, 43, 0, 0.16) 16%, #e5e7eb 42%, rgba(229, 231, 235, 0) 100%);
+        }
+        html[data-theme="light"] [data-doc-scroll-ready="true"] .doc-section::before {
+          background: linear-gradient(90deg, rgba(212, 43, 0, 0.5) 0%, rgba(212, 43, 0, 0.16) 12%, #e5e7eb 28%, #eceef2 100%);
+        }
+        html[data-theme="light"] .doc-brand,
+        html[data-theme="light"] .doc-section-title,
+        html[data-theme="light"] .doc-panel-heading,
+        html[data-theme="light"] .doc-step-title,
+        html[data-theme="light"] .doc-prompt-cmd,
+        html[data-theme="light"] .doc-faq-item summary,
+        html[data-theme="light"] .doc-section-body strong {
+          color: #111827;
+          text-shadow: none;
+        }
+        html[data-theme="light"] .doc-section-body,
+        html[data-theme="light"] .doc-panel-copy,
+        html[data-theme="light"] .doc-step-desc,
+        html[data-theme="light"] .doc-prompt-outcome,
+        html[data-theme="light"] .doc-faq-item p,
+        html[data-theme="light"] .doc-matrix-link,
+        html[data-theme="light"] .doc-back-link,
+        html[data-theme="light"] .doc-sticky-links a {
+          color: #4b5563;
+          text-shadow: none;
+        }
+        html[data-theme="light"] .doc-matrix-link:hover,
+        html[data-theme="light"] .doc-back-link:hover,
+        html[data-theme="light"] .doc-sticky-links a:hover,
+        html[data-theme="light"] .doc-prompt-row:hover .doc-prompt-cmd,
+        html[data-theme="light"] .doc-hairline-footer a:hover,
+        html[data-theme="light"] .doc-bottom-footer a:hover {
+          color: #d42b00;
+        }
+        html[data-theme="light"] .doc-brand-tag,
+        html[data-theme="light"] .doc-matrix-heading,
+        html[data-theme="light"] .doc-section-kicker,
+        html[data-theme="light"] .doc-panel-label,
+        html[data-theme="light"] .doc-faq-plus,
+        html[data-theme="light"] .doc-hairline-footer,
+        html[data-theme="light"] .doc-bottom-footer {
+          color: #6b7280;
+        }
+        html[data-theme="light"] .doc-hairline-footer a,
+        html[data-theme="light"] .doc-bottom-footer a {
+          color: #4b5563;
+        }
+        html[data-theme="light"] .doc-panel {
+          background: #ffffff;
+          border-color: #e5e7eb;
+          color: #111827;
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+        }
+        html[data-theme="light"] .doc-panel:hover {
+          background: #f9fafb;
+          border-color: #d1d5db;
+        }
+        html[data-theme="light"] .doc-callout {
+          background: #f9fafb;
+          border-radius: 6px;
+          padding: 12px 18px;
+          color: #374151;
+          border-left-color: #d42b00;
+        }
+        html[data-theme="light"] .doc-callout-warn {
+          border-left-color: #ea580c;
+        }
+        html[data-theme="light"] .doc-callout-safe {
+          border-left-color: #059669;
+        }
+        html[data-theme="light"] .doc-sticky-nav {
+          background: rgba(255, 255, 255, 0.92);
+          border-color: #e5e7eb;
+        }
+        html[data-theme="light"] .doc-section,
+        html[data-theme="light"] .doc-steps,
+        html[data-theme="light"] .doc-step,
+        html[data-theme="light"] .doc-prompts-list,
+        html[data-theme="light"] .doc-prompt-row,
+        html[data-theme="light"] .doc-faq-list,
+        html[data-theme="light"] .doc-faq-item,
+        html[data-theme="light"] .doc-hairline-footer,
+        html[data-theme="light"] .doc-bottom-footer {
+          border-color: #e5e7eb;
+        }
+        html[data-theme="light"] .doc-prompt-row,
+        html[data-theme="light"] .doc-faq-item {
+          background: transparent;
+        }
+        html[data-theme="light"] .doc-code {
+          background: #f3f4f6;
+          border-color: #e5e7eb;
+          color: #111827;
+        }
+        html[data-theme="light"] .iw-bridge-dissolve {
+          background: linear-gradient(180deg, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0) 16%, rgba(255,255,255,0) 80%, rgba(255,255,255,0.92) 96%, #ffffff 100%) !important;
+        }
+        html[data-theme="light"] .doc-scroll-cue {
+          color: #6b7280;
+          background: transparent;
+          border: none;
+        }
+        html[data-theme="light"] .doc-scroll-cue:hover {
+          color: #111827;
+        }
+        html[data-theme="light"] .doc-scroll-cue-track {
+          background: rgba(17, 24, 39, 0.16);
         }
       `}</style>
 
@@ -1464,7 +1606,7 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
 
               <div id="export-import">
                 <p style={{ marginBottom: 14 }}>
-                  <strong style={{ color: '#f5f5f5' }}>
+                  <strong>
                     How to move your ZK key to another device (or reset it with your Passkey)
                   </strong>
                 </p>

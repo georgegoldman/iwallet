@@ -29,6 +29,7 @@ import {
 import {
   getUserAgentVoiceIdentity,
   getUserRecordByAddressOrEmail,
+  saveBulkPayoutDraftToDb,
   saveUserAgentVoiceIdentity,
 } from '../user_data.js';
 import {
@@ -37,6 +38,7 @@ import {
   isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   listAllCoinPoliciesOnChain,
+  listTrustedRecipientsOnChain,
 } from '../iwallet_zk.js';
 import {
   delegateIWalletSecretToSeal,
@@ -44,6 +46,7 @@ import {
   executeIWalletOwnerDirectSend,
   executeIWalletOwnerSweep,
   executeIWalletPolicyBudgetUpdate,
+  executeIWalletTrustedRecipientUpdate,
   executeIWalletZkKeyReset,
   getLiveVaultNonZeroHoldings,
   issueAccountPasskeyChallenge,
@@ -51,6 +54,7 @@ import {
   prepareIWalletOwnerDirectSend,
   prepareIWalletOwnerSweep,
   prepareIWalletPolicyBudgetUpdate,
+  prepareIWalletTrustedRecipientUpdate,
   prepareIWalletZkKeyReset,
   renameIWalletUsernameForUser,
   requireVerifiedOwnedAccount,
@@ -561,23 +565,26 @@ export class AccountController {
   async getAccountHoldings() {
     try {
       const ctx = await requireVerifiedOwnedAccount();
-      const [holdings, coinPolicies] = await Promise.all([
+      const [holdings, coinPolicies, trustedRecipients] = await Promise.all([
         getLiveVaultNonZeroHoldings(
           ctx.identityId,
           ctx.onChain.stagedBagId,
           ctx.onChain.stagedBagSize
         ),
         listAllCoinPoliciesOnChain(ctx.identityId).catch(() => []),
+        listTrustedRecipientsOnChain(ctx.identityId).catch(() => []),
       ]);
       return {
         ok: true,
         identityId: ctx.identityId,
         passkeyAddress: ctx.passkeyOwner,
         iwalletSuinsName: ctx.currentSuins,
+        gasStationAddress,
         hasAssets: holdings.length > 0,
         holdings,
         activePolicy: ctx.onChain.activePolicy,
         coinPolicies,
+        trustedRecipients,
       };
     } catch (err) {
       this.toBadRequest(err);
@@ -954,6 +961,15 @@ export class AccountController {
         passkeySignature,
       });
 
+      const user = currentUser();
+      if (res.isBulk && user) {
+        await saveBulkPayoutDraftToDb({
+          userAddress: user.address,
+          gmail: user.gmail,
+          draft: null,
+        }).catch(() => {});
+      }
+
       const destTypeLabel =
         res.recipientType === 'external_suins'
           ? 'External SuiNS Wallet'
@@ -962,39 +978,75 @@ export class AccountController {
             : 'On-Platform iWallet';
       const targetLabel = res.recipientDomain || shortSuiAddress(res.recipientAddress);
 
-      const receipt: ExecutionReceipt = {
-        type: 'TRANSFER',
-        title: `Passkey Direct Send — ${res.amountFormatted} → ${targetLabel}`,
-        subtitle: `WebAuthn Passkey Owner Signed • Gas-Station Sponsored • ${destTypeLabel}`,
-        status: 'CONFIRMED',
-        timestamp: new Date().toISOString(),
-        summarySteps: [
-          `Signed Move owner_withdraw_v2 direct transfer via WebAuthn Passkey (bypassed agent spending cap)`,
-          `Delivered ${res.amountFormatted} to ${res.recipientDisplay} (${destTypeLabel})`,
-        ],
-        metrics: [
-          { label: 'Amount', value: res.amountFormatted },
-          { label: 'Recipient', value: targetLabel },
-          { label: 'Destination Type', value: destTypeLabel },
-          { label: 'Authorization', value: 'Passkey Owner ✓' },
-        ],
-        transactions: [
-          {
-            label: 'Passkey Direct Send Tx',
-            digest: res.digest,
-            suiscanUrl: res.suiscanUrl,
-          },
-        ],
-        objects: [
-          {
-            label: `${destTypeLabel} (${shortSuiAddress(res.recipientAddress)})`,
-            id: res.recipientAddress,
-            suiscanUrl: `https://suiscan.xyz/testnet/account/${res.recipientAddress}`,
-          },
-        ],
-      };
+      const receipt: ExecutionReceipt =
+        res.isBulk && Array.isArray(res.bulkRecipients) && res.bulkRecipients.length > 0
+          ? {
+              type: 'TRANSFER',
+              title: `Bulk Payout Complete — ${res.amountFormatted} → ${res.bulkRecipients.length} Recipients`,
+              subtitle: `1 Atomic Sui PTB • WebAuthn Passkey Owner Signed • Gas-Station Sponsored`,
+              status: 'CONFIRMED',
+              timestamp: new Date().toISOString(),
+              summarySteps: [
+                `Signed single atomic Move owner_withdraw_v2 + splitCoins bulk transfer via WebAuthn Passkey`,
+                ...res.bulkRecipients.slice(0, 25).map((item: any, idx: number) => {
+                  const label = item.recipientDomain || item.recipientDisplay || item.shortAddress;
+                  return `${idx + 1}. ${item.amountFormatted} → ${label}${item.note ? ` (${item.note})` : ''}`;
+                }),
+                ...(res.bulkRecipients.length > 25
+                  ? [`…and ${res.bulkRecipients.length - 25} additional recipients settled in the same PTB`]
+                  : []),
+              ],
+              metrics: [
+                { label: 'Recipients', value: String(res.bulkRecipients.length) },
+                { label: 'Total Paid', value: res.amountFormatted },
+                { label: 'Settlement', value: '1 Atomic Sui PTB ✓' },
+                { label: 'Authorization', value: 'Passkey Owner ✓' },
+              ],
+              transactions: [
+                {
+                  label: 'Atomic Bulk Payout Tx',
+                  digest: res.digest,
+                  suiscanUrl: res.suiscanUrl,
+                },
+              ],
+              objects: res.bulkRecipients.slice(0, 12).map((item: any) => ({
+                label: `${item.recipientDomain || item.recipientDisplay || item.shortAddress} (${item.amountFormatted})`,
+                id: item.recipientAddress,
+                suiscanUrl: `https://suiscan.xyz/testnet/account/${item.recipientAddress}`,
+              })),
+            }
+          : {
+              type: 'TRANSFER',
+              title: `Passkey Direct Send — ${res.amountFormatted} → ${targetLabel}`,
+              subtitle: `WebAuthn Passkey Owner Signed • Gas-Station Sponsored • ${destTypeLabel}`,
+              status: 'CONFIRMED',
+              timestamp: new Date().toISOString(),
+              summarySteps: [
+                `Signed Move owner_withdraw_v2 direct transfer via WebAuthn Passkey (bypassed agent spending cap)`,
+                `Delivered ${res.amountFormatted} to ${res.recipientDisplay} (${destTypeLabel})`,
+              ],
+              metrics: [
+                { label: 'Amount', value: res.amountFormatted },
+                { label: 'Recipient', value: targetLabel },
+                { label: 'Destination Type', value: destTypeLabel },
+                { label: 'Authorization', value: 'Passkey Owner ✓' },
+              ],
+              transactions: [
+                {
+                  label: 'Passkey Direct Send Tx',
+                  digest: res.digest,
+                  suiscanUrl: res.suiscanUrl,
+                },
+              ],
+              objects: [
+                {
+                  label: `${destTypeLabel} (${shortSuiAddress(res.recipientAddress)})`,
+                  id: res.recipientAddress,
+                  suiscanUrl: `https://suiscan.xyz/testnet/account/${res.recipientAddress}`,
+                },
+              ],
+            };
 
-      const user = currentUser();
       const principalKey = user
         ? getAuthPrincipalKey(user) || user.address || user.gmail || user.sub || ''
         : '';
@@ -1006,9 +1058,11 @@ export class AccountController {
           userAddress: user?.address || undefined,
           gmail: user?.gmail || undefined,
           sendTicket,
-          action: 'passkey_direct_send',
+          action: res.isBulk ? 'passkey_bulk_send' : 'passkey_direct_send',
           digest: res.digest,
-          summary: `Sent ${res.amountFormatted} to ${targetLabel} via Passkey Direct Send.`,
+          summary: res.isBulk
+            ? `Bulk paid ${res.amountFormatted} to ${res.bulkRecipients.length} recipients in 1 atomic Passkey PTB.`
+            : `Sent ${res.amountFormatted} to ${targetLabel} via Passkey Direct Send.`,
           receipt,
           timestamp: Date.now(),
         });
@@ -1187,6 +1241,99 @@ export class AccountController {
         transactions: [
           {
             label: `Update ${coinSym} Policy Tx`,
+            digest: res.digest,
+            suiscanUrl: res.suiscanUrl,
+          },
+        ],
+        objects: [
+          {
+            label: 'Agent IIdentityV2',
+            id: res.identityId,
+            suiscanUrl: `https://suiscan.xyz/testnet/object/${res.identityId}`,
+          },
+        ],
+      };
+
+      return { ok: true, ...res, receipt };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Prepares a Gas-Station-sponsored V8 PTB calling `prototype::add_trusted_recipient_v8`
+   * or `prototype::remove_trusted_recipient_v8`, signed by the Passkey owner.
+   */
+  @Post('account/prepare-trusted-recipient')
+  @HttpCode(200)
+  async prepareTrustedRecipient(@Body() body: Record<string, any>) {
+    try {
+      const action: 'add' | 'remove' =
+        String(body?.action || 'add').trim().toLowerCase() === 'remove' ? 'remove' : 'add';
+      const recipient = String(body?.recipient || body?.recipientAddress || body?.address || '').trim();
+      const expirationDays =
+        body?.expirationDays !== undefined ? Number(body.expirationDays) : undefined;
+      const res = await prepareIWalletTrustedRecipientUpdate({
+        action,
+        recipient,
+        expirationDays,
+      });
+      return { ok: true, ...res };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Verifies the Passkey owner's signature over a prepared V8 Trusted Allowlist PTB,
+   * co-signs with Gas Station, and executes on Sui Testnet.
+   */
+  @Post('account/execute-trusted-recipient')
+  @HttpCode(200)
+  async executeTrustedRecipient(@Body() body: Record<string, any>) {
+    try {
+      const trustTicket = String(body?.trustTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!trustTicket || !txBytesBase64 || !passkeySignature) {
+        throw new Error('Missing trustTicket, txBytesBase64, or passkeySignature.');
+      }
+
+      const res = await executeIWalletTrustedRecipientUpdate({
+        trustTicket,
+        txBytesBase64,
+        passkeySignature,
+      });
+
+      const isAdd = res.action === 'add';
+      const fnLabel = isAdd
+        ? 'prototype::add_trusted_recipient_v8'
+        : 'prototype::remove_trusted_recipient_v8';
+      const receipt: ExecutionReceipt = {
+        type: 'POLICY',
+        title: isAdd
+          ? `Trusted Allowlist Added — ${res.recipientDisplay}`
+          : `Trusted Allowlist Removed — ${res.recipientDisplay}`,
+        subtitle: `Passkey Signed • Gas-Station Sponsored • ${fnLabel}`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toISOString(),
+        summarySteps: [
+          isAdd
+            ? `Added ${res.recipientDisplay} (${res.shortAddress}) to V8 cap-exempt Trusted Allowlist via Passkey owner`
+            : `Removed ${res.recipientDisplay} (${res.shortAddress}) from V8 Trusted Allowlist via Passkey owner`,
+          'Gas Station sponsored transaction gas and confirmed on Sui Testnet',
+          isAdd
+            ? 'Future transfers to this address execute autonomously via ZK proof with zero Passkey validation'
+            : 'Future transfers to this address now follow your standard agent spending limit',
+        ],
+        metrics: [
+          { label: 'Recipient', value: res.recipientDisplay },
+          { label: 'Address', value: res.shortAddress },
+          { label: 'Passkey Policy', value: isAdd ? 'Bypassed (ZK Proof Only)' : 'Standard Cap Enforced' },
+        ],
+        transactions: [
+          {
+            label: isAdd ? 'Add Trusted Recipient Tx' : 'Remove Trusted Recipient Tx',
             digest: res.digest,
             suiscanUrl: res.suiscanUrl,
           },

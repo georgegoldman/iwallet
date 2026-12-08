@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { formatModuleIdentifierWords } from '../lib/releaseMetadata';
+import { useStudioTheme } from '../providers';
 
 interface AppUpdateFlashBannerProps {
   onBeforeRefresh?: () => void;
@@ -141,6 +142,7 @@ export default function AppUpdateFlashBanner({
   onBeforeRefresh,
   isMobile = false,
 }: AppUpdateFlashBannerProps) {
+  const { theme } = useStudioTheme();
   const baselineRef = useRef<VersionSnapshot>({
     version: null,
     uiBuildId: null,
@@ -359,7 +361,7 @@ export default function AppUpdateFlashBanner({
       style={{
         width: '100%',
         zIndex: 92,
-        padding: isMobile ? '8px 12px 0' : '10px 24px 0',
+        padding: isMobile ? '8px 12px 4px' : '10px 24px 0',
         boxSizing: 'border-box',
         display: 'flex',
         justifyContent: 'center',
@@ -370,171 +372,318 @@ export default function AppUpdateFlashBanner({
         style={{
           width: '100%',
           maxWidth: 960,
-          background: 'rgba(14, 14, 14, 0.96)',
-          border: '1px solid rgba(251, 52, 1, 0.34)',
-          borderRadius: 12,
-          padding: isMobile ? '9px 12px' : '10px 16px',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          boxShadow: '0 14px 36px rgba(0, 0, 0, 0.56)',
+          background: theme.isDark ? '#141418' : '#ffffff',
+          border: `1px solid ${theme.isDark ? '#2a2a33' : '#e5e7eb'}`,
+          borderRadius: isMobile ? 14 : 12,
+          padding: isMobile ? '11px 12px' : '10px 14px',
+          boxShadow: theme.isDark
+            ? '0 8px 24px rgba(0, 0, 0, 0.42)'
+            : '0 4px 16px rgba(15, 23, 42, 0.06)',
           display: 'flex',
           flexDirection: 'column',
-          gap: detailsOpen ? 8 : 0,
+          gap: detailsOpen ? 10 : 0,
         }}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            flexWrap: 'wrap',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 9,
-              minWidth: 0,
-              flex: 1,
-              flexWrap: 'wrap',
-            }}
-          >
-            <span
+        {isMobile ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9, minWidth: 0 }}>
+            {/* Top row: compact version badge + quiet dismiss X */}
+            <div
               style={{
-                display: 'inline-flex',
+                display: 'flex',
                 alignItems: 'center',
-                gap: 6,
-                padding: '2px 9px',
-                borderRadius: 999,
-                background: 'rgba(251, 52, 1, 0.22)',
-                border: '1px solid rgba(251, 52, 1, 0.54)',
-                color: '#ffddd1',
-                fontSize: 10.5,
-                fontFamily: 'monospace',
-                fontWeight: 700,
-                letterSpacing: '0.02em',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
+                justifyContent: 'space-between',
+                gap: 8,
+                minWidth: 0,
               }}
             >
               <span
                 style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  background: '#fb3401',
-                  boxShadow: '0 0 8px #fb3401',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  background: theme.accentSoftBg,
+                  border: `1px solid ${theme.accentBorder}`,
+                  color: theme.accent,
+                  fontSize: 11,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontWeight: 650,
+                  letterSpacing: '0.01em',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 'calc(100% - 36px)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
                 }}
-              />
-              <span>NEW · {versionBadgeLabel}</span>
-            </span>
-
-            <div
-              style={{
-                minWidth: 0,
-                flex: 1,
-                fontSize: isMobile ? 11.5 : 12.5,
-                color: '#fff1ec',
-                lineHeight: 1.42,
-              }}
-            >
-              <strong style={{ color: '#ffffff' }}>Build Update:</strong>{' '}
-              <span>{pendingUpdate.headline}.</span>{' '}
-              <span style={{ color: 'rgba(255, 221, 209, 0.78)', fontSize: isMobile ? 11 : 11.8 }}>
-                Refresh when ready — your chat, drafts &amp; settings stay saved.
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: '#fb3401',
+                    flexShrink: 0,
+                  }}
+                />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  Update · {versionBadgeLabel}
+                </span>
               </span>
-            </div>
-          </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
-            {pendingUpdate.highlights.length > 0 && (
               <button
                 type="button"
-                onClick={() => setDetailsOpen((prev) => !prev)}
+                disabled={refreshing}
+                onClick={handleDismiss}
+                aria-label="Dismiss update notification"
+                title="Dismiss for this build"
                 style={{
-                  background: 'rgba(251, 52, 1, 0.1)',
-                  border: '1px solid rgba(251, 52, 1, 0.34)',
-                  color: '#ffb9a1',
-                  borderRadius: 999,
-                  padding: '5px 10px',
-                  fontSize: 11,
-                  fontWeight: 600,
+                  width: 28,
+                  height: 28,
+                  borderRadius: 8,
+                  border: 'none',
+                  background: 'transparent',
+                  color: theme.textMuted,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
                   cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Middle row: full-width readable summary */}
+            <div
+              style={{
+                width: '100%',
+                minWidth: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 550,
+                  color: theme.textPrimary,
+                  lineHeight: 1.4,
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                }}
+              >
+                {pendingUpdate.headline}
+              </div>
+              <div style={{ fontSize: 11.5, color: theme.textMuted, lineHeight: 1.35 }}>
+                Your chats, drafts &amp; settings stay saved.
+              </div>
+            </div>
+
+            {/* Bottom row: full-width balanced touch buttons */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={handleRefreshNow}
+                style={{
+                  flex: 1,
+                  minHeight: 36,
+                  background: '#d42b00',
+                  border: 'none',
+                  color: '#ffffff',
+                  borderRadius: 10,
+                  padding: '7px 12px',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: refreshing ? 'wait' : 'pointer',
                   whiteSpace: 'nowrap',
                 }}
               >
-                {detailsOpen ? 'Hide notes ▴' : "What's new ▾"}
+                {refreshing ? 'Updating…' : `Refresh (${formattedToVersion})`}
               </button>
-            )}
-            <button
-              type="button"
-              disabled={refreshing}
-              onClick={handleRefreshNow}
-              style={{
-                background: '#d42b00',
-                border: '1px solid #d42b00',
-                color: '#ffffff',
-                borderRadius: 999,
-                padding: '5px 13px',
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: refreshing ? 'wait' : 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {refreshing ? 'Saving & Updating…' : `Refresh (${formattedToVersion})`}
-            </button>
-            <button
-              type="button"
-              disabled={refreshing}
-              onClick={handleDismiss}
-              style={{
-                background: 'rgba(255, 255, 255, 0.07)',
-                border: '1px solid rgba(255, 255, 255, 0.18)',
-                color: '#cbd5e1',
-                borderRadius: 999,
-                padding: '5px 10px',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-              title="Dismiss notification for this build"
-            >
-              Later ✕
-            </button>
+              {pendingUpdate.highlights.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDetailsOpen((prev) => !prev)}
+                  style={{
+                    minHeight: 36,
+                    background: theme.isDark ? '#1c1c23' : '#f3f4f6',
+                    border: `1px solid ${theme.isDark ? '#2c2c35' : '#e5e7eb'}`,
+                    color: theme.textPrimary,
+                    borderRadius: 10,
+                    padding: '7px 12px',
+                    fontSize: 12,
+                    fontWeight: 550,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  {detailsOpen ? 'Hide notes' : "What's new"}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                minWidth: 260,
+                flex: '1 1 320px',
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  background: theme.accentSoftBg,
+                  border: `1px solid ${theme.accentBorder}`,
+                  color: theme.accent,
+                  fontSize: 10.5,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontWeight: 650,
+                  letterSpacing: '0.02em',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: '#fb3401',
+                  }}
+                />
+                <span>NEW · {versionBadgeLabel}</span>
+              </span>
+
+              <div
+                style={{
+                  minWidth: 0,
+                  flex: 1,
+                  fontSize: 12.5,
+                  color: theme.textPrimary,
+                  lineHeight: 1.42,
+                }}
+              >
+                <strong style={{ color: theme.textPrimary, fontWeight: 600 }}>Build Update:</strong>{' '}
+                <span>{pendingUpdate.headline}.</span>{' '}
+                <span style={{ color: theme.textSecondary, fontSize: 12 }}>
+                  Refresh when ready — your chat, drafts &amp; settings stay saved.
+                </span>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+              {pendingUpdate.highlights.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDetailsOpen((prev) => !prev)}
+                  style={{
+                    background: theme.isDark ? '#1c1c23' : '#f3f4f6',
+                    border: `1px solid ${theme.isDark ? '#2c2c35' : '#e5e7eb'}`,
+                    color: theme.textPrimary,
+                    borderRadius: 9,
+                    padding: '5px 10px',
+                    fontSize: 11.5,
+                    fontWeight: 550,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {detailsOpen ? 'Hide notes ▴' : "What's new ▾"}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={handleRefreshNow}
+                style={{
+                  background: '#d42b00',
+                  border: '1px solid #d42b00',
+                  color: '#ffffff',
+                  borderRadius: 9,
+                  padding: '5px 12px',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: refreshing ? 'wait' : 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {refreshing ? 'Saving & Updating…' : `Refresh (${formattedToVersion})`}
+              </button>
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={handleDismiss}
+                style={{
+                  background: 'transparent',
+                  border: `1px solid ${theme.isDark ? '#2c2c35' : '#e5e7eb'}`,
+                  color: theme.textSecondary,
+                  borderRadius: 9,
+                  padding: '5px 10px',
+                  fontSize: 11.5,
+                  fontWeight: 550,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+                title="Dismiss notification for this build"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        )}
 
         {detailsOpen && pendingUpdate.highlights.length > 0 && (
           <div
             style={{
-              borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-              paddingTop: 7,
+              borderTop: `1px solid ${theme.isDark ? '#23232b' : '#eceef2'}`,
+              paddingTop: 8,
               display: 'flex',
               flexDirection: 'column',
-              gap: 4,
-              fontSize: 11.5,
-              color: 'rgba(255, 241, 236, 0.88)',
+              gap: 5,
+              fontSize: 12,
+              color: theme.textSecondary,
             }}
           >
             <div
               style={{
                 fontSize: 10.5,
-                fontFamily: 'monospace',
-                fontWeight: 700,
-                color: '#ff8d69',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontWeight: 650,
+                color: theme.accent,
                 letterSpacing: '0.04em',
               }}
             >
               BUILD CHANGELOG · iWALLET {formattedToVersion}
             </div>
             {pendingUpdate.highlights.map((note, idx) => (
-              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                <span style={{ color: '#fb3401', fontWeight: 700 }}>•</span>
-                <span>{note}</span>
+              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, lineHeight: 1.45 }}>
+                <span style={{ color: '#d42b00', fontWeight: 700 }}>•</span>
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{note}</span>
               </div>
             ))}
           </div>

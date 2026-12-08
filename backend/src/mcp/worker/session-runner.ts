@@ -32,6 +32,8 @@ export interface SessionSubprocess {
   child: ChildProcess;
   pid: number | null;
   spawnedAt: number;
+  lastUsedAt: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
   activeRequests: Map<string, PendingRequest>;
   heldVaultLocks: Map<string, () => void>;
   closed: boolean;
@@ -40,6 +42,97 @@ export interface SessionSubprocess {
 
 const activeSessions = new Map<string, SessionSubprocess>();
 const spawningSessions = new Map<string, Promise<SessionSubprocess>>();
+
+const DEFAULT_WARM_WORKER_IDLE_TTL_MS = Math.max(
+  30_000,
+  Number(process.env.MCP_WARM_WORKER_IDLE_TTL_MS || 5 * 60 * 1000)
+);
+const MAX_WARM_USER_WORKERS = Math.max(
+  4,
+  Math.min(64, Number(process.env.MCP_MAX_WARM_WORKERS || 24))
+);
+
+/**
+ * Enables strictly per-user warm isolated MCP subprocesses in production & local dev
+ * (cuts mutating tool execution latency from ~3,000ms cold fork to ~1ms warm IPC while keeping
+ * strict 1-process-per-principal isolation). Disabled in unit tests (`NODE_TEST_CONTEXT`) or
+ * when `MCP_EPHEMERAL_WORKERS=true` so ephemeral teardown tests stay 100% deterministic.
+ */
+export function isWarmWorkerPoolEnabled(): boolean {
+  if (String(process.env.MCP_EPHEMERAL_WORKERS || '').trim().toLowerCase() === 'true') {
+    return false;
+  }
+  if (
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.argv.some((a) => a === '--test' || a.endsWith('.spec.ts') || a.endsWith('.test.ts'))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function getWarmUserSessionId(user: AuthUser): string {
+  const principalKey = getAuthPrincipalKey(user);
+  const hash = crypto.createHash('sha256').update(principalKey || 'anon').digest('hex').slice(0, 16);
+  return `warm-${hash}`;
+}
+
+export function touchWarmSessionIdleTimer(
+  sessionId: string,
+  idleTtlMs = DEFAULT_WARM_WORKER_IDLE_TTL_MS
+): void {
+  const proc = activeSessions.get(sessionId);
+  if (!proc || proc.closed) return;
+  proc.lastUsedAt = Date.now();
+  if (proc.idleTimer) {
+    clearTimeout(proc.idleTimer);
+  }
+  proc.idleTimer = setTimeout(() => {
+    if (!proc.closed && proc.activeRequests.size === 0) {
+      void proc.kill('warm-idle-ttl-expired');
+    }
+  }, idleTtlMs);
+  proc.idleTimer.unref?.();
+}
+
+function evictOldestIdleWarmWorkerIfAtCap(): void {
+  if (activeSessions.size < MAX_WARM_USER_WORKERS) return;
+  let oldest: SessionSubprocess | null = null;
+  for (const s of activeSessions.values()) {
+    if (s.closed || s.activeRequests.size > 0) continue;
+    if (!oldest || s.lastUsedAt < oldest.lastUsedAt) {
+      oldest = s;
+    }
+  }
+  if (oldest) {
+    void oldest.kill('warm-pool-lru-evict');
+  }
+}
+
+/**
+ * Non-blocking fire-and-forget pre-warm for an authenticated user's isolated MCP subprocess
+ * (called on WebSocket connect or chat arrival so their very first mutating tool takes ~1ms).
+ */
+export function prewarmUserSessionSubprocess(user: AuthUser): void {
+  if (!isWarmWorkerPoolEnabled()) return;
+  const principalKey = getAuthPrincipalKey(user);
+  if (!principalKey) return;
+  const warmId = getWarmUserSessionId(user);
+  const existing = activeSessions.get(warmId);
+  if (existing && !existing.closed && isPidAlive(existing.pid)) {
+    touchWarmSessionIdleTimer(warmId);
+    return;
+  }
+  if (spawningSessions.has(warmId)) return;
+  evictOldestIdleWarmWorkerIfAtCap();
+  void acquireSessionSubprocess(warmId, user)
+    .then(() => {
+      touchWarmSessionIdleTimer(warmId);
+    })
+    .catch(() => {
+      // Non-fatal background prewarm failure; real call will retry cleanly
+    });
+}
 
 export const ALLOWED_WORKER_ENV_PREFIXES = [
   'PATH',
@@ -201,12 +294,17 @@ async function spawnSessionSubprocess(
     child,
     pid,
     spawnedAt: Date.now(),
+    lastUsedAt: Date.now(),
     activeRequests,
     heldVaultLocks,
     closed: false,
     kill: async (reason = 'session-completed') => {
       if (sessionProc.closed) return;
       sessionProc.closed = true;
+      if (sessionProc.idleTimer) {
+        clearTimeout(sessionProc.idleTimer);
+        sessionProc.idleTimer = undefined;
+      }
       releaseAllChildLocks();
       if (activeSessions.get(sessionId) === sessionProc) {
         activeSessions.delete(sessionId);
@@ -345,6 +443,7 @@ export async function acquireSessionSubprocess(
 
   let inflight = spawningSessions.get(sessionId);
   if (!inflight) {
+    evictOldestIdleWarmWorkerIfAtCap();
     inflight = spawnSessionSubprocess(sessionId, user)
       .then((proc) => {
         activeSessions.set(sessionId, proc);
@@ -377,6 +476,7 @@ export async function runToolInIsolatedSessionSubprocess(params: {
     timeoutMs = 60_000,
   } = params;
   const proc = await acquireSessionSubprocess(sessionId, user);
+  proc.lastUsedAt = Date.now();
   const requestId = crypto.randomUUID();
 
   try {

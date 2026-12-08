@@ -18,6 +18,8 @@ export interface PersistedMemoryPanelState {
 export interface StudioWorkspaceSnapshot {
   messages?: Array<Record<string, any>>;
   composerDraft?: string;
+  activeConversationId?: string;
+  sidebarOpen?: boolean;
   activeDrawer?: PersistedDrawerId;
   marketDrawerView?: PersistedMarketView;
   selectedTokenSymbol?: string;

@@ -442,12 +442,23 @@ export class ChatDagController {
       }
 
       const rawSegments = Array.isArray(body?.segments) ? body.segments : [];
+      const resolveScopedThreadRoomKey = (candidate: unknown): string => {
+        const raw = String(candidate || '').trim();
+        const threadPrefix = `${roomKey}::thread::`;
+        if (raw.startsWith(threadPrefix)) {
+          const suffix = raw.slice(threadPrefix.length);
+          if (/^[a-zA-Z0-9_-]{2,64}$/.test(suffix)) {
+            return `${threadPrefix}${suffix}`;
+          }
+        }
+        return roomKey;
+      };
       const segments: PortableChatDagSegment[] = rawSegments
         .filter((s: any) => s && typeof s === 'object' && Array.isArray(s.nodes) && s.nodes.length > 0)
         .slice(0, 20)
         .map((s: any) => ({
           segmentId: String(s.segmentId || '').slice(0, 64),
-          roomKey,
+          roomKey: resolveScopedThreadRoomKey(s.roomKey),
           minClock: Number(s.minClock || 0),
           maxClock: Number(s.maxClock || 0),
           createdAtMs: Number(s.createdAtMs || Date.now()),

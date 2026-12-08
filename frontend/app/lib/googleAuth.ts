@@ -1411,39 +1411,64 @@ export async function delegateSecretToSeal(params: {
 /**
  * Submits a browser-generated Groth16 ZK proof for a single-use pending intent token.
  */
-export async function executePendingZkIntent(proof: {
-  intentToken: string;
-  nonceHex: string;
-  proofBytesHex: string;
-  publicInputsBytesHex: string;
-}): Promise<{
+export async function executePendingZkIntent(
+  proof: {
+    intentToken: string;
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  },
+  opts?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<{
   ok: boolean;
   action: string;
   result: any;
   receipt: any;
   error?: string;
 }> {
-  const res = await backendFetch(`${getBackendBaseUrl()}/api/zk/execute-intent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(proof),
-  });
-  const data = await parseApiJsonResponse(res, 'ZK intent execution');
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Failed to execute ZK-authorized intent');
+  const timeoutMs = opts?.timeoutMs ?? 75_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Transaction submission timed out on the network. Please check your activity or try again.')), timeoutMs);
+  const onExternalAbort = () => controller.abort(opts?.signal?.reason);
+  opts?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  try {
+    const res = await backendFetch(`${getBackendBaseUrl()}/api/zk/execute-intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(proof),
+      signal: controller.signal,
+    });
+    const data = await parseApiJsonResponse(res, 'ZK intent execution');
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to execute ZK-authorized intent');
+    }
+    return data;
+  } catch (err) {
+    if (controller.signal.aborted) {
+      const reason = controller.signal.reason;
+      throw reason instanceof Error
+        ? reason
+        : new Error('Transaction submission timed out on the network. Please check your activity or try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    opts?.signal?.removeEventListener('abort', onExternalAbort);
   }
-  return data;
 }
 
-export async function executePendingZkBundle(bundle: {
-  bundleToken: string;
-  proofs: Array<{
-    legIndex: number;
-    nonceHex: string;
-    proofBytesHex: string;
-    publicInputsBytesHex: string;
-  }>;
-}): Promise<{
+export async function executePendingZkBundle(
+  bundle: {
+    bundleToken: string;
+    proofs: Array<{
+      legIndex: number;
+      nonceHex: string;
+      proofBytesHex: string;
+      publicInputsBytesHex: string;
+    }>;
+  },
+  opts?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<{
   ok: boolean;
   action: string;
   bundleId?: string;
@@ -1451,16 +1476,35 @@ export async function executePendingZkBundle(bundle: {
   receipt: any;
   error?: string;
 }> {
-  const res = await backendFetch(`${getBackendBaseUrl()}/api/zk/execute-bundle`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(bundle),
-  });
-  const data = await parseApiJsonResponse(res, 'Atomic ZK PTB bundle execution');
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Failed to execute atomic cross-agent ZK PTB bundle');
+  const timeoutMs = opts?.timeoutMs ?? 75_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Transaction submission timed out on the network. Please check your activity or try again.')), timeoutMs);
+  const onExternalAbort = () => controller.abort(opts?.signal?.reason);
+  opts?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  try {
+    const res = await backendFetch(`${getBackendBaseUrl()}/api/zk/execute-bundle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bundle),
+      signal: controller.signal,
+    });
+    const data = await parseApiJsonResponse(res, 'Atomic ZK PTB bundle execution');
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to execute atomic cross-agent ZK PTB bundle');
+    }
+    return data;
+  } catch (err) {
+    if (controller.signal.aborted) {
+      const reason = controller.signal.reason;
+      throw reason instanceof Error
+        ? reason
+        : new Error('Transaction submission timed out on the network. Please check your activity or try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    opts?.signal?.removeEventListener('abort', onExternalAbort);
   }
-  return data;
 }
 
 export interface VaultHoldingSummary {
@@ -1509,14 +1553,37 @@ export async function fetchAccountPasskeyChallenge(
   return data;
 }
 
+export interface TrustedRecipientSummary {
+  recipient: string;
+  expirationMs: number;
+  isExpired: boolean;
+  isGasStation?: boolean;
+}
+
+export interface PreparedTrustedRecipientUpdate {
+  action: 'add' | 'remove';
+  identityId: string;
+  passkeyAddress: string;
+  recipientAddress: string;
+  shortAddress: string;
+  recipientDisplay: string;
+  recipientDomain?: string | null;
+  isGasStation?: boolean;
+  expirationMs: number;
+  trustTicket: string;
+  txBytesBase64: string;
+}
+
 export async function fetchAccountHoldings(): Promise<{
   identityId: string;
   passkeyAddress: string;
   iwalletSuinsName: string | null;
+  gasStationAddress?: string;
   hasAssets: boolean;
   holdings: VaultHoldingSummary[];
   activePolicy?: ActivePolicySummary | null;
   coinPolicies?: CoinPolicySummary[];
+  trustedRecipients?: TrustedRecipientSummary[];
 }> {
   const res = await backendFetch(`${getBackendBaseUrl()}/api/account/holdings`, { cache: 'no-store' });
   const data = await parseApiJsonResponse(res, 'vault holdings');
@@ -1583,12 +1650,27 @@ export interface PreparedOwnerDirectSend {
   txBytesBase64: string;
 }
 
+export interface BulkOwnerSendRecipientSummary {
+  recipientAddress: string;
+  recipientDisplay: string;
+  recipientDomain?: string | null;
+  shortAddress?: string;
+  symbol: string;
+  amountFormatted: string;
+  isExternal?: boolean;
+  note?: string;
+}
+
 export interface PendingOwnerSendState {
   mode: 'prepared' | 'budget_exceeded_offer';
   sendTicket?: string;
   txBytesBase64?: string;
   identityId?: string;
   passkeyAddress?: string;
+  isBulk?: boolean;
+  recipientCount?: number;
+  bulkRecipients?: BulkOwnerSendRecipientSummary[];
+  totalsByAsset?: Array<{ symbol: string; totalFormatted: string; recipientCount: number }>;
   recipientAddress: string;
   recipientDisplay?: string;
   recipientDomain?: string | null;
@@ -1668,6 +1750,8 @@ export async function executeOwnerDirectSend(params: {
 }): Promise<{
   digest: string;
   suiscanUrl: string;
+  isBulk?: boolean;
+  bulkRecipients?: BulkOwnerSendRecipientSummary[];
   recipientAddress: string;
   recipientDisplay: string;
   recipientDomain?: string | null;
@@ -1806,6 +1890,53 @@ export async function executePolicyBudgetUpdate(params: {
   const data = await parseApiJsonResponse(res, 'execute policy budget');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Failed to update spending budget cap on-chain');
+  }
+  return data;
+}
+
+export async function prepareTrustedRecipientUpdate(params: {
+  action: 'add' | 'remove';
+  recipient: string;
+  expirationDays?: number;
+}): Promise<PreparedTrustedRecipientUpdate> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/prepare-trusted-recipient`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare trusted allowlist');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to prepare Passkey Trusted Allowlist transaction');
+  }
+  return data;
+}
+
+export async function executeTrustedRecipientUpdate(params: {
+  trustTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}): Promise<{
+  action: 'add' | 'remove';
+  digest: string;
+  suiscanUrl: string;
+  identityId: string;
+  passkeyAddress: string;
+  recipientAddress: string;
+  shortAddress: string;
+  recipientDisplay: string;
+  recipientDomain?: string | null;
+  expirationMs: number;
+  trustedRecipients: TrustedRecipientSummary[];
+  receipt: any;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/execute-trusted-recipient`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute trusted allowlist');
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to update Trusted Allowlist on-chain');
   }
   return data;
 }

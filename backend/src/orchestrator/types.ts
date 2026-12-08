@@ -117,6 +117,7 @@ export interface TaskResult {
   pendingConfirmation?: PendingConfirmationState | null;
   pendingZkIntents?: any[];
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
+  pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
   pendingDeposit?: AgentTurnResult['pendingDeposit'];
   policyId?: string;
   updatedVoicePersona?: AgentTurnResult['updatedVoicePersona'];
@@ -156,6 +157,7 @@ export interface TaskRecord {
   awaitingUserReason?: string;
   pendingConfirmation?: PendingConfirmationState | null;
   pendingOwnerSend?: AgentTurnResult['pendingOwnerSend'];
+  pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
   /** Pending device ZK intent IDs or Passkey sendTicket for settlement matching. */
   pendingIntentIds?: string[];
   pendingSendTicket?: string;
@@ -223,6 +225,7 @@ export interface OrchestratorRunOutcome {
   pendingConfirmation: PendingConfirmationState | null;
   pendingZkIntents: any[];
   pendingOwnerSend: AgentTurnResult['pendingOwnerSend'];
+  pendingTrustedRecipient?: AgentTurnResult['pendingTrustedRecipient'];
   pendingDeposit: AgentTurnResult['pendingDeposit'];
   policyId: string;
   updatedVoicePersona: AgentTurnResult['updatedVoicePersona'];
