@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   assertValidMoveModuleName,
@@ -6,6 +9,7 @@ import {
   checkSuiCliAvailability,
   compileNftTemplateContract,
   DEFAULT_NFT_WEBSITE_URL,
+  ensureOfflineSuiConfigDir,
   normalizePublicProjectUrl,
   renderNftContractFromTemplate,
   resolveDefaultNftProjectUrl,
@@ -166,4 +170,46 @@ test('Real Sui CLI compiles ALL 6 Move 2024 NFT archetypes + custom typed schema
   });
   assert.equal(rendered.transferable, false);
   assert.equal(rendered.manifest.customFields.length, 1);
+});
+
+test('Offline Sui Move build succeeds with NO ~/.sui/sui_config/client.yaml (exact Railway Docker environment)', async (t) => {
+  const cli = await checkSuiCliAvailability();
+  if (!cli.available) {
+    t.skip('sui CLI not installed in this environment');
+    return;
+  }
+
+  const prevHome = process.env.HOME;
+  const prevMoveHome = process.env.MOVE_HOME;
+  const prevSuiConfigDir = process.env.SUI_CONFIG_DIR;
+  const emptyHome = await fs.mkdtemp(path.join(os.tmpdir(), 'iwallet-empty-home-'));
+  const realMoveHome = prevMoveHome || path.join(os.homedir(), '.move');
+
+  try {
+    const cfgDir = await ensureOfflineSuiConfigDir('testnet');
+    const clientYaml = await fs.readFile(path.join(cfgDir, 'client.yaml'), 'utf8');
+    assert.ok(clientYaml.includes('active_env: testnet'));
+
+    process.env.HOME = emptyHome;
+    process.env.MOVE_HOME = realMoveHome;
+    delete process.env.SUI_CONFIG_DIR;
+
+    const compiled = await compileNftTemplateContract({
+      name: 'Docker Offline Proof',
+      symbol: 'DOPF',
+      templateKind: 'collectible_pfp',
+    });
+
+    assert.ok(compiled.modules.length >= 3, 'Should emit compiled bytecode modules without ~/.sui');
+    assert.ok(compiled.dependencies.length >= 2, 'Should resolve MoveStdlib + Sui deps offline');
+    assert.ok(compiled.compileDurationMs < 20_000, 'Offline compile must never hang on stdin prompt');
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevMoveHome === undefined) delete process.env.MOVE_HOME;
+    else process.env.MOVE_HOME = prevMoveHome;
+    if (prevSuiConfigDir === undefined) delete process.env.SUI_CONFIG_DIR;
+    else process.env.SUI_CONFIG_DIR = prevSuiConfigDir;
+    await fs.rm(emptyHome, { recursive: true, force: true }).catch(() => {});
+  }
 });

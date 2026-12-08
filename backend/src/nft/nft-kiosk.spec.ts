@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Transaction } from '@mysten/sui/transactions';
+import { z } from 'zod';
 import {
   appendDirectDisplayV2Registration,
   assertCollectionOwnership,
@@ -1676,5 +1677,144 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.equal(targetedCreate.collectionRef, 'test2');
     assert.equal(targetedCreate.quantity, 2);
     assert.equal(targetedCreate.shouldOfferCollectionChooser, false);
+  });
+
+  it('auto-falls back from dedicated_contract to shared_fast on pre-publish policy cap or compile errors and pins resume deploymentMode', async () => {
+    const launchTool = NFT_KIOSK_TOOLS.find((t) => t.name === 'launch_nft_collection')!;
+    const parsedNonePreset = z.object(launchTool.schema).parse({
+      name: 'Voxel Drop',
+      expressionPreset: 'none',
+    });
+    assert.equal(parsedNonePreset.expressionPreset, 'none');
+
+    const fakeRendered = renderNftContractFromTemplate({
+      name: 'Budget Fallback Drop',
+      symbol: 'BFD',
+      templateKind: 'collectible_pfp',
+    });
+
+    // 1. Default studio launch hits EXCEEDS_POLICY_BUDGET on dedicated ~1.16 SUI prefund -> falls back to shared_fast (0.008 SUI)
+    let capturedResumeInput: Record<string, any> | undefined;
+    let estimateCallCount = 0;
+    const budgetFallbackSvc = new NftKioskService({
+      compileTemplate: async () => ({
+        ...fakeRendered,
+        modules: ['AA=='],
+        dependencies: ['0x1', '0x2'],
+        compileDurationMs: 5,
+        cacheHit: true,
+      }),
+      resolveProtocolConfig: async () => ({
+        packageId: '0xpkgshared',
+        transferPolicyId: '0xpolshared',
+        nftType: '0xpkgshared::collection::IWalletNft',
+        schemaVersion: '2.4',
+      }),
+      resolveUserVault: async () => ({
+        identityId: ALICE.agentId!,
+        agentName: 'alice',
+        ownerAddress: ALICE.address!,
+        gmail: ALICE.gmail!,
+        suiBalanceMist: 12_000_000_000n,
+      }),
+      estimateGasMist: async () => {
+        estimateCallCount += 1;
+        if (estimateCallCount === 1) {
+          throw new Error('GAS_STATION_LOW_SUI: Gas Station holds 264720343 MIST, needs 1358920800 MIST.');
+        }
+        return {
+          estimatedMist: 8_334_000n,
+          budgetMist: 50_000_000n,
+          availableMist: 264_720_343n,
+        };
+      },
+      measureGasUnconstrainedMist: async () => ({
+        estimatedMist: 1_132_434_000n,
+        budgetMist: 1_358_920_800n,
+        availableMist: 264_720_343n,
+        totalBalanceMist: 264_720_343n,
+      }),
+      appendVaultGasShare: async (_tx, p) => {
+        if (p.vaultShareMist > 500_000_000n) {
+          throw new Error(
+            'EXCEEDS_POLICY_BUDGET: Requested 1.159 SUI exceeds remaining policy budget cap (0.5 SUI remaining of 0.5 SUI cap).'
+          );
+        }
+        capturedResumeInput = p.resumePayload?.input;
+        return { ok: true };
+      },
+      executeTx: async () => ({
+        digest: 'SharedFallbackDigest1',
+        createdObjects: [
+          { objectId: '0xkiosk-fb', objectType: '0x2::kiosk::Kiosk' },
+          { objectId: '0xkcap-fb', objectType: '0x2::kiosk::KioskOwnerCap' },
+          { objectId: '0xcoll-fb', objectType: '0xpkgshared::collection::NftCollection' },
+          { objectId: '0xacap-fb', objectType: '0xpkgshared::collection::CollectionAdminCap' },
+        ],
+      }),
+    });
+
+    const fallbackLaunched: any = await budgetFallbackSvc.launchCollection(ALICE, {
+      name: 'Budget Fallback Drop',
+      symbol: 'BFD',
+      templateKind: 'collectible_pfp',
+    });
+    assert.equal(fallbackLaunched.status, 'launched');
+    assert.equal(fallbackLaunched.deploymentMode, 'shared_fast');
+    assert.equal(fallbackLaunched.digest, 'SharedFallbackDigest1');
+    assert.equal(capturedResumeInput?.deploymentMode, 'shared_fast');
+
+    // 2. Default studio launch hits TEMPLATE_COMPILE_FAILED -> falls back cleanly to shared_fast
+    const compileFallbackSvc = new NftKioskService({
+      compileTemplate: async () => {
+        throw new Error('TEMPLATE_COMPILE_FAILED: simulated compiler failure');
+      },
+      resolveProtocolConfig: async () => ({
+        packageId: '0xpkgshared',
+        transferPolicyId: '0xpolshared',
+        nftType: '0xpkgshared::collection::IWalletNft',
+        schemaVersion: '2.4',
+      }),
+      resolveUserVault: async () => ({
+        identityId: ALICE.agentId!,
+        agentName: 'alice',
+        ownerAddress: ALICE.address!,
+        gmail: ALICE.gmail!,
+        suiBalanceMist: 0n,
+      }),
+      estimateGasMist: async () => ({
+        estimatedMist: 8_334_000n,
+        budgetMist: 50_000_000n,
+        availableMist: 264_720_343n,
+      }),
+      executeTx: async () => ({
+        digest: 'CompileFallbackDigest2',
+        createdObjects: [
+          { objectId: '0xkiosk-cfb', objectType: '0x2::kiosk::Kiosk' },
+          { objectId: '0xkcap-cfb', objectType: '0x2::kiosk::KioskOwnerCap' },
+          { objectId: '0xcoll-cfb', objectType: '0xpkgshared::collection::NftCollection' },
+          { objectId: '0xacap-cfb', objectType: '0xpkgshared::collection::CollectionAdminCap' },
+        ],
+      }),
+    });
+
+    const compileFallbackRes: any = await compileFallbackSvc.launchCollection(ALICE, {
+      name: 'Compile Fallback Drop',
+      symbol: 'CFD',
+    });
+    assert.equal(compileFallbackRes.status, 'launched');
+    assert.equal(compileFallbackRes.deploymentMode, 'shared_fast');
+
+    // 3. Explicit deploymentMode: 'dedicated_contract' must NOT silently downgrade on EXCEEDS_POLICY_BUDGET
+    estimateCallCount = 0;
+    await assert.rejects(
+      () =>
+        budgetFallbackSvc.launchCollection(ALICE, {
+          name: 'Strict Dedicated Drop',
+          symbol: 'SDD',
+          deploymentMode: 'dedicated_contract',
+        }),
+      /EXCEEDS_POLICY_BUDGET/
+    );
   });
 });

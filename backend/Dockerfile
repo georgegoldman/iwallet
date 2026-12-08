@@ -40,6 +40,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=sui-toolchain /usr/local/bin/sui /usr/local/bin/sui
 COPY --from=sui-toolchain /root/.move /root/.move
 
+# Bake a minimal keyless non-interactive Sui client config so `sui move build` never prompts
+# `[Y/n]?` for client.yaml or writes throwaway keys in production containers.
+RUN mkdir -p /root/.sui/sui_config \
+ && printf '[]\n' > /root/.sui/sui_config/sui.keystore \
+ && printf '%s\n' \
+      '---' \
+      'keystore:' \
+      '  File: /root/.sui/sui_config/sui.keystore' \
+      'envs:' \
+      '  - alias: testnet' \
+      '    rpc: "https://fullnode.testnet.sui.io:443"' \
+      '    ws: ~' \
+      '    basic_auth: ~' \
+      '  - alias: mainnet' \
+      '    rpc: "https://fullnode.mainnet.sui.io:443"' \
+      '    ws: ~' \
+      '    basic_auth: ~' \
+      'active_env: testnet' \
+      'active_address: ~' \
+      > /root/.sui/sui_config/client.yaml
+
 # Install pnpm matching lockfileVersion 9.0 without interactive corepack prompts
 RUN npm install -g pnpm@10
 
@@ -52,6 +73,7 @@ RUN pnpm run typecheck && pnpm run build
 ENV NODE_ENV=production
 ENV SUI_CLI_PATH=/usr/local/bin/sui
 ENV MOVE_HOME=/root/.move
+ENV SUI_CONFIG_DIR=/root/.sui/sui_config
 EXPOSE 3001
 
 CMD ["node", "dist/main.js"]

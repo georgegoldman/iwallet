@@ -1,18 +1,15 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import {
   getNftTemplateDescriptor,
   type CustomFieldMoveType,
   type NftCustomFieldSpec,
   type NftTemplateKind,
 } from './nft-template-registry.js';
-
-const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2023,6 +2020,160 @@ export function getSuiCliBinary(): string {
   return (process.env.SUI_CLI_PATH || 'sui').trim() || 'sui';
 }
 
+export function resolveMoveBuildEnv(): 'testnet' | 'mainnet' | 'devnet' {
+  const net = String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase();
+  if (net === 'mainnet') return 'mainnet';
+  if (net === 'devnet') return 'devnet';
+  return 'testnet';
+}
+
+const offlineSuiConfigPromises = new Map<string, Promise<string>>();
+
+/**
+ * Ensures a minimal, keyless, non-interactive `client.yaml` + `sui.keystore` exists in a
+ * process-isolated temp directory for `SUI_CONFIG_DIR`.
+ *
+ * Without an existing `client.yaml`, Sui CLI 1.85+ prints
+ * `No sui config found in ".../client.yaml", create one [Y/n]?` and blocks waiting on stdin
+ * (or writes throwaway keypairs to stdout / `$HOME/.sui`), breaking Docker/Railway builds.
+ */
+export async function ensureOfflineSuiConfigDir(
+  buildEnv: 'testnet' | 'mainnet' | 'devnet' = resolveMoveBuildEnv()
+): Promise<string> {
+  const existing = offlineSuiConfigPromises.get(buildEnv);
+  if (existing) {
+    try {
+      const dir = await existing;
+      await fs.access(path.join(dir, 'client.yaml'));
+      return dir;
+    } catch {
+      offlineSuiConfigPromises.delete(buildEnv);
+    }
+  }
+
+  const pending = (async () => {
+    const cfgDir = path.join(os.tmpdir(), `iwallet-sui-offline-cfg-${process.pid}-${buildEnv}`);
+    await fs.mkdir(cfgDir, { recursive: true });
+    const keystorePath = path.join(cfgDir, 'sui.keystore');
+    const clientYamlPath = path.join(cfgDir, 'client.yaml');
+    await fs.writeFile(keystorePath, '[]\n', 'utf8');
+    await fs.writeFile(
+      clientYamlPath,
+      [
+        '---',
+        'keystore:',
+        `  File: ${keystorePath}`,
+        'envs:',
+        '  - alias: testnet',
+        '    rpc: "https://fullnode.testnet.sui.io:443"',
+        '    ws: ~',
+        '    basic_auth: ~',
+        '  - alias: mainnet',
+        '    rpc: "https://fullnode.mainnet.sui.io:443"',
+        '    ws: ~',
+        '    basic_auth: ~',
+        '  - alias: devnet',
+        '    rpc: "https://fullnode.devnet.sui.io:443"',
+        '    ws: ~',
+        '    basic_auth: ~',
+        `active_env: ${buildEnv}`,
+        'active_address: ~',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    return cfgDir;
+  })();
+
+  offlineSuiConfigPromises.set(buildEnv, pending);
+  try {
+    return await pending;
+  } catch (err) {
+    offlineSuiConfigPromises.delete(buildEnv);
+    throw err;
+  }
+}
+
+/**
+ * Runs a Sui CLI subprocess with `stdin: 'ignore'` (never blocks on interactive prompts)
+ * and bounded timeout/output buffers.
+ */
+async function execSuiCliAsync(
+  binary: string,
+  args: string[],
+  opts: { timeout: number; maxBuffer?: number; env?: NodeJS.ProcessEnv }
+): Promise<{ stdout: string; stderr: string }> {
+  const maxBuffer = opts.maxBuffer ?? 20 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, {
+      env: opts.env ?? process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+
+    const finishErr = (err: Error & { stdout?: string; stderr?: string; code?: number | null }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      err.stdout = stdout;
+      err.stderr = stderr;
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (!settled) child.kill('SIGKILL');
+      }, 1_500).unref();
+    }, opts.timeout);
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      stdout += chunk.toString();
+      if (Buffer.byteLength(stdout) > maxBuffer) {
+        child.kill('SIGTERM');
+        finishErr(new Error(`sui CLI stdout exceeded maxBuffer (${maxBuffer} bytes)`));
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderr += chunk.toString();
+      if (Buffer.byteLength(stderr) > maxBuffer) {
+        child.kill('SIGTERM');
+        finishErr(new Error(`sui CLI stderr exceeded maxBuffer (${maxBuffer} bytes)`));
+      }
+    });
+
+    child.on('error', (err) => {
+      finishErr(err);
+    });
+
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0 && !timedOut) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      const err: Error & { stdout?: string; stderr?: string; code?: number | null; signal?: string | null } =
+        new Error(
+          timedOut
+            ? `sui CLI timed out after ${opts.timeout}ms: ${binary} ${args.join(' ')}`
+            : `Command failed (exit ${code ?? signal ?? 'unknown'}): ${binary} ${args.join(' ')}`
+        );
+      err.stdout = stdout;
+      err.stderr = stderr;
+      err.code = code;
+      err.signal = signal;
+      reject(err);
+    });
+  });
+}
+
 export async function checkSuiCliAvailability(): Promise<{
   available: boolean;
   version: string | null;
@@ -2037,7 +2188,7 @@ export async function checkSuiCliAvailability(): Promise<{
   }
   const binary = getSuiCliBinary();
   try {
-    const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 5_000 });
+    const { stdout } = await execSuiCliAsync(binary, ['--version'], { timeout: 5_000 });
     const version = stdout.trim();
     cachedSuiCliCheck = { available: true, version, binary, checkedAt: Date.now() };
     return { available: true, version, binary };
@@ -2131,46 +2282,62 @@ export async function compileNftTemplateContract(
         );
       }
 
+      const buildEnv = resolveMoveBuildEnv();
+
       // Copy pinned Move.lock if available to accelerate offline dependency resolution
-      const lockCandidates = [
-        path.resolve(__dirname, '../../move_templates/nft/Move.lock'),
-        path.resolve(process.cwd(), 'move_templates/nft/Move.lock'),
-      ];
-      for (const candidate of lockCandidates) {
-        try {
-          const lockRaw = await fs.readFile(candidate, 'utf8');
-          const patchedLock = lockRaw.replace(/\[pinned\.testnet\.[^\]]+\]\nsource = \{ root = true \}/, `[pinned.testnet.${rendered.packageName}]\nsource = { root = true }`);
-          await fs.writeFile(path.join(tempDir, 'Move.lock'), patchedLock, 'utf8');
-          break;
-        } catch {
-          // ignore if not found
+      if (buildEnv === 'testnet') {
+        const lockCandidates = [
+          path.resolve(__dirname, '../../move_templates/nft/Move.lock'),
+          path.resolve(process.cwd(), 'move_templates/nft/Move.lock'),
+        ];
+        for (const candidate of lockCandidates) {
+          try {
+            const lockRaw = await fs.readFile(candidate, 'utf8');
+            const patchedLock = lockRaw.replace(
+              /\[pinned\.testnet\.[^\]]+\]\nsource = \{ root = true \}/,
+              `[pinned.testnet.${rendered.packageName}]\nsource = { root = true }`
+            );
+            await fs.writeFile(path.join(tempDir, 'Move.lock'), patchedLock, 'utf8');
+            break;
+          } catch {
+            // ignore if not found
+          }
         }
       }
 
       const binary = getSuiCliBinary();
+      const suiConfigDir = await ensureOfflineSuiConfigDir(buildEnv);
+      const cliEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        SUI_CONFIG_DIR: suiConfigDir,
+      };
       let stdout = '';
       try {
-        const res = await execFileAsync(
+        // `--no-tree-shaking` disables RPC dependency pruning in Sui 1.85+ for fast 100% offline builds,
+        // and `SUI_CONFIG_DIR` + closed stdin prevent interactive `client.yaml` creation hangs in Docker.
+        const res = await execSuiCliAsync(
           binary,
           [
             'move',
             'build',
             '--dump-bytecode-as-base64',
-            '--skip-fetch-latest-git-deps',
+            '--no-tree-shaking',
+            '-e',
+            buildEnv,
             '--path',
             tempDir,
           ],
-          { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 }
+          { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024, env: cliEnv }
         );
         stdout = res.stdout;
       } catch (firstErr: any) {
-        // Retry once without --skip-fetch-latest-git-deps in case framework cache needs initial fetch
-        const firstMsg = String(firstErr?.stderr || firstErr?.message || '');
-        if (/skip-fetch-latest-git-deps|unrecognized|not found in cache|git/i.test(firstMsg)) {
-          const res = await execFileAsync(
+        // Retry once without `--no-tree-shaking` / `-e` for backwards compatibility with older Sui CLIs.
+        const firstMsg = String(firstErr?.stderr || firstErr?.stdout || firstErr?.message || '');
+        if (/no-tree-shaking|build-env|unexpected argument|unrecognized|not found in cache|git/i.test(firstMsg)) {
+          const res = await execSuiCliAsync(
             binary,
             ['move', 'build', '--dump-bytecode-as-base64', '--path', tempDir],
-            { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 }
+            { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024, env: cliEnv }
           );
           stdout = res.stdout;
         } else {

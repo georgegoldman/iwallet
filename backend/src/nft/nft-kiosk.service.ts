@@ -680,6 +680,17 @@ export interface NftKioskRuntimeDeps {
   resolveVaultObjectProof?: typeof resolveOrPrepareVaultObjectProofV7;
   resolveRecipient?: (target: string) => Promise<{ address: string; label: string; isExternal: boolean }>;
   fetchSuiPriceUsd?: () => Promise<number>;
+  compileTemplate?: typeof compileNftTemplateContract;
+}
+
+function isRecoverableDedicatedPrePublishError(err: unknown): boolean {
+  if (err && typeof err === 'object' && (err as any).afterPrefund === true) {
+    return false;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /(?:EXCEEDS_POLICY_BUDGET|INSUFFICIENT_IWALLET_BALANCE|GAS_STATION_LOW_SUI|TEMPLATE_COMPILE_FAILED)/i.test(
+    msg
+  );
 }
 
 function defaultParseObjectFieldBigInt(objJson: any, fieldPath: string[]): bigint {
@@ -1050,11 +1061,17 @@ export class NftKioskService {
         if (!this.deps.executeTx && /GAS_STATION_LOW_SUI/i.test(mainMsg)) {
           // Brief backoff in case fullnode balance indexing lags behind prefund finality
           await new Promise((r) => setTimeout(r, 900));
-          mainExec = await this.executeSponsoredTx(tx, {
-            gasBudgetMist: measured.budgetMist,
-            skipEstimate: true,
-          });
+          try {
+            mainExec = await this.executeSponsoredTx(tx, {
+              gasBudgetMist: measured.budgetMist,
+              skipEstimate: true,
+            });
+          } catch (retryErr: any) {
+            if (retryErr && typeof retryErr === 'object') retryErr.afterPrefund = true;
+            throw retryErr;
+          }
         } else {
+          if (mainErr && typeof mainErr === 'object') (mainErr as any).afterPrefund = true;
           throw mainErr;
         }
       }
@@ -1196,17 +1213,29 @@ export class NftKioskService {
           // Remote cloud browser user already signed an object proof for this small tx; avoid double prompt
           finalizeDeferredUnstageIfNeeded();
         } else {
-          return prepareZkIntentForAction({
-            action: 'nft_gas_share',
-            agentName: agent.name,
-            asset: 'SUI',
-            amountInBaseUnits: vaultShareMist,
-            recipientAddress: gasStationAddress,
-            actionPayload: {
-              ...(opts.resumePayload || {}),
-              vaultGasShareMist: vaultShareMist.toString(),
-            },
-          });
+          try {
+            return await prepareZkIntentForAction({
+              action: 'nft_gas_share',
+              agentName: agent.name,
+              asset: 'SUI',
+              amountInBaseUnits: vaultShareMist,
+              recipientAddress: gasStationAddress,
+              actionPayload: {
+                ...(opts.resumePayload || {}),
+                vaultGasShareMist: vaultShareMist.toString(),
+              },
+            });
+          } catch (prepErr) {
+            if (!isWithinSponsorAllowance) {
+              throw prepErr;
+            }
+            console.warn(
+              `[NftKioskService] Small-action ZK gas-share prep fell back to Gas Station (${opts.action}): ${
+                prepErr instanceof Error ? prepErr.message : String(prepErr)
+              }`
+            );
+            finalizeDeferredUnstageIfNeeded();
+          }
         }
       }
 
@@ -1908,8 +1937,7 @@ export class NftKioskService {
     let wantsDedicated =
       input.deploymentMode === 'dedicated_contract' ||
       (input.deploymentMode !== 'shared_fast' &&
-        !this.deps.executeTx &&
-        cliCheck.available);
+        (Boolean(this.deps.compileTemplate) || (!this.deps.executeTx && cliCheck.available)));
     const canFallbackToSharedFast =
       input.deploymentMode === undefined &&
       templateKind === 'collectible_pfp' &&
@@ -2031,7 +2059,8 @@ export class NftKioskService {
     let execGasMeta: VaultGasShareExecutionMeta | undefined;
     let resolvedKiosk: UserKioskRecord | null = existingKiosk;
 
-    const shouldAutoMintGenesis =
+    const initialContractManifest = { ...contractManifest };
+    let shouldAutoMintGenesis =
       (input.autoMintGenesis ?? wantsDedicated) && (maxSupply === 0 || maxSupply >= 1);
     let atomicGenesisNftId: string | null = null;
     let atomicGenesisDigest: string | null = null;
@@ -2041,79 +2070,109 @@ export class NftKioskService {
     const genesisWebsiteBytes = Array.from(new TextEncoder().encode(resolvedProjectUrl));
 
     if (wantsDedicated) {
-      deploymentMode = 'dedicated_contract';
-      const compiled = await compileNftTemplateContract({
-        name: cleanName,
-        symbol: cleanSymbol,
-        templateKind,
-        moduleName: input.moduleName,
-        structName: input.structName,
-        transferable,
-        projectUrl: resolvedProjectUrl,
-        customFields: input.customFields,
-        customEvents: input.customEvents,
-        templateConfig: input.templateConfig,
-        launchConfig: {
-          creator: vault.identityId,
+      let compiled: Awaited<ReturnType<typeof compileNftTemplateContract>> | null = null;
+      let launchRes: SponsoredExecutionOutcome | null = null;
+      const compileFn = this.deps.compileTemplate ?? compileNftTemplateContract;
+
+      try {
+        deploymentMode = 'dedicated_contract';
+        compiled = await compileFn({
           name: cleanName,
           symbol: cleanSymbol,
-          description,
-          url: imageUrl,
+          templateKind,
+          moduleName: input.moduleName,
+          structName: input.structName,
+          transferable,
           projectUrl: resolvedProjectUrl,
-          maxSupply,
-          mintPriceMist,
-          royaltyBps,
-          lockInKioskDefault,
-          mutableMetadata,
-        },
-      });
+          customFields: input.customFields,
+          customEvents: input.customEvents,
+          templateConfig: input.templateConfig,
+          launchConfig: {
+            creator: vault.identityId,
+            name: cleanName,
+            symbol: cleanSymbol,
+            description,
+            url: imageUrl,
+            projectUrl: resolvedProjectUrl,
+            maxSupply,
+            mintPriceMist,
+            royaltyBps,
+            lockInKioskDefault,
+            mutableMetadata,
+          },
+        });
 
-      moduleName = compiled.moduleName;
-      structName = compiled.structName;
-      contractManifest = {
-        ...compiled.manifest,
-        templateConfig: input.templateConfig || {},
-        artworkSpec,
-        projectUrl: resolvedProjectUrl,
-        displayV2Registered: false,
-      };
+        moduleName = compiled.moduleName;
+        structName = compiled.structName;
+        contractManifest = {
+          ...compiled.manifest,
+          templateConfig: input.templateConfig || {},
+          artworkSpec,
+          projectUrl: resolvedProjectUrl,
+          displayV2Registered: false,
+        };
 
-      // Tx 1 (user-approved when >0.05 SUI): Kiosk (if needed) + Publish clean single-Publisher
-      // Move 2024 package (init claims canonical Publisher + TransferPolicy<T>) + Vault gas share.
-      const launchTx = new Transaction();
-      if (needsKioskInPtb) {
-        appendCreateKioskCalls(launchTx);
+        // Tx 1 (user-approved when >0.05 SUI): Kiosk (if needed) + Publish clean single-Publisher
+        // Move 2024 package (init claims canonical Publisher + TransferPolicy<T>) + Vault gas share.
+        const launchTx = new Transaction();
+        if (needsKioskInPtb) {
+          appendCreateKioskCalls(launchTx);
+        }
+        const [upgradeCap] = launchTx.publish({
+          modules: compiled.modules,
+          dependencies: compiled.dependencies,
+        });
+        launchTx.transferObjects([upgradeCap], launchTx.pure.address(gasStationAddress));
+        attachIWalletTraceLink(
+          launchTx,
+          vault.identityId,
+          'nft',
+          'launch_nft_collection',
+          `${cleanSymbol}:${templateKind}`
+        );
+
+        launchRes = await withVaultMutationLock(
+          vault.identityId,
+          () =>
+            this.executeWithVaultGasShare(user, launchTx, {
+              vault,
+              action: 'launch_nft_collection',
+              resumePayload: {
+                method: 'launchCollection',
+                input: { ...input, deploymentMode: 'dedicated_contract' },
+              },
+              gasProofCtx,
+              followUpGasReserveMist: DEDICATED_PUBLISH_FOLLOWUP_RESERVE_MIST,
+            }),
+          'launch_nft_collection_single_ptb'
+        );
+      } catch (dedicatedErr) {
+        if (
+          canFallbackToSharedFast &&
+          !gasProofCtx?.proof &&
+          isRecoverableDedicatedPrePublishError(dedicatedErr)
+        ) {
+          const errMsg = dedicatedErr instanceof Error ? dedicatedErr.message : String(dedicatedErr);
+          console.warn(
+            `[NftKioskService] Dedicated Move 2024 publish unavailable before execution (${errMsg}); auto-falling back to shared_fast nft-protocol so the creator can launch immediately.`
+          );
+          wantsDedicated = false;
+          deploymentMode = 'shared_fast';
+          moduleName = 'collection';
+          structName = 'IWalletNft';
+          contractManifest = { ...initialContractManifest };
+          shouldAutoMintGenesis =
+            (input.autoMintGenesis ?? false) && (maxSupply === 0 || maxSupply >= 1);
+        } else {
+          throw dedicatedErr;
+        }
       }
-      const [upgradeCap] = launchTx.publish({
-        modules: compiled.modules,
-        dependencies: compiled.dependencies,
-      });
-      launchTx.transferObjects([upgradeCap], launchTx.pure.address(gasStationAddress));
-      attachIWalletTraceLink(
-        launchTx,
-        vault.identityId,
-        'nft',
-        'launch_nft_collection',
-        `${cleanSymbol}:${templateKind}`
-      );
 
-      const launchRes = await withVaultMutationLock(
-        vault.identityId,
-        () =>
-          this.executeWithVaultGasShare(user, launchTx, {
-            vault,
-            action: 'launch_nft_collection',
-            resumePayload: { method: 'launchCollection', input },
-            gasProofCtx,
-            followUpGasReserveMist: DEDICATED_PUBLISH_FOLLOWUP_RESERVE_MIST,
-          }),
-        'launch_nft_collection_single_ptb'
-      );
-
-      if (launchRes.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-        return launchRes;
-      }
-      execGasMeta = launchRes.gasMeta;
+      if (wantsDedicated && compiled && launchRes) {
+        if (launchRes.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+          return launchRes;
+        }
+        execGasMeta = launchRes.gasMeta;
 
       const publishedPkg = launchRes.createdObjects.find(
         (o) => o.objectType === 'package' || o.objectType === ''
@@ -2391,8 +2450,12 @@ export class NftKioskService {
       }
       createdCollectionId = bootCreatedCollection.objectId;
       createdAdminCapId = bootCreatedAdminCap.objectId;
-    } else {
+      }
+    }
+
+    if (!wantsDedicated) {
       // Shared Fast Mode (pre-published nft-protocol fallback), also fused with Kiosk creation in ONE PTB
+      deploymentMode = 'shared_fast';
       const proto = await this.resolveProtocolConfig();
       packageId = proto.packageId;
       moduleName = 'collection';
@@ -2449,7 +2512,10 @@ export class NftKioskService {
           this.executeWithVaultGasShare(user, tx, {
             vault,
             action: 'launch_nft_collection',
-            resumePayload: { method: 'launchCollection', input },
+            resumePayload: {
+              method: 'launchCollection',
+              input: { ...input, deploymentMode: 'shared_fast' },
+            },
             gasProofCtx,
           }),
         'launch_nft_collection_shared'

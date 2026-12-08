@@ -184,9 +184,9 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       dicebearFormat: z.enum(['svg', 'png']).optional().describe('DiceBear artwork format (svg default or png)'),
       dicebearAnimated: z.boolean().optional().describe('Enable DiceBear 11.x CSS SVG animation (default true for the 22 animated styles when format=svg)'),
       expressionPreset: z
-        .enum(['wink_smile', 'blink_chill', 'talk_sing', 'surprised_laugh', 'love_struck', 'cool_vibe', 'mood_swing'])
+        .enum(['wink_smile', 'blink_chill', 'talk_sing', 'surprised_laugh', 'love_struck', 'cool_vibe', 'mood_swing', 'none'])
         .optional()
-        .describe('Animate static DiceBear face avatars (e.g. avataaars, adventurer, lorelei, fun-emoji, open-peeps, bottts, toon-head, dylan, pixel-art) by cycling real facial expressions into a single animated SVG'),
+        .describe('Animate static DiceBear face avatars (e.g. avataaars, adventurer, lorelei, fun-emoji, open-peeps, bottts, toon-head, dylan, pixel-art) by cycling real facial expressions into a single animated SVG (or none to disable)'),
       expressionMotion: z
         .enum(['groove', 'nod', 'bounce', 'still'])
         .optional()
