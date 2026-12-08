@@ -27,6 +27,8 @@ interface ConnectedVaultClient {
   ws: WebSocket;
   user: AuthUser;
   authorizedVaultIds: Set<string>;
+  accountGmails: Set<string>;
+  accountAddresses: Set<string>;
 }
 
 function normalizeVaultKey(raw?: string | null): string {
@@ -177,10 +179,28 @@ export class VaultEventsGateway implements OnModuleDestroy {
       });
     }
 
+    const accountGmails = new Set<string>();
+    const accountAddresses = new Set<string>();
+    if (user.gmail?.trim()) accountGmails.add(user.gmail.trim().toLowerCase());
+    if (user.address?.trim()) accountAddresses.add(normalizeVaultKey(user.address));
+    if (user.agentId?.trim()) accountAddresses.add(normalizeVaultKey(user.agentId));
+    if (!this.deps.resolveUserVaultIdsFn) {
+      const rec =
+        (user.address ? await getUserRecordByAddressOrEmail(user.address).catch(() => null) : null) ||
+        (user.gmail ? await getUserRecordByAddressOrEmail(user.gmail).catch(() => null) : null);
+      if (rec?.gmail_email?.trim()) accountGmails.add(rec.gmail_email.trim().toLowerCase());
+      if (rec?.user_address?.trim()) accountAddresses.add(normalizeVaultKey(rec.user_address));
+      if (rec?.iwallet_identity_id?.trim()) {
+        accountAddresses.add(normalizeVaultKey(rec.iwallet_identity_id));
+      }
+    }
+
     const clientEntry: ConnectedVaultClient = {
       ws,
       user,
       authorizedVaultIds,
+      accountGmails,
+      accountAddresses,
     };
     this.clients.add(clientEntry);
 
@@ -358,10 +378,16 @@ export class VaultEventsGateway implements OnModuleDestroy {
       const clientAgent = normalizeVaultKey(clientEntry.user.agentId);
 
       const matches =
-        (Boolean(targetGmail) && clientGmail === targetGmail) ||
-        (Boolean(targetAddr) && (clientAddr === targetAddr || clientEntry.authorizedVaultIds.has(targetAddr))) ||
+        (Boolean(targetGmail) &&
+          (clientGmail === targetGmail || clientEntry.accountGmails.has(targetGmail))) ||
+        (Boolean(targetAddr) &&
+          (clientAddr === targetAddr ||
+            clientEntry.accountAddresses.has(targetAddr) ||
+            clientEntry.authorizedVaultIds.has(targetAddr))) ||
         (Boolean(targetVault) &&
-          (clientAgent === targetVault || clientEntry.authorizedVaultIds.has(targetVault)));
+          (clientAgent === targetVault ||
+            clientEntry.accountAddresses.has(targetVault) ||
+            clientEntry.authorizedVaultIds.has(targetVault)));
 
       if (!matches) continue;
       try {

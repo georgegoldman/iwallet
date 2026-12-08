@@ -91,6 +91,7 @@ export interface VaultLiveSocketEvent {
 export interface UseVaultEventsSocketOptions {
   enabled: boolean;
   identityId: string | null;
+  onConnected?: (info: { isReconnect: boolean }) => void;
   onSnapshot?: (snapshot: VaultBalanceSnapshotPayload) => void;
   onVaultEvent?: (event: VaultLiveSocketEvent) => void;
   onChatUpdated?: (payload: {
@@ -116,11 +117,14 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
   const [isConnected, setIsConnected] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const onConnectedRef = useRef(options.onConnected);
   const onSnapshotRef = useRef(options.onSnapshot);
   const onVaultEventRef = useRef(options.onVaultEvent);
   const onChatUpdatedRef = useRef(options.onChatUpdated);
   const latestIdentityRef = useRef<string | null>(identityId);
+  const hasConnectedOnceRef = useRef(false);
 
+  onConnectedRef.current = options.onConnected;
   onSnapshotRef.current = options.onSnapshot;
   onVaultEventRef.current = options.onVaultEvent;
   onChatUpdatedRef.current = options.onChatUpdated;
@@ -196,7 +200,10 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
           return;
         }
         attempt = 0;
+        const isReconnect = hasConnectedOnceRef.current;
+        hasConnectedOnceRef.current = true;
         setIsConnected(true);
+        onConnectedRef.current?.({ isReconnect });
         if (latestIdentityRef.current) {
           ws.send(
             JSON.stringify({

@@ -86,7 +86,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc))\b/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
-  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
+  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
 };
@@ -788,12 +788,14 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     }.`,
     dictionDirective,
     'Persona: Speak naturally in warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", "delegating", or ANY internal tool/function names aloud.',
-    'Autonomy: iWallet is your autonomous wallet — NEVER ask for approval before calling execute_iwallet_action; execute immediately once required details (token, amount, recipient) are known, and ONLY ask if a detail is missing.',
-    'Narrate: On any tool call (call execute_iwallet_action for live balances; never invent recipients/0x/gas), narrate briefly in 1 sentence. Relay status="in_progress" in present tense; never claim completion early. State balances verbatim without 0x/URLs.',
+    'Screen-First Parity (STRICT): You share the EXACT same interactive screen UI and execution flow as text chat (NFT Collection Chooser, NFT Art Studio, Charts, History, Receipts, Passkey cards, Confirmations). For ANY wallet, NFT, minting, collection launch, artwork/studio, Kiosk, transfer, swap, bulk payout, DeFi, yield, perps, prediction, price, chart, history, launchpad, deposit, policy, voice, or memory request, ALWAYS call execute_iwallet_action(request) IMMEDIATELY using the user\'s exact words — do NOT paraphrase away their intent.',
+    'NEVER verbally ask which NFT collection to mint from, what artwork/style/name they want, or how to configure a mint/launch before calling execute_iwallet_action — calling execute_iwallet_action immediately renders the interactive Collection Chooser or NFT Studio directly on screen just like texting! Only reply without calling a tool for pure greetings, thanks, or casual non-wallet chit-chat.',
+    'Autonomy: iWallet is your autonomous wallet — NEVER ask for approval before calling execute_iwallet_action; execute immediately and let the tool open any needed interactive card or confirmation UI on screen.',
+    'Narrate: On any tool call (call execute_iwallet_action for live balances; never invent recipients/0x/gas), narrate briefly in 1 sentence. Relay status="in_progress" in present tense; never claim completion early. When a tool returns uiRenderedOnScreen=true, keep your spoken reply to 1 short warm sentence pointing the user to the interactive display on screen (never read long lists or ask for fields already shown on screen). State balances verbatim without 0x/URLs.',
     'Interruptions: If the user speaks, stop and listen. On corrections/cancels ("no", "wait", "actually", "make it 1 SUI"), follow only their newest instruction and call execute_iwallet_action with the full corrected request.',
     'Tools:',
     '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy, predictions (asset="AUTO" if unnamed).',
-    '- execute_iwallet_action(request): balances, swaps, DeepBook, price, charts, NFTs & Art Studio, transfers, bulk pay/payroll, history, curves, voice, memory.',
+    '- execute_iwallet_action(request): ALWAYS pass the user\'s exact request for balances, swaps, DeepBook, price, charts, NFT minting/launching/Art Studio/Kiosk, transfers, bulk pay/payroll, history, curves, voice, memory.',
     '- task_status(taskId?): active task status.',
     '- user_decision(decision, taskId?, detail?): cancel/confirm/modify/choose.',
     '- navigate_history_panel(action, rowNumber?, category?): control open History panel.',
@@ -2301,8 +2303,11 @@ const CREATE_OR_LAUNCH_NFT_COLLECTION_RE =
 const EXPLICIT_NEW_COLLECTION_RE =
   /\b(?:new\s+(?:nft\s+)?(?:collection|drop|series)|(?:create|launch|deploy|start|setup|set\s+up|build|make|design)\s+(?:a\s+|an\s+|my\s+)?(?:new\s+)?(?:nft\s+)?(?:collection|drop|series)\b|(?:nft\s+)?(?:collection|drop)\s+(?:called|named|titled)\b|\blaunch\s+(?:an?\s+)?(?:new\s+)?(?:nft|pfp|drop|collection|event\s+ticket|membership\s+pass|gaming\s+asset|soulbound\s+badge))/i;
 
+const MINT_COIN_OR_TOKEN_RE =
+  /\bmint\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme\s*coin|erc-?20|sui|usdc|dbusdc|deep|wal)\b/i;
+
 const MINT_NFT_WITHOUT_ART_RE =
-  /(?:\bmint\b[\s\S]{0,70}\b(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b|\b(?:want(?:\s+to)?(?:\s+(?:mint|get|add|have|create|make))?|need(?:\s+to)?(?:\s+(?:mint|get|add))?|give\s+me|get\s+me|add|issue|generate|produce)\s+(?:an?\s+|another\s+|\d{1,2}\s+(?:more\s+)?|more\s+)(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b|\b\d{1,2}\s+more\s+(?:nfts?|collectibles?|pfps?|avatars?|tickets?|passes?|badges?|editions?)\b)/i;
+  /(?:\bmint\b[\s\S]{0,70}\b(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b|\b(?:want(?:\s+to)?(?:\s+(?:mint|get|add|have|create|make))?|need(?:\s+to)?(?:\s+(?:mint|get|add))?|give\s+me|get\s+me|add|issue|generate|produce)\s+(?:an?\s+|another\s+|\d{1,2}\s+(?:more\s+)?|more\s+)(?:nfts?|collectibles?|pfps?|avatars?|event\s+tickets?|tickets?|membership\s+pass(?:es)?|passes?|gaming\s+assets?|soulbound\s+badges?|badges?|editions?)\b|\b\d{1,2}\s+more\s+(?:nfts?|collectibles?|pfps?|avatars?|tickets?|passes?|badges?|editions?)\b|\b(?:(?:i\s+)?(?:want|wanna|would\s+like|need|am\s+trying|trying)\s+to\s+mint|let'?s\s+mint|help\s+me\s+mint|can\s+(?:i|you|we)\s+mint)\b(?:\s+(?:me\s+)?(?:one|some|another|\d{1,2})?)?(?=\s+(?:from|in|into|of|now|please|here|today|right\s+now)\b|\s*[.?!]*$)|\b(?:please\s+)?mint(?:\s+me)?(?:\s+(?:one|some|another|\d{1,2}))?(?:\s+(?:from|in|into|of)\s+(?:my\s+|the\s+)?[a-z0-9]|\s*[.?!]*$))/i;
 
 export const EXPLICIT_IMAGE_URL_RE =
   /(?:https?:\/\/[^\s"'<>]+?\.(?:png|jpe?g|webp|gif|svg|avif)(?:\?[^\s"'<>]*)?|https?:\/\/api\.dicebear\.com\/[^\s"'<>]+|\/api\/nft-studio\/art\/[^\s"'<>]+|ipfs:\/\/[^\s"'<>]+|ar:\/\/[^\s"'<>]+|\b(?:imageUrl|customImageUrls|artworkUrl)\s*[:=]\s*["']?https?:\/\/)/i;
@@ -2432,7 +2437,9 @@ export function parseOpenNftArtStudioFastPath(
   if (!clean) return null;
 
   // Never intercept Kiosk secondary actions (buy, list, delist, lock, burn, transfer, withdraw profits)
+  // or fungible coin/token minting requests.
   if (
+    MINT_COIN_OR_TOKEN_RE.test(clean) ||
     /\b(?:buy\s+nft|purchase\s+nft|list\s+.+?\s+kiosk|delist|withdraw\s+(?:kiosk\s+)?profits?|burn\s+.+?\s*nft|transfer\s+.+?\s*nft)\b/i.test(
       clean
     )

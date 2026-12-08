@@ -1,3 +1,4 @@
+import { parseOpenNftArtStudioFastPath } from '../agent/context-engine.js';
 import { sanitizeForSpeech } from '../agent/receipts.js';
 import type { AgentId } from '../mcp/tools/types.js';
 import type { OrchestratorNarrationPhase, TaskStatus } from './types.js';
@@ -429,6 +430,9 @@ export function inferInitialRequestNarration(
   if (/\b(?:predict|forecast|outlook|analyze|analysis|rsi|macd|tvl|movers?|gainers?)\b/i.test(clean)) {
     return "I'm analyzing live on-chain Sui market data.";
   }
+  if (parseOpenNftArtStudioFastPath(clean)) {
+    return "I'm opening your NFT Studio now.";
+  }
   if (/\b(?:mint\s+(?:an?\s+)?nft)\b/i.test(clean)) {
     return "I'm minting your NFT on Sui right now.";
   }
@@ -535,6 +539,7 @@ export interface BriefInput {
   rawReply?: string;
   awaitingUserReason?: string;
   isPasskeyPending?: boolean;
+  hasInteractiveUi?: boolean;
   errorMessage?: string;
 }
 
@@ -593,8 +598,9 @@ export function buildStateGatedBrief(input: BriefInput): BriefOutput {
     case 'done': {
       return {
         spokenBrief: cleanRaw || 'Done. Check your screen for details.',
-        instruction:
-          'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
+        instruction: input.hasInteractiveUi
+          ? 'An interactive display is now visible directly on the user screen. Deliver spokenReply in 1 short warm first-person sentence guiding them to the screen card — never ask verbally for fields already shown on screen or read long lists.'
+          : 'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
       };
     }
 

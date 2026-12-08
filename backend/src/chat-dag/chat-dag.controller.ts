@@ -14,6 +14,7 @@ import { ChatIngestQueueService } from './chat-ingest-queue.service.js';
 import { ChatSearchIndexerService } from './chat-search-indexer.service.js';
 import {
   MemWalChatSyncService,
+  resolveScopedSegmentRoomKey,
   type PortableChatDagSegment,
 } from './memwal-chat-sync.service.js';
 import type { ChatDagNode } from './chat-dag.types.js';
@@ -62,6 +63,7 @@ function mapDagNodeToChatMessage(node: ChatDagNode): Record<string, any> {
 
 async function resolveUserRoom(user: AuthUser): Promise<{
   roomKey: string;
+  aliasRoomKeys: string[];
   record: UserRecord | null;
   vaultId: string | null;
 }> {
@@ -76,11 +78,42 @@ async function resolveUserRoom(user: AuthUser): Promise<{
     vaultId: record?.iwallet_identity_id || user.agentId,
   });
 
+  const aliasCandidates = [
+    roomKey,
+    record?.user_address?.trim().toLowerCase(),
+    user.address?.trim().toLowerCase(),
+    record?.iwallet_identity_id?.trim().toLowerCase(),
+    user.agentId?.trim().toLowerCase(),
+    user.gmail ? `gmail:${user.gmail.trim().toLowerCase()}` : '',
+    record?.gmail_email ? `gmail:${record.gmail_email.trim().toLowerCase()}` : '',
+  ].filter((k): k is string => Boolean(k && k.length > 0));
+
   return {
     roomKey,
+    aliasRoomKeys: Array.from(new Set(aliasCandidates)),
     record,
     vaultId: record?.iwallet_identity_id || user.agentId || null,
   };
+}
+
+function normalizeSegmentNodeTimestamps(
+  nodes: ReadonlyArray<Record<string, any>>,
+  fallbackBaseMs: number
+): Array<Record<string, any>> {
+  let prevMs = 0;
+  return nodes.map((raw, idx) => {
+    const rawMs = Number(raw?.createdAtMs);
+    let createdAtMs =
+      Number.isFinite(rawMs) && rawMs > 0 ? Math.trunc(rawMs) : fallbackBaseMs + idx;
+    if (prevMs > 0 && createdAtMs === prevMs) {
+      createdAtMs = prevMs + 1;
+    }
+    if (createdAtMs > prevMs) prevMs = createdAtMs;
+    return {
+      ...raw,
+      createdAtMs,
+    };
+  });
 }
 
 @Controller('api/chat')
@@ -442,32 +475,24 @@ export class ChatDagController {
       }
 
       const rawSegments = Array.isArray(body?.segments) ? body.segments : [];
-      const resolveScopedThreadRoomKey = (candidate: unknown): string => {
-        const raw = String(candidate || '').trim();
-        const threadPrefix = `${roomKey}::thread::`;
-        if (raw.startsWith(threadPrefix)) {
-          const suffix = raw.slice(threadPrefix.length);
-          if (/^[a-zA-Z0-9_-]{2,64}$/.test(suffix)) {
-            return `${threadPrefix}${suffix}`;
-          }
-        }
-        return roomKey;
-      };
       const segments: PortableChatDagSegment[] = rawSegments
         .filter((s: any) => s && typeof s === 'object' && Array.isArray(s.nodes) && s.nodes.length > 0)
         .slice(0, 20)
-        .map((s: any) => ({
-          segmentId: String(s.segmentId || '').slice(0, 64),
-          roomKey: resolveScopedThreadRoomKey(s.roomKey),
-          minClock: Number(s.minClock || 0),
-          maxClock: Number(s.maxClock || 0),
-          createdAtMs: Number(s.createdAtMs || Date.now()),
-          nodes: s.nodes,
-          edges: Array.isArray(s.edges) ? s.edges : [],
-        }));
+        .map((s: any) => {
+          const segCreatedAtMs = Number(s.createdAtMs || Date.now());
+          return {
+            segmentId: String(s.segmentId || '').slice(0, 64),
+            roomKey: resolveScopedSegmentRoomKey(roomKey, s.roomKey),
+            minClock: Number(s.minClock || 0),
+            maxClock: Number(s.maxClock || 0),
+            createdAtMs: Number.isFinite(segCreatedAtMs) && segCreatedAtMs > 0 ? segCreatedAtMs : Date.now(),
+            nodes: normalizeSegmentNodeTimestamps(s.nodes, segCreatedAtMs),
+            edges: Array.isArray(s.edges) ? s.edges : [],
+          };
+        });
 
       if (segments.length === 0) {
-        return { ok: true, acceptedSegments: [] };
+        return { ok: true, canonicalRoomKey: roomKey, durable: true, acceptedSegments: [] };
       }
 
       const pushed = await this.memwalSync.pushSegments({
@@ -490,8 +515,11 @@ export class ChatDagController {
 
       return {
         ok: true,
+        canonicalRoomKey: pushed.canonicalRoomKey,
         accountId: pushed.accountId,
         namespace: pushed.namespace,
+        durable: pushed.durable,
+        serverCursor: pushed.serverCursor,
         acceptedSegments: pushed.acceptedSegments,
       };
     } catch (err) {
@@ -508,27 +536,60 @@ export class ChatDagController {
   async pullMemWalSegmentsPost(@Body() body: Record<string, any>) {
     try {
       const user = requireUser();
-      const { roomKey, record } = await resolveUserRoom(user);
+      const { roomKey, aliasRoomKeys, record } = await resolveUserRoom(user);
       if (!roomKey) {
-        return { ok: true, provisioned: false, segments: [], nextCursor: null };
+        return {
+          ok: true,
+          provisioned: false,
+          canonicalRoomKey: null,
+          segments: [],
+          durableSegmentIds: [],
+          nextCursor: null,
+          hasMore: false,
+          chatConversations: [],
+          deletedConversationIds: [],
+        };
       }
       const cursor = typeof body?.cursor === 'string' && body.cursor.trim() ? body.cursor.trim() : null;
       const knownSegmentIds = Array.isArray(body?.knownSegmentIds)
-        ? body.knownSegmentIds.map((s: unknown) => String(s)).slice(0, 600)
+        ? body.knownSegmentIds.map((s: unknown) => String(s)).slice(0, 1200)
         : [];
+      const includeInventory = Boolean(body?.includeInventory);
 
       const pulled = await this.memwalSync.pullSegments({
         roomKey,
+        aliasRoomKeys,
         userAddress: record?.user_address || user.address || null,
         userGmail: user.gmail || record?.gmail_email || null,
         record,
         cursor,
         knownSegmentIds,
+        includeInventory,
       });
+
+      let chatConversations: Array<Record<string, any>> = [];
+      let deletedConversationIds: string[] = [];
+      if (record?.preferences_json) {
+        try {
+          const prefs = JSON.parse(record.preferences_json);
+          if (prefs && typeof prefs === 'object') {
+            if (Array.isArray(prefs.chatConversations)) {
+              chatConversations = prefs.chatConversations;
+            }
+            if (Array.isArray(prefs.deletedConversationIds)) {
+              deletedConversationIds = prefs.deletedConversationIds.map((id: unknown) => String(id));
+            }
+          }
+        } catch {
+          // ignore malformed preferences JSON
+        }
+      }
 
       return {
         ok: true,
         ...pulled,
+        chatConversations,
+        deletedConversationIds,
       };
     } catch (err) {
       if (err instanceof HttpException) throw err;

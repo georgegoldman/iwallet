@@ -1091,4 +1091,86 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
       unsub();
     }
   });
+
+  it('delegates planner clarify on actionable NFT/domain turns to AgentService.runTurn and preserves original user goal on single-task NFT plans', async () => {
+    // 1. Planner returns status="clarify" for an NFT minting prompt -> scheduler delegates via fallback_legacy
+    // so AgentService.runTurn renders the interactive Collection Chooser / Art Studio instead of empty plain text.
+    const clarifyPlanner = new OrchestratorPlanner({
+      completeFn: async () =>
+        JSON.stringify({
+          status: 'clarify',
+          summary: 'Ask which collection to mint from',
+          clarifyQuestion: 'Which NFT collection would you like to mint from?',
+          tasks: [],
+        }),
+    });
+    const orchClarify = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: clarifyPlanner,
+      agentServiceLike: {
+        async runAgentTurn() {
+          return { reply: 'ok', steps: [], receipts: [], policyId: '' };
+        },
+      },
+    });
+    const clarifyOut = await orchClarify.submit({
+      user: TEST_USER,
+      sessionId: 'sess-nft-clarify-parity',
+      request: 'send 2 SUI to my brother and also mint a CyberApe with https://example.com/a.png',
+      sourceTool: 'execute_iwallet_action',
+      sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-nft-clarify-parity'),
+      history: [],
+    });
+    assert.equal(
+      clarifyOut.usedFallbackToLegacy,
+      true,
+      'Actionable domain clarify must delegate to AgentService.runTurn instead of returning plain-text Q&A'
+    );
+
+    // 2. Single-task NFT plan where planner paraphrases goal -> scheduler preserves user exact request
+    const capturedGoals: string[] = [];
+    const paraphrasePlanner = new OrchestratorPlanner({
+      completeFn: async () =>
+        JSON.stringify({
+          status: 'planned',
+          summary: 'Inspect NFTs',
+          tasks: [
+            {
+              id: 't1',
+              specialist: 'nft',
+              capability: 'mint_nft',
+              goal: 'Check collections and mint item',
+              inputs: {},
+              dependsOn: [],
+              kind: 'prepare',
+            },
+          ],
+        }),
+    });
+    const orchPreserve = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: paraphrasePlanner,
+      agentServiceLike: {
+        async runAgentTurn(req: string) {
+          capturedGoals.push(req);
+          return { reply: 'Opened studio', steps: [], receipts: [], policyId: '' };
+        },
+        async runSpecialistTurn(_ctx, _agentId, req: string) {
+          capturedGoals.push(req);
+          return { reply: 'Opened studio', steps: [], receipts: [], policyId: '' };
+        },
+      },
+    });
+    const exactRequest = 'Mint a CyberApe with https://example.com/art.png from CyberApes';
+    const preserveOut = await orchPreserve.submit({
+      user: TEST_USER,
+      sessionId: 'sess-nft-goal-preserve',
+      request: exactRequest,
+      sourceTool: 'execute_iwallet_action',
+      sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-nft-goal-preserve'),
+      history: [],
+    });
+    assert.equal(preserveOut.usedFallbackToLegacy, false);
+    assert.deepEqual(capturedGoals, [exactRequest]);
+  });
 });

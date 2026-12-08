@@ -6,8 +6,11 @@ import type { ChatDagPortableSegment } from './localChatDagStore';
 
 export interface MemWalPushResponse {
   ok: boolean;
+  canonicalRoomKey?: string;
   accountId?: string;
   namespace?: string;
+  durable?: boolean;
+  serverCursor?: string | null;
   acceptedSegments?: Array<{
     segmentId: string;
     jobId: string;
@@ -18,10 +21,15 @@ export interface MemWalPushResponse {
 export interface MemWalPullResponse {
   ok: boolean;
   provisioned: boolean;
+  canonicalRoomKey?: string | null;
   accountId: string | null;
   namespace: string | null;
   segments: ChatDagPortableSegment[];
+  durableSegmentIds?: string[];
   nextCursor: string | null;
+  hasMore?: boolean;
+  chatConversations?: Array<Record<string, any>>;
+  deletedConversationIds?: string[];
 }
 
 export async function pushChatDagSegmentsToMemWal(params: {
@@ -49,6 +57,7 @@ export async function pushChatDagSegmentsToMemWal(params: {
 export async function pullChatDagSegmentsFromMemWal(params: {
   cursor?: string | null;
   knownSegmentIds?: string[];
+  includeInventory?: boolean;
   signal?: AbortSignal;
 }): Promise<MemWalPullResponse | null> {
   try {
@@ -57,7 +66,8 @@ export async function pullChatDagSegmentsFromMemWal(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         cursor: params.cursor || null,
-        knownSegmentIds: (params.knownSegmentIds || []).slice(-500),
+        knownSegmentIds: (params.knownSegmentIds || []).slice(-1200),
+        includeInventory: Boolean(params.includeInventory),
       }),
       cache: 'no-store',
       signal: params.signal,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeChatMessagesJson, withUserRecordWriteLock } from './user_data.js';
+import { mergeChatMessagesJson, mergePreferencesJson, withUserRecordWriteLock } from './user_data.js';
 
 describe('user_data chat persistence hardening', () => {
   it('coalesces client and server UUIDs for identical turns within 2 minutes while keeping repeated prompts hours apart', () => {
@@ -147,5 +147,114 @@ describe('user_data chat persistence hardening', () => {
     assert.equal(merged.length, 5);
     assert.equal(merged[4].id, 'dec2-u');
     assert.equal(merged.filter((m: any) => m.text === '1 00 to 67.').length, 1);
+  });
+
+  it('deep-merges concurrent cross-device chatConversations and deletedConversationIds in mergePreferencesJson without clobbering', () => {
+    const deviceA = JSON.stringify({
+      passkeyAddress: '0xabc',
+      chatConversations: [
+        {
+          id: 'main',
+          title: 'Treasury Desk',
+          titleSource: 'user',
+          createdAtMs: 1000,
+          updatedAtMs: 2000,
+          lastMessagePreview: 'Sent 5 SUI',
+          messageCount: 10,
+        },
+        {
+          id: 'conv_desktop',
+          title: 'Desktop NFT Launch',
+          titleSource: 'ai',
+          createdAtMs: 3000,
+          updatedAtMs: 3500,
+          lastMessagePreview: 'Collection deployed',
+          messageCount: 4,
+        },
+        {
+          id: 'conv_old',
+          title: 'Deleted on mobile',
+          titleSource: 'heuristic',
+          createdAtMs: 1500,
+          updatedAtMs: 1600,
+          lastMessagePreview: 'Old draft',
+          messageCount: 1,
+        },
+      ],
+      deletedConversationIds: ['conv_deleted_on_desktop'],
+    });
+
+    const deviceB = JSON.stringify({
+      chatConversations: [
+        {
+          id: 'main',
+          title: 'Attempted AI overwrite',
+          titleSource: 'ai',
+          createdAtMs: 1000,
+          updatedAtMs: 4000,
+          lastMessagePreview: 'Balance is 11.2 SUI',
+          messageCount: 12,
+        },
+        {
+          id: 'conv_mobile',
+          title: 'Mobile Bulk Payout',
+          titleSource: 'heuristic',
+          createdAtMs: 4100,
+          updatedAtMs: 4200,
+          lastMessagePreview: 'Paid 3 recipients',
+          messageCount: 2,
+          pinned: true,
+        },
+        {
+          id: 'conv_deleted_on_desktop',
+          title: 'Stale deleted thread',
+          titleSource: 'heuristic',
+          createdAtMs: 2000,
+          updatedAtMs: 2500,
+          lastMessagePreview: 'Should not return',
+          messageCount: 2,
+        },
+      ],
+      deletedConversationIds: ['conv_old'],
+    });
+
+    const merged = JSON.parse(mergePreferencesJson(deviceA, deviceB) || '{}');
+    assert.equal(merged.passkeyAddress, '0xabc');
+    const byId = new Map<string, any>((merged.chatConversations || []).map((c: any) => [c.id, c]));
+
+    // Both desktop and mobile threads preserved
+    assert.equal(byId.has('conv_desktop'), true);
+    assert.equal(byId.has('conv_mobile'), true);
+    assert.equal(byId.get('conv_mobile')?.pinned, true);
+
+    // User-renamed title wins over newer AI title while newer count & preview merge in
+    assert.equal(byId.get('main')?.title, 'Treasury Desk');
+    assert.equal(byId.get('main')?.messageCount, 12);
+    assert.equal(byId.get('main')?.lastMessagePreview, 'Balance is 11.2 SUI');
+
+    // Tombstones from BOTH devices honored
+    assert.equal(byId.has('conv_old'), false);
+    assert.equal(byId.has('conv_deleted_on_desktop'), false);
+    assert.ok(merged.deletedConversationIds.includes('conv_old'));
+    assert.ok(merged.deletedConversationIds.includes('conv_deleted_on_desktop'));
+  });
+
+  it('orders cross-device messages strictly by millisecond createdAtMs with :u before :a tie-breaking', () => {
+    const t = 1_796_400_000_000;
+    const deviceB = JSON.stringify([
+      { id: 't2:u', createdAtMs: t + 2000, role: 'user', text: 'Second turn question' },
+      { id: 't2:a', createdAtMs: t + 2001, role: 'agent', text: 'Second turn answer' },
+    ]);
+    // Device A arrives slightly later over the network with an earlier timestamped turn (same-ms tie)
+    const deviceA = JSON.stringify([
+      { id: 't1:a', createdAtMs: t + 500, role: 'agent', text: 'First turn answer' },
+      { id: 't1:u', createdAtMs: t + 500, role: 'user', text: 'First turn question' },
+    ]);
+
+    const merged = JSON.parse(mergeChatMessagesJson(deviceB, deviceA) || '[]');
+    assert.deepEqual(
+      merged.map((m: any) => m.id),
+      ['t1:u', 't1:a', 't2:u', 't2:a']
+    );
   });
 });

@@ -5,6 +5,7 @@ import {
   LocalChatDagEngine,
   resolveLocalRoomKey,
 } from './localChatDagStore';
+import { nextMonotonicChatTimestampMs } from './chatTimestamps';
 
 describe('LocalChatDagEngine (local device chat_dag_* + chat_ingest_queue + chat_search_index)', () => {
   it('ingests turns into DAG nodes & edges, indexes 1-hop causal context, and searches digests/trigrams', async () => {
@@ -305,5 +306,198 @@ describe('LocalChatDagEngine (local device chat_dag_* + chat_ingest_queue + chat
     assert.equal(remainingMain.length, 1);
     assert.equal(remainingMain[0]?.text, 'Main thread message');
     assert.equal(remainingThread.length, 0);
+  });
+
+  it('requeueNodesMissingFromServer self-heals stranded local messages and converges to 0 once durably confirmed', async () => {
+    const engine = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const roomKey = '0xb88f77867ea50000000000000000000000000000000000000000000000000001';
+
+    await engine.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [
+        { id: 'u1', role: 'user', text: 'Check my SUI balance', createdAtMs: 1700000001000 },
+        { id: 'a1', role: 'agent', text: 'You hold 11.2 SUI.', createdAtMs: 1700000002000 },
+      ],
+    });
+
+    // Simulate earlier degraded MemWal push: local outbox was marked done with a segment ID
+    // that never landed durably on the server
+    const initialBatches = await engine.buildPendingMemWalSegments(roomKey);
+    assert.equal(initialBatches.length, 1);
+    await engine.ackMemWalSegmentBatch({
+      roomKey,
+      jobIds: initialBatches[0]!.jobIds,
+      segmentId: 'degraded_lost_segment_id',
+    });
+    assert.equal((await engine.buildPendingMemWalSegments(roomKey)).length, 0);
+
+    // Server reports 0 durable segments -> engine must re-enqueue stranded nodes!
+    const requeued = await engine.requeueNodesMissingFromServer(roomKey, new Set());
+    assert.equal(requeued, 2);
+
+    const healedBatches = await engine.buildPendingMemWalSegments(roomKey);
+    assert.equal(healedBatches.length, 1);
+    const durableSegId = healedBatches[0]!.segment.segmentId;
+
+    await engine.ackMemWalSegmentBatch({
+      roomKey,
+      jobIds: healedBatches[0]!.jobIds,
+      segmentId: durableSegId,
+      markDurableReconciled: true,
+    });
+
+    // Next reconcile sees durableSegId confirmed on server -> 0 re-queued (no infinite re-upload!)
+    const requeuedAgain = await engine.requeueNodesMissingFromServer(
+      roomKey,
+      new Set([durableSegId])
+    );
+    assert.equal(requeuedAgain, 0);
+  });
+
+  it('migrateRoomAlias moves pre-hydration gmail room messages into canonical 0x room and queues sync', async () => {
+    const engine = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const gmailRoom = 'gmail:alice@example.com';
+    const canonicalRoom = '0xabc12300000000000000000000000000000000000000000000000000000000ff';
+
+    await engine.ingestMessages({
+      roomKey: gmailRoom,
+      source: 'live',
+      messages: [
+        { id: 'pre-1', role: 'user', text: 'Typed right after sign-in', createdAtMs: 1000 },
+      ],
+    });
+
+    const migrated = await engine.migrateRoomAlias(gmailRoom, canonicalRoom);
+    assert.equal(migrated.migratedNodes, 1);
+    assert.equal((await engine.reconstructRoomMessages(gmailRoom)).length, 0);
+
+    const canonicalMsgs = await engine.reconstructRoomMessages(canonicalRoom);
+    assert.equal(canonicalMsgs.length, 1);
+    assert.equal(canonicalMsgs[0]?.text, 'Typed right after sign-in');
+
+    const pendingBatches = await engine.buildPendingMemWalSegments(canonicalRoom);
+    assert.equal(pendingBatches.length, 1);
+    assert.equal(pendingBatches[0]!.segment.roomKey, canonicalRoom);
+  });
+
+  it('generates a fresh segmentId when an existing turn is enriched with upgraded text or receipts', async () => {
+    const deviceA = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const deviceB = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const roomKey = '0x1111000000000000000000000000000000000000000000000000000000000002';
+
+    await deviceA.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [{ id: 'turn-a1', role: 'agent', text: 'Sending...', createdAtMs: 1000 }],
+    });
+    const b1 = await deviceA.buildPendingMemWalSegments(roomKey);
+    assert.equal(b1.length, 1);
+    await deviceA.ackMemWalSegmentBatch({
+      roomKey,
+      jobIds: b1[0]!.jobIds,
+      segmentId: b1[0]!.segment.segmentId,
+    });
+    await deviceB.ingestPortableSegments({
+      roomKey,
+      segments: [b1[0]!.segment],
+      source: 'memwal_restore',
+    });
+
+    // Live turn finishes with upgraded full text + receipt on the same nodeId
+    await deviceA.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [
+        {
+          id: 'turn-a1',
+          role: 'agent',
+          text: 'Sent 5 SUI to @david successfully.',
+          createdAtMs: 1000,
+          receipts: [{ type: 'TRANSFER', title: 'Sent 5 SUI', transactions: [{ digest: 'TxDigest12345678901234567890123456789012345' }] }],
+        },
+      ],
+    });
+    const b2 = await deviceA.buildPendingMemWalSegments(roomKey);
+    assert.equal(b2.length, 1);
+    assert.notEqual(b2[0]!.segment.segmentId, b1[0]!.segment.segmentId);
+
+    await deviceB.ingestPortableSegments({
+      roomKey,
+      segments: [b2[0]!.segment],
+      source: 'memwal_restore',
+    });
+    const msgsB = await deviceB.reconstructRoomMessages(roomKey);
+    assert.equal(msgsB.length, 1);
+    assert.equal(msgsB[0]?.text, 'Sent 5 SUI to @david successfully.');
+    assert.equal(msgsB[0]?.receipts?.length, 1);
+  });
+
+  it('enforces split-millisecond monotonic timestamps and deterministic user->agent ordering across synced devices', async () => {
+    // 1. nextMonotonicChatTimestampMs guarantees strict +1ms split-millisecond increments even in the same ms
+    const fixedNow = 1_796_500_000_000;
+    const t1 = nextMonotonicChatTimestampMs(undefined, fixedNow);
+    const t2 = nextMonotonicChatTimestampMs(t1, fixedNow);
+    const t3 = nextMonotonicChatTimestampMs(t2, fixedNow);
+    assert.ok(t2 >= t1 + 1);
+    assert.ok(t3 >= t2 + 1);
+
+    // 2. Same-millisecond `:a` vs `:u` pair NEVER inverts (user ALWAYS precedes agent even when `'a' < 'u'`)
+    const deviceA = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const deviceB = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const roomKey = '0xorder00000000000000000000000000000000000000000000000000000000001';
+
+    await deviceA.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [
+        // Undated older legacy turns BEFORE dated turns must stay anchored before dated turns (never jump to Date.now()!)
+        { role: 'user', text: 'Old undated question' },
+        { role: 'agent', text: 'Old undated answer' },
+        // Same-millisecond live voice turn pair
+        { id: 'art_100:u', role: 'user', text: 'I want to mint an NFT', createdAtMs: 1_796_200_000_000 },
+        { id: 'art_100:a', role: 'agent', text: 'Select a collection below.', createdAtMs: 1_796_200_000_000 },
+        // Follow-up turn 1ms later
+        { id: 'art_101:u', role: 'user', text: 'Check my balance', createdAtMs: 1_796_200_000_002 },
+        { id: 'art_101:a', role: 'agent', text: 'You hold 11.2 SUI.', createdAtMs: 1_796_200_000_003 },
+      ],
+    });
+
+    const batches = await deviceA.buildPendingMemWalSegments(roomKey);
+    assert.ok(batches.length >= 1);
+
+    // Device B receives segments out of order & even had an earlier skewed timestamp for art_100:a
+    await deviceB.ingestMessages({
+      roomKey,
+      source: 'live',
+      messages: [
+        { id: 'art_100:a', role: 'agent', text: 'Select a collection below.', createdAtMs: 1_796_200_009_999 },
+      ],
+    });
+    const resB = await deviceB.ingestPortableSegments({
+      roomKey,
+      segments: batches.map((b) => b.segment).reverse(),
+      source: 'memwal_restore',
+    });
+    assert.ok(resB.updatedNodes >= 1, 'Device B must converge art_100:a to the earlier canonical timestamp');
+
+    const orderedA = await deviceA.reconstructRoomMessages(roomKey);
+    const orderedB = await deviceB.reconstructRoomMessages(roomKey);
+    const expectedTexts = [
+      'Old undated question',
+      'Old undated answer',
+      'I want to mint an NFT',
+      'Select a collection below.',
+      'Check my balance',
+      'You hold 11.2 SUI.',
+    ];
+    assert.deepEqual(orderedA.map((m) => m.text), expectedTexts);
+    assert.deepEqual(orderedB.map((m) => m.text), expectedTexts);
+    for (let i = 1; i < orderedB.length; i += 1) {
+      assert.ok(
+        (orderedB[i]!.createdAtMs as number) > (orderedB[i - 1]!.createdAtMs as number),
+        `Expected strictly increasing millisecond timestamps at index ${i}`
+      );
+    }
   });
 });

@@ -208,9 +208,16 @@ export class UserDataController implements OnModuleInit {
       }
     }
 
+    const canonicalRoomKey = resolveCanonicalRoomKey({
+      userAddress: record?.user_address || lookupAddr,
+      gmail: gmail || record?.gmail_email,
+      vaultId: record?.iwallet_identity_id || user.agentId,
+    });
+
     return {
       ok: true,
       userAddress: lookupAddr,
+      canonicalRoomKey: canonicalRoomKey || null,
       userRecord: record,
       agentCallName: voice.callName || null,
       agentPronunciation: voice.pronunciation || null,
@@ -301,8 +308,9 @@ export class UserDataController implements OnModuleInit {
         chatMessagesJson: persistChatToSupabase ? nz(jsonString(body.messages)) : null,
         latestReceiptJson: body.latestReceipt ? nz(jsonString(body.latestReceipt)) : null,
         clearLatestReceipt: 'latestReceipt' in body && body.latestReceipt === null,
+        // Pass ONLY `bodyPrefs` so `saveUserRecordToDb` performs lock-protected deep-merge against the latest DB row!
         preferencesJson:
-          Object.keys(bodyPrefs).length > 0 ? JSON.stringify(mergedPrefs) : null,
+          Object.keys(bodyPrefs).length > 0 ? JSON.stringify(bodyPrefs) : null,
       });
 
       if (verifiedCallName) {
@@ -319,6 +327,35 @@ export class UserDataController implements OnModuleInit {
       }
 
       const updatedRecord = await getUserRecordByAddressOrEmail(userAddress);
+
+      // Broadcast real-time conversation directory updates (new threads, titles, pins, deletions)
+      // to all other open devices belonging to the same authenticated user.
+      const hasConvPrefUpdate =
+        Array.isArray(bodyPrefs.chatConversations) || Array.isArray(bodyPrefs.deletedConversationIds);
+      if (hasConvPrefUpdate) {
+        const updatedPrefs = parseJson(updatedRecord?.preferences_json, {}) as Record<string, any>;
+        const prevConvSig = JSON.stringify({
+          c: existingPrefs.chatConversations || [],
+          d: existingPrefs.deletedConversationIds || [],
+        });
+        const nextConvSig = JSON.stringify({
+          c: updatedPrefs.chatConversations || [],
+          d: updatedPrefs.deletedConversationIds || [],
+        });
+        if (prevConvSig !== nextConvSig) {
+          this.vaultGateway?.notifyUserChatUpdated({
+            gmail: gmail || updatedRecord?.gmail_email || null,
+            address: updatedRecord?.user_address || userAddress,
+            identityId:
+              str(body.iwalletIdentityId) ||
+              updatedRecord?.iwallet_identity_id ||
+              existingRec?.iwallet_identity_id ||
+              user.agentId,
+            source: 'conversations_sync',
+            originSessionId: nz(str(originSessionIdHeader)),
+          });
+        }
+      }
 
       if (persistChatToSupabase && Array.isArray(body.messages) && body.messages.length > 0) {
         const prevMessagesRaw = existingRec?.chat_messages_json || '';

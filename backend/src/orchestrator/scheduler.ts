@@ -602,6 +602,25 @@ export class OrchestratorScheduler {
     }
 
     if (plan.status === 'clarify') {
+      // Parity with text `/api/chat`: never let the lightweight planner (which lacks user memory,
+      // owned NFT collections, and A2UI surface builders) short-circuit an actionable domain turn
+      // into a plain-text clarifying question — delegate to `AgentService.runTurn` instead.
+      const domains = classifyTurnDomains(input.request, input.history);
+      if (
+        domains.size > 0 ||
+        Boolean(parseOpenNftArtStudioFastPath(input.request, input.selectedNftArtwork)) ||
+        /\bmint\b/i.test(input.request)
+      ) {
+        return {
+          status: 'fallback_legacy',
+          fallbackReason: 'clarify_delegated_to_agent_run_turn',
+          usedFastLane: false,
+          plannerMs: planRes.elapsedMs,
+          iterations: planRes.attempts,
+          results: [],
+          pendingChainTasks: [],
+        };
+      }
       return {
         status: 'awaiting_user',
         usedFastLane: false,
@@ -613,16 +632,23 @@ export class OrchestratorScheduler {
       };
     }
 
+    // Preserve the user's exact utterance for single-task NFT specialist runs so planner
+    // paraphrasing never strips collection names/quantities or bypasses A2UI studio/chooser paths.
+    const effectivePlanTasks: PlannedTaskSpec[] =
+      plan.tasks.length === 1 && plan.tasks[0]?.specialist === 'nft'
+        ? [{ ...plan.tasks[0]!, goal: input.request }]
+        : plan.tasks;
+
     // 3. Execute the task DAG with parallel waves, Risk Guard, and bounded replanning
-    if (plan.tasks.length >= 2) {
+    if (effectivePlanTasks.length >= 2) {
       input.onOrchestrationEvent?.({
         phase: 'plan_ready',
         priority: 'immediate',
         detail: plan.summary,
-        taskCount: plan.tasks.length,
+        taskCount: effectivePlanTasks.length,
       });
     }
-    return this.executeDag(plan.tasks, input, {
+    return this.executeDag(effectivePlanTasks, input, {
       plannerMs: planRes.elapsedMs,
       initialIterations: 1,
     });

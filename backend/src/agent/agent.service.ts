@@ -3621,15 +3621,56 @@ export class AgentService {
                 })
               ) {
                 const isMintCall = toolCall.function.name === 'mint_nft';
+                const creatorIdentityId = await this.resolveCreatorIdentityIdForNft(ctx);
                 const refCandidate = String(
                   effectiveToolArgs.collectionRef || effectiveToolArgs.name || ''
                 ).trim();
                 const matchedColl =
                   refCandidate && !isTestRunnerProcess()
-                    ? await getNftCollectionByIdOrName(refCandidate, ctx.vaultId || undefined).catch(
+                    ? await getNftCollectionByIdOrName(refCandidate, creatorIdentityId).catch(
                         () => null
                       )
                     : null;
+                const qty = Math.max(
+                  1,
+                  Math.min(10, Math.floor(Number(effectiveToolArgs.quantity || 1)))
+                );
+                if (isMintCall && !matchedColl && !refCandidate && !isTestRunnerProcess()) {
+                  const availableCollections =
+                    await this.listAvailableCollectionsForChooser(creatorIdentityId);
+                  if (availableCollections.length > 0) {
+                    const choiceItems = availableCollections.map((c) => this.toCollectionChoiceItem(c));
+                    const chooserSurface = buildNftCollectionChooserA2UISurface(choiceItems, {
+                      ...(qty > 1 ? { quantity: qty } : {}),
+                      ...(effectiveToolArgs.recipientAddress
+                        ? { recipientAddress: String(effectiveToolArgs.recipientAddress) }
+                        : {}),
+                    });
+                    steps.push({
+                      tool: 'list_nft_collections',
+                      args: { scope: 'owned' },
+                      result: JSON.stringify({
+                        ok: true,
+                        status: 'collection_chooser_ready',
+                        count: choiceItems.length,
+                        collections: choiceItems.map((c) => ({
+                          collectionId: c.collectionId,
+                          name: c.name,
+                          symbol: c.symbol,
+                          mintedCount: c.mintedCount,
+                          maxSupply: c.maxSupply,
+                        })),
+                      }),
+                    });
+                    interceptedA2uiSurfaces.push(chooserSurface);
+                    deterministicShortCircuitReply =
+                      choiceItems.length === 1
+                        ? `Select "${choiceItems[0]!.name}" below to mint from it, or create a new collection.`
+                        : 'Select a collection below to mint from, or create a new collection.';
+                    emit(stageId, 'done', 'Collections ready');
+                    break;
+                  }
+                }
                 const collArtSpec = (matchedColl?.contract_manifest_json?.artworkSpec || {}) as Record<
                   string,
                   any
@@ -3648,10 +3689,6 @@ export class AgentService {
                   effectiveToolArgs.website ||
                     effectiveToolArgs.projectUrl ||
                     matchedColl?.contract_manifest_json?.projectUrl
-                );
-                const qty = Math.max(
-                  1,
-                  Math.min(10, Math.floor(Number(effectiveToolArgs.quantity || 1)))
                 );
                 const resolvedName = matchedColl?.name || String(effectiveToolArgs.name || '').trim();
                 const collCustomUrls = Array.isArray(collArtSpec.customImageUrls)

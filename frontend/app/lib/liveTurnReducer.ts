@@ -37,6 +37,7 @@ export interface TurnArtifactsInput {
   a2uiSurfaces?: any[];
   workerTrace?: any;
   pendingZkIntentId?: string;
+  hasPendingAction?: boolean;
 }
 
 interface ReducerOpts {
@@ -108,16 +109,32 @@ export function applyFinalInputTranscript<T extends LiveChatMessage>(
     nowMs - (last.createdAtMs ?? 0) <= LATE_TRANSCRIPT_MS
   ) {
     const turn = String(last.id).replace(STABLE_ID_RE, '');
+    const beforeMs =
+      before && typeof before.createdAtMs === 'number' && Number.isFinite(before.createdAtMs)
+        ? before.createdAtMs
+        : 0;
+    const rawAgentMs = last.createdAtMs ?? nowMs;
+    const userMs = Math.max(beforeMs + 1, Math.min(nowMs, rawAgentMs - 1));
+    const adjustedAgentMs = Math.max(rawAgentMs, userMs + 1);
     const userMsg = {
       id: liveTurnUserId(turn),
       role: 'user',
       text: clean,
-      createdAtMs: Math.min(nowMs, (last.createdAtMs ?? nowMs) - 1),
+      createdAtMs: userMs,
       ...(opts.ts ? { timestamp: opts.ts } : {}),
     } as unknown as T;
-    return [...prev.slice(0, -1), userMsg, last];
+    const adjustedLast =
+      adjustedAgentMs !== last.createdAtMs
+        ? ({ ...last, createdAtMs: adjustedAgentMs } as T)
+        : last;
+    return [...prev.slice(0, -1), userMsg, adjustedLast];
   }
 
+  const prevLastMs =
+    last && typeof last.createdAtMs === 'number' && Number.isFinite(last.createdAtMs)
+      ? last.createdAtMs
+      : 0;
+  const monotonicMs = Math.max(nowMs, prevLastMs + 1);
   const makeId = opts.makeId ?? defaultMakeId;
   return [
     ...prev,
@@ -125,7 +142,7 @@ export function applyFinalInputTranscript<T extends LiveChatMessage>(
       id: makeId(),
       role: 'user',
       text: clean,
-      createdAtMs: nowMs,
+      createdAtMs: monotonicMs,
       ...(opts.ts ? { timestamp: opts.ts } : {}),
     } as unknown as T,
   ];
@@ -146,11 +163,18 @@ export function applyFinalOutputTranscript<T extends LiveChatMessage>(
 
   if (last && last.role === 'agent') {
     const hasReceipts = Array.isArray(last.receipts) && last.receipts.length > 0;
+    const hasInteractiveUi =
+      (Array.isArray(last.a2uiSurfaces) && last.a2uiSurfaces.length > 0) ||
+      Boolean(last.nftArtStudio);
     const sameTurnBubble =
       hasStableId(last) && nowMs - (last.createdAtMs ?? nowMs) <= SAME_TURN_USER_LOOKBACK_MS;
 
-    // Authoritative live-chain balance reply stays exactly as the tool reported it.
-    if (hasBalanceTool(last) && (last.fromLiveTool || sameTurnBubble)) {
+    // Authoritative live-chain balance replies and interactive A2UI/Studio display captions
+    // stay exactly as the execution engine produced them (identical to text mode).
+    if (
+      (hasBalanceTool(last) || (hasInteractiveUi && Boolean(last.text?.trim()))) &&
+      (last.fromLiveTool || sameTurnBubble)
+    ) {
       const updated = [...prev];
       updated[lastIdx] = {
         ...last,
@@ -193,6 +217,11 @@ export function applyFinalOutputTranscript<T extends LiveChatMessage>(
     }
   }
 
+  const prevLastMs =
+    last && typeof last.createdAtMs === 'number' && Number.isFinite(last.createdAtMs)
+      ? last.createdAtMs
+      : 0;
+  const monotonicMs = Math.max(nowMs, prevLastMs + 1);
   const makeId = opts.makeId ?? defaultMakeId;
   return [
     ...prev,
@@ -200,7 +229,7 @@ export function applyFinalOutputTranscript<T extends LiveChatMessage>(
       id: makeId(),
       role: 'agent',
       text: finalText,
-      createdAtMs: nowMs,
+      createdAtMs: monotonicMs,
       ...(opts.ts ? { timestamp: opts.ts } : {}),
       animateReveal: false,
     } as unknown as T,
@@ -235,7 +264,9 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
     Boolean(nftArtStudio) ||
     Boolean(a2uiSurfaces) ||
     Boolean(pendingZkIntentId) ||
-    steps.length > 0;
+    Boolean(payload.hasPendingAction) ||
+    steps.length > 0 ||
+    Boolean(String(payload.reply || '').trim());
   if (!renderable) return prev;
 
   const aId = liveTurnAgentId(artifactId);
@@ -286,11 +317,16 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
         fromLiveTool: true,
       };
     } else {
+      const prevTailMs =
+        last && typeof last.createdAtMs === 'number' && Number.isFinite(last.createdAtMs)
+          ? last.createdAtMs
+          : 0;
+      const monotonicAgentMs = Math.max(nowMs, prevTailMs + 1);
       const makeAgent = {
         id: aId,
         role: 'agent',
         text: payload.reply,
-        createdAtMs: nowMs,
+        createdAtMs: monotonicAgentMs,
         ...(opts.ts ? { timestamp: opts.ts } : {}),
         steps,
         ...(receipts.length > 0 ? { receipts } : {}),
@@ -335,7 +371,12 @@ export function applyTurnArtifacts<T extends LiveChatMessage>(
     if (cand.role === 'agent') break;
     if (cand.role === 'user' && !hasStableId(cand)) {
       if (agentTime - (cand.createdAtMs ?? agentTime) <= SAME_TURN_USER_LOOKBACK_MS) {
-        list[k] = { ...cand, id: uId };
+        const userMs = cand.createdAtMs ?? Math.max(1, agentTime - 1);
+        list[k] = { ...cand, id: uId, createdAtMs: userMs };
+        // Guarantee strict +1ms split-millisecond ordering: user prompt ALWAYS precedes its agent reply
+        if (list[agentIdx] && (list[agentIdx]!.createdAtMs ?? 0) <= userMs) {
+          list[agentIdx] = { ...list[agentIdx]!, createdAtMs: userMs + 1 };
+        }
       }
       break;
     }

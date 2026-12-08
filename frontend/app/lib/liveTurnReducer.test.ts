@@ -194,3 +194,67 @@ test('sanitizeAgentDisplayText converts leaked raw MCP JSON & Sui gas errors int
   assert.doesNotMatch(sendUi.bannerLabel, /SUI SUI|groth16|zk|proof/i);
   assert.match(sendUi.bannerLabel, /1\.129 SUI to @david/);
 });
+
+test('interactive A2UI / NFT Studio turn_artifacts preserves exact text-mode caption & surfaces when final spoken transcript arrives', () => {
+  const chooserSurface = {
+    version: '1.0',
+    kind: 'a2ui_surface',
+    surfaceId: 'nft_chooser_1',
+    catalogId: 'iwallet.v1',
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'root',
+    components: [{ id: 'root', component: 'iwallet:NftCollectionChooser', props: { collections: [] } }],
+    dataModel: {},
+  };
+
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'I want to mint an NFT', T0, { ts: '9:10 PM' });
+  m = applyTurnArtifacts(
+    m,
+    {
+      artifactId: 'art_mint_ui_1',
+      userText: 'I want to mint an NFT',
+      reply: 'Select a collection below to mint from, or create a new collection.',
+      steps: [{ tool: 'list_nft_collections', args: {}, result: '{}' }],
+      receipts: [],
+      a2uiSurfaces: [chooserSurface],
+    },
+    T0 + 400,
+    { ts: '9:10 PM' }
+  );
+  // Gemini Live speaks a conversational summary after the card is already displayed
+  m = applyFinalOutputTranscript(
+    m,
+    'Sure thing! I pulled up your collections right here on screen so you can tap whichever one you like.',
+    T0 + 1200,
+    { ts: '9:10 PM' }
+  );
+
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  const agentMsg = m.find((x) => x.role === 'agent')!;
+  assert.equal(agentMsg.id, liveTurnAgentId('art_mint_ui_1'));
+  assert.equal(agentMsg.text, 'Select a collection below to mint from, or create a new collection.');
+  assert.equal(agentMsg.a2uiSurfaces?.length, 1);
+  assert.equal(agentMsg.a2uiSurfaces?.[0]?.surfaceId, 'nft_chooser_1');
+});
+
+test('applyTurnArtifacts renders worker replies and pending confirmation artifacts even when steps is empty', () => {
+  let m: LiveChatMessage[] = [];
+  m = applyFinalInputTranscript(m, 'Send 5 SUI to external wallet', T0, { ts: '9:15 PM' });
+  m = applyTurnArtifacts(
+    m,
+    {
+      artifactId: 'art_confirm_1',
+      userText: 'Send 5 SUI to external wallet',
+      reply: 'Please confirm sending 5 SUI to external.sui.',
+      steps: [],
+      receipts: [],
+      hasPendingAction: true,
+    },
+    T0 + 500,
+    { ts: '9:15 PM' }
+  );
+  assert.deepEqual(counts(m), { user: 1, agent: 1 });
+  assert.equal(m[1]?.text, 'Please confirm sending 5 SUI to external.sui.');
+});

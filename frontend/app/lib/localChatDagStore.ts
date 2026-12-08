@@ -8,6 +8,7 @@ import type {
   ServerChatSearchResponse,
 } from './chatSearch';
 import { buildLocalReceiptSummary, cleanSearchProse, tokenizeSearchQuery } from './chatSearch';
+import { compareSameTimestampChatOrder } from './chatTimestamps';
 
 export type LocalDagNodeKind =
   | 'user_prompt'
@@ -107,6 +108,7 @@ export interface LocalChatSyncMeta {
   lastMemWalPullAtMs: number;
   lastMemWalPushAtMs: number;
   lastDaemonMirrorAtMs: number;
+  durableReconcileVersion?: number;
 }
 
 export interface ChatDagPortableSegment {
@@ -530,6 +532,7 @@ export interface LocalChatDagDriver {
   putSearchDocs(docs: LocalChatSearchDocument[]): Promise<void>;
   getSyncMeta(roomKey: string): Promise<LocalChatSyncMeta | null>;
   putSyncMeta(meta: LocalChatSyncMeta): Promise<void>;
+  listAllRoomKeys(): Promise<string[]>;
   deleteRoom(roomKey: string): Promise<void>;
 }
 
@@ -626,6 +629,13 @@ export class InMemoryChatDagDriver implements LocalChatDagDriver {
       headNodeIds: [...meta.headNodeIds],
       syncedSegmentIds: [...meta.syncedSegmentIds],
     });
+  }
+
+  async listAllRoomKeys(): Promise<string[]> {
+    const keys = new Set<string>();
+    for (const n of this.nodes.values()) keys.add(n.roomKey);
+    for (const k of this.meta.keys()) keys.add(k);
+    return Array.from(keys);
   }
 
   async deleteRoom(roomKey: string): Promise<void> {
@@ -837,6 +847,37 @@ class IndexedDbChatDagDriver implements LocalChatDagDriver {
     }
   }
 
+  async listAllRoomKeys(): Promise<string[]> {
+    if (this.useFallback) return this.fallback.listAllRoomKeys();
+    try {
+      const db = await this.openDb();
+      return await new Promise<string[]>((resolve, reject) => {
+        const tx = db.transaction([STORE_META, STORE_NODES], 'readonly');
+        const keys = new Set<string>();
+        const metaReq = tx.objectStore(STORE_META).getAllKeys();
+        metaReq.onsuccess = () => {
+          for (const k of metaReq.result || []) {
+            if (typeof k === 'string' && k) keys.add(k);
+          }
+        };
+        const nodesIdx = tx.objectStore(STORE_NODES).index('by_room');
+        const cursorReq = nodesIdx.openKeyCursor(null, 'nextunique');
+        cursorReq.onsuccess = () => {
+          const c = cursorReq.result;
+          if (c) {
+            if (typeof c.key === 'string' && c.key) keys.add(c.key);
+            c.continue();
+          }
+        };
+        tx.oncomplete = () => resolve(Array.from(keys));
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      this.useFallback = true;
+      return this.fallback.listAllRoomKeys();
+    }
+  }
+
   async deleteRoom(roomKey: string): Promise<void> {
     if (this.useFallback) return this.fallback.deleteRoom(roomKey);
     try {
@@ -885,6 +926,7 @@ function defaultSyncMeta(roomKey: string): LocalChatSyncMeta {
     lastMemWalPullAtMs: 0,
     lastMemWalPushAtMs: 0,
     lastDaemonMirrorAtMs: 0,
+    durableReconcileVersion: 0,
   };
 }
 
@@ -902,9 +944,9 @@ function hasExplicitCalendarDateLabel(ts?: string | null): boolean {
 }
 
 /**
- * Detects undated `legacy_rec_*` records that received synthetic batch timestamps
+ * Detects undated `legacy_*` / `legacy_rec_*` records that received synthetic batch timestamps
  * (`Date.now() + idx * 10`) within a single migration burst, so they never masquerade
- * as newer calendar days (e.g. "Yesterday") or pull older turns out of sequence.
+ * as newer calendar days (e.g. "Yesterday" / "Today") or pull older turns out of sequence.
  */
 function findSyntheticLegacySeedNodeIds<
   T extends { createdAtMs: number; nodeId: string; displayTimestamp?: string | null },
@@ -912,7 +954,7 @@ function findSyntheticLegacySeedNodeIds<
   const candidates = nodes
     .filter(
       (n) =>
-        n.nodeId.startsWith('legacy_rec_') &&
+        (n.nodeId.startsWith('legacy_rec_') || n.nodeId.startsWith('legacy_')) &&
         !hasExplicitCalendarDateLabel(n.displayTimestamp) &&
         Number.isFinite(n.createdAtMs) &&
         n.createdAtMs > 0
@@ -961,13 +1003,25 @@ function resolveChronologicalSortMs(
 }
 
 function sortDagNodesDeterministic<
-  T extends { lamportClock: number; createdAtMs: number; nodeId: string; displayTimestamp?: string | null },
+  T extends {
+    lamportClock: number;
+    createdAtMs: number;
+    nodeId: string;
+    role?: string | null;
+    parentIds?: ReadonlyArray<string> | null;
+    displayTimestamp?: string | null;
+  },
 >(nodes: T[], syntheticSeedIds?: Set<string>): T[] {
   const synthetic = syntheticSeedIds ?? findSyntheticLegacySeedNodeIds(nodes);
   return [...nodes].sort((a, b) => {
     const aMs = resolveChronologicalSortMs(a, synthetic);
     const bMs = resolveChronologicalSortMs(b, synthetic);
     if (aMs !== bMs) return aMs - bMs;
+    const causalCmp = compareSameTimestampChatOrder(
+      { id: a.nodeId, role: a.role, parentIds: a.parentIds },
+      { id: b.nodeId, role: b.role, parentIds: b.parentIds }
+    );
+    if (causalCmp !== 0) return causalCmp;
     if (a.lamportClock !== b.lamportClock) return a.lamportClock - b.lamportClock;
     return a.nodeId.localeCompare(b.nodeId);
   });
@@ -1093,6 +1147,56 @@ export class LocalChatDagEngine {
       let updatedCount = 0;
       const nowMs = Date.now();
       const baseMs = nowMs - params.messages.length * 10;
+
+      // Pre-compute anchored millisecond timestamps for every message in the batch so undated
+      // legacy turns NEVER get stamped with `Date.now()` after real dated messages, and live
+      // messages always maintain strict +1ms split-millisecond monotonicity.
+      const batchExplicitMs: Array<number | null> = params.messages.map((m) =>
+        m &&
+        typeof m === 'object' &&
+        typeof m.createdAtMs === 'number' &&
+        Number.isFinite(m.createdAtMs) &&
+        m.createdAtMs > 0
+          ? Math.trunc(m.createdAtMs)
+          : null
+      );
+      const batchResolvedMs: number[] = new Array(params.messages.length);
+      let scanIdx = 0;
+      while (scanIdx < params.messages.length) {
+        if (batchExplicitMs[scanIdx] !== null) {
+          batchResolvedMs[scanIdx] = batchExplicitMs[scanIdx]!;
+          scanIdx += 1;
+          continue;
+        }
+        const runStart = scanIdx;
+        while (scanIdx < params.messages.length && batchExplicitMs[scanIdx] === null) {
+          scanIdx += 1;
+        }
+        const runLen = scanIdx - runStart;
+        const leftMs = runStart > 0 ? batchResolvedMs[runStart - 1]! : null;
+        const rightMs = scanIdx < params.messages.length ? batchExplicitMs[scanIdx]! : null;
+        for (let k = 0; k < runLen; k += 1) {
+          if (leftMs !== null && rightMs !== null && rightMs > leftMs) {
+            const span = rightMs - leftMs;
+            const step = Math.max(1, Math.floor(span / (runLen + 1)));
+            batchResolvedMs[runStart + k] = Math.min(rightMs - (runLen - k), leftMs + step * (k + 1));
+          } else if (rightMs !== null) {
+            // Undated messages preceding an earlier dated anchor stay strictly before that anchor
+            batchResolvedMs[runStart + k] = Math.max(1, rightMs - (runLen - k) * 10);
+          } else if (leftMs !== null) {
+            batchResolvedMs[runStart + k] = leftMs + k + 1;
+          } else {
+            batchResolvedMs[runStart + k] = baseMs + (runStart + k) * 10;
+          }
+        }
+      }
+      // Guarantee strict split-millisecond separation on exact same-ms ties within the batch
+      for (let i = 1; i < batchResolvedMs.length; i += 1) {
+        if (batchResolvedMs[i] === batchResolvedMs[i - 1]) {
+          batchResolvedMs[i] = batchResolvedMs[i - 1]! + 1;
+        }
+      }
+
       let prevNodeId: string | null =
         meta.headNodeIds.length > 0 ? meta.headNodeIds[meta.headNodeIds.length - 1]! : null;
       let prevRole: string | null = prevNodeId ? nodesById.get(prevNodeId)?.role || null : null;
@@ -1183,17 +1287,36 @@ export class LocalChatDagEngine {
         if (existingNode) {
           const mergedPayload = mergeNodePayloads(existingNode.payload || {}, incomingPayload);
           const textUpgraded =
-            text.length > existingNode.contentText.length &&
-            existingNode.contentText.startsWith('[');
-          if (mergedPayload.changed || textUpgraded) {
+            Boolean(text) &&
+            text !== existingNode.contentText &&
+            (existingNode.contentText.startsWith('[') || text.length > existingNode.contentText.length);
+          const incomingMsCandidate = explicitMs ?? null;
+          const timestampRepaired =
+            incomingMsCandidate !== null &&
+            (!existingNode.createdAtMs ||
+              existingNode.createdAtMs <= 0 ||
+              incomingMsCandidate < existingNode.createdAtMs);
+          const displayTsUpgraded = Boolean(displayTimestamp && !existingNode.displayTimestamp);
+          if (mergedPayload.changed || textUpgraded || timestampRepaired || displayTsUpgraded) {
+            const nextText = textUpgraded ? text : existingNode.contentText;
+            const nextKind: LocalDagNodeKind =
+              mergedPayload.payload.receipts?.length > 0 ? 'tx_receipt' : existingNode.nodeKind;
             const upgraded: LocalChatDagNode = {
               ...existingNode,
-              contentText: textUpgraded ? text : existingNode.contentText,
+              createdAtMs: timestampRepaired ? incomingMsCandidate! : existingNode.createdAtMs,
+              displayTimestamp: displayTsUpgraded ? displayTimestamp : existingNode.displayTimestamp,
+              contentText: nextText,
               payload: mergedPayload.payload,
-              nodeKind:
-                mergedPayload.payload.receipts?.length > 0
-                  ? 'tx_receipt'
-                  : existingNode.nodeKind,
+              nodeKind: nextKind,
+              contentHash: textUpgraded
+                ? computeLocalDagContentHash({
+                    role: existingNode.role,
+                    nodeKind: nextKind,
+                    contentText: nextText,
+                    txDigests,
+                    ordinalKey,
+                  })
+                : existingNode.contentHash,
             };
             nodesById.set(upgraded.nodeId, upgraded);
             nodesToPut.push(upgraded);
@@ -1252,7 +1375,11 @@ export class LocalChatDagEngine {
           maxClock = explicitClock;
         }
 
-        const createdAtMs = explicitMs ?? baseMs + idx * 10;
+        const prevNodeMs = prevNodeId ? nodesById.get(prevNodeId)?.createdAtMs || 0 : 0;
+        let createdAtMs = batchResolvedMs[idx] ?? (explicitMs ?? baseMs + idx * 10);
+        if (params.source === 'live' && prevNodeMs > 0 && createdAtMs === prevNodeMs) {
+          createdAtMs = prevNodeMs + 1;
+        }
         const edgeKind: LocalDagEdgeKind =
           prevRole === 'user' && role === 'agent' ? 'replies_to' : 'follows';
 
@@ -1367,7 +1494,7 @@ export class LocalChatDagEngine {
     segments: ReadonlyArray<ChatDagPortableSegment>;
     source: 'memwal_restore' | 'daemon_mirror';
     nextMemWalCursor?: string | null;
-  }): Promise<{ insertedNodes: number; insertedEdges: number }> {
+  }): Promise<{ insertedNodes: number; updatedNodes: number; insertedEdges: number }> {
     const roomKey = params.roomKey.trim().toLowerCase();
     if (!roomKey || params.segments.length === 0) {
       if (roomKey && params.nextMemWalCursor) {
@@ -1376,7 +1503,7 @@ export class LocalChatDagEngine {
           lastMemWalPullAtMs: Date.now(),
         });
       }
-      return { insertedNodes: 0, insertedEdges: 0 };
+      return { insertedNodes: 0, updatedNodes: 0, insertedEdges: 0 };
     }
 
     const res = await this.withRoomLock(roomKey, async () => {
@@ -1389,6 +1516,9 @@ export class LocalChatDagEngine {
 
       const meta = metaRaw || defaultSyncMeta(roomKey);
       const nodesById = new Map(existingNodes.map((n) => [n.nodeId, n]));
+      const nodesByHash = new Map(
+        existingNodes.filter((n) => Boolean(n.contentHash)).map((n) => [n.contentHash, n])
+      );
       const edgePks = new Set(existingEdges.map((e) => e.pk));
       const pendingIdxKeys = new Set(
         existingJobs
@@ -1402,22 +1532,64 @@ export class LocalChatDagEngine {
       const syncedSegSet = new Set(meta.syncedSegmentIds);
       let maxClock = meta.maxLamportClock;
       const nowMs = Date.now();
+      let insertedNodesCount = 0;
+      let updatedNodesCount = 0;
 
       for (const seg of params.segments) {
         if (seg.segmentId) syncedSegSet.add(seg.segmentId);
+        const segBaseMs =
+          typeof seg.createdAtMs === 'number' && Number.isFinite(seg.createdAtMs) && seg.createdAtMs > 0
+            ? Math.trunc(seg.createdAtMs)
+            : nowMs;
 
-        for (const rawNode of seg.nodes || []) {
+        for (let rawIdx = 0; rawIdx < (seg.nodes || []).length; rawIdx += 1) {
+          const rawNode = seg.nodes[rawIdx];
           if (!rawNode?.nodeId) continue;
-          const existing = nodesById.get(rawNode.nodeId);
+          const incomingMs =
+            typeof rawNode.createdAtMs === 'number' &&
+            Number.isFinite(rawNode.createdAtMs) &&
+            rawNode.createdAtMs > 0
+              ? Math.trunc(rawNode.createdAtMs)
+              : segBaseMs + rawIdx;
+          const safeContentHash =
+            rawNode.contentHash ||
+            computeLocalDagContentHash({
+              role: rawNode.role || 'agent',
+              nodeKind: rawNode.nodeKind || 'agent_reply',
+              contentText: rawNode.contentText || '',
+              ordinalKey: rawNode.nodeId,
+            });
+          const existing =
+            nodesById.get(rawNode.nodeId) ||
+            (rawNode.nodeId.startsWith('legacy_') ? nodesByHash.get(safeContentHash) : undefined);
           if (existing) {
             const merged = mergeNodePayloads(existing.payload || {}, rawNode.payload || {});
-            if (merged.changed) {
+            const incomingText = String(rawNode.contentText || '').trim();
+            const textUpgraded =
+              Boolean(incomingText) &&
+              incomingText !== existing.contentText &&
+              (existing.contentText.startsWith('[') || incomingText.length > existing.contentText.length);
+            const timestampConverged =
+              incomingMs > 0 &&
+              (!existing.createdAtMs || existing.createdAtMs <= 0 || incomingMs < existing.createdAtMs);
+            const displayTsUpgraded = Boolean(rawNode.displayTimestamp && !existing.displayTimestamp);
+            if (merged.changed || textUpgraded || timestampConverged || displayTsUpgraded) {
               const updatedNode: LocalChatDagNode = {
                 ...existing,
+                createdAtMs: timestampConverged ? incomingMs : existing.createdAtMs,
+                displayTimestamp: displayTsUpgraded
+                  ? rawNode.displayTimestamp
+                  : existing.displayTimestamp,
+                contentText: textUpgraded ? incomingText : existing.contentText,
                 payload: merged.payload,
+                nodeKind:
+                  merged.payload.receipts?.length > 0 ? 'tx_receipt' : existing.nodeKind,
+                contentHash: textUpgraded ? safeContentHash : existing.contentHash,
               };
               nodesById.set(updatedNode.nodeId, updatedNode);
+              nodesByHash.set(updatedNode.contentHash, updatedNode);
               nodesToPut.push(updatedNode);
+              updatedNodesCount += 1;
               if (!pendingIdxKeys.has(updatedNode.nodeId)) {
                 pendingIdxKeys.add(updatedNode.nodeId);
                 jobsToPut.push({
@@ -1436,11 +1608,15 @@ export class LocalChatDagEngine {
 
           const nodeRecord: LocalChatDagNode = {
             ...rawNode,
+            createdAtMs: incomingMs,
+            contentHash: safeContentHash,
             pk: `${roomKey}::${rawNode.nodeId}`,
             roomKey,
           };
           nodesById.set(nodeRecord.nodeId, nodeRecord);
+          nodesByHash.set(nodeRecord.contentHash, nodeRecord);
           nodesToPut.push(nodeRecord);
+          insertedNodesCount += 1;
           if (nodeRecord.lamportClock > maxClock) {
             maxClock = nodeRecord.lamportClock;
           }
@@ -1486,19 +1662,23 @@ export class LocalChatDagEngine {
         ...meta,
         headNodeIds: latestHead,
         maxLamportClock: maxClock,
-        syncedSegmentIds: Array.from(syncedSegSet).slice(-500),
+        syncedSegmentIds: Array.from(syncedSegSet).slice(-1000),
         lastMemWalCursor: params.nextMemWalCursor ?? meta.lastMemWalCursor,
         lastMemWalPullAtMs:
           params.source === 'memwal_restore' ? nowMs : meta.lastMemWalPullAtMs,
+        ...(params.source === 'memwal_restore' && existingNodes.length === 0
+          ? { durableReconcileVersion: 3 }
+          : {}),
       });
 
       return {
-        insertedNodes: nodesToPut.length,
+        insertedNodes: insertedNodesCount,
+        updatedNodes: updatedNodesCount,
         insertedEdges: edgesToPut.length,
       };
     });
 
-    if (res.insertedNodes > 0 || res.insertedEdges > 0) {
+    if (res.insertedNodes > 0 || res.updatedNodes > 0 || res.insertedEdges > 0) {
       await this.drainLocalIndexQueue(roomKey);
     }
 
@@ -1940,7 +2120,10 @@ export class LocalChatDagEngine {
         const minClock = currentNodes[0]!.lamportClock;
         const maxClock = currentNodes[currentNodes.length - 1]!.lamportClock;
         const segmentSignature = currentNodes
-          .map((n) => `${n.nodeId}:${n.contentHash}`)
+          .map((n) => {
+            const payloadSig = sha256Hex(JSON.stringify(n.payload || {})).slice(0, 12);
+            return `${n.nodeId}:${n.createdAtMs}:${n.contentHash}:${n.contentText.length}:${payloadSig}`;
+          })
           .sort()
           .join('|');
         const segmentId = sha256Hex(`${cleanRoom}|${segmentSignature}`).slice(0, 40);
@@ -1987,6 +2170,7 @@ export class LocalChatDagEngine {
     roomKey: string;
     jobIds: number[];
     segmentId: string;
+    markDurableReconciled?: boolean;
   }): Promise<void> {
     const cleanRoom = params.roomKey.trim().toLowerCase();
     if (!cleanRoom) return;
@@ -2015,8 +2199,9 @@ export class LocalChatDagEngine {
       syncedSet.add(params.segmentId);
       await this.driver.putSyncMeta({
         ...meta,
-        syncedSegmentIds: Array.from(syncedSet).slice(-500),
+        syncedSegmentIds: Array.from(syncedSet).slice(-1000),
         lastMemWalPushAtMs: nowMs,
+        ...(params.markDurableReconciled ? { durableReconcileVersion: 3 } : {}),
       });
     });
   }
@@ -2040,6 +2225,195 @@ export class LocalChatDagEngine {
       searchDocs: sortDagNodesDeterministic(searchDocs).map((d) => stripPk(d)),
       syncMeta,
     };
+  }
+
+  async listAllRoomKeys(): Promise<string[]> {
+    return this.driver.listAllRoomKeys();
+  }
+
+  /**
+   * Migrates any messages stored under an un-canonicalized alias roomKey (e.g. `gmail:...` or vaultId
+   * used before canonical Passkey room resolution) into `toRoomKey`, preserving edges and queuing
+   * newly migrated nodes for durable cross-device sync.
+   */
+  async migrateRoomAlias(
+    fromRoomKey: string,
+    toRoomKey: string
+  ): Promise<{ migratedNodes: number }> {
+    const cleanFrom = fromRoomKey.trim().toLowerCase();
+    const cleanTo = toRoomKey.trim().toLowerCase();
+    if (!cleanFrom || !cleanTo || cleanFrom === cleanTo) {
+      return { migratedNodes: 0 };
+    }
+    const [fromNodes, fromEdges] = await Promise.all([
+      this.driver.getRoomNodes(cleanFrom),
+      this.driver.getRoomEdges(cleanFrom),
+    ]);
+    if (fromNodes.length === 0) {
+      return { migratedNodes: 0 };
+    }
+
+    const res = await this.withRoomLock(cleanTo, async () => {
+      const [toNodes, toEdges, toJobs, toMetaRaw] = await Promise.all([
+        this.driver.getRoomNodes(cleanTo),
+        this.driver.getRoomEdges(cleanTo),
+        this.driver.getRoomJobs(cleanTo),
+        this.driver.getSyncMeta(cleanTo),
+      ]);
+      const toMeta = toMetaRaw || defaultSyncMeta(cleanTo);
+      const toById = new Map(toNodes.map((n) => [n.nodeId, n]));
+      const toEdgePks = new Set(toEdges.map((e) => e.pk));
+      const pendingJobKeys = new Set(
+        toJobs
+          .filter((j) => j.status === 'pending' || j.status === 'processing')
+          .map((j) => `${j.nodeId}::${j.jobKind}`)
+      );
+
+      const nodesToPut: LocalChatDagNode[] = [];
+      const edgesToPut: LocalChatDagEdge[] = [];
+      const jobsToPut: LocalChatIngestJob[] = [];
+      let maxClock = toMeta.maxLamportClock;
+      const nowMs = Date.now();
+
+      for (const n of fromNodes) {
+        if (toById.has(n.nodeId)) continue;
+        const moved: LocalChatDagNode = {
+          ...n,
+          pk: `${cleanTo}::${n.nodeId}`,
+          roomKey: cleanTo,
+        };
+        toById.set(moved.nodeId, moved);
+        nodesToPut.push(moved);
+        if (moved.lamportClock > maxClock) maxClock = moved.lamportClock;
+
+        for (const kind of ['index', 'memwal_sync'] as const) {
+          const key = `${moved.nodeId}::${kind}`;
+          if (!pendingJobKeys.has(key)) {
+            pendingJobKeys.add(key);
+            jobsToPut.push({
+              roomKey: cleanTo,
+              nodeId: moved.nodeId,
+              jobKind: kind,
+              status: 'pending',
+              attempts: 0,
+              createdAtMs: nowMs,
+              updatedAtMs: nowMs,
+            });
+          }
+        }
+      }
+
+      for (const e of fromEdges) {
+        const pk = `${cleanTo}::${e.parentId}::${e.childId}::${e.edgeKind}`;
+        if (!toEdgePks.has(pk)) {
+          toEdgePks.add(pk);
+          edgesToPut.push({
+            pk,
+            roomKey: cleanTo,
+            parentId: e.parentId,
+            childId: e.childId,
+            edgeKind: e.edgeKind,
+          });
+        }
+      }
+
+      if (nodesToPut.length > 0) await this.driver.putNodes(nodesToPut);
+      if (edgesToPut.length > 0) await this.driver.putEdges(edgesToPut);
+      if (jobsToPut.length > 0) await this.driver.putJobs(jobsToPut);
+
+      if (nodesToPut.length > 0) {
+        const orderedAll = sortDagNodesDeterministic(Array.from(toById.values()));
+        await this.driver.putSyncMeta({
+          ...toMeta,
+          headNodeIds: orderedAll.length > 0 ? [orderedAll[orderedAll.length - 1]!.nodeId] : toMeta.headNodeIds,
+          maxLamportClock: maxClock,
+        });
+      }
+      return { migratedNodes: nodesToPut.length };
+    });
+
+    await this.deleteRoom(cleanFrom);
+    if (res.migratedNodes > 0) {
+      await this.drainLocalIndexQueue(cleanTo);
+    }
+    return res;
+  }
+
+  /**
+   * Self-heals local devices whose earlier `memwal_sync` jobs were marked `done` during a degraded
+   * MemWal relayer window (so the nodes exist locally in IndexedDB but are missing from the server's
+   * durable encrypted segment store). Re-enqueues `memwal_sync` jobs idempotently when needed.
+   */
+  async requeueNodesMissingFromServer(
+    roomKey: string,
+    serverDurableSegmentIds: ReadonlySet<string>,
+    targetReconcileVersion = 3
+  ): Promise<number> {
+    const cleanRoom = roomKey.trim().toLowerCase();
+    if (!cleanRoom) return 0;
+
+    return this.withRoomLock(cleanRoom, async () => {
+      const [nodes, jobs, metaRaw] = await Promise.all([
+        this.driver.getRoomNodes(cleanRoom),
+        this.driver.getRoomJobs(cleanRoom, 'memwal_sync'),
+        this.driver.getSyncMeta(cleanRoom),
+      ]);
+      if (nodes.length === 0) return 0;
+
+      const meta = metaRaw || defaultSyncMeta(cleanRoom);
+      const realSyncedSegs = (meta.syncedSegmentIds || []).filter(
+        (id) => id && id !== 'daemon_local_snapshot'
+      );
+      const confirmedSegs = realSyncedSegs.filter((id) => serverDurableSegmentIds.has(id));
+      const hasUnconfirmedLocalSegs =
+        realSyncedSegs.length === 0 || confirmedSegs.length < realSyncedSegs.length;
+      const needsReconcile =
+        (meta.durableReconcileVersion ?? 0) < targetReconcileVersion ||
+        (serverDurableSegmentIds.size === 0 && nodes.length > 0) ||
+        hasUnconfirmedLocalSegs;
+
+      if (!needsReconcile) return 0;
+
+      // Prune stale unconfirmed segment IDs (e.g. from earlier degraded MemWal pushes) so once
+      // freshly packed segments are durably acked, future reconciles converge to 0 cleanly.
+      if (confirmedSegs.length !== (meta.syncedSegmentIds || []).length) {
+        await this.driver.putSyncMeta({
+          ...meta,
+          syncedSegmentIds: confirmedSegs,
+        });
+      }
+
+      const alreadyPendingNodeIds = new Set(
+        jobs
+          .filter((j) => j.status === 'pending' || j.status === 'processing')
+          .map((j) => j.nodeId)
+      );
+      const nowMs = Date.now();
+      const jobsToPut: LocalChatIngestJob[] = [];
+      for (const n of nodes) {
+        if (alreadyPendingNodeIds.has(n.nodeId)) continue;
+        alreadyPendingNodeIds.add(n.nodeId);
+        jobsToPut.push({
+          roomKey: cleanRoom,
+          nodeId: n.nodeId,
+          jobKind: 'memwal_sync',
+          status: 'pending',
+          attempts: 0,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        });
+      }
+      if (jobsToPut.length > 0) {
+        await this.driver.putJobs(jobsToPut);
+      }
+      return jobsToPut.length;
+    });
+  }
+
+  async markDurableReconciled(roomKey: string, version = 3): Promise<void> {
+    const cleanRoom = roomKey.trim().toLowerCase();
+    if (!cleanRoom) return;
+    await this.updateSyncMeta(cleanRoom, { durableReconcileVersion: version });
   }
 
   /**

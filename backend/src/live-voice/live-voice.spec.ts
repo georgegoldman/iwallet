@@ -16,15 +16,18 @@ import {
   classifyInterjection,
   inspectGeminiEnvVars,
   isLikelySelfEchoTranscript,
+  isSkippedActionableLiveVoiceTurn,
   isStalledProcessingPromise,
   isUnverifiedBalanceVoiceTurn,
   LiveVoiceRecoveryStore,
   LiveVoiceSessionBridge,
+  matchesDeterministicFastPath,
   sanitizeEnglishTranscript,
   stripPrematureCompletionClaims,
   type ClientSocketLike,
   type GeminiLiveSessionLike,
 } from './live-voice.service.js';
+import { parseOpenNftArtStudioFastPath } from '../agent/context-engine.js';
 import {
   buildVoiceDictionPromptDirective,
   normalizeUserVoicePersona,
@@ -2188,23 +2191,29 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     bridgeA.setNarrationTimings({ silentWatchdogMs: 25, pacedCheckinMs: 5000, streamingEnabled: true });
     bridgeA.attachGeminiSession(gemA.session, 'gemini-live-test', 'Aoede');
 
-    const pA = bridgeA.handleGeminiServerMessage({
-      toolCall: {
-        functionCalls: [
-          { id: 'fc-wd-1', name: 'execute_iwallet_action', args: { request: 'Show my history' } },
-        ],
-      },
-    } as unknown as LiveServerMessage);
+    try {
+      const pA = bridgeA.handleGeminiServerMessage({
+        toolCall: {
+          functionCalls: [
+            { id: 'fc-wd-1', name: 'execute_iwallet_action', args: { request: 'Show my history' } },
+          ],
+        },
+      } as unknown as LiveServerMessage);
 
-    await new Promise((r) => setTimeout(r, 55));
-    assert.equal(gemA.toolResponses.length, 1, 'Expected silent-tool watchdog to fire');
-    assert.equal(gemA.toolResponses[0].functionResponses[0].willContinue, true);
-    assert.match(gemA.toolResponses[0].functionResponses[0].response.statusUpdate, /I'm pulling up your recent on-chain Sui history/i);
+      await new Promise((r) => setTimeout(r, 55));
+      assert.equal(gemA.toolResponses.length, 1, 'Expected silent-tool watchdog to fire');
+      assert.equal(gemA.toolResponses[0].functionResponses[0].willContinue, true);
+      assert.match(
+        gemA.toolResponses[0].functionResponses[0].response.statusUpdate,
+        /I'm (?:scanning your recent Sui transactions|pulling up your recent on-chain Sui history)/i
+      );
 
-    resolveA({ reply: 'Loaded your recent history.', steps: [], receipts: [], policyId: '' });
-    await pA;
-    assert.equal(gemA.toolResponses[gemA.toolResponses.length - 1].functionResponses[0].willContinue, false);
-    bridgeA.close();
+      resolveA({ reply: 'Loaded your recent history.', steps: [], receipts: [], policyId: '' });
+      await pA;
+      assert.equal(gemA.toolResponses[gemA.toolResponses.length - 1].functionResponses[0].willContinue, false);
+    } finally {
+      bridgeA.close();
+    }
 
     // Case B: Gemini already spoke an audio acknowledgement -> watchdog does NOT fire!
     const mockB = createMockClientSocket();
@@ -2250,5 +2259,173 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.equal(gemB.toolResponses.length, 1);
     assert.equal(gemB.toolResponses[0].functionResponses[0].willContinue, undefined);
     bridgeB.close();
+  });
+
+  it('maintains full text/live parity for NFT minting: recovers text-only live replies, preserves exact utterances against paraphrasing, and renders A2UI immediately on user_text_turn', async () => {
+    // 1. Colloquial voice/text mint phrasing hits the NFT Studio / Collection Chooser fast path,
+    // while passive chat and coin minting stay properly scoped.
+    assert.ok(parseOpenNftArtStudioFastPath('I want to mint'));
+    assert.ok(parseOpenNftArtStudioFastPath('I want to mint an NFT'));
+    assert.ok(parseOpenNftArtStudioFastPath("Let's mint from CyberApes"));
+    assert.equal(parseOpenNftArtStudioFastPath('mint a coin called PEPE'), null);
+
+    assert.equal(isSkippedActionableLiveVoiceTurn('I want to mint', 'Which collection?'), true);
+    assert.equal(isSkippedActionableLiveVoiceTurn('Show me a SUI chart', 'Sure!'), true);
+    assert.equal(isSkippedActionableLiveVoiceTurn('My brother is @david', 'Got it!'), false);
+    assert.equal(isSkippedActionableLiveVoiceTurn('Hello there', 'Hi!'), false);
+    assert.equal(matchesDeterministicFastPath('I want to mint an NFT'), true);
+    assert.equal(matchesDeterministicFastPath('list my owned NFT collections'), false);
+
+    const mockChooserSurface = {
+      version: '1.0',
+      kind: 'a2ui_surface',
+      surfaceId: 'nft_collection_chooser_1',
+      catalogId: 'iwallet.v1',
+      presentation: 'inline',
+      deterministic: true,
+      rootId: 'root',
+      components: [{ id: 'root', component: 'iwallet:NftCollectionChooser', props: { collections: [] } }],
+      dataModel: {},
+    };
+
+    // 2. Voice mint turn where Gemini Live replies ONLY with plain text (no toolCall):
+    // bridge MUST recover via AgentService (NOT MarketResearch), clear interim text, and push A2UI turn_artifacts!
+    const { socket: sock1, sent: sent1 } = createMockClientSocket();
+    const { session: sess1, clientContents: cc1 } = createMockGeminiSession();
+    let marketResearchCalls = 0;
+    const executedPrompts: string[] = [];
+
+    const bridge1 = new LiveVoiceSessionBridge(
+      TEST_USER,
+      sock1,
+      {
+        async runAgentTurn(req: string) {
+          executedPrompts.push(req);
+          return {
+            reply: 'Select a collection below to mint from, or create a new collection.',
+            steps: [{ tool: 'list_nft_collections', args: { scope: 'owned' }, result: '{"ok":true}' }],
+            receipts: [],
+            a2uiSurfaces: [mockChooserSurface as any],
+            policyId: '',
+          };
+        },
+      },
+      'sess-mint-parity-1',
+      {
+        async predictMarketOutlook() {
+          marketResearchCalls += 1;
+          throw new Error('MarketResearch must NOT intercept NFT minting!');
+        },
+      }
+    );
+    bridge1.attachGeminiSession(sess1, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    await bridge1.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'I want to mint' },
+        outputTranscription: { text: 'Sure! Which collection would you like to mint from?' },
+        turnComplete: true,
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.equal(marketResearchCalls, 0);
+    assert.deepEqual(executedPrompts, ['I want to mint']);
+    const clearOut = sent1.find((m) => m.type === 'output_transcript' && m.text === '' && m.final === false);
+    assert.ok(clearOut, 'Expected interim conversational output to be cleared before showing UI card');
+    const mintArtifact = sent1.find((m) => m.type === 'turn_artifacts');
+    assert.ok(mintArtifact, 'Expected turn_artifacts with interactive A2UI Collection Chooser');
+    assert.equal(mintArtifact.a2uiSurfaces?.length, 1);
+    assert.equal(mintArtifact.a2uiSurfaces[0].surfaceId, 'nft_collection_chooser_1');
+    assert.equal(cc1.length, 1);
+    assert.match(cc1[0].turns[0].parts[0].text, /Interactive UI is now visible on screen/i);
+    bridge1.close();
+
+    // 3. Paraphrase preservation: user says "I want to mint an NFT" and Gemini passes a paraphrased
+    // tool request ("list my owned NFT collections") -> bridge preserves the exact fast-path utterance
+    // and marks uiRenderedOnScreen=true on the tool response!
+    const { socket: sock2, sent: sent2 } = createMockClientSocket();
+    const { session: sess2, toolResponses: tr2 } = createMockGeminiSession();
+    const seenToolRequests: string[] = [];
+
+    const bridge2 = new LiveVoiceSessionBridge(
+      TEST_USER,
+      sock2,
+      {
+        async runAgentTurn(req: string) {
+          seenToolRequests.push(req);
+          return {
+            reply: 'Select a collection below to mint from, or create a new collection.',
+            steps: [{ tool: 'list_nft_collections', args: { scope: 'owned' }, result: '{"ok":true}' }],
+            receipts: [],
+            a2uiSurfaces: [mockChooserSurface as any],
+            policyId: '',
+          };
+        },
+      },
+      'sess-mint-parity-2'
+    );
+    bridge2.attachGeminiSession(sess2, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    await bridge2.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: 'I want to mint an NFT' },
+      },
+    } as unknown as LiveServerMessage);
+
+    await bridge2.handleGeminiServerMessage({
+      toolCall: {
+        functionCalls: [
+          {
+            id: 'fc-mint-para-1',
+            name: 'execute_iwallet_action',
+            args: { request: 'list my owned NFT collections' },
+          },
+        ],
+      },
+    } as unknown as LiveServerMessage);
+
+    assert.deepEqual(seenToolRequests, ['I want to mint an NFT']);
+    assert.equal(tr2[0]?.functionResponses?.[0]?.response?.uiRenderedOnScreen, true);
+    assert.ok(sent2.some((m) => m.type === 'turn_artifacts' && m.a2uiSurfaces?.length === 1));
+    bridge2.close();
+
+    // 4. Typed `user_text_turn` while Live is active executes actionable minting directly
+    // (rendering A2UI immediately with zero duplicate user transcript bubble) and lets Gemini speak.
+    const { socket: sock3, sent: sent3 } = createMockClientSocket();
+    const { session: sess3, clientContents: cc3 } = createMockGeminiSession();
+    const typedRuns: string[] = [];
+
+    const bridge3 = new LiveVoiceSessionBridge(
+      TEST_USER,
+      sock3,
+      {
+        async runAgentTurn(req: string) {
+          typedRuns.push(req);
+          return {
+            reply: 'Select a collection below to mint from, or create a new collection.',
+            steps: [{ tool: 'list_nft_collections', args: { scope: 'owned' }, result: '{"ok":true}' }],
+            receipts: [],
+            a2uiSurfaces: [mockChooserSurface as any],
+            policyId: '',
+          };
+        },
+      },
+      'sess-mint-parity-3'
+    );
+    bridge3.attachGeminiSession(sess3, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Aoede');
+
+    bridge3.handleClientMessage(JSON.stringify({ type: 'user_text_turn', text: 'I want to mint an NFT' }));
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.deepEqual(typedRuns, ['I want to mint an NFT']);
+    assert.equal(
+      sent3.filter((m) => m.type === 'input_transcript' && m.final === true).length,
+      0,
+      'Typed user_text_turn must not duplicate the browser typed user bubble'
+    );
+    assert.ok(sent3.some((m) => m.type === 'turn_artifacts' && m.a2uiSurfaces?.length === 1));
+    assert.equal(cc3.length, 1);
+    assert.match(cc3[0].turns[0].parts[0].text, /Interactive UI is now visible on screen/i);
+    bridge3.close();
   });
 });

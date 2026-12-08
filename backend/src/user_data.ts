@@ -78,10 +78,132 @@ function safeParseJsonArray(raw?: string | null): Array<Record<string, any>> {
   }
 }
 
+const CONV_TITLE_SOURCE_RANK: Record<string, number> = {
+  default: 0,
+  heuristic: 1,
+  ai: 2,
+  user: 3,
+};
+
+function sanitizeConvIdServer(raw: unknown): string {
+  const clean = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  return clean.slice(0, 64);
+}
+
+function mergeChatConversationPreferences(
+  existingObj: Record<string, any>,
+  incomingObj: Record<string, any>
+): { chatConversations?: Array<Record<string, any>>; deletedConversationIds?: string[] } {
+  const hasExistingConvs = Array.isArray(existingObj.chatConversations);
+  const hasIncomingConvs = Array.isArray(incomingObj.chatConversations);
+  const hasExistingDel = Array.isArray(existingObj.deletedConversationIds);
+  const hasIncomingDel = Array.isArray(incomingObj.deletedConversationIds);
+
+  if (!hasExistingConvs && !hasIncomingConvs && !hasExistingDel && !hasIncomingDel) {
+    return {};
+  }
+
+  const deletedSet = new Set<string>();
+  for (const rawId of [
+    ...(hasExistingDel ? (existingObj.deletedConversationIds as unknown[]) : []),
+    ...(hasIncomingDel ? (incomingObj.deletedConversationIds as unknown[]) : []),
+  ]) {
+    const cleanId = sanitizeConvIdServer(rawId);
+    if (cleanId && cleanId !== 'main') deletedSet.add(cleanId);
+  }
+
+  const byId = new Map<string, Record<string, any>>();
+  const ingestList = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, any>;
+      const id = sanitizeConvIdServer(r.id);
+      if (!id || deletedSet.has(id)) continue;
+      const title = String(r.title || 'New Chat').trim().slice(0, 60) || 'New Chat';
+      const titleSource =
+        r.titleSource === 'user' ||
+        r.titleSource === 'ai' ||
+        r.titleSource === 'heuristic' ||
+        r.titleSource === 'default'
+          ? r.titleSource
+          : title === 'New Chat'
+            ? 'default'
+            : 'heuristic';
+      const createdAtMs =
+        typeof r.createdAtMs === 'number' && Number.isFinite(r.createdAtMs) && r.createdAtMs > 0
+          ? r.createdAtMs
+          : Date.now();
+      const updatedAtMs =
+        typeof r.updatedAtMs === 'number' && Number.isFinite(r.updatedAtMs) && r.updatedAtMs > 0
+          ? Math.max(createdAtMs, r.updatedAtMs)
+          : createdAtMs;
+      const item: Record<string, any> = {
+        id,
+        title,
+        titleSource,
+        createdAtMs,
+        updatedAtMs,
+        lastMessagePreview:
+          typeof r.lastMessagePreview === 'string' ? r.lastMessagePreview.trim().slice(0, 120) : '',
+        messageCount:
+          typeof r.messageCount === 'number' && Number.isFinite(r.messageCount) && r.messageCount >= 0
+            ? Math.floor(r.messageCount)
+            : 0,
+        ...(r.pinned === true ? { pinned: true } : {}),
+      };
+
+      const existing = byId.get(id);
+      if (!existing) {
+        byId.set(id, item);
+        continue;
+      }
+
+      const existingRank = CONV_TITLE_SOURCE_RANK[existing.titleSource] ?? 0;
+      const incomingRank = CONV_TITLE_SOURCE_RANK[item.titleSource] ?? 0;
+      const takeIncomingTitle =
+        incomingRank > existingRank ||
+        (incomingRank === existingRank && item.updatedAtMs > existing.updatedAtMs);
+      const newerIsIncoming = item.updatedAtMs >= existing.updatedAtMs;
+      const mergedPinned = newerIsIncoming ? Boolean(item.pinned) : Boolean(existing.pinned);
+
+      byId.set(id, {
+        id,
+        title: takeIncomingTitle ? item.title : existing.title,
+        titleSource: takeIncomingTitle ? item.titleSource : existing.titleSource,
+        createdAtMs: Math.min(existing.createdAtMs, item.createdAtMs),
+        updatedAtMs: Math.max(existing.updatedAtMs, item.updatedAtMs),
+        lastMessagePreview:
+          (newerIsIncoming ? item.lastMessagePreview : existing.lastMessagePreview) ||
+          existing.lastMessagePreview ||
+          item.lastMessagePreview,
+        messageCount: Math.max(existing.messageCount, item.messageCount),
+        ...(mergedPinned ? { pinned: true } : {}),
+      });
+    }
+  };
+
+  ingestList(existingObj.chatConversations);
+  ingestList(incomingObj.chatConversations);
+
+  const mergedConvs = Array.from(byId.values())
+    .sort((a, b) => Number(b.updatedAtMs || 0) - Number(a.updatedAtMs || 0))
+    .slice(0, 120);
+  const mergedDeleted = Array.from(deletedSet).slice(-120);
+
+  return {
+    ...(hasExistingConvs || hasIncomingConvs ? { chatConversations: mergedConvs } : {}),
+    ...(hasExistingDel || hasIncomingDel ? { deletedConversationIds: mergedDeleted } : {}),
+  };
+}
+
 /**
  * Deep-merges existing `preferences_json` with incoming `preferencesJson` so Passkey bindings
- * (`passkeyAddress`, `passkeyPublicKey`, `passkeyCredentialId`, `custodyMode`, `suinsNftId`)
- * and `voicePersona` can NEVER clobber one another during partial updates.
+ * (`passkeyAddress`, `passkeyPublicKey`, `passkeyCredentialId`, `custodyMode`, `suinsNftId`),
+ * `voicePersona`, and cross-device `chatConversations`/`deletedConversationIds` can NEVER clobber
+ * one another during partial or concurrent multi-device updates.
  */
 export function mergePreferencesJson(
   existingRaw?: string | null,
@@ -113,6 +235,13 @@ export function mergePreferencesJson(
       ...existingObj.voicePersona,
       ...incomingObj.voicePersona,
     };
+  }
+  const mergedConvPrefs = mergeChatConversationPreferences(existingObj, incomingObj);
+  if (mergedConvPrefs.chatConversations !== undefined) {
+    merged.chatConversations = mergedConvPrefs.chatConversations;
+  }
+  if (mergedConvPrefs.deletedConversationIds !== undefined) {
+    merged.deletedConversationIds = mergedConvPrefs.deletedConversationIds;
   }
   return JSON.stringify(merged);
 }
@@ -292,10 +421,12 @@ export function mergeChatMessagesJson(
       matchedExistingIndices.add(matchedIdx);
       const resolvedId =
         (typeof matchedEntry.id === 'string' && matchedEntry.id.trim()) || incId || undefined;
+      const matchedMs = parseTimestampMs(matchedEntry.createdAtMs, matchedEntry.timestamp);
+      const incParsedMs = parseTimestampMs(inc.createdAtMs, inc.timestamp);
       const resolvedCreatedAtMs =
-        parseTimestampMs(matchedEntry.createdAtMs, matchedEntry.timestamp) ??
-        parseTimestampMs(inc.createdAtMs, inc.timestamp) ??
-        undefined;
+        matchedMs !== null && incParsedMs !== null
+          ? Math.min(matchedMs, incParsedMs)
+          : (matchedMs ?? incParsedMs ?? undefined);
       const resolvedTimestamp =
         hasExplicitCalendarDate(matchedEntry.timestamp)
           ? matchedEntry.timestamp
@@ -402,7 +533,47 @@ export function mergeChatMessagesJson(
   }
   merged.push(...appendItems);
 
-  return JSON.stringify(collapseTurnEchoes(merged).slice(-maxMessages));
+  const collapsed = collapseTurnEchoes(merged);
+  // Enforce deterministic chronological ordering by millisecond timestamp (with split-ms user -> agent
+  // tie-breaking) while keeping undated legacy records anchored beside their preceding neighbor.
+  let runningSortMs = 0;
+  const ordered = collapsed
+    .map((msg, origIdx) => {
+      const ms = parseTimestampMs(msg.createdAtMs, msg.timestamp);
+      const sortMs = ms !== null && ms > 0 ? ms : runningSortMs;
+      if (ms !== null && ms > runningSortMs) runningSortMs = ms;
+      return { msg, origIdx, sortMs };
+    })
+    .sort((a, b) => {
+      if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+      const aId = String(a.msg.id || '');
+      const bId = String(b.msg.id || '');
+      const aBase = aId.replace(/:(?:u|a)$/, '');
+      const bBase = bId.replace(/:(?:u|a)$/, '');
+      if (aBase && aBase === bBase && aId !== bId) {
+        if (aId.endsWith(':u') && bId.endsWith(':a')) return -1;
+        if (aId.endsWith(':a') && bId.endsWith(':u')) return 1;
+      }
+      if (a.sortMs > 0) {
+        const aRole = String(a.msg.role || '').toLowerCase();
+        const bRole = String(b.msg.role || '').toLowerCase();
+        if (aRole !== bRole) {
+          if (aRole === 'user' && bRole === 'agent') return -1;
+          if (aRole === 'agent' && bRole === 'user') return 1;
+        }
+      }
+      return a.origIdx - b.origIdx;
+    })
+    .map((entry) => entry.msg);
+
+  return JSON.stringify(ordered.slice(-maxMessages));
+}
+
+let lastServerChatTimestampMs = 0;
+function nextServerMonotonicChatMs(): number {
+  const now = Date.now();
+  lastServerChatTimestampMs = now > lastServerChatTimestampMs ? now : lastServerChatTimestampMs + 1;
+  return lastServerChatTimestampMs;
 }
 
 // Per-user FIFO write mutex with alias-group unification preventing concurrent
@@ -753,8 +924,10 @@ export async function appendChatTurnToUserRecordInDb(params: {
   const targetAddr = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
   if (!targetAddr) return;
 
-  const nowMs = Date.now();
-  const ts = params.timestamp || new Date(nowMs).toISOString();
+  const userMs = nextServerMonotonicChatMs();
+  const agentMs = nextServerMonotonicChatMs();
+  const userTs = params.timestamp || new Date(userMs).toISOString();
+  const agentTs = params.timestamp || new Date(agentMs).toISOString();
 
   const txOnlyReceipts = Array.isArray(params.receipts)
     ? params.receipts.filter(
@@ -773,20 +946,20 @@ export async function appendChatTurnToUserRecordInDb(params: {
   if (uText) {
     newEntries.push({
       id: params.userMsgId?.trim() || crypto.randomUUID(),
-      createdAtMs: nowMs,
+      createdAtMs: userMs,
       role: 'user',
       text: uText,
-      timestamp: ts,
+      timestamp: userTs,
       ...partitionMeta,
     });
   }
   if (aText) {
     newEntries.push({
       id: params.agentMsgId?.trim() || crypto.randomUUID(),
-      createdAtMs: nowMs + 1,
+      createdAtMs: agentMs,
       role: 'agent',
       text: aText,
-      timestamp: ts,
+      timestamp: agentTs,
       ...partitionMeta,
       ...(Array.isArray(params.steps) && params.steps.length > 0 ? { steps: params.steps } : {}),
       ...(txOnlyReceipts.length > 0 ? { receipts: txOnlyReceipts } : {}),

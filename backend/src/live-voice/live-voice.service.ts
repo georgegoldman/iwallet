@@ -41,6 +41,8 @@ import {
   isDirectWalletBalanceQuery,
   isPureLiveBalanceFastPathEligible,
   parseOpenNftArtStudioFastPath,
+  parsePureDeepBookReadFastPath,
+  parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
 } from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
@@ -359,6 +361,56 @@ export function isUnverifiedBalanceVoiceTurn(
   return isDirectWalletBalanceQuery(cleanUser);
 }
 
+const EXPLICIT_LIVE_ACTION_REQUEST_RE =
+  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|show|display|pull\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|art\s*studio|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address)\b|\b(?:show|render|draw|plot|graph|display|build|open)\b[^.?!]{0,45}\b(?:chart|candlesticks?|candles?|ohlcv?|graph|plot)\b|\b(?:predict|forecast|analy[sz]e|scan)\b[^.?!]{0,45}\b(?:sui|market|deep|wal|usdc|btc|tokens?|\$[a-z]{2,10})\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona)\b)/i;
+
+/**
+ * Returns true when `text` matches any zero-LLM deterministic screen/read fast path shared
+ * with text `/api/chat` (balances, NFT Studio / Collection Chooser, live SUI price, history, DeepBook).
+ */
+export function matchesDeterministicFastPath(
+  text?: string | null,
+  selectedNftArtwork?: SelectedNftArtworkPayload | null
+): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  return Boolean(
+    isDirectWalletBalanceQuery(clean) ||
+      parseOpenNftArtStudioFastPath(clean, selectedNftArtwork) ||
+      parsePureSuiPriceFastPath(clean) ||
+      parsePureHistoryFastPath(clean) ||
+      parsePureDeepBookReadFastPath(clean)
+  );
+}
+
+/**
+ * Detects when Gemini Live replied conversationally with text/audio ONLY instead of calling
+ * `execute_iwallet_action` on an actionable iWallet / NFT / mint / chart / DeFi / transfer turn.
+ * Guarantees Gemini Live renders the exact same interactive screen UI and executes the exact
+ * same flow as text `/api/chat` without degrading into plain-text Q&A.
+ */
+export function isSkippedActionableLiveVoiceTurn(
+  userText?: string | null,
+  _agentText?: string | null,
+  selectedNftArtwork?: SelectedNftArtworkPayload | null,
+  opts?: { hasPendingConfirmation?: boolean }
+): boolean {
+  const cleanUser = String(userText || '').trim();
+  if (!cleanUser) return false;
+  if (matchesDeterministicFastPath(cleanUser, selectedNftArtwork)) {
+    return true;
+  }
+  if (
+    opts?.hasPendingConfirmation &&
+    /^\s*(?:yes|yeah|yep|yup|confirm|go\s+ahead|do\s+it|send\s+it|proceed|no|nope|cancel|stop)\b/i.test(
+      cleanUser
+    )
+  ) {
+    return true;
+  }
+  return EXPLICIT_LIVE_ACTION_REQUEST_RE.test(cleanUser);
+}
+
 const MUTATING_WORKER_INTENT_RE =
   /\b(?:send|transfer|swap|buy|purchase|sell|launch|mint|burn|lock|place|list|delist|reprice|mutate|manipulate|freeze|attach|detach|deposit|withdraw|sweep|stage|cancel|place|order|limit|confirm|approve|reject|yes|no|set\s+(?:voice|budget|policy)|change\s+(?:voice|accent|persona)|delete|reset|remember|forget|save\s+(?:fact|memory))\b/i;
 
@@ -654,13 +706,13 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'execute_iwallet_action',
       ...asyncBehavior,
       description:
-        'Executes live Sui wallet operations: balances/address, Dynamic Coin<T> metadata resolution, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, Bluefin/Aftermath Perps funding & risk-guarded positions, Yield/LP & afSUI LST staking (STEAMM/Turbos/Momentum/Kriya/FlowX/Magma), On-Chain Prediction Markets (odds, outcome shares, redeem winnings), Generic Move 2024 NFT Templates, DiceBear 11.x 69-style Art Studio & Custom Uploader (browse_nft_art_styles), and Sui Kiosk Studio (event tickets, membership passes, gaming assets, soulbound badges, custom schemas, preview/launch, mint, Kiosk lock/list/buy, manipulate, check-in/redeem/level-up actions, withdraw profits, transfer, burn), transfers, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
+        'ALWAYS call immediately using the user exact words for ANY live Sui action or interactive screen display so cards render directly on screen just like text chat: NFT minting, Collection Chooser, Generic Move 2024 NFT Templates, DiceBear 11.x 69-style Art Studio & Custom Uploader (browse_nft_art_styles), Sui Kiosk Studio (launch, mint, lock/list/buy, manipulate, check-in/redeem/level-up, withdraw profits, transfer, burn), balances/address, Dynamic Coin<T> metadata, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Bluefin/Aftermath Perps, Yield/LP & afSUI LST staking, On-Chain Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
       parameters: {
         type: Type.OBJECT,
         properties: {
           request: {
             type: Type.STRING,
-            description: 'Natural-language wallet action or query.',
+            description: 'The user exact natural-language wallet action, mint/NFT request, or query.',
           },
         },
         required: ['request'],
@@ -914,6 +966,7 @@ export class LiveVoiceSessionBridge {
   private pendingConfirmation: PendingConfirmationState | null = null;
   private pendingInputTranscript = '';
   private lastInterimInputTranscript = '';
+  private pendingTypedUserText = '';
   private lastEmittedUserSpeech: { text: string; atMs: number } | null = null;
   private pendingOutputTranscript = '';
   private clientPlaybackSpeaking = false;
@@ -1081,6 +1134,7 @@ export class LiveVoiceSessionBridge {
             );
           }
         }, this.silentToolWatchdogMs);
+        state.silentWatchdogTimer.unref?.();
       }
 
       if (this.pacedCheckinIntervalMs > 0) {
@@ -1108,6 +1162,7 @@ export class LiveVoiceSessionBridge {
               scheduleCheckin();
             }
           }, this.pacedCheckinIntervalMs);
+          state.pacedCheckinTimer.unref?.();
         };
         scheduleCheckin();
       }
@@ -1264,10 +1319,17 @@ export class LiveVoiceSessionBridge {
         steps: art.steps || [],
         receipts: art.receipts || [],
         ...(art.charts && art.charts.length > 0 ? { charts: art.charts } : {}),
+        ...(art.nftArtStudio ? { nftArtStudio: art.nftArtStudio } : {}),
+        ...(art.a2uiSurfaces && art.a2uiSurfaces.length > 0
+          ? { a2uiSurfaces: art.a2uiSurfaces }
+          : {}),
         policyId: '',
         pendingDeposit: null,
         pendingConfirmation: art.pendingConfirmation ?? null,
         ...(art.pendingOwnerSend ? { pendingOwnerSend: art.pendingOwnerSend } : {}),
+        ...(art.pendingTrustedRecipient
+          ? { pendingTrustedRecipient: art.pendingTrustedRecipient }
+          : {}),
         pendingZkIntents,
         updatedVoicePersona: null,
       });
@@ -1661,8 +1723,10 @@ export class LiveVoiceSessionBridge {
       return;
     }
 
-    // Unified Text-in-Live Turn: when the user types while Gemini Live is active, run it
-    // right through the active Gemini Live session so text and speech share one brain & voice.
+    // Unified Text-in-Live Turn: when the user types while Gemini Live is active, run actionable
+    // iWallet / NFT / mint / chart / DeFi turns directly through the exact same execution pipeline
+    // as `/api/chat` (so interactive displays render immediately with zero tool-skip risk) and let
+    // Gemini Live speak the concise voice response; route pure chatty turns straight to Gemini Live.
     if (msg.type === 'user_text_turn' && typeof msg.text === 'string') {
       const text = msg.text.trim();
       if (!text) return;
@@ -1670,11 +1734,24 @@ export class LiveVoiceSessionBridge {
         this.sendToClient({ type: 'text_turn_fallback', text });
         return;
       }
-      this.pushHistory('user', text);
       this.turnHandledToolCall = false;
       this.pendingInputTranscript = '';
       this.lastInterimInputTranscript = '';
       this.pendingOutputTranscript = '';
+
+      if (
+        isSkippedActionableLiveVoiceTurn(text, '', this.selectedNftArtwork, {
+          hasPendingConfirmation: Boolean(this.pendingConfirmation),
+        })
+      ) {
+        this.pendingTypedUserText = '';
+        this.turnHandledToolCall = true;
+        void this.recoverStalledVoiceTurn(text, { skipEmitUserTranscript: true });
+        return;
+      }
+
+      this.pushHistory('user', text);
+      this.pendingTypedUserText = text;
       this.sendToClient({
         type: 'ai_state',
         state: 'thinking',
@@ -1686,6 +1763,7 @@ export class LiveVoiceSessionBridge {
           turnComplete: true,
         });
       } catch {
+        this.pendingTypedUserText = '';
         this.sendToClient({ type: 'text_turn_fallback', text });
       }
       return;
@@ -1916,12 +1994,21 @@ export class LiveVoiceSessionBridge {
       if (sc.turnComplete) {
         // Only check against PRIOR completed/interrupted model outputs here (never retroactively
         // against `pendingOutputTranscript`, which is the AI's reply to this very user turn).
-        const rawUser = (this.pendingInputTranscript.trim() || this.lastInterimInputTranscript.trim());
+        const typedUserFallback = this.pendingTypedUserText.trim();
+        const rawUser =
+          this.pendingInputTranscript.trim() ||
+          this.lastInterimInputTranscript.trim() ||
+          typedUserFallback;
+        const cameFromTypedTurn =
+          Boolean(typedUserFallback) &&
+          !this.pendingInputTranscript.trim() &&
+          !this.lastInterimInputTranscript.trim();
         const priorOutputsAtComplete = this.recentModelOutputs
           .filter((entry) => entry.atMs >= nowMs - 12_000 && entry.text)
           .map((entry) => entry.text);
         const cleanUser =
           rawUser &&
+          !cameFromTypedTurn &&
           this.isWithinEchoFilterWindow(nowMs) &&
           isLikelySelfEchoTranscript(rawUser, priorOutputsAtComplete)
             ? ''
@@ -1951,21 +2038,39 @@ export class LiveVoiceSessionBridge {
           isUnverifiedBalanceVoiceTurn(cleanUser, cleanAgent)
             ? cleanUser
             : '';
-        const recoveryPrompt = stalledUserPrompt || unverifiedBalancePrompt;
+        const skippedActionablePrompt =
+          !this.turnHandledToolCall &&
+          !workerPending &&
+          isSkippedActionableLiveVoiceTurn(cleanUser, cleanAgent, this.selectedNftArtwork, {
+            hasPendingConfirmation: Boolean(this.pendingConfirmation),
+          })
+            ? cleanUser
+            : '';
+        const recoveryPrompt =
+          stalledUserPrompt || unverifiedBalancePrompt || skippedActionablePrompt;
 
         if (recoveryPrompt) {
-          if (cleanUser) {
+          if (cleanUser && !cameFromTypedTurn) {
             this.emitFinalUserTranscript(cleanUser);
           }
+          // Clear any interim conversational output transcript before displaying the authoritative UI result
+          this.sendToClient({
+            type: 'output_transcript',
+            text: '',
+            final: false,
+          });
           this.pendingInputTranscript = '';
           this.lastInterimInputTranscript = '';
+          this.pendingTypedUserText = '';
           this.pendingOutputTranscript = '';
           this.turnHandledToolCall = true;
-          await this.recoverStalledVoiceTurn(recoveryPrompt);
+          await this.recoverStalledVoiceTurn(recoveryPrompt, {
+            skipEmitUserTranscript: cameFromTypedTurn,
+          });
           return;
         }
 
-        if (cleanUser) {
+        if (cleanUser && !cameFromTypedTurn) {
           if (workerPending) {
             const interj = classifyInterjection(cleanUser);
             if (interj === 'cancel') {
@@ -1997,6 +2102,7 @@ export class LiveVoiceSessionBridge {
         }
         this.pendingInputTranscript = '';
         this.lastInterimInputTranscript = '';
+        this.pendingTypedUserText = '';
         this.pendingOutputTranscript = '';
         this.sendToClient({
           type: 'turn_complete',
@@ -2223,16 +2329,41 @@ export class LiveVoiceSessionBridge {
     return turnRes;
   }
 
-  private async recoverStalledVoiceTurn(userPrompt: string): Promise<void> {
+  private async recoverStalledVoiceTurn(
+    userPrompt: string,
+    opts?: { skipEmitUserTranscript?: boolean }
+  ): Promise<void> {
     if (this.closed) return;
-    this.emitFinalUserTranscript(userPrompt);
+    if (opts?.skipEmitUserTranscript) {
+      const lastHist = this.conversationHistory[this.conversationHistory.length - 1];
+      if (!(lastHist?.role === 'user' && lastHist.content === userPrompt.slice(0, 1200))) {
+        this.pushHistory('user', userPrompt);
+      }
+    } else {
+      this.emitFinalUserTranscript(userPrompt);
+    }
 
     const isBalanceQuery = isDirectWalletBalanceQuery(userPrompt);
+    const isNftStudioPrompt = Boolean(
+      parseOpenNftArtStudioFastPath(userPrompt, this.selectedNftArtwork)
+    );
     const domains = classifyTurnDomains(userPrompt, this.conversationHistory);
+    const isExplicitCurveAction =
+      /\b(?:launch|deploy|bonding\s*curve|tunnel|buy\s+from|sell\s+to|graduate)\b|\$[a-z]{2,10}\b/i.test(
+        userPrompt
+      );
     const useMarketWorker =
       !isBalanceQuery &&
+      !isNftStudioPrompt &&
+      !isExplicitCurveAction &&
       Boolean(this.marketResearch) &&
-      (domains.has('market_forecast') || domains.has('market_intel') || domains.size === 0);
+      (domains.has('market_forecast') || domains.has('market_intel')) &&
+      !domains.has('nft') &&
+      !domains.has('transfer') &&
+      !domains.has('bulk_transfer') &&
+      !domains.has('deepbook_trade') &&
+      !domains.has('history') &&
+      !domains.has('chart_viz');
 
     const intent = buildWorkerIntentKey(useMarketWorker ? 'market' : 'wallet', userPrompt);
     const existingInFlight = this.inFlightWorkers.get(intent.key);
@@ -2293,9 +2424,9 @@ export class LiveVoiceSessionBridge {
         state: 'thinking',
         status: useMarketWorker
           ? "I'm scanning live Sui market liquidity and building your outlook…"
-          : isBalanceQuery
-            ? "I'm checking your live Sui vault balances now…"
-            : "I'm working on your request right now…",
+          : buildFriendlyWorkerStatus([
+              { name: 'execute_iwallet_action', args: { request: userPrompt } } as FunctionCall,
+            ]),
       });
 
       let replyText = '';
@@ -2305,9 +2436,14 @@ export class LiveVoiceSessionBridge {
       let charts: EChartsLineChartSpec[] = [];
       let nftArtStudio: NftArtStudioPayload | null = null;
       let a2uiSurfaces: any[] = [];
+      let policyId = '';
+      let pendingDeposit: any = null;
       let pendingOwnerSend: any = null;
       let pendingTrustedRecipient: any = null;
       let pendingZkIntents: any[] = [];
+      let updatedVoicePersona: any = null;
+      let historyPanel: Record<string, any> | null = null;
+      let selectedHistoryRow: number | null | undefined = undefined;
       let asset: string | undefined;
       let horizon: string | undefined;
 
@@ -2325,7 +2461,9 @@ export class LiveVoiceSessionBridge {
       } else {
         const speculativeHit = isBalanceQuery
           ? await this.consumeSpeculativeBalanceIfFresh(userPrompt)
-          : null;
+          : parsePureSuiPriceFastPath(userPrompt)
+            ? await this.consumeSpeculativePriceIfFresh(userPrompt)
+            : null;
         const turnRes =
           speculativeHit ||
           (await this.runDelegatedWalletTurn(userPrompt, onProgress, artifactId, {
@@ -2336,9 +2474,34 @@ export class LiveVoiceSessionBridge {
                 : undefined,
           }));
         this.pendingConfirmation = turnRes.pendingConfirmation || null;
+        policyId = turnRes.policyId || '';
+        pendingDeposit = turnRes.pendingDeposit || null;
         pendingOwnerSend = turnRes.pendingOwnerSend || null;
         pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
+        updatedVoicePersona = turnRes.updatedVoicePersona || null;
+        historyPanel = turnRes.historyPanel || null;
+        selectedHistoryRow = turnRes.selectedHistoryRow;
+        if (historyPanel && Array.isArray(historyPanel.transactions)) {
+          this.activeHistoryContext = {
+            identityId: String(historyPanel.identityId || ''),
+            handle: historyPanel.handle ? String(historyPanel.handle) : null,
+            suinsName: historyPanel.suinsName ? String(historyPanel.suinsName) : null,
+            isSelf: Boolean(historyPanel.isSelf),
+            selectedRowNumber: selectedHistoryRow ?? null,
+            rows: historyPanel.transactions.slice(0, 40).map((r: any) => ({
+              rowNumber: Number(r.rowNumber),
+              digest: String(r.digest || ''),
+              category: String(r.category || 'other'),
+              title: String(r.title || ''),
+              subtitle: String(r.subtitle || ''),
+              amountFormatted: r.amountFormatted ? String(r.amountFormatted) : null,
+              timestamp: r.timestamp ? String(r.timestamp) : null,
+              counterpartyHandle: r.counterpartyHandle ? String(r.counterpartyHandle) : null,
+              spokenDetail: r.spokenDetail ? String(r.spokenDetail) : undefined,
+            })),
+          };
+        }
         replyText = turnRes.reply;
         spokenReply = sanitizeForSpeech(turnRes.reply) || 'Done. Check your screen for details.';
         steps = turnRes.steps || [];
@@ -2346,13 +2509,19 @@ export class LiveVoiceSessionBridge {
         charts = Array.isArray(turnRes.charts) ? turnRes.charts : [];
         nftArtStudio = turnRes.nftArtStudio ?? null;
         a2uiSurfaces = Array.isArray(turnRes.a2uiSurfaces) ? turnRes.a2uiSurfaces : [];
+        this.awaitingClientZkProof = pendingZkIntents.length > 0 && receipts.length === 0;
       }
+
+      const hasPendingZkOnly = pendingZkIntents.length > 0 && receipts.length === 0;
+      const hasInteractiveDisplay = Boolean(
+        nftArtStudio || a2uiSurfaces.length > 0 || charts.length > 0
+      );
 
       settledOutcome = {
         artifactId,
         replyText,
         spokenReply,
-        status: 'ok',
+        status: hasPendingZkOnly ? 'pending_device_zk' : 'ok',
         ...(useMarketWorker ? { asset, horizon } : {}),
       };
       if (intent.isReadOnlyCacheable) {
@@ -2361,24 +2530,27 @@ export class LiveVoiceSessionBridge {
 
       this.pushHistory('assistant', replyText);
       const workerTrace = this.buildWorkerTraceSummary(traceCollector);
+      const safeReplyText = sanitizeUserFacingReply(replyText, steps);
       const stalledArtifactPayload: Record<string, unknown> = {
         type: 'turn_artifacts',
         artifactId,
         userText: userPrompt,
-        reply: replyText,
+        reply: safeReplyText,
         steps,
         receipts,
         ...(charts.length > 0 ? { charts } : {}),
         ...(nftArtStudio ? { nftArtStudio } : {}),
         ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
         ...(workerTrace ? { workerTrace } : {}),
-        policyId: '',
-        pendingDeposit: null,
+        policyId,
+        pendingDeposit,
         pendingConfirmation: this.pendingConfirmation,
         ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
         ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
         pendingZkIntents,
-        updatedVoicePersona: null,
+        updatedVoicePersona,
+        ...(historyPanel ? { historyPanel } : {}),
+        ...(selectedHistoryRow !== undefined ? { selectedHistoryRow } : {}),
       };
       if (!this.closed && this.clientWs.readyState === WS_OPEN) {
         this.sendToClient(stalledArtifactPayload);
@@ -2388,7 +2560,7 @@ export class LiveVoiceSessionBridge {
           this.agentService.ingestLiveVoiceTurn?.(
             this.user,
             userPrompt,
-            replyText,
+            safeReplyText,
             this.sessionCtx.sessionId,
             { steps, receipts, charts, nftArtStudio, a2uiSurfaces, turnId: artifactId }
           );
@@ -2405,7 +2577,11 @@ export class LiveVoiceSessionBridge {
                 {
                   text: isBalanceQuery
                     ? `[Authoritative live Sui chain balances for "${userPrompt}"]: ${spokenReply} State EVERY token symbol and numeric balance above verbatim in 1 concise first-person sentence. NEVER say "agent", "orchestrator", or "specialist", and do NOT call execute_iwallet_action or any tool again — the live balance above is already final.`
-                    : `[Live result ready for "${userPrompt}"]: ${spokenReply}. Deliver this naturally in 2-3 concise first-person sentences without saying "please be patient", "agent", or adding disclaimers, and do NOT call any tool again for this request.`,
+                    : hasInteractiveDisplay
+                      ? `[Interactive UI is now visible on screen for "${userPrompt}"]: ${spokenReply}. Guide the user in 1 brief, warm first-person sentence pointing them to the interactive card on screen — do NOT ask verbally for details already shown on screen, do NOT say "agent", and do NOT call any tool again for this request.`
+                      : hasPendingZkOnly
+                        ? `[In progress for "${userPrompt}"]: ${stripPrematureCompletionClaims(spokenReply) || "I'm submitting that on Sui right now — just a moment."}. Relay this warmly in 1 short present-tense sentence without saying "ZK proof", "Groth16", or claiming completion yet, and do NOT call any tool again.`
+                        : `[Live result ready for "${userPrompt}"]: ${spokenReply}. Deliver this naturally in 2-3 concise first-person sentences without saying "please be patient", "agent", or adding disclaimers, and do NOT call any tool again for this request.`,
                 },
               ],
             },
@@ -2879,8 +3055,17 @@ export class LiveVoiceSessionBridge {
         }
 
         const rawArgsRequest = String(args.request || args.command || args.query || '').trim();
-        const spokenPrefix = this.flushPendingUserSpeech(rawArgsRequest);
-        const requestText = rawArgsRequest || spokenPrefix;
+        const typedPrefix = this.pendingTypedUserText.trim();
+        this.pendingTypedUserText = '';
+        const spokenPrefix = typedPrefix || this.flushPendingUserSpeech(rawArgsRequest);
+        // If Gemini Live paraphrased away a deterministic fast-path intent (e.g. user said
+        // "I want to mint an NFT" and Gemini passed "list owned NFT collections"), preserve the
+        // user's exact spoken/typed words so the exact same interactive UI renders as text chat.
+        const preserveExactUtterance =
+          Boolean(spokenPrefix) &&
+          matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
+          !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork);
+        const requestText = preserveExactUtterance ? spokenPrefix : rawArgsRequest || spokenPrefix;
 
         if (!requestText) {
           functionResponses.push({
@@ -3208,6 +3393,11 @@ export class LiveVoiceSessionBridge {
                   this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
                 }
 
+                const orchHasInteractiveUi = Boolean(
+                  orchOutcome.nftArtStudio ||
+                    (Array.isArray(orchOutcome.a2uiSurfaces) && orchOutcome.a2uiSurfaces.length > 0) ||
+                    (Array.isArray(orchOutcome.charts) && orchOutcome.charts.length > 0)
+                );
                 functionResponses.push({
                   id: fc.id,
                   name,
@@ -3215,6 +3405,7 @@ export class LiveVoiceSessionBridge {
                   response: {
                     status: orchOutcome.responseStatus,
                     taskId: orchOutcome.taskId,
+                    ...(orchHasInteractiveUi ? { uiRenderedOnScreen: true } : {}),
                     ...(orchOutcome.responseStatus === 'pending_device_zk' ||
                     orchOutcome.responseStatus === 'pending_passkey_direct_send'
                       ? { completedOnChain: false }
@@ -3509,16 +3700,23 @@ export class LiveVoiceSessionBridge {
               if (intent.isReadOnlyCacheable) {
                 this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
               }
+              const turnHasInteractiveUi = Boolean(
+                turnRes.nftArtStudio ||
+                  (Array.isArray(turnRes.a2uiSurfaces) && turnRes.a2uiSurfaces.length > 0) ||
+                  (Array.isArray(turnRes.charts) && turnRes.charts.length > 0)
+              );
               functionResponses.push({
                 id: fc.id,
                 name,
                 ...schedulingField,
                 response: {
                   status: 'ok',
+                  ...(turnHasInteractiveUi ? { uiRenderedOnScreen: true } : {}),
                   memoryVersion: this.sharedMemory.versionTag,
                   spokenReply: finalSpoken,
-                  instruction:
-                    'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
+                  instruction: turnHasInteractiveUi
+                    ? 'An interactive display is now visible directly on the user screen. Deliver spokenReply in 1 brief warm first-person sentence guiding them to the screen card — never ask verbally for fields already shown on screen or read long lists.'
+                    : 'Deliver spokenReply warmly and concisely in 1-2 short sentences, preserving every token symbol and numeric balance verbatim without 0x hex hashes.',
                 },
               });
             }

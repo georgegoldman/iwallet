@@ -299,3 +299,55 @@ export function msUntilNextLocalMidnight(nowMs: number = Date.now()): number {
   ).getTime();
   return Math.max(1_000, nextMidnight - nowMs);
 }
+
+let lastIssuedMonotonicChatMs = 0;
+
+/**
+ * Generates a strictly monotonic millisecond epoch timestamp for every newly logged chat message.
+ * Guarantees at least a +1ms split-millisecond separation between consecutive messages even within
+ * the same event-loop tick, keeping cross-device sync order 100% deterministic.
+ */
+export function nextMonotonicChatTimestampMs(
+  minFloorMs?: number | null,
+  nowMs: number = Date.now()
+): number {
+  const floor =
+    typeof minFloorMs === 'number' && Number.isFinite(minFloorMs) && minFloorMs > 0
+      ? Math.trunc(minFloorMs)
+      : 0;
+  const candidate = Math.max(Math.trunc(nowMs), lastIssuedMonotonicChatMs + 1, floor + 1);
+  lastIssuedMonotonicChatMs = candidate;
+  return candidate;
+}
+
+/**
+ * Deterministic tie-breaker when two chat records share the exact same millisecond timestamp:
+ * causal parent -> same-turn `:u` before `:a` -> `user` before `agent`.
+ */
+export function compareSameTimestampChatOrder(
+  a: { id?: string | null; role?: string | null; parentIds?: ReadonlyArray<string> | null },
+  b: { id?: string | null; role?: string | null; parentIds?: ReadonlyArray<string> | null }
+): number {
+  const aId = String(a.id || '').trim();
+  const bId = String(b.id || '').trim();
+  if (aId && Array.isArray(b.parentIds) && b.parentIds.includes(aId)) return -1;
+  if (bId && Array.isArray(a.parentIds) && a.parentIds.includes(bId)) return 1;
+
+  if (aId && bId && aId !== bId) {
+    const aBase = aId.replace(/:(?:u|a)$/, '');
+    const bBase = bId.replace(/:(?:u|a)$/, '');
+    if (aBase && aBase === bBase) {
+      if (aId.endsWith(':u') && bId.endsWith(':a')) return -1;
+      if (aId.endsWith(':a') && bId.endsWith(':u')) return 1;
+    }
+  }
+
+  const aRole = String(a.role || '').toLowerCase();
+  const bRole = String(b.role || '').toLowerCase();
+  if (aRole !== bRole) {
+    if (aRole === 'user' && bRole === 'agent') return -1;
+    if (aRole === 'agent' && bRole === 'user') return 1;
+  }
+
+  return 0;
+}

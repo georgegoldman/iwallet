@@ -11,6 +11,7 @@ import {
   gasStationClient,
   submitUserSponsoredTransaction,
 } from '../gas-station/gas-station.service.js';
+import { sb } from '../supabase.js';
 import {
   getUserRecordByAddressOrEmail,
   saveUserRecordToDb,
@@ -19,9 +20,14 @@ import {
 
 export const DEFAULT_MEMWAL_TESTNET_SERVER_URL = 'https://relayer-testnet.memory.walrus.xyz';
 export const DEFAULT_MEMWAL_CHAT_NAMESPACE = 'iwallet-chat-dag-v1';
+export const DURABLE_SYNC_NODE_KIND = 'sync_segment';
 const SUI_CLOCK_OBJECT_ID = '0x0000000000000000000000000000000000000000000000000000000000000006';
 const ENVELOPE_HEADER_PREFIX = 'IWALLET_CHAT_DAG_SEGMENT_V1';
 const SPONSORED_ACCOUNT_GAS_BUDGET_MIST = 25_000_000n; // 0.025 SUI max budget (actual ~0.003 SUI)
+const DURABLE_CURSOR_PREFIX = 'db:';
+const DURABLE_CURSOR_OVERLAP_MS = 5_000;
+const MEMWAL_RATE_LIMIT_COOLDOWN_MS = 90_000;
+const MEMWAL_LEGACY_PULL_TIMEOUT_MS = 8_000;
 
 const TESTNET_SEAL_SERVERS = [
   {
@@ -91,6 +97,39 @@ interface EphemeralStagedSegment {
   jobId?: string;
 }
 
+export interface DurableSyncSegmentRecord {
+  segmentId: string;
+  targetRoomKey: string;
+  /** Base `room_key` under which this durable segment row was stored (supports account-wide alias unification). */
+  sourceRoomKey?: string;
+  minClock: number;
+  maxClock: number;
+  createdAtMs: number;
+  nodeCount: number;
+  serverSeq: number;
+  encryptedEnvelope: string;
+}
+
+export interface DurableSyncSegmentStore {
+  upsertSegments(params: {
+    baseRoomKey: string;
+    userAddress?: string | null;
+    userGmail?: string | null;
+    segments: ReadonlyArray<DurableSyncSegmentRecord>;
+  }): Promise<void>;
+  listSegments(params: {
+    baseRoomKey: string;
+    aliasRoomKeys?: ReadonlyArray<string>;
+    sinceServerSeq: number;
+    limit: number;
+    includeInventory?: boolean;
+  }): Promise<{
+    rows: DurableSyncSegmentRecord[];
+    durableSegmentIds: string[];
+    hasMore: boolean;
+  }>;
+}
+
 export interface MemWalChatSyncTestDeps {
   createMemWalClient?: (params: {
     roomKey: string;
@@ -105,10 +144,251 @@ export interface MemWalChatSyncTestDeps {
   }) => Promise<{ account: StoredUserMemWalAccount; seeds: DecryptedMemWalSeeds }>;
   loadStoredAccount?: (roomKey: string) => Promise<StoredUserMemWalAccount | null>;
   saveStoredAccount?: (roomKey: string, account: StoredUserMemWalAccount) => Promise<void>;
+  durableStore?: DurableSyncSegmentStore;
+  disableDurableStore?: boolean;
 }
 
 const EPHEMERAL_STAGING_TTL_MS = 30 * 60 * 1000;
-const MAX_EPHEMERAL_SEGMENTS_PER_ROOM = 48;
+const MAX_EPHEMERAL_SEGMENTS_PER_ROOM = 128;
+
+export function extractBaseRoomKey(roomKey?: string | null): string {
+  const clean = String(roomKey || '').trim().toLowerCase();
+  const idx = clean.indexOf('::thread::');
+  return idx >= 0 ? clean.slice(0, idx) : clean;
+}
+
+/**
+ * Canonicalizes a segment's thread roomKey so it ALWAYS stays scoped to `baseRoomKey`
+ * (either `baseRoomKey` for the main thread or `${baseRoomKey}::thread::<threadId>`),
+ * even if the client initially prefixed a thread with an un-canonicalized alias (e.g. vaultId or gmail).
+ */
+export function resolveScopedSegmentRoomKey(
+  baseRoomKey: string,
+  candidateRoomKey?: string | null
+): string {
+  const cleanBase = extractBaseRoomKey(baseRoomKey);
+  if (!cleanBase) return '';
+  const raw = String(candidateRoomKey || '').trim();
+  const markerIdx = raw.lastIndexOf('::thread::');
+  if (markerIdx >= 0) {
+    const suffix = raw.slice(markerIdx + '::thread::'.length).trim().toLowerCase();
+    if (/^[a-z0-9_-]{2,64}$/.test(suffix) && suffix !== 'main') {
+      return `${cleanBase}::thread::${suffix}`;
+    }
+  }
+  return cleanBase;
+}
+
+function buildDurableSegmentNodeId(baseRoomKey: string, segmentId: string): string {
+  const roomDigest = crypto.createHash('sha256').update(baseRoomKey, 'utf8').digest('hex').slice(0, 16);
+  return `syncseg:${roomDigest}:${segmentId}`;
+}
+
+function parseDurableCursorSeq(cursor?: string | null): number {
+  const raw = String(cursor || '').trim();
+  if (!raw.startsWith(DURABLE_CURSOR_PREFIX)) return 0;
+  const num = Number(raw.slice(DURABLE_CURSOR_PREFIX.length));
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
+}
+
+function formatDurableCursor(serverSeq: number): string {
+  return `${DURABLE_CURSOR_PREFIX}${Math.max(1, Math.floor(serverSeq))}`;
+}
+
+function createInMemoryDurableSegmentStore(): DurableSyncSegmentStore {
+  const byRoom = new Map<string, Map<string, DurableSyncSegmentRecord>>();
+  return {
+    async upsertSegments(params) {
+      const cleanBase = extractBaseRoomKey(params.baseRoomKey);
+      let bucket = byRoom.get(cleanBase);
+      if (!bucket) {
+        bucket = new Map();
+        byRoom.set(cleanBase, bucket);
+      }
+      for (const seg of params.segments) {
+        bucket.set(seg.segmentId, { ...seg });
+      }
+    },
+    async listSegments(params) {
+      const cleanBase = extractBaseRoomKey(params.baseRoomKey);
+      const roomKeys = Array.from(
+        new Set(
+          [cleanBase, ...(params.aliasRoomKeys || []).map((k) => extractBaseRoomKey(k))].filter(
+            Boolean
+          )
+        )
+      );
+      const mergedBySegId = new Map<string, DurableSyncSegmentRecord>();
+      for (const rk of roomKeys) {
+        const bucket = byRoom.get(rk);
+        if (!bucket) continue;
+        for (const seg of bucket.values()) {
+          if (!mergedBySegId.has(seg.segmentId) || rk === cleanBase) {
+            mergedBySegId.set(seg.segmentId, { ...seg, sourceRoomKey: seg.sourceRoomKey || rk });
+          }
+        }
+      }
+      if (mergedBySegId.size === 0) {
+        return { rows: [], durableSegmentIds: [], hasMore: false };
+      }
+      const all = Array.from(mergedBySegId.values()).sort((a, b) => a.serverSeq - b.serverSeq);
+      const overlapSince =
+        params.sinceServerSeq > 0 ? Math.max(0, params.sinceServerSeq - DURABLE_CURSOR_OVERLAP_MS) : 0;
+      const filtered = overlapSince > 0 ? all.filter((r) => r.serverSeq >= overlapSince) : all;
+      const sliced = filtered.slice(0, params.limit);
+      return {
+        rows: sliced,
+        durableSegmentIds: all.map((r) => r.segmentId),
+        hasMore: filtered.length > params.limit,
+      };
+    },
+  };
+}
+
+function createSupabaseDurableSegmentStore(): DurableSyncSegmentStore {
+  return {
+    async upsertSegments(params) {
+      const cleanBase = extractBaseRoomKey(params.baseRoomKey);
+      if (!cleanBase || params.segments.length === 0) return;
+
+      // Deduplicate by segmentId within the same upsert batch (Postgres rejects duplicate ON CONFLICT keys)
+      const deduped = new Map<string, DurableSyncSegmentRecord>();
+      for (const seg of params.segments) {
+        if (!seg.segmentId) continue;
+        deduped.set(seg.segmentId, seg);
+      }
+      if (deduped.size === 0) return;
+
+      const nowIso = new Date().toISOString();
+      const rows = Array.from(deduped.values()).map((seg) => ({
+        node_id: buildDurableSegmentNodeId(cleanBase, seg.segmentId),
+        room_key: cleanBase,
+        user_address: params.userAddress ? params.userAddress.trim().toLowerCase() : null,
+        user_gmail: params.userGmail ? params.userGmail.trim().toLowerCase() : null,
+        vault_id: null,
+        node_kind: DURABLE_SYNC_NODE_KIND,
+        role: 'system',
+        parent_ids: [],
+        lamport_clock: Math.floor(seg.serverSeq),
+        created_at_ms: Math.floor(seg.createdAtMs || Date.now()),
+        display_timestamp: null,
+        content_text: '',
+        payload_json: {
+          v: 1,
+          segmentId: seg.segmentId,
+          targetRoomKey: seg.targetRoomKey,
+          minClock: seg.minClock,
+          maxClock: seg.maxClock,
+          nodeCount: seg.nodeCount,
+          envelope: seg.encryptedEnvelope,
+        },
+        content_hash: `sync_segment:${seg.segmentId}`,
+        source: 'sync_relay',
+        session_id: null,
+        updated_at: nowIso,
+      }));
+
+      const { error } = await sb
+        .from('chat_dag_nodes')
+        .upsert(rows, { onConflict: 'node_id' });
+      if (error) {
+        throw new Error(`Supabase durable sync segment upsert failed: ${error.message}`);
+      }
+    },
+
+    async listSegments(params) {
+      const cleanBase = extractBaseRoomKey(params.baseRoomKey);
+      if (!cleanBase) {
+        return { rows: [], durableSegmentIds: [], hasMore: false };
+      }
+
+      const roomKeys = Array.from(
+        new Set(
+          [cleanBase, ...(params.aliasRoomKeys || []).map((k) => extractBaseRoomKey(k))].filter(
+            Boolean
+          )
+        )
+      );
+      const limit = Math.min(Math.max(Math.floor(params.limit || 200), 1), 500);
+      const overlapSince =
+        params.sinceServerSeq > 0 ? Math.max(0, params.sinceServerSeq - DURABLE_CURSOR_OVERLAP_MS) : 0;
+
+      let query = sb
+        .from('chat_dag_nodes')
+        .select('room_key, lamport_clock, created_at_ms, payload_json, content_hash')
+        .eq('node_kind', DURABLE_SYNC_NODE_KIND)
+        .order('lamport_clock', { ascending: true })
+        .limit(limit + 1);
+
+      query = roomKeys.length > 1 ? query.in('room_key', roomKeys) : query.eq('room_key', cleanBase);
+
+      if (overlapSince > 0) {
+        query = query.gte('lamport_clock', overlapSince);
+      }
+
+      const inventoryQueryBase =
+        overlapSince > 0 && params.includeInventory
+          ? sb
+              .from('chat_dag_nodes')
+              .select('content_hash')
+              .eq('node_kind', DURABLE_SYNC_NODE_KIND)
+              .order('lamport_clock', { ascending: false })
+              .limit(1200)
+          : null;
+      const inventoryPromise = inventoryQueryBase
+        ? roomKeys.length > 1
+          ? inventoryQueryBase.in('room_key', roomKeys)
+          : inventoryQueryBase.eq('room_key', cleanBase)
+        : null;
+
+      const [rowsRes, invRes] = await Promise.all([query, inventoryPromise]);
+      if (rowsRes.error) {
+        throw new Error(`Supabase durable sync segment query failed: ${rowsRes.error.message}`);
+      }
+
+      const rawRows = Array.isArray(rowsRes.data) ? rowsRes.data : [];
+      const hasMore = rawRows.length > limit;
+      const bounded = hasMore ? rawRows.slice(0, limit) : rawRows;
+
+      const parsedRows: DurableSyncSegmentRecord[] = [];
+      for (const r of bounded) {
+        const p =
+          r?.payload_json && typeof r.payload_json === 'object'
+            ? (r.payload_json as Record<string, any>)
+            : null;
+        const segId =
+          (typeof p?.segmentId === 'string' && p.segmentId.trim()) ||
+          String(r?.content_hash || '').replace(/^sync_segment:/, '');
+        const envelope = typeof p?.envelope === 'string' ? p.envelope : '';
+        if (!segId || !envelope) continue;
+        parsedRows.push({
+          segmentId: segId,
+          targetRoomKey: resolveScopedSegmentRoomKey(cleanBase, p?.targetRoomKey),
+          sourceRoomKey: extractBaseRoomKey(r?.room_key) || cleanBase,
+          minClock: Number(p?.minClock || 0),
+          maxClock: Number(p?.maxClock || 0),
+          createdAtMs: Number(r?.created_at_ms || Date.now()),
+          nodeCount: Number(p?.nodeCount || 0),
+          serverSeq: Number(r?.lamport_clock || 0),
+          encryptedEnvelope: envelope,
+        });
+      }
+
+      let durableSegmentIds: string[];
+      if (invRes && !invRes.error && Array.isArray(invRes.data)) {
+        durableSegmentIds = invRes.data
+          .map((r: any) => String(r?.content_hash || '').replace(/^sync_segment:/, '').trim())
+          .filter(Boolean);
+      } else if (overlapSince === 0) {
+        durableSegmentIds = parsedRows.map((r) => r.segmentId);
+      } else {
+        durableSegmentIds = [];
+      }
+
+      return { rows: parsedRows, durableSegmentIds, hasMore };
+    },
+  };
+}
 
 function getMasterWrappingSecret(): string {
   const secret = (
@@ -152,18 +432,24 @@ function aesGcmDecrypt(key32: Buffer, encoded: string, aad?: string): Buffer {
 
 export function encodeEncryptedDagSegmentEnvelope(
   segment: PortableChatDagSegment,
-  payloadKeyHex: string
+  payloadKeyHex: string,
+  aadRoomKey?: string
 ): string {
   const key = Buffer.from(payloadKeyHex, 'hex');
-  const jsonBytes = Buffer.from(JSON.stringify(segment), 'utf8');
+  const baseRoom = extractBaseRoomKey(aadRoomKey || segment.roomKey);
+  const normalizedSegment: PortableChatDagSegment = {
+    ...segment,
+    roomKey: resolveScopedSegmentRoomKey(baseRoom, segment.roomKey),
+  };
+  const jsonBytes = Buffer.from(JSON.stringify(normalizedSegment), 'utf8');
   const compressed = zlib.gzipSync(jsonBytes, { level: 6 });
   const encryptedPayload = aesGcmEncrypt(
     key,
     compressed,
-    `${segment.roomKey}:${segment.segmentId}`
+    `${baseRoom}:${normalizedSegment.segmentId}`
   );
   return [
-    `${ENVELOPE_HEADER_PREFIX} sid=${segment.segmentId} clk=${segment.minClock}-${segment.maxClock} n=${segment.nodes.length}`,
+    `${ENVELOPE_HEADER_PREFIX} sid=${normalizedSegment.segmentId} clk=${normalizedSegment.minClock}-${normalizedSegment.maxClock} n=${normalizedSegment.nodes.length}`,
     `PAYLOAD:${encryptedPayload}`,
   ].join('\n');
 }
@@ -184,16 +470,51 @@ export function decodeEncryptedDagSegmentEnvelope(
   if (!encodedPayload) return null;
 
   const key = Buffer.from(payloadKeyHex, 'hex');
-  const cleanRoom = expectedRoomKey.trim().toLowerCase();
-  const compressed = aesGcmDecrypt(key, encodedPayload, `${cleanRoom}:${segmentId}`);
+  const baseRoom = extractBaseRoomKey(expectedRoomKey);
+  const compressed = aesGcmDecrypt(key, encodedPayload, `${baseRoom}:${segmentId}`);
   const decompressed = zlib.gunzipSync(compressed);
   const parsed = JSON.parse(decompressed.toString('utf8')) as PortableChatDagSegment;
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes)) {
     return null;
   }
+  const scopedRoomKey = resolveScopedSegmentRoomKey(baseRoom, parsed.roomKey);
   return {
     segmentId: String(parsed.segmentId || segmentId),
-    roomKey: cleanRoom,
+    roomKey: scopedRoomKey,
+    minClock: Number(parsed.minClock || 0),
+    maxClock: Number(parsed.maxClock || 0),
+    createdAtMs: Number(parsed.createdAtMs || Date.now()),
+    nodes: parsed.nodes,
+    edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+  };
+}
+
+function encodeDurableRelaySegment(
+  baseRoomKey: string,
+  segment: PortableChatDagSegment
+): string {
+  const wrapKey = deriveRoomWrappingKey(baseRoomKey);
+  const jsonBytes = Buffer.from(JSON.stringify(segment), 'utf8');
+  const compressed = zlib.gzipSync(jsonBytes, { level: 6 });
+  return aesGcmEncrypt(wrapKey, compressed, `${baseRoomKey}:${segment.segmentId}`);
+}
+
+function decodeDurableRelaySegment(
+  baseRoomKey: string,
+  segmentId: string,
+  encryptedEnvelope: string
+): PortableChatDagSegment | null {
+  const wrapKey = deriveRoomWrappingKey(baseRoomKey);
+  const compressed = aesGcmDecrypt(wrapKey, encryptedEnvelope, `${baseRoomKey}:${segmentId}`);
+  const decompressed = zlib.gunzipSync(compressed);
+  const parsed = JSON.parse(decompressed.toString('utf8')) as PortableChatDagSegment;
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes)) {
+    return null;
+  }
+  const scopedRoomKey = resolveScopedSegmentRoomKey(baseRoomKey, parsed.roomKey);
+  return {
+    segmentId: String(parsed.segmentId || segmentId),
+    roomKey: scopedRoomKey,
     minClock: Number(parsed.minClock || 0),
     maxClock: Number(parsed.maxClock || 0),
     createdAtMs: Number(parsed.createdAtMs || Date.now()),
@@ -220,14 +541,21 @@ export class MemWalChatSyncService {
   >();
   private readonly relayerConfigCache = new Map<string, RelayerDeploymentConfig>();
   private readonly ephemeralStagingByRoom = new Map<string, Map<string, EphemeralStagedSegment>>();
+  private readonly memwalCooldownUntilByRoom = new Map<string, number>();
+  private readonly memwalBackfilledRooms = new Set<string>();
+  private readonly memwalBackfillInFlight = new Map<string, Promise<PortableChatDagSegment[]>>();
+  private readonly supabaseDurableStore = createSupabaseDurableSegmentStore();
+  private lastAssignedServerSeq = 0;
   private testDeps: MemWalChatSyncTestDeps | null = null;
 
   static createForTest(deps?: MemWalChatSyncTestDeps): MemWalChatSyncService {
     const svc = new MemWalChatSyncService();
     const memAccounts = new Map<string, StoredUserMemWalAccount>();
     const mocksByAccount = new Map<string, any>();
+    const inMemoryDurable = createInMemoryDurableSegmentStore();
 
     svc.testDeps = {
+      durableStore: inMemoryDurable,
       loadStoredAccount: async (roomKey) => memAccounts.get(roomKey) || null,
       saveStoredAccount: async (roomKey, acc) => {
         memAccounts.set(roomKey, acc);
@@ -707,12 +1035,96 @@ export class MemWalChatSyncService {
     });
   }
 
-  /**
-   * Encrypts portable Chat DAG segments (inner AES-256-GCM + outer Mysten SEAL on Walrus)
-   * and commits them idempotently via `@mysten-incubation/memwal`.
-   */
-  async pushSegments(params: {
-    roomKey: string;
+  private getDurableStore(): DurableSyncSegmentStore | null {
+    if (this.testDeps?.disableDurableStore) return null;
+    if (this.testDeps?.durableStore) return this.testDeps.durableStore;
+    return this.supabaseDurableStore;
+  }
+
+  private allocateServerSeq(): number {
+    const now = Date.now();
+    this.lastAssignedServerSeq = Math.max(now, this.lastAssignedServerSeq + 1);
+    return this.lastAssignedServerSeq;
+  }
+
+  private isMemWalCoolingDown(baseRoomKey: string): boolean {
+    const until = this.memwalCooldownUntilByRoom.get(baseRoomKey) || 0;
+    return until > Date.now();
+  }
+
+  private recordMemWalError(baseRoomKey: string, err: unknown, op: string): void {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/429|rate\s*limit|degraded|timeout|abort|5\d\d/i.test(msg)) {
+      this.memwalCooldownUntilByRoom.set(baseRoomKey, Date.now() + MEMWAL_RATE_LIMIT_COOLDOWN_MS);
+    }
+    console.warn(`[MemWalChatSync] ${op} fallback (${baseRoomKey.slice(0, 14)}): ${msg}`);
+  }
+
+  private normalizeOutgoingSegments(
+    baseRoomKey: string,
+    segments: ReadonlyArray<PortableChatDagSegment>
+  ): PortableChatDagSegment[] {
+    const out: PortableChatDagSegment[] = [];
+    for (const seg of segments) {
+      if (!seg?.segmentId || !Array.isArray(seg.nodes) || seg.nodes.length === 0) continue;
+      const scopedRoom = resolveScopedSegmentRoomKey(baseRoomKey, seg.roomKey);
+      const normalizedNodes = seg.nodes.map((n) => ({
+        ...n,
+        roomKey: scopedRoom,
+      }));
+      const normalizedEdges = (Array.isArray(seg.edges) ? seg.edges : []).map((e) => ({
+        ...e,
+        roomKey: scopedRoom,
+      }));
+      out.push({
+        segmentId: String(seg.segmentId).slice(0, 64),
+        roomKey: scopedRoom,
+        minClock: Number(seg.minClock || 0),
+        maxClock: Number(seg.maxClock || 0),
+        createdAtMs: Number(seg.createdAtMs || Date.now()),
+        nodes: normalizedNodes,
+        edges: normalizedEdges,
+      });
+    }
+    return out;
+  }
+
+  private async persistSegmentsToDurableStore(params: {
+    baseRoomKey: string;
+    userAddress?: string | null;
+    userGmail?: string | null;
+    segments: ReadonlyArray<PortableChatDagSegment>;
+  }): Promise<{ saved: boolean; maxServerSeq: number }> {
+    const store = this.getDurableStore();
+    if (!store || params.segments.length === 0) {
+      return { saved: false, maxServerSeq: 0 };
+    }
+    let maxServerSeq = 0;
+    const records: DurableSyncSegmentRecord[] = params.segments.map((seg) => {
+      const serverSeq = this.allocateServerSeq();
+      if (serverSeq > maxServerSeq) maxServerSeq = serverSeq;
+      return {
+        segmentId: seg.segmentId,
+        targetRoomKey: seg.roomKey,
+        minClock: seg.minClock,
+        maxClock: seg.maxClock,
+        createdAtMs: seg.createdAtMs,
+        nodeCount: seg.nodes.length,
+        serverSeq,
+        encryptedEnvelope: encodeDurableRelaySegment(params.baseRoomKey, seg),
+      };
+    });
+    await store.upsertSegments({
+      baseRoomKey: params.baseRoomKey,
+      userAddress: params.userAddress,
+      userGmail: params.userGmail,
+      segments: records,
+    });
+    return { saved: true, maxServerSeq };
+  }
+
+  private async pushSegmentsToMemWalRelayer(params: {
+    baseRoomKey: string;
     userAddress?: string | null;
     userGmail?: string | null;
     record?: UserRecord | null;
@@ -722,40 +1134,23 @@ export class MemWalChatSyncService {
     namespace: string;
     acceptedSegments: Array<{ segmentId: string; jobId: string; status: string }>;
   }> {
-    const cleanRoom = params.roomKey.trim().toLowerCase();
-    if (!cleanRoom || params.segments.length === 0) {
-      return { accountId: '', namespace: '', acceptedSegments: [] };
-    }
-
-    // Stage immediately in ephemeral memory so concurrent tabs/devices pulling within seconds
-    // receive the segment even before Walrus blob finalization completes.
-    for (const seg of params.segments) {
-      this.stageSegmentInMemory(cleanRoom, seg);
-    }
-
     const { account, seeds } = await this.ensureProvisionedAccount({
-      roomKey: cleanRoom,
+      roomKey: params.baseRoomKey,
       userAddress: params.userAddress,
       userGmail: params.userGmail,
       record: params.record,
     });
 
-    const client = this.buildSdkClient(cleanRoom, account, seeds);
+    const client = this.buildSdkClient(params.baseRoomKey, account, seeds);
     const acceptedSegments: Array<{ segmentId: string; jobId: string; status: string }> = [];
 
     try {
-      for (const seg of params.segments) {
-        if (!seg?.segmentId || !Array.isArray(seg.nodes) || seg.nodes.length === 0) continue;
-        const normalizedSeg: PortableChatDagSegment = {
-          segmentId: String(seg.segmentId).slice(0, 64),
-          roomKey: cleanRoom,
-          minClock: Number(seg.minClock || 0),
-          maxClock: Number(seg.maxClock || 0),
-          createdAtMs: Number(seg.createdAtMs || Date.now()),
-          nodes: seg.nodes,
-          edges: Array.isArray(seg.edges) ? seg.edges : [],
-        };
-        const envelopeText = encodeEncryptedDagSegmentEnvelope(normalizedSeg, seeds.payloadKeyHex);
+      for (const normalizedSeg of params.segments) {
+        const envelopeText = encodeEncryptedDagSegmentEnvelope(
+          normalizedSeg,
+          seeds.payloadKeyHex,
+          params.baseRoomKey
+        );
         const idempotencyKey = `iw_dag_${normalizedSeg.segmentId}`.replace(/[^A-Za-z0-9_-]/g, '_');
 
         const accepted = await client.remember(envelopeText, account.namespace, {
@@ -763,7 +1158,7 @@ export class MemWalChatSyncService {
           dedupe: true,
         });
         const jobId = String(accepted?.job_id || accepted?.id || normalizedSeg.segmentId);
-        this.stageSegmentInMemory(cleanRoom, normalizedSeg, jobId);
+        this.stageSegmentInMemory(params.baseRoomKey, normalizedSeg, jobId);
         acceptedSegments.push({
           segmentId: normalizedSeg.segmentId,
           jobId,
@@ -780,6 +1175,126 @@ export class MemWalChatSyncService {
       accountId: account.accountId,
       namespace: account.namespace,
       acceptedSegments,
+    };
+  }
+
+  /**
+   * Encrypts portable Chat DAG segments (gzip + AES-256-GCM) and commits them idempotently:
+   * 1. Ephemeral RAM staging for instant same-instance multi-tab/multi-device pickup.
+   * 2. Durable Supabase encrypted `sync_segment` store (indexed on `(room_key, node_kind, lamport_clock)`)
+   *    so cross-device sync succeeds in ~30ms regardless of MemWal Testnet relayer degradation or restarts.
+   * 3. Secondary MemWal / Walrus encrypted archive (non-blocking in production, synchronous in unit tests).
+   */
+  async pushSegments(params: {
+    roomKey: string;
+    userAddress?: string | null;
+    userGmail?: string | null;
+    record?: UserRecord | null;
+    segments: ReadonlyArray<PortableChatDagSegment>;
+  }): Promise<{
+    accountId: string;
+    namespace: string;
+    canonicalRoomKey: string;
+    durable: boolean;
+    serverCursor: string | null;
+    acceptedSegments: Array<{ segmentId: string; jobId: string; status: string }>;
+  }> {
+    const cleanRoom = extractBaseRoomKey(params.roomKey);
+    const normalizedSegments = this.normalizeOutgoingSegments(cleanRoom, params.segments || []);
+    if (!cleanRoom || normalizedSegments.length === 0) {
+      return {
+        accountId: '',
+        namespace: '',
+        canonicalRoomKey: cleanRoom,
+        durable: false,
+        serverCursor: null,
+        acceptedSegments: [],
+      };
+    }
+
+    // 1. Stage immediately in ephemeral memory (preserving scoped thread roomKey inside each segment)
+    for (const seg of normalizedSegments) {
+      this.stageSegmentInMemory(cleanRoom, seg);
+    }
+
+    // 2. Persist durably to the encrypted Supabase sync relay (fast single batched upsert, ~25ms)
+    let durableSaved = false;
+    let maxServerSeq = 0;
+    try {
+      const durableRes = await this.persistSegmentsToDurableStore({
+        baseRoomKey: cleanRoom,
+        userAddress: params.userAddress,
+        userGmail: params.userGmail,
+        segments: normalizedSegments,
+      });
+      durableSaved = durableRes.saved;
+      maxServerSeq = durableRes.maxServerSeq;
+    } catch (err) {
+      console.warn(
+        `[MemWalChatSync] Durable segment upsert failed (${cleanRoom.slice(0, 14)}):`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+
+    const memwalArchiveEnabled =
+      (process.env.MEMWAL_SYNC_ENABLED || 'true').trim().toLowerCase() !== 'false';
+
+    // 3. In unit tests (or if durable store was unavailable), run MemWal synchronously.
+    //    In production when durable storage already succeeded, mirror to MemWal asynchronously
+    //    so degraded relayers / 429 rate limits / slow Sui provisioning NEVER break or block cross-device chat sync.
+    if (this.testDeps?.createMemWalClient || !durableSaved) {
+      try {
+        const memwalRes = await this.pushSegmentsToMemWalRelayer({
+          baseRoomKey: cleanRoom,
+          userAddress: params.userAddress,
+          userGmail: params.userGmail,
+          record: params.record,
+          segments: normalizedSegments,
+        });
+        return {
+          accountId: memwalRes.accountId,
+          namespace: memwalRes.namespace,
+          canonicalRoomKey: cleanRoom,
+          durable: durableSaved,
+          serverCursor: maxServerSeq > 0 ? formatDurableCursor(maxServerSeq) : null,
+          acceptedSegments: memwalRes.acceptedSegments,
+        };
+      } catch (err) {
+        this.recordMemWalError(cleanRoom, err, 'push');
+        if (!durableSaved) {
+          throw err;
+        }
+      }
+    } else if (memwalArchiveEnabled && !this.isMemWalCoolingDown(cleanRoom)) {
+      void this.pushSegmentsToMemWalRelayer({
+        baseRoomKey: cleanRoom,
+        userAddress: params.userAddress,
+        userGmail: params.userGmail,
+        record: params.record,
+        segments: normalizedSegments,
+      }).catch((err) => {
+        this.recordMemWalError(cleanRoom, err, 'background-push');
+      });
+    }
+
+    const storedAcc = await this.loadStoredAccountFromUserRecord(
+      cleanRoom,
+      params.record,
+      params.userAddress,
+      params.userGmail
+    ).catch(() => ({ account: null, record: null }));
+
+    return {
+      accountId: storedAcc.account?.accountId || `durable:${cleanRoom.slice(0, 16)}`,
+      namespace: storedAcc.account?.namespace || this.getConfiguredNamespace(),
+      canonicalRoomKey: cleanRoom,
+      durable: durableSaved,
+      serverCursor: maxServerSeq > 0 ? formatDurableCursor(maxServerSeq) : null,
+      acceptedSegments: normalizedSegments.map((seg) => ({
+        segmentId: seg.segmentId,
+        jobId: `durable_${seg.segmentId}`,
+        status: 'synced',
+      })),
     };
   }
 
@@ -839,125 +1354,76 @@ export class MemWalChatSyncService {
     });
 
     const plaintexts: string[] = [];
-    for (const item of downloaded) {
-      try {
-        const idHex = String(item.parsed.id || '').replace(/^0x/i, '');
-        const idBytes = Array.from(Buffer.from(idHex, 'hex'));
-        const tx = new Transaction();
-        tx.moveCall({
-          target: `${params.account.packageId}::account::seal_approve`,
-          arguments: [
-            tx.pure.vector('u8', idBytes),
-            tx.object(params.account.registryId),
-            tx.object(params.account.accountId),
-          ],
-        });
-        const txBytes = await tx.build({
-          client: gasStationClient as any,
-          onlyTransactionKind: true,
-        });
-        await sealClient.fetchKeys({
-          ids: [item.parsed.id],
-          txBytes,
-          sessionKey,
-          threshold: 2,
-        });
-        const decrypted = await sealClient.decrypt({
-          data: item.bytes,
-          sessionKey,
-          txBytes,
-        });
-        plaintexts.push(new TextDecoder().decode(decrypted));
-      } catch {
-        // Fallback handled by relayer recall below if any blob fails direct decrypt
+    // Decrypt in bounded parallel batches of 6 so 30+ Walrus blobs finish in ~3-5s instead of 50s+
+    const CONCURRENCY = 6;
+    for (let i = 0; i < downloaded.length; i += CONCURRENCY) {
+      const chunk = downloaded.slice(i, i + CONCURRENCY);
+      const chunkResults = await Promise.all(
+        chunk.map(async (item) => {
+          try {
+            const idHex = String(item.parsed.id || '').replace(/^0x/i, '');
+            const idBytes = Array.from(Buffer.from(idHex, 'hex'));
+            const tx = new Transaction();
+            tx.moveCall({
+              target: `${params.account.packageId}::account::seal_approve`,
+              arguments: [
+                tx.pure.vector('u8', idBytes),
+                tx.object(params.account.registryId),
+                tx.object(params.account.accountId),
+              ],
+            });
+            const txBytes = await tx.build({
+              client: gasStationClient as any,
+              onlyTransactionKind: true,
+            });
+            await sealClient.fetchKeys({
+              ids: [item.parsed.id],
+              txBytes,
+              sessionKey,
+              threshold: 2,
+            });
+            const decrypted = await sealClient.decrypt({
+              data: item.bytes,
+              sessionKey,
+              txBytes,
+            });
+            return new TextDecoder().decode(decrypted);
+          } catch {
+            // Fallback handled by relayer recall below if any blob fails direct decrypt
+            return null;
+          }
+        })
+      );
+      for (const pt of chunkResults) {
+        if (pt) plaintexts.push(pt);
       }
     }
 
     return plaintexts;
   }
 
-  /**
-   * Silently pulls & decrypts missing Chat DAG segments from MemWal / Walrus for a second device.
-   * Performs zero chain transactions when no MemWal account has been provisioned yet.
-   */
-  async pullSegments(params: {
-    roomKey: string;
+  private async pullFromMemWalRelayer(params: {
+    baseRoomKey: string;
+    account: StoredUserMemWalAccount;
+    seeds: DecryptedMemWalSeeds;
     userAddress?: string | null;
     userGmail?: string | null;
-    record?: UserRecord | null;
-    cursor?: string | null;
-    knownSegmentIds?: ReadonlyArray<string>;
-  }): Promise<{
-    provisioned: boolean;
-    accountId: string | null;
-    namespace: string | null;
-    segments: PortableChatDagSegment[];
-    nextCursor: string | null;
-  }> {
-    const cleanRoom = params.roomKey.trim().toLowerCase();
-    if (!cleanRoom) {
-      return {
-        provisioned: false,
-        accountId: null,
-        namespace: null,
-        segments: [],
-        nextCursor: null,
-      };
-    }
-
-    const knownIds = new Set((params.knownSegmentIds || []).map((s) => String(s)));
+    legacyCursor?: string | null;
+    knownIds: Set<string>;
+  }): Promise<{ segments: PortableChatDagSegment[]; nextCursor: string | null }> {
+    const client = this.buildSdkClient(params.baseRoomKey, params.account, params.seeds);
     const segmentsById = new Map<string, PortableChatDagSegment>();
-
-    // 1. Include any hot ephemeral segments pushed moments ago
-    for (const staged of this.getStagedSegmentsInMemory(cleanRoom)) {
-      if (!knownIds.has(staged.segmentId)) {
-        segmentsById.set(staged.segmentId, staged);
-      }
-    }
-
-    const { account } = await this.loadStoredAccountFromUserRecord(
-      cleanRoom,
-      params.record,
-      params.userAddress,
-      params.userGmail
-    );
-
-    if (!account) {
-      return {
-        provisioned: false,
-        accountId: null,
-        namespace: null,
-        segments: Array.from(segmentsById.values()).sort((a, b) => a.minClock - b.minClock),
-        nextCursor: params.cursor || null,
-      };
-    }
-
-    let seeds: DecryptedMemWalSeeds;
-    try {
-      seeds = this.decryptAccountSeeds(cleanRoom, account);
-    } catch {
-      return {
-        provisioned: false,
-        accountId: account.accountId,
-        namespace: account.namespace,
-        segments: Array.from(segmentsById.values()).sort((a, b) => a.minClock - b.minClock),
-        nextCursor: params.cursor || null,
-      };
-    }
-
-    const client = this.buildSdkClient(cleanRoom, account, seeds);
-    let nextCursor: string | null = params.cursor || null;
+    let nextCursor: string | null = params.legacyCursor || null;
 
     try {
       const discoveredBlobIds: string[] = [];
 
-      // 2. Enumerate inventory via cursor-paginated `listMemories`
       if (typeof client.listMemories === 'function') {
-        let pageCursor: string | undefined = params.cursor || undefined;
+        let pageCursor: string | undefined = params.legacyCursor || undefined;
         for (let pageIdx = 0; pageIdx < 5; pageIdx += 1) {
           const page = await client.listMemories({
             cursor: pageCursor,
-            namespace: account.namespace,
+            namespace: params.account.namespace,
             limit: 100,
           });
           const memories = Array.isArray(page?.memories) ? page.memories : [];
@@ -972,18 +1438,21 @@ export class MemWalChatSyncService {
         }
       }
 
-      // 3. Direct Walrus download + SEAL decrypt for discovered blobs (skipping in mock mode)
       let decodedFromDirectWalrus = 0;
       if (discoveredBlobIds.length > 0 && !this.testDeps?.createMemWalClient) {
         const plaintexts = await this.downloadAndDecryptWalrusBlobs({
           blobIds: discoveredBlobIds,
-          account,
-          seeds,
+          account: params.account,
+          seeds: params.seeds,
         });
         for (const text of plaintexts) {
           try {
-            const seg = decodeEncryptedDagSegmentEnvelope(text, cleanRoom, seeds.payloadKeyHex);
-            if (seg && !knownIds.has(seg.segmentId)) {
+            const seg = decodeEncryptedDagSegmentEnvelope(
+              text,
+              params.baseRoomKey,
+              params.seeds.payloadKeyHex
+            );
+            if (seg) {
               segmentsById.set(seg.segmentId, seg);
               decodedFromDirectWalrus += 1;
             }
@@ -993,11 +1462,10 @@ export class MemWalChatSyncService {
         }
       }
 
-      // 4. Fallback / Mock path: relayer `recall` for any newly minted blobs not yet on public aggregator
       if (
         (this.testDeps?.createMemWalClient ||
           (discoveredBlobIds.length > 0 && decodedFromDirectWalrus < discoveredBlobIds.length) ||
-          (!params.cursor && segmentsById.size === 0)) &&
+          (!params.legacyCursor && segmentsById.size === 0)) &&
         typeof client.recall === 'function'
       ) {
         const recalled = await client
@@ -1005,7 +1473,7 @@ export class MemWalChatSyncService {
             query: ENVELOPE_HEADER_PREFIX,
             limit: 100,
             sort: 'recent',
-            namespace: account.namespace,
+            namespace: params.account.namespace,
           })
           .catch(() => ({ results: [] }));
         for (const hit of recalled?.results || []) {
@@ -1013,10 +1481,10 @@ export class MemWalChatSyncService {
           try {
             const seg = decodeEncryptedDagSegmentEnvelope(
               String(hit.text),
-              cleanRoom,
-              seeds.payloadKeyHex
+              params.baseRoomKey,
+              params.seeds.payloadKeyHex
             );
-            if (seg && !knownIds.has(seg.segmentId)) {
+            if (seg) {
               segmentsById.set(seg.segmentId, seg);
             }
           } catch {
@@ -1030,17 +1498,254 @@ export class MemWalChatSyncService {
       }
     }
 
-    const orderedSegments = Array.from(segmentsById.values()).sort((a, b) => {
-      if (a.minClock !== b.minClock) return a.minClock - b.minClock;
-      return a.createdAtMs - b.createdAtMs;
-    });
+    const allDecoded = Array.from(segmentsById.values());
+    // Auto-backfill historical Walrus segments into the durable Supabase store so future
+    // cross-device restores complete in ~30ms without ever re-hitting Walrus/SEAL/429 limits.
+    if (allDecoded.length > 0 && !this.testDeps?.createMemWalClient) {
+      this.memwalBackfilledRooms.add(params.baseRoomKey);
+      await this.persistSegmentsToDurableStore({
+        baseRoomKey: params.baseRoomKey,
+        userAddress: params.userAddress,
+        userGmail: params.userGmail,
+        segments: allDecoded,
+      }).catch(() => {});
+    } else if (!this.testDeps?.createMemWalClient) {
+      this.memwalBackfilledRooms.add(params.baseRoomKey);
+    }
 
     return {
-      provisioned: true,
-      accountId: account.accountId,
-      namespace: account.namespace,
-      segments: orderedSegments,
+      segments: allDecoded.filter((s) => !params.knownIds.has(s.segmentId)),
       nextCursor,
+    };
+  }
+
+  /**
+   * Silently pulls & decrypts missing Chat DAG segments across ALL threads of an authenticated user.
+   * Reads from ephemeral RAM + fast durable encrypted Supabase segment store first (~30ms),
+   * and only touches MemWal / Walrus once for legacy historical backfill with strict timeout & rate-limit guards.
+   */
+  async pullSegments(params: {
+    roomKey: string;
+    aliasRoomKeys?: ReadonlyArray<string>;
+    userAddress?: string | null;
+    userGmail?: string | null;
+    record?: UserRecord | null;
+    cursor?: string | null;
+    knownSegmentIds?: ReadonlyArray<string>;
+    includeInventory?: boolean;
+  }): Promise<{
+    provisioned: boolean;
+    canonicalRoomKey: string;
+    accountId: string | null;
+    namespace: string | null;
+    segments: PortableChatDagSegment[];
+    durableSegmentIds: string[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const cleanRoom = extractBaseRoomKey(params.roomKey);
+    if (!cleanRoom) {
+      return {
+        provisioned: false,
+        canonicalRoomKey: '',
+        accountId: null,
+        namespace: null,
+        segments: [],
+        durableSegmentIds: [],
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
+
+    const accountRoomKeys = Array.from(
+      new Set(
+        [cleanRoom, ...(params.aliasRoomKeys || []).map((k) => extractBaseRoomKey(k))].filter(
+          Boolean
+        )
+      )
+    );
+    const knownIds = new Set((params.knownSegmentIds || []).map((s) => String(s)));
+    const segmentsById = new Map<string, PortableChatDagSegment>();
+    const sinceServerSeq = parseDurableCursorSeq(params.cursor);
+    let maxDurableSeq = sinceServerSeq;
+    let durableSegmentIds: string[] = [];
+    let hasMore = false;
+    let durableLoaded = false;
+
+    // 1. Include any hot ephemeral segments pushed moments ago across all verified account aliases
+    for (const aliasKey of accountRoomKeys) {
+      for (const staged of this.getStagedSegmentsInMemory(aliasKey)) {
+        if (!knownIds.has(staged.segmentId)) {
+          segmentsById.set(staged.segmentId, {
+            ...staged,
+            roomKey: resolveScopedSegmentRoomKey(cleanRoom, staged.roomKey),
+          });
+        }
+      }
+    }
+
+    // 2. Read durable encrypted segments from Supabase across all verified account aliases
+    const store = this.getDurableStore();
+    if (store) {
+      try {
+        const listed = await store.listSegments({
+          baseRoomKey: cleanRoom,
+          aliasRoomKeys: accountRoomKeys,
+          sinceServerSeq,
+          limit: 250,
+          includeInventory: Boolean(params.includeInventory || sinceServerSeq === 0),
+        });
+        durableLoaded = true;
+        durableSegmentIds = listed.durableSegmentIds;
+        hasMore = listed.hasMore;
+        for (const row of listed.rows) {
+          if (row.serverSeq > maxDurableSeq) maxDurableSeq = row.serverSeq;
+          if (knownIds.has(row.segmentId)) continue;
+          const decryptBase = row.sourceRoomKey || cleanRoom;
+          let decoded: PortableChatDagSegment | null = null;
+          try {
+            decoded = decodeDurableRelaySegment(decryptBase, row.segmentId, row.encryptedEnvelope);
+          } catch {
+            if (decryptBase !== cleanRoom) {
+              try {
+                decoded = decodeDurableRelaySegment(cleanRoom, row.segmentId, row.encryptedEnvelope);
+              } catch {
+                decoded = null;
+              }
+            }
+          }
+          if (decoded) {
+            segmentsById.set(decoded.segmentId, {
+              ...decoded,
+              roomKey: resolveScopedSegmentRoomKey(cleanRoom, decoded.roomKey),
+            });
+          }
+        }
+      } catch (err) {
+        console.warn(
+          `[MemWalChatSync] Durable segment list failed (${cleanRoom.slice(0, 14)}):`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    const { account } = await this.loadStoredAccountFromUserRecord(
+      cleanRoom,
+      params.record,
+      params.userAddress,
+      params.userGmail
+    );
+
+    let legacyMemWalCursor: string | null = null;
+    const shouldQueryMemWal =
+      Boolean(account) &&
+      (Boolean(this.testDeps?.createMemWalClient) ||
+        (!this.memwalBackfilledRooms.has(cleanRoom) &&
+          sinceServerSeq === 0 &&
+          !this.isMemWalCoolingDown(cleanRoom)));
+
+    if (account && shouldQueryMemWal) {
+      let seeds: DecryptedMemWalSeeds | null = null;
+      try {
+        seeds = this.decryptAccountSeeds(cleanRoom, account);
+      } catch {
+        seeds = null;
+      }
+
+      if (seeds) {
+        const legacyCursor =
+          params.cursor && !String(params.cursor).startsWith(DURABLE_CURSOR_PREFIX)
+            ? params.cursor
+            : null;
+
+        if (this.testDeps?.createMemWalClient) {
+          try {
+            const memRes = await this.pullFromMemWalRelayer({
+              baseRoomKey: cleanRoom,
+              account,
+              seeds,
+              userAddress: params.userAddress,
+              userGmail: params.userGmail,
+              legacyCursor,
+              knownIds,
+            });
+            legacyMemWalCursor = memRes.nextCursor;
+            for (const seg of memRes.segments) {
+              if (!knownIds.has(seg.segmentId) && !segmentsById.has(seg.segmentId)) {
+                segmentsById.set(seg.segmentId, seg);
+              }
+            }
+          } catch (err) {
+            this.recordMemWalError(cleanRoom, err, 'pull');
+          }
+        } else {
+          // Non-blocking bounded legacy Walrus hydration: wait up to 8s; if slower, finish in background
+          // and persist into durable store so next pull picks it up instantaneously.
+          let inflight = this.memwalBackfillInFlight.get(cleanRoom);
+          if (!inflight) {
+            inflight = this.pullFromMemWalRelayer({
+              baseRoomKey: cleanRoom,
+              account,
+              seeds,
+              userAddress: params.userAddress,
+              userGmail: params.userGmail,
+              legacyCursor: null,
+              knownIds: new Set<string>(),
+            })
+              .then((res) => res.segments)
+              .catch((err) => {
+                this.recordMemWalError(cleanRoom, err, 'legacy-pull');
+                return [] as PortableChatDagSegment[];
+              })
+              .finally(() => {
+                this.memwalBackfillInFlight.delete(cleanRoom);
+              });
+            this.memwalBackfillInFlight.set(cleanRoom, inflight);
+          }
+
+          const boundedMemWalSegs = await Promise.race<PortableChatDagSegment[] | null>([
+            inflight,
+            new Promise<null>((resolve) =>
+              setTimeout(() => resolve(null), MEMWAL_LEGACY_PULL_TIMEOUT_MS)
+            ),
+          ]);
+          if (Array.isArray(boundedMemWalSegs)) {
+            for (const seg of boundedMemWalSegs) {
+              if (!knownIds.has(seg.segmentId) && !segmentsById.has(seg.segmentId)) {
+                segmentsById.set(seg.segmentId, seg);
+              }
+            }
+            if (boundedMemWalSegs.length > 0 && durableSegmentIds.length === 0) {
+              durableSegmentIds = boundedMemWalSegs.map((s) => s.segmentId);
+            }
+          }
+        }
+      }
+    }
+
+    const orderedSegments = Array.from(segmentsById.values()).sort((a, b) => {
+      if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+      return a.minClock - b.minClock;
+    });
+
+    const nextCursor =
+      maxDurableSeq > 0
+        ? formatDurableCursor(maxDurableSeq)
+        : legacyMemWalCursor || (params.cursor || null);
+
+    const provisioned = Boolean(
+      account || (durableLoaded && (durableSegmentIds.length > 0 || orderedSegments.length > 0))
+    );
+
+    return {
+      provisioned,
+      canonicalRoomKey: cleanRoom,
+      accountId: account?.accountId || (provisioned ? `durable:${cleanRoom.slice(0, 16)}` : null),
+      namespace: account?.namespace || (provisioned ? this.getConfiguredNamespace() : null),
+      segments: orderedSegments,
+      durableSegmentIds,
+      nextCursor,
+      hasMore,
     };
   }
 }

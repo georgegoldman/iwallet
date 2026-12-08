@@ -77,9 +77,11 @@ import {
   pushChatDagSegmentsToMemWal,
 } from '../lib/memwalChatSyncClient';
 import {
+  compareSameTimestampChatOrder,
   formatReceiptDateTime,
   formatTooltipFullDateTime,
   hasExplicitCalendarDate,
+  nextMonotonicChatTimestampMs,
   resolveMessageTimestampMs,
 } from '../lib/chatTimestamps';
 import type { EChartsLineChartSpecClient } from './OnChainEChartsLineCard';
@@ -90,7 +92,7 @@ import type {
 } from '../lib/dicebearCatalog';
 import FrostedGrainBackdrop from './FrostedGrainBackdrop';
 import { useResetIsolationBoundary, useStudioTheme } from '../providers';
-import { useSessionStore } from '../lib/sessionStore';
+import { getOrCreateTabSessionId, useSessionStore } from '../lib/sessionStore';
 import {
   useIsolatedAgentPortfolioQuery,
   useIsolatedVaultPoliciesQuery,
@@ -195,6 +197,7 @@ import {
   AUTH_EXPIRED_EVENT,
   backendFetch,
   clearBackendSession,
+  getActiveCompositeSessionHeader,
   storeSession,
 } from '../lib/backendFetch';
 import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCalibration';
@@ -3306,10 +3309,24 @@ export default function TransactStudio({
           : hasExplicitCalendarDate(locTs)
             ? locTs
             : srvTs || locTs;
+        const srvMs =
+          typeof serverCopy[idx]!.createdAtMs === 'number' &&
+          Number.isFinite(serverCopy[idx]!.createdAtMs) &&
+          serverCopy[idx]!.createdAtMs! > 0
+            ? serverCopy[idx]!.createdAtMs!
+            : null;
+        const locMs =
+          typeof item.createdAtMs === 'number' &&
+          Number.isFinite(item.createdAtMs) &&
+          item.createdAtMs > 0
+            ? item.createdAtMs
+            : null;
+        const canonicalMs =
+          srvMs !== null && locMs !== null ? Math.min(srvMs, locMs) : (srvMs ?? locMs ?? undefined);
         serverCopy[idx] = {
           ...serverCopy[idx]!,
           id: serverCopy[idx]!.id || item.id,
-          createdAtMs: serverCopy[idx]!.createdAtMs ?? item.createdAtMs,
+          ...(canonicalMs !== undefined ? { createdAtMs: canonicalMs } : {}),
           timestamp: preferredTimestamp,
           steps: item.steps?.length ? item.steps : serverCopy[idx]!.steps,
           receipts: item.receipts?.length ? item.receipts : serverCopy[idx]!.receipts,
@@ -3389,9 +3406,9 @@ export default function TransactStudio({
     merged.push(...appendItems);
 
     const collapsed = collapseTurnEchoes(merged) as ChatMessage[];
-    // Enforce monotonic chronological ordering across dated messages while keeping undated legacy
-    // records anchored beside their original neighbors so older days (e.g. Nov 29) can never appear
-    // after newer days or Today's conversation.
+    // Enforce monotonic chronological ordering across dated messages (with deterministic
+    // causal / :u-before-:a / user-before-agent tie-breaking) while keeping undated legacy
+    // records anchored beside their original neighbors.
     let runningChronoMs = 0;
     const chronologicallyOrdered = collapsed
       .map((msg, origIdx) => {
@@ -3403,7 +3420,14 @@ export default function TransactStudio({
         if (ms > runningChronoMs) runningChronoMs = ms;
         return { msg, origIdx, sortMs };
       })
-      .sort((a, b) => (a.sortMs !== b.sortMs ? a.sortMs - b.sortMs : a.origIdx - b.origIdx))
+      .sort((a, b) => {
+        if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+        if (a.sortMs > 0) {
+          const tie = compareSameTimestampChatOrder(a.msg, b.msg);
+          if (tie !== 0) return tie;
+        }
+        return a.origIdx - b.origIdx;
+      })
       .map((entry) => entry.msg);
 
     merged.length = 0;
@@ -4034,7 +4058,18 @@ export default function TransactStudio({
     maxBudgetSui: maxBudgetSui || '0.5',
   };
 
-  const baseLocalChatRoomKey = React.useMemo(
+  const [canonicalServerRoomKey, setCanonicalServerRoomKey] = useState<string>('');
+  const previousBaseRoomKeysRef = useRef<Set<string>>(new Set());
+  const durableReconciledForRoomRef = useRef<string>('');
+  const dirtySyncRoomsRef = useRef<Set<string>>(new Set());
+  const memWalPullInFlightRef = useRef<boolean>(false);
+  const memWalPullQueuedAgainRef = useRef<boolean>(false);
+  const memWalPushInFlightRef = useRef<boolean>(false);
+  const memWalPushQueuedAgainRef = useRef<boolean>(false);
+  const memWalPushRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const memWalPushRetryCountRef = useRef<number>(0);
+
+  const fallbackLocalChatRoomKey = React.useMemo(
     () =>
       resolveLocalRoomKey({
         userAddress: verifiedPasskeyOwner || authSession?.passkeyAddress || null,
@@ -4044,12 +4079,172 @@ export default function TransactStudio({
     [verifiedPasskeyOwner, authSession?.passkeyAddress, effectiveUserAddress, effectiveGmail]
   );
 
+  const baseLocalChatRoomKey = React.useMemo(
+    () => (canonicalServerRoomKey || fallbackLocalChatRoomKey || '').trim().toLowerCase(),
+    [canonicalServerRoomKey, fallbackLocalChatRoomKey]
+  );
+  const baseLocalChatRoomKeyRef = useRef<string>(baseLocalChatRoomKey);
+  baseLocalChatRoomKeyRef.current = baseLocalChatRoomKey;
+
   const localChatRoomKey = React.useMemo(
     () => resolveThreadRoomKey(baseLocalChatRoomKey, activeConversationId),
     [baseLocalChatRoomKey, activeConversationId]
   );
   const localChatRoomKeyRef = useRef<string>(localChatRoomKey);
   localChatRoomKeyRef.current = localChatRoomKey;
+
+  const flushPendingChatSync = useCallback(
+    async (extraRooms?: string[], opts?: { keepalive?: boolean }) => {
+      if (typeof window === 'undefined' || reauthRequired) return;
+      const curBase = baseLocalChatRoomKeyRef.current;
+      const curActive = localChatRoomKeyRef.current;
+      if (extraRooms) {
+        for (const r of extraRooms) {
+          const clean = String(r || '').trim().toLowerCase();
+          if (clean) dirtySyncRoomsRef.current.add(clean);
+        }
+      }
+      if (curActive) dirtySyncRoomsRef.current.add(curActive);
+      if (curBase) dirtySyncRoomsRef.current.add(curBase);
+
+      if (memWalPushInFlightRef.current) {
+        memWalPushQueuedAgainRef.current = true;
+        return;
+      }
+
+      memWalPushInFlightRef.current = true;
+      const engine = getLocalChatDagEngine();
+      let anyFailure = false;
+
+      try {
+        do {
+          memWalPushQueuedAgainRef.current = false;
+          const roomsToCheck = Array.from(dirtySyncRoomsRef.current);
+          dirtySyncRoomsRef.current.clear();
+
+          for (const roomKey of roomsToCheck) {
+            if (!roomKey) continue;
+            const batches = await engine.buildPendingMemWalSegments(roomKey);
+            if (batches.length === 0) continue;
+
+            for (let i = 0; i < batches.length; i += 8) {
+              const chunk = batches.slice(i, i + 8);
+              const pushed = await pushChatDagSegmentsToMemWal({
+                segments: chunk.map((b) => b.segment),
+                keepalive: opts?.keepalive,
+              });
+              if (pushed?.ok) {
+                const serverBase = (pushed.canonicalRoomKey || '').trim().toLowerCase();
+                if (serverBase && serverBase !== baseLocalChatRoomKeyRef.current) {
+                  setCanonicalServerRoomKey(serverBase);
+                }
+                const acceptedIds = new Set(
+                  (pushed.acceptedSegments || []).map((a) => a.segmentId)
+                );
+                const resolvedBaseForMeta = serverBase || baseLocalChatRoomKeyRef.current;
+                for (const batch of chunk) {
+                  if (acceptedIds.size === 0 || acceptedIds.has(batch.segment.segmentId)) {
+                    await engine.ackMemWalSegmentBatch({
+                      roomKey,
+                      jobIds: batch.jobIds,
+                      segmentId: batch.segment.segmentId,
+                      markDurableReconciled: Boolean(pushed.durable),
+                    });
+                    if (resolvedBaseForMeta && resolvedBaseForMeta !== roomKey) {
+                      const baseMeta = await engine.getSyncMeta(resolvedBaseForMeta);
+                      const nextSynced = Array.from(
+                        new Set([...baseMeta.syncedSegmentIds, batch.segment.segmentId])
+                      ).slice(-1000);
+                      await engine.updateSyncMeta(resolvedBaseForMeta, {
+                        syncedSegmentIds: nextSynced,
+                        lastMemWalPushAtMs: Date.now(),
+                      });
+                    }
+                  }
+                }
+                memWalPushRetryCountRef.current = 0;
+                if (memWalPushRetryTimerRef.current) {
+                  clearTimeout(memWalPushRetryTimerRef.current);
+                  memWalPushRetryTimerRef.current = null;
+                }
+              } else {
+                anyFailure = true;
+                dirtySyncRoomsRef.current.add(roomKey);
+                break;
+              }
+            }
+          }
+        } while (memWalPushQueuedAgainRef.current && !anyFailure);
+      } catch {
+        anyFailure = true;
+      } finally {
+        memWalPushInFlightRef.current = false;
+        if (anyFailure && !opts?.keepalive && memWalPushRetryCountRef.current < 4) {
+          memWalPushRetryCountRef.current += 1;
+          const backoffMs = Math.min(25_000, 3_000 * Math.pow(2, memWalPushRetryCountRef.current - 1));
+          if (memWalPushRetryTimerRef.current) {
+            clearTimeout(memWalPushRetryTimerRef.current);
+          }
+          memWalPushRetryTimerRef.current = setTimeout(() => {
+            memWalPushRetryTimerRef.current = null;
+            void flushPendingChatSync();
+          }, backoffMs);
+        }
+      }
+    },
+    [reauthRequired]
+  );
+
+  // Migrate any local IndexedDB rooms created under a pre-hydration alias (e.g. gmail:... or vaultId)
+  // into the canonical baseLocalChatRoomKey so messages are never stranded across boot transitions.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !baseLocalChatRoomKey) return;
+    const prevAliases = new Set<string>(previousBaseRoomKeysRef.current);
+    if (fallbackLocalChatRoomKey && fallbackLocalChatRoomKey !== baseLocalChatRoomKey) {
+      prevAliases.add(fallbackLocalChatRoomKey.trim().toLowerCase());
+    }
+    if (effectiveGmail) {
+      const gmailRoom = `gmail:${effectiveGmail.trim().toLowerCase()}`;
+      if (gmailRoom !== baseLocalChatRoomKey) prevAliases.add(gmailRoom);
+    }
+    if (effectiveUserAddress && effectiveUserAddress.trim().toLowerCase() !== baseLocalChatRoomKey) {
+      prevAliases.add(effectiveUserAddress.trim().toLowerCase());
+    }
+    previousBaseRoomKeysRef.current.add(baseLocalChatRoomKey);
+
+    if (prevAliases.size === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const engine = getLocalChatDagEngine();
+      const allRooms = await engine.listAllRoomKeys().catch(() => [] as string[]);
+      if (cancelled || allRooms.length === 0) return;
+      const migratedTargets: string[] = [];
+      for (const aliasBase of prevAliases) {
+        if (!aliasBase || aliasBase === baseLocalChatRoomKey) continue;
+        const threadPrefix = `${aliasBase}::thread::`;
+        for (const existingRoom of allRooms) {
+          const cleanRoom = existingRoom.trim().toLowerCase();
+          if (cleanRoom === aliasBase) {
+            const res = await engine.migrateRoomAlias(cleanRoom, baseLocalChatRoomKey).catch(() => ({ migratedNodes: 0 }));
+            if (res.migratedNodes > 0) migratedTargets.push(baseLocalChatRoomKey);
+          } else if (cleanRoom.startsWith(threadPrefix)) {
+            const suffix = cleanRoom.slice(threadPrefix.length);
+            const targetThread = resolveThreadRoomKey(baseLocalChatRoomKey, suffix);
+            if (targetThread && targetThread !== cleanRoom) {
+              const res = await engine.migrateRoomAlias(cleanRoom, targetThread).catch(() => ({ migratedNodes: 0 }));
+              if (res.migratedNodes > 0) migratedTargets.push(targetThread);
+            }
+          }
+        }
+      }
+      if (!cancelled && migratedTargets.length > 0) {
+        void flushPendingChatSync(migratedTargets);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [baseLocalChatRoomKey, fallbackLocalChatRoomKey, effectiveGmail, effectiveUserAddress, flushPendingChatSync]);
 
   const activeConversationMeta = React.useMemo(
     () =>
@@ -4237,7 +4432,7 @@ export default function TransactStudio({
         .catch(() => {
           // Silent background sync — retries on next update
         });
-    }, 1500);
+    }, 750);
 
     return () => {
       cancelled = true;
@@ -4249,9 +4444,12 @@ export default function TransactStudio({
     reauthRequired,
     effectiveUserAddress,
     effectiveGmail,
+    canonicalServerRoomKey,
     conversations,
     deletedConversationIds,
   ]);
+
+  const syncFromLocalDeviceAndMemWalRef = useRef<((reason?: string) => Promise<void>) | null>(null);
 
   const switchToConversationThread = useCallback(
     async (targetId: string, opts?: { isBrandNew?: boolean; focusComposer?: boolean }) => {
@@ -4288,6 +4486,9 @@ export default function TransactStudio({
               sessionId: sessionStoreSessionId,
               source: 'live',
               messages: sanitizeHydratedMessages(prevMsgs),
+            })
+            .then(() => {
+              void flushPendingChatSync([prevRoomKey]);
             })
             .catch(() => {});
         }
@@ -4340,11 +4541,14 @@ export default function TransactStudio({
         setIsHydratingThread(false);
         return;
       }
+      let loadedCount = 0;
       try {
         const engine = getLocalChatDagEngine();
         const loaded = await engine.reconstructRoomMessages(targetRoomKey, { maxMessages: 2000 });
         if (conversationSwitchEpochRef.current !== epoch) return;
-        setMessages(sanitizeHydratedMessages(loaded as ChatMessage[]));
+        const sanitized = sanitizeHydratedMessages(loaded as ChatMessage[]);
+        loadedCount = sanitized.length;
+        setMessages(sanitized);
       } catch {
         if (conversationSwitchEpochRef.current === epoch) {
           setMessages([]);
@@ -4354,6 +4558,8 @@ export default function TransactStudio({
           setIsHydratingThread(false);
         }
       }
+      // Always pull remote cross-device updates when opening any thread (fast cursor check)
+      void syncFromLocalDeviceAndMemWalRef.current?.('thread-switch');
       if (opts?.focusComposer) {
         window.setTimeout(() => {
           document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
@@ -4367,6 +4573,7 @@ export default function TransactStudio({
       effectiveUserAddress,
       effectiveGmail,
       sessionStoreSessionId,
+      flushPendingChatSync,
     ]
   );
 
@@ -4483,9 +4690,6 @@ export default function TransactStudio({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authSession, isSettingsView, handleCreateNewConversation]);
 
-  const memWalPullInFlightRef = useRef<boolean>(false);
-  const memWalPushInFlightRef = useRef<boolean>(false);
-
   const buildSerializedUserRecord = useCallback(
     (
       _msgs?: ChatMessage[],
@@ -4532,6 +4736,7 @@ export default function TransactStudio({
       if (typeof window === 'undefined' || !localChatRoomKey) return;
       const reqEpoch = conversationSwitchEpochRef.current;
       const reqRoomKey = localChatRoomKey;
+      const reqBaseRoom = baseLocalChatRoomKey || reqRoomKey;
       const engine = getLocalChatDagEngine();
 
       // 1. Hydrate immediately from local device IndexedDB (`chat_dag_nodes`)
@@ -4584,45 +4789,270 @@ export default function TransactStudio({
         }
       }
 
-      // 3. Silently pull any cross-device DAG checkpoints from MemWal / Walrus behind the scenes
-      if (!memWalPullInFlightRef.current && !reauthRequired) {
-        memWalPullInFlightRef.current = true;
-        try {
-          const meta = await engine.getSyncMeta(reqRoomKey);
-          const pulled = await pullChatDagSegmentsFromMemWal({
-            cursor: meta.lastMemWalCursor,
-            knownSegmentIds: meta.syncedSegmentIds,
-          });
-          if (pulled?.ok && Array.isArray(pulled.segments) && pulled.segments.length > 0) {
-            // Group restored cross-device segments by their exact thread roomKey
-            const segsByRoom = new Map<string, typeof pulled.segments>();
-            for (const seg of pulled.segments) {
-              const segRoom = (seg.roomKey || baseLocalChatRoomKey || reqRoomKey).trim().toLowerCase();
-              const bucket = segsByRoom.get(segRoom) || [];
-              bucket.push(seg);
-              segsByRoom.set(segRoom, bucket);
-            }
-            let activeRoomInserted = 0;
-            for (const [segRoom, roomSegs] of segsByRoom.entries()) {
-              const ingested = await engine.ingestPortableSegments({
-                roomKey: segRoom,
-                segments: roomSegs,
-                source: 'memwal_restore',
-                nextMemWalCursor: pulled.nextCursor,
-              });
-              if (segRoom === reqRoomKey) {
-                activeRoomInserted += ingested.insertedNodes;
+      // 3. Silently pull cross-device DAG checkpoints + conversation directory across ALL threads
+      if (reauthRequired) return;
+      if (memWalPullInFlightRef.current) {
+        memWalPullQueuedAgainRef.current = true;
+        return;
+      }
+
+      memWalPullInFlightRef.current = true;
+      try {
+        let loopCount = 0;
+        do {
+          memWalPullQueuedAgainRef.current = false;
+          loopCount += 1;
+
+          const currentBase = (baseLocalChatRoomKeyRef.current || reqBaseRoom).trim().toLowerCase();
+          if (!currentBase) break;
+          const baseMeta = await engine.getSyncMeta(currentBase);
+          const needsReconcile = durableReconciledForRoomRef.current !== currentBase;
+
+          let pageCursor: string | null = baseMeta.lastMemWalCursor;
+          let knownSegIds = [...baseMeta.syncedSegmentIds];
+          const serverDurableIds = new Set<string>();
+          let sawDurableInventory = false;
+          let resolvedBaseRoom = currentBase;
+          let activeRoomUpdated = false;
+          let activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeConversationIdRef.current);
+          const touchedThreadRooms = new Map<string, string>(); // convId -> targetRoomKey
+          let mergedDeletedSet = new Set<string>(deletedConversationIdsRef.current);
+
+          for (let page = 0; page < 5; page += 1) {
+            const pulled = await pullChatDagSegmentsFromMemWal({
+              cursor: pageCursor,
+              knownSegmentIds: knownSegIds,
+              includeInventory: page === 0 && needsReconcile,
+            });
+            if (!pulled?.ok) break;
+
+            if (pulled.canonicalRoomKey) {
+              const canon = pulled.canonicalRoomKey.trim().toLowerCase();
+              if (canon) {
+                resolvedBaseRoom = canon;
+                if (canon !== baseLocalChatRoomKeyRef.current) {
+                  setCanonicalServerRoomKey(canon);
+                }
               }
             }
-            if (activeRoomInserted > 0 && conversationSwitchEpochRef.current === reqEpoch) {
-              const refreshed = await engine.reconstructRoomMessages(reqRoomKey, {
-                maxMessages: 2000,
+
+            // Merge cross-device conversation titles, pins, and deletion tombstones on every pull
+            if (
+              (Array.isArray(pulled.chatConversations) && pulled.chatConversations.length > 0) ||
+              (Array.isArray(pulled.deletedConversationIds) && pulled.deletedConversationIds.length > 0)
+            ) {
+              const mergedConvs = mergeConversationStates(
+                {
+                  conversations: conversationsRef.current,
+                  activeConversationId: activeConversationIdRef.current,
+                  deletedIds: deletedConversationIdsRef.current,
+                },
+                {
+                  conversations: pulled.chatConversations,
+                  deletedIds: pulled.deletedConversationIds,
+                }
+              );
+              mergedDeletedSet = new Set(mergedConvs.deletedIds);
+              for (const delId of mergedConvs.deletedIds) {
+                const delRoom = resolveThreadRoomKey(resolvedBaseRoom, delId);
+                if (delRoom) {
+                  void engine.deleteRoom(delRoom).catch(() => {});
+                }
+              }
+              if (mergedConvs.conversations.length > 0) {
+                lastSyncedConvMetaJsonRef.current = JSON.stringify({
+                  chatConversations: mergedConvs.conversations.slice(0, 100),
+                  deletedConversationIds: mergedConvs.deletedIds.slice(-100),
+                });
+                setConversations(mergedConvs.conversations);
+                setDeletedConversationIds(mergedConvs.deletedIds);
+                if (
+                  mergedDeletedSet.has(activeConversationIdRef.current) &&
+                  mergedConvs.activeConversationId !== activeConversationIdRef.current
+                ) {
+                  void switchToConversationThread(mergedConvs.activeConversationId);
+                }
+              }
+            }
+
+            if (Array.isArray(pulled.durableSegmentIds)) {
+              if (page === 0 && (needsReconcile || !pageCursor)) {
+                sawDurableInventory = true;
+              }
+              for (const sid of pulled.durableSegmentIds) {
+                if (sid) serverDurableIds.add(sid);
+              }
+            }
+
+            const pulledSegments = Array.isArray(pulled.segments) ? pulled.segments : [];
+            activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeConversationIdRef.current);
+
+            if (pulledSegments.length > 0) {
+              // Group segments by canonical local roomKey (extracting `::thread::<convId>` safely)
+              const segsByRoom = new Map<string, typeof pulledSegments>();
+              const newlySeenSegIds: string[] = [];
+              for (const seg of pulledSegments) {
+                if (seg.segmentId) newlySeenSegIds.push(seg.segmentId);
+                const rawSegRoom = String(seg.roomKey || '').trim().toLowerCase();
+                const threadMarkerIdx = rawSegRoom.lastIndexOf('::thread::');
+                const convId =
+                  threadMarkerIdx >= 0
+                    ? rawSegRoom.slice(threadMarkerIdx + '::thread::'.length).trim()
+                    : MAIN_CONVERSATION_ID;
+                if (convId !== MAIN_CONVERSATION_ID && mergedDeletedSet.has(convId)) {
+                  continue;
+                }
+                const targetRoom = resolveThreadRoomKey(resolvedBaseRoom, convId);
+                const bucket = segsByRoom.get(targetRoom) || [];
+                bucket.push({ ...seg, roomKey: targetRoom });
+                segsByRoom.set(targetRoom, bucket);
+                touchedThreadRooms.set(convId, targetRoom);
+              }
+
+              for (const [segRoom, roomSegs] of segsByRoom.entries()) {
+                const ingested = await engine.ingestPortableSegments({
+                  roomKey: segRoom,
+                  segments: roomSegs,
+                  source: 'memwal_restore',
+                  ...(segRoom === resolvedBaseRoom && pulled.nextCursor
+                    ? { nextMemWalCursor: pulled.nextCursor }
+                    : {}),
+                });
+                if (
+                  (ingested.insertedNodes > 0 || ingested.updatedNodes > 0) &&
+                  (segRoom === activeTargetRoom || segRoom === reqRoomKey)
+                ) {
+                  activeRoomUpdated = true;
+                }
+              }
+
+              knownSegIds = Array.from(new Set([...knownSegIds, ...newlySeenSegIds])).slice(-1000);
+              await engine.updateSyncMeta(resolvedBaseRoom, {
+                syncedSegmentIds: knownSegIds,
+                ...(pulled.nextCursor ? { lastMemWalCursor: pulled.nextCursor } : {}),
+                lastMemWalPullAtMs: Date.now(),
               });
-              if (conversationSwitchEpochRef.current !== reqEpoch) return;
+            } else if (pulled.nextCursor) {
+              await engine.updateSyncMeta(resolvedBaseRoom, {
+                lastMemWalCursor: pulled.nextCursor,
+                lastMemWalPullAtMs: Date.now(),
+              });
+            }
+
+            if (pulled.nextCursor) {
+              pageCursor = pulled.nextCursor;
+            }
+            if (!pulled.hasMore || pulledSegments.length === 0) {
+              break;
+            }
+          }
+
+          // Synthesize or refresh sidebar conversation metadata for every thread that received remote segments
+          if (touchedThreadRooms.size > 0) {
+            const threadPatches: Array<{
+              convId: string;
+              title: string;
+              preview: string;
+              count: number;
+              latestTs: number;
+              createdAtMs: number;
+            }> = [];
+            for (const [convId, tRoom] of touchedThreadRooms.entries()) {
+              if (convId !== MAIN_CONVERSATION_ID && mergedDeletedSet.has(convId)) continue;
+              const threadMsgs = sanitizeHydratedMessages(
+                (await engine.reconstructRoomMessages(tRoom, { maxMessages: 2000 })) as ChatMessage[]
+              );
+              const cleanMsgs = threadMsgs.filter(
+                (m) => typeof m.text === 'string' && m.text.trim().length > 0
+              );
+              if (cleanMsgs.length === 0) continue;
+              const firstUser = cleanMsgs.find((m) => m.role === 'user');
+              const firstMsg = cleanMsgs[0]!;
+              const lastMsg = cleanMsgs[cleanMsgs.length - 1]!;
+              const createdAtMs =
+                typeof firstMsg.createdAtMs === 'number' && Number.isFinite(firstMsg.createdAtMs)
+                  ? firstMsg.createdAtMs
+                  : Date.now();
+              const latestTs =
+                typeof lastMsg.createdAtMs === 'number' && Number.isFinite(lastMsg.createdAtMs)
+                  ? lastMsg.createdAtMs
+                  : Date.now();
+              const derivedTitle = firstUser?.text
+                ? deriveInstantConversationTitle(firstUser.text)
+                : convId === MAIN_CONVERSATION_ID
+                  ? 'General Conversation'
+                  : DEFAULT_CONVERSATION_TITLE;
+              threadPatches.push({
+                convId,
+                title: derivedTitle,
+                preview: buildMessagePreview(lastMsg.text),
+                count: cleanMsgs.length,
+                latestTs,
+                createdAtMs,
+              });
+            }
+            if (threadPatches.length > 0) {
+              setConversations((prev) => {
+                const byId = new Map(prev.map((c) => [c.id, c]));
+                let changed = false;
+                for (const p of threadPatches) {
+                  const existing = byId.get(p.convId);
+                  if (!existing) {
+                    changed = true;
+                    byId.set(
+                      p.convId,
+                      createConversationMeta({
+                        id: p.convId,
+                        title: p.title,
+                        titleSource: p.title === DEFAULT_CONVERSATION_TITLE ? 'default' : 'heuristic',
+                        nowMs: p.createdAtMs,
+                        lastMessagePreview: p.preview,
+                        messageCount: p.count,
+                      })
+                    );
+                    const created = byId.get(p.convId)!;
+                    created.updatedAtMs = Math.max(created.updatedAtMs, p.latestTs);
+                  } else {
+                    const nextCount = Math.max(existing.messageCount, p.count);
+                    const nextUpdated = Math.max(existing.updatedAtMs, p.latestTs);
+                    const nextPreview =
+                      p.latestTs >= existing.updatedAtMs || !existing.lastMessagePreview
+                        ? p.preview
+                        : existing.lastMessagePreview;
+                    const upgradeTitle =
+                      existing.titleSource === 'default' && p.title !== DEFAULT_CONVERSATION_TITLE;
+                    if (
+                      nextCount !== existing.messageCount ||
+                      nextUpdated !== existing.updatedAtMs ||
+                      nextPreview !== existing.lastMessagePreview ||
+                      upgradeTitle
+                    ) {
+                      changed = true;
+                      byId.set(p.convId, {
+                        ...existing,
+                        ...(upgradeTitle ? { title: p.title, titleSource: 'heuristic' as const } : {}),
+                        messageCount: nextCount,
+                        updatedAtMs: nextUpdated,
+                        lastMessagePreview: nextPreview,
+                      });
+                    }
+                  }
+                }
+                if (!changed) return prev;
+                return Array.from(byId.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+              });
+            }
+          }
+
+          // Re-render active conversation stage if the active thread received updates
+          if (activeRoomUpdated && conversationSwitchEpochRef.current === reqEpoch) {
+            const refreshed = await engine.reconstructRoomMessages(activeTargetRoom, {
+              maxMessages: 2000,
+            });
+            if (conversationSwitchEpochRef.current === reqEpoch) {
               const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
               setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
-              // Mirror newly restored cross-device turns into `~/.iwallet/chat-dag/` if daemon is active
-              const snap = await engine.exportRoomSnapshot(reqRoomKey);
+              const snap = await engine.exportRoomSnapshot(activeTargetRoom);
               void mirrorChatDagToLocalMachineDaemon({
                 roomKey: snap.roomKey,
                 nodes: snap.nodes,
@@ -4631,21 +5061,66 @@ export default function TransactStudio({
                 syncMeta: snap.syncMeta,
               });
             }
-          } else if (pulled?.nextCursor) {
-            await engine.updateSyncMeta(reqRoomKey, {
-              lastMemWalCursor: pulled.nextCursor,
-              lastMemWalPullAtMs: Date.now(),
-            });
           }
-        } catch {
-          // Silent background sync — never interrupt user
-        } finally {
-          memWalPullInFlightRef.current = false;
-        }
+
+          // 4. Self-heal any stranded local messages (e.g. from earlier degraded MemWal windows)
+          //    by comparing ALL local rooms of this user against the server's durable segment inventory.
+          if (needsReconcile && sawDurableInventory && resolvedBaseRoom) {
+            durableReconciledForRoomRef.current = resolvedBaseRoom;
+            const allLocalRooms = await engine.listAllRoomKeys().catch(() => [] as string[]);
+            const threadPrefix = `${resolvedBaseRoom}::thread::`;
+            const candidateRooms = new Set<string>([resolvedBaseRoom]);
+            for (const c of conversationsRef.current) {
+              if (c.id !== MAIN_CONVERSATION_ID && mergedDeletedSet.has(c.id)) continue;
+              const rk = resolveThreadRoomKey(resolvedBaseRoom, c.id);
+              if (rk) candidateRooms.add(rk);
+            }
+            for (const r of allLocalRooms) {
+              const clean = r.trim().toLowerCase();
+              if (clean === resolvedBaseRoom) {
+                candidateRooms.add(clean);
+              } else if (clean.startsWith(threadPrefix)) {
+                const cid = clean.slice(threadPrefix.length);
+                if (!mergedDeletedSet.has(cid)) candidateRooms.add(clean);
+              }
+            }
+
+            const roomsNeedingPush: string[] = [];
+            for (const rk of candidateRooms) {
+              const requeued = await engine
+                .requeueNodesMissingFromServer(rk, serverDurableIds)
+                .catch(() => 0);
+              if (requeued > 0) {
+                roomsNeedingPush.push(rk);
+              } else {
+                const pendingExisting = await engine.buildPendingMemWalSegments(rk).catch(() => []);
+                if (pendingExisting.length > 0) {
+                  roomsNeedingPush.push(rk);
+                } else {
+                  await engine.markDurableReconciled(rk).catch(() => {});
+                }
+              }
+            }
+            if (roomsNeedingPush.length > 0) {
+              void flushPendingChatSync(roomsNeedingPush);
+            }
+          }
+        } while (memWalPullQueuedAgainRef.current && loopCount < 3);
+      } catch {
+        // Silent background sync — never interrupt user
+      } finally {
+        memWalPullInFlightRef.current = false;
       }
     },
-    [localChatRoomKey, baseLocalChatRoomKey, reauthRequired]
+    [
+      localChatRoomKey,
+      baseLocalChatRoomKey,
+      reauthRequired,
+      flushPendingChatSync,
+      switchToConversationThread,
+    ]
   );
+  syncFromLocalDeviceAndMemWalRef.current = syncFromLocalDeviceAndMemWal;
 
   const syncChatFromUserRecords = useCallback(
     async (reason?: string) => {
@@ -4686,6 +5161,14 @@ export default function TransactStudio({
         if (!res.ok) return;
         const data = await res.json();
         if (!data || !data.ok) return;
+
+        const serverCanonRoom =
+          typeof data.canonicalRoomKey === 'string' && data.canonicalRoomKey.trim()
+            ? data.canonicalRoomKey.trim().toLowerCase()
+            : '';
+        if (serverCanonRoom && serverCanonRoom !== baseLocalChatRoomKeyRef.current) {
+          setCanonicalServerRoomKey(serverCanonRoom);
+        }
 
         const curPolicy = latestRecordStateRef.current.syncedPolicyId;
         const nextPolicy =
@@ -4757,21 +5240,30 @@ export default function TransactStudio({
             });
             setConversations(mergedConvs.conversations);
             setDeletedConversationIds(mergedConvs.deletedIds);
+            const purgeBase = serverCanonRoom || baseLocalChatRoomKey;
+            if (purgeBase && mergedConvs.deletedIds.length > 0) {
+              const engine = getLocalChatDagEngine();
+              for (const delId of mergedConvs.deletedIds) {
+                const delRoom = resolveThreadRoomKey(purgeBase, delId);
+                if (delRoom) void engine.deleteRoom(delRoom).catch(() => {});
+              }
+            }
           }
         }
 
         // One-time read-only seed: migrate any pre-existing Supabase `user_records` chat history
         // into the legacy `'main'` conversation room (`baseLocalChatRoomKey`)
+        const seedBaseRoom = serverCanonRoom || baseLocalChatRoomKey;
         if (Array.isArray(data.messages) && data.messages.length > 0) {
           if (activeConversationIdRef.current === MAIN_CONVERSATION_ID) {
             setMessages((prev) => mergeClientAndServerMessages(data.messages, prev).merged);
           }
-          if (baseLocalChatRoomKey) {
+          if (seedBaseRoom) {
             const engine = getLocalChatDagEngine();
-            const meta = await engine.getSyncMeta(baseLocalChatRoomKey);
+            const meta = await engine.getSyncMeta(seedBaseRoom);
             if (!meta.seededFromLegacyServer) {
               await engine.ingestMessages({
-                roomKey: baseLocalChatRoomKey,
+                roomKey: seedBaseRoom,
                 userAddress: verifiedPasskeyOwner || effectiveUserAddress,
                 userGmail: effectiveGmail,
                 vaultId: effectiveUserAddress,
@@ -4780,6 +5272,7 @@ export default function TransactStudio({
                 messages: sanitizeHydratedMessages(data.messages),
                 enqueueMemWalSync: true,
               });
+              void flushPendingChatSync([seedBaseRoom]);
             }
           }
         }
@@ -4813,6 +5306,7 @@ export default function TransactStudio({
       localChatRoomKey,
       sessionStoreSessionId,
       syncFromLocalDeviceAndMemWal,
+      flushPendingChatSync,
       buildSerializedUserRecord,
       promptGoogleReauth,
     ]
@@ -4830,7 +5324,7 @@ export default function TransactStudio({
     void syncChatFromUserRecords('mount');
   }, [effectiveUserAddress, effectiveGmail, syncChatFromUserRecords]);
 
-  // Re-pull cross-device MemWal checkpoints whenever tab regains focus, visibility, or network (0 Supabase IO)
+  // Re-pull cross-device checkpoints & flush pending offline pushes whenever tab regains focus, visibility, or network
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!authChecked || !authSession || reauthRequired) return;
@@ -4839,9 +5333,11 @@ export default function TransactStudio({
     const handleVisibleOrFocus = () => {
       if (document.visibilityState === 'hidden') return;
       void syncFromLocalDeviceAndMemWal('focus');
+      void flushPendingChatSync();
     };
     const handleOnline = () => {
       void syncFromLocalDeviceAndMemWal('online');
+      void flushPendingChatSync();
     };
 
     document.addEventListener('visibilitychange', handleVisibleOrFocus);
@@ -4852,7 +5348,15 @@ export default function TransactStudio({
       window.removeEventListener('focus', handleVisibleOrFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [authChecked, authSession, reauthRequired, effectiveUserAddress, effectiveGmail, syncFromLocalDeviceAndMemWal]);
+  }, [
+    authChecked,
+    authSession,
+    reauthRequired,
+    effectiveUserAddress,
+    effectiveGmail,
+    syncFromLocalDeviceAndMemWal,
+    flushPendingChatSync,
+  ]);
 
   // Persist non-chat profile metadata ONLY when profile settings change (never on chat turns)
   useEffect(() => {
@@ -4948,6 +5452,11 @@ export default function TransactStudio({
         source: 'live',
         messages: cleanMessages,
       })
+      .then((res) => {
+        if (res.insertedCount > 0 || res.updatedCount > 0) {
+          dirtySyncRoomsRef.current.add(localChatRoomKey);
+        }
+      })
       .catch(() => {});
 
     const daemonTimer = setTimeout(() => {
@@ -4966,40 +5475,15 @@ export default function TransactStudio({
         .catch(() => {});
     }, 1100);
 
-    const memwalTimer = setTimeout(() => {
-      if (cancelled || reauthRequired || memWalPushInFlightRef.current) return;
-      memWalPushInFlightRef.current = true;
-      void (async () => {
-        try {
-          const batches = await engine.buildPendingMemWalSegments(localChatRoomKey);
-          if (batches.length === 0) return;
-          for (const batch of batches) {
-            if (cancelled) break;
-            const pushed = await pushChatDagSegmentsToMemWal({
-              segments: [batch.segment],
-            });
-            if (pushed?.ok) {
-              await engine.ackMemWalSegmentBatch({
-                roomKey: localChatRoomKey,
-                jobIds: batch.jobIds,
-                segmentId: batch.segment.segmentId,
-              });
-            } else {
-              break;
-            }
-          }
-        } catch {
-          // Silent background retry on next turn or focus
-        } finally {
-          memWalPushInFlightRef.current = false;
-        }
-      })();
-    }, 2200);
+    const syncTimer = setTimeout(() => {
+      if (cancelled || reauthRequired) return;
+      void flushPendingChatSync([localChatRoomKey]);
+    }, 850);
 
     return () => {
       cancelled = true;
       clearTimeout(daemonTimer);
-      clearTimeout(memwalTimer);
+      clearTimeout(syncTimer);
     };
   }, [
     messages,
@@ -5010,24 +5494,30 @@ export default function TransactStudio({
     effectiveGmail,
     sessionStoreSessionId,
     reauthRequired,
+    flushPendingChatSync,
   ]);
 
-  // Flush any unsynced local MemWal segments via keepalive before page refresh/unload (zero Supabase IO)
+  // Flush any unsynced local segments across all dirty threads via keepalive before page refresh/unload
   useEffect(() => {
     if (typeof window === 'undefined' || !localChatRoomKey) return;
     const flushUnsyncedSegmentsOnUnload = () => {
       if (reauthRequired) return;
       const engine = getLocalChatDagEngine();
-      void engine
-        .buildPendingMemWalSegments(localChatRoomKey)
-        .then((batches) => {
-          if (batches.length === 0) return;
-          void pushChatDagSegmentsToMemWal({
-            segments: batches.slice(0, 4).map((b) => b.segment),
-            keepalive: true,
-          });
-        })
-        .catch(() => {});
+      const targetRooms = Array.from(
+        new Set([localChatRoomKey, baseLocalChatRoomKey, ...dirtySyncRoomsRef.current].filter(Boolean))
+      );
+      for (const rk of targetRooms) {
+        void engine
+          .buildPendingMemWalSegments(rk)
+          .then((batches) => {
+            if (batches.length === 0) return;
+            void pushChatDagSegmentsToMemWal({
+              segments: batches.slice(0, 8).map((b) => b.segment),
+              keepalive: true,
+            });
+          })
+          .catch(() => {});
+      }
     };
     window.addEventListener('beforeunload', flushUnsyncedSegmentsOnUnload);
     window.addEventListener('pagehide', flushUnsyncedSegmentsOnUnload);
@@ -5035,7 +5525,7 @@ export default function TransactStudio({
       window.removeEventListener('beforeunload', flushUnsyncedSegmentsOnUnload);
       window.removeEventListener('pagehide', flushUnsyncedSegmentsOnUnload);
     };
-  }, [localChatRoomKey, reauthRequired]);
+  }, [localChatRoomKey, baseLocalChatRoomKey, reauthRequired]);
 
   // Load persisted Google OAuth + Passkey + IIdentityV2 session from localStorage & verify on-chain
   useEffect(() => {
@@ -5045,6 +5535,14 @@ export default function TransactStudio({
       const detail = (ev as CustomEvent).detail;
       if (detail && 'session' in detail && detail.session === null) {
         resetIsolationBoundary();
+        setCanonicalServerRoomKey('');
+        previousBaseRoomKeysRef.current.clear();
+        durableReconciledForRoomRef.current = '';
+        dirtySyncRoomsRef.current.clear();
+        if (memWalPushRetryTimerRef.current) {
+          clearTimeout(memWalPushRetryTimerRef.current);
+          memWalPushRetryTimerRef.current = null;
+        }
         hydratedConversationsUserKeyRef.current = null;
         aiTitledConvIdsRef.current.clear();
         lastSyncedConvMetaJsonRef.current = '';
@@ -5076,6 +5574,14 @@ export default function TransactStudio({
             prev.gmail.toLowerCase() !== detail.session.gmail.toLowerCase()
           ) {
             resetIsolationBoundary();
+            setCanonicalServerRoomKey('');
+            previousBaseRoomKeysRef.current.clear();
+            durableReconciledForRoomRef.current = '';
+            dirtySyncRoomsRef.current.clear();
+            if (memWalPushRetryTimerRef.current) {
+              clearTimeout(memWalPushRetryTimerRef.current);
+              memWalPushRetryTimerRef.current = null;
+            }
             hydratedConversationsUserKeyRef.current = null;
             aiTitledConvIdsRef.current.clear();
             lastSyncedConvMetaJsonRef.current = '';
@@ -6452,11 +6958,14 @@ export default function TransactStudio({
           const targetIdx = prev.length - 1 - matchIdx;
           const updated = [...prev];
           const existing = updated[targetIdx];
+          const prevFloor =
+            targetIdx > 0 ? updated[targetIdx - 1]?.createdAtMs ?? 0 : 0;
+          const existingMs = existing.createdAtMs ?? nextMonotonicChatTimestampMs(prevFloor);
           updated[targetIdx] = {
             ...existing,
-            createdAtMs: existing.createdAtMs ?? Date.now(),
+            createdAtMs: existingMs,
             text: successMsg,
-            timestamp: existing.timestamp || formatTurnClockTime(),
+            timestamp: existing.timestamp || formatTurnClockTime(new Date(existingMs)),
             receipts: finalReceipts || existing.receipts,
             pendingZkIntentId: undefined,
             fromLiveTool: false,
@@ -6464,14 +6973,15 @@ export default function TransactStudio({
           };
           return updated;
         }
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
         return [
           ...prev,
           {
             id: createChatMsgId(),
-            createdAtMs: Date.now(),
+            createdAtMs: msgMs,
             role: 'agent',
             text: successMsg,
-            timestamp: formatTurnClockTime(),
+            timestamp: formatTurnClockTime(new Date(msgMs)),
             receipts: finalReceipts,
             animateReveal: false,
           },
@@ -7200,13 +7710,29 @@ export default function TransactStudio({
   useVaultEventsSocket({
     enabled: Boolean(authChecked && authSession && !reauthRequired),
     identityId: verifiedIdentityId,
+    onConnected: ({ isReconnect }) => {
+      if (isReconnect) {
+        void syncFromLocalDeviceAndMemWal('ws-reconnect');
+        void flushPendingChatSync();
+      }
+    },
     onSnapshot: applyLiveVaultSnapshot,
     onChatUpdated: (payload) => {
-      // Ignore our own tab's sync echo so saving segments cannot trigger a self-sync loop
-      if (payload?.originSessionId && payload.originSessionId === sessionStoreSessionId) {
+      // Ignore our own tab's sync echo (accounting for both composite `${jti}:${tabId}` and raw `tabId`)
+      const origin = (payload?.originSessionId || '').trim();
+      const myComposite = getActiveCompositeSessionHeader();
+      const myTabId = getOrCreateTabSessionId();
+      const isOwnEcho =
+        Boolean(origin) &&
+        (origin === myComposite ||
+          origin === sessionStoreSessionId ||
+          origin.endsWith(`:${myTabId}`));
+      if (isOwnEcho) {
         return;
       }
-      void syncFromLocalDeviceAndMemWal('ws-chat-updated');
+      void syncFromLocalDeviceAndMemWal(
+        payload?.source === 'conversations_sync' ? 'ws-conversations-updated' : 'ws-chat-updated'
+      );
     },
     onVaultEvent: (evt) => {
       if (
@@ -7416,16 +7942,19 @@ export default function TransactStudio({
     setActiveDrawer('none');
     setAiState('thinking');
     setVoiceStatus(`Launching $${tokenSymbol} (${tokenName}) right now…`);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: launchMsgId,
-        createdAtMs: Date.now(),
-        role: 'user',
-        text: `Launch $${tokenSymbol} (${tokenName})`,
-        timestamp: formatTurnClockTime(),
-      },
-    ]);
+    setMessages((prev) => {
+      const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+      return [
+        ...prev,
+        {
+          id: launchMsgId,
+          createdAtMs: msgMs,
+          role: 'user',
+          text: `Launch $${tokenSymbol} (${tokenName})`,
+          timestamp: formatTurnClockTime(new Date(msgMs)),
+        },
+      ];
+    });
 
     try {
       const res = await backendFetch(`${getBackendBaseUrl()}/api/launch`, {
@@ -7712,16 +8241,19 @@ export default function TransactStudio({
 
     setLiveTranscript('');
     if (!opts?.skipUserBubble) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: userMsgId,
-          createdAtMs: Date.now(),
-          role: 'user',
-          text: effectiveText,
-          timestamp: formatTurnClockTime(),
-        },
-      ]);
+      setMessages((prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: userMsgId,
+            createdAtMs: msgMs,
+            role: 'user',
+            text: effectiveText,
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
     }
 
     // Unified Typing <-> Gemini Live Bridge:
@@ -7795,17 +8327,20 @@ export default function TransactStudio({
         );
         setAiState(restoredIdleOrLiveState());
       } else if (data.error) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: createChatMsgId(),
-            createdAtMs: Date.now(),
-            role: 'agent',
-            text: sanitizeAgentDisplayText(String(data.error)),
-            timestamp: formatTurnClockTime(),
-            animateReveal: true,
-          },
-        ]);
+        setMessages((prev) => {
+          const errMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+          return [
+            ...prev,
+            {
+              id: createChatMsgId(),
+              createdAtMs: errMs,
+              role: 'agent',
+              text: sanitizeAgentDisplayText(String(data.error)),
+              timestamp: formatTurnClockTime(new Date(errMs)),
+              animateReveal: true,
+            },
+          ];
+        });
         setAiState(restoredIdleOrLiveState());
       } else {
         if (data.policyId) setSyncedPolicyId(data.policyId);
@@ -7866,12 +8401,15 @@ export default function TransactStudio({
           }
         }
         const chatAgentMsgId = createChatMsgId();
+        const replyMs = nextMonotonicChatTimestampMs(
+          switchedAwayMidFlight ? undefined : messagesRef.current[messagesRef.current.length - 1]?.createdAtMs
+        );
         const agentReplyMsg: ChatMessage = {
           id: chatAgentMsgId,
-          createdAtMs: Date.now(),
+          createdAtMs: replyMs,
           role: 'agent',
           text: sanitizeAgentDisplayText(String(data.reply || '')),
-          timestamp: formatTurnClockTime(),
+          timestamp: formatTurnClockTime(new Date(replyMs)),
           steps: data.steps || [],
           receipts: recs.length > 0 ? recs : undefined,
           charts: charts.length > 0 ? charts : undefined,
@@ -7892,6 +8430,9 @@ export default function TransactStudio({
                 sessionId: sessionStoreSessionId,
                 source: 'live',
                 messages: sanitizeHydratedMessages([agentReplyMsg]),
+              })
+              .then(() => {
+                void flushPendingChatSync([originRoomKey]);
               })
               .catch(() => {});
           }
@@ -7982,7 +8523,8 @@ export default function TransactStudio({
   async function handleA2UIAction(
     envelope: A2UIActionEnvelopeClient
   ): Promise<A2UIActionDispatchResult> {
-    const restoredIdleOrLiveState = () => (isLiveActiveRef.current ? 'listening' : 'idle');
+    const restoredIdleOrLiveState = () =>
+      isLiveActiveRef.current ? (isLiveMutedRef.current ? 'idle' : 'listening') : 'idle';
     const startedAt = Date.now();
     const isStudioSelectionAction =
       envelope.actionName === 'nft.select_collection' ||
@@ -8064,21 +8606,40 @@ export default function TransactStudio({
         setSelectedNftArtwork(null);
         setActiveArtStudioTurnKey(null);
       }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: msgId,
-          createdAtMs: Date.now(),
-          role: 'agent',
-          text: sanitizeAgentDisplayText(String(data.reply || 'Done — confirmed on Sui.')),
-          timestamp: formatTurnClockTime(),
-          steps: data.steps || [],
-          receipts: recs.length > 0 ? recs : undefined,
-          ...(nextSurfaces.length > 0 ? { a2uiSurfaces: nextSurfaces } : {}),
-          animateReveal: true,
-          ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
-        },
-      ]);
+      const cleanA2uiReply = sanitizeAgentDisplayText(
+        String(data.reply || 'Done — confirmed on Sui.')
+      );
+      setMessages((prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: msgId,
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: cleanA2uiReply,
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+            steps: data.steps || [],
+            receipts: recs.length > 0 ? recs : undefined,
+            ...(nextSurfaces.length > 0 ? { a2uiSurfaces: nextSurfaces } : {}),
+            animateReveal: true,
+            ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
+          },
+        ];
+      });
+      if (cleanA2uiReply.trim()) {
+        const a2uiSummaryLabel =
+          envelope.actionName === 'nft.select_collection'
+            ? `Selected collection ${String(envelope.context?.collectionName || envelope.context?.collectionRef || '')}`.trim()
+            : envelope.actionName === 'nft.open_launch_studio'
+              ? 'Opened new NFT collection launch studio'
+              : envelope.actionName === 'nft.mint'
+                ? 'Submitted NFT mint on Sui'
+                : envelope.actionName === 'nft.launch_collection'
+                  ? 'Submitted NFT collection launch on Sui'
+                  : `Submitted ${envelope.actionName}`;
+        syncTextTurnToLiveRef.current?.(a2uiSummaryLabel, cleanA2uiReply);
+      }
 
       if (!isStudioSelectionAction) {
         fetchMarketFeed();
@@ -8379,7 +8940,7 @@ export default function TransactStudio({
     handsFreeEnabled: handsFreeReady,
     idleTimeoutMs: 120_000,
     wakeIdentity: wakeIdentityMemo,
-    activeHistoryContext: null,
+    activeHistoryContext: activeHistoryContextForLive,
     pendingConfirmation,
     selectedNftArtwork,
     recentChatTurns: messages
@@ -8408,12 +8969,13 @@ export default function TransactStudio({
       pendingInputTranscriptRef.current = null;
       if (!pending) return;
       setLiveTranscript('');
-      setMessages((prev) =>
-        applyFinalInputTranscript(prev, pending, Date.now(), {
-          ts: formatTurnClockTime(),
+      setMessages((prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return applyFinalInputTranscript(prev, pending, msgMs, {
+          ts: formatTurnClockTime(new Date(msgMs)),
           makeId: createChatMsgId,
-        })
-      );
+        });
+      });
     },
     onTurnCancelled: () => {
       setLiveProgressRun(null);
@@ -8429,12 +8991,13 @@ export default function TransactStudio({
         }
         pendingInputTranscriptRef.current = null;
         setLiveTranscript('');
-        setMessages((prev) =>
-          applyFinalInputTranscript(prev, txt, Date.now(), {
-            ts: formatTurnClockTime(),
+        setMessages((prev) => {
+          const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+          return applyFinalInputTranscript(prev, txt, msgMs, {
+            ts: formatTurnClockTime(new Date(msgMs)),
             makeId: createChatMsgId,
-          })
-        );
+          });
+        });
       } else if (!txt) {
         if (inputTranscriptTimerRef.current) {
           clearTimeout(inputTranscriptTimerRef.current);
@@ -8463,14 +9026,14 @@ export default function TransactStudio({
         }
         pendingOutputTranscriptRef.current = null;
         const finalAgentText = txt.trim();
-        const ts = formatTurnClockTime();
-        setMessages((prev) =>
-          applyFinalOutputTranscript(prev, finalAgentText, Date.now(), {
-            ts,
+        setMessages((prev) => {
+          const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+          return applyFinalOutputTranscript(prev, finalAgentText, msgMs, {
+            ts: formatTurnClockTime(new Date(msgMs)),
             makeId: createChatMsgId,
             workerPending: Boolean(meta?.workerPending),
-          })
-        );
+          });
+        });
         setLiveOutputText('');
       } else if (!txt) {
         if (outputTranscriptTimerRef.current) {
@@ -8587,19 +9150,26 @@ export default function TransactStudio({
         setLiveTranscript('');
       }
 
+      const sanitizedReply = sanitizeAgentDisplayText(String(payload.reply || ''));
+      const hasPendingOverlay = Boolean(
+        payload.pendingConfirmation ||
+          payload.pendingOwnerSend ||
+          payload.pendingTrustedRecipient
+      );
+
       if (
         recs.length > 0 ||
         charts.length > 0 ||
         Boolean(nftArtStudio) ||
         a2uiSurfaces.length > 0 ||
         Boolean(firstPendingZkId) ||
-        Boolean(payload.pendingConfirmation) ||
-        Boolean(payload.pendingOwnerSend) ||
-        (payload.steps && payload.steps.length > 0)
+        hasPendingOverlay ||
+        (payload.steps && payload.steps.length > 0) ||
+        Boolean(sanitizedReply)
       ) {
         setMessages((prev) => {
-          const nowMs = Date.now();
-          const ts = formatTurnClockTime();
+          const nowMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+          const ts = formatTurnClockTime(new Date(nowMs));
           // Deterministic turn identity: exactly one agent bubble (`${artifactId}:a`) + one user bubble
           // (`${artifactId}:u`) per worker turn, regardless of event ordering, resume replays or refresh.
           if (incomingArtifactId) {
@@ -8608,7 +9178,7 @@ export default function TransactStudio({
               {
                 artifactId: incomingArtifactId,
                 userText: effectiveUserText,
-                reply: payload.reply,
+                reply: sanitizedReply,
                 steps: payload.steps,
                 receipts: recs,
                 charts,
@@ -8616,6 +9186,7 @@ export default function TransactStudio({
                 ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
                 workerTrace: payload.workerTrace,
                 pendingZkIntentId: firstPendingZkId,
+                hasPendingAction: hasPendingOverlay,
               },
               nowMs,
               { ts, makeId: createChatMsgId }
@@ -8635,7 +9206,7 @@ export default function TransactStudio({
             updated[lastIdx] = {
               ...last,
               createdAtMs: last.createdAtMs ?? nowMs,
-              text: payload.reply || last.text,
+              text: sanitizedReply || last.text,
               timestamp: last.timestamp || ts,
               steps: payload.steps || last.steps || [],
               receipts: recs.length > 0 ? recs : last.receipts,
@@ -8677,7 +9248,7 @@ export default function TransactStudio({
               })
             );
             const normLast = String(last.text || '').trim().toLowerCase();
-            const normNext = String(payload.reply || '').trim().toLowerCase();
+            const normNext = sanitizedReply.trim().toLowerCase();
             if (
               ageMs <= 20_000 &&
               !hasDistinctNewDigest &&
@@ -8687,11 +9258,17 @@ export default function TransactStudio({
               updated[lastIdx] = {
                 ...last,
                 createdAtMs: last.createdAtMs ?? nowMs,
-                text: payload.reply || last.text,
+                text: sanitizedReply || last.text,
                 timestamp: last.timestamp || ts,
                 steps: payload.steps?.length ? payload.steps : last.steps || [],
                 receipts: recs.length > 0 ? recs : last.receipts,
                 charts: charts.length > 0 ? charts : last.charts,
+                ...(nftArtStudio ? { nftArtStudio } : last.nftArtStudio ? { nftArtStudio: last.nftArtStudio } : {}),
+                ...(a2uiSurfaces.length > 0
+                  ? { a2uiSurfaces }
+                  : last.a2uiSurfaces?.length
+                    ? { a2uiSurfaces: last.a2uiSurfaces }
+                    : {}),
                 ...(payload.workerTrace ? { workerTrace: payload.workerTrace } : {}),
                 animateReveal: false,
                 fromLiveTool: true,
@@ -8706,7 +9283,7 @@ export default function TransactStudio({
               id: liveFallbackMsgId,
               createdAtMs: nowMs,
               role: 'agent',
-              text: payload.reply,
+              text: sanitizedReply,
               timestamp: ts,
               steps: payload.steps || [],
               receipts: recs.length > 0 ? recs : undefined,
@@ -9511,20 +10088,23 @@ export default function TransactStudio({
       });
       setPendingOwnerSend(null);
       const isBulkDone = Boolean(res.isBulk && Array.isArray(res.bulkRecipients) && res.bulkRecipients.length > 0);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createChatMsgId(),
-          createdAtMs: Date.now(),
-          role: 'agent',
-          text: isBulkDone
-            ? `Bulk paid ${res.amountFormatted} across ${res.bulkRecipients!.length} recipients in 1 atomic Passkey transaction.`
-            : `Sent ${res.amountFormatted} to ${res.recipientDisplay} via Passkey Direct Send.`,
-          receipt: res.receipt,
-          receipts: res.receipt ? [res.receipt] : undefined,
-          timestamp: formatTurnClockTime(),
-        },
-      ]);
+      setMessages((prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: isBulkDone
+              ? `Bulk paid ${res.amountFormatted} across ${res.bulkRecipients!.length} recipients in 1 atomic Passkey transaction.`
+              : `Sent ${res.amountFormatted} to ${res.recipientDisplay} via Passkey Direct Send.`,
+            receipt: res.receipt,
+            receipts: res.receipt ? [res.receipt] : undefined,
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
       void fetchAgentPortfolio();
       void refreshProfileVaultData();
     } catch (err) {
@@ -9558,21 +10138,24 @@ export default function TransactStudio({
       if (Array.isArray(res.trustedRecipients)) {
         setTrustedRecipients(res.trustedRecipients);
       }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createChatMsgId(),
-          createdAtMs: Date.now(),
-          role: 'agent',
-          text:
-            res.action === 'remove'
-              ? `Removed ${res.recipientDisplay} from your on-chain Trusted Allowlist.`
-              : `Added ${res.recipientDisplay} to your on-chain Trusted Allowlist — future sends to this address will execute autonomously without Passkey validation.`,
-          receipt: res.receipt,
-          receipts: res.receipt ? [res.receipt] : undefined,
-          timestamp: formatTurnClockTime(),
-        },
-      ]);
+      setMessages((prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text:
+              res.action === 'remove'
+                ? `Removed ${res.recipientDisplay} from your on-chain Trusted Allowlist.`
+                : `Added ${res.recipientDisplay} to your on-chain Trusted Allowlist — future sends to this address will execute autonomously without Passkey validation.`,
+            receipt: res.receipt,
+            receipts: res.receipt ? [res.receipt] : undefined,
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
       void refreshProfileVaultData();
     } catch (err) {
       setTrustedRecipientError(err instanceof Error ? err.message : String(err));

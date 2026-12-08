@@ -45,8 +45,11 @@ export interface OrchestratorPushArtifacts {
   steps?: any[];
   receipts?: any[];
   charts?: any[];
+  nftArtStudio?: any;
+  a2uiSurfaces?: any[];
   pendingZkIntents?: any[];
   pendingOwnerSend?: any;
+  pendingTrustedRecipient?: any;
   pendingConfirmation?: any;
 }
 
@@ -612,12 +615,16 @@ export class OrchestratorService implements OnModuleDestroy {
       finalStatus = 'awaiting_device';
     }
 
+    const hasInteractiveUi = Boolean(
+      nftArtStudio || a2uiSurfaces.length > 0 || charts.length > 0
+    );
     const brief = buildStateGatedBrief({
       status: schedOut.status === 'out_of_scope' ? 'out_of_scope' : finalStatus,
       actionNoun,
       rawReply: results[results.length - 1]?.spokenBrief || combinedReply,
       awaitingUserReason: schedOut.clarifyQuestion || combinedReply,
       isPasskeyPending,
+      hasInteractiveUi,
       errorMessage: results.find((r) => r.errorMessage)?.errorMessage,
     });
 
@@ -1078,11 +1085,16 @@ export class OrchestratorService implements OnModuleDestroy {
       const step2Steps = chainOut.results.flatMap((r) => r.steps || []);
       const step2Receipts = chainOut.results.flatMap((r) => r.receipts || []);
       const step2Charts = chainOut.results.flatMap((r) => r.charts || []);
+      const step2A2uiSurfaces = chainOut.results.flatMap((r) => r.a2uiSurfaces || []);
       const step2ZkIntents = chainOut.results.flatMap((r) => r.pendingZkIntents || []);
+      let step2NftArtStudio: any = null;
       let step2OwnerSend: any = null;
+      let step2TrustedRecipient: any = null;
       let step2PendingConfirmation: any = null;
       for (const r of chainOut.results) {
+        if (r.nftArtStudio) step2NftArtStudio = r.nftArtStudio;
         if (r.pendingOwnerSend) step2OwnerSend = r.pendingOwnerSend;
+        if (r.pendingTrustedRecipient) step2TrustedRecipient = r.pendingTrustedRecipient;
         if (r.pendingConfirmation !== undefined) step2PendingConfirmation = r.pendingConfirmation;
       }
 
@@ -1145,7 +1157,10 @@ export class OrchestratorService implements OnModuleDestroy {
       const hasStep2Artifacts =
         step2ZkIntents.length > 0 ||
         Boolean(step2OwnerSend) ||
+        Boolean(step2TrustedRecipient) ||
         Boolean(step2PendingConfirmation) ||
+        Boolean(step2NftArtStudio) ||
+        step2A2uiSurfaces.length > 0 ||
         step2Receipts.length > 0 ||
         step2Charts.length > 0 ||
         step2Steps.length > 0;
@@ -1157,8 +1172,11 @@ export class OrchestratorService implements OnModuleDestroy {
             ...(step2Steps.length > 0 ? { steps: step2Steps } : {}),
             ...(step2Receipts.length > 0 ? { receipts: step2Receipts } : {}),
             ...(step2Charts.length > 0 ? { charts: step2Charts } : {}),
+            ...(step2NftArtStudio ? { nftArtStudio: step2NftArtStudio } : {}),
+            ...(step2A2uiSurfaces.length > 0 ? { a2uiSurfaces: step2A2uiSurfaces } : {}),
             ...(step2ZkIntents.length > 0 ? { pendingZkIntents: step2ZkIntents } : {}),
             ...(step2OwnerSend ? { pendingOwnerSend: step2OwnerSend } : {}),
+            ...(step2TrustedRecipient ? { pendingTrustedRecipient: step2TrustedRecipient } : {}),
             ...(step2PendingConfirmation ? { pendingConfirmation: step2PendingConfirmation } : {}),
           }
         : undefined;
