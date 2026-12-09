@@ -18,8 +18,10 @@ import {
   isA2UIPathRef,
   type A2UIActionDescriptor,
   type A2UINftCollectionChoiceItemClient,
+  type A2UINftDropCardPropsClient,
   type A2UINftMarketplaceCollectionItemClient,
   type A2UINftMarketplaceListingItemClient,
+  type A2UITradePlanCardPropsClient,
 } from '../../lib/a2ui';
 
 export interface A2UICatalogRenderContext {
@@ -700,10 +702,36 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
     );
   },
 
+  'iwallet:NftDropCard': (props, _children, ctx) => {
+    const dropProps = props as unknown as A2UINftDropCardPropsClient;
+    if (!dropProps || !dropProps.collectionId) return null;
+    return (
+      <NftDropCardWidget
+        drop={dropProps}
+        isMobile={ctx.isMobile}
+        busyAction={ctx.busyAction}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
+  },
+
   'iwallet:MarketChart': (props, _children, ctx) => {
     const spec = props.spec as EChartsLineChartSpecClient | undefined;
     if (!spec || spec.kind !== 'echarts_line_chart') return null;
     return <OnChainEChartsLineCard spec={spec} isMobile={ctx.isMobile} />;
+  },
+
+  'iwallet:TradePlanCard': (props, _children, ctx) => {
+    const tradeProps = props as unknown as A2UITradePlanCardPropsClient;
+    if (!tradeProps || !tradeProps.plan) return null;
+    return (
+      <TradePlanCardWidget
+        data={tradeProps}
+        isMobile={ctx.isMobile}
+        busyAction={ctx.busyAction}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
   },
 };
 
@@ -1042,6 +1070,683 @@ function NftCollectionChooserWidget({
   );
 }
 
+function formatCountdownLabel(targetMs?: number, nowMs?: number): string | null {
+  if (!targetMs || !nowMs || targetMs <= nowMs) return null;
+  const totalSec = Math.floor((targetMs - nowMs) / 1000);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  return `${m}m ${s}s`;
+}
+
+function NftDropCardWidget({
+  drop,
+  isMobile,
+  busyAction,
+  onDispatchAction,
+}: {
+  drop: A2UINftDropCardPropsClient;
+  isMobile: boolean;
+  busyAction: string | null;
+  onDispatchAction: (action: A2UIActionDescriptor) => void;
+}) {
+  const [quantity, setQuantity] = useState(1);
+  const [inviteCode, setInviteCode] = useState('');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const countdownTargetMs =
+    drop.nextPhaseStartsAtMs && drop.nextPhaseStartsAtMs > nowMs
+      ? drop.nextPhaseStartsAtMs
+      : drop.activePhase?.endAtMs && drop.activePhase.endAtMs > nowMs
+        ? drop.activePhase.endAtMs
+        : undefined;
+
+  useEffect(() => {
+    if (!countdownTargetMs) return;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [countdownTargetMs]);
+
+  const countdownStr = formatCountdownLabel(countdownTargetMs, nowMs);
+  const countdownPrefix =
+    drop.nextPhaseStartsAtMs && drop.nextPhaseStartsAtMs > nowMs
+      ? `${drop.nextPhaseName || 'Next phase'} in`
+      : drop.activePhase?.endAtMs && drop.activePhase.endAtMs > nowMs
+        ? `${drop.activePhase.name} ends in`
+        : null;
+
+  const disabledAll = Boolean(busyAction);
+  const imgSrc = drop.imageUrl ? resolveDiceBearDisplayUrl(drop.imageUrl) : '';
+  const initialLetter = (drop.name || 'D').trim().charAt(0).toUpperCase();
+  const maxRemainingSupply =
+    typeof drop.remainingSupply === 'number' && drop.remainingSupply > 0
+      ? drop.remainingSupply
+      : 10;
+  const maxRemainingWallet =
+    typeof drop.activePhase?.remainingForUser === 'number' && drop.activePhase.remainingForUser > 0
+      ? drop.activePhase.remainingForUser
+      : 10;
+  const maxQty = Math.max(1, Math.min(10, maxRemainingSupply, maxRemainingWallet));
+  const clampedQty = Math.max(1, Math.min(maxQty, quantity));
+  const unitPrice = drop.isCreator ? 0 : Number(drop.effectivePriceSui || 0);
+  const totalPrice = Number((unitPrice * clampedQty).toFixed(6));
+  const canInstantMint =
+    !drop.soldOut &&
+    (drop.isCreator ||
+      drop.allowed ||
+      (drop.canMintWithCode && Boolean(inviteCode.trim())));
+  const needsCodePrompt = !drop.isCreator && !drop.allowed && (drop.canMintWithCode || drop.needsInviteCode);
+  const canReveal = Boolean(
+    drop.isCreator && drop.blindReveal?.enabled && !drop.blindReveal.revealed
+  );
+  const canCustomize = drop.isCreator || drop.metadataMode !== 'official_locked';
+
+  const suiscanHref = sanitizeExternalHref(drop.collectionSuiscanUrl);
+  const websiteHref = sanitizeExternalHref(drop.website);
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        maxWidth: 560,
+        borderRadius: 12,
+        background: 'linear-gradient(180deg, rgba(20, 20, 24, 0.96) 0%, rgba(12, 12, 15, 0.98) 100%)',
+        border: '1px solid rgba(255, 255, 255, 0.11)',
+        overflow: 'hidden',
+        color: '#f5f5f5',
+      }}
+    >
+      {/* Hero Header */}
+      <div
+        style={{
+          padding: isMobile ? 12 : 14,
+          display: 'flex',
+          gap: 12,
+          alignItems: 'flex-start',
+          background:
+            'radial-gradient(circle at top right, rgba(251, 52, 1, 0.12), transparent 55%)',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+        }}
+      >
+        <div
+          style={{
+            width: 64,
+            height: 64,
+            borderRadius: 10,
+            overflow: 'hidden',
+            background: '#111111',
+            border: '1px solid rgba(251, 52, 1, 0.34)',
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: 22,
+            fontWeight: 700,
+            color: '#a3a3a3',
+          }}
+        >
+          {imgSrc ? (
+            <img
+              src={imgSrc}
+              alt={drop.name}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            />
+          ) : (
+            initialLetter
+          )}
+        </div>
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 15, fontWeight: 700, color: '#ffffff', letterSpacing: '-0.015em' }}>
+              {drop.name}
+            </span>
+            {drop.symbol && (
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  color: '#a3a3a3',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                }}
+              >
+                ${drop.symbol}
+              </span>
+            )}
+            {drop.metadataMode === 'official_locked' && (
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  padding: '2px 6px',
+                  borderRadius: 999,
+                  background: 'rgba(251, 52, 1, 0.16)',
+                  border: '1px solid rgba(251, 52, 1, 0.42)',
+                  color: '#ffb9a1',
+                }}
+              >
+                Official Drop
+              </span>
+            )}
+            {drop.blindReveal?.enabled && (
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  padding: '2px 6px',
+                  borderRadius: 999,
+                  background: drop.blindReveal.revealed
+                    ? 'rgba(16, 185, 129, 0.16)'
+                    : 'rgba(139, 92, 246, 0.18)',
+                  border: drop.blindReveal.revealed
+                    ? '1px solid rgba(16, 185, 129, 0.4)'
+                    : '1px solid rgba(167, 139, 250, 0.42)',
+                  color: drop.blindReveal.revealed ? '#6ee7b7' : '#ddd6fe',
+                }}
+              >
+                {drop.blindReveal.revealed ? '✨ Revealed' : '🔮 Mystery Reveal'}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: '#a3a3a3' }}>
+            {drop.creatorHandle && (
+              <span>
+                by <strong style={{ color: '#e5e5e5' }}>{drop.isCreator ? 'You' : drop.creatorHandle}</strong>
+              </span>
+            )}
+            {suiscanHref && (
+              <a
+                href={suiscanHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: '#ff8d69', textDecoration: 'underline' }}
+              >
+                Suiscan ↗
+              </a>
+            )}
+            {websiteHref && (
+              <a
+                href={websiteHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: '#ffa88c', textDecoration: 'underline' }}
+              >
+                {formatProjectUrlHost(websiteHref) || 'Website'} ↗
+              </a>
+            )}
+          </div>
+          {drop.description && (
+            <div style={{ fontSize: 11.5, color: '#a3a3a3', lineHeight: 1.4 }}>
+              {drop.description}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* TradePort Live Analytics Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: isMobile ? 'repeat(3, minmax(0, 1fr))' : 'repeat(5, minmax(0, 1fr))',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+          background: 'rgba(255, 255, 255, 0.02)',
+        }}
+      >
+        {[
+          {
+            label: 'Floor',
+            value:
+              drop.floorPriceSui !== null && drop.floorPriceSui !== undefined
+                ? `${drop.floorPriceSui} SUI`
+                : '—',
+          },
+          {
+            label: 'Volume',
+            value: drop.totalVolumeSui > 0 ? `${drop.totalVolumeSui} SUI` : '0 SUI',
+          },
+          { label: 'Holders', value: String(drop.uniqueHolders ?? 0) },
+          {
+            label: 'Listed',
+            value:
+              drop.listedCount > 0
+                ? `${drop.listedCount} (${drop.listedPct}%)`
+                : '0',
+          },
+          { label: 'Royalty', value: `${drop.royaltyPct}%` },
+        ].map((stat, idx) => (
+          <div
+            key={stat.label}
+            style={{
+              padding: '8px 10px',
+              borderLeft: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+            }}
+          >
+            <span style={{ fontSize: 9.5, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#737373' }}>
+              {stat.label}
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#f5f5f5' }}>{stat.value}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* Supply Progress Bar + Live Countdown */}
+      <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+          <span style={{ color: '#d4d4d4', fontWeight: 600 }}>
+            {drop.maxSupply > 0
+              ? `${drop.mintedCount} / ${drop.maxSupply} minted (${drop.mintProgressPct}%)`
+              : `${drop.mintedCount} minted (Open Edition)`}
+          </span>
+          {countdownStr && countdownPrefix && (
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: '#fcd34d',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              }}
+            >
+              ⏱ {countdownPrefix} {countdownStr}
+            </span>
+          )}
+        </div>
+        {drop.maxSupply > 0 && (
+          <div
+            style={{
+              width: '100%',
+              height: 6,
+              borderRadius: 999,
+              background: 'rgba(255, 255, 255, 0.08)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${Math.max(2, Math.min(100, drop.mintProgressPct))}%`,
+                height: '100%',
+                borderRadius: 999,
+                background: drop.soldOut
+                  ? '#737373'
+                  : 'linear-gradient(90deg, #10b981 0%, #fb3401 100%)',
+                transition: 'width 0.35s ease',
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Multi-Phase Timeline */}
+      {Array.isArray(drop.phases) && drop.phases.length > 0 && (
+        <div
+          style={{
+            padding: '0 14px 10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div
+            style={{
+              fontSize: 10,
+              fontWeight: 700,
+              textTransform: 'uppercase',
+              letterSpacing: '0.06em',
+              color: '#8a8a8a',
+            }}
+          >
+            Mint Phases ({drop.phases.length})
+          </div>
+          {drop.phases.map((p, idx) => {
+            const isLive = p.scheduleState === 'live';
+            const isSelected = Boolean(p.isSelected);
+            const stateTone =
+              p.scheduleState === 'live'
+                ? { label: 'LIVE', bg: 'rgba(16, 185, 129, 0.16)', color: '#6ee7b7' }
+                : p.scheduleState === 'upcoming'
+                  ? { label: 'UPCOMING', bg: 'rgba(245, 158, 11, 0.15)', color: '#fcd34d' }
+                  : p.scheduleState === 'sold_out'
+                    ? { label: 'SOLD OUT', bg: 'rgba(148, 163, 184, 0.14)', color: '#94a3b8' }
+                    : { label: 'ENDED', bg: 'rgba(148, 163, 184, 0.12)', color: '#737373' };
+            return (
+              <div
+                key={p.id}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: isSelected
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : 'rgba(255, 255, 255, 0.025)',
+                  border: isSelected
+                    ? '1px solid rgba(16, 185, 129, 0.45)'
+                    : '1px solid rgba(255, 255, 255, 0.07)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>
+                      {idx + 1}. {p.name}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 9,
+                        fontWeight: 700,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        background: stateTone.bg,
+                        color: stateTone.color,
+                      }}
+                    >
+                      {stateTone.label}
+                    </span>
+                    {isLive && p.eligible && (
+                      <span style={{ fontSize: 10, fontWeight: 600, color: '#6ee7b7' }}>
+                        ✓ Eligible
+                      </span>
+                    )}
+                  </div>
+                  <span style={{ fontSize: 10.5, color: '#8a8a8a' }}>
+                    {p.priceSui > 0 ? `${p.priceSui} SUI` : 'Free'}
+                    {p.maxPerWallet ? ` · Max ${p.maxPerWallet}/wallet` : ''}
+                    {p.phaseSupplyCap
+                      ? ` · ${p.phaseMintedCount ?? 0}/${p.phaseSupplyCap} minted`
+                      : ''}
+                  </span>
+                </div>
+                {p.requirements && p.requirements.length > 0 && (
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {p.requirements.slice(0, 2).map((r, rIdx) => (
+                      <span
+                        key={rIdx}
+                        style={{
+                          fontSize: 9.5,
+                          padding: '1px 6px',
+                          borderRadius: 5,
+                          background: 'rgba(139, 92, 246, 0.12)',
+                          border: '1px solid rgba(167, 139, 250, 0.28)',
+                          color: '#ddd6fe',
+                        }}
+                      >
+                        {r}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Rare Traits Strip */}
+      {Array.isArray(drop.topTraits) && drop.topTraits.length > 0 && (
+        <div style={{ padding: '0 14px 10px', display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+          {drop.topTraits.map((t, idx) => (
+            <span
+              key={idx}
+              style={{
+                fontSize: 10,
+                padding: '2px 7px',
+                borderRadius: 6,
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.09)',
+                color: '#d4d4d4',
+              }}
+            >
+              <span style={{ color: '#8a8a8a' }}>{t.traitType}:</span> {t.value}{' '}
+              <strong style={{ color: '#ff8d69' }}>{t.rarityPct}%</strong>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Eligibility Status + 1-Click Mint Bar */}
+      <div
+        style={{
+          padding: isMobile ? 12 : 14,
+          borderTop: '1px solid rgba(255, 255, 255, 0.07)',
+          background: 'rgba(255, 255, 255, 0.02)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}
+      >
+        {/* Instant Eligibility Pill */}
+        <div
+          style={{
+            fontSize: 11.5,
+            fontWeight: 500,
+            padding: '7px 10px',
+            borderRadius: 7,
+            background: drop.soldOut
+              ? 'rgba(148, 163, 184, 0.1)'
+              : drop.isCreator || drop.allowed
+                ? 'rgba(16, 185, 129, 0.12)'
+                : needsCodePrompt
+                  ? 'rgba(139, 92, 246, 0.14)'
+                  : 'rgba(245, 158, 11, 0.12)',
+            border: drop.soldOut
+              ? '1px solid rgba(148, 163, 184, 0.25)'
+              : drop.isCreator || drop.allowed
+                ? '1px solid rgba(16, 185, 129, 0.35)'
+                : needsCodePrompt
+                  ? '1px solid rgba(167, 139, 250, 0.35)'
+                  : '1px solid rgba(245, 158, 11, 0.32)',
+            color: drop.soldOut
+              ? '#94a3b8'
+              : drop.isCreator || drop.allowed
+                ? '#6ee7b7'
+                : needsCodePrompt
+                  ? '#ddd6fe'
+                  : '#fcd34d',
+          }}
+        >
+          {drop.soldOut
+            ? 'Sold out — browse listed items on the secondary Kiosk market.'
+            : drop.isCreator
+              ? `✓ Creator access — mint free or manage reveal below.`
+              : drop.allowed
+                ? `✓ You're Eligible${drop.activePhase ? ` (${drop.activePhase.name})` : ''} · ${
+                    unitPrice > 0 ? `${unitPrice} SUI` : 'Free Mint'
+                  }`
+                : needsCodePrompt
+                  ? '🔑 Enter the invite / claim code below to unlock instant mint.'
+                  : `🔒 ${drop.reasons?.[0] || 'Eligibility requirements not met yet.'}`}
+        </div>
+
+        {needsCodePrompt && !drop.soldOut && (
+          <input
+            type="text"
+            value={inviteCode}
+            disabled={disabledAll}
+            onChange={(e) => setInviteCode(e.target.value)}
+            placeholder="Enter invite / claim code…"
+            style={{
+              ...baseInputStyle,
+              borderColor: 'rgba(167, 139, 250, 0.42)',
+            }}
+          />
+        )}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {!drop.soldOut && (drop.isCreator || drop.allowed || drop.canMintWithCode) && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                borderRadius: 6,
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                background: '#111111',
+                overflow: 'hidden',
+              }}
+            >
+              <button
+                type="button"
+                disabled={disabledAll || clampedQty <= 1}
+                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                style={{
+                  width: 30,
+                  height: 34,
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#e5e5e5',
+                  cursor: disabledAll || clampedQty <= 1 ? 'not-allowed' : 'pointer',
+                  fontSize: 15,
+                }}
+              >
+                −
+              </button>
+              <span
+                style={{
+                  minWidth: 26,
+                  textAlign: 'center',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  color: '#ffffff',
+                }}
+              >
+                {clampedQty}
+              </span>
+              <button
+                type="button"
+                disabled={disabledAll || clampedQty >= maxQty}
+                onClick={() => setQuantity((q) => Math.min(maxQty, q + 1))}
+                style={{
+                  width: 30,
+                  height: 34,
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#e5e5e5',
+                  cursor: disabledAll || clampedQty >= maxQty ? 'not-allowed' : 'pointer',
+                  fontSize: 15,
+                }}
+              >
+                +
+              </button>
+            </div>
+          )}
+
+          {!drop.soldOut && (
+            <button
+              type="button"
+              disabled={disabledAll || !canInstantMint}
+              onClick={() => {
+                if (disabledAll || !canInstantMint) return;
+                onDispatchAction({
+                  name: 'nft.instant_mint',
+                  payload: {
+                    collectionRef: drop.collectionId,
+                    collectionName: drop.name,
+                    quantity: clampedQty,
+                    ...(inviteCode.trim() ? { inviteCode: inviteCode.trim() } : {}),
+                    ...(drop.activePhase?.id ? { phaseId: drop.activePhase.id } : {}),
+                  },
+                });
+              }}
+              style={{
+                flex: 1,
+                minHeight: 36,
+                padding: '8px 14px',
+                borderRadius: 6,
+                border: canInstantMint
+                  ? '1px solid var(--iw-p400, #d42b00)'
+                  : '1px solid rgba(255, 255, 255, 0.1)',
+                background: canInstantMint
+                  ? 'var(--iw-p400, #d42b00)'
+                  : 'rgba(255, 255, 255, 0.05)',
+                color: canInstantMint ? '#ffffff' : '#737373',
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: disabledAll || !canInstantMint ? 'not-allowed' : 'pointer',
+                opacity: disabledAll && busyAction !== 'nft.instant_mint' ? 0.6 : 1,
+              }}
+            >
+              {busyAction === 'nft.instant_mint'
+                ? 'Minting on Sui…'
+                : totalPrice > 0
+                  ? `⚡ Mint ${clampedQty > 1 ? `${clampedQty}x ` : ''}Now · ${totalPrice} SUI`
+                  : `⚡ Free Mint${clampedQty > 1 ? ` ×${clampedQty}` : ''}`}
+            </button>
+          )}
+
+          {!drop.soldOut && canCustomize && (drop.isCreator || drop.allowed || drop.canMintWithCode) && (
+            <button
+              type="button"
+              disabled={disabledAll}
+              onClick={() => {
+                if (disabledAll) return;
+                onDispatchAction({
+                  name: 'nft.select_collection',
+                  payload: {
+                    collectionRef: drop.collectionId,
+                    collectionName: drop.name,
+                    quantity: clampedQty,
+                  },
+                });
+              }}
+              style={{
+                minHeight: 36,
+                padding: '8px 12px',
+                borderRadius: 6,
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                background: 'rgba(255, 255, 255, 0.05)',
+                color: '#e5e5e5',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: disabledAll ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {busyAction === 'nft.select_collection' ? 'Opening…' : 'Customize Art'}
+            </button>
+          )}
+
+          {canReveal && (
+            <button
+              type="button"
+              disabled={disabledAll}
+              onClick={() => {
+                if (disabledAll) return;
+                onDispatchAction({
+                  name: 'nft.reveal_collection',
+                  payload: {
+                    collectionRef: drop.collectionId,
+                    collectionName: drop.name,
+                  },
+                });
+              }}
+              style={{
+                width: '100%',
+                minHeight: 36,
+                padding: '8px 14px',
+                borderRadius: 6,
+                border: '1px solid rgba(167, 139, 250, 0.5)',
+                background: 'rgba(139, 92, 246, 0.22)',
+                color: '#ede9fe',
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: disabledAll ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {busyAction === 'nft.reveal_collection'
+                ? 'Revealing on Sui…'
+                : `✨ Reveal Mystery Collection${drop.unrevealedCount > 0 ? ` (${drop.unrevealedCount} editions)` : ''}`}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function NftMarketplaceBrowserWidget({
   listings,
   collections,
@@ -1057,6 +1762,8 @@ function NftMarketplaceBrowserWidget({
 }) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [tab, setTab] = useState<'all' | 'drops' | 'listed'>('all');
+  const [sortBy, setSortBy] = useState<'trending' | 'free' | 'floor_asc'>('trending');
 
   useEffect(() => {
     if (!busyAction) {
@@ -1066,11 +1773,37 @@ function NftMarketplaceBrowserWidget({
 
   const disabledAll = Boolean(busyAction);
 
+  const sortedCollections = [...collections].sort((a, b) => {
+    if (sortBy === 'free') {
+      const aFree = a.mintPriceSui === 0 ? 0 : 1;
+      const bFree = b.mintPriceSui === 0 ? 0 : 1;
+      if (aFree !== bFree) return aFree - bFree;
+      return a.mintPriceSui - b.mintPriceSui;
+    }
+    if (sortBy === 'floor_asc') {
+      const af = a.floorPriceSui ?? Number.POSITIVE_INFINITY;
+      const bf = b.floorPriceSui ?? Number.POSITIVE_INFINITY;
+      if (af !== bf) return af - bf;
+      return a.mintPriceSui - b.mintPriceSui;
+    }
+    // Trending: highest volume + minted count + open status
+    const aScore = (a.totalVolumeSui || 0) * 10 + (a.mintedCount || 0) + (a.publicMintOpen ? 5 : 0);
+    const bScore = (b.totalVolumeSui || 0) * 10 + (b.mintedCount || 0) + (b.publicMintOpen ? 5 : 0);
+    return bScore - aScore;
+  });
+
+  const sortedListings = [...listings].sort((a, b) =>
+    sortBy === 'floor_asc' ? a.priceSui - b.priceSui : 0
+  );
+
+  const showListings = (tab === 'all' || tab === 'listed') && sortedListings.length > 0;
+  const showCollections = (tab === 'all' || tab === 'drops') && sortedCollections.length > 0;
+
   return (
     <div
       style={{
         width: '100%',
-        maxWidth: 540,
+        maxWidth: 560,
         borderRadius: 10,
         background: 'rgba(255, 255, 255, 0.03)',
         border: '1px solid rgba(255, 255, 255, 0.08)',
@@ -1078,8 +1811,87 @@ function NftMarketplaceBrowserWidget({
         color: '#f5f5f5',
       }}
     >
+      {/* TradePort-style Filter & Sort Header Bar */}
+      {(listings.length > 0 || collections.length > 0) && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            padding: '7px 10px',
+            background: 'rgba(255, 255, 255, 0.025)',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+          }}
+        >
+          <div style={{ display: 'flex', gap: 4 }}>
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'drops', label: `Drops (${collections.length})` },
+                { id: 'listed', label: `Listed (${listings.length})` },
+              ] as const
+            ).map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    padding: '3px 8px',
+                    borderRadius: 6,
+                    border: active
+                      ? '1px solid rgba(251, 52, 1, 0.48)'
+                      : '1px solid rgba(255, 255, 255, 0.08)',
+                    background: active ? 'rgba(251, 52, 1, 0.16)' : 'transparent',
+                    color: active ? '#ffb9a1' : '#a3a3a3',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            {(
+              [
+                { id: 'trending', label: 'Trending' },
+                { id: 'free', label: 'Free Mint' },
+                { id: 'floor_asc', label: 'Floor ↑' },
+              ] as const
+            ).map((s) => {
+              const active = sortBy === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSortBy(s.id)}
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 600,
+                    padding: '3px 7px',
+                    borderRadius: 5,
+                    border: 'none',
+                    background: active ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                    color: active ? '#ffffff' : '#737373',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {s.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Section 1: Listed Kiosk NFTs for Sale */}
-      {listings.length > 0 && (
+      {showListings && (
         <div>
           <div
             style={{
@@ -1093,14 +1905,16 @@ function NftMarketplaceBrowserWidget({
               borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
             }}
           >
-            Listed to Buy ({listings.length})
+            Listed to Buy ({sortedListings.length})
           </div>
           <div style={{ maxHeight: 220, overflowY: 'auto' }}>
-            {listings.map((item, idx) => {
+            {sortedListings.map((item, idx) => {
               const rowKey = `buy:${item.nftId}`;
               const isRowLoading =
                 activeKey === rowKey && busyAction === 'nft.purchase_listing';
-              const isHovered = hoveredKey === rowKey && !disabledAll;
+              const autoBuyBlocked = item.autoSettleSupported === false;
+              const isRowDisabled = disabledAll || autoBuyBlocked;
+              const isHovered = hoveredKey === rowKey && !isRowDisabled;
               const initialLetter = (item.name || 'N').trim().charAt(0).toUpperCase();
               const imgSrc = item.imageUrl ? resolveDiceBearDisplayUrl(item.imageUrl) : '';
               const priceLabel = `${item.priceSui} SUI`;
@@ -1110,17 +1924,21 @@ function NftMarketplaceBrowserWidget({
                 typeof item.royaltyPct === 'number' && item.royaltyPct > 0
                   ? `${item.royaltyPct}% royalty`
                   : null,
+                typeof item.totalCostSui === 'number' && item.totalCostSui > item.priceSui
+                  ? `total ${item.totalCostSui} SUI`
+                  : null,
+                item.requiresKioskLock ? 'Kiosk lock' : null,
               ].filter(Boolean);
 
               return (
                 <button
                   key={item.nftId}
                   type="button"
-                  disabled={disabledAll}
+                  disabled={isRowDisabled}
                   onMouseEnter={() => setHoveredKey(rowKey)}
                   onMouseLeave={() => setHoveredKey((k) => (k === rowKey ? null : k))}
                   onClick={() => {
-                    if (disabledAll) return;
+                    if (isRowDisabled) return;
                     setActiveKey(rowKey);
                     onDispatchAction({
                       name: 'nft.purchase_listing',
@@ -1128,6 +1946,8 @@ function NftMarketplaceBrowserWidget({
                         nftRef: item.nftId,
                         nftName: item.name,
                         priceSui: item.priceSui,
+                        ...(item.sellerKioskId ? { sellerKioskId: item.sellerKioskId } : {}),
+                        ...(item.nftType ? { nftType: item.nftType } : {}),
                       },
                     });
                   }}
@@ -1141,8 +1961,8 @@ function NftMarketplaceBrowserWidget({
                     background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
                     border: 'none',
                     borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
-                    cursor: disabledAll ? 'not-allowed' : 'pointer',
-                    opacity: disabledAll && !isRowLoading ? 0.6 : 1,
+                    cursor: isRowDisabled ? 'not-allowed' : 'pointer',
+                    opacity: isRowDisabled && !isRowLoading ? 0.6 : 1,
                     textAlign: 'left',
                     transition: 'background 0.14s ease',
                   }}
@@ -1155,7 +1975,9 @@ function NftMarketplaceBrowserWidget({
                         borderRadius: 7,
                         overflow: 'hidden',
                         background: '#111111',
-                        border: '1px solid rgba(16, 185, 129, 0.25)',
+                        border: item.isExternal
+                          ? '1px solid rgba(56, 189, 248, 0.4)'
+                          : '1px solid rgba(16, 185, 129, 0.25)',
                         flexShrink: 0,
                         display: 'flex',
                         alignItems: 'center',
@@ -1177,18 +1999,36 @@ function NftMarketplaceBrowserWidget({
                       )}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-                      <span
-                        style={{
-                          fontSize: 13,
-                          fontWeight: 500,
-                          color: '#f5f5f5',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {item.name}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                        <span
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 500,
+                            color: '#f5f5f5',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.name}
+                        </span>
+                        {item.isExternal ? (
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 600,
+                              padding: '1px 5px',
+                              borderRadius: 999,
+                              background: 'rgba(56, 189, 248, 0.14)',
+                              border: '1px solid rgba(56, 189, 248, 0.35)',
+                              color: '#7dd3fc',
+                              flexShrink: 0,
+                            }}
+                          >
+                            External Sui
+                          </span>
+                        ) : null}
+                      </div>
                       <span
                         style={{
                           fontSize: 11.5,
@@ -1211,13 +2051,17 @@ function NftMarketplaceBrowserWidget({
                       fontWeight: 600,
                       padding: '4px 9px',
                       borderRadius: 7,
-                      background: 'rgba(16, 185, 129, 0.16)',
-                      border: '1px solid rgba(16, 185, 129, 0.4)',
-                      color: '#6ee7b7',
+                      background: autoBuyBlocked
+                        ? 'rgba(148, 163, 184, 0.14)'
+                        : 'rgba(16, 185, 129, 0.16)',
+                      border: autoBuyBlocked
+                        ? '1px solid rgba(148, 163, 184, 0.32)'
+                        : '1px solid rgba(16, 185, 129, 0.4)',
+                      color: autoBuyBlocked ? '#cbd5e1' : '#6ee7b7',
                       flexShrink: 0,
                     }}
                   >
-                    {isRowLoading ? 'Buying…' : `Buy · ${priceLabel}`}
+                    {isRowLoading ? 'Buying…' : autoBuyBlocked ? 'Custom Rule' : `Buy · ${priceLabel}`}
                   </span>
                 </button>
               );
@@ -1226,11 +2070,11 @@ function NftMarketplaceBrowserWidget({
         </div>
       )}
 
-      {/* Section 2: Collections Open to Mint (Community & Policy-Gated) */}
-      {collections.length > 0 && (
+      {/* Section 2: Collections & Launchpad Drops */}
+      {showCollections && (
         <div
           style={{
-            borderTop: listings.length > 0 ? '1px solid rgba(255, 255, 255, 0.08)' : 'none',
+            borderTop: showListings ? '1px solid rgba(255, 255, 255, 0.08)' : 'none',
           }}
         >
           <div
@@ -1245,10 +2089,10 @@ function NftMarketplaceBrowserWidget({
               borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
             }}
           >
-            Collections Open to Mint ({collections.length})
+            Launchpad Drops &amp; Collections ({sortedCollections.length})
           </div>
-          <div style={{ maxHeight: 340, overflowY: 'auto' }}>
-            {collections.map((item, idx) => {
+          <div style={{ maxHeight: 360, overflowY: 'auto' }}>
+            {sortedCollections.map((item, idx) => {
               const rowKey = `mint:${item.collectionId}`;
               const isSoldOut = Boolean(item.soldOut) || (item.maxSupply > 0 && item.mintedCount >= item.maxSupply);
               const isPolicyBlocked =
@@ -1260,17 +2104,23 @@ function NftMarketplaceBrowserWidget({
                 isSoldOut ||
                 (!item.isMine && item.mintAccess === 'private') ||
                 (!item.isMine && Boolean(item.mintPaused)) ||
-                (!item.isMine && !item.publicMintOpen && !item.policyGatedOpen) ||
-                isPolicyBlocked;
+                (!item.isMine && !item.publicMintOpen && !item.policyGatedOpen);
               const isRowLoading =
-                activeKey === rowKey && busyAction === 'nft.select_collection';
-              const isHovered = hoveredKey === rowKey && !isUnavailable && !disabledAll;
+                activeKey === rowKey &&
+                (busyAction === 'nft.inspect_drop' || busyAction === 'nft.select_collection');
+              const isHovered = hoveredKey === rowKey && !disabledAll;
               const initialLetter = (item.name || 'C').trim().charAt(0).toUpperCase();
               const imgSrc = item.imageUrl ? resolveDiceBearDisplayUrl(item.imageUrl) : '';
               const supplyLabel =
                 item.maxSupply > 0
                   ? `${item.mintedCount} / ${item.maxSupply}`
                   : `${item.mintedCount} minted`;
+              const progressPct =
+                typeof item.mintProgressPct === 'number'
+                  ? item.mintProgressPct
+                  : item.maxSupply > 0
+                    ? Math.min(100, Number(((item.mintedCount / item.maxSupply) * 100).toFixed(1)))
+                    : 0;
               const priceLabel = item.isMine
                 ? 'Free (Yours)'
                 : item.mintPriceSui > 0
@@ -1282,55 +2132,73 @@ function NftMarketplaceBrowserWidget({
                   ? `by ${item.creatorHandle}`
                   : null;
               const metaText = [creatorLabel, priceLabel, supplyLabel].filter(Boolean).join(' · ');
+              const analyticsParts = [
+                item.floorPriceSui !== null && item.floorPriceSui !== undefined
+                  ? `Floor ${item.floorPriceSui} SUI`
+                  : null,
+                typeof item.totalVolumeSui === 'number' && item.totalVolumeSui > 0
+                  ? `Vol ${item.totalVolumeSui} SUI`
+                  : null,
+                typeof item.uniqueHolders === 'number' && item.uniqueHolders > 0
+                  ? `${item.uniqueHolders} holder${item.uniqueHolders === 1 ? '' : 's'}`
+                  : null,
+              ].filter(Boolean);
 
               const accessBadge =
-                item.mintAccess === 'policy_gated'
+                item.activePhaseName
                   ? {
-                      label: 'Policy-gated',
-                      bg: 'rgba(139, 92, 246, 0.16)',
-                      border: 'rgba(167, 139, 250, 0.38)',
-                      color: '#ddd6fe',
+                      label: item.activePhaseName,
+                      bg: 'rgba(16, 185, 129, 0.16)',
+                      border: 'rgba(16, 185, 129, 0.42)',
+                      color: '#6ee7b7',
                     }
-                  : item.mintAccess === 'private'
+                  : item.mintAccess === 'policy_gated'
                     ? {
-                        label: 'Private',
-                        bg: 'rgba(148, 163, 184, 0.14)',
-                        border: 'rgba(148, 163, 184, 0.32)',
-                        color: '#cbd5e1',
+                        label: 'Policy-gated',
+                        bg: 'rgba(139, 92, 246, 0.16)',
+                        border: 'rgba(167, 139, 250, 0.38)',
+                        color: '#ddd6fe',
                       }
-                    : {
-                        label: 'Community',
-                        bg: 'rgba(16, 185, 129, 0.14)',
-                        border: 'rgba(16, 185, 129, 0.34)',
-                        color: '#6ee7b7',
-                      };
+                    : item.mintAccess === 'private'
+                      ? {
+                          label: 'Private',
+                          bg: 'rgba(148, 163, 184, 0.14)',
+                          border: 'rgba(148, 163, 184, 0.32)',
+                          color: '#cbd5e1',
+                        }
+                      : {
+                          label: 'Community',
+                          bg: 'rgba(16, 185, 129, 0.14)',
+                          border: 'rgba(16, 185, 129, 0.34)',
+                          color: '#6ee7b7',
+                        };
 
-              const ctaLabel = isSoldOut
-                ? 'Sold out'
-                : isPolicyBlocked
-                  ? 'Policy required'
-                  : isUnavailable
-                    ? 'Closed'
-                    : isRowLoading
-                      ? 'Opening…'
+              const ctaLabel = isRowLoading
+                ? 'Opening…'
+                : isSoldOut
+                  ? 'Stats'
+                  : isPolicyBlocked
+                    ? 'Inspect'
+                    : isUnavailable
+                      ? 'View'
                       : !item.isMine && item.mintAccess === 'policy_gated'
                         ? item.requiresInviteCode
                           ? 'Code & Mint'
-                          : 'Verify & Mint'
-                        : 'Mint';
+                          : 'Check & Mint'
+                        : 'Open Drop';
 
               return (
                 <button
                   key={item.collectionId}
                   type="button"
-                  disabled={disabledAll || isUnavailable}
+                  disabled={disabledAll}
                   onMouseEnter={() => setHoveredKey(rowKey)}
                   onMouseLeave={() => setHoveredKey((k) => (k === rowKey ? null : k))}
                   onClick={() => {
-                    if (disabledAll || isUnavailable) return;
+                    if (disabledAll) return;
                     setActiveKey(rowKey);
                     onDispatchAction({
-                      name: 'nft.select_collection',
+                      name: 'nft.inspect_drop',
                       payload: {
                         collectionRef: item.collectionId,
                         collectionName: item.name,
@@ -1347,8 +2215,8 @@ function NftMarketplaceBrowserWidget({
                     background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
                     border: 'none',
                     borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
-                    cursor: disabledAll || isUnavailable ? 'not-allowed' : 'pointer',
-                    opacity: isUnavailable ? 0.58 : disabledAll && !isRowLoading ? 0.6 : 1,
+                    cursor: disabledAll ? 'not-allowed' : 'pointer',
+                    opacity: disabledAll && !isRowLoading ? 0.6 : 1,
                     textAlign: 'left',
                     transition: 'background 0.14s ease',
                   }}
@@ -1356,9 +2224,9 @@ function NftMarketplaceBrowserWidget({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
                     <div
                       style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 7,
+                        width: 40,
+                        height: 40,
+                        borderRadius: 8,
                         overflow: 'hidden',
                         background: '#111111',
                         border: '1px solid rgba(255, 255, 255, 0.1)',
@@ -1383,12 +2251,12 @@ function NftMarketplaceBrowserWidget({
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                         <span
                           style={{
                             fontSize: 13,
-                            fontWeight: 500,
+                            fontWeight: 600,
                             color: '#f5f5f5',
                             letterSpacing: '-0.01em',
                             overflow: 'hidden',
@@ -1411,18 +2279,72 @@ function NftMarketplaceBrowserWidget({
                         >
                           {accessBadge.label}
                         </span>
+                        {item.metadataMode === 'official_locked' && (
+                          <span
+                            style={{
+                              fontSize: 9,
+                              fontWeight: 700,
+                              padding: '1px 5px',
+                              borderRadius: 999,
+                              background: 'rgba(251, 52, 1, 0.14)',
+                              border: '1px solid rgba(251, 52, 1, 0.36)',
+                              color: '#ffb9a1',
+                            }}
+                          >
+                            Official
+                          </span>
+                        )}
+                        {item.blindRevealEnabled && !item.blindRevealRevealed && (
+                          <span
+                            style={{
+                              fontSize: 9,
+                              fontWeight: 700,
+                              padding: '1px 5px',
+                              borderRadius: 999,
+                              background: 'rgba(139, 92, 246, 0.16)',
+                              border: '1px solid rgba(167, 139, 250, 0.36)',
+                              color: '#ddd6fe',
+                            }}
+                          >
+                            🔮 Mystery
+                          </span>
+                        )}
                       </div>
                       <span
                         style={{
-                          fontSize: 11.5,
-                          color: '#737373',
+                          fontSize: 11,
+                          color: '#8a8a8a',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
                         }}
                       >
                         {metaText}
+                        {analyticsParts.length > 0 ? ` · ${analyticsParts.join(' · ')}` : ''}
                       </span>
+                      {item.maxSupply > 0 && (
+                        <div
+                          style={{
+                            width: '100%',
+                            maxWidth: 220,
+                            height: 4,
+                            borderRadius: 999,
+                            background: 'rgba(255, 255, 255, 0.08)',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${Math.max(2, progressPct)}%`,
+                              height: '100%',
+                              borderRadius: 999,
+                              background: isSoldOut
+                                ? '#737373'
+                                : 'linear-gradient(90deg, #10b981 0%, #fb3401 100%)',
+                            }}
+                          />
+                        </div>
+                      )}
                       {item.mintAccess === 'policy_gated' &&
                         Array.isArray(item.requirements) &&
                         item.requirements.length > 0 && (
@@ -1445,7 +2367,7 @@ function NftMarketplaceBrowserWidget({
                           </div>
                         )}
                       {isPolicyBlocked && item.viewerBlockedReason && (
-                        <span style={{ fontSize: 10.5, color: '#fca5a5' }}>
+                        <span style={{ fontSize: 10, color: '#fca5a5' }}>
                           {item.viewerBlockedReason}
                         </span>
                       )}
@@ -1457,33 +2379,18 @@ function NftMarketplaceBrowserWidget({
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 4,
-                      fontSize: 12,
-                      fontWeight: 500,
-                      color: isUnavailable
-                        ? '#525252'
-                        : isRowLoading || isHovered
-                          ? '#f5f5f5'
-                          : '#a3a3a3',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      padding: '4px 8px',
+                      borderRadius: 6,
+                      background: isRowLoading || isHovered ? 'rgba(251, 52, 1, 0.18)' : 'rgba(255, 255, 255, 0.05)',
+                      border: isRowLoading || isHovered ? '1px solid rgba(251, 52, 1, 0.45)' : '1px solid rgba(255, 255, 255, 0.1)',
+                      color: isRowLoading || isHovered ? '#ffb9a1' : '#d4d4d4',
                       flexShrink: 0,
-                      transition: 'color 0.14s ease',
+                      transition: 'all 0.14s ease',
                     }}
                   >
                     {ctaLabel}
-                    {!isUnavailable && !isRowLoading && (
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M9 18l6-6-6-6" />
-                      </svg>
-                    )}
                   </span>
                 </button>
               );
@@ -1586,6 +2493,425 @@ function NftMarketplaceBrowserWidget({
           {activeKey === '__new__' && busyAction === 'nft.open_launch_studio' ? 'Opening…' : 'Create'}
         </span>
       </button>
+    </div>
+  );
+}
+
+function TradePlanCardWidget({
+  data,
+  isMobile,
+  busyAction,
+  onDispatchAction,
+}: {
+  data: A2UITradePlanCardPropsClient;
+  isMobile: boolean;
+  busyAction: string | null;
+  onDispatchAction: (action: A2UIActionDescriptor) => void;
+}) {
+  const { plan, newsSentiment, mlSignal } = data;
+  const isGo = plan.verdict === 'GO';
+  const isWait = plan.verdict === 'WAIT_FOR_PULLBACK';
+  const isBlocked = plan.capitalProtected;
+  const disabledAll = Boolean(busyAction);
+
+  const tone = isGo
+    ? {
+        bg: 'rgba(16, 185, 129, 0.12)',
+        border: 'rgba(16, 185, 129, 0.42)',
+        accent: '#6ee7b7',
+        pill: 'GO · A+ SETUP',
+      }
+    : isWait
+      ? {
+          bg: 'rgba(245, 158, 11, 0.12)',
+          border: 'rgba(245, 158, 11, 0.42)',
+          accent: '#fcd34d',
+          pill: 'WAIT · PULLBACK',
+        }
+      : {
+          bg: 'rgba(239, 68, 68, 0.1)',
+          border: 'rgba(239, 68, 68, 0.36)',
+          accent: '#fca5a5',
+          pill: 'NO TRADE · PROTECTED',
+        };
+
+  const formatSignedPct = (v: number) => `${v >= 0 ? '+' : ''}${v}%`;
+
+  return (
+    <div
+      style={{
+        borderRadius: 12,
+        border: `1px solid ${tone.border}`,
+        background: '#0d0d10',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 0,
+      }}
+    >
+      {/* Verdict Header */}
+      <div
+        style={{
+          padding: isMobile ? '11px 12px' : '12px 14px',
+          background: tone.bg,
+          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 800,
+                letterSpacing: '0.05em',
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: 'rgba(0, 0, 0, 0.35)',
+                border: `1px solid ${tone.border}`,
+                color: tone.accent,
+              }}
+            >
+              {tone.pill}
+            </span>
+            <span style={{ fontSize: 13.5, fontWeight: 700, color: '#f8fafc' }}>
+              {data.asset} ({data.horizon}) · ${data.spotPriceUsd}
+            </span>
+          </div>
+          <span style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 600 }}>
+            Target ${plan.dailyGoal.targetUsd}/day · Conf {plan.confidenceScore}%
+          </span>
+        </div>
+        <div style={{ fontSize: 12, color: '#e2e8f0', lineHeight: 1.45 }}>
+          {plan.verdictReason}
+        </div>
+      </div>
+
+      {/* 4 Intelligence Layer Pills */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))',
+          gap: 8,
+          padding: '10px 12px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+        }}
+      >
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '7px 9px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Market Regime (GBDT)
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+            {String(plan.regime).replace(/_/g, ' ')}
+          </div>
+          <div style={{ fontSize: 10, color: '#64748b', marginTop: 1 }}>
+            {mlSignal
+              ? `OOS Band ${mlSignal.backtestSummary.horizon24h.empiricalBandCoveragePct}%`
+              : `Bias ${data.directionalBias.replace(/_/g, ' ')}`}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: newsSentiment?.shockFlag
+              ? 'rgba(239, 68, 68, 0.12)'
+              : 'rgba(255, 255, 255, 0.03)',
+            border: newsSentiment?.shockFlag
+              ? '1px solid rgba(239, 68, 68, 0.4)'
+              : '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '7px 9px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            News & Catalysts
+          </div>
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 700,
+              color: newsSentiment?.shockFlag ? '#fca5a5' : '#f8fafc',
+              marginTop: 2,
+            }}
+          >
+            {newsSentiment
+              ? newsSentiment.shockFlag
+                ? 'SHOCK ALERT'
+                : newsSentiment.sentimentLabel.replace(/_/g, ' ')
+              : 'NEUTRAL'}
+          </div>
+          <div style={{ fontSize: 10, color: '#64748b', marginTop: 1 }}>
+            {newsSentiment
+              ? `${newsSentiment.sentimentScore >= 0 ? '+' : ''}${newsSentiment.sentimentScore} · ${newsSentiment.dominantEventType.replace(/_/g, ' ')}`
+              : 'No live shocks'}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '7px 9px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Pattern Edge
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+            {mlSignal
+              ? `${formatSignedPct(mlSignal.predictedPctP15)} / ${formatSignedPct(mlSignal.predictedPctP50)} / ${formatSignedPct(mlSignal.predictedPctP85)}`
+              : `${plan.sizing.netRiskRewardRatio}:1 R:R`}
+          </div>
+          <div style={{ fontSize: 10, color: '#64748b', marginTop: 1 }}>
+            {mlSignal && mlSignal.analogs.sampleCount >= 5
+              ? `${mlSignal.analogs.winRatePct}% 24h win (${mlSignal.analogs.sampleCount} analogs)`
+              : `Net R:R ${plan.sizing.netRiskRewardRatio}:1`}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '7px 9px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Safe Sizing
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#6ee7b7', marginTop: 2 }}>
+            ${plan.sizing.suggestedPositionUsd} ({plan.sizing.suggestedAssetQty} {data.asset})
+          </div>
+          <div style={{ fontSize: 10, color: '#64748b', marginTop: 1 }}>
+            Max risk -${plan.sizing.maxLossAtStopUsd} · Est +${plan.sizing.expectedNetProfitUsd}
+          </div>
+        </div>
+      </div>
+
+      {/* Trade Levels + Risk Ticket */}
+      <div
+        style={{
+          padding: '9px 12px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 10,
+          fontSize: 11.5,
+          color: '#cbd5e1',
+        }}
+      >
+        <span>
+          Entry: <strong style={{ color: '#f8fafc' }}>${plan.sizing.entryPriceUsd}</strong>
+        </span>
+        <span>
+          Pullback Bid: <strong style={{ color: '#fcd34d' }}>${plan.sizing.pullbackEntryUsd}</strong>
+        </span>
+        <span>
+          Take Profit:{' '}
+          <strong style={{ color: '#6ee7b7' }}>
+            ${plan.sizing.takeProfitUsd} (+{plan.sizing.netRewardPct}% net)
+          </strong>
+        </span>
+        <span>
+          Stop-Loss:{' '}
+          <strong style={{ color: '#fca5a5' }}>
+            ${plan.sizing.stopLossUsd} (-{plan.sizing.riskPct}%)
+          </strong>
+        </span>
+        <span style={{ color: '#94a3b8' }}>
+          Fees est. {plan.sizing.estimatedRoundTripFeePct}%
+        </span>
+      </div>
+
+      {/* 5-Gate Novice Safety Checklist */}
+      <div
+        style={{
+          padding: '9px 12px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+        }}
+      >
+        {plan.checks.map((chk) => (
+          <div
+            key={chk.id}
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 7,
+              fontSize: 11,
+              lineHeight: 1.35,
+            }}
+          >
+            <span
+              style={{
+                color: chk.passed ? '#34d399' : '#f87171',
+                fontWeight: 800,
+                flexShrink: 0,
+              }}
+            >
+              {chk.passed ? '✓' : '✕'}
+            </span>
+            <span style={{ color: '#e2e8f0', fontWeight: 600, flexShrink: 0 }}>{chk.label}:</span>
+            <span style={{ color: '#94a3b8' }}>{chk.detail}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* Top Scored News Headlines (if any) */}
+      {newsSentiment?.headlines && newsSentiment.headlines.length > 0 && (
+        <div
+          style={{
+            padding: '8px 12px',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Scored News Signals ({newsSentiment.scoringEngine === 'llm_structured' ? 'AI Catalyst Scorer' : 'Crypto Lexicon'})
+          </div>
+          {newsSentiment.headlines.slice(0, 3).map((h, i) => (
+            <div key={i} style={{ fontSize: 11, color: '#cbd5e1', display: 'flex', gap: 6, alignItems: 'baseline' }}>
+              <span
+                style={{
+                  color: h.polarity > 0.15 ? '#34d399' : h.polarity < -0.15 ? '#f87171' : '#94a3b8',
+                  fontWeight: 700,
+                  flexShrink: 0,
+                }}
+              >
+                {h.polarity > 0.15 ? '▲' : h.polarity < -0.15 ? '▼' : '•'}
+              </span>
+              <span style={{ color: '#94a3b8', flexShrink: 0 }}>[{h.source}]</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {h.title}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Daily Realism + Beginner Guidance + Guarded 1-Click Execution */}
+      <div
+        style={{
+          padding: '10px 12px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.45 }}>
+          {plan.beginnerGuidance}
+        </div>
+        <div style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.4 }}>
+          {plan.dailyGoal.realismNote}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          {plan.execution.canExecuteSwapNow && plan.execution.swapArgs ? (
+            <button
+              type="button"
+              disabled={disabledAll}
+              onClick={() =>
+                onDispatchAction({
+                  name: 'trade.execute_swap_plan',
+                  payload: {
+                    fromAsset: plan.execution.swapArgs!.fromAsset,
+                    toAsset: plan.execution.swapArgs!.toAsset,
+                    amount: plan.execution.swapArgs!.amount,
+                    slippageBps: 100,
+                  },
+                })
+              }
+              style={{
+                padding: '7px 12px',
+                borderRadius: 8,
+                fontSize: 12,
+                fontWeight: 700,
+                background: 'rgba(16, 185, 129, 0.2)',
+                border: '1px solid rgba(16, 185, 129, 0.5)',
+                color: '#6ee7b7',
+                cursor: disabledAll ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {busyAction === 'trade.execute_swap_plan'
+                ? 'Executing swap…'
+                : `⚡ Execute Guarded Swap (${plan.execution.swapArgs.amount} ${plan.execution.swapArgs.fromAsset} → ${plan.execution.swapArgs.toAsset})`}
+            </button>
+          ) : null}
+
+          {plan.execution.canPlacePullbackLimit && plan.execution.limitOrderArgs ? (
+            <button
+              type="button"
+              disabled={disabledAll}
+              onClick={() =>
+                onDispatchAction({
+                  name: 'trade.place_limit_plan',
+                  payload: {
+                    baseAsset: data.asset,
+                    quoteAsset: 'USDC',
+                    price: plan.execution.limitOrderArgs!.price,
+                    quantity: plan.execution.limitOrderArgs!.quantity,
+                  },
+                })
+              }
+              style={{
+                padding: '7px 12px',
+                borderRadius: 8,
+                fontSize: 12,
+                fontWeight: 600,
+                background: 'rgba(245, 158, 11, 0.16)',
+                border: '1px solid rgba(245, 158, 11, 0.42)',
+                color: '#fcd34d',
+                cursor: disabledAll ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {busyAction === 'trade.place_limit_plan'
+                ? 'Placing limit…'
+                : `📋 Stage Pullback Limit Buy @ $${plan.execution.limitOrderArgs.price}`}
+            </button>
+          ) : null}
+
+          {isBlocked ? (
+            <span
+              style={{
+                fontSize: 11.5,
+                fontWeight: 600,
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                color: '#fca5a5',
+              }}
+            >
+              🛡️ Execution Locked — Capital Protection Active
+            </span>
+          ) : null}
+        </div>
+
+        <div style={{ fontSize: 10, color: '#64748b' }}>{plan.disclaimer}</div>
+      </div>
     </div>
   );
 }

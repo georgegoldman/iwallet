@@ -2326,6 +2326,234 @@ export async function countUserMintsForCollectionFromDb(
   }
 }
 
+/**
+ * Aggregates per-phase minted counts (global + optional specific actor) for a multi-phase NFT drop
+ * using `nft_marketplace_activity` (`event_kind = 'MINT'`, `metadata_json.phaseId`).
+ */
+export async function countCollectionPhaseMintsFromDb(
+  collectionId: string,
+  actorIdentityId?: string | null
+): Promise<{
+  byPhase: Record<string, number>;
+  userByPhase: Record<string, number>;
+}> {
+  const cleanColl = collectionId.trim().toLowerCase();
+  const cleanActor = actorIdentityId?.trim().toLowerCase() || '';
+  const byPhase: Record<string, number> = {};
+  const userByPhase: Record<string, number> = {};
+  if (!cleanColl) return { byPhase, userByPhase };
+
+  const tally = (rows: Array<{ actor_identity_id?: string | null; metadata_json?: Record<string, any>; summary?: string }>) => {
+    for (const row of rows) {
+      const phaseId = typeof row.metadata_json?.phaseId === 'string' ? row.metadata_json.phaseId.trim() : '';
+      if (!phaseId) continue;
+      const metaQty = Number(row.metadata_json?.quantity);
+      const qty =
+        Number.isFinite(metaQty) && metaQty > 0
+          ? Math.floor(metaQty)
+          : (() => {
+              const m = String(row.summary || '').match(/^Minted\s+(\d+)x\b/i);
+              return m ? Math.max(1, Number(m[1])) : 1;
+            })();
+      byPhase[phaseId] = (byPhase[phaseId] || 0) + qty;
+      if (cleanActor && strEqCi(row.actor_identity_id, cleanActor)) {
+        userByPhase[phaseId] = (userByPhase[phaseId] || 0) + qty;
+      }
+    }
+  };
+
+  try {
+    const res = await sb
+      .from('nft_marketplace_activity')
+      .select('actor_identity_id,metadata_json,summary')
+      .eq('event_kind', 'MINT')
+      .ilike('collection_id', likeEscape(cleanColl))
+      .limit(2000);
+    if (res.error && isMissingSupabaseTableError(res.error)) {
+      throw new Error(res.error.message);
+    }
+    tally((res.data || []) as any[]);
+    return { byPhase, userByPhase };
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('nft_marketplace_activity');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { activity: [] as NftMarketplaceActivityRecord[] },
+      }));
+      tally(
+        store.activity.filter(
+          (a) => a.event_kind === 'MINT' && strEqCi(a.collection_id, cleanColl)
+        )
+      );
+      return { byPhase, userByPhase };
+    }
+    return { byPhase, userByPhase };
+  }
+}
+
+/**
+ * Lists all (non-burned by default) platform NFTs belonging to a specific collection.
+ * Used for real-time collection analytics (unique holders, trait rarity, floor) and batch blind reveal.
+ */
+export async function listCollectionNftsFromDb(
+  collectionId: string,
+  opts?: { includeBurned?: boolean; limit?: number }
+): Promise<PlatformNftRecord[]> {
+  const clean = collectionId.trim().toLowerCase();
+  if (!clean) return [];
+  const maxRows = Math.max(1, Math.min(1000, opts?.limit ?? 500));
+  try {
+    let q = sb
+      .from('platform_nfts')
+      .select('*')
+      .ilike('collection_id', likeEscape(clean))
+      .order('edition', { ascending: true })
+      .limit(maxRows);
+    if (!opts?.includeBurned) {
+      q = q.neq('custody_state', 'BURNED');
+    }
+    return (must(await q, 'listCollectionNftsFromDb') || []) as PlatformNftRecord[];
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('platform_nfts');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { nfts: [] as PlatformNftRecord[] },
+      }));
+      return store.nfts
+        .filter((n) => strEqCi(n.collection_id, clean))
+        .filter((n) => (opts?.includeBurned ? true : n.custody_state !== 'BURNED'))
+        .sort((a, b) => (a.edition || 0) - (b.edition || 0))
+        .slice(0, maxRows);
+    }
+    return [];
+  }
+}
+
+/**
+ * Lists marketplace activity scoped to a single collection (mints, listings, sales, reveals).
+ */
+export async function listCollectionActivityFromDb(
+  collectionId: string,
+  limit = 100
+): Promise<NftMarketplaceActivityRecord[]> {
+  const clean = collectionId.trim().toLowerCase();
+  if (!clean) return [];
+  const maxRows = Math.max(1, Math.min(500, limit));
+  try {
+    return (must(
+      await sb
+        .from('nft_marketplace_activity')
+        .select('*')
+        .ilike('collection_id', likeEscape(clean))
+        .order('created_at', { ascending: false })
+        .limit(maxRows),
+      'listCollectionActivityFromDb'
+    ) || []) as NftMarketplaceActivityRecord[];
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('nft_marketplace_activity');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { activity: [] as NftMarketplaceActivityRecord[] },
+      }));
+      return store.activity.filter((a) => strEqCi(a.collection_id, clean)).slice(0, maxRows);
+    }
+    return [];
+  }
+}
+
+/**
+ * Fetches lightweight active NFT rows across collections in one round-trip for marketplace analytics
+ * (unique holders, listed count, and floor price per collection).
+ */
+export async function listPlatformNftsForAnalyticsFromDb(
+  limit = 1500
+): Promise<
+  Array<
+    Pick<
+      PlatformNftRecord,
+      'nft_id' | 'collection_id' | 'owner_identity_id' | 'custody_state' | 'listed_price_mist'
+    >
+  >
+> {
+  const maxRows = Math.max(1, Math.min(3000, limit));
+  try {
+    const res = await sb
+      .from('platform_nfts')
+      .select('nft_id,collection_id,owner_identity_id,custody_state,listed_price_mist')
+      .neq('custody_state', 'BURNED')
+      .limit(maxRows);
+    if (res.error && isMissingSupabaseTableError(res.error)) {
+      throw new Error(res.error.message);
+    }
+    return (res.data || []) as any[];
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('platform_nfts');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { nfts: [] as PlatformNftRecord[] },
+      }));
+      return store.nfts
+        .filter((n) => n.custody_state !== 'BURNED')
+        .slice(0, maxRows)
+        .map((n) => ({
+          nft_id: n.nft_id,
+          collection_id: n.collection_id,
+          owner_identity_id: n.owner_identity_id,
+          custody_state: n.custody_state,
+          listed_price_mist: n.listed_price_mist,
+        }));
+    }
+    return [];
+  }
+}
+
+/**
+ * Fetches recent trade/mint activity rows across collections in one round-trip for volume & phase analytics.
+ */
+export async function listNftActivityForAnalyticsFromDb(
+  limit = 1500
+): Promise<
+  Array<
+    Pick<
+      NftMarketplaceActivityRecord,
+      'event_kind' | 'collection_id' | 'actor_identity_id' | 'price_mist' | 'metadata_json' | 'summary'
+    >
+  >
+> {
+  const maxRows = Math.max(1, Math.min(3000, limit));
+  try {
+    const res = await sb
+      .from('nft_marketplace_activity')
+      .select('event_kind,collection_id,actor_identity_id,price_mist,metadata_json,summary')
+      .in('event_kind', ['PURCHASE', 'SALE', 'MINT'])
+      .order('created_at', { ascending: false })
+      .limit(maxRows);
+    if (res.error && isMissingSupabaseTableError(res.error)) {
+      throw new Error(res.error.message);
+    }
+    return (res.data || []) as any[];
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('nft_marketplace_activity');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: { activity: [] as NftMarketplaceActivityRecord[] },
+      }));
+      return store.activity
+        .filter((a) => ['PURCHASE', 'SALE', 'MINT'].includes(a.event_kind))
+        .slice(0, maxRows)
+        .map((a) => ({
+          event_kind: a.event_kind,
+          collection_id: a.collection_id,
+          actor_identity_id: a.actor_identity_id,
+          price_mist: a.price_mist,
+          metadata_json: a.metadata_json,
+          summary: a.summary,
+        }));
+    }
+    return [];
+  }
+}
+
 // =============================================================================
 // Prediction Markets & Positions (Layer 4 Prediction MCP + prediction-protocol)
 // =============================================================================

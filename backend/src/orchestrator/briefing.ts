@@ -175,11 +175,20 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (cap === 'update_nft_collection') {
     return "I'm updating your NFT collection settings on Sui.";
   }
+  if (cap === 'check_mint_eligibility') {
+    return "I'm checking live mint phases, your eligibility, and collection stats right now.";
+  }
+  if (cap === 'reveal_nft_collection') {
+    return "I'm revealing your mystery NFT editions on Sui right now.";
+  }
   if (cap === 'manage_my_kiosk') {
     return "I'm checking your Sui Kiosk inventory and profits right now.";
   }
   if (cap === 'browse_nft_marketplace') {
     return "I'm scanning active Kiosk listings on the NFT marketplace.";
+  }
+  if (cap === 'discover_external_sui_nfts') {
+    return "I'm scanning live external Sui Kiosk NFT listings and TransferPolicy rules.";
   }
   if (cap === 'lock_or_place_nft_in_kiosk') {
     return "I'm updating your NFT custody inside your Sui Kiosk now.";
@@ -375,10 +384,16 @@ export function formatToolProgressLabel(
       return "I'm minting your NFT on Sui right now.";
     case 'update_nft_collection':
       return "I'm updating your NFT collection settings on Sui.";
+    case 'check_mint_eligibility':
+      return "I'm checking your mint eligibility and live drop stats right now.";
+    case 'reveal_nft_collection':
+      return "I'm executing the on-chain blind reveal for your NFT collection now.";
     case 'manage_my_kiosk':
       return "I'm checking your personal Sui Kiosk and NFTs right now.";
     case 'browse_nft_marketplace':
       return "I'm scanning live platform Kiosk NFT listings right now.";
+    case 'discover_external_sui_nfts':
+      return "I'm scanning verified external Sui Kiosk NFT listings on-chain right now.";
     case 'lock_or_place_nft_in_kiosk':
       return "I'm updating your NFT custody in your Sui Kiosk now.";
     case 'manipulate_nft':

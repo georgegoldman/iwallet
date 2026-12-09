@@ -432,6 +432,45 @@ export class NftController {
     }
   }
 
+  @Public()
+  @Get('external-listings')
+  async discoverExternalListings(
+    @Query('nftType') nftType?: string,
+    @Query('kiosk') sellerKioskId?: string,
+    @Query('search') search?: string,
+    @Query('limit') limit?: string
+  ) {
+    try {
+      const data = await this.nftKiosk.discoverExternalListings({
+        nftType,
+        sellerKioskId,
+        search,
+        limit: limit ? Number(limit) : undefined,
+      });
+      return { ok: true, ...data };
+    } catch (err) {
+      this.wrapError(err);
+    }
+  }
+
+  @Public()
+  @Get('collections/:id')
+  async getCollectionDetail(
+    @Param('id') id: string,
+    @Query('quantity') quantity?: string,
+    @Query('limit') limit?: string
+  ) {
+    try {
+      const data = await this.nftKiosk.getCollectionDetail(id, currentUser(), {
+        quantity: quantity ? Number(quantity) : undefined,
+        includeItemsLimit: limit ? Number(limit) : undefined,
+      });
+      return { ok: true, ...data };
+    } catch (err) {
+      this.wrapError(err);
+    }
+  }
+
   @Get('portfolio')
   async getPortfolio() {
     try {

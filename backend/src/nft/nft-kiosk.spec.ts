@@ -164,9 +164,9 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
     assert.throws(() => assertNftOwnership(nft, BOB.agentId!, BOB), /Forbidden/i);
   });
 
-  it('registers all 17 canonical NFT & Kiosk MCP tools with valid risk/readOnly metadata', () => {
+  it('registers all 20 canonical NFT & Kiosk MCP tools with valid risk/readOnly metadata', () => {
     const names = NFT_KIOSK_TOOLS.map((t) => t.name);
-    assert.equal(names.length, 17);
+    assert.equal(names.length, 20);
     for (const expected of [
       'list_nft_templates',
       'browse_nft_art_styles',
@@ -174,8 +174,11 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
       'launch_nft_collection',
       'mint_nft',
       'update_nft_collection',
+      'check_mint_eligibility',
+      'reveal_nft_collection',
       'manage_my_kiosk',
       'browse_nft_marketplace',
+      'discover_external_sui_nfts',
       'lock_or_place_nft_in_kiosk',
       'manipulate_nft',
       'execute_nft_action',
@@ -200,6 +203,8 @@ describe('NFT Studio, Kiosk & Marketplace Agent (unit tests)', () => {
       [
         'browse_nft_art_styles',
         'browse_nft_marketplace',
+        'check_mint_eligibility',
+        'discover_external_sui_nfts',
         'list_nft_templates',
         'manage_my_kiosk',
         'preview_nft_contract',

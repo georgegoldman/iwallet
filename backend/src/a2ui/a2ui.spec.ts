@@ -7,6 +7,7 @@ import {
 } from './a2ui.types.js';
 import {
   buildNftCollectionChooserA2UISurface,
+  buildNftDropCardA2UISurface,
   buildNftMarketplaceBrowserA2UISurface,
   buildNftStudioA2UISurface,
 } from './a2ui-surfaces.builder.js';
@@ -398,5 +399,126 @@ describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces',
     assert.equal(mappedBuy.toolName, 'purchase_kiosk_nft');
     assert.equal(mappedBuy.toolArgs.nftRef, '0x' + '1'.repeat(64));
     assert.equal(mappedBuy.toolArgs.lockInBuyerKiosk, true);
+  });
+
+  it('builds a valid TradePort-style A2UI Drop Spotlight Card and maps instant_mint, inspect_drop, and reveal_collection', () => {
+    const collId = '0x' + 'c'.repeat(64);
+    const dropSurface = buildNftDropCardA2UISurface({
+      suiPriceUsd: 3.5,
+      collection: {
+        collection_id: collId,
+        name: 'Lagos Cyber',
+        symbol: 'LCYB',
+        description: 'Official 200-edition multi-phase drop',
+        image_url: 'https://cdn.example/cover.png',
+        creatorHandle: '@alice',
+        mintAccess: 'community',
+        metadataMode: 'official_locked',
+        minted_count: 42,
+        max_supply: 200,
+        remainingSupply: 158,
+        mintProgressPct: 21,
+        soldOut: false,
+        mintPriceSui: 0,
+        royaltyPct: 5,
+        unrevealedCount: 42,
+        blindReveal: {
+          enabled: true,
+          revealed: false,
+          placeholderImageUrl: 'https://cdn.example/mystery.png',
+        },
+      },
+      analytics: {
+        floorPriceSui: 1.2,
+        floorPriceUsd: 4.2,
+        listedCount: 4,
+        listedPct: 9.5,
+        uniqueHolders: 28,
+        totalVolumeSui: 19.5,
+        salesCount: 9,
+      },
+      eligibility: {
+        isCreator: false,
+        allowed: true,
+        canMintWithCode: true,
+        needsInviteCode: false,
+        reasons: [],
+        effectivePriceSui: 0,
+        activePhase: {
+          id: 'og',
+          name: 'OG Allowlist',
+          accessMode: 'policy_gated',
+          priceSui: 0,
+          scheduleState: 'live',
+          eligible: true,
+          isSelected: true,
+        },
+        phases: [
+          {
+            id: 'og',
+            name: 'OG Allowlist',
+            accessMode: 'policy_gated',
+            priceSui: 0,
+            scheduleState: 'live',
+            eligible: true,
+            isSelected: true,
+          },
+          {
+            id: 'public',
+            name: 'Public',
+            accessMode: 'community',
+            priceSui: 0.5,
+            scheduleState: 'upcoming',
+            eligible: false,
+            startAtMs: Date.now() + 600_000,
+          },
+        ],
+        nextPhaseStartsAtMs: Date.now() + 600_000,
+        nextPhaseName: 'Public',
+      },
+    });
+
+    const validated = validateA2UISurface(dropSurface);
+    assert.ok(validated);
+    assert.equal(validated.presentation, 'inline');
+    assert.equal(validated.rootId, 'drop-card');
+    assert.equal(validated.components[0]?.component, 'iwallet:NftDropCard');
+
+    const instantEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: validated.surfaceId,
+      actionName: 'nft.instant_mint',
+      context: {
+        collectionRef: collId,
+        collectionName: 'Lagos Cyber',
+        quantity: 2,
+        phaseId: 'og',
+        inviteCode: 'CYBER-OG',
+      },
+    });
+    assert.ok(instantEnv);
+    const mappedInstant = mapA2UIActionToMcpTool(instantEnv);
+    assert.equal(mappedInstant?.toolName, 'mint_nft');
+    assert.equal(mappedInstant?.toolArgs.collectionRef, collId);
+    assert.equal(mappedInstant?.toolArgs.quantity, 2);
+    assert.equal(mappedInstant?.toolArgs.phaseId, 'og');
+    assert.equal(mappedInstant?.toolArgs.inviteCode, 'CYBER-OG');
+
+    const revealEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: validated.surfaceId,
+      actionName: 'nft.reveal_collection',
+      context: { collectionRef: collId, collectionName: 'Lagos Cyber' },
+    });
+    assert.ok(revealEnv);
+    const mappedReveal = mapA2UIActionToMcpTool(revealEnv);
+    assert.equal(mappedReveal?.toolName, 'reveal_nft_collection');
+    assert.equal(mappedReveal?.toolArgs.collectionRef, collId);
+
+    const inspectEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: validated.surfaceId,
+      actionName: 'nft.inspect_drop',
+      context: { collectionRef: collId },
+    });
+    assert.ok(inspectEnv);
+    assert.equal(mapA2UIActionToMcpTool(inspectEnv), null);
   });
 });

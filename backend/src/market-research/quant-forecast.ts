@@ -1,5 +1,12 @@
 import type { AnalysisTimeframe, OhlcvCandle } from '../market/sui-market-intel.js';
 import type { GatheredMarketEvidence } from './market-data.js';
+import type { StructuredNewsSentiment } from './news-sentiment.service.js';
+import type { GbdtPredictionOutput } from './gbdt-engine.js';
+
+export interface QuantIntelligenceInputs {
+  newsSentiment?: StructuredNewsSentiment | null;
+  mlSignal?: GbdtPredictionOutput | null;
+}
 
 export type ForecastHorizon = '24h' | '7d' | '30d';
 
@@ -172,15 +179,18 @@ export function computeEwmaVolatility(
  */
 export function computeQuantForecast(
   evidence: GatheredMarketEvidence,
-  requestedHorizon?: ForecastHorizon
+  requestedHorizon?: ForecastHorizon,
+  intelligence?: QuantIntelligenceInputs
 ): QuantForecastOutput {
   const horizon: ForecastHorizon = requestedHorizon || '7d';
   const spot = Math.max(1e-9, evidence.spotPriceUsd);
   const ta = evidence.technicalAnalysis;
   const htfTa = evidence.higherTimeframeTa;
+  const newsSentiment = intelligence?.newsSentiment ?? null;
+  const mlSignal = intelligence?.mlSignal ?? null;
   const { totalHours, steps, stepSec } = horizonConfig(horizon);
 
-  // 1. Volatility calibration (EWMA log-return volatility blended with ATR% when available)
+  // 1. Volatility calibration (EWMA log-return volatility blended with ATR% and GBDT quantile dispersion)
   const ewma = computeEwmaVolatility(evidence.candles, evidence.timeframe);
   let horizonSigma = ewma.hourlySigma * Math.sqrt(totalHours);
   if (ta.atr14?.atrPct && ta.atr14.atrPct > 0) {
@@ -188,9 +198,15 @@ export function computeQuantForecast(
     const atrSigmaH = (ta.atr14.atrPct / 100) * Math.sqrt(totalHours / barHours) * 0.72;
     horizonSigma = 0.65 * horizonSigma + 0.35 * atrSigmaH;
   }
+  if (mlSignal) {
+    // P85 - P15 corresponds to ~2.07 sigma on a normal-like distribution
+    const mlSpread = Math.max(0.02, mlSignal.predictedLogReturnP85 - mlSignal.predictedLogReturnP15);
+    const mlSigma = mlSpread / 2.07;
+    horizonSigma = 0.6 * horizonSigma + 0.4 * mlSigma;
+  }
   horizonSigma = Math.max(0.015, Math.min(0.65, horizonSigma));
 
-  // 2. Composite directional signal score (-1..+1) from TA, HTF confirmation, CVD order flow, and macro regime
+  // 2. Composite directional signal score (-1..+1) from TA, HTF, CVD flow, macro, News Sentiment, and GBDT
   let compositeSignal = (ta.confluenceScore || 0) / 100; // -1..+1
 
   if (htfTa) {
@@ -206,6 +222,31 @@ export function computeQuantForecast(
   if (evidence.macro.macroRegime === 'RISK_ON') compositeSignal += 0.12;
   else if (evidence.macro.macroRegime === 'RISK_OFF') compositeSignal -= 0.14;
 
+  // Structured News & Catalyst Sentiment Layer
+  if (newsSentiment && newsSentiment.headlineCount > 0) {
+    compositeSignal += newsSentiment.sentimentScore * 0.16 * newsSentiment.credibilityScore;
+    if (newsSentiment.shockFlag) {
+      compositeSignal = Math.min(compositeSignal - 0.28, -0.35);
+    }
+  }
+
+  // Portable Walk-Forward GBDT Regime + Quantile Median + Empirical Historical Analogs Layer
+  if (mlSignal) {
+    const mlDirNormalized = Math.max(
+      -0.6,
+      Math.min(0.6, mlSignal.predictedLogReturnP50 / Math.max(0.02, horizonSigma * 0.6))
+    );
+    compositeSignal = compositeSignal * 0.72 + mlDirNormalized * 0.28;
+    if (mlSignal.regime === 'TREND_UP') compositeSignal += 0.08;
+    else if (mlSignal.regime === 'TREND_DOWN') compositeSignal -= 0.12;
+    else if (mlSignal.regime === 'VOL_SHOCK') compositeSignal *= 0.6;
+
+    if (mlSignal.analogs.sampleCount >= 8) {
+      if (mlSignal.analogs.analogBias === 'BULLISH') compositeSignal += 0.07;
+      else if (mlSignal.analogs.analogBias === 'BEARISH') compositeSignal -= 0.07;
+    }
+  }
+
   // Contrarian mean-reversion damping at extreme RSI or extreme Fear & Greed
   if (ta.rsi14 !== null) {
     if (ta.rsi14 >= 75) compositeSignal -= 0.14;
@@ -219,10 +260,14 @@ export function computeQuantForecast(
 
   compositeSignal = Math.max(-0.95, Math.min(0.95, compositeSignal));
 
-  // 3. Conservative drift projection (capped at +/- 0.48 * horizonSigma)
+  // 3. Conservative drift projection (blending heuristic drift with GBDT median quantile, capped at +/- 0.48 * horizonSigma)
+  const rawHeuristicDrift = compositeSignal * 0.42 * horizonSigma;
+  const blendedDrift = mlSignal
+    ? 0.58 * rawHeuristicDrift + 0.42 * mlSignal.predictedLogReturnP50
+    : rawHeuristicDrift;
   const driftLogReturn = Math.max(
     -0.48 * horizonSigma,
-    Math.min(0.48 * horizonSigma, compositeSignal * 0.42 * horizonSigma)
+    Math.min(0.48 * horizonSigma, blendedDrift)
   );
 
   // 4. Scenario Ranges
@@ -371,6 +416,16 @@ export function computeQuantForecast(
     `${evidence.timeframe.toUpperCase()} technicals read ${ta.regime.replace(/_/g, ' ')} (${ta.confluenceScore >= 0 ? '+' : ''}${ta.confluenceScore}/100)${ta.rsi14 !== null ? `, RSI(14) ${ta.rsi14}` : ''}${ta.macd ? `, MACD ${ta.macd.state.replace(/_/g, ' ')}` : ''}.`,
     `Observed on-chain order flow reads ${evidence.liquidityAndOrderFlow.flowBias.replace(/_/g, ' ')}${evidence.liquidityAndOrderFlow.buyPressure24hPct !== null ? ` (${evidence.liquidityAndOrderFlow.buyPressure24hPct}% buy pressure)` : ''}.`,
     `Macro backdrop: ${evidence.macro.macroRegime.replace(/_/g, ' ')}${evidence.macro.fearAndGreed ? `, Fear & Greed ${evidence.macro.fearAndGreed.value} (${evidence.macro.fearAndGreed.classification})` : ''}${evidence.macro.correlations.btcCorrelation !== null ? `, BTC correlation ${evidence.macro.correlations.btcCorrelation}` : ''}.`,
+    ...(newsSentiment && newsSentiment.headlineCount > 0
+      ? [
+          `News & Catalyst Sentiment: ${newsSentiment.sentimentLabel.replace(/_/g, ' ')} (${newsSentiment.sentimentScore >= 0 ? '+' : ''}${newsSentiment.sentimentScore}, ${newsSentiment.dominantEventType.replace(/_/g, ' ')})${newsSentiment.shockFlag ? ' — ADVERSE SHOCK ACTIVE' : ''}.`,
+        ]
+      : []),
+    ...(mlSignal
+      ? [
+          `Walk-Forward GBDT Pattern Model: ${mlSignal.regime.replace(/_/g, ' ')} regime, ${horizon} P15/P50/P85 [${mlSignal.predictedPctP15}% / ${mlSignal.predictedPctP50 >= 0 ? '+' : ''}${mlSignal.predictedPctP50}% / +${mlSignal.predictedPctP85}%]${mlSignal.analogs.sampleCount >= 5 ? ` (${mlSignal.analogs.sampleCount} historical analogs: ${mlSignal.analogs.winRatePct}% 24h positive)` : ''}.`,
+        ]
+      : []),
   ];
 
   const evidenceBullets: string[] = [

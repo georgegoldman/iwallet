@@ -10,6 +10,9 @@ import type {
   UserVaultPortfolioSummary,
 } from './market-data.js';
 import type { ForecastHorizon, QuantForecastOutput } from './quant-forecast.js';
+import type { StructuredNewsSentiment } from './news-sentiment.service.js';
+import type { GbdtPredictionOutput } from './gbdt-engine.js';
+import type { NoviceTradePlan } from './novice-trade-guard.js';
 
 export type ResearchFocusDomain =
   | 'technical_momentum'
@@ -56,6 +59,9 @@ export interface ShapedResearchEvidence {
   dexOrderFlow?: Record<string, unknown>;
   macroRegime?: Record<string, unknown>;
   newsGrounding?: string[];
+  newsSentiment?: Record<string, unknown>;
+  mlPatternSignal?: Record<string, unknown>;
+  noviceTradePlan?: Record<string, unknown>;
   riskLevels?: Record<string, unknown>;
   mountedSlices: string[];
 }
@@ -218,8 +224,21 @@ export function shapeResearchEvidenceForLlm(params: {
   focusDomains: ReadonlySet<ResearchFocusDomain>;
   marketScan?: MarketScanSummary | null;
   userHoldings?: UserVaultPortfolioSummary | null;
+  newsSentiment?: StructuredNewsSentiment | null;
+  mlSignal?: GbdtPredictionOutput | null;
+  noviceTradePlan?: NoviceTradePlan | null;
 }): ShapedResearchEvidence {
-  const { evidence, quant, news, focusDomains, marketScan, userHoldings } = params;
+  const {
+    evidence,
+    quant,
+    news,
+    focusDomains,
+    marketScan,
+    userHoldings,
+    newsSentiment,
+    mlSignal,
+    noviceTradePlan,
+  } = params;
   const mountedSlices: string[] = ['asset_snapshot', 'quant_scenarios'];
 
   const assetSnapshot: Record<string, unknown> = {
@@ -352,6 +371,56 @@ export function shapeResearchEvidenceForLlm(params: {
     };
   }
 
+  let newsSentimentSlice: Record<string, unknown> | undefined;
+  if (newsSentiment && (newsSentiment.headlineCount > 0 || newsSentiment.shockFlag)) {
+    mountedSlices.push('news_sentiment');
+    newsSentimentSlice = {
+      score: newsSentiment.sentimentScore,
+      label: newsSentiment.sentimentLabel,
+      shockFlag: newsSentiment.shockFlag,
+      ...(newsSentiment.shockReason ? { shockReason: newsSentiment.shockReason } : {}),
+      eventType: newsSentiment.dominantEventType,
+      credibility: newsSentiment.credibilityScore,
+      topHeadlines: newsSentiment.headlines.slice(0, 3).map((h) => `[${h.source}] ${h.title.slice(0, 95)}`),
+    };
+  }
+
+  let mlPatternSignal: Record<string, unknown> | undefined;
+  if (mlSignal) {
+    mountedSlices.push('ml_gbdt_pattern');
+    mlPatternSignal = {
+      regime: mlSignal.regime,
+      quantilesPct: {
+        p15: mlSignal.predictedPctP15,
+        p50: mlSignal.predictedPctP50,
+        p85: mlSignal.predictedPctP85,
+      },
+      analogHitRatePct: mlSignal.analogs.sampleCount >= 5 ? mlSignal.analogs.winRatePct : null,
+      analogSamples: mlSignal.analogs.sampleCount,
+      oosBandCoveragePct: mlSignal.backtestSummary.horizon24h.empiricalBandCoveragePct,
+    };
+  }
+
+  let noviceTradePlanSlice: Record<string, unknown> | undefined;
+  if (noviceTradePlan) {
+    mountedSlices.push('novice_trade_guard');
+    noviceTradePlanSlice = {
+      verdict: noviceTradePlan.verdict,
+      verdictTitle: noviceTradePlan.verdictTitle,
+      verdictReason: noviceTradePlan.verdictReason,
+      dailyTargetUsd: noviceTradePlan.dailyGoal.targetUsd,
+      realismStatus: noviceTradePlan.dailyGoal.realismStatus,
+      suggestedPositionUsd: noviceTradePlan.sizing.suggestedPositionUsd,
+      entryUsd: noviceTradePlan.sizing.entryPriceUsd,
+      takeProfitUsd: noviceTradePlan.sizing.takeProfitUsd,
+      stopLossUsd: noviceTradePlan.sizing.stopLossUsd,
+      netRr: noviceTradePlan.sizing.netRiskRewardRatio,
+      expectedNetProfitUsd: noviceTradePlan.sizing.expectedNetProfitUsd,
+      maxLossAtStopUsd: noviceTradePlan.sizing.maxLossAtStopUsd,
+      guidance: noviceTradePlan.beginnerGuidance,
+    };
+  }
+
   return {
     assetSnapshot,
     quantScenarios,
@@ -363,6 +432,9 @@ export function shapeResearchEvidenceForLlm(params: {
     ...(dexOrderFlow ? { dexOrderFlow } : {}),
     ...(macroRegime ? { macroRegime } : {}),
     ...(newsGrounding ? { newsGrounding } : {}),
+    ...(newsSentimentSlice ? { newsSentiment: newsSentimentSlice } : {}),
+    ...(mlPatternSignal ? { mlPatternSignal } : {}),
+    ...(noviceTradePlanSlice ? { noviceTradePlan: noviceTradePlanSlice } : {}),
     ...(riskLevels ? { riskLevels } : {}),
     mountedSlices,
   };

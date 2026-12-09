@@ -1158,6 +1158,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     (step.tool === 'launch_nft_collection' ||
       step.tool === 'mint_nft' ||
       step.tool === 'update_nft_collection' ||
+      step.tool === 'reveal_nft_collection' ||
       step.tool === 'lock_or_place_nft_in_kiosk' ||
       step.tool === 'manipulate_nft' ||
       step.tool === 'execute_nft_action' ||
@@ -1245,12 +1246,23 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
       },
       mint_nft: {
         title: `NFT Minted — ${nftName}${parsed.mintedCount > 1 ? ` (×${parsed.mintedCount})` : ''}`,
-        subtitle: `Minted on ${netLabel} (${String(parsed.custodyState || 'KIOSK_LOCKED')})`,
+        subtitle: [
+          parsed.mintedPhase?.name ? `${parsed.mintedPhase.name} Phase` : null,
+          parsed.blindUnrevealed ? 'Mystery Unrevealed Edition' : null,
+          `Minted on ${netLabel} (${String(parsed.custodyState || 'WALLET')})`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
         type: 'NFT',
       },
       update_nft_collection: {
         title: `Collection Updated — ${collName}`,
         subtitle: `Updated on-chain collection settings on ${netLabel}`,
+        type: 'NFT',
+      },
+      reveal_nft_collection: {
+        title: `Collection Revealed — ${String(parsed.collectionName || collName)}`,
+        subtitle: `Unveiled ${Number(parsed.revealedCount ?? 0)} mystery edition${Number(parsed.revealedCount ?? 0) === 1 ? '' : 's'} on ${netLabel}`,
         type: 'NFT',
       },
       lock_or_place_nft_in_kiosk: {
@@ -1350,8 +1362,13 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
 
     const previewImageUrls: string[] = [];
     const previewItems: NftPreviewItem[] = [];
-    if (Array.isArray(parsed.nfts)) {
-      for (const item of parsed.nfts) {
+    const previewSourceList = Array.isArray(parsed.nfts)
+      ? parsed.nfts
+      : Array.isArray(parsed.revealedNfts)
+        ? parsed.revealedNfts
+        : [];
+    if (previewSourceList.length > 0) {
+      for (const item of previewSourceList) {
         const u = String(item?.image_url || item?.imageUrl || '').trim();
         if (u && /^https?:\/\//i.test(u)) {
           if (!previewImageUrls.includes(u)) previewImageUrls.push(u);
@@ -1361,7 +1378,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
             name: String(item?.name || nftName),
             imageUrl: u,
             ...(typeof item?.edition === 'number' ? { edition: item.edition } : {}),
-            ...(id ? { suiscanUrl: `https://suiscan.xyz/testnet/object/${id}` } : {}),
+            ...(id ? { suiscanUrl: `${suiscanBase}/object/${id}` } : {}),
           });
         }
       }

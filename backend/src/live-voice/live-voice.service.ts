@@ -48,6 +48,8 @@ import {
   parsePureSuiPriceFastPath,
 } from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
+import { buildTradePlanA2UISurface } from '../a2ui/a2ui-surfaces.builder.js';
+import type { A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import {
   describeZkActionConversationalNoun,
   sanitizeUserFacingReply,
@@ -2531,6 +2533,7 @@ export class LiveVoiceSessionBridge {
         spokenReply = res.spokenReply;
         steps = res.steps;
         charts = res.charts;
+        a2uiSurfaces = res.a2uiSurfaces || [];
         asset = res.asset;
         horizon = res.horizon;
       } else {
@@ -2720,6 +2723,7 @@ export class LiveVoiceSessionBridge {
     spokenReply: string;
     steps: ToolExecutionStep[];
     charts: EChartsLineChartSpec[];
+    a2uiSurfaces: A2UISurfaceEnvelope[];
     asset: string;
     horizon: string;
   }> {
@@ -2776,18 +2780,33 @@ export class LiveVoiceSessionBridge {
         result: JSON.stringify(report),
       };
       const charts = report.forecastChart ? [report.forecastChart] : [];
+      const a2uiSurfaces: A2UISurfaceEnvelope[] = report.noviceTradePlan
+        ? [
+            buildTradePlanA2UISurface({
+              asset: report.asset,
+              horizon: report.horizon,
+              spotPriceUsd: report.spotPriceUsd,
+              directionalBias: report.directionalBias,
+              confidenceScore: report.confidenceScore,
+              newsSentiment: report.newsSentiment || null,
+              mlSignal: report.mlSignal || null,
+              noviceTradePlan: report.noviceTradePlan,
+            }),
+          ]
+        : [];
       this.agentService.ingestLiveVoiceTurn?.(
         this.user,
         requestText,
         spokenReply,
         this.sessionCtx.sessionId,
-        { steps: [step], charts }
+        { steps: [step], charts, a2uiSurfaces }
       );
       return {
         reply: spokenReply,
         spokenReply,
         steps: [step],
         charts,
+        a2uiSurfaces,
         asset: report.asset,
         horizon: report.horizon,
       };
@@ -2801,6 +2820,7 @@ export class LiveVoiceSessionBridge {
       spokenReply: cleanSpoken || 'Completed market research. Check your screen for details.',
       steps: (turnRes.steps || []) as ToolExecutionStep[],
       charts: Array.isArray(turnRes.charts) ? turnRes.charts : [],
+      a2uiSurfaces: Array.isArray(turnRes.a2uiSurfaces) ? turnRes.a2uiSurfaces : [],
       asset: String(args.asset || 'SUI'),
       horizon: String(args.horizon || '7d'),
     };
@@ -3551,6 +3571,9 @@ export class LiveVoiceSessionBridge {
               batchReplies.push(researchOut.reply);
               batchSteps.push(...researchOut.steps);
               batchCharts.push(...researchOut.charts);
+              if (researchOut.a2uiSurfaces?.length) {
+                batchA2uiSurfaces.push(...researchOut.a2uiSurfaces);
+              }
               this.pushHistory('user', requestText);
               this.pushHistory('assistant', researchOut.reply);
 
@@ -3635,6 +3658,7 @@ export class LiveVoiceSessionBridge {
                 reply: recovered.reply,
                 steps: [...(turnRes.steps || []), ...recovered.steps],
                 charts: [...(turnRes.charts || []), ...recovered.charts],
+                a2uiSurfaces: [...(turnRes.a2uiSurfaces || []), ...(recovered.a2uiSurfaces || [])],
               };
             }
 

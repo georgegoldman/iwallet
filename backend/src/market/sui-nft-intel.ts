@@ -296,7 +296,9 @@ export function extractNftDisplayAndTraits(rawObject: Record<string, any> | null
   traits: Array<{ key: string; value: string }>;
 } {
   const obj = rawObject || {};
-  const displayOut = (obj.display?.output || {}) as Record<string, any>;
+  const displayOut = (obj.display?.output ||
+    obj.display?.data ||
+    (obj.display && typeof obj.display === 'object' ? obj.display : {})) as Record<string, any>;
   const jsonFields = (obj.json || {}) as Record<string, any>;
 
   const rawImg = String(

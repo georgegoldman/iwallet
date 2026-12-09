@@ -3,7 +3,14 @@ import { sanitizeSelectedNftArtwork } from '../agent/agent.service.js';
 import type { A2UIActionEnvelope } from './a2ui.types.js';
 
 export interface MappedMcpToolCall {
-  toolName: 'mint_nft' | 'launch_nft_collection' | 'update_nft_collection' | 'purchase_kiosk_nft';
+  toolName:
+    | 'mint_nft'
+    | 'launch_nft_collection'
+    | 'update_nft_collection'
+    | 'purchase_kiosk_nft'
+    | 'reveal_nft_collection'
+    | 'execute_spot_swap'
+    | 'place_deepbook_limit_order';
   toolArgs: Record<string, unknown>;
   userSummary: string;
 }
@@ -232,6 +239,11 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
         throw new Error('Missing nftRef for Kiosk NFT purchase.');
       }
       const nftName = asTrimmedString(form.nftName || ctx.nftName, 120) || nftRef;
+      const sellerKioskId = asTrimmedString(
+        form.sellerKioskId || ctx.sellerKioskId || form.kioskId || ctx.kioskId,
+        160
+      );
+      const nftType = asTrimmedString(form.nftType || ctx.nftType, 260);
       const priceNum = Number(form.priceSui ?? ctx.priceSui);
       const priceSuffix = Number.isFinite(priceNum) && priceNum > 0 ? ` for ${priceNum} SUI` : '';
       return {
@@ -239,12 +251,93 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
         toolArgs: {
           nftRef,
           lockInBuyerKiosk: form.lockInBuyerKiosk !== false,
+          ...(sellerKioskId ? { sellerKioskId } : {}),
+          ...(nftType ? { nftType } : {}),
+          ...(Number.isFinite(priceNum) && priceNum > 0 ? { priceSui: priceNum } : {}),
         },
         userSummary: `Buy "${nftName}"${priceSuffix}`,
       };
     }
 
+    case 'nft.instant_mint': {
+      const collectionRef = asTrimmedString(form.collectionRef || ctx.collectionRef || ctx.collectionId, 160);
+      if (!collectionRef) {
+        throw new Error('Missing collectionRef for instant drop mint.');
+      }
+      const collectionName = asTrimmedString(form.collectionName || ctx.collectionName, 120) || collectionRef;
+      const quantity = Math.floor(asBoundedNumber(form.quantity ?? ctx.quantity, 1, 10, 1));
+      const inviteCode = asTrimmedString(form.inviteCode ?? ctx.inviteCode, 120);
+      const phaseId = asTrimmedString(form.phaseId ?? ctx.phaseId, 80);
+      const lockInKiosk = form.lockInKiosk === true;
+      return {
+        toolName: 'mint_nft',
+        toolArgs: {
+          collectionRef,
+          quantity,
+          ...(inviteCode ? { inviteCode } : {}),
+          ...(phaseId ? { phaseId } : {}),
+          ...(lockInKiosk ? { lockInKiosk: true } : {}),
+        },
+        userSummary: `Mint ${quantity}x from "${collectionName}"`,
+      };
+    }
+
+    case 'nft.reveal_collection': {
+      const collectionRef = asTrimmedString(form.collectionRef || ctx.collectionRef || ctx.collectionId, 160);
+      if (!collectionRef) {
+        throw new Error('Missing collectionRef for collection reveal.');
+      }
+      const collectionName = asTrimmedString(form.collectionName || ctx.collectionName, 120) || collectionRef;
+      return {
+        toolName: 'reveal_nft_collection',
+        toolArgs: { collectionRef },
+        userSummary: `Reveal mystery editions in "${collectionName}"`,
+      };
+    }
+
+    case 'trade.execute_swap_plan': {
+      const fromAsset = asTrimmedString(form.fromAsset || ctx.fromAsset, 32).toUpperCase();
+      const toAsset = asTrimmedString(form.toAsset || ctx.toAsset, 32).toUpperCase();
+      const amount = asBoundedNumber(form.amount ?? ctx.amount, 0.0001, 100_000, 0);
+      const slippageBps = Math.floor(asBoundedNumber(form.slippageBps ?? ctx.slippageBps, 10, 500, 100));
+      if (!fromAsset || !toAsset || amount <= 0) {
+        throw new Error('Missing valid fromAsset, toAsset, or amount for guarded trade swap.');
+      }
+      return {
+        toolName: 'execute_spot_swap',
+        toolArgs: {
+          fromAsset,
+          toAsset,
+          amount,
+          slippageBps,
+        },
+        userSummary: `Execute guarded best-route swap: ${amount} ${fromAsset} → ${toAsset}`,
+      };
+    }
+
+    case 'trade.place_limit_plan': {
+      const baseAsset = asTrimmedString(form.baseAsset || ctx.baseAsset, 32).toUpperCase();
+      const quoteAsset = asTrimmedString(form.quoteAsset || ctx.quoteAsset, 32).toUpperCase() || 'USDC';
+      const price = asBoundedNumber(form.price ?? ctx.price, 0.000001, 1_000_000, 0);
+      const quantity = asBoundedNumber(form.quantity ?? ctx.quantity, 0.0001, 1_000_000, 0);
+      if (!baseAsset || price <= 0 || quantity <= 0) {
+        throw new Error('Missing valid baseAsset, price, or quantity for guarded pullback limit order.');
+      }
+      return {
+        toolName: 'place_deepbook_limit_order',
+        toolArgs: {
+          baseAsset,
+          quoteAsset,
+          side: 'BUY',
+          price,
+          quantity,
+        },
+        userSummary: `Place guarded DeepBook BUY limit: ${quantity} ${baseAsset} @ $${price}`,
+      };
+    }
+
     case 'nft.select_collection':
+    case 'nft.inspect_drop':
     case 'nft.open_launch_studio':
     case 'surface.dismiss':
       return null;

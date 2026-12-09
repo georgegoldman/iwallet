@@ -1001,25 +1001,21 @@ export async function executePendingZkIntentOnServer(
       }
       const p = intent.actionPayload || {};
       const nftId = String(p.nftId || '').trim();
-      const nft = await getPlatformNftByIdOrName(nftId);
-      if (!nft) {
-        throw new Error(`Listed NFT "${nftId}" is no longer available.`);
-      }
-      const coll = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-      const priceMist = BigInt(p.priceMist || nft.listed_price_mist || '0');
-      const royaltyMist = BigInt(p.royaltyMist || '0');
+      const priceMist = BigInt(p.priceMist || '0');
       toolArgs = {
-        nftRef: nft.nft_id,
-        name: nft.name,
-        priceSui: Number(priceMist) / 1e9,
+        nftRef: nftId,
+        ...(p.sellerKioskId ? { sellerKioskId: String(p.sellerKioskId) } : {}),
+        ...(p.nftType ? { nftType: String(p.nftType) } : {}),
+        ...(priceMist > 0n ? { priceSui: Number(priceMist) / 1e9 } : {}),
       };
-      result = (await nftKioskServiceSingleton.finalizeKioskPurchase(
+      result = (await nftKioskServiceSingleton.prepareOrExecuteKioskPurchase(
         caller,
-        nft,
-        coll,
-        priceMist,
-        royaltyMist,
-        clientProof
+        nftId,
+        clientProof,
+        {
+          sellerKioskId: typeof p.sellerKioskId === 'string' ? p.sellerKioskId : undefined,
+          nftType: typeof p.nftType === 'string' ? p.nftType : undefined,
+        }
       )) as Record<string, any>;
       break;
     }
@@ -1083,6 +1079,12 @@ export async function executePendingZkIntentOnServer(
         )) as Record<string, any>;
       } else if (method === 'updateCollection') {
         result = (await nftKioskServiceSingleton.updateCollection(
+          caller,
+          methodInput as any,
+          gasProofCtx
+        )) as Record<string, any>;
+      } else if (method === 'revealCollection') {
+        result = (await nftKioskServiceSingleton.revealCollection(
           caller,
           methodInput as any,
           gasProofCtx
@@ -1184,6 +1186,7 @@ export async function executePendingZkIntentOnServer(
   const nftGasMethodToTool: Record<string, string> = {
     launchCollection: 'launch_nft_collection',
     updateCollection: 'update_nft_collection',
+    revealCollection: 'reveal_nft_collection',
     mintNft: 'mint_nft',
     manageKioskCustody: 'lock_or_place_nft_in_kiosk',
     manipulateNft: 'manipulate_nft',

@@ -58,12 +58,33 @@ import {
   computeOnChainMintPaused,
   evaluateMintPolicy,
   formatMintPolicyDenialError,
+  policyUsesManagedAdminMint,
   resolveCollectionMintPolicy,
+  selectEditionsFromPool,
   toPublicMintPolicyView,
+  type EvaluatedMintPhaseStatus,
+  type NftBlindRevealInput,
+  type NftEditionManifestEntry,
+  type NftMetadataMode,
   type NftMintAccessMode,
+  type NftMintPhaseInput,
   type NftMintPolicy,
   type NftMintPolicyInput,
 } from './nft-mint-policy.js';
+import {
+  appendUniversalTransferPolicySettlement,
+  computeExternalPolicyRoyaltyMist,
+  resolveExternalTransferPolicy,
+  type ResolvedExternalTransferPolicy,
+  type TransferPolicyResolverDeps,
+} from './sui-transfer-policy.resolver.js';
+import {
+  clearExternalListingsCache,
+  discoverVerifiedExternalKioskListings,
+  syncUserExternalOwnedNfts,
+  verifySingleExternalKioskListing,
+  type ExternalKioskIndexerDeps,
+} from './external-kiosk-indexer.service.js';
 import {
   buildDiceBearUrl,
   buildNftArtStudioPayload,
@@ -87,15 +108,20 @@ import {
 } from './dicebear-expression-animator.js';
 import { nftArtworkStorageSingleton } from './nft-artwork-storage.service.js';
 import {
+  countCollectionPhaseMintsFromDb,
   countUserMintsForCollectionFromDb,
   getNftCollectionByIdOrName,
   getPlatformNftByIdOrName,
   getProtocolObjectId,
   getUserKioskByKioskIdFromDb,
   getUserKioskFromDb,
+  listCollectionActivityFromDb,
+  listCollectionNftsFromDb,
   listMarketplaceListingsFromDb,
+  listNftActivityForAnalyticsFromDb,
   listNftCollectionsFromDb,
   listNftMarketplaceActivity,
+  listPlatformNftsForAnalyticsFromDb,
   listUserNftsFromDb,
   recordNftMarketplaceActivity,
   recordVaultTransaction,
@@ -286,6 +312,72 @@ export function assertNftOwnership(
   }
 }
 
+/**
+ * Strips private unrevealed blind-drop truth from an NFT record before returning it via any
+ * public or user-facing API so collectors cannot peek at rare traits before the creator reveals.
+ */
+export function sanitizeNftForPublic(nft: PlatformNftRecord): PlatformNftRecord {
+  const cs = nft.custom_state_json;
+  if (!cs || !('_unrevealedTruth' in cs)) return nft;
+  const { _unrevealedTruth: _omit, ...safeState } = cs;
+  return {
+    ...nft,
+    custom_state_json: safeState,
+  };
+}
+
+export interface NftTraitRarityBucket {
+  traitType: string;
+  values: Array<{ value: string; count: number; rarityPct: number }>;
+}
+
+/**
+ * Computes per-trait distribution & rarity percentages across all revealed non-burned NFTs
+ * in a collection (TradePort-style trait rarity explorer).
+ */
+export function computeTraitDistribution(nfts: PlatformNftRecord[]): NftTraitRarityBucket[] {
+  const active = nfts.filter(
+    (n) => n.custody_state !== 'BURNED' && n.custom_state_json?.blindUnrevealed !== true
+  );
+  if (active.length === 0) return [];
+  const counts = new Map<string, Map<string, number>>();
+  for (const nft of active) {
+    const attrs = nft.attributes_json || {};
+    for (const [k, v] of Object.entries(attrs)) {
+      const traitType = String(k || '').trim();
+      const val = String(v ?? '').trim();
+      if (!traitType || !val) continue;
+      let valMap = counts.get(traitType);
+      if (!valMap) {
+        valMap = new Map<string, number>();
+        counts.set(traitType, valMap);
+      }
+      valMap.set(val, (valMap.get(val) || 0) + 1);
+    }
+    if (nft.tier && nft.tier.trim() && nft.tier !== 'Unrevealed') {
+      let tierMap = counts.get('Tier');
+      if (!tierMap) {
+        tierMap = new Map<string, number>();
+        counts.set('Tier', tierMap);
+      }
+      tierMap.set(nft.tier.trim(), (tierMap.get(nft.tier.trim()) || 0) + 1);
+    }
+  }
+  const total = active.length;
+  return Array.from(counts.entries())
+    .map(([traitType, valMap]) => ({
+      traitType,
+      values: Array.from(valMap.entries())
+        .map(([value, count]) => ({
+          value,
+          count,
+          rarityPct: Number(((count / total) * 100).toFixed(1)),
+        }))
+        .sort((a, b) => a.count - b.count || a.value.localeCompare(b.value)),
+    }))
+    .sort((a, b) => a.traitType.localeCompare(b.traitType));
+}
+
 export function detectNftMediaMeta(
   imageUrl: string,
   preferredAnimated?: boolean
@@ -455,6 +547,16 @@ export interface LaunchCollectionInput {
   mintStartAtMs?: number | string;
   mintEndAtMs?: number | string;
   policySummary?: string;
+  /** Ordered TradePort-style multi-phase mint schedule (e.g. OG Allowlist -> Holder WL -> Public). */
+  mintPhases?: NftMintPhaseInput[];
+  /** Official drop metadata lock (`official_locked`) vs open creative mint (`minter_customizable`). */
+  metadataMode?: NftMetadataMode | string;
+  /** Curated 1-of-1 edition manifest pool (guaranteed zero duplicates). */
+  editionPool?: NftEditionManifestEntry[];
+  /** Randomize 1-of-1 selection from `editionPool`. */
+  randomizeEditions?: boolean;
+  /** Mystery / Blind Reveal drop configuration (placeholder until creator triggers `reveal_nft_collection`). */
+  blindReveal?: NftBlindRevealInput;
   /**
    * When true (default for dedicated Move package launches), automatically mints Genesis
    * Edition #1 immediately after launch (Gas Station sponsored) so Suiscan indexes the
@@ -557,6 +659,11 @@ export interface UpdateCollectionInput {
   mintStartAtMs?: number | string | null;
   mintEndAtMs?: number | string | null;
   policySummary?: string | null;
+  mintPhases?: NftMintPhaseInput[] | null;
+  metadataMode?: NftMetadataMode | string | null;
+  editionPool?: NftEditionManifestEntry[] | null;
+  randomizeEditions?: boolean;
+  blindReveal?: NftBlindRevealInput | null;
 }
 
 export interface MintNftInput {
@@ -565,6 +672,8 @@ export interface MintNftInput {
   description?: string;
   /** Optional invite / claim code required when minting from a code-gated authorization collection. */
   inviteCode?: string;
+  /** Optional preferred phase ID in a multi-phase drop (defaults to cheapest eligible live phase). */
+  phaseId?: string;
   /** Primary NFT image URL (backed on-chain by `url: sui::url::Url`). */
   url?: string;
   /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
@@ -730,6 +839,8 @@ export interface NftKioskRuntimeDeps {
   resolveRecipient?: (target: string) => Promise<{ address: string; label: string; isExternal: boolean }>;
   fetchSuiPriceUsd?: () => Promise<number>;
   compileTemplate?: typeof compileNftTemplateContract;
+  externalIndexerDeps?: ExternalKioskIndexerDeps;
+  policyResolverDeps?: TransferPolicyResolverDeps;
 }
 
 function isRecoverableDedicatedPrePublishError(err: unknown): boolean {
@@ -1885,15 +1996,23 @@ export class NftKioskService {
 
     const maxSupply = Math.max(0, Math.floor(Number(input.maxSupply ?? 0)));
     const mintPriceMist = suiToMist(input.mintPriceSui ?? 0);
+    const blindRevealRequested = Boolean(
+      input.blindReveal?.enabled || input.mintPolicy?.blindReveal?.enabled
+    );
     const lockInKioskDefault = !transferable
       ? false
       : input.lockInKioskDefault !== undefined
         ? Boolean(input.lockInKioskDefault)
-        : false;
+        : blindRevealRequested;
     const mutableMetadata =
       input.mutableMetadata !== undefined
         ? Boolean(input.mutableMetadata)
         : descriptor.defaultMutableMetadata;
+    if (blindRevealRequested && !mutableMetadata) {
+      throw new Error(
+        'Blind / Mystery Reveal requires mutableMetadata=true so the creator can reveal artwork and traits on-chain.'
+      );
+    }
     const description = (input.description || `${cleanName} (${descriptor.title}) on Sui iWallet`).trim();
 
     const cleanedCustomUrls = Array.isArray(input.customImageUrls)
@@ -1999,8 +2118,15 @@ export class NftKioskService {
       }
     }
 
+    const resolvedPhaseCollectionsByRef = await this.resolvePhaseRequiredCollections(
+      input.mintPolicy?.mintPhases ?? input.mintPhases,
+      vault.identityId
+    );
+
     const mintPolicy: NftMintPolicy = buildMintPolicyFromInput({
       templateKind,
+      collectionName: cleanName,
+      defaultPriceSui: mistToSuiNumber(mintPriceMist),
       mintAccess: input.mintAccess,
       mintPaused: input.mintPaused,
       mintPolicy: input.mintPolicy,
@@ -2015,6 +2141,11 @@ export class NftKioskService {
         mintStartAtMs: input.mintStartAtMs,
         mintEndAtMs: input.mintEndAtMs,
         policySummary: input.policySummary,
+        mintPhases: input.mintPhases,
+        metadataMode: input.metadataMode,
+        editionPool: input.editionPool,
+        randomizeEditions: input.randomizeEditions,
+        blindReveal: input.blindReveal,
       },
       resolvedRequiredCollection:
         resolvedRequiredCollection && resolvedRequiredCollection.id
@@ -2022,6 +2153,7 @@ export class NftKioskService {
           : resolvedRequiredCollection
             ? { id: '', name: resolvedRequiredCollection.name }
             : null,
+      resolvedPhaseCollectionsByRef,
     });
     const initialOnChainMintPaused = computeOnChainMintPaused(mintPolicy);
 
@@ -2949,7 +3081,12 @@ export class NftKioskService {
         input.maxPerWallet !== undefined ||
         input.mintStartAtMs !== undefined ||
         input.mintEndAtMs !== undefined ||
-        input.policySummary !== undefined
+        input.policySummary !== undefined ||
+        input.mintPhases !== undefined ||
+        input.metadataMode !== undefined ||
+        input.editionPool !== undefined ||
+        input.randomizeEditions !== undefined ||
+        input.blindReveal !== undefined
     );
 
     if (
@@ -2980,8 +3117,15 @@ export class NftKioskService {
       }
     }
 
+    const resolvedPhaseCollectionsByRef = await this.resolvePhaseRequiredCollections(
+      input.mintPolicy?.mintPhases ?? input.mintPhases,
+      vault.identityId
+    );
+
     const nextMintPolicy = buildMintPolicyFromInput({
       templateKind: coll.template_kind || coll.contract_manifest_json?.templateKind,
+      collectionName: coll.name,
+      defaultPriceSui: mistToSuiNumber(nextMintPriceMist),
       existing: existingPolicy,
       mintAccess: input.mintAccess,
       mintPaused: input.mintPaused,
@@ -2998,8 +3142,14 @@ export class NftKioskService {
         mintStartAtMs: input.mintStartAtMs,
         mintEndAtMs: input.mintEndAtMs,
         policySummary: input.policySummary,
+        mintPhases: input.mintPhases,
+        metadataMode: input.metadataMode,
+        editionPool: input.editionPool,
+        randomizeEditions: input.randomizeEditions,
+        blindReveal: input.blindReveal,
       },
       resolvedRequiredCollection,
+      resolvedPhaseCollectionsByRef,
     });
     const nextPaused = computeOnChainMintPaused(nextMintPolicy);
     const shouldUpdateManifest = Boolean(
@@ -3189,16 +3339,37 @@ export class NftKioskService {
     let alreadyMintedByUser = 0;
     let userOwnedNfts: PlatformNftRecord[] = [];
     let externalRequiredNftCount = 0;
+    const externalRequiredNftCountsByRef: Record<string, number> = {};
     let hasVerifiedSuiNsHandle = false;
+    let phaseMintedCounts: Record<string, number> = {};
+    let userMintedByPhase: Record<string, number> = {};
+
+    const hasPhases = Boolean(mintPolicy.mintPhases && mintPolicy.mintPhases.length > 0);
+    if (hasPhases) {
+      const phaseCounts = await countCollectionPhaseMintsFromDb(
+        coll.collection_id,
+        vault.identityId
+      ).catch(() => ({ byPhase: {}, userByPhase: {} }));
+      phaseMintedCounts = phaseCounts.byPhase;
+      userMintedByPhase = phaseCounts.userByPhase;
+    }
 
     if (!isCreator) {
       const needsMintCount = Boolean(mintPolicy.maxPerWallet && mintPolicy.maxPerWallet > 0);
+      const phaseHolderRefs = (mintPolicy.mintPhases || [])
+        .filter((p) => p.accessMode === 'policy_gated' && (p.requiredCollectionId || p.requiredCollectionRef))
+        .map((p) => p.requiredCollectionRef)
+        .filter((r): r is string => Boolean(r && r.includes('::')));
       const needsHolderGate = Boolean(
-        mintPolicy.accessMode === 'policy_gated' &&
-          (mintPolicy.requiredCollectionId || mintPolicy.requiredCollectionRef)
+        (mintPolicy.accessMode === 'policy_gated' &&
+          (mintPolicy.requiredCollectionId || mintPolicy.requiredCollectionRef)) ||
+          (mintPolicy.mintPhases || []).some(
+            (p) => p.accessMode === 'policy_gated' && (p.requiredCollectionId || p.requiredCollectionRef)
+          )
       );
       const needsSuiNs = Boolean(
-        mintPolicy.accessMode === 'policy_gated' && mintPolicy.requireSuiNsHandle
+        (mintPolicy.accessMode === 'policy_gated' && mintPolicy.requireSuiNsHandle) ||
+          (mintPolicy.mintPhases || []).some((p) => p.accessMode === 'policy_gated' && p.requireSuiNsHandle)
       );
 
       const [mintCountRes, ownedNftsRes, platformUsersRes] = await Promise.all([
@@ -3216,20 +3387,35 @@ export class NftKioskService {
       alreadyMintedByUser = mintCountRes;
       userOwnedNfts = ownedNftsRes;
 
-      if (
-        needsHolderGate &&
-        mintPolicy.requiredCollectionRef &&
-        mintPolicy.requiredCollectionRef.includes('::')
-      ) {
-        try {
-          const extObjs = await gasStationClient.listOwnedObjects({
-            owner: vault.identityId,
-            type: mintPolicy.requiredCollectionRef,
-          });
-          externalRequiredNftCount = Array.isArray(extObjs?.objects) ? extObjs.objects.length : 0;
-        } catch {
-          externalRequiredNftCount = 0;
-        }
+      const externalStructRefs = Array.from(
+        new Set([
+          ...(mintPolicy.requiredCollectionRef && mintPolicy.requiredCollectionRef.includes('::')
+            ? [mintPolicy.requiredCollectionRef]
+            : []),
+          ...phaseHolderRefs,
+        ])
+      );
+      if (needsHolderGate && externalStructRefs.length > 0) {
+        await Promise.all(
+          externalStructRefs.map(async (structRef) => {
+            try {
+              const extObjs = await gasStationClient.listOwnedObjects({
+                owner: vault.identityId,
+                type: structRef,
+              });
+              const count = Array.isArray(extObjs?.objects) ? extObjs.objects.length : 0;
+              externalRequiredNftCountsByRef[structRef.toLowerCase()] = count;
+              if (
+                mintPolicy.requiredCollectionRef &&
+                structRef.toLowerCase() === mintPolicy.requiredCollectionRef.toLowerCase()
+              ) {
+                externalRequiredNftCount = count;
+              }
+            } catch {
+              externalRequiredNftCountsByRef[structRef.toLowerCase()] = 0;
+            }
+          })
+        );
       }
 
       if (needsSuiNs) {
@@ -3259,7 +3445,11 @@ export class NftKioskService {
       alreadyMintedByUser,
       userOwnedNfts,
       externalRequiredNftCount,
+      externalRequiredNftCountsByRef,
       hasVerifiedSuiNsHandle,
+      phaseMintedCounts,
+      userMintedByPhase,
+      preferredPhaseId: input.phaseId,
     });
     if (!policyEval.allowed) {
       throw new Error(formatMintPolicyDenialError(coll.name, policyEval));
@@ -3269,7 +3459,7 @@ export class NftKioskService {
     const useAdminCapMint = isCreator || isPolicyGatedAuthorized;
     const hasDepositProceeds = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 7);
 
-    const mintPriceMist = BigInt(coll.mint_price_mist || '0');
+    const mintPriceMist = BigInt(policyEval.effectivePriceMist ?? coll.mint_price_mist ?? '0');
     const totalPaymentMist = !isCreator ? mintPriceMist * BigInt(qty) : 0n;
     const paymentRecipientAddress =
       isPolicyGatedAuthorized && !hasDepositProceeds ? coll.creator_identity_id : coll.collection_id;
@@ -3310,11 +3500,29 @@ export class NftKioskService {
       }
     }
 
-    const attrs = normalizeAttributesMap(input.attributes);
-    const attrKeys = Object.keys(attrs);
-    const attrValues = attrKeys.map((k) => attrs[k]!);
+    const isOfficialLocked = !isCreator && mintPolicy.metadataMode === 'official_locked';
+    const isBlindUnrevealed = Boolean(mintPolicy.blindReveal?.enabled && !mintPolicy.blindReveal.revealed);
+    const hasEditionPool = Boolean(mintPolicy.editionPool && mintPolicy.editionPool.length > 0);
+    const shouldUseEditionPool =
+      hasEditionPool &&
+      (isOfficialLocked || (!input.url && !input.imageUrl && !(input.customImageUrls?.length)));
+
+    let pickedPoolEditions: Array<{ index: number; entry: NftEditionManifestEntry }> = [];
+    let nextUsedEditionIndices: number[] | undefined;
+    if (shouldUseEditionPool && mintPolicy.editionPool) {
+      const poolSelection = selectEditionsFromPool({
+        editionPool: mintPolicy.editionPool,
+        usedIndices: mintPolicy.usedEditionIndices,
+        quantity: qty,
+        randomize: Boolean(mintPolicy.randomizeEditions),
+      });
+      pickedPoolEditions = poolSelection.picked;
+      nextUsedEditionIndices = poolSelection.nextUsedIndices;
+    }
+
+    const attrs = isOfficialLocked ? {} : normalizeAttributesMap(input.attributes);
     const baseName = (
-      input.name
+      !isOfficialLocked && input.name
         ? qty > 1
           ? input.name.replace(/\s*#\d+\s*$/, '')
           : input.name
@@ -3322,26 +3530,35 @@ export class NftKioskService {
           ? `${coll.name} #${coll.minted_count + 1}`
           : coll.name
     ).trim();
-    const desc = (input.description || coll.description || `${coll.name} collectible`).trim();
+    const desc = (
+      (!isOfficialLocked && input.description) ||
+      coll.description ||
+      `${coll.name} collectible`
+    ).trim();
     const projUrl = resolveDefaultNftProjectUrl(
-      input.website || input.projectUrl || coll.contract_manifest_json?.projectUrl || DEFAULT_NFT_WEBSITE_URL
+      (!isOfficialLocked && (input.website || input.projectUrl)) ||
+        coll.contract_manifest_json?.projectUrl ||
+        DEFAULT_NFT_WEBSITE_URL
     );
-    const tier = (input.tier || 'Standard').trim();
+    const tier = ((!isOfficialLocked && input.tier) || 'Standard').trim();
 
     const collArtSpec = (coll.contract_manifest_json?.artworkSpec || {}) as Partial<NftArtworkSpec>;
-    const inputCustomUrls = Array.isArray(input.customImageUrls)
-      ? input.customImageUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
-      : [];
+    const inputCustomUrls =
+      !isOfficialLocked && Array.isArray(input.customImageUrls)
+        ? input.customImageUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
+        : [];
     const collCustomUrls = Array.isArray(collArtSpec.customImageUrls)
       ? collArtSpec.customImageUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
       : [];
-    const explicitMintUrl = (input.url || input.imageUrl || '').trim();
-    const explicitDicebearStyle = normalizeDiceBearStyle(input.dicebearStyle);
+    const explicitMintUrl = isOfficialLocked ? '' : (input.url || input.imageUrl || '').trim();
+    const explicitDicebearStyle = isOfficialLocked ? null : normalizeDiceBearStyle(input.dicebearStyle);
     const hasExplicitEditionSeeds =
+      !isOfficialLocked &&
       Array.isArray(input.dicebearEditionSeeds) &&
       input.dicebearEditionSeeds.some((s) => Boolean(String(s || '').trim()));
     const userExplicitlyOverrodeArt = Boolean(
-      inputCustomUrls.length > 0 || explicitMintUrl || explicitDicebearStyle || hasExplicitEditionSeeds
+      !isOfficialLocked &&
+        (inputCustomUrls.length > 0 || explicitMintUrl || explicitDicebearStyle || hasExplicitEditionSeeds)
     );
     const effectiveCustomUrls =
       inputCustomUrls.length > 0 ? inputCustomUrls : !userExplicitlyOverrodeArt ? collCustomUrls : [];
@@ -3457,12 +3674,14 @@ export class NftKioskService {
 
     // Default to V7 IIdentityV2 Vault custody (`AddressOwner(vault.identityId)`) so every minted
     // NFT is natively owned by the user's shared IIdentityV2 object on Suiscan and protected by
-    // Groth16 ZK / Passkey custody. Kiosk locking remains opt-in (`lockInKiosk: true`).
+    // Groth16 ZK / Passkey custody. Kiosk locking remains opt-in (`lockInKiosk: true`), or enabled
+    // automatically for unrevealed Blind Reveal drops configured with `lock_in_kiosk_default = true`
+    // so creator batch reveal can mutate metadata on-chain across all holders atomically.
     const shouldLockInKiosk =
       moveCfg.transferable &&
       !recipientAddr &&
       !input.placeInKiosk &&
-      Boolean(input.lockInKiosk);
+      (Boolean(input.lockInKiosk) || (isBlindUnrevealed && Boolean(coll.lock_in_kiosk_default) && input.lockInKiosk !== false));
     const shouldPlaceInKiosk =
       moveCfg.transferable && !recipientAddr && !shouldLockInKiosk && Boolean(input.placeInKiosk);
     const kioskRes =
@@ -3549,18 +3768,100 @@ export class NftKioskService {
     }
 
     const preResolvedEditionUrls = await Promise.all(
-      Array.from({ length: qty }, (_, i) => resolveEditionImageUrl(i, coll.minted_count + i + 1))
+      Array.from({ length: qty }, (_, i) => {
+        const picked = pickedPoolEditions[i];
+        if (picked?.entry.imageUrl) return Promise.resolve(picked.entry.imageUrl);
+        return resolveEditionImageUrl(i, coll.minted_count + i + 1);
+      })
     );
 
-    const mintedNames: string[] = [];
-    const mintedImageUrls: string[] = [];
+    interface PreparedEditionMint {
+      edition: number;
+      onChainName: string;
+      onChainDesc: string;
+      onChainImageUrl: string;
+      onChainTier: string;
+      onChainAttrs: Record<string, string>;
+      attrKeys: string[];
+      attrValues: string[];
+      unrevealedTruth?: {
+        name: string;
+        description: string;
+        imageUrl: string;
+        tier: string;
+        attributes: Record<string, string>;
+        editionPoolIndex?: number;
+      };
+    }
+
+    const preparedEditions: PreparedEditionMint[] = [];
     for (let i = 0; i < qty; i += 1) {
       const editionNum = coll.minted_count + i + 1;
-      const itemName = qty === 1 ? baseName : `${baseName} #${editionNum}`;
-      const editionImgUrl = preResolvedEditionUrls[i]!;
-      const mediaMeta = detectNftMediaMeta(editionImgUrl, resolvedAnimated);
-      mintedNames.push(itemName);
-      mintedImageUrls.push(editionImgUrl);
+      const picked = pickedPoolEditions[i];
+      const trueName = picked?.entry.name
+        ? picked.entry.name
+        : qty === 1
+          ? baseName
+          : `${baseName} #${editionNum}`;
+      const trueDesc = picked?.entry.description || desc;
+      const trueImageUrl = picked?.entry.imageUrl || preResolvedEditionUrls[i]!;
+      const trueTier = picked?.entry.tier || tier;
+      const trueAttrs: Record<string, string> = picked?.entry.attributes
+        ? { ...picked.entry.attributes }
+        : { ...attrs };
+
+      if (isBlindUnrevealed && mintPolicy.blindReveal) {
+        const placeholderBase = (mintPolicy.blindReveal.placeholderName || `Mystery ${coll.name}`).trim();
+        const onChainName = `${placeholderBase} #${editionNum}`;
+        const onChainDesc =
+          mintPolicy.blindReveal.placeholderDescription ||
+          'Mystery drop edition — artwork and rarity traits will be revealed on-chain by the creator.';
+        const onChainImageUrl = mintPolicy.blindReveal.placeholderImageUrl;
+        const onChainTier = 'Unrevealed';
+        const onChainAttrs: Record<string, string> = { Status: 'Unrevealed' };
+        const attrKeys = Object.keys(onChainAttrs);
+        preparedEditions.push({
+          edition: editionNum,
+          onChainName,
+          onChainDesc,
+          onChainImageUrl,
+          onChainTier,
+          onChainAttrs,
+          attrKeys,
+          attrValues: attrKeys.map((k) => onChainAttrs[k]!),
+          unrevealedTruth: {
+            name: trueName,
+            description: trueDesc,
+            imageUrl: trueImageUrl,
+            tier: trueTier,
+            attributes: trueAttrs,
+            ...(picked ? { editionPoolIndex: picked.index } : {}),
+          },
+        });
+      } else {
+        const attrKeys = Object.keys(trueAttrs);
+        preparedEditions.push({
+          edition: editionNum,
+          onChainName: trueName,
+          onChainDesc: trueDesc,
+          onChainImageUrl: trueImageUrl,
+          onChainTier: trueTier,
+          onChainAttrs: trueAttrs,
+          attrKeys,
+          attrValues: attrKeys.map((k) => trueAttrs[k]!),
+        });
+      }
+    }
+
+    for (let i = 0; i < qty; i += 1) {
+      const ed = preparedEditions[i]!;
+      const itemName = ed.onChainName;
+      const itemDesc = ed.onChainDesc;
+      const editionImgUrl = ed.onChainImageUrl;
+      const itemTier = ed.onChainTier;
+      const itemAttrKeys = ed.attrKeys;
+      const itemAttrValues = ed.attrValues;
+      const mediaMeta = detectNftMediaMeta(editionImgUrl, isBlindUnrevealed ? false : resolvedAnimated);
 
       const urlArg = encodeMoveUrlArg(tx, editionImgUrl, moveCfg.schemaVersion);
       const websiteArgs = hasWebsiteField ? [encodeMoveUrlArg(tx, projUrl, moveCfg.schemaVersion)] : [];
@@ -3586,15 +3887,15 @@ export class NftKioskService {
               tx.object(coll.collection_id),
               tx.pure.address(recipientAddr || vault.identityId),
               tx.pure.string(itemName),
-              tx.pure.string(desc),
+              tx.pure.string(itemDesc),
               urlArg,
               ...websiteArgs,
-              tx.pure.string(tier),
+              tx.pure.string(itemTier),
               tx.pure.string(mediaMeta.mediaType),
               tx.pure.bool(mediaMeta.animated),
               tx.pure.string(mediaMeta.animationUrl),
-              tx.pure.vector('string', attrKeys),
-              tx.pure.vector('string', attrValues),
+              tx.pure.vector('string', itemAttrKeys),
+              tx.pure.vector('string', itemAttrValues),
               payCoin,
             ],
           });
@@ -3608,27 +3909,27 @@ export class NftKioskService {
                 tx.object(coll.admin_cap_id),
                 tx.pure.address(recipientAddr || vault.identityId),
                 tx.pure.string(itemName),
-                tx.pure.string(desc),
+                tx.pure.string(itemDesc),
                 urlArg,
                 ...websiteArgs,
-                tx.pure.string(tier),
+                tx.pure.string(itemTier),
                 tx.pure.string(mediaMeta.mediaType),
                 tx.pure.bool(mediaMeta.animated),
                 tx.pure.string(mediaMeta.animationUrl),
-                tx.pure.vector('string', attrKeys),
-                tx.pure.vector('string', attrValues),
+                tx.pure.vector('string', itemAttrKeys),
+                tx.pure.vector('string', itemAttrValues),
               ]
             : [
                 tx.object(coll.collection_id),
                 tx.object(coll.admin_cap_id),
                 tx.pure.address(recipientAddr || vault.identityId),
                 tx.pure.string(itemName),
-                tx.pure.string(desc),
+                tx.pure.string(itemDesc),
                 urlArg,
                 tx.pure.string(projUrl),
-                tx.pure.string(tier),
-                tx.pure.vector('string', attrKeys),
-                tx.pure.vector('string', attrValues),
+                tx.pure.string(itemTier),
+                tx.pure.vector('string', itemAttrKeys),
+                tx.pure.vector('string', itemAttrValues),
               ],
         });
         continue;
@@ -3644,15 +3945,15 @@ export class NftKioskService {
             tx.object(kioskRes!.kiosk.kiosk_cap_id),
             tx.object(coll.transfer_policy_id),
             tx.pure.string(itemName),
-            tx.pure.string(desc),
+            tx.pure.string(itemDesc),
             urlArg,
             ...websiteArgs,
-            tx.pure.string(tier),
+            tx.pure.string(itemTier),
             tx.pure.string(mediaMeta.mediaType),
             tx.pure.bool(mediaMeta.animated),
             tx.pure.string(mediaMeta.animationUrl),
-            tx.pure.vector('string', attrKeys),
-            tx.pure.vector('string', attrValues),
+            tx.pure.vector('string', itemAttrKeys),
+            tx.pure.vector('string', itemAttrValues),
           ],
         });
         continue;
@@ -3666,15 +3967,15 @@ export class NftKioskService {
             tx.object(coll.admin_cap_id),
             tx.pure.address(recipientAddr || vault.identityId),
             tx.pure.string(itemName),
-            tx.pure.string(desc),
+            tx.pure.string(itemDesc),
             urlArg,
             ...websiteArgs,
-            tx.pure.string(tier),
+            tx.pure.string(itemTier),
             tx.pure.string(mediaMeta.mediaType),
             tx.pure.bool(mediaMeta.animated),
             tx.pure.string(mediaMeta.animationUrl),
-            tx.pure.vector('string', attrKeys),
-            tx.pure.vector('string', attrValues),
+            tx.pure.vector('string', itemAttrKeys),
+            tx.pure.vector('string', itemAttrValues),
           ],
         });
         continue;
@@ -3703,15 +4004,15 @@ export class NftKioskService {
             tx.object(kioskRes!.kiosk.kiosk_cap_id),
             tx.object(coll.transfer_policy_id),
             tx.pure.string(itemName),
-            tx.pure.string(desc),
+            tx.pure.string(itemDesc),
             urlArg,
             ...websiteArgs,
-            tx.pure.string(tier),
+            tx.pure.string(itemTier),
             tx.pure.string(mediaMeta.mediaType),
             tx.pure.bool(mediaMeta.animated),
             tx.pure.string(mediaMeta.animationUrl),
-            tx.pure.vector('string', attrKeys),
-            tx.pure.vector('string', attrValues),
+            tx.pure.vector('string', itemAttrKeys),
+            tx.pure.vector('string', itemAttrValues),
             payCoin,
           ],
         });
@@ -3739,15 +4040,15 @@ export class NftKioskService {
             tx.object(coll.collection_id),
             tx.pure.address(recipientAddr || vault.identityId),
             tx.pure.string(itemName),
-            tx.pure.string(desc),
+            tx.pure.string(itemDesc),
             urlArg,
             ...websiteArgs,
-            tx.pure.string(tier),
+            tx.pure.string(itemTier),
             tx.pure.string(mediaMeta.mediaType),
             tx.pure.bool(mediaMeta.animated),
             tx.pure.string(mediaMeta.animationUrl),
-            tx.pure.vector('string', attrKeys),
-            tx.pure.vector('string', attrValues),
+            tx.pure.vector('string', itemAttrKeys),
+            tx.pure.vector('string', itemAttrValues),
             payCoin,
           ],
         });
@@ -3763,26 +4064,26 @@ export class NftKioskService {
                 tx.object(coll.collection_id),
                 tx.object(coll.admin_cap_id),
                 tx.pure.string(itemName),
-                tx.pure.string(desc),
+                tx.pure.string(itemDesc),
                 urlArg,
                 ...websiteArgs,
-                tx.pure.string(tier),
+                tx.pure.string(itemTier),
                 tx.pure.string(mediaMeta.mediaType),
                 tx.pure.bool(mediaMeta.animated),
                 tx.pure.string(mediaMeta.animationUrl),
-                tx.pure.vector('string', attrKeys),
-                tx.pure.vector('string', attrValues),
+                tx.pure.vector('string', itemAttrKeys),
+                tx.pure.vector('string', itemAttrValues),
               ]
             : [
                 tx.object(coll.collection_id),
                 tx.object(coll.admin_cap_id),
                 tx.pure.string(itemName),
-                tx.pure.string(desc),
+                tx.pure.string(itemDesc),
                 urlArg,
                 tx.pure.string(projUrl),
-                tx.pure.string(tier),
-                tx.pure.vector('string', attrKeys),
-                tx.pure.vector('string', attrValues),
+                tx.pure.string(itemTier),
+                tx.pure.vector('string', itemAttrKeys),
+                tx.pure.vector('string', itemAttrValues),
               ],
         });
       } else {
@@ -3800,26 +4101,26 @@ export class NftKioskService {
             ? [
                 tx.object(coll.collection_id),
                 tx.pure.string(itemName),
-                tx.pure.string(desc),
+                tx.pure.string(itemDesc),
                 urlArg,
                 ...websiteArgs,
-                tx.pure.string(tier),
+                tx.pure.string(itemTier),
                 tx.pure.string(mediaMeta.mediaType),
                 tx.pure.bool(mediaMeta.animated),
                 tx.pure.string(mediaMeta.animationUrl),
-                tx.pure.vector('string', attrKeys),
-                tx.pure.vector('string', attrValues),
+                tx.pure.vector('string', itemAttrKeys),
+                tx.pure.vector('string', itemAttrValues),
                 payCoin,
               ]
             : [
                 tx.object(coll.collection_id),
                 tx.pure.string(itemName),
-                tx.pure.string(desc),
+                tx.pure.string(itemDesc),
                 urlArg,
                 tx.pure.string(projUrl),
-                tx.pure.string(tier),
-                tx.pure.vector('string', attrKeys),
-                tx.pure.vector('string', attrValues),
+                tx.pure.string(itemTier),
+                tx.pure.vector('string', itemAttrKeys),
+                tx.pure.vector('string', itemAttrValues),
                 payCoin,
               ],
         });
@@ -3896,7 +4197,23 @@ export class NftKioskService {
     const savedNfts: PlatformNftRecord[] = [];
     for (let i = 0; i < createdNfts.length; i += 1) {
       const obj = createdNfts[i]!;
-      const edition = coll.minted_count + i + 1;
+      const ed = preparedEditions[i];
+      const edition = ed?.edition ?? coll.minted_count + i + 1;
+      const editionCustomState: Record<string, any> = {
+        ...initialCustomState,
+        ...(policyEval.activePhase
+          ? {
+              mintedPhaseId: policyEval.activePhase.id,
+              mintedPhaseName: policyEval.activePhase.name,
+            }
+          : {}),
+        ...(ed?.unrevealedTruth
+          ? {
+              blindUnrevealed: true,
+              _unrevealedTruth: ed.unrevealedTruth,
+            }
+          : {}),
+      };
       const saved = await upsertPlatformNftInDb({
         nftId: obj.objectId,
         collectionId: coll.collection_id,
@@ -3906,29 +4223,37 @@ export class NftKioskService {
         ownerGmail: recipientAddr ? null : vault.gmail,
         kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes?.kiosk.kiosk_id || null : null,
         custodyState,
-        name: mintedNames[i] || `${coll.name} #${edition}`,
-        description: desc,
-        imageUrl: mintedImageUrls[i] || (await resolveEditionImageUrl(i, edition)),
+        name: ed?.onChainName || `${coll.name} #${edition}`,
+        description: ed?.onChainDesc || desc,
+        imageUrl: ed?.onChainImageUrl || (await resolveEditionImageUrl(i, edition)),
         projectUrl: projUrl,
-        tier,
+        tier: ed?.onChainTier || tier,
         edition,
-        attributes: attrs,
+        attributes: ed?.onChainAttrs || attrs,
         accessories: [],
         metadataFrozen: !coll.mutable_metadata,
         templateKind: moveCfg.templateKind,
-        customState: initialCustomState,
+        customState: editionCustomState,
         lastTxDigest: execRes.digest,
       });
-      savedNfts.push(saved);
+      savedNfts.push(sanitizeNftForPublic(saved));
     }
+
+    const updatedPolicyWithPool: NftMintPolicy | null = nextUsedEditionIndices
+      ? {
+          ...mintPolicy,
+          usedEditionIndices: nextUsedEditionIndices,
+        }
+      : null;
 
     await updateNftCollectionInDb(coll.collection_id, {
       minted_count: coll.minted_count + createdNfts.length,
-      ...(needsDisplayV2Registration
+      ...(needsDisplayV2Registration || updatedPolicyWithPool
         ? {
             contract_manifest_json: {
               ...(coll.contract_manifest_json || {}),
-              displayV2Registered: true,
+              ...(needsDisplayV2Registration ? { displayV2Registered: true } : {}),
+              ...(updatedPolicyWithPool ? { mintPolicy: updatedPolicyWithPool } : {}),
             },
           }
         : {}),
@@ -3957,11 +4282,15 @@ export class NftKioskService {
           (shouldLockInKiosk || shouldPlaceInKiosk
             ? kioskRes?.kiosk.kiosk_id || vault.identityId
             : vault.identityId),
-        summary: `Minted ${savedNfts.length}x "${baseName}" (${custodyState === 'KIOSK_LOCKED' ? 'locked in Kiosk' : custodyState === 'KIOSK_PLACED' ? 'placed in Kiosk' : recipientLabel ? `sent to ${recipientLabel}` : 'in your iWallet vault'})`,
+        summary: `Minted ${savedNfts.length}x "${preparedEditions[0]?.onChainName || baseName}"${policyEval.activePhase ? ` [${policyEval.activePhase.name}]` : ''} (${custodyState === 'KIOSK_LOCKED' ? 'locked in Kiosk' : custodyState === 'KIOSK_PLACED' ? 'placed in Kiosk' : recipientLabel ? `sent to ${recipientLabel}` : 'in your iWallet vault'})`,
         metadata: {
           collectionId: coll.collection_id,
           nftIds: savedNfts.map((n) => n.nft_id),
           custodyState,
+          ...(policyEval.activePhase
+            ? { phaseId: policyEval.activePhase.id, phaseName: policyEval.activePhase.name }
+            : {}),
+          ...(isBlindUnrevealed ? { blindUnrevealed: true } : {}),
         },
       }),
       recordNftMarketplaceActivity({
@@ -3971,12 +4300,17 @@ export class NftKioskService {
         kioskId: shouldLockInKiosk || shouldPlaceInKiosk ? kioskRes?.kiosk.kiosk_id || null : null,
         actorIdentityId: vault.identityId,
         priceMist: totalPaymentMist > 0n ? totalPaymentMist.toString() : null,
-        summary: `Minted ${savedNfts.length}x ${baseName} in ${coll.name}`,
+        summary: `Minted ${savedNfts.length}x ${preparedEditions[0]?.onChainName || baseName} in ${coll.name}`,
         txDigest: execRes.digest,
         metadata: {
           quantity: savedNfts.length,
           mintMode: policyEval.mintMode,
           mintAccess: mintPolicy.accessMode,
+          ...(policyEval.activePhase
+            ? { phaseId: policyEval.activePhase.id, phaseName: policyEval.activePhase.name }
+            : {}),
+          unitPriceMist: mintPriceMist.toString(),
+          ...(isBlindUnrevealed ? { blindUnrevealed: true } : {}),
         },
       }),
     ]);
@@ -3984,11 +4318,22 @@ export class NftKioskService {
     const suiscanBase = getSuiscanBaseUrl();
     const collectionSuiscanUrl = buildSuiscanCollectionUrl(moveCfg.nftType);
     const firstNftId = savedNfts[0]?.nft_id || null;
+    const effectivePublicPolicy = toPublicMintPolicyView(updatedPolicyWithPool || mintPolicy);
     return {
       status: 'minted',
       mintMode: policyEval.mintMode,
       mintAccess: mintPolicy.accessMode,
-      mintPolicy: toPublicMintPolicyView(mintPolicy),
+      mintPolicy: effectivePublicPolicy,
+      ...(policyEval.activePhase
+        ? {
+            mintedPhase: {
+              id: policyEval.activePhase.id,
+              name: policyEval.activePhase.name,
+              priceSui: policyEval.activePhase.priceSui,
+            },
+          }
+        : {}),
+      blindUnrevealed: isBlindUnrevealed,
       publicMintPaidSui: mistToSuiNumber(totalPaymentMist),
       collection: {
         collectionId: coll.collection_id,
@@ -4021,9 +4366,131 @@ export class NftKioskService {
     };
   }
 
+  private async resolvePhaseRequiredCollections(
+    phases: NftMintPhaseInput[] | null | undefined,
+    creatorIdentityId: string
+  ): Promise<Record<string, { id: string; name: string }>> {
+    const out: Record<string, { id: string; name: string }> = {};
+    if (!Array.isArray(phases) || phases.length === 0) return out;
+    const refs = Array.from(
+      new Set(
+        phases
+          .map((p) => (typeof p?.requiredCollectionRef === 'string' ? p.requiredCollectionRef.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+    await Promise.all(
+      refs.map(async (ref) => {
+        if (ref.includes('::')) {
+          out[ref.toLowerCase()] = { id: '', name: ref.split('::').pop() || ref };
+          return;
+        }
+        const found = await getNftCollectionByIdOrName(ref, creatorIdentityId).catch(() => null);
+        if (found) {
+          out[ref.toLowerCase()] = { id: found.collection_id, name: found.name };
+        }
+      })
+    );
+    return out;
+  }
+
   /**
-   * 4. Inspect user's personal Kiosk (with live SUI profits), owned NFTs, and launched collections
-   * (with live on-chain royalty balances).
+   * Resolves an owned NFT from iWallet DB first; if not found (e.g. a third-party SuiFren,
+   * SuiNS domain, or TradePort NFT held directly in the user's `IIdentityV2` vault or personal
+   * Sui Kiosk), dynamically syncs it from Sui on-chain and caches a `platform_nfts` row so
+   * Kiosk listing, delisting, custody transitions, and transfers work on ANY Sui NFT.
+   */
+  private async resolveOwnedNftOrSyncExternal(
+    nftRef: string,
+    vault: { identityId: string; ownerAddress: string; gmail: string | null },
+    user: AuthUser
+  ): Promise<PlatformNftRecord | null> {
+    const existing = await getPlatformNftByIdOrName(nftRef, vault.identityId);
+    if (existing) return existing;
+
+    if (this.deps.executeTx && !this.deps.externalIndexerDeps) {
+      return null;
+    }
+
+    const kiosk = await getUserKioskFromDb(vault.identityId).catch(() => null);
+    const synced = await syncUserExternalOwnedNfts({
+      ownerIdentityId: vault.identityId,
+      ownerKioskId: kiosk?.kiosk_id || null,
+      deps: this.deps.externalIndexerDeps,
+    }).catch(() => []);
+
+    const cleanRef = nftRef.trim().toLowerCase();
+    const hit =
+      synced.find((n) => n.nftId.toLowerCase() === cleanRef) ||
+      synced.find((n) => n.name.toLowerCase() === cleanRef) ||
+      synced.find((n) => n.name.toLowerCase().includes(cleanRef));
+    if (!hit) return null;
+
+    const attrsMap: Record<string, string> = {};
+    for (const t of hit.traits) {
+      if (t.key && t.value) attrsMap[t.key] = t.value;
+    }
+
+    return upsertPlatformNftInDb({
+      nftId: hit.nftId,
+      collectionId: null,
+      nftType: hit.nftType,
+      ownerIdentityId: vault.identityId,
+      ownerAddress: vault.ownerAddress,
+      ownerGmail: vault.gmail || user.gmail || null,
+      kioskId: hit.kioskId,
+      custodyState: hit.custodyState,
+      name: hit.name,
+      description: hit.description,
+      imageUrl: hit.imageUrl || '',
+      projectUrl: hit.projectUrl || '',
+      tier: 'External',
+      edition: 0,
+      attributes: attrsMap,
+      accessories: [],
+      metadataFrozen: true,
+      templateKind: 'external',
+      customState: {
+        isExternal: true,
+        collectionTitle: hit.collectionTitle,
+        collectionSlug: hit.collectionSlug,
+      },
+      listedPriceMist: hit.listedPriceMist,
+      lastTxDigest: null,
+    });
+  }
+
+  /**
+   * 4b. Discover verified active external Sui Kiosk listings on the active `SUI_NETWORK`
+   * (with live dynamic-field verification & on-chain `TransferPolicy<T>` royalty/lock breakdown).
+   */
+  async discoverExternalListings(opts?: {
+    nftType?: string;
+    sellerKioskId?: string;
+    search?: string;
+    limit?: number;
+  }) {
+    const suiPriceUsd = await this.getSuiUsdPrice();
+    const res = await discoverVerifiedExternalKioskListings({
+      nftType: opts?.nftType,
+      sellerKioskId: opts?.sellerKioskId,
+      search: opts?.search,
+      limit: opts?.limit ?? 15,
+      suiPriceUsd,
+      deps: this.deps.externalIndexerDeps,
+    });
+    return {
+      network: res.network,
+      suiPriceUsd: res.suiPriceUsd,
+      listingsCount: res.listings.length,
+      autoSettleableCount: res.listings.filter((l) => l.autoSettleSupported).length,
+      listings: res.listings,
+    };
+  }
+
+  /**
+   * 4. Inspect user's personal Kiosk (with live SUI profits), owned NFTs (both iWallet-minted
+   * AND live-synced external Sui NFTs in vault or personal Kiosk), and launched collections.
    */
   async getPortfolio(user: AuthUser) {
     const vault = await this.resolveUserVault(user);
@@ -4034,7 +4501,21 @@ export class NftKioskService {
       this.getSuiUsdPrice(),
     ]);
 
-    const kioskProfitsMist = kiosk ? await this.readKioskProfitsMist(kiosk.kiosk_id) : 0n;
+    const shouldSyncExternal = !this.deps.executeTx || Boolean(this.deps.externalIndexerDeps);
+    const dbNftIdSet = new Set(nfts.map((n) => n.nft_id.toLowerCase()));
+    const [kioskProfitsMist, externalSynced] = await Promise.all([
+      kiosk ? this.readKioskProfitsMist(kiosk.kiosk_id) : Promise.resolve(0n),
+      shouldSyncExternal
+        ? syncUserExternalOwnedNfts({
+            ownerIdentityId: vault.identityId,
+            ownerKioskId: kiosk?.kiosk_id || null,
+            excludeNftIds: dbNftIdSet,
+            suiPriceUsd,
+            deps: this.deps.externalIndexerDeps,
+          }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
     const collectionsWithBalances = await Promise.all(
       collections.map(async (c) => {
         const royaltyMist = await this.readCollectionRoyaltyMist(c.collection_id);
@@ -4043,11 +4524,19 @@ export class NftKioskService {
         const maxSup = Number(c.max_supply || 0);
         const minted = Number(c.minted_count || 0);
         const soldOut = maxSup > 0 && minted >= maxSup;
+        const managedAdmin = policyUsesManagedAdminMint(policy);
         return {
           ...c,
           mintAccess: policy.accessMode,
           mintPolicy: publicPolicy,
-          publicMintOpen: policy.accessMode === 'community' && !policy.paused && !c.mint_paused && !soldOut,
+          metadataMode: publicPolicy.metadataMode,
+          blindReveal: publicPolicy.blindReveal || null,
+          phasesCount: publicPolicy.phases?.length || 0,
+          publicMintOpen:
+            policy.accessMode === 'community' &&
+            !policy.paused &&
+            (managedAdmin ? true : !c.mint_paused) &&
+            !soldOut,
           policyGatedOpen: policy.accessMode === 'policy_gated' && !policy.paused && !soldOut,
           mintPriceSui: mistToSuiNumber(c.mint_price_mist),
           royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
@@ -4059,17 +4548,68 @@ export class NftKioskService {
       })
     );
 
-    const enrichedNfts = nfts.map((n) => ({
-      ...n,
-      website: resolveDefaultNftProjectUrl(n.project_url),
-      suiscanUrl: `${getSuiscanBaseUrl()}/object/${n.nft_id}`,
-      collectionSuiscanUrl: buildSuiscanCollectionUrl(n.nft_type),
-      listedPriceSui: n.listed_price_mist ? mistToSuiNumber(n.listed_price_mist) : null,
-      listedPriceUsd:
-        n.listed_price_mist && suiPriceUsd > 0
-          ? Number((mistToSuiNumber(n.listed_price_mist) * suiPriceUsd).toFixed(2))
-          : null,
-    }));
+    const enrichedDbNfts = nfts.map((rawNft) => {
+      const n = sanitizeNftForPublic(rawNft);
+      return {
+        ...n,
+        isExternal: !n.collection_id || Boolean(n.custom_state_json?.isExternal),
+        website: resolveDefaultNftProjectUrl(n.project_url),
+        suiscanUrl: `${getSuiscanBaseUrl()}/object/${n.nft_id}`,
+        collectionSuiscanUrl: buildSuiscanCollectionUrl(n.nft_type),
+        listedPriceSui: n.listed_price_mist ? mistToSuiNumber(n.listed_price_mist) : null,
+        listedPriceUsd:
+          n.listed_price_mist && suiPriceUsd > 0
+            ? Number((mistToSuiNumber(n.listed_price_mist) * suiPriceUsd).toFixed(2))
+            : null,
+      };
+    });
+
+    const enrichedExternalNfts = externalSynced.map((ext) => {
+      const attrs: Record<string, string> = {};
+      for (const t of ext.traits) {
+        if (t.key && t.value) attrs[t.key] = t.value;
+      }
+      return {
+        nft_id: ext.nftId,
+        collection_id: null,
+        nft_type: ext.nftType,
+        owner_identity_id: vault.identityId,
+        owner_address: vault.ownerAddress,
+        owner_gmail: vault.gmail,
+        kiosk_id: ext.kioskId,
+        custody_state: ext.custodyState,
+        name: ext.name,
+        description: ext.description,
+        image_url: ext.imageUrl || '',
+        project_url: ext.projectUrl || '',
+        tier: ext.collectionTitle,
+        edition: 0,
+        attributes_json: attrs,
+        accessories_json: [] as NftAccessoryMeta[],
+        metadata_frozen: true,
+        template_kind: 'external',
+        custom_state_json: {
+          isExternal: true,
+          collectionTitle: ext.collectionTitle,
+          collectionSlug: ext.collectionSlug,
+        },
+        listed_price_mist: ext.listedPriceMist,
+        purchase_cap_id: null,
+        reserved_buyer_address: null,
+        last_tx_digest: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        isExternal: true,
+        collectionTitle: ext.collectionTitle,
+        website: ext.projectUrl || '',
+        suiscanUrl: ext.suiscanUrl,
+        collectionSuiscanUrl: buildSuiscanCollectionUrl(ext.nftType),
+        listedPriceSui: ext.listedPriceSui,
+        listedPriceUsd: ext.listedPriceUsd,
+      };
+    });
+
+    const enrichedNfts = [...enrichedDbNfts, ...enrichedExternalNfts];
 
     return {
       identityId: vault.identityId,
@@ -4088,6 +4628,7 @@ export class NftKioskService {
         : null,
       counts: {
         totalNfts: enrichedNfts.length,
+        external: enrichedNfts.filter((n) => n.isExternal).length,
         locked: enrichedNfts.filter((n) => n.custody_state === 'KIOSK_LOCKED').length,
         placed: enrichedNfts.filter((n) => n.custody_state === 'KIOSK_PLACED').length,
         listed: enrichedNfts.filter(
@@ -4102,7 +4643,8 @@ export class NftKioskService {
   }
 
   /**
-   * 5. Browse active platform Kiosk listings, launched collections, and recent activity.
+   * 5. Browse active platform Kiosk listings, launched collections (with real-time TradePort-grade
+   * floor, volume, holders, listed %, supply progress, active phase, and viewer eligibility), and recent activity.
    */
   async browseMarketplace(
     opts?: { collectionRef?: string; search?: string; limit?: number },
@@ -4114,7 +4656,16 @@ export class NftKioskService {
       collectionId = found?.collection_id;
     }
 
-    const [listings, allCollections, activity, suiPriceUsd, platformUsers, viewerVault] = await Promise.all([
+    const [
+      listings,
+      allCollections,
+      activity,
+      suiPriceUsd,
+      platformUsers,
+      viewerVault,
+      analyticsNfts,
+      analyticsActivity,
+    ] = await Promise.all([
       listMarketplaceListingsFromDb({
         collectionId,
         search: opts?.search,
@@ -4125,11 +4676,80 @@ export class NftKioskService {
       this.getSuiUsdPrice(),
       listOnChainPlatformUsers().catch(() => []),
       viewerUser ? this.resolveUserVault(viewerUser).catch(() => null) : Promise.resolve(null),
+      listPlatformNftsForAnalyticsFromDb(1500).catch(() => []),
+      listNftActivityForAnalyticsFromDb(1500).catch(() => []),
     ]);
 
     const viewerOwnedNfts = viewerVault
       ? await listUserNftsFromDb(viewerVault.identityId, { limit: 100 }).catch(() => [] as PlatformNftRecord[])
       : [];
+
+    // Aggregate per-collection analytics in O(N) with zero N+1 DB calls
+    const holdersByColl = new Map<string, Set<string>>();
+    const listedCountByColl = new Map<string, number>();
+    const floorMistByColl = new Map<string, bigint>();
+    for (const row of analyticsNfts) {
+      const cid = String(row.collection_id || '').trim().toLowerCase();
+      if (!cid) continue;
+      let holders = holdersByColl.get(cid);
+      if (!holders) {
+        holders = new Set<string>();
+        holdersByColl.set(cid, holders);
+      }
+      if (row.owner_identity_id) holders.add(row.owner_identity_id.toLowerCase());
+      if (row.custody_state === 'LISTED' || row.custody_state === 'EXCLUSIVE_LISTED') {
+        listedCountByColl.set(cid, (listedCountByColl.get(cid) || 0) + 1);
+        try {
+          const p = BigInt(row.listed_price_mist || '0');
+          if (p > 0n) {
+            const prev = floorMistByColl.get(cid);
+            if (prev === undefined || p < prev) floorMistByColl.set(cid, p);
+          }
+        } catch {
+          // ignore invalid price
+        }
+      }
+    }
+
+    const volumeMistByColl = new Map<string, bigint>();
+    const salesCountByColl = new Map<string, number>();
+    const phaseCountsByColl = new Map<string, Record<string, number>>();
+    const viewerPhaseCountsByColl = new Map<string, Record<string, number>>();
+    const viewerIdLower = viewerVault?.identityId.toLowerCase() || '';
+    for (const ev of analyticsActivity) {
+      const cid = String(ev.collection_id || '').trim().toLowerCase();
+      if (!cid) continue;
+      if (ev.event_kind === 'PURCHASE' || ev.event_kind === 'SALE') {
+        salesCountByColl.set(cid, (salesCountByColl.get(cid) || 0) + 1);
+        try {
+          const p = BigInt(ev.price_mist || '0');
+          if (p > 0n) volumeMistByColl.set(cid, (volumeMistByColl.get(cid) || 0n) + p);
+        } catch {
+          // ignore
+        }
+      } else if (ev.event_kind === 'MINT') {
+        try {
+          const p = BigInt(ev.price_mist || '0');
+          if (p > 0n) volumeMistByColl.set(cid, (volumeMistByColl.get(cid) || 0n) + p);
+        } catch {
+          // ignore
+        }
+        const phaseId =
+          typeof ev.metadata_json?.phaseId === 'string' ? ev.metadata_json.phaseId.trim() : '';
+        if (phaseId) {
+          const qtyRaw = Number(ev.metadata_json?.quantity);
+          const q = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.floor(qtyRaw) : 1;
+          const byPhase = phaseCountsByColl.get(cid) || {};
+          byPhase[phaseId] = (byPhase[phaseId] || 0) + q;
+          phaseCountsByColl.set(cid, byPhase);
+          if (viewerIdLower && String(ev.actor_identity_id || '').toLowerCase() === viewerIdLower) {
+            const uByPhase = viewerPhaseCountsByColl.get(cid) || {};
+            uByPhase[phaseId] = (uByPhase[phaseId] || 0) + q;
+            viewerPhaseCountsByColl.set(cid, uByPhase);
+          }
+        }
+      }
+    }
 
     const userHandleByIdentity = new Map<string, { handle: string; domain: string }>();
     for (const u of platformUsers) {
@@ -4157,6 +4777,7 @@ export class NftKioskService {
     const enrichedCollections = (
       await Promise.all(
         candidateCollections.map(async (c) => {
+          const cidLower = c.collection_id.toLowerCase();
           const moveCfg = resolveCollectionMoveConfig(c);
           const policy = resolveCollectionMintPolicy(c);
           const publicPolicy = toPublicMintPolicyView(policy);
@@ -4179,12 +4800,22 @@ export class NftKioskService {
           const minted = Number(c.minted_count || 0);
           const remainingSupply = maxSup > 0 ? Math.max(0, maxSup - minted) : null;
           const soldOut = maxSup > 0 && minted >= maxSup;
+          const mintProgressPct =
+            maxSup > 0 ? Math.min(100, Number(((minted / maxSup) * 100).toFixed(1))) : 0;
           const mintPriceSui = mistToSuiNumber(c.mint_price_mist);
+          const managedAdmin = policyUsesManagedAdminMint(policy);
           const publicMintOpen =
-            policy.accessMode === 'community' && !policy.paused && !c.mint_paused && !soldOut;
+            policy.accessMode === 'community' &&
+            !policy.paused &&
+            (managedAdmin ? true : !c.mint_paused) &&
+            !soldOut;
           const policyGatedOpen =
             policy.accessMode === 'policy_gated' && !policy.paused && !soldOut;
 
+          const phaseMintedCounts = phaseCountsByColl.get(cidLower) || {};
+          const userMintedByPhase = viewerPhaseCountsByColl.get(cidLower) || {};
+
+          let evalForSchedule: ReturnType<typeof evaluateMintPolicy> | null = null;
           let viewerEligibility:
             | {
                 isCreator: boolean;
@@ -4192,17 +4823,44 @@ export class NftKioskService {
                 canMintWithCode: boolean;
                 needsInviteCode: boolean;
                 reasons: string[];
+                activePhaseId?: string;
+                activePhaseName?: string;
+                activePhasePriceSui?: number;
+                remainingForUser?: number;
               }
             | undefined;
 
           if (viewerVault && !soldOut) {
             if (isViewerCreator) {
+              evalForSchedule = policy.mintPhases?.length
+                ? evaluateMintPolicy({
+                    collection: c,
+                    policy,
+                    isCreator: true,
+                    quantity: 1,
+                    minterIdentityId: viewerVault.identityId,
+                    minterOwnerAddress: viewerVault.ownerAddress,
+                    minterAgentName: viewerVault.agentName,
+                    minterGmail: viewerVault.gmail,
+                    minterSub: viewerUser?.sub,
+                    minterSuiBalanceMist: viewerVault.suiBalanceMist,
+                    phaseMintedCounts,
+                    userMintedByPhase,
+                  })
+                : null;
               viewerEligibility = {
                 isCreator: true,
                 canMintNow: true,
                 canMintWithCode: true,
                 needsInviteCode: false,
                 reasons: [],
+                ...(evalForSchedule?.activePhase
+                  ? {
+                      activePhaseId: evalForSchedule.activePhase.id,
+                      activePhaseName: evalForSchedule.activePhase.name,
+                      activePhasePriceSui: evalForSchedule.activePhase.priceSui,
+                    }
+                  : {}),
               };
             } else {
               const alreadyMinted =
@@ -4211,7 +4869,7 @@ export class NftKioskService {
                       () => 0
                     )
                   : 0;
-              const evalRes = evaluateMintPolicy({
+              evalForSchedule = evaluateMintPolicy({
                 collection: c,
                 policy,
                 isCreator: false,
@@ -4226,20 +4884,62 @@ export class NftKioskService {
                 alreadyMintedByUser: alreadyMinted,
                 userOwnedNfts: viewerOwnedNfts,
                 hasVerifiedSuiNsHandle: viewerHasVerifiedSuiNs,
+                phaseMintedCounts,
+                userMintedByPhase,
               });
-              const nonCodeReasons = evalRes.reasons.filter(
+              const nonCodeReasons = evalForSchedule.reasons.filter(
                 (r) => !/invite\s*\/\s*claim code/i.test(r)
               );
               viewerEligibility = {
                 isCreator: false,
-                canMintNow: evalRes.allowed,
+                canMintNow: evalForSchedule.allowed,
                 canMintWithCode:
-                  evalRes.allowed || (Boolean(evalRes.needsInviteCode) && nonCodeReasons.length === 0),
-                needsInviteCode: Boolean(evalRes.needsInviteCode),
-                reasons: evalRes.reasons,
+                  evalForSchedule.allowed ||
+                  (Boolean(evalForSchedule.needsInviteCode) && nonCodeReasons.length === 0),
+                needsInviteCode: Boolean(evalForSchedule.needsInviteCode),
+                reasons: evalForSchedule.reasons,
+                ...(evalForSchedule.activePhase
+                  ? {
+                      activePhaseId: evalForSchedule.activePhase.id,
+                      activePhaseName: evalForSchedule.activePhase.name,
+                      activePhasePriceSui: evalForSchedule.activePhase.priceSui,
+                      remainingForUser: evalForSchedule.activePhase.remainingForUser,
+                    }
+                  : {}),
               };
             }
+          } else if (policy.mintPhases?.length) {
+            evalForSchedule = evaluateMintPolicy({
+              collection: c,
+              policy,
+              isCreator: false,
+              quantity: 1,
+              minterIdentityId: '0x0',
+              minterSuiBalanceMist: 0n,
+              phaseMintedCounts,
+              userMintedByPhase: {},
+            });
           }
+
+          const floorMist = floorMistByColl.get(cidLower) ?? null;
+          const floorPriceSui = floorMist !== null ? mistToSuiNumber(floorMist) : null;
+          const floorPriceUsd =
+            floorPriceSui !== null && suiPriceUsd > 0
+              ? Number((floorPriceSui * suiPriceUsd).toFixed(2))
+              : null;
+          const listedCount = listedCountByColl.get(cidLower) || 0;
+          const listedPct =
+            minted > 0 ? Math.min(100, Number(((listedCount / minted) * 100).toFixed(1))) : 0;
+          const uniqueHolders = holdersByColl.get(cidLower)?.size || 0;
+          const totalVolumeMist = volumeMistByColl.get(cidLower) || 0n;
+          const totalVolumeSui = mistToSuiNumber(totalVolumeMist);
+          const salesCount = salesCountByColl.get(cidLower) || 0;
+
+          const activePhase = evalForSchedule?.activePhase || null;
+          const effectiveDisplayPriceSui =
+            activePhase && activePhase.scheduleState === 'live'
+              ? activePhase.priceSui
+              : mintPriceSui;
 
           return {
             ...c,
@@ -4250,13 +4950,29 @@ export class NftKioskService {
             isLegacyV20: moveCfg.schemaVersion === '2.0',
             creatorHandle: creatorInfo?.handle || null,
             creatorDomain: creatorInfo?.domain || null,
-            mintPriceSui,
-            mintPriceUsd: suiPriceUsd > 0 ? Number((mintPriceSui * suiPriceUsd).toFixed(2)) : 0,
+            mintPriceSui: effectiveDisplayPriceSui,
+            baseMintPriceSui: mintPriceSui,
+            mintPriceUsd:
+              suiPriceUsd > 0 ? Number((effectiveDisplayPriceSui * suiPriceUsd).toFixed(2)) : 0,
             royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
             remainingSupply,
             soldOut,
+            mintProgressPct,
+            floorPriceSui,
+            floorPriceUsd,
+            listedCount,
+            listedPct,
+            uniqueHolders,
+            totalVolumeSui,
+            salesCount,
             mintAccess: policy.accessMode,
             mintPolicy: publicPolicy,
+            metadataMode: publicPolicy.metadataMode,
+            blindReveal: publicPolicy.blindReveal || null,
+            activePhase,
+            phases: evalForSchedule?.phases || undefined,
+            nextPhaseStartsAtMs: evalForSchedule?.nextPhaseStartsAtMs,
+            nextPhaseName: evalForSchedule?.nextPhaseName,
             isPrivate: policy.accessMode === 'private',
             publicMintOpen,
             policyGatedOpen,
@@ -4284,7 +5000,8 @@ export class NftKioskService {
         );
       });
 
-    const enrichedListings = listings.map((n) => {
+    const enrichedPlatformListings = listings.map((rawN) => {
+      const n = sanitizeNftForPublic(rawN);
       const c = n.collection_id ? collMap.get(n.collection_id.toLowerCase()) : null;
       const priceMist = BigInt(n.listed_price_mist || '0');
       const royaltyBps = c?.royalty_bps ?? 0;
@@ -4292,7 +5009,7 @@ export class NftKioskService {
       const totalMist = priceMist + royaltyMist;
       return {
         ...n,
-        collectionName: c?.name || 'Sui NFT',
+        collectionName: c?.name || String(n.custom_state_json?.collectionTitle || 'Sui NFT'),
         collectionSymbol: c?.symbol || 'NFT',
         royaltyBps,
         royaltyPct: Number((royaltyBps / 100).toFixed(2)),
@@ -4301,18 +5018,710 @@ export class NftKioskService {
         royaltySui: mistToSuiNumber(royaltyMist),
         totalCostSui: mistToSuiNumber(totalMist),
         priceUsd: suiPriceUsd > 0 ? Number((mistToSuiNumber(priceMist) * suiPriceUsd).toFixed(2)) : 0,
+        isExternal: !n.collection_id,
+        sellerKioskId: n.kiosk_id || undefined,
+        autoSettleSupported: true,
       };
     });
+
+    // Merge verified live external Sui Kiosk listings on active SUI_NETWORK (excluding platform duplicates)
+    const shouldIncludeExternal =
+      !collectionId && (!this.deps.executeTx || Boolean(this.deps.externalIndexerDeps));
+    const platformNftIds = new Set(enrichedPlatformListings.map((l) => l.nft_id.toLowerCase()));
+    const externalMarketRes = shouldIncludeExternal
+      ? await discoverVerifiedExternalKioskListings({
+          search: opts?.search,
+          limit: 12,
+          excludeNftIds: platformNftIds,
+          suiPriceUsd,
+          deps: this.deps.externalIndexerDeps,
+        }).catch(() => ({ listings: [] as any[] }))
+      : { listings: [] as any[] };
+
+    const enrichedExternalListings = externalMarketRes.listings.map((ext) => ({
+      nft_id: ext.nftId,
+      collection_id: null,
+      nft_type: ext.nftType,
+      owner_identity_id: ext.sellerKioskId,
+      owner_address: ext.sellerKioskId,
+      owner_gmail: null,
+      kiosk_id: ext.sellerKioskId,
+      custody_state: 'LISTED' as const,
+      name: ext.name,
+      description: ext.description,
+      image_url: ext.imageUrl || '',
+      project_url: ext.projectUrl || '',
+      tier: ext.collectionTitle,
+      edition: 0,
+      attributes_json: Object.fromEntries(ext.traits.map((t: any) => [t.key, t.value])),
+      accessories_json: [] as NftAccessoryMeta[],
+      metadata_frozen: true,
+      template_kind: 'external',
+      listed_price_mist: ext.priceMist,
+      purchase_cap_id: null,
+      reserved_buyer_address: null,
+      last_tx_digest: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      collectionName: ext.collectionTitle,
+      collectionSymbol: ext.collectionSlug.toUpperCase().slice(0, 8),
+      royaltyBps: ext.royaltyBps,
+      royaltyPct: ext.royaltyPct,
+      lockEnforced: ext.requiresKioskLock,
+      priceSui: ext.priceSui,
+      royaltySui: ext.royaltySui,
+      totalCostSui: ext.totalCostSui,
+      priceUsd: ext.priceUsd,
+      isExternal: true,
+      sellerKioskId: ext.sellerKioskId,
+      transferPolicyId: ext.transferPolicyId,
+      autoSettleSupported: ext.autoSettleSupported,
+      unsupportedRules: ext.unsupportedRules,
+      source: ext.source,
+      network: ext.network,
+      suiscanObjectUrl: ext.suiscanObjectUrl,
+    }));
+
+    const enrichedListings = [...enrichedPlatformListings, ...enrichedExternalListings];
 
     return {
       suiPriceUsd,
       listingsCount: enrichedListings.length,
+      platformListingsCount: enrichedPlatformListings.length,
+      externalListingsCount: enrichedExternalListings.length,
       collectionsCount: enrichedCollections.length,
       openCollectionsCount: enrichedCollections.filter((c) => c.publicMintOpen).length,
       policyGatedCollectionsCount: enrichedCollections.filter((c) => c.policyGatedOpen).length,
       listings: enrichedListings,
       collections: enrichedCollections,
       recentActivity: activity,
+    };
+  }
+
+  /**
+   * 5b. Detailed TradePort-style Drop & Collection Analytics (`GET /api/nft-studio/collections/:id`,
+   * `check_mint_eligibility`, and inline `iwallet:NftDropCard` A2UI surface).
+   */
+  async getCollectionDetail(
+    collectionRef: string,
+    viewerUser?: AuthUser | null,
+    opts?: { quantity?: number; inviteCode?: string; includeItemsLimit?: number }
+  ) {
+    const cleanRef = String(collectionRef || '').trim();
+    if (!cleanRef) {
+      throw new Error('collectionRef is required.');
+    }
+    const viewerVault = viewerUser
+      ? await this.resolveUserVault(viewerUser).catch(() => null)
+      : null;
+    const coll = await getNftCollectionByIdOrName(cleanRef, viewerVault?.identityId);
+    if (!coll) {
+      throw new Error(`NFT collection "${cleanRef}" was not found.`);
+    }
+
+    const moveCfg = resolveCollectionMoveConfig(coll);
+    const policy = resolveCollectionMintPolicy(coll);
+    const publicPolicy = toPublicMintPolicyView(policy);
+    const isCreator = Boolean(
+      viewerVault &&
+        (coll.creator_identity_id.toLowerCase() === viewerVault.identityId.toLowerCase() ||
+          coll.creator_address.toLowerCase() === viewerVault.ownerAddress.toLowerCase())
+    );
+
+    const [
+      collectionNftsRaw,
+      recentActivity,
+      phaseCounts,
+      suiPriceUsd,
+      platformUsers,
+      viewerOwnedNfts,
+      alreadyMintedByUser,
+    ] = await Promise.all([
+      listCollectionNftsFromDb(coll.collection_id, { limit: 500 }),
+      listCollectionActivityFromDb(coll.collection_id, 60),
+      countCollectionPhaseMintsFromDb(coll.collection_id, viewerVault?.identityId),
+      this.getSuiUsdPrice(),
+      listOnChainPlatformUsers().catch(() => []),
+      viewerVault
+        ? listUserNftsFromDb(viewerVault.identityId, { limit: 100 }).catch(() => [] as PlatformNftRecord[])
+        : Promise.resolve([] as PlatformNftRecord[]),
+      viewerVault && !isCreator
+        ? countUserMintsForCollectionFromDb(viewerVault.identityId, coll.collection_id).catch(() => 0)
+        : Promise.resolve(0),
+    ]);
+
+    const userHandleByIdentity = new Map<string, { handle: string; domain: string }>();
+    for (const u of platformUsers) {
+      if (u.identityId) {
+        userHandleByIdentity.set(u.identityId.toLowerCase(), { handle: u.handle, domain: u.domain });
+      }
+    }
+    const creatorInfo =
+      userHandleByIdentity.get(coll.creator_identity_id.toLowerCase()) ||
+      userHandleByIdentity.get(coll.creator_address.toLowerCase()) ||
+      null;
+    const hasVerifiedSuiNsHandle = Boolean(
+      viewerVault &&
+        (userHandleByIdentity.has(viewerVault.identityId.toLowerCase()) ||
+          platformUsers.some(
+            (u) =>
+              String(u.handle || '').toLowerCase().replace(/^@/, '') ===
+              viewerVault.agentName.toLowerCase().replace(/^@/, '')
+          ))
+    );
+
+    // Compute live analytics
+    const holdersSet = new Set<string>();
+    let listedCount = 0;
+    let floorMist: bigint | null = null;
+    let unrevealedCount = 0;
+    for (const nft of collectionNftsRaw) {
+      if (nft.owner_identity_id) holdersSet.add(nft.owner_identity_id.toLowerCase());
+      if (nft.custom_state_json?.blindUnrevealed === true) unrevealedCount += 1;
+      if (nft.custody_state === 'LISTED' || nft.custody_state === 'EXCLUSIVE_LISTED') {
+        listedCount += 1;
+        try {
+          const p = BigInt(nft.listed_price_mist || '0');
+          if (p > 0n && (floorMist === null || p < floorMist)) floorMist = p;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    let totalVolumeMist = 0n;
+    let salesCount = 0;
+    for (const act of recentActivity) {
+      if (act.event_kind === 'PURCHASE' || act.event_kind === 'SALE') {
+        salesCount += 1;
+        try {
+          const p = BigInt(act.price_mist || '0');
+          if (p > 0n) totalVolumeMist += p;
+        } catch {
+          // ignore
+        }
+      } else if (act.event_kind === 'MINT') {
+        try {
+          const p = BigInt(act.price_mist || '0');
+          if (p > 0n) totalVolumeMist += p;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const maxSup = Number(coll.max_supply || 0);
+    const minted = Number(coll.minted_count || 0);
+    const remainingSupply = maxSup > 0 ? Math.max(0, maxSup - minted) : null;
+    const soldOut = maxSup > 0 && minted >= maxSup;
+    const mintProgressPct =
+      maxSup > 0 ? Math.min(100, Number(((minted / maxSup) * 100).toFixed(1))) : 0;
+    const floorPriceSui = floorMist !== null ? mistToSuiNumber(floorMist) : null;
+    const floorPriceUsd =
+      floorPriceSui !== null && suiPriceUsd > 0
+        ? Number((floorPriceSui * suiPriceUsd).toFixed(2))
+        : null;
+    const listedPct =
+      minted > 0 ? Math.min(100, Number(((listedCount / minted) * 100).toFixed(1))) : 0;
+    const totalVolumeSui = mistToSuiNumber(totalVolumeMist);
+
+    const qty = Math.max(1, Math.min(MAX_BATCH_MINT, Math.floor(Number(opts?.quantity ?? 1))));
+    const eligibilityEval = evaluateMintPolicy({
+      collection: coll,
+      policy,
+      isCreator,
+      quantity: qty,
+      minterIdentityId: viewerVault?.identityId || '0x0',
+      minterOwnerAddress: viewerVault?.ownerAddress,
+      minterAgentName: viewerVault?.agentName,
+      minterGmail: viewerVault?.gmail,
+      minterSub: viewerUser?.sub,
+      minterSuiBalanceMist: viewerVault?.suiBalanceMist ?? 0n,
+      providedInviteCode: opts?.inviteCode,
+      alreadyMintedByUser,
+      userOwnedNfts: viewerOwnedNfts,
+      hasVerifiedSuiNsHandle,
+      phaseMintedCounts: phaseCounts.byPhase,
+      userMintedByPhase: phaseCounts.userByPhase,
+    });
+
+    const nonCodeReasons = eligibilityEval.reasons.filter(
+      (r) => !/invite\s*\/\s*claim code/i.test(r)
+    );
+    const baseMintPriceSui = mistToSuiNumber(coll.mint_price_mist);
+    const effectivePriceSui =
+      eligibilityEval.activePhase && eligibilityEval.activePhase.scheduleState === 'live'
+        ? eligibilityEval.activePhase.priceSui
+        : eligibilityEval.effectivePriceSui ?? baseMintPriceSui;
+
+    const sanitizedNfts = collectionNftsRaw
+      .slice(0, Math.max(1, Math.min(200, opts?.includeItemsLimit ?? 60)))
+      .map((raw) => {
+        const n = sanitizeNftForPublic(raw);
+        return {
+          ...n,
+          listedPriceSui: n.listed_price_mist ? mistToSuiNumber(n.listed_price_mist) : null,
+          suiscanUrl: `${getSuiscanBaseUrl()}/object/${n.nft_id}`,
+        };
+      });
+
+    const traitDistribution = computeTraitDistribution(collectionNftsRaw);
+    const managedAdmin = policyUsesManagedAdminMint(policy);
+    const publicMintOpen =
+      policy.accessMode === 'community' &&
+      !policy.paused &&
+      (managedAdmin ? true : !coll.mint_paused) &&
+      !soldOut;
+
+    return {
+      suiPriceUsd,
+      collection: {
+        ...coll,
+        templateKind: moveCfg.templateKind,
+        transferable: moveCfg.transferable,
+        deploymentMode: moveCfg.deploymentMode,
+        schemaVersion: moveCfg.schemaVersion,
+        creatorHandle: creatorInfo?.handle || null,
+        creatorDomain: creatorInfo?.domain || null,
+        mintPriceSui: effectivePriceSui,
+        baseMintPriceSui,
+        mintPriceUsd: suiPriceUsd > 0 ? Number((effectivePriceSui * suiPriceUsd).toFixed(2)) : 0,
+        royaltyPct: Number((coll.royalty_bps / 100).toFixed(2)),
+        remainingSupply,
+        soldOut,
+        mintProgressPct,
+        mintAccess: policy.accessMode,
+        mintPolicy: publicPolicy,
+        metadataMode: publicPolicy.metadataMode,
+        blindReveal: publicPolicy.blindReveal || null,
+        unrevealedCount,
+        publicMintOpen,
+        policyGatedOpen: policy.accessMode === 'policy_gated' && !policy.paused && !soldOut,
+        website: resolveDefaultNftProjectUrl(coll.contract_manifest_json?.projectUrl),
+        collectionSuiscanUrl: buildSuiscanCollectionUrl(moveCfg.nftType),
+      },
+      analytics: {
+        floorPriceSui,
+        floorPriceUsd,
+        listedCount,
+        listedPct,
+        uniqueHolders: holdersSet.size,
+        totalVolumeSui,
+        totalVolumeUsd: suiPriceUsd > 0 ? Number((totalVolumeSui * suiPriceUsd).toFixed(2)) : 0,
+        salesCount,
+        mintedCount: minted,
+        maxSupply: maxSup,
+        remainingSupply,
+        mintProgressPct,
+        unrevealedCount,
+        traitDistribution,
+      },
+      eligibility: {
+        isCreator,
+        allowed: !soldOut && eligibilityEval.allowed,
+        canMintWithCode:
+          !soldOut &&
+          (eligibilityEval.allowed ||
+            (Boolean(eligibilityEval.needsInviteCode) && nonCodeReasons.length === 0)),
+        mintMode: soldOut ? 'denied' : eligibilityEval.mintMode,
+        needsInviteCode: Boolean(eligibilityEval.needsInviteCode),
+        reasons: soldOut ? [`Collection "${coll.name}" is sold out.`] : eligibilityEval.reasons,
+        alreadyMintedByUser,
+        effectivePriceSui,
+        activePhase: eligibilityEval.activePhase || null,
+        phases: eligibilityEval.phases || [],
+        nextPhaseStartsAtMs: eligibilityEval.nextPhaseStartsAtMs,
+        nextPhaseName: eligibilityEval.nextPhaseName,
+      },
+      items: sanitizedNfts,
+      recentActivity: recentActivity.slice(0, 30),
+    };
+  }
+
+  /**
+   * 5c. Check a user's live mint eligibility, active phase, pricing, wallet allowance,
+   * and collection analytics (MCP tool `check_mint_eligibility`).
+   */
+  async checkMintEligibility(
+    user: AuthUser,
+    input: { collectionRef: string; quantity?: number; inviteCode?: string }
+  ) {
+    const detail = await this.getCollectionDetail(input.collectionRef, user, {
+      quantity: input.quantity,
+      inviteCode: input.inviteCode,
+      includeItemsLimit: 12,
+    });
+    return {
+      status: detail.eligibility.allowed ? 'eligible' : 'not_eligible',
+      collection: {
+        collectionId: detail.collection.collection_id,
+        name: detail.collection.name,
+        symbol: detail.collection.symbol,
+        imageUrl: detail.collection.image_url,
+        description: detail.collection.description,
+        creatorHandle: detail.collection.creatorHandle,
+        mintedCount: detail.collection.minted_count,
+        maxSupply: detail.collection.max_supply,
+        remainingSupply: detail.collection.remainingSupply,
+        mintProgressPct: detail.collection.mintProgressPct,
+        mintPriceSui: detail.collection.mintPriceSui,
+        royaltyPct: detail.collection.royaltyPct,
+        mintAccess: detail.collection.mintAccess,
+        metadataMode: detail.collection.metadataMode,
+        blindReveal: detail.collection.blindReveal,
+        unrevealedCount: detail.collection.unrevealedCount,
+        collectionSuiscanUrl: detail.collection.collectionSuiscanUrl,
+      },
+      analytics: detail.analytics,
+      eligibility: detail.eligibility,
+      mintPolicy: detail.collection.mintPolicy,
+      // Keep full detail reference for A2UI Drop Card builder
+      dropDetail: detail,
+    };
+  }
+
+  /**
+   * 5d. Creator-only Batch Blind Reveal (`reveal_nft_collection`):
+   * Mutates all unrevealed mystery editions in a collection on-chain (in chunked atomic PTBs
+   * via `0x2::kiosk::borrow_mut` for Kiosk NFTs or V7 vault extraction for creator-held NFTs),
+   * reveals their true artwork, name, tier, and rarity traits, and flips `blindReveal.revealed = true`.
+   */
+  async revealCollection(
+    user: AuthUser,
+    input: { collectionRef: string },
+    gasProofCtx?: VaultGasProofContext
+  ) {
+    const vault = await this.resolveUserVault(user);
+    const coll = await getNftCollectionByIdOrName(input.collectionRef, vault.identityId);
+    if (!coll) {
+      throw new Error(`NFT collection "${input.collectionRef}" was not found.`);
+    }
+    assertCollectionOwnership(coll, vault.identityId, user);
+    if (!coll.mutable_metadata) {
+      throw new Error(
+        `Collection "${coll.name}" has immutable metadata (mutable_metadata = false) and cannot perform an on-chain reveal.`
+      );
+    }
+
+    const mintPolicy = resolveCollectionMintPolicy(coll);
+    const moveCfg = resolveCollectionMoveConfig(coll);
+    const allNfts = await listCollectionNftsFromDb(coll.collection_id, { limit: 1000 });
+    const unrevealedNfts = allNfts.filter(
+      (n) =>
+        n.custody_state !== 'BURNED' &&
+        !n.metadata_frozen &&
+        n.custom_state_json?.blindUnrevealed === true
+    );
+
+    if (!mintPolicy.blindReveal?.enabled && unrevealedNfts.length === 0) {
+      throw new Error(`Collection "${coll.name}" does not have blind reveal enabled or any unrevealed editions.`);
+    }
+    if (mintPolicy.blindReveal?.revealed && unrevealedNfts.length === 0) {
+      return {
+        status: 'already_revealed',
+        collectionId: coll.collection_id,
+        collectionName: coll.name,
+        revealedCount: 0,
+        onChainRevealedCount: 0,
+        pendingHolderSyncCount: 0,
+        digests: [] as string[],
+      };
+    }
+
+    const collArtSpec = (coll.contract_manifest_json?.artworkSpec || {}) as Partial<NftArtworkSpec>;
+    const fallbackStyle =
+      normalizeDiceBearStyle(collArtSpec.dicebearStyle) ||
+      recommendDiceBearStylesForTemplate(moveCfg.templateKind)[0] ||
+      'adventurer';
+    const fallbackSeedPrefix = sanitizeSeed(
+      collArtSpec.dicebearSeedPrefix || coll.name,
+      coll.symbol.toLowerCase()
+    );
+    const fallbackBg =
+      collArtSpec.dicebearBackground ||
+      getDiceBearPalette(getDiceBearStyle(fallbackStyle)?.defaultPaletteId).backgroundColor;
+    const fallbackBgFill = collArtSpec.dicebearBackgroundFill || 'solid';
+
+    interface RevealPlanItem {
+      nft: PlatformNftRecord;
+      truth: {
+        name: string;
+        description: string;
+        imageUrl: string;
+        tier: string;
+        attributes: Record<string, string>;
+      };
+      kioskRecord: UserKioskRecord | null;
+      canMutateOnChain: boolean;
+    }
+
+    const plan: RevealPlanItem[] = [];
+    for (const nft of unrevealedNfts) {
+      const storedTruth = nft.custom_state_json?._unrevealedTruth as
+        | {
+            name?: string;
+            description?: string;
+            imageUrl?: string;
+            tier?: string;
+            attributes?: Record<string, string>;
+          }
+        | undefined;
+      const poolFallback =
+        mintPolicy.editionPool && nft.edition >= 1
+          ? mintPolicy.editionPool[nft.edition - 1]
+          : undefined;
+      const revealedImageUrl =
+        storedTruth?.imageUrl ||
+        poolFallback?.imageUrl ||
+        buildDiceBearUrl({
+          style: fallbackStyle,
+          seed: `${fallbackSeedPrefix}-ed-${nft.edition}`,
+          format: collArtSpec.dicebearFormat === 'png' ? 'png' : 'svg',
+          animated: collArtSpec.dicebearAnimated !== false,
+          backgroundColor: fallbackBg,
+          backgroundFill: fallbackBgFill,
+        });
+      const truth = {
+        name: storedTruth?.name || poolFallback?.name || `${coll.name} #${nft.edition}`,
+        description:
+          storedTruth?.description ||
+          poolFallback?.description ||
+          coll.description ||
+          `${coll.name} revealed collectible`,
+        imageUrl: revealedImageUrl,
+        tier: storedTruth?.tier || poolFallback?.tier || 'Standard',
+        attributes: normalizeAttributesMap(storedTruth?.attributes || poolFallback?.attributes || {}),
+      };
+
+      let kioskRecord: UserKioskRecord | null = null;
+      let canMutateOnChain = false;
+      if (
+        (nft.custody_state === 'KIOSK_LOCKED' || nft.custody_state === 'KIOSK_PLACED') &&
+        nft.kiosk_id
+      ) {
+        kioskRecord = await getUserKioskByKioskIdFromDb(nft.kiosk_id).catch(() => null);
+        canMutateOnChain = Boolean(kioskRecord);
+      } else if (
+        nft.custody_state === 'WALLET' &&
+        nft.owner_identity_id.toLowerCase() === vault.identityId.toLowerCase()
+      ) {
+        canMutateOnChain = true;
+      }
+
+      plan.push({ nft, truth, kioskRecord, canMutateOnChain });
+    }
+
+    const onChainItems = plan.filter((p) => p.canMutateOnChain);
+    const offChainPendingItems = plan.filter((p) => !p.canMutateOnChain);
+    const digests: string[] = [];
+    const CHUNK_SIZE = 8;
+
+    for (let offset = 0; offset < onChainItems.length; offset += CHUNK_SIZE) {
+      const chunk = onChainItems.slice(offset, offset + CHUNK_SIZE);
+      const tx = new Transaction();
+      const extractedVaultHandles: any[] = [];
+
+      for (const item of chunk) {
+        let nftMutArg: any;
+        if (item.kioskRecord) {
+          [nftMutArg] = tx.moveCall({
+            target: '0x2::kiosk::borrow_mut',
+            typeArguments: [moveCfg.nftType],
+            arguments: [
+              tx.object(item.kioskRecord.kiosk_id),
+              tx.object(item.kioskRecord.kiosk_cap_id),
+              tx.pure.id(item.nft.nft_id),
+            ],
+          });
+        } else {
+          const extracted = await this.extractVaultOwnedNftForTx(tx, {
+            vault,
+            nftId: item.nft.nft_id,
+            nftName: item.nft.name,
+            nftType: moveCfg.nftType,
+            mode: 'extract',
+            recipientAddress: vault.identityId,
+            resumePayload: { method: 'revealCollection', input },
+            objectProof: gasProofCtx?.objectProof,
+          });
+          if (extracted.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+            return extracted;
+          }
+          if (extracted.status !== 'ok') {
+            continue;
+          }
+          nftMutArg = extracted.nftArg;
+          if (extracted.fromVaultV7) {
+            extractedVaultHandles.push(nftMutArg);
+          }
+        }
+
+        tx.moveCall({
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::mutate_metadata`,
+          arguments: [
+            nftMutArg,
+            tx.object(coll.collection_id),
+            tx.pure.string(item.truth.name),
+            tx.pure.string(item.truth.description),
+            encodeMoveUrlArg(tx, item.truth.imageUrl, moveCfg.schemaVersion),
+            tx.pure.string(item.truth.tier),
+          ],
+        });
+
+        // Clear placeholder Status trait & apply true revealed attributes
+        tx.moveCall({
+          target: `${moveCfg.packageId}::${moveCfg.moduleName}::remove_attribute`,
+          arguments: [nftMutArg, tx.object(coll.collection_id), tx.pure.string('Status')],
+        });
+        for (const [k, v] of Object.entries(item.truth.attributes)) {
+          tx.moveCall({
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::set_attribute`,
+            arguments: [
+              nftMutArg,
+              tx.object(coll.collection_id),
+              tx.pure.string(k),
+              tx.pure.string(v),
+            ],
+          });
+        }
+      }
+
+      for (const h of extractedVaultHandles) {
+        appendReturnObjectToVaultV7(tx, vault.identityId, moveCfg.nftType, h);
+      }
+
+      attachIWalletTraceLink(tx, vault.identityId, 'nft', 'reveal_nft_collection', coll.symbol);
+      const execRes = await this.executeWithVaultGasShare(user, tx, {
+        vault,
+        action: 'reveal_nft_collection',
+        resumePayload: { method: 'revealCollection', input },
+        gasProofCtx,
+      });
+      if (execRes.status === 'REQUIRES_CLIENT_ZK_PROOF') {
+        return execRes;
+      }
+      digests.push(execRes.digest);
+
+      for (const item of chunk) {
+        const { _unrevealedTruth: _omit, blindUnrevealed: _b, ...restCustom } =
+          item.nft.custom_state_json || {};
+        await updatePlatformNftInDb(item.nft.nft_id, {
+          name: item.truth.name,
+          description: item.truth.description,
+          image_url: item.truth.imageUrl,
+          tier: item.truth.tier,
+          attributes_json: item.truth.attributes,
+          custom_state_json: {
+            ...restCustom,
+            blindUnrevealed: false,
+            revealedAtMs: Date.now(),
+          },
+          last_tx_digest: execRes.digest,
+        });
+      }
+    }
+
+    // For holder-vault or currently-listed editions, publish revealed metadata in DB and flag for
+    // automatic on-chain sync on next holder interaction.
+    for (const item of offChainPendingItems) {
+      const { _unrevealedTruth: _omit, blindUnrevealed: _b, ...restCustom } =
+        item.nft.custom_state_json || {};
+      await updatePlatformNftInDb(item.nft.nft_id, {
+        name: item.truth.name,
+        description: item.truth.description,
+        image_url: item.truth.imageUrl,
+        tier: item.truth.tier,
+        attributes_json: item.truth.attributes,
+        custom_state_json: {
+          ...restCustom,
+          blindUnrevealed: false,
+          revealedAtMs: Date.now(),
+          pendingOnChainRevealSync: true,
+        },
+      });
+    }
+
+    const revealedAtMs = Date.now();
+    const updatedPolicy: NftMintPolicy = {
+      ...mintPolicy,
+      blindReveal: {
+        enabled: true,
+        revealed: true,
+        revealedAtMs,
+        placeholderImageUrl:
+          mintPolicy.blindReveal?.placeholderImageUrl || coll.image_url || '',
+        ...(mintPolicy.blindReveal?.placeholderName
+          ? { placeholderName: mintPolicy.blindReveal.placeholderName }
+          : {}),
+        ...(mintPolicy.blindReveal?.placeholderDescription
+          ? { placeholderDescription: mintPolicy.blindReveal.placeholderDescription }
+          : {}),
+      },
+    };
+    await updateNftCollectionInDb(coll.collection_id, {
+      contract_manifest_json: {
+        ...(coll.contract_manifest_json || {}),
+        mintPolicy: updatedPolicy,
+      },
+      ...(digests[0] ? { tx_digest: digests[0] } : {}),
+    });
+
+    const primaryDigest = digests[0] || null;
+    await Promise.all([
+      recordNftMarketplaceActivity({
+        eventKind: 'COLLECTION_REVEALED',
+        collectionId: coll.collection_id,
+        actorIdentityId: vault.identityId,
+        summary: `Revealed ${plan.length} mystery edition${plan.length === 1 ? '' : 's'} in "${coll.name}"`,
+        txDigest: primaryDigest,
+        metadata: {
+          revealedCount: plan.length,
+          onChainRevealedCount: onChainItems.length,
+          pendingHolderSyncCount: offChainPendingItems.length,
+          digests,
+        },
+      }),
+      ...(primaryDigest
+        ? [
+            recordVaultTransaction({
+              txDigest: primaryDigest,
+              identityId: vault.identityId,
+              userAddress: user.address || null,
+              userGmail: user.gmail || null,
+              protocol: 'nft',
+              action: 'reveal_nft_collection',
+              category: 'nft',
+              direction: 'SELF',
+              summary: `Revealed ${plan.length} edition${plan.length === 1 ? '' : 's'} in "${coll.name}"`,
+              metadata: {
+                collectionId: coll.collection_id,
+                revealedCount: plan.length,
+                onChainRevealedCount: onChainItems.length,
+              },
+            }),
+          ]
+        : []),
+    ]);
+
+    return {
+      status: 'revealed',
+      collectionId: coll.collection_id,
+      collectionName: coll.name,
+      revealedCount: plan.length,
+      onChainRevealedCount: onChainItems.length,
+      pendingHolderSyncCount: offChainPendingItems.length,
+      revealedAtMs,
+      digests,
+      digest: primaryDigest,
+      ...(primaryDigest ? { suiscanUrl: `${getSuiscanBaseUrl()}/tx/${primaryDigest}` } : {}),
+      collectionSuiscanUrl: buildSuiscanCollectionUrl(moveCfg.nftType),
+      revealedNfts: plan.slice(0, 20).map((p) => ({
+        nftId: p.nft.nft_id,
+        edition: p.nft.edition,
+        name: p.truth.name,
+        imageUrl: p.truth.imageUrl,
+        tier: p.truth.tier,
+        attributes: p.truth.attributes,
+      })),
     };
   }
 
@@ -4326,7 +5735,7 @@ export class NftKioskService {
     gasProofCtx?: VaultGasProofContext
   ) {
     const vault = await this.resolveUserVault(user);
-    const nft = await getPlatformNftByIdOrName(input.nftRef, vault.identityId);
+    const nft = await this.resolveOwnedNftOrSyncExternal(input.nftRef, vault, user);
     if (!nft) {
       throw new Error(`NFT "${input.nftRef}" was not found in your portfolio.`);
     }
@@ -4391,11 +5800,29 @@ export class NftKioskService {
       if (nft.custody_state === 'KIOSK_LOCKED') {
         return { status: 'already_locked', nft, kioskId: kiosk.kiosk_id };
       }
-      const proto = await this.resolveProtocolConfig();
       const coll = nft.collection_id
         ? await getNftCollectionByIdOrName(nft.collection_id)
         : null;
-      const policyId = coll?.transfer_policy_id || proto.transferPolicyId;
+      let policyId = coll?.transfer_policy_id || '';
+      if (!policyId) {
+        if (!nft.collection_id) {
+          const extPolicy = await (this.deps.externalIndexerDeps?.resolvePolicy
+            ? this.deps.externalIndexerDeps.resolvePolicy(effectiveType)
+            : resolveExternalTransferPolicy(effectiveType, {
+                deps: this.deps.policyResolverDeps,
+              })
+          ).catch(() => null);
+          if (!extPolicy?.policyId) {
+            throw new Error(
+              `Cannot lock external NFT "${nft.name}" in Kiosk because no on-chain TransferPolicy<${effectiveType}> was found.`
+            );
+          }
+          policyId = extPolicy.policyId;
+        } else {
+          const proto = await this.resolveProtocolConfig();
+          policyId = proto.transferPolicyId;
+        }
+      }
 
       if (nft.custody_state === 'KIOSK_PLACED') {
         // Atomic 1-PTB upgrade from placed -> locked: take out and lock back in!
@@ -5242,7 +6669,7 @@ export class NftKioskService {
     }
 
     const vault = await this.resolveUserVault(user);
-    const nft = await getPlatformNftByIdOrName(input.nftRef, vault.identityId);
+    const nft = await this.resolveOwnedNftOrSyncExternal(input.nftRef, vault, user);
     if (!nft) {
       throw new Error(`NFT "${input.nftRef}" was not found in your portfolio.`);
     }
@@ -5299,6 +6726,37 @@ export class NftKioskService {
             extracted.nftArg,
           ],
         });
+      } else if (!coll) {
+        // External Sui NFT: lock under its canonical TransferPolicy<T> if it enforces kiosk_lock_rule,
+        // otherwise place cleanly in the user's Kiosk so it is live across TradePort & Sui Kiosk.
+        const extPolicy = await (this.deps.externalIndexerDeps?.resolvePolicy
+          ? this.deps.externalIndexerDeps.resolvePolicy(nft.nft_type)
+          : resolveExternalTransferPolicy(nft.nft_type, {
+              deps: this.deps.policyResolverDeps,
+            })
+        ).catch(() => null);
+        if (extPolicy?.requiresKioskLock && extPolicy.policyId) {
+          tx.moveCall({
+            target: '0x2::kiosk::lock',
+            typeArguments: [nft.nft_type],
+            arguments: [
+              tx.object(kiosk.kiosk_id),
+              tx.object(kiosk.kiosk_cap_id),
+              tx.object(extPolicy.policyId),
+              extracted.nftArg,
+            ],
+          });
+        } else {
+          tx.moveCall({
+            target: '0x2::kiosk::place',
+            typeArguments: [nft.nft_type],
+            arguments: [
+              tx.object(kiosk.kiosk_id),
+              tx.object(kiosk.kiosk_cap_id),
+              extracted.nftArg,
+            ],
+          });
+        }
       } else {
         tx.moveCall({
           target: '0x2::kiosk::place',
@@ -5407,9 +6865,14 @@ export class NftKioskService {
       }),
     ]);
 
+    if (!nft.collection_id) {
+      clearExternalListingsCache();
+    }
+
     return {
       status: exclusiveBuyerAddr ? 'exclusive_listed' : 'listed',
       nft: updated || nft,
+      isExternal: !nft.collection_id,
       kioskId: kiosk.kiosk_id,
       priceSui: mistToSuiNumber(priceMist),
       exclusiveBuyer: exclusiveBuyerLabel,
@@ -5428,7 +6891,7 @@ export class NftKioskService {
     gasProofCtx?: VaultGasProofContext
   ) {
     const vault = await this.resolveUserVault(user);
-    const nft = await getPlatformNftByIdOrName(nftRef, vault.identityId);
+    const nft = await this.resolveOwnedNftOrSyncExternal(nftRef, vault, user);
     if (!nft) {
       throw new Error(`NFT "${nftRef}" was not found in your portfolio.`);
     }
@@ -5445,7 +6908,18 @@ export class NftKioskService {
     }
 
     const coll = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-    const restoredState: NftCustodyState = coll?.lock_in_kiosk_default ? 'KIOSK_LOCKED' : 'KIOSK_PLACED';
+    let restoredState: NftCustodyState = coll?.lock_in_kiosk_default ? 'KIOSK_LOCKED' : 'KIOSK_PLACED';
+    if (!coll) {
+      const extPolicy = await (this.deps.externalIndexerDeps?.resolvePolicy
+        ? this.deps.externalIndexerDeps.resolvePolicy(nft.nft_type)
+        : resolveExternalTransferPolicy(nft.nft_type, {
+            deps: this.deps.policyResolverDeps,
+          })
+      ).catch(() => null);
+      if (extPolicy?.requiresKioskLock) {
+        restoredState = 'KIOSK_LOCKED';
+      }
+    }
 
     const tx = new Transaction();
     tx.moveCall({
@@ -5500,6 +6974,10 @@ export class NftKioskService {
       }),
     ]);
 
+    if (!nft.collection_id) {
+      clearExternalListingsCache();
+    }
+
     return {
       status: 'delisted',
       nft: updated || nft,
@@ -5510,31 +6988,165 @@ export class NftKioskService {
   }
 
   /**
-   * 10. Purchase a listed NFT from a Kiosk using SUI withdrawn from the buyer's `IIdentityV2`
-   * via BN254 Groth16 ZK proof, atomically paying price + creator royalty and placing/locking
-   * the NFT straight into the buyer's Kiosk under `TransferPolicy::confirm_request`.
+   * 10. Purchase ANY listed Sui Kiosk NFT — both iWallet-launched collections AND live third-party
+   * external Sui Kiosk listings — using SUI withdrawn from the buyer's `IIdentityV2` via BN254
+   * Groth16 ZK proof, atomically paying price + creator royalty and settling `TransferPolicy<T>`.
    */
   async prepareOrExecuteKioskPurchase(
     user: AuthUser,
     nftRef: string,
-    clientProof?: ClientProofSubmission
+    clientProof?: ClientProofSubmission,
+    opts?: { sellerKioskId?: string; nftType?: string }
   ) {
     const buyerVault = await this.resolveUserVault(user);
-    const nft = await getPlatformNftByIdOrName(nftRef);
-    if (!nft) {
-      throw new Error(`Listed NFT "${nftRef}" was not found on the marketplace.`);
-    }
-    if (nft.custody_state !== 'LISTED' || !nft.kiosk_id || !nft.listed_price_mist) {
-      throw new Error(`NFT "${nft.name}" is not currently listed for public purchase.`);
-    }
-    if (nft.owner_identity_id.toLowerCase() === buyerVault.identityId.toLowerCase()) {
-      throw new Error(`You already own "${nft.name}". Delist it instead of buying from yourself.`);
+    const dbNft = await getPlatformNftByIdOrName(nftRef);
+
+    let nft: PlatformNftRecord | null = null;
+    let coll: NftCollectionRecord | null = null;
+    let externalPolicy: ResolvedExternalTransferPolicy | null = null;
+    let priceMist = 0n;
+    let royaltyMist = 0n;
+
+    if (dbNft && dbNft.collection_id) {
+      // Standard iWallet-launched collection purchase
+      nft = dbNft;
+      if (nft.custody_state !== 'LISTED' || !nft.kiosk_id || !nft.listed_price_mist) {
+        throw new Error(`NFT "${nft.name}" is not currently listed for public purchase.`);
+      }
+      if (nft.owner_identity_id.toLowerCase() === buyerVault.identityId.toLowerCase()) {
+        throw new Error(`You already own "${nft.name}". Delist it instead of buying from yourself.`);
+      }
+      coll = await getNftCollectionByIdOrName(dbNft.collection_id);
+      priceMist = BigInt(nft.listed_price_mist);
+      const royaltyBps = coll?.royalty_bps ?? 0;
+      royaltyMist = computeRoyaltyMist(priceMist, royaltyBps);
+    } else if (
+      dbNft &&
+      !dbNft.collection_id &&
+      dbNft.custody_state === 'LISTED' &&
+      dbNft.kiosk_id &&
+      dbNft.listed_price_mist &&
+      (!opts?.sellerKioskId || opts.sellerKioskId.toLowerCase() === dbNft.kiosk_id.toLowerCase())
+    ) {
+      // External Sui NFT listed inside an iWallet user's Kiosk (tracked in platform_nfts)
+      nft = dbNft;
+      if (nft.owner_identity_id.toLowerCase() === buyerVault.identityId.toLowerCase()) {
+        throw new Error(`You already own "${nft.name}". Delist it instead of buying from yourself.`);
+      }
+      priceMist = BigInt(dbNft.listed_price_mist);
+      externalPolicy = await (this.deps.externalIndexerDeps?.resolvePolicy
+        ? this.deps.externalIndexerDeps.resolvePolicy(nft.nft_type)
+        : resolveExternalTransferPolicy(nft.nft_type, {
+            deps: this.deps.policyResolverDeps,
+          })
+      ).catch(() => null);
+      if (!externalPolicy) {
+        throw new Error(
+          `TRANSFER_POLICY_NOT_FOUND: Could not resolve on-chain TransferPolicy<${nft.nft_type}> for "${nft.name}".`
+        );
+      }
+      if (!externalPolicy.supportedForAutoSettlement) {
+        throw new Error(
+          `UNSUPPORTED_TRANSFER_POLICY_RULES: "${nft.name}" requires custom TransferPolicy rules that cannot be auto-settled safely (${externalPolicy.unsupportedRules.join(', ')}).`
+        );
+      }
+      if (
+        externalPolicy.floorPriceRule &&
+        externalPolicy.floorPriceMist > 0n &&
+        priceMist < externalPolicy.floorPriceMist
+      ) {
+        throw new Error(
+          `FLOOR_PRICE_RULE_VIOLATION: Listing price (${mistToSuiNumber(priceMist)} SUI) is below the collection's on-chain floor_price_rule minimum (${mistToSuiNumber(externalPolicy.floorPriceMist)} SUI).`
+        );
+      }
+      royaltyMist = computeExternalPolicyRoyaltyMist(priceMist, externalPolicy);
+    } else {
+      // External third-party Sui Kiosk listing (TradePort / Sui Kiosk live verification)
+      const verified = await verifySingleExternalKioskListing({
+        nftId: nftRef,
+        sellerKioskId: opts?.sellerKioskId,
+        nftType: opts?.nftType,
+        deps: this.deps.externalIndexerDeps,
+      });
+      if (!verified) {
+        if (dbNft) {
+          throw new Error(`NFT "${dbNft.name}" is not currently listed for public purchase.`);
+        }
+        throw new Error(
+          `Listed NFT "${nftRef}" was not found or is no longer actively listed on Sui Kiosk.`
+        );
+      }
+      const { listing, policy } = verified;
+      if (listing.isExclusive) {
+        throw new Error(
+          `NFT "${listing.name}" is reserved under an exclusive PurchaseCap listing and cannot be bought publicly.`
+        );
+      }
+      const buyerKioskExisting = await getUserKioskFromDb(buyerVault.identityId);
+      if (
+        buyerKioskExisting &&
+        buyerKioskExisting.kiosk_id.toLowerCase() === listing.sellerKioskId.toLowerCase()
+      ) {
+        throw new Error(`You already own "${listing.name}". Delist it instead of buying from yourself.`);
+      }
+      if (!policy) {
+        throw new Error(
+          `TRANSFER_POLICY_NOT_FOUND: Could not find an on-chain TransferPolicy<${listing.nftType}> for "${listing.name}".`
+        );
+      }
+      if (!policy.supportedForAutoSettlement) {
+        throw new Error(
+          `UNSUPPORTED_TRANSFER_POLICY_RULES: "${listing.name}" requires custom TransferPolicy rules that cannot be auto-settled safely (${policy.unsupportedRules.join(', ')}).`
+        );
+      }
+      priceMist = BigInt(listing.priceMist);
+      if (policy.floorPriceRule && policy.floorPriceMist > 0n && priceMist < policy.floorPriceMist) {
+        throw new Error(
+          `FLOOR_PRICE_RULE_VIOLATION: Listing price (${mistToSuiNumber(priceMist)} SUI) is below the collection's on-chain floor_price_rule minimum (${mistToSuiNumber(policy.floorPriceMist)} SUI).`
+        );
+      }
+      externalPolicy = policy;
+      royaltyMist = computeExternalPolicyRoyaltyMist(priceMist, policy);
+
+      const attrs: Record<string, string> = {};
+      for (const t of listing.traits) {
+        if (t.key && t.value) attrs[t.key] = t.value;
+      }
+      const nowIso = new Date().toISOString();
+      nft = {
+        nft_id: listing.nftId,
+        collection_id: null,
+        nft_type: listing.nftType,
+        owner_identity_id: listing.sellerKioskId,
+        owner_address: listing.sellerKioskId,
+        owner_gmail: null,
+        kiosk_id: listing.sellerKioskId,
+        custody_state: 'LISTED',
+        name: listing.name,
+        description: listing.description,
+        image_url: listing.imageUrl || '',
+        project_url: listing.projectUrl || '',
+        edition: 0,
+        tier: listing.collectionTitle,
+        attributes_json: attrs,
+        accessories_json: [],
+        metadata_frozen: true,
+        template_kind: 'external',
+        custom_state_json: {
+          isExternal: true,
+          collectionTitle: listing.collectionTitle,
+          collectionSlug: listing.collectionSlug,
+          source: listing.source,
+        },
+        listed_price_mist: listing.priceMist,
+        purchase_cap_id: null,
+        reserved_buyer_address: null,
+        last_tx_digest: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
     }
 
-    const coll = nft.collection_id ? await getNftCollectionByIdOrName(nft.collection_id) : null;
-    const priceMist = BigInt(nft.listed_price_mist);
-    const royaltyBps = coll?.royalty_bps ?? 0;
-    const royaltyMist = computeRoyaltyMist(priceMist, royaltyBps);
     const totalMist = priceMist + royaltyMist;
 
     if (buyerVault.suiBalanceMist < totalMist) {
@@ -5551,7 +7163,7 @@ export class NftKioskService {
           agentName: agent.name,
           asset: 'SUI',
           amountInBaseUnits: totalMist,
-          recipientAddress: nft.kiosk_id,
+          recipientAddress: nft.kiosk_id!,
         });
         if (localProof) {
           effectiveProof = localProof;
@@ -5561,10 +7173,11 @@ export class NftKioskService {
             agentName: agent.name,
             asset: 'SUI',
             amountInBaseUnits: totalMist,
-            recipientAddress: nft.kiosk_id,
+            recipientAddress: nft.kiosk_id!,
             actionPayload: {
               nftId: nft.nft_id,
               sellerKioskId: nft.kiosk_id,
+              nftType: nft.nft_type,
               priceMist: priceMist.toString(),
               royaltyMist: royaltyMist.toString(),
               totalMist: totalMist.toString(),
@@ -5574,7 +7187,15 @@ export class NftKioskService {
       }
     }
 
-    return this.finalizeKioskPurchase(user, nft, coll, priceMist, royaltyMist, effectiveProof);
+    return this.finalizeKioskPurchase(
+      user,
+      nft,
+      coll,
+      priceMist,
+      royaltyMist,
+      effectiveProof,
+      externalPolicy
+    );
   }
 
   async finalizeKioskPurchase(
@@ -5583,7 +7204,8 @@ export class NftKioskService {
     coll: NftCollectionRecord | null,
     priceMist: bigint,
     royaltyMist: bigint,
-    clientProof?: ClientProofSubmission
+    clientProof?: ClientProofSubmission,
+    externalPolicy?: ResolvedExternalTransferPolicy | null
   ) {
     const buyerVault = await this.resolveUserVault(user);
     const buyerKioskRes = await this.ensureUserKiosk(user);
@@ -5616,8 +7238,17 @@ export class NftKioskService {
         fundingCoin = zkRes.withdrawnCoin;
       }
 
-      const [priceCoin] = tx.splitCoins(fundingCoin, [tx.pure.u64(priceMist)]);
-      const royaltyCoin = fundingCoin;
+      // When settling an external TransferPolicy with 0 royalty, avoid creating a leftover 0-MIST coin.
+      const splitForRoyalty = Boolean(coll || royaltyMist > 0n);
+      let priceCoin: any;
+      let royaltyCoin: any;
+      if (splitForRoyalty) {
+        [priceCoin] = tx.splitCoins(fundingCoin, [tx.pure.u64(priceMist)]);
+        royaltyCoin = fundingCoin;
+      } else {
+        priceCoin = fundingCoin;
+        royaltyCoin = undefined;
+      }
 
       const [purchasedItem, transferRequest] = tx.moveCall({
         target: '0x2::kiosk::purchase',
@@ -5625,7 +7256,7 @@ export class NftKioskService {
         arguments: [tx.object(sellerKioskId), tx.pure.id(nft.nft_id), priceCoin],
       });
 
-      const lockAfterBuy = coll ? coll.lock_in_kiosk_default : false;
+      let lockAfterBuy = coll ? coll.lock_in_kiosk_default : false;
       let settledDirectlyInBuyerVault = false;
 
       if (coll) {
@@ -5698,16 +7329,38 @@ export class NftKioskService {
           arguments: [tx.object(coll.transfer_policy_id), transferRequest],
         });
       } else {
-        // Generic external NFT without custom rules -> settle directly onto buyer's IIdentityV2 vault
-        const proto = await this.resolveProtocolConfig();
-        appendReturnCoinToVaultAddress(tx, buyerVault.identityId, SUI_COIN_TYPE, royaltyCoin);
-        appendReturnObjectToVaultV7(tx, buyerVault.identityId, nft.nft_type, purchasedItem);
-        settledDirectlyInBuyerVault = true;
-        tx.moveCall({
-          target: '0x2::transfer_policy::confirm_request',
-          typeArguments: [nft.nft_type],
-          arguments: [tx.object(proto.transferPolicyId), transferRequest],
+        // Universal native PTB settlement for ANY third-party Sui TransferPolicy<T>
+        const resolvedPolicy =
+          externalPolicy ||
+          (await (this.deps.externalIndexerDeps?.resolvePolicy
+            ? this.deps.externalIndexerDeps.resolvePolicy(nft.nft_type)
+            : resolveExternalTransferPolicy(nft.nft_type, {
+                deps: this.deps.policyResolverDeps,
+              })
+          ).catch(() => null));
+        if (!resolvedPolicy) {
+          throw new Error(
+            `TRANSFER_POLICY_NOT_FOUND: Could not find an on-chain TransferPolicy<${nft.nft_type}> for "${nft.name}".`
+          );
+        }
+
+        const settleOutcome = appendUniversalTransferPolicySettlement(tx, {
+          policy: resolvedPolicy,
+          nftType: nft.nft_type,
+          purchasedItem,
+          transferRequest,
+          salePriceMist: priceMist,
+          royaltyCoin,
+          buyerKioskId: buyerKiosk.kiosk_id,
+          buyerKioskCapId: buyerKiosk.kiosk_cap_id,
         });
+
+        if (settleOutcome.lockedInKiosk) {
+          lockAfterBuy = true;
+        } else {
+          appendReturnObjectToVaultV7(tx, buyerVault.identityId, nft.nft_type, purchasedItem);
+          settledDirectlyInBuyerVault = true;
+        }
       }
 
       attachIWalletTraceLink(tx, buyerVault.identityId, 'nft', 'purchase_kiosk_nft', nft.name);
@@ -5716,7 +7369,11 @@ export class NftKioskService {
         action: 'purchase_kiosk_nft',
         resumePayload: {
           method: 'purchaseNftFromKiosk',
-          input: { nftRef: nft.nft_id },
+          input: {
+            nftRef: nft.nft_id,
+            sellerKioskId,
+            nftType: nft.nft_type,
+          },
         },
         alreadyStagedSuiInTx: !this.deps.executeTx,
         reservedSuiMist: totalMist,
@@ -5730,17 +7387,49 @@ export class NftKioskService {
         : lockAfterBuy
           ? 'KIOSK_LOCKED'
           : 'KIOSK_PLACED';
-      const updated = await updatePlatformNftInDb(nft.nft_id, {
-        owner_identity_id: buyerVault.identityId,
-        owner_address: buyerVault.ownerAddress,
-        owner_gmail: buyerVault.gmail,
-        kiosk_id: settledDirectlyInBuyerVault ? null : buyerKiosk.kiosk_id,
-        custody_state: nextCustody,
-        listed_price_mist: null,
-        purchase_cap_id: null,
-        reserved_buyer_address: null,
-        last_tx_digest: execRes.digest,
-      });
+      let updated: PlatformNftRecord | null = null;
+      if (coll) {
+        updated = await updatePlatformNftInDb(nft.nft_id, {
+          owner_identity_id: buyerVault.identityId,
+          owner_address: buyerVault.ownerAddress,
+          owner_gmail: buyerVault.gmail,
+          kiosk_id: settledDirectlyInBuyerVault ? null : buyerKiosk.kiosk_id,
+          custody_state: nextCustody,
+          listed_price_mist: null,
+          purchase_cap_id: null,
+          reserved_buyer_address: null,
+          last_tx_digest: execRes.digest,
+        });
+      } else {
+        updated = await upsertPlatformNftInDb({
+          nftId: nft.nft_id,
+          collectionId: null,
+          nftType: nft.nft_type,
+          ownerIdentityId: buyerVault.identityId,
+          ownerAddress: buyerVault.ownerAddress,
+          ownerGmail: buyerVault.gmail,
+          kioskId: settledDirectlyInBuyerVault ? null : buyerKiosk.kiosk_id,
+          custodyState: nextCustody,
+          name: nft.name,
+          description: nft.description,
+          imageUrl: nft.image_url,
+          projectUrl: nft.project_url,
+          edition: nft.edition || 0,
+          tier: nft.tier || 'External Sui NFT',
+          attributes: nft.attributes_json || {},
+          accessories: nft.accessories_json || [],
+          metadataFrozen: true,
+          templateKind: 'external',
+          customState: {
+            ...(nft.custom_state_json || {}),
+            isExternal: true,
+            purchasedFromKioskId: sellerKioskId,
+          },
+          listedPriceMist: null,
+          lastTxDigest: execRes.digest,
+        });
+        clearExternalListingsCache();
+      }
 
       await Promise.all([
         recordVaultTransaction({
@@ -5757,9 +7446,10 @@ export class NftKioskService {
           amountRaw: totalMist,
           amountFormatted: `${mistToSuiNumber(totalMist)} SUI`,
           counterpartyAddress: sellerIdentityId,
-          summary: `Purchased NFT "${nft.name}" for ${mistToSuiNumber(priceMist)} SUI (+ ${mistToSuiNumber(royaltyMist)} SUI royalty)`,
+          summary: `Purchased ${!coll ? 'external Sui ' : ''}NFT "${nft.name}" for ${mistToSuiNumber(priceMist)} SUI (+ ${mistToSuiNumber(royaltyMist)} SUI royalty)`,
           metadata: {
             nftId: nft.nft_id,
+            isExternal: !coll,
             sellerKioskId,
             buyerKioskId: buyerKiosk.kiosk_id,
             priceMist: priceMist.toString(),
@@ -5775,13 +7465,14 @@ export class NftKioskService {
           counterpartyIdentityId: sellerIdentityId,
           priceMist: priceMist.toString(),
           royaltyMist: royaltyMist.toString(),
-          summary: `Purchased "${nft.name}" for ${mistToSuiNumber(priceMist)} SUI`,
+          summary: `Purchased ${!coll ? 'external ' : ''}"${nft.name}" for ${mistToSuiNumber(priceMist)} SUI`,
           txDigest: execRes.digest,
         }),
       ]);
 
       return {
         status: 'purchased',
+        isExternal: !coll,
         nft: updated || nft,
         buyerKioskId: buyerKiosk.kiosk_id,
         custodyState: nextCustody,
@@ -5926,7 +7617,7 @@ export class NftKioskService {
     gasProofCtx?: VaultGasProofContext
   ) {
     const vault = await this.resolveUserVault(user);
-    const nft = await getPlatformNftByIdOrName(nftRef, vault.identityId);
+    const nft = await this.resolveOwnedNftOrSyncExternal(nftRef, vault, user);
     if (!nft) {
       throw new Error(`NFT "${nftRef}" was not found in your portfolio.`);
     }
@@ -6457,7 +8148,7 @@ export class NftKioskService {
     }
 
     if (leg.kind === 'nft_transfer') {
-      const nft = await getPlatformNftByIdOrName(leg.nftRef, vault.identityId);
+      const nft = await this.resolveOwnedNftOrSyncExternal(leg.nftRef, vault, user);
       if (!nft) throw new Error(`NFT "${leg.nftRef}" was not found in your portfolio.`);
       assertNftOwnership(nft, vault.identityId, user);
       if (nft.custody_state === 'KIOSK_LOCKED' || nft.custody_state === 'LISTED' || nft.custody_state === 'BURNED') {
@@ -6570,7 +8261,7 @@ export class NftKioskService {
     }
 
     // leg.kind === 'nft_list_kiosk'
-    const nft = await getPlatformNftByIdOrName(leg.nftRef, vault.identityId);
+    const nft = await this.resolveOwnedNftOrSyncExternal(leg.nftRef, vault, user);
     if (!nft) throw new Error(`NFT "${leg.nftRef}" was not found in your portfolio.`);
     assertNftOwnership(nft, vault.identityId, user);
     const priceMist = suiToMist(leg.priceSui);

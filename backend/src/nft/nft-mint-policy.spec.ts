@@ -9,10 +9,15 @@ import {
   formatMintPolicyDenialError,
   getDefaultMintAccessForTemplate,
   resolveCollectionMintPolicy,
+  selectEditionsFromPool,
   toPublicMintPolicyView,
   verifyInviteCode,
 } from './nft-mint-policy.js';
-import { NftKioskService } from './nft-kiosk.service.js';
+import {
+  computeTraitDistribution,
+  NftKioskService,
+  sanitizeNftForPublic,
+} from './nft-kiosk.service.js';
 import { classifyMcpError } from '../mcp/tools/envelope.js';
 import { unwrapUserActionableToolError } from '../agent/user-error-sanitizer.js';
 
@@ -525,5 +530,322 @@ describe('NFT Collection Mint Policy Engine', () => {
       () => svc.mintNft(BOB, { collectionRef: COLL_GATED, inviteCode: 'BUILD-2026' }),
       /MINT_POLICY_DENIED:.*Per-wallet mint limit/i
     );
+  });
+
+  it('auto-selects the cheapest eligible live phase in multi-phase drops and reports upcoming countdowns', () => {
+    const now = Date.now();
+    const policy = buildMintPolicyFromInput({
+      templateKind: 'collectible_pfp',
+      collectionName: 'Lagos Cyber',
+      flat: {
+        mintPhases: [
+          {
+            id: 'og',
+            name: 'OG Allowlist',
+            priceSui: 0,
+            maxPerWallet: 1,
+            phaseSupplyCap: 2,
+            startAtMs: now - 60_000,
+            endAtMs: now + 3_600_000,
+            allowlist: ['@bob'],
+          },
+          {
+            id: 'holder',
+            name: 'Holder WL',
+            priceSui: 0.5,
+            maxPerWallet: 2,
+            startAtMs: now - 60_000,
+            endAtMs: now + 3_600_000,
+            requiredCollectionRef: '0x' + 'f'.repeat(64),
+            requiredCollectionId: '0x' + 'f'.repeat(64),
+            requiredCollectionName: 'Founders Pass',
+          },
+          {
+            id: 'public',
+            name: 'Public',
+            priceSui: 1.0,
+            maxPerWallet: 5,
+            startAtMs: now + 120_000, // upcoming in 2m
+          },
+        ],
+      },
+    });
+    // Managed multi-phase drop MUST lock on-chain mint_paused=true
+    assert.equal(computeOnChainMintPaused(policy), true);
+    const pubView = toPublicMintPolicyView(policy);
+    assert.equal(pubView.phases?.length, 3);
+    assert.match(pubView.accessLabel, /3-Phase Drop/i);
+
+    const coll = makeCollection({
+      name: 'Lagos Cyber',
+      mint_paused: true,
+      contract_manifest_json: { mintPolicy: policy },
+    });
+
+    // Bob is on OG Allowlist AND holds Founders Pass -> auto-selects cheapest eligible phase (OG · 0 SUI)!
+    const bobOg = evaluateMintPolicy({
+      collection: coll,
+      policy,
+      isCreator: false,
+      quantity: 1,
+      nowMs: now,
+      minterIdentityId: BOB.agentId!,
+      minterAgentName: 'bob',
+      minterSuiBalanceMist: 5_000_000_000n,
+      userOwnedNfts: [makeOwnedNft({ collection_id: '0x' + 'f'.repeat(64) })],
+      phaseMintedCounts: { og: 1 },
+      userMintedByPhase: { og: 0 },
+    });
+    assert.equal(bobOg.allowed, true);
+    assert.equal(bobOg.mintMode, 'authorized_policy_mint');
+    assert.equal(bobOg.activePhase?.id, 'og');
+    assert.equal(bobOg.effectivePriceSui, 0);
+    assert.equal(bobOg.nextPhaseName, 'Public');
+    assert.equal(bobOg.nextPhaseStartsAtMs, now + 120_000);
+
+    // Once Bob already used his 1 OG slot, he automatically falls back to Holder WL (0.5 SUI)!
+    const bobFallback = evaluateMintPolicy({
+      collection: coll,
+      policy,
+      isCreator: false,
+      quantity: 1,
+      nowMs: now,
+      minterIdentityId: BOB.agentId!,
+      minterAgentName: 'bob',
+      minterSuiBalanceMist: 5_000_000_000n,
+      userOwnedNfts: [makeOwnedNft({ collection_id: '0x' + 'f'.repeat(64) })],
+      phaseMintedCounts: { og: 1 },
+      userMintedByPhase: { og: 1 },
+    });
+    assert.equal(bobFallback.allowed, true);
+    assert.equal(bobFallback.activePhase?.id, 'holder');
+    assert.equal(bobFallback.effectivePriceSui, 0.5);
+
+    // Charlie is neither OG nor Holder while Public is upcoming -> denied with Public countdown!
+    const charlieWait = evaluateMintPolicy({
+      collection: coll,
+      policy,
+      isCreator: false,
+      quantity: 1,
+      nowMs: now,
+      minterIdentityId: CHARLIE.agentId!,
+      minterAgentName: 'charlie',
+      minterSuiBalanceMist: 5_000_000_000n,
+      userOwnedNfts: [],
+    });
+    assert.equal(charlieWait.allowed, false);
+    assert.equal(charlieWait.nextPhaseName, 'Public');
+    assert.equal(charlieWait.nextPhaseStartsAtMs, now + 120_000);
+
+    // Once Public opens (now + 180_000), Charlie can mint in Public at 1.0 SUI!
+    const charliePublic = evaluateMintPolicy({
+      collection: coll,
+      policy,
+      isCreator: false,
+      quantity: 2,
+      nowMs: now + 180_000,
+      minterIdentityId: CHARLIE.agentId!,
+      minterAgentName: 'charlie',
+      minterSuiBalanceMist: 5_000_000_000n,
+      userOwnedNfts: [],
+    });
+    assert.equal(charliePublic.allowed, true);
+    assert.equal(charliePublic.activePhase?.id, 'public');
+    assert.equal(charliePublic.effectivePriceSui, 1.0);
+  });
+
+  it('guarantees zero duplicate 1-of-1 editionPool picks and computes trait rarity cleanly', () => {
+    const pool = [
+      { name: 'Cyber #1', imageUrl: 'https://cdn.example/1.png', tier: 'Legendary', attributes: { Visor: 'Laser', Suit: 'Gold' } },
+      { name: 'Cyber #2', imageUrl: 'https://cdn.example/2.png', tier: 'Rare', attributes: { Visor: 'Neon', Suit: 'Obsidian' } },
+      { name: 'Cyber #3', imageUrl: 'https://cdn.example/3.png', tier: 'Common', attributes: { Visor: 'Neon', Suit: 'Steel' } },
+    ];
+    const first = selectEditionsFromPool({ editionPool: pool, quantity: 2, randomize: true });
+    assert.equal(first.picked.length, 2);
+    assert.notEqual(first.picked[0]!.index, first.picked[1]!.index);
+    const second = selectEditionsFromPool({
+      editionPool: pool,
+      usedIndices: first.nextUsedIndices,
+      quantity: 1,
+      randomize: true,
+    });
+    assert.equal(second.picked.length, 1);
+    assert.equal(second.nextUsedIndices.length, 3);
+    // Exhausted pool rejects 4th mint
+    assert.throws(
+      () => selectEditionsFromPool({ editionPool: pool, usedIndices: second.nextUsedIndices, quantity: 1 }),
+      /Only 0 unminted official editions remain/i
+    );
+
+    // Trait rarity & blind-reveal truth sanitization
+    const nfts: PlatformNftRecord[] = [
+      makeOwnedNft({ nft_id: '0x1', tier: 'Legendary', attributes_json: { Visor: 'Laser' } }),
+      makeOwnedNft({ nft_id: '0x2', tier: 'Common', attributes_json: { Visor: 'Neon' } }),
+      makeOwnedNft({
+        nft_id: '0x3',
+        tier: 'Unrevealed',
+        attributes_json: { Status: 'Unrevealed' },
+        custom_state_json: {
+          blindUnrevealed: true,
+          _unrevealedTruth: { name: 'Secret Mythic #3', tier: 'Mythic', imageUrl: 'https://cdn.example/secret.png' },
+        },
+      }),
+    ];
+    const sanitized = sanitizeNftForPublic(nfts[2]!);
+    assert.equal((sanitized.custom_state_json as any)._unrevealedTruth, undefined);
+    assert.equal((sanitized.custom_state_json as any).blindUnrevealed, true);
+
+    // Trait distribution excludes unrevealed mystery NFTs
+    const traits = computeTraitDistribution(nfts);
+    const visor = traits.find((t) => t.traitType === 'Visor');
+    assert.ok(visor);
+    assert.equal(visor.values.find((v) => v.value === 'Laser')?.rarityPct, 50);
+    assert.equal(traits.some((t) => t.traitType === 'Status'), false);
+  });
+
+  it('enforces official_locked anti-spoofing and executes end-to-end Blind Reveal batch PTB', async () => {
+    const runTag = ((Date.now() + 77) & 0xffff).toString(16).padStart(4, '0');
+    const MOCK_PKG = '0x000000000000000000000000000000000000000000000000000000000000f011';
+    const MOCK_POL = '0x000000000000000000000000000000000000000000000000000000000000f012';
+    const COLL_BLIND = `0x0000${runTag}b1000001`;
+    const CAP_BLIND = `0x0000${runTag}b1000002`;
+    const KIOSK_A = `0x0000${runTag}b1000003`;
+    const KCAP_A = `0x0000${runTag}b1000004`;
+    const KIOSK_B = `0x0000${runTag}b1000005`;
+    const KCAP_B = `0x0000${runTag}b1000006`;
+    let kioskSeq = 0;
+    let mintedSeq = 0;
+    const capturedTargets: string[] = [];
+
+    const svc = new NftKioskService({
+      resolveProtocolConfig: async () => ({
+        packageId: MOCK_PKG,
+        transferPolicyId: MOCK_POL,
+        nftType: `${MOCK_PKG}::collection::IWalletNft`,
+        schemaVersion: '2.7',
+      }),
+      resolveUserVault: async (u) => ({
+        identityId: u.agentId!,
+        agentName: u.agentId === ALICE.agentId ? 'alice' : 'bob',
+        ownerAddress: u.address!,
+        gmail: u.gmail!,
+        suiBalanceMist: 10_000_000_000n,
+      }),
+      estimateGasMist: async () => ({
+        estimatedMist: 15_000_000n,
+        budgetMist: 50_000_000n,
+        availableMist: 5_000_000_000n,
+      }),
+      appendVaultGasShare: async () => ({ ok: true }),
+      executeTx: async (tx) => {
+        const data = tx.getData();
+        const targets = data.commands
+          .filter((c: any) => c.$kind === 'MoveCall')
+          .map((c: any) => `${c.MoveCall.package}::${c.MoveCall.module}::${c.MoveCall.function}`);
+        capturedTargets.push(...targets);
+        if (targets.some((t) => t.endsWith('::create_collection'))) {
+          return {
+            digest: `DigestLaunchBlind${runTag}`,
+            createdObjects: [
+              { objectId: COLL_BLIND, objectType: `${MOCK_PKG}::collection::NftCollection` },
+              { objectId: CAP_BLIND, objectType: `${MOCK_PKG}::collection::CollectionAdminCap` },
+            ],
+          };
+        }
+        if (targets.some((t) => t.endsWith('::kiosk::new'))) {
+          kioskSeq += 1;
+          return {
+            digest: `DigestKioskBlind${kioskSeq}`,
+            createdObjects: [
+              { objectId: kioskSeq === 1 ? KIOSK_A : KIOSK_B, objectType: '0x2::kiosk::Kiosk' },
+              { objectId: kioskSeq === 1 ? KCAP_A : KCAP_B, objectType: '0x2::kiosk::KioskOwnerCap' },
+            ],
+          };
+        }
+        if (targets.some((t) => t.endsWith('::mutate_metadata'))) {
+          return { digest: `DigestRevealBlind${runTag}`, createdObjects: [] };
+        }
+        mintedSeq += 1;
+        return {
+          digest: `DigestMintBlind${runTag}_${mintedSeq}`,
+          createdObjects: [
+            {
+              objectId: `0x0000${runTag}b199${String(mintedSeq).padStart(4, '0')}`,
+              objectType: `${MOCK_PKG}::collection::IWalletNft`,
+            },
+          ],
+        };
+      },
+    });
+
+    const launched: any = await svc.launchCollection(ALICE, {
+      name: 'Mystery Cyber Drop',
+      symbol: 'MYST',
+      templateKind: 'collectible_pfp',
+      deploymentMode: 'shared_fast',
+      mintAccess: 'community',
+      metadataMode: 'official_locked',
+      editionPool: [
+        {
+          name: 'Cyber Sovereign #1',
+          description: '1-of-1 Sovereign',
+          imageUrl: 'https://cdn.example/sovereign-1.png',
+          tier: 'Mythic',
+          attributes: { Crown: 'Obsidian' },
+        },
+      ],
+      blindReveal: {
+        enabled: true,
+        placeholderName: 'Sealed Cyber Pod',
+        placeholderImageUrl: 'https://cdn.example/mystery-pod.png',
+      },
+    });
+    assert.equal(launched.status, 'launched');
+    assert.equal(launched.collection.mint_paused, true);
+    assert.equal(launched.collection.lock_in_kiosk_default, true);
+    assert.equal(launched.mintPolicy.metadataMode, 'official_locked');
+    assert.equal(launched.mintPolicy.blindReveal?.enabled, true);
+    assert.equal(launched.mintPolicy.blindReveal?.revealed, false);
+
+    // Bob tries to spoof custom name/tier/artwork while minting -> ignored! Receives mystery placeholder!
+    const bobMint: any = await svc.mintNft(BOB, {
+      collectionRef: COLL_BLIND,
+      name: 'SPOOFED GOD MODE NFT',
+      tier: 'FakeMythic',
+      url: 'https://evil.example/fake.png',
+    });
+    assert.equal(bobMint.status, 'minted');
+    assert.equal(bobMint.blindUnrevealed, true);
+    assert.equal(bobMint.nfts[0].name, 'Sealed Cyber Pod #1');
+    assert.equal(bobMint.nfts[0].tier, 'Unrevealed');
+    assert.equal(bobMint.nfts[0].image_url, 'https://cdn.example/mystery-pod.png');
+    // Private reveal truth MUST NOT leak in mint response!
+    assert.equal((bobMint.nfts[0].custom_state_json as any)?._unrevealedTruth, undefined);
+
+    // Non-creator Bob cannot trigger reveal
+    await assert.rejects(
+      () => svc.revealCollection(BOB, { collectionRef: COLL_BLIND }),
+      /Forbidden/i
+    );
+
+    // Creator Alice triggers on-chain batch reveal -> mutates Bob's Kiosk-locked NFT via borrow_mut!
+    capturedTargets.length = 0;
+    const revealed: any = await svc.revealCollection(ALICE, { collectionRef: COLL_BLIND });
+    assert.equal(revealed.status, 'revealed');
+    assert.equal(revealed.revealedCount, 1);
+    assert.equal(revealed.onChainRevealedCount, 1);
+    assert.equal(revealed.revealedNfts[0].name, 'Cyber Sovereign #1');
+    assert.equal(revealed.revealedNfts[0].tier, 'Mythic');
+    assert.equal(revealed.revealedNfts[0].imageUrl, 'https://cdn.example/sovereign-1.png');
+    assert.ok(capturedTargets.some((t) => t.endsWith('::kiosk::borrow_mut')));
+    assert.ok(capturedTargets.some((t) => t.endsWith('::mutate_metadata')));
+    assert.ok(capturedTargets.some((t) => t.endsWith('::set_attribute')));
+
+    // Collection detail now reflects revealed status & live analytics
+    const detail = await svc.getCollectionDetail(COLL_BLIND, BOB);
+    assert.equal(detail.collection.blindReveal?.revealed, true);
+    assert.equal(detail.analytics.uniqueHolders, 1);
+    assert.equal(detail.items[0]?.name, 'Cyber Sovereign #1');
+    assert.equal(detail.analytics.traitDistribution.some((t) => t.traitType === 'Crown'), true);
   });
 });

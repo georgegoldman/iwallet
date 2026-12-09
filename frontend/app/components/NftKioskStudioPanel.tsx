@@ -222,6 +222,43 @@ export default function NftKioskStudioPanel({
   const [collRequireSuiNs, setCollRequireSuiNs] = useState(false);
   const [collMaxPerWallet, setCollMaxPerWallet] = useState('');
   const [collPolicySummary, setCollPolicySummary] = useState('');
+  const [collMetadataMode, setCollMetadataMode] = useState<'minter_customizable' | 'official_locked'>(
+    'minter_customizable'
+  );
+  const [collBlindReveal, setCollBlindReveal] = useState(false);
+  const [collBlindPlaceholderName, setCollBlindPlaceholderName] = useState('');
+  const [collBlindPlaceholderImg, setCollBlindPlaceholderImg] = useState('');
+  const [collUsePhases, setCollUsePhases] = useState(false);
+  const [collPhases, setCollPhases] = useState<
+    Array<{
+      name: string;
+      priceSui: string;
+      maxPerWallet: string;
+      phaseSupplyCap: string;
+      allowlist: string;
+      inviteCode: string;
+      requiredCollectionRef: string;
+    }>
+  >([
+    {
+      name: 'OG Allowlist',
+      priceSui: '0',
+      maxPerWallet: '1',
+      phaseSupplyCap: '50',
+      allowlist: '',
+      inviteCode: '',
+      requiredCollectionRef: '',
+    },
+    {
+      name: 'Public',
+      priceSui: '0.5',
+      maxPerWallet: '3',
+      phaseSupplyCap: '',
+      allowlist: '',
+      inviteCode: '',
+      requiredCollectionRef: '',
+    },
+  ]);
 
   // Archetype-specific defaults
   const [eventVenue, setEventVenue] = useState('Landmark Centre');
@@ -432,6 +469,35 @@ export default function NftKioskStudioPanel({
     }
     if (collMintAccess !== 'private' && Number(collMaxPerWallet || 0) > 0) {
       parts.push(`maxPerWallet=${Math.max(1, Math.floor(Number(collMaxPerWallet)))}`);
+    }
+    parts.push(`metadataMode="${collMetadataMode}"`);
+    if (collBlindReveal) {
+      const brObj: Record<string, any> = { enabled: true };
+      if (collBlindPlaceholderName.trim()) brObj.placeholderName = collBlindPlaceholderName.trim();
+      if (collBlindPlaceholderImg.trim()) brObj.placeholderImageUrl = collBlindPlaceholderImg.trim();
+      parts.push(`blindReveal=${JSON.stringify(brObj)}`);
+    }
+    if (collUsePhases && collPhases.length > 0) {
+      const cleanPhases = collPhases
+        .filter((p) => p.name.trim())
+        .map((p) => ({
+          name: p.name.trim(),
+          priceSui: Math.max(0, Number(p.priceSui || 0)),
+          ...(Number(p.maxPerWallet || 0) > 0
+            ? { maxPerWallet: Math.floor(Number(p.maxPerWallet)) }
+            : {}),
+          ...(Number(p.phaseSupplyCap || 0) > 0
+            ? { phaseSupplyCap: Math.floor(Number(p.phaseSupplyCap)) }
+            : {}),
+          ...(p.allowlist.trim() ? { allowlist: p.allowlist.trim() } : {}),
+          ...(p.inviteCode.trim() ? { inviteCode: p.inviteCode.trim() } : {}),
+          ...(p.requiredCollectionRef.trim()
+            ? { requiredCollectionRef: p.requiredCollectionRef.trim() }
+            : {}),
+        }));
+      if (cleanPhases.length > 0) {
+        parts.push(`mintPhases=${JSON.stringify(cleanPhases)}`);
+      }
     }
     if (templateKind !== 'soulbound_badge') {
       parts.push(`royaltyPct=${Number(collRoyaltyPct || 0)}`);
@@ -710,6 +776,40 @@ export default function NftKioskStudioPanel({
                               </span>
                             );
                           })()}
+                          {c.metadataMode === 'official_locked' && (
+                            <span
+                              style={{
+                                fontSize: 8.5,
+                                fontWeight: 700,
+                                padding: '1.5px 5px',
+                                borderRadius: 999,
+                                background: 'rgba(251, 52, 1, 0.16)',
+                                color: '#ffb9a1',
+                                border: '1px solid rgba(251, 52, 1, 0.36)',
+                              }}
+                            >
+                              Official Drop
+                            </span>
+                          )}
+                          {c.blindReveal?.enabled && (
+                            <span
+                              style={{
+                                fontSize: 8.5,
+                                fontWeight: 700,
+                                padding: '1.5px 5px',
+                                borderRadius: 999,
+                                background: c.blindReveal.revealed
+                                  ? 'rgba(16, 185, 129, 0.16)'
+                                  : 'rgba(139, 92, 246, 0.18)',
+                                color: c.blindReveal.revealed ? '#6ee7b7' : '#ddd6fe',
+                                border: c.blindReveal.revealed
+                                  ? '1px solid rgba(16, 185, 129, 0.38)'
+                                  : '1px solid rgba(167, 139, 250, 0.4)',
+                              }}
+                            >
+                              {c.blindReveal.revealed ? '✨ Revealed' : '🔮 Unrevealed'}
+                            </span>
+                          )}
                         </div>
                         <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.6)' }}>
                           Minted: {c.minted_count}
@@ -790,6 +890,19 @@ export default function NftKioskStudioPanel({
                           )}
                         >
                           {(c.mintPolicy?.paused ?? c.mint_paused) ? '▶ Resume Mint' : '⏸ Pause Mint'}
+                        </button>
+                      )}
+                      {c.blindReveal?.enabled && !c.blindReveal.revealed && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchToAgent(
+                              `Reveal my mystery blind-drop NFT collection "${c.name}" (${c.collection_id}) on Sui using reveal_nft_collection`
+                            )
+                          }
+                          style={smallBtnStyle('rgba(139,92,246,0.24)', 'rgba(167,139,250,0.52)', '#ede9fe')}
+                        >
+                          ✨ Reveal Collection
                         </button>
                       )}
                       {(c.royaltyBalanceSui ?? 0) > 0 && (
@@ -985,6 +1098,7 @@ export default function NftKioskStudioPanel({
                 const badge = custodyBadge(nft.custody_state);
                 const isExpanded = activeNftId === nft.nft_id;
                 const kind = nft.template_kind || 'collectible_pfp';
+                const isExternalNft = Boolean(nft.isExternal || kind === 'external' || !nft.collection_id);
                 const isSoulbound = kind === 'soulbound_badge';
 
                 return (
@@ -1051,12 +1165,16 @@ export default function NftKioskStudioPanel({
                                 fontWeight: 700,
                                 padding: '2px 7px',
                                 borderRadius: 999,
-                                background: 'rgba(251, 52, 1, 0.14)',
-                                color: '#ffb9a1',
-                                border: '1px solid rgba(251, 52, 1, 0.36)',
+                                background: isExternalNft
+                                  ? 'rgba(56, 189, 248, 0.14)'
+                                  : 'rgba(251, 52, 1, 0.14)',
+                                color: isExternalNft ? '#7dd3fc' : '#ffb9a1',
+                                border: isExternalNft
+                                  ? '1px solid rgba(56, 189, 248, 0.36)'
+                                  : '1px solid rgba(251, 52, 1, 0.36)',
                               }}
                             >
-                              {templateLabel(kind)}
+                              {isExternalNft ? '🌐 External Sui' : templateLabel(kind)}
                             </span>
                           </div>
                           <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.52)', marginTop: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
@@ -1113,7 +1231,22 @@ export default function NftKioskStudioPanel({
 
                     {/* Traits & Custom State pills */}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                      {Object.entries(nft.custom_state_json || {}).map(([k, v]) => (
+                      {Object.entries(nft.custom_state_json || {})
+                        .filter(
+                          ([k]) =>
+                            ![
+                              'isExternal',
+                              'collectionTitle',
+                              'collectionSlug',
+                              'purchasedFromKioskId',
+                              'source',
+                              'blindUnrevealed',
+                              'revealedAtMs',
+                              'pendingOnChainRevealSync',
+                              'mintPhaseId',
+                            ].includes(k)
+                        )
+                        .map(([k, v]) => (
                         <span
                           key={`cs-${k}`}
                           style={{
@@ -1195,28 +1328,32 @@ export default function NftKioskStudioPanel({
                           ✕ Delist
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveNftId(nft.nft_id);
-                          setActiveAction(isExpanded && activeAction === 'manipulate' ? null : 'manipulate');
-                          setEditTier(nft.tier || '');
-                        }}
-                        style={smallBtnStyle('rgba(251, 52, 1, 0.16)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
-                      >
-                        ✨ Manipulate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveNftId(nft.nft_id);
-                          setActiveAction(isExpanded && activeAction === 'domain' ? null : 'domain');
-                          setDomainParam('');
-                        }}
-                        style={smallBtnStyle('rgba(220, 44, 0, 0.18)', 'rgba(251, 52, 1, 0.46)', '#ffb9a1')}
-                      >
-                        ⚡ Contract Action
-                      </button>
+                      {!isExternalNft && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveNftId(nft.nft_id);
+                              setActiveAction(isExpanded && activeAction === 'manipulate' ? null : 'manipulate');
+                              setEditTier(nft.tier || '');
+                            }}
+                            style={smallBtnStyle('rgba(251, 52, 1, 0.16)', 'rgba(251, 52, 1, 0.44)', '#ffddd1')}
+                          >
+                            ✨ Manipulate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveNftId(nft.nft_id);
+                              setActiveAction(isExpanded && activeAction === 'domain' ? null : 'domain');
+                              setDomainParam('');
+                            }}
+                            style={smallBtnStyle('rgba(220, 44, 0, 0.18)', 'rgba(251, 52, 1, 0.46)', '#ffb9a1')}
+                          >
+                            ⚡ Contract Action
+                          </button>
+                        </>
+                      )}
                       {!isSoulbound && nft.custody_state !== 'KIOSK_LOCKED' && nft.custody_state !== 'LISTED' && (
                         <button
                           type="button"
@@ -1229,7 +1366,7 @@ export default function NftKioskStudioPanel({
                           ↗ Transfer
                         </button>
                       )}
-                      {nft.custody_state !== 'KIOSK_LOCKED' && nft.custody_state !== 'LISTED' && (
+                      {!isExternalNft && nft.custody_state !== 'KIOSK_LOCKED' && nft.custody_state !== 'LISTED' && (
                         <button
                           type="button"
                           onClick={() => dispatchToAgent(`Burn my unlocked NFT "${nft.name}" (${nft.nft_id}) permanently`)}
@@ -1480,6 +1617,51 @@ export default function NftKioskStudioPanel({
                             >
                               {badge.label}
                             </span>
+                            {c.activePhase?.name && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: '2px 6px',
+                                  borderRadius: 999,
+                                  background: 'rgba(16, 185, 129, 0.16)',
+                                  color: '#6ee7b7',
+                                  border: '1px solid rgba(16, 185, 129, 0.42)',
+                                }}
+                              >
+                                ⚡ {c.activePhase.name}
+                              </span>
+                            )}
+                            {c.metadataMode === 'official_locked' && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: '2px 6px',
+                                  borderRadius: 999,
+                                  background: 'rgba(251, 52, 1, 0.14)',
+                                  color: '#ffb9a1',
+                                  border: '1px solid rgba(251, 52, 1, 0.38)',
+                                }}
+                              >
+                                Official Drop
+                              </span>
+                            )}
+                            {c.blindReveal?.enabled && !c.blindReveal.revealed && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: '2px 6px',
+                                  borderRadius: 999,
+                                  background: 'rgba(139, 92, 246, 0.16)',
+                                  color: '#ddd6fe',
+                                  border: '1px solid rgba(167, 139, 250, 0.4)',
+                                }}
+                              >
+                                🔮 Mystery Reveal
+                              </span>
+                            )}
                           </div>
                           <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.6)', marginTop: 2, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                             <span>{templateLabel(c.templateKind || c.template_kind)}</span>
@@ -1561,7 +1743,45 @@ export default function NftKioskStudioPanel({
                           </strong>
                         </span>
                         <span>Royalty: {c.royaltyPct}%</span>
+                        {c.floorPriceSui !== null && c.floorPriceSui !== undefined && (
+                          <span>
+                            Floor: <strong style={{ color: '#f8fafc' }}>{c.floorPriceSui} SUI</strong>
+                          </span>
+                        )}
+                        {Number(c.totalVolumeSui || 0) > 0 && (
+                          <span>
+                            Vol: <strong style={{ color: '#ffb9a1' }}>{c.totalVolumeSui} SUI</strong>
+                          </span>
+                        )}
+                        {Number(c.uniqueHolders || 0) > 0 && (
+                          <span>Holders: {c.uniqueHolders}</span>
+                        )}
                       </div>
+
+                      {c.max_supply > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <div
+                            style={{
+                              width: '100%',
+                              height: 5,
+                              borderRadius: 999,
+                              background: 'rgba(255,255,255,0.08)',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${Math.max(2, Math.min(100, Number(c.mintProgressPct ?? (c.minted_count / c.max_supply) * 100)))}%`,
+                                height: '100%',
+                                borderRadius: 999,
+                                background: c.soldOut
+                                  ? '#737373'
+                                  : 'linear-gradient(90deg, #10b981 0%, #fb3401 100%)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {(mintAccess === 'policy_gated' || policyReqs.length > 0) && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -1948,33 +2168,74 @@ export default function NftKioskStudioPanel({
                           fontWeight: 700,
                           padding: '2px 7px',
                           borderRadius: 999,
-                          background: 'rgba(33, 6, 0, 0.84)',
-                          border: '1px solid rgba(251, 52, 1, 0.45)',
-                          color: '#ffddd1',
+                          background: item.isExternal ? 'rgba(8, 30, 48, 0.88)' : 'rgba(33, 6, 0, 0.84)',
+                          border: item.isExternal
+                            ? '1px solid rgba(56, 189, 248, 0.5)'
+                            : '1px solid rgba(251, 52, 1, 0.45)',
+                          color: item.isExternal ? '#7dd3fc' : '#ffddd1',
                           backdropFilter: 'blur(6px)',
                         }}
                       >
-                        {templateLabel(item.template_kind)}
+                        {item.isExternal ? '🌐 External Sui' : templateLabel(item.template_kind)}
                       </span>
+                      {(item.lockEnforced || item.requiresKioskLock) && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: 6,
+                            right: 6,
+                            fontSize: 9,
+                            fontWeight: 700,
+                            padding: '2px 6px',
+                            borderRadius: 999,
+                            background: 'rgba(15, 23, 42, 0.82)',
+                            border: '1px solid rgba(251, 191, 36, 0.4)',
+                            color: '#fde68a',
+                          }}
+                        >
+                          🔒 Lock
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 12, fontWeight: 800, color: '#fff' }}>{item.name}</div>
                     <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.58)' }}>
-                      {item.collectionName} · Royalty {item.royaltyPct}%
+                      {item.collectionName} · Royalty {item.royaltyPct ?? 0}%
+                      {item.totalCostSui && item.totalCostSui > item.priceSui
+                        ? ` · Total ${item.totalCostSui} SUI`
+                        : ''}
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 800, color: '#6ee7b7' }}>
                       {item.priceSui} SUI {item.priceUsd > 0 ? <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.5)' }}>(~${item.priceUsd})</span> : null}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        dispatchToAgent(
-                          `Buy listed Kiosk NFT "${item.name}" (${item.nft_id}) for ${item.priceSui} SUI`
-                        )
-                      }
-                      style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7')}
-                    >
-                      ⚡ Buy via ZK Agent (MCP)
-                    </button>
+                    {item.autoSettleSupported === false ? (
+                      <div
+                        style={{
+                          fontSize: 10,
+                          color: '#cbd5e1',
+                          background: 'rgba(148,163,184,0.12)',
+                          border: '1px solid rgba(148,163,184,0.28)',
+                          borderRadius: 8,
+                          padding: '6px 8px',
+                          textAlign: 'center',
+                        }}
+                      >
+                        Custom TransferPolicy rule (manual settle)
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatchToAgent(
+                            item.isExternal && item.sellerKioskId
+                              ? `Buy listed Kiosk NFT "${item.name}" (${item.nft_id}) from seller kiosk ${item.sellerKioskId}${item.nft_type ? ` (type ${item.nft_type})` : ''} for ${item.priceSui} SUI`
+                              : `Buy listed Kiosk NFT "${item.name}" (${item.nft_id}) for ${item.priceSui} SUI`
+                          )
+                        }
+                        style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.48)', '#6ee7b7')}
+                      >
+                        ⚡ Buy via ZK Agent (MCP)
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2271,6 +2532,207 @@ export default function NftKioskStudioPanel({
                   onChange={(e) => setCollMaxPerWallet(e.target.value)}
                   placeholder="Optional Max Mints Per Wallet (blank or 0 = unlimited)"
                 />
+              )}
+            </div>
+
+            {/* TradePort Launchpad Mechanics: Metadata Lock, Blind Reveal & Multi-Phase Schedule */}
+            <div
+              style={{
+                background: 'rgba(5,7,12,0.52)',
+                border: '1px solid rgba(251, 52, 1, 0.25)',
+                borderRadius: 10,
+                padding: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: '#ffddd1' }}>
+                  🚀 TradePort Drop Mechanics (Metadata Lock · Multi-Phase · Blind Reveal)
+                </div>
+                <select
+                  style={{ ...inputStyle, width: 'auto', minWidth: 210 }}
+                  value={collMetadataMode}
+                  onChange={(e) =>
+                    setCollMetadataMode(e.target.value as 'minter_customizable' | 'official_locked')
+                  }
+                >
+                  <option value="minter_customizable">Minter Customizable Art &amp; Traits</option>
+                  <option value="official_locked">Official Locked Drop (Anti-Spoof)</option>
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 10.5, color: '#e2e8f0' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={collUsePhases}
+                    onChange={(e) => setCollUsePhases(e.target.checked)}
+                  />
+                  Multi-Phase Mint Schedule (OG → WL → Public)
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={collBlindReveal}
+                    onChange={(e) => {
+                      setCollBlindReveal(e.target.checked);
+                      if (e.target.checked) {
+                        setCollMutable(true);
+                        setCollLockDefault(true);
+                      }
+                    }}
+                  />
+                  🔮 Mystery / Blind Reveal Drop
+                </label>
+              </div>
+
+              {collBlindReveal && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <input
+                    style={inputStyle}
+                    value={collBlindPlaceholderName}
+                    onChange={(e) => setCollBlindPlaceholderName(e.target.value)}
+                    placeholder="Mystery Placeholder Name (e.g. Unrevealed Egg)"
+                  />
+                  <input
+                    style={inputStyle}
+                    value={collBlindPlaceholderImg}
+                    onChange={(e) => setCollBlindPlaceholderImg(e.target.value)}
+                    placeholder="Placeholder Image URL (optional default used)"
+                  />
+                </div>
+              )}
+
+              {collUsePhases && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {collPhases.map((ph, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: 8,
+                        borderRadius: 8,
+                        background: 'rgba(255,255,255,0.03)',
+                        border: '1px solid rgba(255,255,255,0.08)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 10, fontWeight: 700, color: '#ffb9a1' }}>
+                          Phase {idx + 1}
+                        </span>
+                        {collPhases.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setCollPhases((prev) => prev.filter((_, i) => i !== idx))}
+                            style={smallBtnStyle('rgba(239,68,68,0.16)', 'rgba(239,68,68,0.38)', '#fca5a5')}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 0.7fr 0.7fr 0.7fr', gap: 6 }}>
+                        <input
+                          style={inputStyle}
+                          value={ph.name}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, name: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Phase Name (OG / Public)"
+                        />
+                        <input
+                          style={inputStyle}
+                          value={ph.priceSui}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, priceSui: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Price SUI"
+                        />
+                        <input
+                          style={inputStyle}
+                          value={ph.maxPerWallet}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, maxPerWallet: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Max/Wallet"
+                        />
+                        <input
+                          style={inputStyle}
+                          value={ph.phaseSupplyCap}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, phaseSupplyCap: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Supply Cap"
+                        />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+                        <input
+                          style={inputStyle}
+                          value={ph.allowlist}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, allowlist: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Allowlist (@handle, 0x…)"
+                        />
+                        <input
+                          style={inputStyle}
+                          value={ph.inviteCode}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, inviteCode: e.target.value } : p))
+                            )
+                          }
+                          placeholder="Invite Code (optional)"
+                        />
+                        <input
+                          style={inputStyle}
+                          value={ph.requiredCollectionRef}
+                          onChange={(e) =>
+                            setCollPhases((prev) =>
+                              prev.map((p, i) =>
+                                i === idx ? { ...p, requiredCollectionRef: e.target.value } : p
+                              )
+                            )
+                          }
+                          placeholder="Holder Gate Collection"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollPhases((prev) => [
+                        ...prev,
+                        {
+                          name: `Phase ${prev.length + 1}`,
+                          priceSui: '1',
+                          maxPerWallet: '5',
+                          phaseSupplyCap: '',
+                          allowlist: '',
+                          inviteCode: '',
+                          requiredCollectionRef: '',
+                        },
+                      ])
+                    }
+                    style={smallBtnStyle('rgba(255,255,255,0.06)', 'rgba(255,255,255,0.16)', '#e2e8f0')}
+                  >
+                    + Add Mint Phase
+                  </button>
+                </div>
               )}
             </div>
 

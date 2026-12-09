@@ -652,7 +652,15 @@ export interface A2UINftMarketplaceListingItem {
   priceSui: number;
   priceUsd?: number;
   royaltyPct?: number;
+  totalCostSui?: number;
   templateKind?: string;
+  isExternal?: boolean;
+  sellerKioskId?: string;
+  nftType?: string;
+  requiresKioskLock?: boolean;
+  autoSettleSupported?: boolean;
+  source?: string;
+  suiscanObjectUrl?: string;
 }
 
 export interface A2UINftMarketplaceCollectionItem {
@@ -671,6 +679,23 @@ export interface A2UINftMarketplaceCollectionItem {
   mintPriceSui: number;
   mintedCount: number;
   maxSupply: number;
+  mintProgressPct?: number;
+  royaltyPct?: number;
+  floorPriceSui?: number | null;
+  floorPriceUsd?: number | null;
+  listedCount?: number;
+  listedPct?: number;
+  uniqueHolders?: number;
+  totalVolumeSui?: number;
+  salesCount?: number;
+  metadataMode?: 'official_locked' | 'minter_customizable';
+  activePhaseName?: string;
+  activePhasePriceSui?: number;
+  phasesCount?: number;
+  nextPhaseStartsAtMs?: number;
+  nextPhaseName?: string;
+  blindRevealEnabled?: boolean;
+  blindRevealRevealed?: boolean;
   requiresInviteCode?: boolean;
   requirements?: string[];
   policySummary?: string;
@@ -726,7 +751,7 @@ export function buildNftMarketplaceBrowserA2UISurface(params: {
     title: 'Available on iWallet',
     subtitle:
       subtitleParts.length > 0
-        ? `${subtitleParts.join(' · ')} — click any item to buy or mint.`
+        ? `${subtitleParts.join(' · ')} — click any drop to inspect or buy directly.`
         : 'Launch the first community collection or list an NFT from your Kiosk.',
     presentation: 'inline',
     deterministic: true,
@@ -735,6 +760,391 @@ export function buildNftMarketplaceBrowserA2UISurface(params: {
     dataModel: {
       listingsCount: listings.length,
       collectionsCount: collections.length,
+    },
+  };
+}
+
+export interface A2UINftDropCardPhaseItem {
+  id: string;
+  name: string;
+  accessMode: 'community' | 'policy_gated';
+  priceSui: number;
+  scheduleState: 'live' | 'upcoming' | 'ended' | 'sold_out';
+  eligible: boolean;
+  isSelected?: boolean;
+  reasons?: string[];
+  needsInviteCode?: boolean;
+  maxPerWallet?: number;
+  userMintedInPhase?: number;
+  remainingForUser?: number;
+  phaseSupplyCap?: number;
+  phaseMintedCount?: number;
+  remainingInPhase?: number;
+  startAtMs?: number;
+  endAtMs?: number;
+  requirements?: string[];
+}
+
+export interface A2UINftDropCardInput {
+  collection: {
+    collection_id?: string;
+    collectionId?: string;
+    name: string;
+    symbol?: string;
+    description?: string;
+    image_url?: string;
+    imageUrl?: string;
+    creatorHandle?: string | null;
+    website?: string;
+    collectionSuiscanUrl?: string;
+    templateKind?: string;
+    template_kind?: string;
+    mintAccess?: NftMintAccessMode;
+    metadataMode?: 'official_locked' | 'minter_customizable';
+    minted_count?: number;
+    mintedCount?: number;
+    max_supply?: number;
+    maxSupply?: number;
+    remainingSupply?: number | null;
+    soldOut?: boolean;
+    mintProgressPct?: number;
+    mintPriceSui?: number;
+    royaltyPct?: number;
+    unrevealedCount?: number;
+    blindReveal?: {
+      enabled: boolean;
+      revealed: boolean;
+      revealedAtMs?: number;
+      placeholderImageUrl?: string;
+      placeholderName?: string;
+    } | null;
+    mintPolicy?: {
+      requirements?: string[];
+      policySummary?: string;
+      requiresInviteCode?: boolean;
+    };
+  };
+  analytics?: {
+    floorPriceSui?: number | null;
+    floorPriceUsd?: number | null;
+    listedCount?: number;
+    listedPct?: number;
+    uniqueHolders?: number;
+    totalVolumeSui?: number;
+    salesCount?: number;
+    mintProgressPct?: number;
+    unrevealedCount?: number;
+    traitDistribution?: Array<{
+      traitType: string;
+      values: Array<{ value: string; count: number; rarityPct: number }>;
+    }>;
+  };
+  eligibility?: {
+    isCreator?: boolean;
+    allowed?: boolean;
+    canMintWithCode?: boolean;
+    needsInviteCode?: boolean;
+    reasons?: string[];
+    alreadyMintedByUser?: number;
+    effectivePriceSui?: number;
+    activePhase?: A2UINftDropCardPhaseItem | null;
+    phases?: A2UINftDropCardPhaseItem[];
+    nextPhaseStartsAtMs?: number;
+    nextPhaseName?: string;
+  };
+  suiPriceUsd?: number;
+}
+
+/**
+ * Deterministic inline TradePort-grade A2UI v1.0 Drop Spotlight Card (`iwallet:NftDropCard`).
+ * Displays hero cover, verified creator handle, live supply progress bar, countdown timer,
+ * Floor/Volume/Holders/Listed/Royalty analytics strip, interactive Phase Timeline with instant
+ * eligibility check, 1-click Instant Mint (`nft.instant_mint`), Customize Art link, and
+ * creator 1-click Blind Reveal (`nft.reveal_collection`).
+ */
+export function buildNftDropCardA2UISurface(input: A2UINftDropCardInput): A2UISurfaceEnvelope {
+  const c = input.collection;
+  const a = input.analytics || {};
+  const e = input.eligibility || {};
+  const surfaceId = `a2ui-nft-drop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const collectionId = String(c.collection_id || c.collectionId || '');
+  const mintedCount = Math.max(0, Number(c.minted_count ?? c.mintedCount ?? 0));
+  const maxSupply = Math.max(0, Number(c.max_supply ?? c.maxSupply ?? 0));
+  const mintProgressPct =
+    typeof a.mintProgressPct === 'number'
+      ? a.mintProgressPct
+      : typeof c.mintProgressPct === 'number'
+        ? c.mintProgressPct
+        : maxSupply > 0
+          ? Math.min(100, Number(((mintedCount / maxSupply) * 100).toFixed(1)))
+          : 0;
+  const effectivePriceSui =
+    typeof e.effectivePriceSui === 'number' ? e.effectivePriceSui : Number(c.mintPriceSui ?? 0);
+  const phases = Array.isArray(e.phases) ? e.phases.slice(0, 10) : [];
+  const topTraits = Array.isArray(a.traitDistribution)
+    ? a.traitDistribution
+        .flatMap((bucket) =>
+          bucket.values.slice(0, 2).map((v) => ({
+            traitType: bucket.traitType,
+            value: v.value,
+            rarityPct: v.rarityPct,
+          }))
+        )
+        .sort((x, y) => x.rarityPct - y.rarityPct)
+        .slice(0, 6)
+    : [];
+
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'drop-card',
+      component: 'iwallet:NftDropCard',
+      props: {
+        collectionId,
+        name: String(c.name || 'NFT Drop'),
+        ...(c.symbol ? { symbol: String(c.symbol) } : {}),
+        ...(c.description ? { description: String(c.description).slice(0, 240) } : {}),
+        ...(c.image_url || c.imageUrl ? { imageUrl: String(c.image_url || c.imageUrl) } : {}),
+        ...(c.creatorHandle ? { creatorHandle: String(c.creatorHandle) } : {}),
+        ...(c.website ? { website: String(c.website) } : {}),
+        ...(c.collectionSuiscanUrl ? { collectionSuiscanUrl: String(c.collectionSuiscanUrl) } : {}),
+        templateKind: String(c.templateKind || c.template_kind || 'collectible_pfp'),
+        mintAccess: c.mintAccess || 'community',
+        metadataMode: c.metadataMode || 'minter_customizable',
+        mintedCount,
+        maxSupply,
+        ...(c.remainingSupply !== undefined ? { remainingSupply: c.remainingSupply } : {}),
+        mintProgressPct,
+        soldOut: Boolean(c.soldOut),
+        royaltyPct: Number(c.royaltyPct ?? 0),
+        effectivePriceSui,
+        ...(typeof input.suiPriceUsd === 'number' && input.suiPriceUsd > 0
+          ? { suiPriceUsd: input.suiPriceUsd }
+          : {}),
+        floorPriceSui: a.floorPriceSui ?? null,
+        floorPriceUsd: a.floorPriceUsd ?? null,
+        listedCount: Number(a.listedCount ?? 0),
+        listedPct: Number(a.listedPct ?? 0),
+        uniqueHolders: Number(a.uniqueHolders ?? 0),
+        totalVolumeSui: Number(a.totalVolumeSui ?? 0),
+        salesCount: Number(a.salesCount ?? 0),
+        unrevealedCount: Number(a.unrevealedCount ?? c.unrevealedCount ?? 0),
+        ...(c.blindReveal ? { blindReveal: c.blindReveal } : {}),
+        isCreator: Boolean(e.isCreator),
+        allowed: Boolean(e.allowed),
+        canMintWithCode: Boolean(e.canMintWithCode),
+        needsInviteCode: Boolean(e.needsInviteCode),
+        reasons: Array.isArray(e.reasons) ? e.reasons.slice(0, 4) : [],
+        alreadyMintedByUser: Number(e.alreadyMintedByUser ?? 0),
+        ...(e.activePhase ? { activePhase: e.activePhase } : {}),
+        phases,
+        ...(e.nextPhaseStartsAtMs ? { nextPhaseStartsAtMs: e.nextPhaseStartsAtMs } : {}),
+        ...(e.nextPhaseName ? { nextPhaseName: e.nextPhaseName } : {}),
+        requirements: c.mintPolicy?.requirements || [],
+        ...(c.mintPolicy?.policySummary ? { policySummary: c.mintPolicy.policySummary } : {}),
+        ...(topTraits.length > 0 ? { topTraits } : {}),
+      },
+    },
+  ];
+
+  const statusLine = c.soldOut
+    ? 'Sold out — check listed items on the secondary market.'
+    : e.isCreator
+      ? 'Creator controls active — instant mint or reveal mystery editions below.'
+      : e.allowed
+        ? e.activePhase
+          ? `Eligible in ${e.activePhase.name} (${effectivePriceSui > 0 ? `${effectivePriceSui} SUI` : 'Free'}) — mint in 1 click below.`
+          : `You're eligible (${effectivePriceSui > 0 ? `${effectivePriceSui} SUI` : 'Free'}) — mint in 1 click below.`
+        : e.canMintWithCode
+          ? 'Enter the invite / claim code below to unlock instant mint.'
+          : e.nextPhaseName
+            ? `Next phase "${e.nextPhaseName}" countdown active below.`
+            : 'Inspect live phases, floor stats, and eligibility below.';
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title: `${String(c.name || 'NFT Drop')} — Launchpad Drop`,
+    subtitle: statusLine,
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'drop-card',
+    components,
+    dataModel: {
+      collectionId,
+      quantity: 1,
+      inviteCode: '',
+    },
+  };
+}
+
+export interface A2UITradePlanCardInput {
+  asset: string;
+  horizon: string;
+  spotPriceUsd: number;
+  directionalBias: string;
+  confidenceScore: number;
+  newsSentiment?: {
+    sentimentScore: number;
+    sentimentLabel: string;
+    shockFlag: boolean;
+    shockReason?: string | null;
+    dominantEventType: string;
+    credibilityScore: number;
+    scoringEngine: string;
+    summary: string;
+    headlines?: Array<{
+      title: string;
+      source: string;
+      url?: string;
+      polarity: number;
+      eventType: string;
+      impact: string;
+    }>;
+  } | null;
+  mlSignal?: {
+    modelEngine: string;
+    regime: string;
+    predictedPctP15: number;
+    predictedPctP50: number;
+    predictedPctP85: number;
+    analogs: {
+      sampleCount: number;
+      winRatePct: number;
+      medianForward24hPct: number;
+      avgMaxDrawdown24hPct: number;
+      analogBias: string;
+    };
+    backtestSummary: {
+      totalOosSamples: number;
+      horizon24h: {
+        empiricalBandCoveragePct: number;
+        highConvictionWinRatePct: number;
+      };
+      regimeAccuracyPct: number;
+    };
+  } | null;
+  noviceTradePlan: {
+    verdict: string;
+    verdictTitle: string;
+    verdictReason: string;
+    capitalProtected: boolean;
+    asset: string;
+    regime: string;
+    confidenceScore: number;
+    dailyGoal: {
+      targetUsd: number;
+      maxDailyLossUsd: number;
+      tradesToday: number;
+      maxTradesPerDay: number;
+      equityUsd: number;
+      equitySource: string;
+      requiredDailyPctForTarget: number;
+      realismStatus: string;
+      realismNote: string;
+    };
+    sizing: {
+      suggestedPositionUsd: number;
+      suggestedAssetQty: number;
+      fundingAsset: string;
+      fundingAmount: number;
+      entryPriceUsd: number;
+      pullbackEntryUsd: number;
+      takeProfitUsd: number;
+      stopLossUsd: number;
+      grossRewardPct: number;
+      netRewardPct: number;
+      riskPct: number;
+      estimatedRoundTripFeePct: number;
+      netRiskRewardRatio: number;
+      expectedNetProfitUsd: number;
+      maxLossAtStopUsd: number;
+    };
+    checks: Array<{
+      id: string;
+      label: string;
+      passed: boolean;
+      detail: string;
+    }>;
+    execution: {
+      canExecuteSwapNow: boolean;
+      canPlacePullbackLimit: boolean;
+      swapArgs?: { fromAsset: string; toAsset: string; amount: number };
+      limitOrderArgs?: { pool: string; side: 'buy'; price: number; quantity: number };
+    };
+    beginnerGuidance: string;
+    disclaimer: string;
+  };
+}
+
+/**
+ * Deterministic inline A2UI v1.0 Guarded Trade Plan Card (`iwallet:TradePlanCard`).
+ * Combines News/Catalyst Sentiment + Walk-Forward GBDT Regime/Quantiles + Novice Risk Guard
+ * with 1-click guarded swap / DeepBook pullback limit execution (strictly locked on NO_TRADE).
+ */
+export function buildTradePlanA2UISurface(input: A2UITradePlanCardInput): A2UISurfaceEnvelope {
+  const surfaceId = `a2ui-trade-plan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const plan = input.noviceTradePlan;
+
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'trade-plan',
+      component: 'iwallet:TradePlanCard',
+      props: {
+        asset: input.asset,
+        horizon: input.horizon,
+        spotPriceUsd: input.spotPriceUsd,
+        directionalBias: input.directionalBias,
+        confidenceScore: input.confidenceScore,
+        ...(input.newsSentiment
+          ? {
+              newsSentiment: {
+                sentimentScore: input.newsSentiment.sentimentScore,
+                sentimentLabel: input.newsSentiment.sentimentLabel,
+                shockFlag: input.newsSentiment.shockFlag,
+                shockReason: input.newsSentiment.shockReason ?? null,
+                dominantEventType: input.newsSentiment.dominantEventType,
+                credibilityScore: input.newsSentiment.credibilityScore,
+                scoringEngine: input.newsSentiment.scoringEngine,
+                summary: input.newsSentiment.summary,
+                headlines: (input.newsSentiment.headlines || []).slice(0, 3),
+              },
+            }
+          : {}),
+        ...(input.mlSignal
+          ? {
+              mlSignal: {
+                modelEngine: input.mlSignal.modelEngine,
+                regime: input.mlSignal.regime,
+                predictedPctP15: input.mlSignal.predictedPctP15,
+                predictedPctP50: input.mlSignal.predictedPctP50,
+                predictedPctP85: input.mlSignal.predictedPctP85,
+                analogs: input.mlSignal.analogs,
+                backtestSummary: input.mlSignal.backtestSummary,
+              },
+            }
+          : {}),
+        plan,
+      },
+    },
+  ];
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title: `${input.asset} Guarded Trade Plan · ${plan.verdictTitle}`,
+    subtitle: plan.verdictReason,
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'trade-plan',
+    components,
+    dataModel: {
+      asset: input.asset,
+      verdict: plan.verdict,
+      ...(plan.execution.swapArgs ? { swapAmount: plan.execution.swapArgs.amount } : {}),
     },
   };
 }

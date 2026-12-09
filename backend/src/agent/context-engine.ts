@@ -73,7 +73,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   market_intel:
     /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal)\b/i,
   market_forecast:
-    /\b(?:predict|prediction|predictions|forecast|forecasts|outlook|projection|projections|future\s+(?:market\s+)?movements?|market\s+movements?|price\s+targets?|scenarios?|bull\s+case|bear\s+case|where\s+is\s+.+?\s+(?:going|headed)|will\s+.+?\s+(?:go\s+up|go\s+down|rise|fall|drop|pump|dump|rally|crash|breakout)|next\s+move|conduct\s+(?:your\s+)?(?:own\s+)?research|market\s+research|deep\s+research|speculative|macro\s+outlook|fear\s*(?:&|and)\s*greed|strateg(?:y|ies)|best\s+(?:play|token|coin|move|trade)|what\s+should\s+i\s+(?:buy|sell|trade|hold|do)|recommend(?:ation)?|financial\s+advice|tailored\s+to\s+(?:me|you)|trade\s+setup|market\s+trends?|look\s+at\s+the\s+market|come\s+up\s+with)\b/i,
+    /\b(?:predict|prediction|predictions|forecast|forecasts|outlook|projection|projections|future\s+(?:market\s+)?movements?|market\s+movements?|price\s+targets?|scenarios?|bull\s+case|bear\s+case|where\s+is\s+.+?\s+(?:going|headed)|will\s+.+?\s+(?:go\s+up|go\s+down|rise|fall|drop|pump|dump|rally|crash|breakout)|next\s+move|conduct\s+(?:your\s+)?(?:own\s+)?research|market\s+research|deep\s+research|speculative|macro\s+outlook|fear\s*(?:&|and)\s*greed|strateg(?:y|ies)|best\s+(?:play|token|coin|move|trade|market)|what\s+should\s+i\s+(?:buy|sell|trade|hold|do)|recommend(?:ation)?|financial\s+advice|tailored\s+to\s+(?:me|you)|trade\s+setup|trade\s+(?:a\s+)?market|which\s+market\s+to\s+trade|good\s+returns?|make\s+\$?\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily)|daily\s+(?:profit|return|income|target|goal)|market\s+trends?|look\s+at\s+the\s+market|come\s+up\s+with)\b/i,
   chart_viz:
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
   transfer:
@@ -86,7 +86,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|cetus|aftermath|7k|sevenk|bluefin|blended|aggregator|split\s+route|long[\s-]*tail|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx))\b|0x[a-f0-9]{1,64}::[a-z0-9_]+::[a-z0-9_]+/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
-  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
+  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean|blind\s+reveal|mystery\s+reveal|reveal\s+(?:my\s+|the\s+)?(?:nft|collection|drop)|mint\s+phas(?:e|es)|og\s+phase|eligib(?:le|ility)|allowlist|whitelist|drop\s+(?:card|spotlight|stats|details))\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
 };
@@ -286,11 +286,17 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   mint_nft:
     'Mint 1-10 customized NFTs from the user own collection OR any other platform user open public collection (paying mintPriceSui from iWallet vault), with custom name, description, tier, traits & artwork (including DiceBear expressionPreset/expressionCustomFrames animated face SVGs), locked/placed in the minter Sui Kiosk.',
   update_nft_collection:
-    'Update an owned NFT collection mint price, max supply, royalty %, Kiosk lock default, pause state, artwork, or project/organization website URL (projectUrl / website).',
+    'Update an owned NFT collection mint price, max supply, royalty %, multi-phase schedule (mintPhases), metadataMode (official_locked/minter_customizable), blindReveal, access policy, Kiosk lock default, pause state, artwork, or projectUrl.',
+  check_mint_eligibility:
+    'Check live mint eligibility, active/upcoming mint phases (OG/WL/Public), cheapest phase SUI price, countdown, wallet allowance, and TradePort-style collection stats (floor, volume, holders, rarity) — and render the interactive Drop Spotlight card.',
+  reveal_nft_collection:
+    'Creator-only on-chain batch reveal for a Mystery / Blind Reveal NFT collection (unveils official artwork, names, and rarity traits across minted editions).',
   manage_my_kiosk:
     'Inspect the user personal Sui Kiosk (ID, withdrawable SUI profits), owned NFTs (locked/placed/listed, traits, accessories), and launched collections.',
   browse_nft_marketplace:
-    'Browse ALL community-launched NFT collections open for public minting on iWallet AND active secondary Sui Kiosk listings, SUI/USD prices, royalties, creator handles, and activity.',
+    'Browse ALL community-launched NFT collections open for public minting on iWallet AND active secondary Sui Kiosk listings (both platform AND live verified external Sui Kiosk listings), SUI/USD prices, royalties, creator handles, and activity.',
+  discover_external_sui_nfts:
+    'Scan the active Sui network (Testnet/Mainnet) for live dynamic-field-verified third-party Sui Kiosk / TradePort NFT listings, Display V2 metadata, and resolved TransferPolicy<T> royalties/lock/floor rules ready for 1-PTB ZK purchase.',
   lock_or_place_nft_in_kiosk:
     'Lock (TransferPolicy-enforced), place (unlocked), or take (withdraw unlocked) an owned NFT in the user personal Sui Kiosk.',
   manipulate_nft:
@@ -764,7 +770,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Launchpad, Collection Mint Policies & Art Studio: Any individual, company, startup, DAO, or project can launch their own customized NFT collection (launch_nft_collection) AND mint NFTs (mint_nft) with their own chosen picture (DiceBear avatar, uploaded image, or direct image URL) AND their own custom website/project link (projectUrl / website, stamped on-chain in Sui Display V2 project_url & link; defaults to iWallet if omitted). Minting depends on the collection access policy (`mintAccess`): "community" (open public mint — default for collectible_pfp, event_ticket, gaming_asset), "private" (creator-only issuance — default for membership_pass, soulbound_badge, custom), or "policy_gated" (authorization NFTs requiring rules like allowlist, inviteCode, requiredCollectionRef holder gate, minSuiBalance, requireSuiNsHandle, maxPerWallet, or mint window — pass `inviteCode` to mint_nft if the user provides one). When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call browse_nft_art_styles immediately (with inferred templateKind, collectionName, quantity & projectUrl) so the interactive Picture Picker & Website Link Studio renders live on screen. Once selected_nft_artwork (or an explicit style/image URL) is present, execute launch_nft_collection / mint_nft immediately and autonomously without asking for approval or telling them to click a button.',
+          '- NFT Launchpad, Multi-Phase Drops, Mint Policies & Art Studio: Any user/startup/DAO can launch TradePort-grade NFT drops (`launch_nft_collection`) with `mintPhases[]` (e.g. OG Allowlist -> Holder WL -> Public — automatically picks the cheapest eligible live phase), `metadataMode` (`official_locked` to lock official artwork/traits or `minter_customizable`), `editionPool` (1-of-1 non-duplicating editions), and `blindReveal` (mystery placeholder until creator calls `reveal_nft_collection`), plus single-stage `mintAccess` (`community` / `private` / `policy_gated` with allowlist, inviteCode, requiredCollectionRef, minSuiBalance, requireSuiNsHandle, maxPerWallet, mint window). Call `check_mint_eligibility` whenever the user asks about drop eligibility, phases, floor/volume/holders stats, or wants to inspect a drop card. For cross-marketplace Sui NFTs (external / TradePort Kiosk NFTs), call `discover_external_sui_nfts` or `browse_nft_marketplace`, and pass `sellerKioskId` & `nftType` to `purchase_kiosk_nft` for automatic universal `TransferPolicy<T>` royalty/lock/floor settlement; `manage_my_kiosk` automatically syncs ALL external Sui NFTs in the user vault & Kiosk so they can list, delist, lock/place/take, or transfer any Sui NFT. When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call `browse_nft_art_styles` immediately (unless minting from an `official_locked` drop where official artwork is already fixed — call `check_mint_eligibility` or `mint_nft` directly). Once artwork is chosen (or `official_locked`), execute `launch_nft_collection` / `mint_nft` immediately and autonomously.',
           '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
         ]
       : []),
@@ -1273,16 +1279,24 @@ export function shapeToolObservationForLlm(
     return JSON.stringify({
       suiPriceUsd: parsed.suiPriceUsd,
       listingsCount: parsed.listingsCount ?? 0,
+      platformListingsCount: parsed.platformListingsCount ?? 0,
+      externalListingsCount: parsed.externalListingsCount ?? 0,
       collectionsCount: parsed.collectionsCount ?? 0,
       openCollectionsCount: parsed.openCollectionsCount ?? 0,
       policyGatedCollectionsCount: parsed.policyGatedCollectionsCount ?? 0,
       listings: Array.isArray(parsed.listings)
         ? parsed.listings.slice(0, 12).map((n: any) => ({
+            nftId: n.nft_id || n.nftId,
             name: n.name,
             collectionName: n.collectionName,
             priceSui: n.priceSui,
             priceUsd: n.priceUsd,
             royaltyPct: n.royaltyPct,
+            totalCostSui: n.totalCostSui,
+            isExternal: Boolean(n.isExternal),
+            ...(n.sellerKioskId ? { sellerKioskId: n.sellerKioskId } : {}),
+            ...(n.nft_type ? { nftType: n.nft_type } : {}),
+            autoSettleSupported: n.autoSettleSupported !== false,
           }))
         : [],
       collections: Array.isArray(parsed.collections)
@@ -1294,10 +1308,90 @@ export function shapeToolObservationForLlm(
             publicMintOpen: Boolean(c.publicMintOpen),
             policyGatedOpen: Boolean(c.policyGatedOpen),
             mintPriceSui: c.mintPriceSui ?? 0,
+            floorPriceSui: c.floorPriceSui ?? null,
+            totalVolumeSui: c.totalVolumeSui ?? 0,
+            uniqueHolders: c.uniqueHolders ?? 0,
+            listedCount: c.listedCount ?? 0,
+            mintProgressPct: c.mintProgressPct ?? 0,
+            activePhase: c.activePhase?.name || null,
+            metadataMode: c.metadataMode || 'minter_customizable',
+            blindReveal: c.blindReveal ? { enabled: true, revealed: Boolean(c.blindReveal.revealed) } : null,
             creatorHandle: c.creatorHandle || null,
             requirements: c.mintPolicy?.requirements || [],
           }))
         : [],
+    });
+  }
+
+  if (toolName === 'discover_external_sui_nfts') {
+    return JSON.stringify({
+      network: parsed.network,
+      suiPriceUsd: parsed.suiPriceUsd,
+      listingsCount: parsed.listingsCount ?? 0,
+      autoSettleableCount: parsed.autoSettleableCount ?? 0,
+      uiRenderedInline: true,
+      listings: Array.isArray(parsed.listings)
+        ? parsed.listings.slice(0, 12).map((l: any) => ({
+            nftId: l.nftId,
+            name: l.name,
+            collectionTitle: l.collectionTitle,
+            priceSui: l.priceSui,
+            royaltyPct: l.royaltyPct,
+            totalCostSui: l.totalCostSui,
+            sellerKioskId: l.sellerKioskId,
+            nftType: l.nftType,
+            requiresKioskLock: Boolean(l.requiresKioskLock),
+            autoSettleSupported: Boolean(l.autoSettleSupported),
+            source: l.source,
+          }))
+        : [],
+    });
+  }
+
+  if (toolName === 'check_mint_eligibility') {
+    return JSON.stringify({
+      status: parsed.status,
+      uiRenderedInline: true,
+      collectionName: parsed.collection?.name,
+      mintAccess: parsed.collection?.mintAccess,
+      metadataMode: parsed.collection?.metadataMode,
+      mintedCount: parsed.collection?.mintedCount,
+      maxSupply: parsed.collection?.maxSupply,
+      blindReveal: parsed.collection?.blindReveal || null,
+      analytics: {
+        floorPriceSui: parsed.analytics?.floorPriceSui ?? null,
+        totalVolumeSui: parsed.analytics?.totalVolumeSui ?? 0,
+        uniqueHolders: parsed.analytics?.uniqueHolders ?? 0,
+        listedCount: parsed.analytics?.listedCount ?? 0,
+        salesCount: parsed.analytics?.salesCount ?? 0,
+      },
+      eligibility: {
+        allowed: Boolean(parsed.eligibility?.allowed),
+        needsInviteCode: Boolean(parsed.eligibility?.needsInviteCode),
+        effectivePriceSui: parsed.eligibility?.effectivePriceSui ?? 0,
+        activePhase: parsed.eligibility?.activePhase
+          ? {
+              name: parsed.eligibility.activePhase.name,
+              priceSui: parsed.eligibility.activePhase.priceSui,
+              scheduleState: parsed.eligibility.activePhase.scheduleState,
+              eligible: parsed.eligibility.activePhase.eligible,
+            }
+          : null,
+        nextPhaseName: parsed.eligibility?.nextPhaseName || null,
+        nextPhaseStartsAtMs: parsed.eligibility?.nextPhaseStartsAtMs || null,
+        reasons: parsed.eligibility?.reasons || [],
+      },
+    });
+  }
+
+  if (toolName === 'reveal_nft_collection') {
+    return JSON.stringify({
+      status: parsed.status,
+      collectionName: parsed.collectionName,
+      revealedCount: parsed.revealedCount ?? 0,
+      onChainRevealedCount: parsed.onChainRevealedCount ?? 0,
+      pendingHolderSyncCount: parsed.pendingHolderSyncCount ?? 0,
+      uiReceiptDisplayed: Boolean(parsed.digest),
     });
   }
 
@@ -1592,6 +1686,52 @@ export function shapeToolObservationForLlm(
         : null,
       catalysts: Array.isArray(parsed.catalysts) ? parsed.catalysts.slice(0, 3) : [],
       risks: Array.isArray(parsed.risks) ? parsed.risks.slice(0, 3) : [],
+      ...(parsed.newsSentiment
+        ? {
+            newsSentiment: {
+              score: parsed.newsSentiment.sentimentScore,
+              label: parsed.newsSentiment.sentimentLabel,
+              shockFlag: Boolean(parsed.newsSentiment.shockFlag),
+              shockReason: parsed.newsSentiment.shockReason || null,
+              eventType: parsed.newsSentiment.dominantEventType,
+              scoringEngine: parsed.newsSentiment.scoringEngine,
+            },
+          }
+        : {}),
+      ...(parsed.mlSignal
+        ? {
+            mlPatternModel: {
+              regime: parsed.mlSignal.regime,
+              p15Pct: parsed.mlSignal.predictedPctP15,
+              p50Pct: parsed.mlSignal.predictedPctP50,
+              p85Pct: parsed.mlSignal.predictedPctP85,
+              analogWinRatePct: parsed.mlSignal.analogs?.winRatePct ?? null,
+              analogSamples: parsed.mlSignal.analogs?.sampleCount ?? 0,
+              oosBandCoveragePct:
+                parsed.mlSignal.backtestSummary?.horizon24h?.empiricalBandCoveragePct ?? null,
+            },
+          }
+        : {}),
+      ...(parsed.noviceTradePlan
+        ? {
+            noviceTradePlan: {
+              verdict: parsed.noviceTradePlan.verdict,
+              verdictTitle: parsed.noviceTradePlan.verdictTitle,
+              verdictReason: parsed.noviceTradePlan.verdictReason,
+              dailyTargetUsd: parsed.noviceTradePlan.dailyGoal?.targetUsd,
+              realismStatus: parsed.noviceTradePlan.dailyGoal?.realismStatus,
+              suggestedPositionUsd: parsed.noviceTradePlan.sizing?.suggestedPositionUsd,
+              entryPriceUsd: parsed.noviceTradePlan.sizing?.entryPriceUsd,
+              takeProfitUsd: parsed.noviceTradePlan.sizing?.takeProfitUsd,
+              stopLossUsd: parsed.noviceTradePlan.sizing?.stopLossUsd,
+              netRiskRewardRatio: parsed.noviceTradePlan.sizing?.netRiskRewardRatio,
+              expectedNetProfitUsd: parsed.noviceTradePlan.sizing?.expectedNetProfitUsd,
+              maxLossAtStopUsd: parsed.noviceTradePlan.sizing?.maxLossAtStopUsd,
+              beginnerGuidance: parsed.noviceTradePlan.beginnerGuidance,
+            },
+            uiTradePlanCardRendered: true,
+          }
+        : {}),
       contextTelemetry: parsed.contextTelemetry
         ? {
             focusDomains: parsed.contextTelemetry.focusDomains,

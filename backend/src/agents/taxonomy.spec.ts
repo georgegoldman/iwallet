@@ -38,7 +38,7 @@ function buildFullOpenAITools() {
 
 describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
   it('assigns every registered MCP tool to exactly one agent with valid risk and passes boot integrity', () => {
-    assert.equal(MCP_TOOLS.length, 103, `Expected 103 registered MCP tools, got ${MCP_TOOLS.length}`);
+    assert.equal(MCP_TOOLS.length, 106, `Expected 106 registered MCP tools, got ${MCP_TOOLS.length}`);
     assert.doesNotThrow(() => assertTaxonomyIntegrity(MCP_TOOLS));
 
     // Every registered tool appears in OWNER_BY_TOOL and in exactly one TOOLS_BY_AGENT bucket

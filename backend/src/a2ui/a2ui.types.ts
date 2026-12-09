@@ -35,7 +35,9 @@ export const A2UI_ALLOWED_COMPONENTS = [
   'iwallet:NftPicturePicker',
   'iwallet:NftCollectionChooser',
   'iwallet:NftMarketplaceBrowser',
+  'iwallet:NftDropCard',
   'iwallet:MarketChart',
+  'iwallet:TradePlanCard',
 ] as const;
 
 export type A2UIComponentName = (typeof A2UI_ALLOWED_COMPONENTS)[number];
@@ -44,11 +46,16 @@ const ALLOWED_COMPONENT_SET = new Set<string>(A2UI_ALLOWED_COMPONENTS);
 
 export const A2UI_ALLOWED_ACTIONS = [
   'nft.mint',
+  'nft.instant_mint',
   'nft.launch_collection',
   'nft.update_collection',
   'nft.select_collection',
+  'nft.inspect_drop',
+  'nft.reveal_collection',
   'nft.open_launch_studio',
   'nft.purchase_listing',
+  'trade.execute_swap_plan',
+  'trade.place_limit_plan',
   'surface.dismiss',
 ] as const;
 

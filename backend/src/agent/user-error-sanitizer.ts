@@ -26,8 +26,11 @@ const NFT_TOOL_NAMES = new Set([
   'launch_nft_collection',
   'mint_nft',
   'update_nft_collection',
+  'check_mint_eligibility',
+  'reveal_nft_collection',
   'manage_my_kiosk',
   'browse_nft_marketplace',
+  'discover_external_sui_nfts',
   'lock_or_place_nft_in_kiosk',
   'manipulate_nft',
   'execute_nft_action',
@@ -164,7 +167,7 @@ function stripTechnicalErrorPrefixes(raw: string): string {
     .trim()
     .replace(/^Error(?:\s+[^:]{1,48})?:\s*/i, '')
     .replace(
-      /^(?:SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED|INSUFFICIENT_IWALLET_BALANCE|EXCEEDS_POLICY_BUDGET|LOCKED_IN_KIOSK|SOULBOUND_NON_TRANSFERABLE|MINT_POLICY_DENIED|FORBIDDEN_OWNERSHIP|VALIDATION_ERROR|NOT_FOUND|TOKEN_NOT_FOUND):\s*/i,
+      /^(?:SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED|INSUFFICIENT_IWALLET_BALANCE|EXCEEDS_POLICY_BUDGET|LOCKED_IN_KIOSK|SOULBOUND_NON_TRANSFERABLE|MINT_POLICY_DENIED|UNSUPPORTED_TRANSFER_POLICY_RULES|FLOOR_PRICE_RULE_VIOLATION|TRANSFER_POLICY_NOT_FOUND|FORBIDDEN_OWNERSHIP|VALIDATION_ERROR|NOT_FOUND|TOKEN_NOT_FOUND):\s*/i,
       ''
     )
     .trim();

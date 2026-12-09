@@ -52,6 +52,25 @@ import {
   shapeResearchEvidenceForLlm,
   type ResearchContextTelemetry,
 } from './research-context-engine.js';
+import {
+  gatherStructuredNewsSentiment,
+  type StructuredNewsSentiment,
+} from './news-sentiment.service.js';
+import {
+  extractLatestMarketFeatures,
+  precomputeCandleSeries,
+} from './feature-engineering.js';
+import {
+  findLiveCandleAnalogs,
+  runGbdtMarketInference,
+  type GbdtPredictionOutput,
+} from './gbdt-engine.js';
+import {
+  evaluateNoviceTradePlan,
+  inferDailyTargetUsdFromQuestion,
+  inferUserBudgetUsdFromQuestion,
+  type NoviceTradePlan,
+} from './novice-trade-guard.js';
 
 const RESEARCH_CACHE_TTL_MS = 60_000;
 const GEMINI_SEARCH_TIMEOUT_MS = 5_500;
@@ -170,6 +189,9 @@ export interface MarketResearchReport {
   catalysts: string[];
   risks: string[];
   newsResearch: NewsResearchSnapshot;
+  newsSentiment?: StructuredNewsSentiment;
+  mlSignal?: GbdtPredictionOutput | null;
+  noviceTradePlan?: NoviceTradePlan;
   researchMethod: string[];
   contextTelemetry: ResearchContextTelemetry;
   sharedMemoryMeta?: SharedMemoryLineageSummary;
@@ -569,7 +591,7 @@ export async function runMarketResearchAgent(
 
   const wantsPortfolio =
     Boolean(options.includePortfolioContext) ||
-    /\b(?:my\s+(?:portfolio|holdings?|balance|wallet|assets?|funds?)|tailored\s+to\s+me|based\s+on\s+what\s+i\s+hold|for\s+me)\b/i.test(
+    /\b(?:my\s+(?:portfolio|holdings?|balance|wallet|assets?|funds?)|tailored\s+to\s+me|based\s+on\s+what\s+i\s+hold|for\s+me|daily|target|\$\d+|trade\s+plan|should\s+i\s+(?:buy|trade|enter))\b/i.test(
       options.question || ''
     );
 
@@ -599,8 +621,8 @@ export async function runMarketResearchAgent(
   const offlineMemoryHoldings =
     options.fetchFn && !options.fresh ? sharedMemory?.walletSnapshot ?? null : null;
   const holdingsPromise: Promise<UserVaultPortfolioSummary | null> =
-    wantsPortfolio && options.user && !options.fetchFn
-      ? loadUserHoldingsContext(options.user)
+    (wantsPortfolio || Boolean(options.user)) && options.user && !options.fetchFn
+      ? loadUserHoldingsContext(options.user).catch(() => null)
       : offlineMemoryHoldings
         ? Promise.resolve(offlineMemoryHoldings)
         : Promise.resolve(null);
@@ -695,7 +717,72 @@ export async function runMarketResearchAgent(
     grounded: false,
   };
 
-  const quant = computeQuantForecast(evidence, horizon);
+  // Layer 1: Live Crypto News, DeFiLlama Exploits & Structured Sentiment Scoring
+  const structuredSentiment = await gatherStructuredNewsSentiment({
+    asset: evidence.asset,
+    extraHeadlines: news.headlines.map((title, idx) => ({
+      title,
+      url: news.sources[idx]?.url,
+      source: 'Gemini Grounding',
+    })),
+    useLlmScoring: options.includeLlmSynthesis !== false && !options.fetchFn,
+    fresh: options.fresh,
+    fetchFn: options.fetchFn,
+  }).catch(() => null);
+
+  // Layer 2: Strictly Stationary Feature Extraction + <1ms Portable Walk-Forward GBDT Inference
+  const cvdBiasNumeric =
+    evidence.liquidityAndOrderFlow.flowBias === 'NET_ACCUMULATION'
+      ? 0.6
+      : evidence.liquidityAndOrderFlow.flowBias === 'NET_DISTRIBUTION'
+        ? -0.6
+        : 0;
+  const extractedFeatures = extractLatestMarketFeatures(evidence.candles, evidence.timeframe, {
+    btcCorr24: evidence.macro.correlations.btcCorrelation ?? undefined,
+    btcRet6:
+      typeof evidence.macro.benchmarks.BTC?.change24hPct === 'number'
+        ? (evidence.macro.benchmarks.BTC.change24hPct / 100) * 0.25
+        : undefined,
+    cvdFlowBias: cvdBiasNumeric,
+    fearAndGreedValue: evidence.macro.fearAndGreed?.value ?? null,
+    newsSentimentScore: structuredSentiment?.sentimentScore ?? 0,
+  });
+
+  let mlSignal = runGbdtMarketInference({
+    features: extractedFeatures.vector,
+    horizon,
+  });
+  if (mlSignal && mlSignal.analogs.sampleCount < 5 && evidence.candles.length >= 40) {
+    const liveAnalogs = findLiveCandleAnalogs(precomputeCandleSeries(evidence.candles, evidence.timeframe));
+    if (liveAnalogs.sampleCount > mlSignal.analogs.sampleCount) {
+      mlSignal = { ...mlSignal, analogs: liveAnalogs };
+    }
+  }
+
+  // Layer 3: Blended Quant + GBDT + Structured News Scenario Forecast
+  const quant = computeQuantForecast(evidence, horizon, {
+    newsSentiment: structuredSentiment,
+    mlSignal,
+  });
+
+  // Layer 4: Novice Capital-Protection Guard & Daily Goal Position Sizing
+  const dailyTargetUsd = inferDailyTargetUsdFromQuestion(options.question, 10);
+  const explicitBudgetUsd = inferUserBudgetUsdFromQuestion(options.question);
+  const noviceTradePlan = evaluateNoviceTradePlan({
+    asset: evidence.asset,
+    spotPriceUsd: quant.spotPriceUsd,
+    quant,
+    newsSentiment: structuredSentiment,
+    mlSignal,
+    rsi14: evidence.technicalAnalysis.rsi14,
+    liquidityUsd: evidence.liquidityAndOrderFlow.liquidityUsd,
+    efficiencyRatio14: extractedFeatures.named.efficiency_ratio_14,
+    bbPos: extractedFeatures.named.bb_pos,
+    userHoldings,
+    suiPriceUsd: evidence.macro.benchmarks.SUI?.priceUsd ?? (evidence.asset === 'SUI' ? quant.spotPriceUsd : null),
+    explicitBudgetUsd,
+    dailyTargetUsd,
+  });
 
   // Finalize focus domains using the actual resolved assetKind & news availability
   const focusDomains = classifyResearchFocus({
@@ -730,6 +817,9 @@ export async function runMarketResearchAgent(
     focusDomains,
     marketScan,
     userHoldings,
+    newsSentiment: structuredSentiment,
+    mlSignal,
+    noviceTradePlan,
   });
 
   const { systemPacket, telemetry } = assembleMarketResearchContextPacket({
@@ -869,6 +959,9 @@ export async function runMarketResearchAgent(
     ...evidence.sourcesUsed,
     ...(marketScan ? ['sui-market-opportunity-scan'] : []),
     ...(userHoldings ? ['vault-portfolio-context'] : []),
+    ...(structuredSentiment ? ['structured-news-sentiment', ...structuredSentiment.sourcesUsed] : []),
+    ...(mlSignal ? [`portable-gbdt-quantile-regime:${mlSignal.modelEngine}`] : []),
+    'novice-capital-guard',
     'quant-ewma-scenario-engine',
     'context-engineered-packet',
     ...(news.grounded ? ['gemini-search-grounding'] : []),
@@ -963,6 +1056,9 @@ export async function runMarketResearchAgent(
     catalysts: synthesis.catalysts.length > 0 ? synthesis.catalysts : deterministicFallback.catalysts,
     risks: synthesis.risks.length > 0 ? synthesis.risks : deterministicFallback.risks,
     newsResearch: news,
+    ...(structuredSentiment ? { newsSentiment: structuredSentiment } : {}),
+    ...(mlSignal ? { mlSignal } : {}),
+    noviceTradePlan,
     researchMethod,
     contextTelemetry: telemetry,
     ...(sharedMemoryMeta ? { sharedMemoryMeta } : {}),

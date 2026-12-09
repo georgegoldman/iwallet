@@ -44,7 +44,15 @@ export interface A2UINftMarketplaceListingItemClient {
   priceSui: number;
   priceUsd?: number;
   royaltyPct?: number;
+  totalCostSui?: number;
   templateKind?: string;
+  isExternal?: boolean;
+  sellerKioskId?: string;
+  nftType?: string;
+  requiresKioskLock?: boolean;
+  autoSettleSupported?: boolean;
+  source?: string;
+  suiscanObjectUrl?: string;
 }
 
 export interface A2UINftMarketplaceCollectionItemClient {
@@ -63,12 +71,199 @@ export interface A2UINftMarketplaceCollectionItemClient {
   mintPriceSui: number;
   mintedCount: number;
   maxSupply: number;
+  mintProgressPct?: number;
+  royaltyPct?: number;
+  floorPriceSui?: number | null;
+  floorPriceUsd?: number | null;
+  listedCount?: number;
+  listedPct?: number;
+  uniqueHolders?: number;
+  totalVolumeSui?: number;
+  salesCount?: number;
+  metadataMode?: 'official_locked' | 'minter_customizable';
+  activePhaseName?: string;
+  activePhasePriceSui?: number;
+  phasesCount?: number;
+  nextPhaseStartsAtMs?: number;
+  nextPhaseName?: string;
+  blindRevealEnabled?: boolean;
+  blindRevealRevealed?: boolean;
   requiresInviteCode?: boolean;
   requirements?: string[];
   policySummary?: string;
   viewerCanMintNow?: boolean;
   viewerCanMintWithCode?: boolean;
   viewerBlockedReason?: string;
+}
+
+export interface A2UINftDropCardPhaseItemClient {
+  id: string;
+  name: string;
+  accessMode: 'community' | 'policy_gated';
+  priceSui: number;
+  scheduleState: 'live' | 'upcoming' | 'ended' | 'sold_out';
+  eligible: boolean;
+  isSelected?: boolean;
+  reasons?: string[];
+  needsInviteCode?: boolean;
+  maxPerWallet?: number;
+  userMintedInPhase?: number;
+  remainingForUser?: number;
+  phaseSupplyCap?: number;
+  phaseMintedCount?: number;
+  remainingInPhase?: number;
+  startAtMs?: number;
+  endAtMs?: number;
+  requirements?: string[];
+}
+
+export interface A2UINftDropCardPropsClient {
+  collectionId: string;
+  name: string;
+  symbol?: string;
+  description?: string;
+  imageUrl?: string;
+  creatorHandle?: string;
+  website?: string;
+  collectionSuiscanUrl?: string;
+  templateKind?: string;
+  mintAccess: 'community' | 'private' | 'policy_gated';
+  metadataMode: 'official_locked' | 'minter_customizable';
+  mintedCount: number;
+  maxSupply: number;
+  remainingSupply?: number | null;
+  mintProgressPct: number;
+  soldOut: boolean;
+  royaltyPct: number;
+  effectivePriceSui: number;
+  suiPriceUsd?: number;
+  floorPriceSui?: number | null;
+  floorPriceUsd?: number | null;
+  listedCount: number;
+  listedPct: number;
+  uniqueHolders: number;
+  totalVolumeSui: number;
+  salesCount: number;
+  unrevealedCount: number;
+  blindReveal?: {
+    enabled: boolean;
+    revealed: boolean;
+    revealedAtMs?: number;
+    placeholderImageUrl?: string;
+    placeholderName?: string;
+  };
+  isCreator: boolean;
+  allowed: boolean;
+  canMintWithCode: boolean;
+  needsInviteCode: boolean;
+  reasons: string[];
+  alreadyMintedByUser: number;
+  activePhase?: A2UINftDropCardPhaseItemClient;
+  phases: A2UINftDropCardPhaseItemClient[];
+  nextPhaseStartsAtMs?: number;
+  nextPhaseName?: string;
+  requirements: string[];
+  policySummary?: string;
+  topTraits?: Array<{ traitType: string; value: string; rarityPct: number }>;
+}
+
+export interface A2UITradePlanCardPropsClient {
+  asset: string;
+  horizon: string;
+  spotPriceUsd: number;
+  directionalBias: string;
+  confidenceScore: number;
+  newsSentiment?: {
+    sentimentScore: number;
+    sentimentLabel: string;
+    shockFlag: boolean;
+    shockReason?: string | null;
+    dominantEventType: string;
+    credibilityScore: number;
+    scoringEngine: string;
+    summary: string;
+    headlines?: Array<{
+      title: string;
+      source: string;
+      url?: string;
+      polarity: number;
+      eventType: string;
+      impact: string;
+    }>;
+  };
+  mlSignal?: {
+    modelEngine: string;
+    regime: string;
+    predictedPctP15: number;
+    predictedPctP50: number;
+    predictedPctP85: number;
+    analogs: {
+      sampleCount: number;
+      winRatePct: number;
+      medianForward24hPct: number;
+      avgMaxDrawdown24hPct: number;
+      analogBias: string;
+    };
+    backtestSummary: {
+      totalOosSamples: number;
+      horizon24h: {
+        empiricalBandCoveragePct: number;
+        highConvictionWinRatePct: number;
+      };
+      regimeAccuracyPct: number;
+    };
+  };
+  plan: {
+    verdict: string;
+    verdictTitle: string;
+    verdictReason: string;
+    capitalProtected: boolean;
+    asset: string;
+    regime: string;
+    confidenceScore: number;
+    dailyGoal: {
+      targetUsd: number;
+      maxDailyLossUsd: number;
+      tradesToday: number;
+      maxTradesPerDay: number;
+      equityUsd: number;
+      equitySource: string;
+      requiredDailyPctForTarget: number;
+      realismStatus: string;
+      realismNote: string;
+    };
+    sizing: {
+      suggestedPositionUsd: number;
+      suggestedAssetQty: number;
+      fundingAsset: string;
+      fundingAmount: number;
+      entryPriceUsd: number;
+      pullbackEntryUsd: number;
+      takeProfitUsd: number;
+      stopLossUsd: number;
+      grossRewardPct: number;
+      netRewardPct: number;
+      riskPct: number;
+      estimatedRoundTripFeePct: number;
+      netRiskRewardRatio: number;
+      expectedNetProfitUsd: number;
+      maxLossAtStopUsd: number;
+    };
+    checks: Array<{
+      id: string;
+      label: string;
+      passed: boolean;
+      detail: string;
+    }>;
+    execution: {
+      canExecuteSwapNow: boolean;
+      canPlacePullbackLimit: boolean;
+      swapArgs?: { fromAsset: string; toAsset: string; amount: number };
+      limitOrderArgs?: { pool: string; side: 'buy'; price: number; quantity: number };
+    };
+    beginnerGuidance: string;
+    disclaimer: string;
+  };
 }
 
 export interface A2UISurfaceEnvelopeClient {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { nftKioskServiceSingleton } from '../../nft/nft-kiosk.service.js';
-import { NFT_MINT_ACCESS_MODES } from '../../nft/nft-mint-policy.js';
+import { NFT_METADATA_MODES, NFT_MINT_ACCESS_MODES } from '../../nft/nft-mint-policy.js';
 import { NFT_TEMPLATE_KINDS } from '../../nft/nft-template-registry.js';
 import {
   asStructuredError,
@@ -33,6 +33,43 @@ const customFieldSpecSchema = z.object({
   defaultValue: z.union([z.string(), z.number(), z.boolean()]).optional().describe('Default field value on mint'),
   mutable: z.boolean().default(true).describe('Whether this field can be updated after mint'),
   includeInDisplay: z.boolean().default(true).describe('Whether to expose this field in Sui Display V2'),
+});
+
+const editionManifestEntrySchema = z.object({
+  edition: z.number().int().min(1).optional().describe('Optional explicit edition number'),
+  name: z.string().min(1).describe('Official edition name (e.g., "Lagos Cyber #1")'),
+  description: z.string().optional().describe('Official edition description'),
+  imageUrl: z.string().min(1).describe('Official edition artwork URL'),
+  tier: z.string().optional().describe('Official rarity tier (e.g., "Legendary", "Rare", "Common")'),
+  attributes: z.record(z.string(), z.string()).optional().describe('Official edition trait map'),
+});
+
+const blindRevealSchema = z.object({
+  enabled: z.boolean().describe('Enable Mystery / Blind Reveal placeholder artwork until creator runs reveal_nft_collection'),
+  placeholderImageUrl: z.string().optional().describe('Optional mystery placeholder image URL'),
+  placeholderName: z.string().optional().describe('Optional placeholder prefix (e.g., "Unrevealed Lagos Cyber")'),
+  placeholderDescription: z.string().optional().describe('Optional placeholder description'),
+});
+
+const mintPhaseSchema = z.object({
+  id: z.string().optional().describe('Optional phase slug ID (auto-generated from name if omitted)'),
+  name: z.string().min(1).describe('Phase display name (e.g., "OG Allowlist", "Holder WL", "Public")'),
+  accessMode: z
+    .enum(['community', 'policy_gated'])
+    .optional()
+    .describe('Phase access: policy_gated (when rules set) or community (open)'),
+  priceSui: z.number().min(0).default(0).describe('Mint price in SUI during this phase (0 = free)'),
+  maxPerWallet: z.number().int().min(0).optional().describe('Per-wallet limit for this phase'),
+  phaseSupplyCap: z.number().int().min(1).optional().describe('Max total editions mintable in this phase'),
+  startAtMs: z.union([z.number(), z.string()]).optional().describe('Phase start time (epoch ms or ISO string)'),
+  endAtMs: z.union([z.number(), z.string()]).optional().describe('Phase end time (epoch ms or ISO string)'),
+  allowlist: z.union([z.array(z.string()), z.string()]).optional().describe('Phase allowlist (@handle, .iwallet.sui, 0x address, or email)'),
+  inviteCode: z.string().optional().describe('Phase secret invite/claim code (hashed on save)'),
+  requiredCollectionRef: z.string().optional().describe('Required NFT collection name, symbol, 0x ID, or Move type for this phase'),
+  requiredNftMinCount: z.number().int().min(1).max(1000).optional(),
+  minSuiBalance: z.number().min(0).optional(),
+  requireSuiNsHandle: z.boolean().optional(),
+  policySummary: z.string().optional(),
 });
 
 const mintPolicySchema = z.object({
@@ -87,6 +124,27 @@ const mintPolicySchema = z.object({
     .string()
     .optional()
     .describe('Human-readable policy description shown on the Launchpad'),
+  mintPhases: z
+    .array(mintPhaseSchema)
+    .max(10)
+    .optional()
+    .describe('Ordered TradePort-style mint stages (e.g., OG Allowlist -> Holder WL -> Public); auto-selects cheapest eligible live phase'),
+  metadataMode: z
+    .enum(NFT_METADATA_MODES)
+    .optional()
+    .describe('official_locked (creator-locked official drop artwork/traits; prevents spoofing) or minter_customizable (creative community mint)'),
+  editionPool: z
+    .array(editionManifestEntrySchema)
+    .max(2000)
+    .optional()
+    .describe('Curated 1-of-1 official edition manifest pool (zero duplicates)'),
+  randomizeEditions: z
+    .boolean()
+    .optional()
+    .describe('Randomize unused edition picks from editionPool'),
+  blindReveal: blindRevealSchema
+    .optional()
+    .describe('Mystery / Blind Reveal placeholder config (revealed on-chain via reveal_nft_collection)'),
 });
 
 const SERVER = 'wallet-kiosk-launch' as const;
@@ -305,6 +363,24 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       mintStartAtMs: z.union([z.number(), z.string()]).optional().describe('Mint window open time (epoch ms or ISO string)'),
       mintEndAtMs: z.union([z.number(), z.string()]).optional().describe('Mint window close time (epoch ms or ISO string)'),
       policySummary: z.string().optional().describe('Human-readable summary of authorization policy requirements'),
+      mintPhases: z
+        .array(mintPhaseSchema)
+        .max(10)
+        .optional()
+        .describe('Ordered multi-phase mint schedule (OG Allowlist -> Holder WL -> Public); auto-selects cheapest eligible live phase'),
+      metadataMode: z
+        .enum(NFT_METADATA_MODES)
+        .optional()
+        .describe('official_locked (TradePort-style official drop artwork/traits locked by creator) or minter_customizable'),
+      editionPool: z
+        .array(editionManifestEntrySchema)
+        .max(2000)
+        .optional()
+        .describe('Optional curated 1-of-1 edition manifest pool'),
+      randomizeEditions: z.boolean().optional().describe('Randomly draw unused 1-of-1 editions from editionPool'),
+      blindReveal: blindRevealSchema
+        .optional()
+        .describe('Mystery / Blind Reveal config — minters receive mystery placeholder until creator calls reveal_nft_collection'),
       autoMintGenesis: z.boolean().optional().describe('Auto-mint Genesis Edition #1 on launch (default true for dedicated contracts so Suiscan immediately indexes the collection on /nfts/collections and /nfts/new-nfts)'),
       idempotencyKey: z.string().optional().describe('Optional idempotency key preventing duplicate deploys on retry'),
     },
@@ -350,6 +426,10 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
         .string()
         .optional()
         .describe('Invite or claim code when minting from a code-gated authorization collection'),
+      phaseId: z
+        .string()
+        .optional()
+        .describe('Optional explicit mint phase ID for multi-phase drops (defaults to cheapest eligible live phase)'),
       url: z.string().optional().describe('Optional explicit single artwork image URL (stored on-chain as url: sui::url::Url)'),
       imageUrl: z.string().optional().describe('Deprecated alias for url'),
       dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles); generates unique deterministic artwork for each minted edition (#1, #2, ...)'),
@@ -454,6 +534,11 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       mintStartAtMs: z.union([z.number(), z.string()]).nullable().optional(),
       mintEndAtMs: z.union([z.number(), z.string()]).nullable().optional(),
       policySummary: z.string().nullable().optional(),
+      mintPhases: z.array(mintPhaseSchema).max(10).nullable().optional().describe('Updated multi-phase mint schedule (pass null to clear)'),
+      metadataMode: z.enum(NFT_METADATA_MODES).nullable().optional().describe('Switch metadata mode between official_locked and minter_customizable'),
+      editionPool: z.array(editionManifestEntrySchema).max(2000).nullable().optional(),
+      randomizeEditions: z.boolean().optional(),
+      blindReveal: blindRevealSchema.nullable().optional(),
     },
     handler: async (args, user) => {
       const startedAtMs = Date.now();
@@ -462,6 +547,83 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
         return asStructuredOk({ server: SERVER, tool: 'update_nft_collection', startedAtMs }, result);
       } catch (error) {
         return asStructuredError({ server: SERVER, tool: 'update_nft_collection', startedAtMs }, 'Error updating NFT collection', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'check_mint_eligibility',
+    title: 'Check NFT Drop Eligibility, Active Phase & Collection Analytics',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      'Checks whether the authenticated user is eligible to mint from an NFT collection/drop right now, returning live multi-phase schedule statuses (OG/WL/Public), cheapest active eligible phase & SUI price, countdown to next phase, remaining wallet allowance, blind reveal state, and real-time TradePort-style collection analytics (floor, volume, holders, listed %, trait rarity). Also renders the interactive Drop Spotlight card.',
+    schema: {
+      collectionRef: z.string().min(1).describe('Collection name, symbol, or 0x object ID'),
+      quantity: z.number().int().min(1).max(10).default(1).describe('Desired mint quantity to check allowance for'),
+      inviteCode: z.string().optional().describe('Optional invite / claim code to validate'),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.checkMintEligibility(user, args);
+        return asStructuredOk({ server: SERVER, tool: 'check_mint_eligibility', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError(
+          { server: SERVER, tool: 'check_mint_eligibility', startedAtMs },
+          'Error checking NFT drop eligibility',
+          error
+        );
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'reveal_nft_collection',
+    title: 'Reveal Mystery / Blind-Drop NFT Collection On-Chain',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'C',
+    timeoutMs: 180_000,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    description:
+      'Creator-only batch reveal for a Mystery / Blind Reveal NFT drop. Mutates all unrevealed mystery editions on-chain via chunked Sui PTBs (`mutate_metadata` + `set_attribute`) to unveil their true official artwork, names, rarity tiers, and traits, and flips future mints to revealed.',
+    schema: {
+      collectionRef: z.string().min(1).describe('Collection name, symbol, or 0x object ID to reveal'),
+      idempotencyKey: z.string().optional().describe('Optional idempotency key'),
+    },
+    handler: async (args, user) => {
+      const startedAtMs = Date.now();
+      try {
+        const { payload, replayed } = await withMcpIdempotency({
+          user,
+          toolName: 'reveal_nft_collection',
+          idempotencyKey: args.idempotencyKey,
+          execute: () => nftKioskServiceSingleton.revealCollection(user, args),
+        });
+        return asStructuredOk(
+          { server: SERVER, tool: 'reveal_nft_collection', startedAtMs, idempotentReplay: replayed },
+          payload
+        );
+      } catch (error) {
+        return asStructuredError(
+          { server: SERVER, tool: 'reveal_nft_collection', startedAtMs },
+          'Error revealing NFT collection',
+          error
+        );
       }
     },
   }),
@@ -507,7 +669,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: false,
     },
     description:
-      'Browses active platform Sui Kiosk NFT listings, launched collections across all generic contract templates, prices in SUI/USD, royalties, and recent marketplace activity.',
+      'Browses active Sui Kiosk NFT listings (both iWallet platform listings AND verified live external Sui Kiosk listings), launched collections across all generic contract templates, prices in SUI/USD, royalties, and recent marketplace activity.',
     schema: {
       collectionRef: z.string().optional(),
       search: z.string().optional(),
@@ -520,6 +682,42 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
         return asStructuredOk({ server: SERVER, tool: 'browse_nft_marketplace', startedAtMs }, result);
       } catch (error) {
         return asStructuredError({ server: SERVER, tool: 'browse_nft_marketplace', startedAtMs }, 'Error browsing NFT marketplace', error);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'discover_external_sui_nfts',
+    title: 'Discover External Sui Kiosk NFT Listings',
+    agent: 'nft',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    description:
+      'Scans the active Sui network (Testnet/Mainnet) for live, dynamic-field-verified third-party Sui Kiosk NFT listings (including TradePort/Kiosk ecosystem NFTs), hydrates Display V2 metadata, resolves each collection TransferPolicy<T> (royalty %, kiosk_lock_rule, floor_price_rule), and returns buyable listings ready for 1-PTB ZK purchase.',
+    schema: {
+      nftType: z.string().optional().describe('Optional Move NFT type filter (0xPKG::module::Struct)'),
+      sellerKioskId: z.string().optional().describe('Optional specific external seller Kiosk 0x ID'),
+      search: z.string().optional().describe('Optional keyword filter by NFT name, collection, or Move type'),
+      limit: z.number().int().min(1).max(40).default(15),
+    },
+    handler: async (args) => {
+      const startedAtMs = Date.now();
+      try {
+        const result = await nftKioskServiceSingleton.discoverExternalListings(args);
+        return asStructuredOk({ server: SERVER, tool: 'discover_external_sui_nfts', startedAtMs }, result);
+      } catch (error) {
+        return asStructuredError(
+          { server: SERVER, tool: 'discover_external_sui_nfts', startedAtMs },
+          'Error discovering external Sui Kiosk NFT listings',
+          error
+        );
       }
     },
   }),
@@ -747,20 +945,32 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Buys a listed NFT from a Sui Kiosk using SUI withdrawn from the buyer IIdentityV2 vault via BN254 Groth16 ZK proof, paying per-contract royalties and locking/placing the NFT into the buyer Kiosk under TransferPolicy<T>.',
+      'Buys ANY listed NFT from a Sui Kiosk (both iWallet platform listings AND external third-party Sui Kiosk / TradePort listings) using SUI withdrawn from the buyer IIdentityV2 vault via BN254 Groth16 ZK proof, resolving TransferPolicy<T> royalties/floor/lock rules atomically in one Sui PTB.',
     schema: {
       nftRef: z.string().describe('Listed NFT name or 0x object ID to purchase'),
+      sellerKioskId: z
+        .string()
+        .optional()
+        .describe('Optional seller Kiosk 0x object ID (speeds up external Sui Kiosk purchases)'),
+      nftType: z
+        .string()
+        .optional()
+        .describe('Optional Move type tag 0xPKG::mod::Struct for external Sui Kiosk purchases'),
       priceSui: z.number().positive().optional().describe('Expected listing price in SUI (for policy validation)'),
       idempotencyKey: z.string().optional(),
     },
-    handler: async ({ nftRef, idempotencyKey }, user) => {
+    handler: async ({ nftRef, sellerKioskId, nftType, idempotencyKey }, user) => {
       const startedAtMs = Date.now();
       try {
         const { payload, replayed } = await withMcpIdempotency({
           user,
           toolName: 'purchase_kiosk_nft',
           idempotencyKey,
-          execute: () => nftKioskServiceSingleton.prepareOrExecuteKioskPurchase(user, nftRef),
+          execute: () =>
+            nftKioskServiceSingleton.prepareOrExecuteKioskPurchase(user, nftRef, undefined, {
+              sellerKioskId,
+              nftType,
+            }),
         });
         return asStructuredOk(
           { server: SERVER, tool: 'purchase_kiosk_nft', startedAtMs, idempotentReplay: replayed },

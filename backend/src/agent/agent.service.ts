@@ -70,13 +70,14 @@ import {
   type NftArtStudioPayload,
 } from '../nft/dicebear-catalog.js';
 import { resolveCollectionMintPolicy } from '../nft/nft-mint-policy.js';
-import { nftKioskServiceSingleton } from '../nft/nft-kiosk.service.js';
 import { normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
 import type { A2UIActionEnvelope, A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import {
   buildNftCollectionChooserA2UISurface,
+  buildNftDropCardA2UISurface,
   buildNftMarketplaceBrowserA2UISurface,
   buildNftStudioA2UISurface,
+  buildTradePlanA2UISurface,
   type A2UINftCollectionChoiceItem,
   type A2UINftMarketplaceCollectionItem,
   type A2UINftMarketplaceListingItem,
@@ -1847,20 +1848,64 @@ export class AgentService {
       a2uiSurfaces.push(buildNftStudioA2UISurface(nftArtStudio));
     }
 
-    // Automatically attach the interactive Marketplace Browser A2UI surface whenever
-    // `browse_nft_marketplace` succeeded during this turn (both fast-path & LLM turns).
+    // Automatically attach interactive A2UI surfaces for Marketplace Browser, Drop Spotlight Card,
+    // and Guarded Novice Trade Plan Card whenever their corresponding MCP tools succeeded.
+    let attachedMarket = false;
+    let attachedDropCard = false;
+    let attachedTradePlan = false;
     for (let i = steps.length - 1; i >= 0; i -= 1) {
       const s = steps[i]!;
-      if (s.tool !== 'browse_nft_marketplace') continue;
-      try {
-        const parsed = JSON.parse(s.result);
-        if (parsed && typeof parsed === 'object' && parsed.ok !== false && Array.isArray(parsed.collections)) {
-          a2uiSurfaces.push(this.buildMarketplaceBrowserSurfaceFromPayload(parsed));
-          break;
+      if (
+        !attachedMarket &&
+        (s.tool === 'browse_nft_marketplace' || s.tool === 'discover_external_sui_nfts')
+      ) {
+        try {
+          const parsed = JSON.parse(s.result);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            parsed.ok !== false &&
+            (Array.isArray(parsed.collections) || Array.isArray(parsed.listings))
+          ) {
+            a2uiSurfaces.push(this.buildMarketplaceBrowserSurfaceFromPayload(parsed));
+            attachedMarket = true;
+          }
+        } catch {
+          // ignore non-JSON
         }
-      } catch {
-        // ignore non-JSON
+      } else if (!attachedDropCard && s.tool === 'check_mint_eligibility') {
+        try {
+          const parsed = JSON.parse(s.result);
+          if (parsed && typeof parsed === 'object' && parsed.ok !== false && (parsed.dropDetail || parsed.collection)) {
+            a2uiSurfaces.push(buildNftDropCardA2UISurface(parsed.dropDetail || parsed));
+            attachedDropCard = true;
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      } else if (!attachedTradePlan && s.tool === 'predict_market_outlook') {
+        try {
+          const parsed = JSON.parse(s.result);
+          if (parsed && typeof parsed === 'object' && parsed.ok !== false && parsed.noviceTradePlan) {
+            a2uiSurfaces.push(
+              buildTradePlanA2UISurface({
+                asset: String(parsed.asset || parsed.noviceTradePlan.asset || 'SUI'),
+                horizon: String(parsed.horizon || '24h'),
+                spotPriceUsd: Number(parsed.spotPriceUsd || parsed.noviceTradePlan.sizing?.entryPriceUsd || 0),
+                directionalBias: String(parsed.directionalBias || 'NEUTRAL'),
+                confidenceScore: Number(parsed.confidenceScore || 50),
+                newsSentiment: parsed.newsSentiment || null,
+                mlSignal: parsed.mlSignal || null,
+                noviceTradePlan: parsed.noviceTradePlan,
+              })
+            );
+            attachedTradePlan = true;
+          }
+        } catch {
+          // ignore non-JSON
+        }
       }
+      if (attachedMarket && attachedDropCard && attachedTradePlan) break;
     }
 
     return {
@@ -2153,15 +2198,38 @@ export class AgentService {
       .map((item: any) => ({
         nftId: String(item.nft_id || item.nftId || ''),
         name: String(item.name || 'Listed NFT'),
-        collectionName: String(item.collectionName || 'Sui NFT'),
-        ...(item.collectionSymbol ? { collectionSymbol: String(item.collectionSymbol) } : {}),
-        ...(typeof item.image_url === 'string' && item.image_url.trim()
-          ? { imageUrl: item.image_url.trim() }
+        collectionName: String(item.collectionName || item.collectionTitle || 'Sui NFT'),
+        ...(item.collectionSymbol
+          ? { collectionSymbol: String(item.collectionSymbol) }
+          : item.collectionSlug
+            ? { collectionSymbol: String(item.collectionSlug).toUpperCase().slice(0, 8) }
+            : {}),
+        ...(typeof (item.image_url || item.imageUrl) === 'string' &&
+        String(item.image_url || item.imageUrl).trim()
+          ? { imageUrl: String(item.image_url || item.imageUrl).trim() }
           : {}),
         priceSui: Number(item.priceSui || 0),
         ...(typeof item.priceUsd === 'number' && item.priceUsd > 0 ? { priceUsd: item.priceUsd } : {}),
         ...(typeof item.royaltyPct === 'number' ? { royaltyPct: item.royaltyPct } : {}),
-        ...(item.template_kind ? { templateKind: String(item.template_kind) } : {}),
+        ...(typeof item.totalCostSui === 'number' && item.totalCostSui > 0
+          ? { totalCostSui: item.totalCostSui }
+          : {}),
+        ...(item.template_kind || item.templateKind
+          ? { templateKind: String(item.template_kind || item.templateKind) }
+          : {}),
+        ...(item.isExternal ? { isExternal: true } : {}),
+        ...(item.sellerKioskId || item.kiosk_id
+          ? { sellerKioskId: String(item.sellerKioskId || item.kiosk_id) }
+          : {}),
+        ...(item.nft_type || item.nftType
+          ? { nftType: String(item.nft_type || item.nftType) }
+          : {}),
+        ...(item.requiresKioskLock || item.lockEnforced ? { requiresKioskLock: true } : {}),
+        ...(typeof item.autoSettleSupported === 'boolean'
+          ? { autoSettleSupported: item.autoSettleSupported }
+          : {}),
+        ...(item.source ? { source: String(item.source) } : {}),
+        ...(item.suiscanObjectUrl ? { suiscanObjectUrl: String(item.suiscanObjectUrl) } : {}),
       }))
       .filter((l: A2UINftMarketplaceListingItem) => Boolean(l.nftId));
 
@@ -2205,6 +2273,27 @@ export class AgentService {
           mintPriceSui: Number(c.mintPriceSui || 0),
           mintedCount: Math.max(0, Number(c.minted_count ?? c.mintedCount ?? 0)),
           maxSupply: Math.max(0, Number(c.max_supply ?? c.maxSupply ?? 0)),
+          ...(typeof c.mintProgressPct === 'number' ? { mintProgressPct: c.mintProgressPct } : {}),
+          ...(typeof c.royaltyPct === 'number' ? { royaltyPct: c.royaltyPct } : {}),
+          ...(c.floorPriceSui !== undefined ? { floorPriceSui: c.floorPriceSui } : {}),
+          ...(c.floorPriceUsd !== undefined ? { floorPriceUsd: c.floorPriceUsd } : {}),
+          ...(typeof c.listedCount === 'number' ? { listedCount: c.listedCount } : {}),
+          ...(typeof c.listedPct === 'number' ? { listedPct: c.listedPct } : {}),
+          ...(typeof c.uniqueHolders === 'number' ? { uniqueHolders: c.uniqueHolders } : {}),
+          ...(typeof c.totalVolumeSui === 'number' ? { totalVolumeSui: c.totalVolumeSui } : {}),
+          ...(typeof c.salesCount === 'number' ? { salesCount: c.salesCount } : {}),
+          ...(c.metadataMode ? { metadataMode: c.metadataMode } : {}),
+          ...(c.activePhase?.name ? { activePhaseName: String(c.activePhase.name) } : {}),
+          ...(typeof c.activePhase?.priceSui === 'number'
+            ? { activePhasePriceSui: c.activePhase.priceSui }
+            : {}),
+          ...(Array.isArray(c.phases) && c.phases.length > 0 ? { phasesCount: c.phases.length } : {}),
+          ...(typeof c.nextPhaseStartsAtMs === 'number'
+            ? { nextPhaseStartsAtMs: c.nextPhaseStartsAtMs }
+            : {}),
+          ...(c.nextPhaseName ? { nextPhaseName: String(c.nextPhaseName) } : {}),
+          ...(c.blindReveal?.enabled ? { blindRevealEnabled: true } : {}),
+          ...(c.blindReveal?.revealed ? { blindRevealRevealed: true } : {}),
           ...(c.mintPolicy?.requiresInviteCode ? { requiresInviteCode: true } : {}),
           ...(reqs.length > 0 ? { requirements: reqs } : {}),
           ...(c.mintPolicy?.policySummary ? { policySummary: String(c.mintPolicy.policySummary) } : {}),
@@ -2248,18 +2337,25 @@ export class AgentService {
       );
       emit('tool_exec', 'running', 'Scanning live platform collections & Kiosk listings…');
 
-      const [market, viewerIdentityId] = await Promise.all([
-        nftKioskServiceSingleton.browseMarketplace({ limit: 24 }, ctx.user),
+      let marketRaw = '';
+      const [, viewerIdentityId] = await Promise.all([
+        this.runWithScopedMcp(ctx, async (mcpClient) => {
+          const res = await mcpClient.callTool('browse_nft_marketplace', { limit: 24 });
+          marketRaw = res.rawText;
+        }),
         this.resolveCreatorIdentityIdForNft(ctx),
       ]);
+      let market: any = {};
+      try {
+        market = JSON.parse(marketRaw);
+      } catch {
+        market = { listings: [], collections: [], listingsCount: 0, openCollectionsCount: 0, policyGatedCollectionsCount: 0 };
+      }
 
       const step: ToolExecutionStep = {
         tool: 'browse_nft_marketplace',
         args: { limit: 24 },
-        result: JSON.stringify({
-          ok: true,
-          ...market,
-        }),
+        result: marketRaw || JSON.stringify({ ok: true, ...market }),
       };
 
       const listingCount = Number(market.listingsCount || market.listings?.length || 0);
@@ -2484,6 +2580,80 @@ export class AgentService {
   ): Promise<AgentTurnResult> {
     assertExecutionContextParity(ctx);
     return runWithExecutionContext(ctx, async () => {
+      // Handle inline Drop Spotlight Card inspection (`nft.inspect_drop`) directly (zero LLM overhead)
+      if (envelope.actionName === 'nft.inspect_drop') {
+        const rawCtx = envelope.context || {};
+        const collectionRef = String(
+          rawCtx.collectionRef || rawCtx.collectionId || rawCtx.collectionName || ''
+        ).trim();
+        if (!collectionRef) {
+          throw new Error('Missing collectionRef to inspect drop.');
+        }
+        let rawDropText = '';
+        await this.runWithScopedMcp(ctx, async (mcpClient) => {
+          const res = await mcpClient.callTool('check_mint_eligibility', { collectionRef });
+          rawDropText = res.rawText;
+        });
+        let parsedDrop: any = null;
+        try {
+          parsedDrop = JSON.parse(rawDropText);
+        } catch {
+          parsedDrop = null;
+        }
+        if (!parsedDrop || parsedDrop.ok === false || (!parsedDrop.dropDetail && !parsedDrop.collection)) {
+          throw new Error(String(parsedDrop?.error || `Could not inspect drop "${collectionRef}".`));
+        }
+        const detail = parsedDrop.dropDetail || parsedDrop;
+        const dropSurface = buildNftDropCardA2UISurface(detail);
+        const phaseLabel = detail.eligibility?.activePhase
+          ? ` (${detail.eligibility.activePhase.name} · ${detail.eligibility.effectivePriceSui > 0 ? `${detail.eligibility.effectivePriceSui} SUI` : 'Free'})`
+          : '';
+        const reply = detail.collection?.soldOut
+          ? `"${detail.collection.name}" is sold out (${detail.collection.minted_count ?? detail.collection.mintedCount}/${detail.collection.max_supply ?? detail.collection.maxSupply}). Inspect live floor stats below.`
+          : detail.eligibility?.isCreator
+            ? `Opened "${detail.collection.name}" Drop Spotlight — you are the creator. Mint or reveal directly below.`
+            : detail.eligibility?.allowed
+              ? `Opened "${detail.collection.name}"${phaseLabel} — you're eligible to mint right now in 1 click below.`
+              : detail.eligibility?.canMintWithCode
+                ? `Opened "${detail.collection.name}" — enter the invite code below to unlock minting.`
+                : `Opened "${detail.collection.name}" Drop Spotlight — check phase timing and eligibility requirements below.`;
+        const userSummary = `Inspect "${detail.collection.name}" drop`;
+        const step: ToolExecutionStep = {
+          tool: 'check_mint_eligibility',
+          args: { collectionRef },
+          result: rawDropText,
+        };
+        const finalized = await this.finalizeTurnResponse({
+          ctx,
+          userInput: userSummary,
+          steps: [step],
+          initialReply: reply,
+          useSystemTts: Boolean(options?.useSystemTts),
+        });
+        const surfaces =
+          finalized.a2uiSurfaces && finalized.a2uiSurfaces.length > 0
+            ? finalized.a2uiSurfaces
+            : [dropSurface];
+        if (options?.persistence !== 'client-owned') {
+          await this.persistChatTurnAndBroadcast({
+            ctx,
+            userText: userSummary,
+            agentText: finalized.reply,
+            steps: finalized.steps,
+            receipts: finalized.receipts,
+            charts: finalized.charts,
+            a2uiSurfaces: surfaces,
+            source: 'chat',
+            persistence: options?.persistence,
+            turnId: options?.turnId,
+          });
+        }
+        return {
+          ...finalized,
+          a2uiSurfaces: surfaces,
+        };
+      }
+
       // Handle minimalist Collection Chooser navigation actions directly (zero LLM overhead)
       if (
         envelope.actionName === 'nft.select_collection' ||
@@ -2667,14 +2837,20 @@ export class AgentService {
       } else if (mapped.toolName === 'mint_nft' && parsed?.status === 'minted') {
         const count = Number(parsed?.mintedCount || parsed?.nfts?.length || 1);
         const firstName = parsed?.nfts?.[0]?.name || parsed?.name || 'your NFT';
+        const phaseNote = parsed?.mintedPhase?.name ? ` (${parsed.mintedPhase.name} phase)` : '';
+        const mysteryNote = parsed?.blindUnrevealed ? ' — mystery artwork awaits creator reveal' : '';
         const siteNote =
           parsed?.website && !String(parsed.website).includes('iwalletfi.vercel.app')
             ? ` linked to ${parsed.website}`
             : '';
         initialReply =
           count > 1
-            ? `Done — I minted ${count} NFTs starting with "${firstName}"${siteNote} on Sui. Check your receipt below.`
-            : `Done — I minted "${firstName}"${siteNote} on Sui. Check your receipt below.`;
+            ? `Done — I minted ${count} NFTs starting with "${firstName}"${phaseNote}${siteNote}${mysteryNote} on Sui. Check your receipt below.`
+            : `Done — I minted "${firstName}"${phaseNote}${siteNote}${mysteryNote} on Sui. Check your receipt below.`;
+      } else if (mapped.toolName === 'reveal_nft_collection' && parsed?.status === 'revealed') {
+        const colName = parsed?.collectionName || mapped.toolArgs.collectionRef || 'your collection';
+        const revCount = Number(parsed?.revealedCount ?? 0);
+        initialReply = `Done — I revealed ${revCount} mystery edition${revCount === 1 ? '' : 's'} in "${colName}" on Sui! Check the unveiled artwork below.`;
       } else if (mapped.toolName === 'launch_nft_collection' && parsed?.status === 'launched') {
         const colName = parsed?.collection?.name || mapped.toolArgs.name || 'your collection';
         const siteNote =
@@ -2689,6 +2865,10 @@ export class AgentService {
         const nftName = parsed?.nft?.name || mapped.toolArgs.nftRef || 'your NFT';
         const priceNote = parsed?.totalPaidSui ? ` for ${parsed.totalPaidSui} SUI` : '';
         initialReply = `Done — I purchased "${nftName}"${priceNote} on the Sui Kiosk marketplace. Check your receipt below.`;
+      } else if (mapped.toolName === 'execute_spot_swap' && (parsed?.digest || parsed?.status === 'executed')) {
+        initialReply = `Done — executed your guarded best-route swap (${mapped.toolArgs.amount} ${mapped.toolArgs.fromAsset} → ${mapped.toolArgs.toAsset}) on Sui. Check your receipt below.`;
+      } else if (mapped.toolName === 'place_deepbook_limit_order' && (parsed?.digest || parsed?.orderId)) {
+        initialReply = `Done — placed your guarded DeepBook BUY limit order (${mapped.toolArgs.quantity} ${mapped.toolArgs.baseAsset} @ $${mapped.toolArgs.price}). Check your receipt below.`;
       } else {
         initialReply =
           tryDeterministicToolReply(steps, mapped.userSummary) ||
