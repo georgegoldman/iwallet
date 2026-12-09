@@ -7,6 +7,7 @@ import {
 } from './a2ui.types.js';
 import {
   buildNftCollectionChooserA2UISurface,
+  buildNftMarketplaceBrowserA2UISurface,
   buildNftStudioA2UISurface,
 } from './a2ui-surfaces.builder.js';
 import { mapA2UIActionToMcpTool } from './a2ui-action.executor.js';
@@ -154,6 +155,12 @@ describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces',
           name: 'Sui Hackathon Credential',
           symbol: 'SUIHACK',
           templateKind: 'soulbound_badge',
+          mintAccess: 'policy_gated',
+          allowlist: '@alice, @bob',
+          inviteCode: 'HACK-2026',
+          minSuiBalance: 2,
+          maxPerWallet: 1,
+          requireSuiNsHandle: true,
           royaltyPct: 10,
           projectUrl: 'https://suihack.org',
         },
@@ -170,6 +177,12 @@ describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces',
     assert.ok(mappedLaunch);
     assert.equal(mappedLaunch.toolName, 'launch_nft_collection');
     assert.equal(mappedLaunch.toolArgs.transferable, false);
+    assert.equal(mappedLaunch.toolArgs.mintAccess, 'policy_gated');
+    assert.equal(mappedLaunch.toolArgs.allowlist, '@alice, @bob');
+    assert.equal(mappedLaunch.toolArgs.inviteCode, 'HACK-2026');
+    assert.equal(mappedLaunch.toolArgs.minSuiBalance, 2);
+    assert.equal(mappedLaunch.toolArgs.maxPerWallet, 1);
+    assert.equal(mappedLaunch.toolArgs.requireSuiNsHandle, true);
     assert.equal(mappedLaunch.toolArgs.royaltyPct, 0);
     assert.equal(mappedLaunch.toolArgs.projectUrl, 'https://suihack.org/');
     assert.equal(mappedLaunch.toolArgs.dicebearStyle, 'constellation');
@@ -317,5 +330,73 @@ describe('A2UI v1.0 Protocol, Security Validators & Deterministic NFT Surfaces',
     });
     const validatedAutoOpen = validateA2UISurface(autoOpenStudio);
     assert.equal(validatedAutoOpen?.autoOpenModal, true);
+  });
+
+  it('builds a valid inline A2UI Marketplace Browser surface and maps nft.purchase_listing to purchase_kiosk_nft', () => {
+    const marketSurface = buildNftMarketplaceBrowserA2UISurface({
+      suiPriceUsd: 3.2,
+      listings: [
+        {
+          nftId: '0x' + '1'.repeat(64),
+          name: 'Lagos Racer #7',
+          collectionName: 'Car Racing Lagos',
+          priceSui: 1.5,
+          priceUsd: 4.8,
+          royaltyPct: 5,
+        },
+      ],
+      collections: [
+        {
+          collectionId: '0x' + '2'.repeat(64),
+          name: 'AsianBabes',
+          symbol: 'ABAB',
+          creatorHandle: '@georgegoldman',
+          mintAccess: 'community',
+          publicMintOpen: true,
+          policyGatedOpen: false,
+          mintPriceSui: 0,
+          mintedCount: 4,
+          maxSupply: 100,
+        },
+        {
+          collectionId: '0x' + '3'.repeat(64),
+          name: 'Builders Auth Pass',
+          symbol: 'BAUTH',
+          creatorHandle: '@david',
+          mintAccess: 'policy_gated',
+          publicMintOpen: false,
+          policyGatedOpen: true,
+          mintPriceSui: 0.5,
+          mintedCount: 2,
+          maxSupply: 50,
+          requiresInviteCode: true,
+          requirements: ['Invite / claim code required', 'Hold >= 5 SUI'],
+          viewerCanMintNow: false,
+          viewerCanMintWithCode: true,
+        },
+      ],
+    });
+
+    const validated = validateA2UISurface(marketSurface);
+    assert.ok(validated);
+    assert.equal(validated.presentation, 'inline');
+    assert.equal(validated.rootId, 'marketplace');
+    assert.equal(validated.components[0]?.component, 'iwallet:NftMarketplaceBrowser');
+
+    const buyEnv = sanitizeA2UIActionEnvelope({
+      surfaceId: validated.surfaceId,
+      actionName: 'nft.purchase_listing',
+      context: {
+        nftRef: '0x' + '1'.repeat(64),
+        nftName: 'Lagos Racer #7',
+        priceSui: 1.5,
+      },
+    });
+    assert.ok(buyEnv);
+    const mappedBuy = mapA2UIActionToMcpTool(buyEnv);
+    assert.ok(mappedBuy);
+    assert.equal(mappedBuy.toolName, 'purchase_kiosk_nft');
+    assert.equal(mappedBuy.toolArgs.nftRef, '0x' + '1'.repeat(64));
+    assert.equal(mappedBuy.toolArgs.lockInBuyerKiosk, true);
   });
 });

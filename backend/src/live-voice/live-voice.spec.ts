@@ -18,6 +18,7 @@ import {
   isLikelySelfEchoTranscript,
   isSkippedActionableLiveVoiceTurn,
   isStalledProcessingPromise,
+  resolveStalledRecoveryPrompt,
   isUnverifiedBalanceVoiceTurn,
   LiveVoiceRecoveryStore,
   LiveVoiceSessionBridge,
@@ -2427,5 +2428,82 @@ describe('LiveVoiceSessionBridge (Gemini Live <-> OpenAI Tool Brain)', () => {
     assert.equal(cc3.length, 1);
     assert.match(cc3[0].turns[0].parts[0].text, /Interactive UI is now visible on screen/i);
     bridge3.close();
+  });
+
+  it('recovers when Gemini Live hallucinates opening NFT collection chooser/marketplace without calling a tool, and fast-paths "I can buy on the plat form"', async () => {
+    // 1. Platform buy / marketplace queries trigger deterministic fast-path in Live Voice too
+    assert.equal(matchesDeterministicFastPath('I can buy on the plat form'), true);
+    assert.equal(matchesDeterministicFastPath('what can I buy on the platform?'), true);
+    assert.equal(isSkippedActionableLiveVoiceTurn('I can buy on the plat form', 'Sure!'), true);
+
+    // 2. Hallucinated UI-opening promise is detected by isStalledProcessingPromise
+    const hallucinated =
+      "Oh, I'm sorry to hear that. Let me try opening it again. I'm calling the interactive NFT collection chooser and minting studio now.";
+    assert.equal(isStalledProcessingPromise(hallucinated), true);
+
+    // 3. When user complained "nothing opened" after asking "what can I buy on the platform",
+    // resolveStalledRecoveryPrompt resolves back to the actionable marketplace prompt!
+    const resolved = resolveStalledRecoveryPrompt(
+      'nothing opened on my screen',
+      hallucinated,
+      [
+        { role: 'user', content: 'what can I buy on the platform' },
+        { role: 'assistant', content: 'Let me show you the collections.' },
+      ]
+    );
+    assert.equal(resolved, 'what can I buy on the platform');
+
+    // 4. End-to-end LiveVoiceSessionBridge recovery pushes A2UI turn_artifacts to screen!
+    const mockMarketSurface = {
+      version: '1.0',
+      kind: 'a2ui_surface',
+      surfaceId: 'a2ui-nft-market-test',
+      catalogId: 'iwallet.v1',
+      presentation: 'inline',
+      deterministic: true,
+      rootId: 'marketplace',
+      components: [{ id: 'marketplace', component: 'iwallet:NftMarketplaceBrowser', props: { listings: [], collections: [] } }],
+      dataModel: {},
+    };
+    const { socket, sent } = createMockClientSocket();
+    const { session, clientContents } = createMockGeminiSession();
+    const ranPrompts: string[] = [];
+    const bridge = new LiveVoiceSessionBridge(
+      TEST_USER,
+      socket,
+      {
+        async runAgentTurn(req: string) {
+          ranPrompts.push(req);
+          return {
+            reply: 'There are 8 collections open to mint on the platform right now.',
+            steps: [{ tool: 'browse_nft_marketplace', args: { limit: 24 }, result: '{"ok":true}' }],
+            receipts: [],
+            a2uiSurfaces: [mockMarketSurface as any],
+            policyId: '',
+          };
+        },
+      },
+      'sess-hallucinated-a2ui-recovery'
+    );
+    bridge.attachGeminiSession(session, 'gemini-2.5-flash-native-audio-preview-12-2025', 'Charon');
+
+    // Simulate user saying "I don't see anything" and Gemini Live replying with the exact hallucinated promise without any toolCall
+    await bridge.handleGeminiServerMessage({
+      serverContent: {
+        inputTranscription: { text: "I don't see anything" },
+        outputTranscription: { text: hallucinated },
+        turnComplete: true,
+      },
+    } as any);
+
+    assert.equal(ranPrompts.length, 1);
+    assert.equal(ranPrompts[0], 'mint an NFT');
+    assert.ok(
+      sent.some((m) => m.type === 'turn_artifacts' && m.a2uiSurfaces?.length === 1),
+      'Recovered voice turn must push a2uiSurfaces to the browser!'
+    );
+    assert.equal(clientContents.length, 1);
+    assert.match(clientContents[0].turns[0].parts[0].text, /Interactive UI is now visible on screen/i);
+    bridge.close();
   });
 });

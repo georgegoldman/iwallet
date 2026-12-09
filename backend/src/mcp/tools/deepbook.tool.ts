@@ -9,6 +9,10 @@ import {
   prepareOrExecuteDeepBookSwap,
   withdrawDeepBookManagerFunds,
 } from '../../deepbook/deepbook.service.js';
+import {
+  sanitizeSpotRouteForJson,
+  spotProtocolRouterSingleton,
+} from '../../router/spot-router.service.js';
 import { defineTool, asText, asError, type McpToolDefinition } from './types.js';
 
 export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
@@ -36,7 +40,7 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
     risk: 'R',
     readOnly: true,
     description:
-      'Simulates a live DeepBook V3 Testnet CLOB swap quote before trading, returning expected output, minimum output after slippage, effective price, mid price, DEEP fee requirement, and execution routing mode.',
+      'DeepBook V3 CLOB ONLY: simulates a DeepBook V3 orderbook quote when the user explicitly requests DeepBook. For everyday swaps, long-tail tokens (BLUE, LOFI, NAVX, etc.), or best-route/blended quotes across Cetus, Aftermath, 7K, and Bluefin, use get_best_swap_quote instead (automatically delegates to spot aggregators if the asset is not listed on DeepBook).',
     schema: {
       fromAsset: z
         .string()
@@ -78,6 +82,30 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
         });
         return asText(result);
       } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        // If the requested asset/pair is not a DeepBook CLOB pair (e.g. long-tail token like LOFI/BLUE/NAVX)
+        // and no explicit DeepBook poolKey was locked, delegate cleanly to the unified multi-venue Spot Router.
+        if (!poolKey && /unsupported|no\s+(?:supported\s+)?deepbook|not\s+supported|cannot\s+find|no\s+direct\s+pool/i.test(msg)) {
+          try {
+            const agg = await spotProtocolRouterSingleton.getBestSwapQuote({
+              fromAsset,
+              toAsset,
+              amount,
+              slippageBps,
+            });
+            return asText({
+              delegatedToSpotAggregator: true,
+              ...agg,
+              bestRoute: sanitizeSpotRouteForJson(agg.bestRoute),
+              bestExecutableRoute: agg.bestExecutableRoute
+                ? sanitizeSpotRouteForJson(agg.bestExecutableRoute)
+                : null,
+              allRoutes: agg.allRoutes.map(sanitizeSpotRouteForJson),
+            });
+          } catch (aggErr) {
+            return asError('Error quoting swap across Sui DEX venues', aggErr);
+          }
+        }
         return asError('Error quoting DeepBook swap', error);
       }
     },
@@ -194,6 +222,20 @@ export const DEEPBOOK_TOOLS: McpToolDefinition<any>[] = [
         });
         return asText(result);
       } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!poolKey && /unsupported|no\s+(?:supported\s+)?deepbook|not\s+supported|cannot\s+find|no\s+direct\s+pool/i.test(msg)) {
+          try {
+            const aggRes = await spotProtocolRouterSingleton.executeSpotSwap({
+              fromAsset,
+              toAsset,
+              amount,
+              slippageBps,
+            });
+            return asText(aggRes);
+          } catch (aggErr) {
+            return asError('Error executing swap across Sui DEX venues', aggErr);
+          }
+        }
         return asError('Error executing DeepBook swap', error);
       }
     },

@@ -12,6 +12,10 @@ export const REGISTERED_AGENT_IDS = [
   'wallet',
   'payroll',
   'deepbook',
+  'cetus',
+  'aftermath',
+  'sevenk',
+  'bluefin',
   'perps',
   'yield',
   'prediction',
@@ -85,7 +89,16 @@ export function resolveMcpServerDomain(
   tool: Pick<McpToolDefinition<any>, 'agent' | 'mcpServer'>
 ): McpServerDomain {
   if (tool.mcpServer) return tool.mcpServer;
-  if (tool.agent === 'deepbook' || tool.agent === 'perps') return 'spot-perps';
+  if (
+    tool.agent === 'deepbook' ||
+    tool.agent === 'cetus' ||
+    tool.agent === 'aftermath' ||
+    tool.agent === 'sevenk' ||
+    tool.agent === 'bluefin' ||
+    tool.agent === 'perps'
+  ) {
+    return 'spot-perps';
+  }
   if (tool.agent === 'yield') return 'yield-lp';
   if (tool.agent === 'prediction') return 'prediction';
   return 'wallet-kiosk-launch';

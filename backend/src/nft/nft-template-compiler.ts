@@ -132,6 +132,7 @@ export interface NftLaunchInitConfig {
   royaltyBps: number;
   lockInKioskDefault: boolean;
   mutableMetadata: boolean;
+  mintPaused?: boolean;
 }
 
 export const NFT_LAUNCH_MODULE_NAME = 'iw_launch';
@@ -221,7 +222,7 @@ export interface RenderedNftContract {
 }
 
 export interface NftContractManifest {
-  schemaVersion: '2.6';
+  schemaVersion: '2.7';
   templateKind: NftTemplateKind;
   packageName: string;
   moduleName: string;
@@ -1241,6 +1242,7 @@ public fun create_collection(
     royalty_bps: u16,
     lock_in_kiosk_default: bool,
     mutable_metadata: bool,
+    mint_paused: bool,
     ctx: &mut TxContext,
 ): CollectionAdminCap {
     assert!(royalty_bps <= MAX_ROYALTY_BPS, ERoyaltyTooHigh);
@@ -1257,7 +1259,7 @@ public fun create_collection(
         royalty_bps,
         lock_in_kiosk_default,
         mutable_metadata,
-        mint_paused: false,
+        mint_paused,
         royalty_balance: balance::zero<SUI>(),
     };
     let collection_id = object::id(&collection);
@@ -1294,6 +1296,7 @@ public fun create_collection_with_genesis(
     royalty_bps: u16,
     lock_in_kiosk_default: bool,
     mutable_metadata: bool,
+    mint_paused: bool,
     genesis_recipient: address,
     genesis_name: String,
     genesis_description: String,
@@ -1321,7 +1324,7 @@ public fun create_collection_with_genesis(
         royalty_bps,
         lock_in_kiosk_default,
         mutable_metadata,
-        mint_paused: false,
+        mint_paused,
         royalty_balance: balance::zero<SUI>(),
     };
     let collection_id = object::id(&collection);
@@ -1373,6 +1376,7 @@ public fun create_collection_with_genesis_to_kiosk(
     royalty_bps: u16,
     lock_in_kiosk_default: bool,
     mutable_metadata: bool,
+    mint_paused: bool,
     kiosk: &mut Kiosk,
     kiosk_cap: &KioskOwnerCap,
     policy: &TransferPolicy<${structName}>,
@@ -1402,7 +1406,7 @@ public fun create_collection_with_genesis_to_kiosk(
         royalty_bps,
         lock_in_kiosk_default,
         mutable_metadata,
-        mint_paused: false,
+        mint_paused,
         royalty_balance: balance::zero<SUI>(),
     };
     let collection_id = object::id(&collection);
@@ -1788,6 +1792,16 @@ public(package) fun deposit_royalty(collection: &mut NftCollection, payment: Coi
     };
 }
 
+/// Deposits authorized/policy-gated mint proceeds into the collection treasury via CollectionAdminCap.
+public fun deposit_collection_proceeds(
+    collection: &mut NftCollection,
+    cap: &CollectionAdminCap,
+    payment: Coin<SUI>,
+) {
+    assert!(cap.collection_id == object::id(collection), ENotCollectionAdmin);
+    deposit_royalty(collection, payment);
+}
+
 public fun withdraw_collection_proceeds(
     collection: &mut NftCollection,
     cap: &CollectionAdminCap,
@@ -1954,7 +1968,7 @@ ${packageName} = "0x0"
     .digest('hex');
 
   const manifest: NftContractManifest = {
-    schemaVersion: '2.6',
+    schemaVersion: '2.7',
     templateKind,
     packageName,
     moduleName,

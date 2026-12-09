@@ -11,6 +11,7 @@ export type McpErrorCode =
   | 'TEMPLATE_COMPILE_FAILED'
   | 'INVALID_MOVE_IDENTIFIER'
   | 'SOULBOUND_NON_TRANSFERABLE'
+  | 'MINT_POLICY_DENIED'
   | 'NFT_PROTOCOL_NOT_DEPLOYED'
   | 'PREDICTION_PROTOCOL_NOT_DEPLOYED'
   | 'TESTNET_VENUE_UNAVAILABLE'
@@ -39,6 +40,9 @@ export function classifyMcpError(error: unknown): {
   }
   if (/SOULBOUND_NON_TRANSFERABLE/i.test(message)) {
     return { code: 'SOULBOUND_NON_TRANSFERABLE', message, retryable: false };
+  }
+  if (/MINT_POLICY_DENIED/i.test(message)) {
+    return { code: 'MINT_POLICY_DENIED', message, retryable: false };
   }
   if (/NFT_PROTOCOL_NOT_DEPLOYED/i.test(message)) {
     return { code: 'NFT_PROTOCOL_NOT_DEPLOYED', message, retryable: false };

@@ -54,6 +54,17 @@ import {
   type NftTemplateKind,
 } from './nft-template-registry.js';
 import {
+  buildMintPolicyFromInput,
+  computeOnChainMintPaused,
+  evaluateMintPolicy,
+  formatMintPolicyDenialError,
+  resolveCollectionMintPolicy,
+  toPublicMintPolicyView,
+  type NftMintAccessMode,
+  type NftMintPolicy,
+  type NftMintPolicyInput,
+} from './nft-mint-policy.js';
+import {
   buildDiceBearUrl,
   buildNftArtStudioPayload,
   getDiceBearPalette,
@@ -76,6 +87,7 @@ import {
 } from './dicebear-expression-animator.js';
 import { nftArtworkStorageSingleton } from './nft-artwork-storage.service.js';
 import {
+  countUserMintsForCollectionFromDb,
   getNftCollectionByIdOrName,
   getPlatformNftByIdOrName,
   getProtocolObjectId,
@@ -422,6 +434,28 @@ export interface LaunchCollectionInput {
   lockInKioskDefault?: boolean;
   mutableMetadata?: boolean;
   /**
+   * Collection mint access mode:
+   * - `community`: open public community mint
+   * - `private`: creator-only issuance (on-chain `mint_paused = true`)
+   * - `policy_gated`: authorization-gated mint (non-creators must satisfy configured policy rules)
+   * Defaults by template (`collectible_pfp`/`event_ticket`/`gaming_asset` -> `community`;
+   * `membership_pass`/`soulbound_badge`/`custom` -> `private`; auto-switches to `policy_gated` if any
+   * authorization rule like allowlist, inviteCode, requiredCollectionRef, minSuiBalance, or requireSuiNsHandle is set).
+   */
+  mintAccess?: NftMintAccessMode | string;
+  mintPaused?: boolean;
+  mintPolicy?: NftMintPolicyInput;
+  allowlist?: string[] | string;
+  inviteCode?: string;
+  requiredCollectionRef?: string;
+  requiredNftMinCount?: number;
+  minSuiBalance?: number;
+  requireSuiNsHandle?: boolean;
+  maxPerWallet?: number;
+  mintStartAtMs?: number | string;
+  mintEndAtMs?: number | string;
+  policySummary?: string;
+  /**
    * When true (default for dedicated Move package launches), automatically mints Genesis
    * Edition #1 immediately after launch (Gas Station sponsored) so Suiscan indexes the
    * collection on `/nfts/collections` and Edition #1 on `/nfts/new-nfts` right away.
@@ -510,12 +544,27 @@ export interface UpdateCollectionInput {
   royaltyBps?: number;
   lockInKioskDefault?: boolean;
   mintPaused?: boolean;
+  mintAccess?: NftMintAccessMode | string;
+  mintPolicy?: NftMintPolicyInput;
+  allowlist?: string[] | string | null;
+  inviteCode?: string | null;
+  clearInviteCode?: boolean;
+  requiredCollectionRef?: string | null;
+  requiredNftMinCount?: number | null;
+  minSuiBalance?: number | null;
+  requireSuiNsHandle?: boolean;
+  maxPerWallet?: number | null;
+  mintStartAtMs?: number | string | null;
+  mintEndAtMs?: number | string | null;
+  policySummary?: string | null;
 }
 
 export interface MintNftInput {
   collectionRef?: string;
   name?: string;
   description?: string;
+  /** Optional invite / claim code required when minting from a code-gated authorization collection. */
+  inviteCode?: string;
   /** Primary NFT image URL (backed on-chain by `url: sui::url::Url`). */
   url?: string;
   /** @deprecated Prefer `url` (retained as fallback for legacy callers). */
@@ -1934,6 +1983,48 @@ export class NftKioskService {
       checkSuiCliAvailability(),
     ]);
 
+    const rawReqCollRef =
+      input.mintPolicy?.requiredCollectionRef ?? input.requiredCollectionRef ?? undefined;
+    let resolvedRequiredCollection: { id: string; name: string } | null = null;
+    if (typeof rawReqCollRef === 'string' && rawReqCollRef.trim()) {
+      const cleanReqRef = rawReqCollRef.trim();
+      if (cleanReqRef.includes('::')) {
+        const structLabel = cleanReqRef.split('::').pop() || cleanReqRef;
+        resolvedRequiredCollection = { id: '', name: structLabel };
+      } else {
+        const foundGate = await getNftCollectionByIdOrName(cleanReqRef, vault.identityId).catch(() => null);
+        if (foundGate) {
+          resolvedRequiredCollection = { id: foundGate.collection_id, name: foundGate.name };
+        }
+      }
+    }
+
+    const mintPolicy: NftMintPolicy = buildMintPolicyFromInput({
+      templateKind,
+      mintAccess: input.mintAccess,
+      mintPaused: input.mintPaused,
+      mintPolicy: input.mintPolicy,
+      flat: {
+        allowlist: input.allowlist,
+        inviteCode: input.inviteCode,
+        requiredCollectionRef: input.requiredCollectionRef,
+        requiredNftMinCount: input.requiredNftMinCount,
+        minSuiBalance: input.minSuiBalance,
+        requireSuiNsHandle: input.requireSuiNsHandle,
+        maxPerWallet: input.maxPerWallet,
+        mintStartAtMs: input.mintStartAtMs,
+        mintEndAtMs: input.mintEndAtMs,
+        policySummary: input.policySummary,
+      },
+      resolvedRequiredCollection:
+        resolvedRequiredCollection && resolvedRequiredCollection.id
+          ? resolvedRequiredCollection
+          : resolvedRequiredCollection
+            ? { id: '', name: resolvedRequiredCollection.name }
+            : null,
+    });
+    const initialOnChainMintPaused = computeOnChainMintPaused(mintPolicy);
+
     let wantsDedicated =
       input.deploymentMode === 'dedicated_contract' ||
       (input.deploymentMode !== 'shared_fast' &&
@@ -2041,7 +2132,7 @@ export class NftKioskService {
     let upgradeCapId: string | null = null;
     let deploymentMode: NftDeploymentMode = 'shared_fast';
     let contractManifest: Record<string, any> = {
-      schemaVersion: '2.5',
+      schemaVersion: '2.7',
       templateKind,
       transferable,
       customFields: [...descriptor.builtInFields, ...(input.customFields || [])],
@@ -2049,6 +2140,7 @@ export class NftKioskService {
       emittedEvents: descriptor.emittedEvents,
       templateConfig: input.templateConfig || {},
       artworkSpec,
+      mintPolicy,
       projectUrl: resolvedProjectUrl,
       supportsMoveNativeMint: transferable,
       displayV2Registered: true,
@@ -2099,6 +2191,7 @@ export class NftKioskService {
             royaltyBps,
             lockInKioskDefault,
             mutableMetadata,
+            mintPaused: initialOnChainMintPaused,
           },
         });
 
@@ -2108,6 +2201,7 @@ export class NftKioskService {
           ...compiled.manifest,
           templateConfig: input.templateConfig || {},
           artworkSpec,
+          mintPolicy,
           projectUrl: resolvedProjectUrl,
           displayV2Registered: false,
         };
@@ -2246,6 +2340,8 @@ export class NftKioskService {
             const dedicatedUsesV24 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 4);
             const dedicatedUsesV25 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 5);
             const dedicatedUsesV26 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 6);
+            const dedicatedUsesV27 = isSchemaVersionAtLeast(compiled.manifest.schemaVersion, 2, 7);
+            const v27MintPausedArgs = dedicatedUsesV27 ? [bootTx.pure.bool(initialOnChainMintPaused)] : [];
             const canonicalKioskRulesPkg = resolveCanonicalKioskRulesPackageId();
             let attachedKioskLockRulePkg: string | null = null;
 
@@ -2317,6 +2413,7 @@ export class NftKioskService {
                     bootTx.pure.u16(royaltyBps),
                     bootTx.pure.bool(lockInKioskDefault),
                     bootTx.pure.bool(mutableMetadata),
+                    ...v27MintPausedArgs,
                     bootTx.object(resolvedKiosk!.kiosk_id),
                     bootTx.object(resolvedKiosk!.kiosk_cap_id),
                     bootTx.object(transferPolicyId),
@@ -2346,6 +2443,7 @@ export class NftKioskService {
                       bootTx.pure.u16(royaltyBps),
                       bootTx.pure.bool(lockInKioskDefault),
                       bootTx.pure.bool(mutableMetadata),
+                      ...v27MintPausedArgs,
                       bootTx.pure.address(vault.identityId),
                       bootTx.pure.string(`${cleanName} #1`),
                       bootTx.pure.string(description),
@@ -2373,6 +2471,7 @@ export class NftKioskService {
                           bootTx.pure.u16(royaltyBps),
                           bootTx.pure.bool(lockInKioskDefault),
                           bootTx.pure.bool(mutableMetadata),
+                          ...v27MintPausedArgs,
                         ]
                       : [
                           bootTx.pure.address(vault.identityId),
@@ -2556,6 +2655,50 @@ export class NftKioskService {
       createdCollectionId = createdCollection.objectId;
       createdAdminCapId = createdAdminCap.objectId;
       execDigest = execRes.digest;
+
+      // Shared Fast Mode contracts initialize mint_paused = false inside create_collection;
+      // immediately enforce on-chain mint_paused = true for private & policy_gated collections
+      // so permissionless mint_public* calls cannot bypass collection authorization policy.
+      if (initialOnChainMintPaused) {
+        try {
+          const lockTx = new Transaction();
+          lockTx.moveCall({
+            target: `${proto.packageId}::collection::update_collection`,
+            arguments: sharedUsesV24
+              ? [
+                  lockTx.object(createdCollectionId),
+                  lockTx.object(createdAdminCapId),
+                  lockTx.pure.string(description),
+                  lockTx.pure.string(imageUrl),
+                  lockTx.pure.u64(BigInt(maxSupply)),
+                  lockTx.pure.u64(mintPriceMist),
+                  lockTx.pure.u16(royaltyBps),
+                  lockTx.pure.bool(lockInKioskDefault),
+                  lockTx.pure.bool(true),
+                ]
+              : [
+                  lockTx.object(createdCollectionId),
+                  lockTx.object(createdAdminCapId),
+                  lockTx.pure.string(description),
+                  lockTx.pure.string(imageUrl),
+                  lockTx.pure.string(bannerUrl),
+                  lockTx.pure.u64(BigInt(maxSupply)),
+                  lockTx.pure.u64(mintPriceMist),
+                  lockTx.pure.u16(royaltyBps),
+                  lockTx.pure.bool(lockInKioskDefault),
+                  lockTx.pure.bool(true),
+                ],
+          });
+          attachIWalletTraceLink(lockTx, vault.identityId, 'nft', 'enforce_mint_policy_lock', cleanSymbol);
+          await this.executeSponsoredTx(lockTx);
+        } catch (lockErr) {
+          console.warn(
+            `[NftKioskService] Follow-up on-chain mint_paused lock on shared_fast collection "${cleanName}" skipped: ${
+              lockErr instanceof Error ? lockErr.message : String(lockErr)
+            }`
+          );
+        }
+      }
     }
 
     const kioskIdForRecord = resolvedKiosk?.kiosk_id || '';
@@ -2580,7 +2723,7 @@ export class NftKioskService {
       royaltyBps,
       lockInKioskDefault,
       mutableMetadata,
-      mintPaused: false,
+      mintPaused: initialOnChainMintPaused,
       templateKind,
       deploymentMode,
       moduleName,
@@ -2724,6 +2867,8 @@ export class NftKioskService {
       nftType,
       transferable,
       displayV2Registered: Boolean(contractManifest.displayV2Registered),
+      mintAccess: mintPolicy.accessMode,
+      mintPolicy: toPublicMintPolicyView(mintPolicy),
       website: resolvedProjectUrl,
       collection: finalCollection,
       kioskId: kioskIdForRecord,
@@ -2766,10 +2911,6 @@ export class NftKioskService {
       rawUpdateProjectUrl !== undefined
         ? resolveDefaultNftProjectUrl(rawUpdateProjectUrl)
         : resolveDefaultNftProjectUrl(coll.contract_manifest_json?.projectUrl);
-    const nextManifest =
-      rawUpdateProjectUrl !== undefined
-        ? { ...(coll.contract_manifest_json || {}), projectUrl: nextProjectUrl }
-        : undefined;
     const nextBanner = coll.banner_url;
     const nextMaxSupply =
       input.maxSupply !== undefined ? Math.max(0, Math.floor(Number(input.maxSupply))) : coll.max_supply;
@@ -2791,7 +2932,90 @@ export class NftKioskService {
     }
     const nextLockDefault =
       input.lockInKioskDefault !== undefined ? Boolean(input.lockInKioskDefault) : coll.lock_in_kiosk_default;
-    const nextPaused = input.mintPaused !== undefined ? Boolean(input.mintPaused) : coll.mint_paused;
+
+    const existingPolicy = resolveCollectionMintPolicy(coll);
+    const hasExplicitAccessChange = Boolean(
+      input.mintAccess || input.mintPolicy?.accessMode || input.mintPolicy?.mintAccess
+    );
+    const hasPolicyFieldChange = Boolean(
+      input.mintPolicy !== undefined ||
+        input.allowlist !== undefined ||
+        input.inviteCode !== undefined ||
+        input.clearInviteCode !== undefined ||
+        input.requiredCollectionRef !== undefined ||
+        input.requiredNftMinCount !== undefined ||
+        input.minSuiBalance !== undefined ||
+        input.requireSuiNsHandle !== undefined ||
+        input.maxPerWallet !== undefined ||
+        input.mintStartAtMs !== undefined ||
+        input.mintEndAtMs !== undefined ||
+        input.policySummary !== undefined
+    );
+
+    if (
+      existingPolicy.accessMode === 'private' &&
+      !hasExplicitAccessChange &&
+      !hasPolicyFieldChange &&
+      input.mintPaused === false
+    ) {
+      throw new Error(
+        `MINT_POLICY_DENIED: Collection "${coll.name}" is Private (creator-only). Set mintAccess="community" to open public community minting, or mintAccess="policy_gated" with eligibility rules.`
+      );
+    }
+
+    const rawReqCollRef =
+      input.mintPolicy?.requiredCollectionRef !== undefined
+        ? input.mintPolicy.requiredCollectionRef
+        : input.requiredCollectionRef;
+    let resolvedRequiredCollection: { id: string; name: string } | null = null;
+    if (typeof rawReqCollRef === 'string' && rawReqCollRef.trim()) {
+      const cleanReqRef = rawReqCollRef.trim();
+      if (cleanReqRef.includes('::')) {
+        resolvedRequiredCollection = { id: '', name: cleanReqRef.split('::').pop() || cleanReqRef };
+      } else {
+        const foundGate = await getNftCollectionByIdOrName(cleanReqRef, vault.identityId).catch(() => null);
+        if (foundGate) {
+          resolvedRequiredCollection = { id: foundGate.collection_id, name: foundGate.name };
+        }
+      }
+    }
+
+    const nextMintPolicy = buildMintPolicyFromInput({
+      templateKind: coll.template_kind || coll.contract_manifest_json?.templateKind,
+      existing: existingPolicy,
+      mintAccess: input.mintAccess,
+      mintPaused: input.mintPaused,
+      mintPolicy: input.mintPolicy,
+      flat: {
+        allowlist: input.allowlist,
+        inviteCode: input.inviteCode,
+        clearInviteCode: input.clearInviteCode,
+        requiredCollectionRef: input.requiredCollectionRef,
+        requiredNftMinCount: input.requiredNftMinCount,
+        minSuiBalance: input.minSuiBalance,
+        requireSuiNsHandle: input.requireSuiNsHandle,
+        maxPerWallet: input.maxPerWallet,
+        mintStartAtMs: input.mintStartAtMs,
+        mintEndAtMs: input.mintEndAtMs,
+        policySummary: input.policySummary,
+      },
+      resolvedRequiredCollection,
+    });
+    const nextPaused = computeOnChainMintPaused(nextMintPolicy);
+    const shouldUpdateManifest = Boolean(
+      rawUpdateProjectUrl !== undefined ||
+        hasExplicitAccessChange ||
+        hasPolicyFieldChange ||
+        input.mintPaused !== undefined ||
+        !coll.contract_manifest_json?.mintPolicy
+    );
+    const nextManifest = shouldUpdateManifest
+      ? {
+          ...(coll.contract_manifest_json || {}),
+          ...(rawUpdateProjectUrl !== undefined ? { projectUrl: nextProjectUrl } : {}),
+          mintPolicy: nextMintPolicy,
+        }
+      : undefined;
 
     const moveCfg = resolveCollectionMoveConfig(coll);
     const usesV24 = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 4);
@@ -2856,13 +3080,21 @@ export class NftKioskService {
       action: 'update_nft_collection',
       category: 'nft',
       direction: 'SELF',
-      summary: `Updated collection "${coll.name}" (${(nextRoyaltyBps / 100).toFixed(2)}% royalty, ${nextPaused ? 'paused' : 'live'})`,
-      metadata: { collectionId: coll.collection_id, royaltyBps: nextRoyaltyBps, mintPaused: nextPaused, projectUrl: nextProjectUrl },
+      summary: `Updated collection "${coll.name}" (${toPublicMintPolicyView(nextMintPolicy).accessLabel}, ${(nextRoyaltyBps / 100).toFixed(2)}% royalty)`,
+      metadata: {
+        collectionId: coll.collection_id,
+        royaltyBps: nextRoyaltyBps,
+        mintPaused: nextPaused,
+        mintAccess: nextMintPolicy.accessMode,
+        projectUrl: nextProjectUrl,
+      },
     });
 
     return {
       status: 'updated',
       website: nextProjectUrl,
+      mintAccess: nextMintPolicy.accessMode,
+      mintPolicy: toPublicMintPolicyView(nextMintPolicy),
       collection: updated || coll,
       digest: execRes.digest,
       suiscanUrl: `${getSuiscanBaseUrl()}/tx/${execRes.digest}`,
@@ -2924,6 +3156,7 @@ export class NftKioskService {
           customImageUrls: input.customImageUrls,
           royaltyBps: 500,
           lockInKioskDefault: Boolean(input.lockInKiosk),
+          mintAccess: 'private',
         });
         if (!('collection' in autoLaunch)) {
           return autoLaunch;
@@ -2942,14 +3175,106 @@ export class NftKioskService {
       coll.creator_identity_id.toLowerCase() === vault.identityId.toLowerCase() ||
       coll.creator_address.toLowerCase() === vault.ownerAddress.toLowerCase();
 
-    const mintPriceMist = BigInt(coll.mint_price_mist || '0');
-    const totalPaymentMist = !isCreator ? mintPriceMist * BigInt(qty) : 0n;
+    const moveCfg = resolveCollectionMoveConfig(coll);
+    const mintPolicy = resolveCollectionMintPolicy(coll);
 
-    if (!isCreator && coll.mint_paused) {
-      throw new Error(`Public minting for "${coll.name}" is currently paused by its creator.`);
+    let recipientAddr: string | null = null;
+    let recipientLabel: string | null = null;
+    if (input.recipientAddress?.trim()) {
+      const resolved = await this.resolveRecipientAddress(input.recipientAddress.trim());
+      recipientAddr = resolved.address;
+      recipientLabel = resolved.label;
     }
 
-    // Paid public mint withdraws SUI from the minter's IIdentityV2 via Groth16 ZK proof
+    let alreadyMintedByUser = 0;
+    let userOwnedNfts: PlatformNftRecord[] = [];
+    let externalRequiredNftCount = 0;
+    let hasVerifiedSuiNsHandle = false;
+
+    if (!isCreator) {
+      const needsMintCount = Boolean(mintPolicy.maxPerWallet && mintPolicy.maxPerWallet > 0);
+      const needsHolderGate = Boolean(
+        mintPolicy.accessMode === 'policy_gated' &&
+          (mintPolicy.requiredCollectionId || mintPolicy.requiredCollectionRef)
+      );
+      const needsSuiNs = Boolean(
+        mintPolicy.accessMode === 'policy_gated' && mintPolicy.requireSuiNsHandle
+      );
+
+      const [mintCountRes, ownedNftsRes, platformUsersRes] = await Promise.all([
+        needsMintCount
+          ? countUserMintsForCollectionFromDb(vault.identityId, coll.collection_id).catch(() => 0)
+          : Promise.resolve(0),
+        needsHolderGate
+          ? listUserNftsFromDb(vault.identityId, { limit: 100 }).catch(() => [] as PlatformNftRecord[])
+          : Promise.resolve([] as PlatformNftRecord[]),
+        needsSuiNs
+          ? listOnChainPlatformUsers().catch(() => [])
+          : Promise.resolve([] as Array<{ identityId?: string; handle?: string }>),
+      ]);
+
+      alreadyMintedByUser = mintCountRes;
+      userOwnedNfts = ownedNftsRes;
+
+      if (
+        needsHolderGate &&
+        mintPolicy.requiredCollectionRef &&
+        mintPolicy.requiredCollectionRef.includes('::')
+      ) {
+        try {
+          const extObjs = await gasStationClient.listOwnedObjects({
+            owner: vault.identityId,
+            type: mintPolicy.requiredCollectionRef,
+          });
+          externalRequiredNftCount = Array.isArray(extObjs?.objects) ? extObjs.objects.length : 0;
+        } catch {
+          externalRequiredNftCount = 0;
+        }
+      }
+
+      if (needsSuiNs) {
+        const cleanId = vault.identityId.toLowerCase();
+        const cleanHandle = vault.agentName.toLowerCase().replace(/^@/, '');
+        hasVerifiedSuiNsHandle = platformUsersRes.some(
+          (u) =>
+            String(u.identityId || '').toLowerCase() === cleanId ||
+            String(u.handle || '').toLowerCase().replace(/^@/, '') === cleanHandle
+        );
+      }
+    }
+
+    const policyEval = evaluateMintPolicy({
+      collection: coll,
+      policy: mintPolicy,
+      isCreator,
+      quantity: qty,
+      minterIdentityId: vault.identityId,
+      minterOwnerAddress: vault.ownerAddress,
+      minterAgentName: vault.agentName,
+      minterGmail: vault.gmail,
+      minterSub: user.sub,
+      minterSuiBalanceMist: vault.suiBalanceMist,
+      providedInviteCode: input.inviteCode,
+      recipientAddress: recipientAddr,
+      alreadyMintedByUser,
+      userOwnedNfts,
+      externalRequiredNftCount,
+      hasVerifiedSuiNsHandle,
+    });
+    if (!policyEval.allowed) {
+      throw new Error(formatMintPolicyDenialError(coll.name, policyEval));
+    }
+
+    const isPolicyGatedAuthorized = !isCreator && policyEval.mintMode === 'authorized_policy_mint';
+    const useAdminCapMint = isCreator || isPolicyGatedAuthorized;
+    const hasDepositProceeds = isSchemaVersionAtLeast(moveCfg.schemaVersion, 2, 7);
+
+    const mintPriceMist = BigInt(coll.mint_price_mist || '0');
+    const totalPaymentMist = !isCreator ? mintPriceMist * BigInt(qty) : 0n;
+    const paymentRecipientAddress =
+      isPolicyGatedAuthorized && !hasDepositProceeds ? coll.creator_identity_id : coll.collection_id;
+
+    // Paid community or policy-gated mint withdraws SUI from the minter's IIdentityV2 via Groth16 ZK proof
     let effectiveProof = clientProof;
     if (totalPaymentMist > 0n) {
       if (vault.suiBalanceMist < totalPaymentMist) {
@@ -2964,7 +3289,7 @@ export class NftKioskService {
             agentName: agent.name,
             asset: 'SUI',
             amountInBaseUnits: totalPaymentMist,
-            recipientAddress: coll.collection_id,
+            recipientAddress: paymentRecipientAddress,
           });
           if (localProof) {
             effectiveProof = localProof;
@@ -2974,7 +3299,7 @@ export class NftKioskService {
               agentName: agent.name,
               asset: 'SUI',
               amountInBaseUnits: totalPaymentMist,
-              recipientAddress: coll.collection_id,
+              recipientAddress: paymentRecipientAddress,
               actionPayload: {
                 collectionId: coll.collection_id,
                 input,
@@ -3003,15 +3328,6 @@ export class NftKioskService {
     );
     const tier = (input.tier || 'Standard').trim();
 
-    let recipientAddr: string | null = null;
-    let recipientLabel: string | null = null;
-    if (input.recipientAddress?.trim()) {
-      const resolved = await this.resolveRecipientAddress(input.recipientAddress.trim());
-      recipientAddr = resolved.address;
-      recipientLabel = resolved.label;
-    }
-
-    const moveCfg = resolveCollectionMoveConfig(coll);
     const collArtSpec = (coll.contract_manifest_json?.artworkSpec || {}) as Partial<NftArtworkSpec>;
     const inputCustomUrls = Array.isArray(input.customImageUrls)
       ? input.customImageUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
@@ -3200,17 +3516,36 @@ export class NftKioskService {
         ? await assembleIWalletZkWithdrawalWithClientProof(tx, {
             asset: 'SUI',
             amountInBaseUnits: totalPaymentMist,
-            recipientAddress: coll.collection_id,
+            recipientAddress: paymentRecipientAddress,
             deferUnstage: true,
             ...effectiveProof,
           })
         : await buildIWalletZkWithdrawalInTx(tx, {
             asset: 'SUI',
             amountInBaseUnits: totalPaymentMist,
-            recipientAddress: coll.collection_id,
+            recipientAddress: paymentRecipientAddress,
             deferUnstage: true,
           });
       paymentSourceCoin = zkRes.withdrawnCoin;
+
+      // For paid authorization-gated mints, deposit the payment coin directly into the
+      // collection treasury (v2.7) or creator's iWallet vault (v2.0–v2.6 / shared_fast)
+      // while executing minting via CollectionAdminCap so permissionless mint stays locked.
+      if (isPolicyGatedAuthorized && paymentSourceCoin) {
+        if (hasDepositProceeds) {
+          tx.moveCall({
+            target: `${moveCfg.packageId}::${moveCfg.moduleName}::deposit_collection_proceeds`,
+            arguments: [
+              tx.object(coll.collection_id),
+              tx.object(coll.admin_cap_id),
+              paymentSourceCoin,
+            ],
+          });
+        } else {
+          appendReturnCoinToVaultAddress(tx, coll.creator_identity_id, SUI_COIN_TYPE, paymentSourceCoin);
+        }
+        paymentSourceCoin = null;
+      }
     }
 
     const preResolvedEditionUrls = await Promise.all(
@@ -3231,10 +3566,10 @@ export class NftKioskService {
       const websiteArgs = hasWebsiteField ? [encodeMoveUrlArg(tx, projUrl, moveCfg.schemaVersion)] : [];
 
       if (!moveCfg.transferable && moveCfg.deploymentMode === 'dedicated_contract') {
-        if (!isCreator) {
+        if (!useAdminCapMint) {
           if (!isV23OrNewer) {
             throw new Error(
-              `Soulbound collection "${coll.name}" was deployed on schema v${moveCfg.schemaVersion} and only supports creator issuance. Launch a fresh v2.5 soulbound collection to enable public community minting.`
+              `Soulbound collection "${coll.name}" was deployed on schema v${moveCfg.schemaVersion} and only supports creator issuance. Launch a fresh v2.7 soulbound collection to enable public community minting.`
             );
           }
           const payCoin =
@@ -3299,7 +3634,7 @@ export class NftKioskService {
         continue;
       }
 
-      if (isCreator && supportsMoveNativeMint && moveCfg.transferable && shouldLockInKiosk) {
+      if (useAdminCapMint && supportsMoveNativeMint && moveCfg.transferable && shouldLockInKiosk) {
         tx.moveCall({
           target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_to_kiosk`,
           arguments: [
@@ -3323,7 +3658,7 @@ export class NftKioskService {
         continue;
       }
 
-      if (isCreator && supportsMoveNativeMint && moveCfg.transferable && !shouldPlaceInKiosk) {
+      if (useAdminCapMint && supportsMoveNativeMint && moveCfg.transferable && !shouldPlaceInKiosk) {
         tx.moveCall({
           target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_to_address`,
           arguments: [
@@ -3346,7 +3681,7 @@ export class NftKioskService {
       }
 
       if (
-        !isCreator &&
+        !useAdminCapMint &&
         isV23OrNewer &&
         supportsMoveNativeMint &&
         moveCfg.transferable &&
@@ -3384,7 +3719,7 @@ export class NftKioskService {
       }
 
       if (
-        !isCreator &&
+        !useAdminCapMint &&
         isV23OrNewer &&
         supportsMoveNativeMint &&
         moveCfg.transferable &&
@@ -3420,7 +3755,7 @@ export class NftKioskService {
       }
 
       let nftArg: any;
-      if (isCreator) {
+      if (useAdminCapMint) {
         [nftArg] = tx.moveCall({
           target: `${moveCfg.packageId}::${moveCfg.moduleName}::mint_nft`,
           arguments: isModernSchema
@@ -3638,6 +3973,11 @@ export class NftKioskService {
         priceMist: totalPaymentMist > 0n ? totalPaymentMist.toString() : null,
         summary: `Minted ${savedNfts.length}x ${baseName} in ${coll.name}`,
         txDigest: execRes.digest,
+        metadata: {
+          quantity: savedNfts.length,
+          mintMode: policyEval.mintMode,
+          mintAccess: mintPolicy.accessMode,
+        },
       }),
     ]);
 
@@ -3646,7 +3986,9 @@ export class NftKioskService {
     const firstNftId = savedNfts[0]?.nft_id || null;
     return {
       status: 'minted',
-      mintMode: isCreator ? 'creator_mint' : 'public_mint',
+      mintMode: policyEval.mintMode,
+      mintAccess: mintPolicy.accessMode,
+      mintPolicy: toPublicMintPolicyView(mintPolicy),
       publicMintPaidSui: mistToSuiNumber(totalPaymentMist),
       collection: {
         collectionId: coll.collection_id,
@@ -3696,8 +4038,17 @@ export class NftKioskService {
     const collectionsWithBalances = await Promise.all(
       collections.map(async (c) => {
         const royaltyMist = await this.readCollectionRoyaltyMist(c.collection_id);
+        const policy = resolveCollectionMintPolicy(c);
+        const publicPolicy = toPublicMintPolicyView(policy);
+        const maxSup = Number(c.max_supply || 0);
+        const minted = Number(c.minted_count || 0);
+        const soldOut = maxSup > 0 && minted >= maxSup;
         return {
           ...c,
+          mintAccess: policy.accessMode,
+          mintPolicy: publicPolicy,
+          publicMintOpen: policy.accessMode === 'community' && !policy.paused && !c.mint_paused && !soldOut,
+          policyGatedOpen: policy.accessMode === 'policy_gated' && !policy.paused && !soldOut,
           mintPriceSui: mistToSuiNumber(c.mint_price_mist),
           royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
           royaltyBalanceMist: royaltyMist.toString(),
@@ -3753,14 +4104,17 @@ export class NftKioskService {
   /**
    * 5. Browse active platform Kiosk listings, launched collections, and recent activity.
    */
-  async browseMarketplace(opts?: { collectionRef?: string; search?: string; limit?: number }) {
+  async browseMarketplace(
+    opts?: { collectionRef?: string; search?: string; limit?: number },
+    viewerUser?: AuthUser | null
+  ) {
     let collectionId: string | undefined;
     if (opts?.collectionRef?.trim()) {
       const found = await getNftCollectionByIdOrName(opts.collectionRef.trim());
       collectionId = found?.collection_id;
     }
 
-    const [listings, allCollections, activity, suiPriceUsd, platformUsers] = await Promise.all([
+    const [listings, allCollections, activity, suiPriceUsd, platformUsers, viewerVault] = await Promise.all([
       listMarketplaceListingsFromDb({
         collectionId,
         search: opts?.search,
@@ -3770,7 +4124,12 @@ export class NftKioskService {
       listNftMarketplaceActivity(25),
       this.getSuiUsdPrice(),
       listOnChainPlatformUsers().catch(() => []),
+      viewerUser ? this.resolveUserVault(viewerUser).catch(() => null) : Promise.resolve(null),
     ]);
+
+    const viewerOwnedNfts = viewerVault
+      ? await listUserNftsFromDb(viewerVault.identityId, { limit: 100 }).catch(() => [] as PlatformNftRecord[])
+      : [];
 
     const userHandleByIdentity = new Map<string, { handle: string; domain: string }>();
     for (const u of platformUsers) {
@@ -3778,43 +4137,138 @@ export class NftKioskService {
         userHandleByIdentity.set(u.identityId.toLowerCase(), { handle: u.handle, domain: u.domain });
       }
     }
+    const viewerHasVerifiedSuiNs = Boolean(
+      viewerVault &&
+        (userHandleByIdentity.has(viewerVault.identityId.toLowerCase()) ||
+          platformUsers.some(
+            (u) =>
+              String(u.handle || '').toLowerCase().replace(/^@/, '') ===
+              viewerVault.agentName.toLowerCase().replace(/^@/, '')
+          ))
+    );
 
     const collMap = new Map(allCollections.map((c) => [c.collection_id.toLowerCase(), c]));
     const searchNeedle = (opts?.search || '').trim().toLowerCase();
 
-    const enrichedCollections = allCollections
-      .filter((c) => /^0x[0-9a-fA-F]{40,}$/.test(String(c.collection_id || '').trim()))
-      .map((c) => {
-        const moveCfg = resolveCollectionMoveConfig(c);
-        const creatorInfo =
-          userHandleByIdentity.get(String(c.creator_identity_id || '').toLowerCase()) ||
-          userHandleByIdentity.get(String(c.creator_address || '').toLowerCase()) ||
-          null;
-        const maxSup = Number(c.max_supply || 0);
-        const minted = Number(c.minted_count || 0);
-        const remainingSupply = maxSup > 0 ? Math.max(0, maxSup - minted) : null;
-        const soldOut = maxSup > 0 && minted >= maxSup;
-        const mintPriceSui = mistToSuiNumber(c.mint_price_mist);
-        return {
-          ...c,
-          templateKind: moveCfg.templateKind,
-          transferable: moveCfg.transferable,
-          deploymentMode: moveCfg.deploymentMode,
-          schemaVersion: moveCfg.schemaVersion,
-          isLegacyV20: moveCfg.schemaVersion === '2.0',
-          creatorHandle: creatorInfo?.handle || null,
-          creatorDomain: creatorInfo?.domain || null,
-          mintPriceSui,
-          mintPriceUsd: suiPriceUsd > 0 ? Number((mintPriceSui * suiPriceUsd).toFixed(2)) : 0,
-          royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
-          remainingSupply,
-          soldOut,
-          publicMintOpen: !c.mint_paused && !soldOut,
-          artworkSpec: (c.contract_manifest_json?.artworkSpec || null) as Partial<NftArtworkSpec> | null,
-          website: resolveDefaultNftProjectUrl(c.contract_manifest_json?.projectUrl),
-          collectionSuiscanUrl: buildSuiscanCollectionUrl(moveCfg.nftType),
-        };
-      })
+    const candidateCollections = allCollections.filter((c) =>
+      /^0x[0-9a-fA-F]{40,}$/.test(String(c.collection_id || '').trim())
+    );
+
+    const enrichedCollections = (
+      await Promise.all(
+        candidateCollections.map(async (c) => {
+          const moveCfg = resolveCollectionMoveConfig(c);
+          const policy = resolveCollectionMintPolicy(c);
+          const publicPolicy = toPublicMintPolicyView(policy);
+          const isViewerCreator = Boolean(
+            viewerVault &&
+              (c.creator_identity_id.toLowerCase() === viewerVault.identityId.toLowerCase() ||
+                c.creator_address.toLowerCase() === viewerVault.ownerAddress.toLowerCase())
+          );
+
+          // Hide other users' private (creator-only) collections from public Community Launchpad browse
+          if (policy.accessMode === 'private' && !isViewerCreator && !collectionId) {
+            return null;
+          }
+
+          const creatorInfo =
+            userHandleByIdentity.get(String(c.creator_identity_id || '').toLowerCase()) ||
+            userHandleByIdentity.get(String(c.creator_address || '').toLowerCase()) ||
+            null;
+          const maxSup = Number(c.max_supply || 0);
+          const minted = Number(c.minted_count || 0);
+          const remainingSupply = maxSup > 0 ? Math.max(0, maxSup - minted) : null;
+          const soldOut = maxSup > 0 && minted >= maxSup;
+          const mintPriceSui = mistToSuiNumber(c.mint_price_mist);
+          const publicMintOpen =
+            policy.accessMode === 'community' && !policy.paused && !c.mint_paused && !soldOut;
+          const policyGatedOpen =
+            policy.accessMode === 'policy_gated' && !policy.paused && !soldOut;
+
+          let viewerEligibility:
+            | {
+                isCreator: boolean;
+                canMintNow: boolean;
+                canMintWithCode: boolean;
+                needsInviteCode: boolean;
+                reasons: string[];
+              }
+            | undefined;
+
+          if (viewerVault && !soldOut) {
+            if (isViewerCreator) {
+              viewerEligibility = {
+                isCreator: true,
+                canMintNow: true,
+                canMintWithCode: true,
+                needsInviteCode: false,
+                reasons: [],
+              };
+            } else {
+              const alreadyMinted =
+                policy.maxPerWallet && policy.maxPerWallet > 0
+                  ? await countUserMintsForCollectionFromDb(viewerVault.identityId, c.collection_id).catch(
+                      () => 0
+                    )
+                  : 0;
+              const evalRes = evaluateMintPolicy({
+                collection: c,
+                policy,
+                isCreator: false,
+                quantity: 1,
+                minterIdentityId: viewerVault.identityId,
+                minterOwnerAddress: viewerVault.ownerAddress,
+                minterAgentName: viewerVault.agentName,
+                minterGmail: viewerVault.gmail,
+                minterSub: viewerUser?.sub,
+                minterSuiBalanceMist: viewerVault.suiBalanceMist,
+                providedInviteCode: undefined,
+                alreadyMintedByUser: alreadyMinted,
+                userOwnedNfts: viewerOwnedNfts,
+                hasVerifiedSuiNsHandle: viewerHasVerifiedSuiNs,
+              });
+              const nonCodeReasons = evalRes.reasons.filter(
+                (r) => !/invite\s*\/\s*claim code/i.test(r)
+              );
+              viewerEligibility = {
+                isCreator: false,
+                canMintNow: evalRes.allowed,
+                canMintWithCode:
+                  evalRes.allowed || (Boolean(evalRes.needsInviteCode) && nonCodeReasons.length === 0),
+                needsInviteCode: Boolean(evalRes.needsInviteCode),
+                reasons: evalRes.reasons,
+              };
+            }
+          }
+
+          return {
+            ...c,
+            templateKind: moveCfg.templateKind,
+            transferable: moveCfg.transferable,
+            deploymentMode: moveCfg.deploymentMode,
+            schemaVersion: moveCfg.schemaVersion,
+            isLegacyV20: moveCfg.schemaVersion === '2.0',
+            creatorHandle: creatorInfo?.handle || null,
+            creatorDomain: creatorInfo?.domain || null,
+            mintPriceSui,
+            mintPriceUsd: suiPriceUsd > 0 ? Number((mintPriceSui * suiPriceUsd).toFixed(2)) : 0,
+            royaltyPct: Number((c.royalty_bps / 100).toFixed(2)),
+            remainingSupply,
+            soldOut,
+            mintAccess: policy.accessMode,
+            mintPolicy: publicPolicy,
+            isPrivate: policy.accessMode === 'private',
+            publicMintOpen,
+            policyGatedOpen,
+            ...(viewerEligibility ? { viewerEligibility } : {}),
+            artworkSpec: (c.contract_manifest_json?.artworkSpec || null) as Partial<NftArtworkSpec> | null,
+            website: resolveDefaultNftProjectUrl(c.contract_manifest_json?.projectUrl),
+            collectionSuiscanUrl: buildSuiscanCollectionUrl(moveCfg.nftType),
+          };
+        })
+      )
+    )
+      .filter((c): c is NonNullable<typeof c> => Boolean(c))
       .filter((c) => {
         if (collectionId && c.collection_id.toLowerCase() !== collectionId.toLowerCase()) {
           return false;
@@ -3825,6 +4279,7 @@ export class NftKioskService {
           c.symbol.toLowerCase().includes(searchNeedle) ||
           (c.description || '').toLowerCase().includes(searchNeedle) ||
           c.templateKind.toLowerCase().includes(searchNeedle) ||
+          c.mintAccess.toLowerCase().includes(searchNeedle) ||
           (c.creatorHandle || '').toLowerCase().includes(searchNeedle)
         );
       });
@@ -3854,6 +4309,7 @@ export class NftKioskService {
       listingsCount: enrichedListings.length,
       collectionsCount: enrichedCollections.length,
       openCollectionsCount: enrichedCollections.filter((c) => c.publicMintOpen).length,
+      policyGatedCollectionsCount: enrichedCollections.filter((c) => c.policyGatedOpen).length,
       listings: enrichedListings,
       collections: enrichedCollections,
       recentActivity: activity,

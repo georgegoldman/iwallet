@@ -83,13 +83,27 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   history:
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
   deepbook_trade:
-    /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc))\b/i,
+    /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|cetus|aftermath|7k|sevenk|bluefin|blended|aggregator|split\s+route|long[\s-]*tail|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx))\b|0x[a-f0-9]{1,64}::[a-z0-9_]+::[a-z0-9_]+/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
-  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
+  nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean)\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
 };
+
+/**
+ * Recognizes exploratory / shopping / platform-discovery queries — including casual or voice-clipped
+ * phrasing like `"I can buy on the plat form"`, `"what can I buy on the platform"`, `"what's for sale"`,
+ * `"what tokens or NFTs are available to buy/mint/trade"`, etc.
+ */
+const PLATFORM_BUY_DISCOVERY_RE =
+  /\b(?:(?:what|which|anything|things?|stuff|items?|assets?|tokens?|coins?|nfts?|collections?)\s+(?:can\s+i|i\s+can|is\s+available\s+to|are\s+available\s+to|to)\s+(?:buy|purchase|mint|swap|trade|get)|(?:can\s+i|i\s+can)\s+(?:buy|purchase|mint|trade|swap)\s+(?:(?:anything|something|things?|items?|assets?|tokens?|coins?|nfts?)\s+)?(?:on|in|here|from)\b|(?:buy|purchase|mint|trade|for\s+sale|available)\s+(?:on|in)\s+(?:the\s+|this\s+)?plat\s*form\b|what(?:'s|\s+is|\s+are)\s+(?:for\s+sale|available\s+to\s+(?:buy|mint|trade|swap)|on\s+(?:the\s+)?(?:market\s*place|launchpad|plat\s*form))|show\s+(?:me\s+)?what\s+(?:i\s+can\s+|is\s+available\s+to\s+)?(?:buy|mint|trade|swap))\b/i;
+
+export function isPlatformBuyDiscoveryQuery(userInput: string): boolean {
+  const clean = String(userInput || '').trim();
+  if (!clean) return false;
+  return PLATFORM_BUY_DISCOVERY_RE.test(clean);
+}
 
 const DOMAIN_CANONICAL_TOOLS: Record<TurnDomain, readonly string[]> =
   deriveDomainCanonicalTools();
@@ -115,8 +129,10 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'launch_and_tunnel',
   'buy_from_curve',
   'sell_to_curve',
-  'get_deepbook_quote',
-  'swap_on_deepbook',
+  'get_best_swap_quote',
+  'execute_spot_swap',
+  'resolve_token_metadata',
+  'browse_nft_marketplace',
   'remember_user_fact',
   'recall_agent_memory',
   'update_voice_persona',
@@ -188,13 +204,13 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   get_deepbook_pools:
     'List supported DeepBook V3 Testnet pools (DEEP_SUI, SUI_DBUSDC, WAL_SUI, etc.), mid prices, and zero-fee whitelist status.',
   get_deepbook_quote:
-    'Simulate a live DeepBook V3 Testnet swap quote (expected output, minOut, effective price, DEEP fee, BalanceManager/direct routing).',
+    '[DeepBook CLOB ONLY] Simulate a DeepBook V3 orderbook quote when user explicitly asks for DeepBook. For general/long-tail/blended quotes ALWAYS use get_best_swap_quote.',
   get_deepbook_orderbook:
     'Inspect DeepBook V3 Level-2 orderbook bids/asks, spread, tickSize, and lotSize for any Testnet pool.',
   get_deepbook_orders:
     'Check your DeepBook V3 BalanceManager balances and open limit orders on Sui Testnet.',
   swap_on_deepbook:
-    'Execute an atomic ZK-verified token swap on DeepBook V3 Testnet (SUI, DEEP, DBUSDC/USDC, WAL, DBUSDT, DBTC) and settle proceeds back into IIdentityV2.',
+    '[DeepBook CLOB ONLY] Execute a swap exclusively on DeepBook V3 CLOB. For everyday swaps, long-tail tokens, or best blended execution ALWAYS use execute_spot_swap.',
   place_deepbook_limit_order:
     'Place a BUY/SELL limit order on DeepBook V3 Testnet via your vault BalanceManager funded from IIdentityV2 with Groth16 ZK proof.',
   cancel_deepbook_orders:
@@ -202,11 +218,27 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   withdraw_deepbook_manager:
     'Settle DeepBook V3 orders and sweep available BalanceManager funds back into IIdentityV2.',
   resolve_token_metadata:
-    'Resolve any Sui token symbol (SUI, USDC, afSUI, DEEP, $TOKEN) or full Move Coin<T> type tag to canonical decimals & coinType via Sui RPC + verified token lists.',
+    'Resolve any Sui token symbol (SUI, USDC, BLUE, NAVX, SCA, NS, BUCK, afSUI, LOFI, HIPPO, or any long-tail Sui token) or full Move Coin<T> type tag via Sui gRPC + DexScreener.',
   get_best_swap_quote:
-    'Race live spot swap quotes across DeepBook V3, Cetus Aggregator, Aftermath, and FlowX to find best output.',
+    'Race live spot swap quotes across Cetus Aggregator, Aftermath Router, 7K Meta-Aggregator, Bluefin Spot CLMM, and DeepBook V3 (plus automatic cross-venue blended split evaluation) for everyday market swaps, long-tail tokens, and best blended execution.',
   execute_spot_swap:
-    'Execute an atomic best-route spot swap from IIdentityV2 via the unified Sui Spot Router.',
+    'Default spot swap tool: checks best route across Cetus, Aftermath, 7K, Bluefin, DeepBook V3 + blended split and executes atomically from IIdentityV2. Use for all everyday market swaps, long-tail tokens, and best blended execution unless user exclusively demands one venue.',
+  quote_cetus_swap:
+    'Cetus Swap Agent: live spot swap quote exclusively via Cetus Aggregator V3.',
+  swap_on_cetus:
+    'Cetus Swap Agent: execute atomic spot swap exclusively via Cetus Aggregator V3 (use ONLY when user explicitly asks for Cetus).',
+  quote_aftermath_swap:
+    'Aftermath Swap Agent: live spot swap quote exclusively via Aftermath Smart Router.',
+  swap_on_aftermath:
+    'Aftermath Swap Agent: execute atomic spot swap exclusively via Aftermath Router (use ONLY when user explicitly asks for Aftermath).',
+  quote_7k_swap:
+    '7K Aggregator Agent: live spot swap quote exclusively via 7K Meta-Aggregator.',
+  swap_on_7k:
+    '7K Aggregator Agent: execute atomic spot swap exclusively via 7K Aggregator (use ONLY when user explicitly asks for 7K).',
+  quote_bluefin_swap:
+    'Bluefin Spot Agent: live spot swap quote exclusively via Bluefin Spot CLMM.',
+  swap_on_bluefin:
+    'Bluefin Spot Agent: execute atomic spot swap exclusively via Bluefin Spot CLMM (use ONLY when user explicitly asks for Bluefin).',
   place_limit_order:
     'Place a BUY/SELL limit order directly on DeepBook V3 CLOB funded from IIdentityV2.',
   get_funding_rates:
@@ -340,6 +372,16 @@ export function classifyTurnDomains(
   };
 
   scanText(text);
+
+  // Exploratory platform shopping/discovery queries ("I can buy on the plat form",
+  // "what can I buy on the platform", "what's for sale") need NFT marketplace,
+  // spot/DeepBook pools, and market pulse read tools simultaneously.
+  if (isPlatformBuyDiscoveryQuery(text)) {
+    domains.add('nft');
+    domains.add('deepbook_trade');
+    domains.add('market_intel');
+    domains.add('launchpad_curve');
+  }
 
   // For terse follow-ups ("what about USDC?", "do 2 SUI instead", "and @david?"),
   // inherit domains from the immediately preceding turn so multi-turn flows stay seamless.
@@ -715,10 +757,20 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
           '- Bulk Payout Agent (payroll): For multi-recipient payments, payroll lists, or equal splits: (1) If the user gives a complete list with explicit intent to pay now ("pay @a 0.5 SUI and @b 0.2 SUI", "split 2 SUI between @a, @b, @c and send"), call execute_bulk_transfer IMMEDIATELY and autonomously in 1 atomic PTB (zero approval prompt). (2) If the user is building or editing a list conversationally ("I want to pay a list: start with @a 0.5 SUI", "add @b 0.2 SUI", "change @a to 0.8", "remove @b", "show the list"), call manage_bulk_payout_list and summarize the updated list & totals clearly; as soon as they say "pay them" / "send it" / "go ahead", call execute_bulk_transfer() to pay the saved list atomically in 1 Sui PTB. (3) If non-trusted totals exceed cap, execute_bulk_transfer automatically prepares a single 1-tap Passkey batch send — never claim it is sent until authorized.',
         ]
       : []),
+    ...(input.domains.has('nft') || input.domains.has('launchpad_curve')
+      ? [
+          '- Platform Discovery & Typo Resilience: Understand casual or typo-clipped shopping questions naturally (e.g. "I can buy on the plat form" = "What can I buy on the platform?"). NEVER say "not clear enough to act on"; call browse_nft_marketplace & get_deepbook_pools/monitor_sui_market and list live buyable NFTs, open/policy-gated collections, and tradable tokens.',
+        ]
+      : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Launchpad, Public Minting & Art Studio: Any individual, company, startup, DAO, or project can launch their own customized NFT collection (launch_nft_collection) AND mint NFTs (mint_nft) with their own chosen picture (DiceBear avatar, uploaded image, or direct image URL) AND their own custom website/project link (projectUrl / website, stamped on-chain in Sui Display V2 project_url & link; defaults to iWallet if omitted). When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call browse_nft_art_styles immediately (with inferred templateKind, collectionName, quantity & projectUrl) so the interactive Picture Picker & Website Link Studio renders live on screen. Once selected_nft_artwork (or an explicit style/image URL) is present, execute launch_nft_collection / mint_nft immediately and autonomously without asking for approval or telling them to click a button.',
+          '- NFT Launchpad, Collection Mint Policies & Art Studio: Any individual, company, startup, DAO, or project can launch their own customized NFT collection (launch_nft_collection) AND mint NFTs (mint_nft) with their own chosen picture (DiceBear avatar, uploaded image, or direct image URL) AND their own custom website/project link (projectUrl / website, stamped on-chain in Sui Display V2 project_url & link; defaults to iWallet if omitted). Minting depends on the collection access policy (`mintAccess`): "community" (open public mint — default for collectible_pfp, event_ticket, gaming_asset), "private" (creator-only issuance — default for membership_pass, soulbound_badge, custom), or "policy_gated" (authorization NFTs requiring rules like allowlist, inviteCode, requiredCollectionRef holder gate, minSuiBalance, requireSuiNsHandle, maxPerWallet, or mint window — pass `inviteCode` to mint_nft if the user provides one). When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call browse_nft_art_styles immediately (with inferred templateKind, collectionName, quantity & projectUrl) so the interactive Picture Picker & Website Link Studio renders live on screen. Once selected_nft_artwork (or an explicit style/image URL) is present, execute launch_nft_collection / mint_nft immediately and autonomously without asking for approval or telling them to click a button.',
           '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
+        ]
+      : []),
+    ...(input.domains.has('deepbook_trade')
+      ? [
+          '- Spot Swaps, Long-Tail Tokens & Blended Execution (Best-Route First): We have dedicated specialist agents for Cetus, Aftermath, 7K, Bluefin Spot, and DeepBook V3. For EVERY everyday market swap, long-tail token swap, or blended spot execution where the user did NOT exclusively name a route, ALWAYS check & execute via get_best_swap_quote / execute_spot_swap (leaving preferredProtocol unset so all 5 venue agents + cross-venue blended split race for the best output). ONLY route exclusively via swap_on_cetus / swap_on_aftermath / swap_on_7k / swap_on_bluefin / swap_on_deepbook (or quote_*_swap / preferredProtocol) when the user explicitly requests that specific venue. Use DeepBook CLOB tools for resting limit orders and L2 orderbooks.',
         ]
       : []),
     '- Save facts/aliases via remember_user_fact (with semanticContext).',
@@ -789,13 +841,13 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     dictionDirective,
     'Persona: Speak naturally in warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", "delegating", or ANY internal tool/function names aloud.',
     'Screen-First Parity (STRICT): You share the EXACT same interactive screen UI and execution flow as text chat (NFT Collection Chooser, NFT Art Studio, Charts, History, Receipts, Passkey cards, Confirmations). For ANY wallet, NFT, minting, collection launch, artwork/studio, Kiosk, transfer, swap, bulk payout, DeFi, yield, perps, prediction, price, chart, history, launchpad, deposit, policy, voice, or memory request, ALWAYS call execute_iwallet_action(request) IMMEDIATELY using the user\'s exact words — do NOT paraphrase away their intent.',
-    'NEVER verbally ask which NFT collection to mint from, what artwork/style/name they want, or how to configure a mint/launch before calling execute_iwallet_action — calling execute_iwallet_action immediately renders the interactive Collection Chooser or NFT Studio directly on screen just like texting! Only reply without calling a tool for pure greetings, thanks, or casual non-wallet chit-chat.',
+    'NEVER verbally ask which NFT collection to mint from, what artwork/style/name they want, or how to configure a mint/launch before calling execute_iwallet_action — calling execute_iwallet_action immediately renders the interactive Collection Chooser or NFT Studio directly on screen just like texting! Only reply without calling a tool for pure greetings, thanks, or casual non-wallet chit-chat. Treat casual/clipped discovery questions (e.g. "I can buy on the platform") as asking what NFTs/tokens are available and call execute_iwallet_action immediately.',
     'Autonomy: iWallet is your autonomous wallet — NEVER ask for approval before calling execute_iwallet_action; execute immediately and let the tool open any needed interactive card or confirmation UI on screen.',
     'Narrate: On any tool call (call execute_iwallet_action for live balances; never invent recipients/0x/gas), narrate briefly in 1 sentence. Relay status="in_progress" in present tense; never claim completion early. When a tool returns uiRenderedOnScreen=true, keep your spoken reply to 1 short warm sentence pointing the user to the interactive display on screen (never read long lists or ask for fields already shown on screen). State balances verbatim without 0x/URLs.',
     'Interruptions: If the user speaks, stop and listen. On corrections/cancels ("no", "wait", "actually", "make it 1 SUI"), follow only their newest instruction and call execute_iwallet_action with the full corrected request.',
     'Tools:',
     '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy, predictions (asset="AUTO" if unnamed).',
-    '- execute_iwallet_action(request): ALWAYS pass the user\'s exact request for balances, swaps, DeepBook, price, charts, NFT minting/launching/Art Studio/Kiosk, transfers, bulk pay/payroll, history, curves, voice, memory.',
+    '- execute_iwallet_action(request): ALWAYS pass the user\'s exact request for balances, spot swaps (Cetus/Aftermath/7K/Bluefin/blended/long-tail), DeepBook CLOB, price, charts, NFT minting/launching/Art Studio/Kiosk, transfers, bulk pay/payroll, history, curves, voice, memory.',
     '- task_status(taskId?): active task status.',
     '- user_decision(decision, taskId?, detail?): cancel/confirm/modify/choose.',
     '- navigate_history_panel(action, rowNumber?, category?): control open History panel.',
@@ -1137,6 +1189,11 @@ export function shapeToolObservationForLlm(
     toolName === 'sell_to_curve' ||
     toolName === 'swap_coin' ||
     toolName === 'swap_on_deepbook' ||
+    toolName === 'execute_spot_swap' ||
+    toolName === 'swap_on_cetus' ||
+    toolName === 'swap_on_aftermath' ||
+    toolName === 'swap_on_7k' ||
+    toolName === 'swap_on_bluefin' ||
     toolName === 'place_deepbook_limit_order' ||
     toolName === 'cancel_deepbook_orders' ||
     toolName === 'withdraw_deepbook_manager' ||
@@ -1144,6 +1201,36 @@ export function shapeToolObservationForLlm(
     toolName === 'mint_nft' ||
     toolName === 'purchase_kiosk_nft'
   ) {
+    if (
+      toolName === 'execute_spot_swap' ||
+      toolName === 'swap_on_cetus' ||
+      toolName === 'swap_on_aftermath' ||
+      toolName === 'swap_on_7k' ||
+      toolName === 'swap_on_bluefin'
+    ) {
+      return JSON.stringify({
+        status: parsed.status || 'CONFIRMED',
+        action: toolName,
+        executedProtocol: parsed.executedProtocol,
+        executionStrategy: parsed.executionStrategy,
+        fromAsset: parsed.fromAsset,
+        toAsset: parsed.toAsset,
+        inputAmount: parsed.inputAmount,
+        estimatedOutput: parsed.estimatedOutput,
+        minOutput: parsed.minOutput,
+        priceImpactBps: parsed.priceImpactBps,
+        venuesCompared: parsed.venuesCompared,
+        blendedLegs: Array.isArray(parsed.blendedLegs)
+          ? parsed.blendedLegs.map((l: any) => ({
+              protocol: l.protocol,
+              weightPct: l.weightPct,
+              estimatedOutput: l.estimatedOutput,
+            }))
+          : undefined,
+        blendedImprovementBps: parsed.blendedImprovementBps,
+        uiReceiptDisplayed: Boolean(parsed.digest),
+      });
+    }
     if (
       toolName === 'swap_on_deepbook' ||
       (toolName === 'swap_coin' && parsed.poolKey && parsed.fromAsset)
@@ -1179,6 +1266,77 @@ export function shapeToolObservationForLlm(
       symbol: parsed.tokenSymbol || parsed.symbol || parsed.name || null,
       amount: parsed.amountFormatted || parsed.tokensBoughtFormatted || parsed.suiOutFormatted || null,
       uiReceiptDisplayed: Boolean(parsed.digest || parsed.tunnelDigest || parsed.publishDigest),
+    });
+  }
+
+  if (toolName === 'browse_nft_marketplace') {
+    return JSON.stringify({
+      suiPriceUsd: parsed.suiPriceUsd,
+      listingsCount: parsed.listingsCount ?? 0,
+      collectionsCount: parsed.collectionsCount ?? 0,
+      openCollectionsCount: parsed.openCollectionsCount ?? 0,
+      policyGatedCollectionsCount: parsed.policyGatedCollectionsCount ?? 0,
+      listings: Array.isArray(parsed.listings)
+        ? parsed.listings.slice(0, 12).map((n: any) => ({
+            name: n.name,
+            collectionName: n.collectionName,
+            priceSui: n.priceSui,
+            priceUsd: n.priceUsd,
+            royaltyPct: n.royaltyPct,
+          }))
+        : [],
+      collections: Array.isArray(parsed.collections)
+        ? parsed.collections.slice(0, 12).map((c: any) => ({
+            name: c.name,
+            symbol: c.symbol,
+            templateKind: c.templateKind || c.template_kind,
+            mintAccess: c.mintAccess || c.mintPolicy?.accessMode || 'community',
+            publicMintOpen: Boolean(c.publicMintOpen),
+            policyGatedOpen: Boolean(c.policyGatedOpen),
+            mintPriceSui: c.mintPriceSui ?? 0,
+            creatorHandle: c.creatorHandle || null,
+            requirements: c.mintPolicy?.requirements || [],
+          }))
+        : [],
+    });
+  }
+
+  if (
+    toolName === 'get_best_swap_quote' ||
+    toolName === 'quote_cetus_swap' ||
+    toolName === 'quote_aftermath_swap' ||
+    toolName === 'quote_7k_swap' ||
+    toolName === 'quote_bluefin_swap'
+  ) {
+    const best = parsed.bestRoute || {};
+    return JSON.stringify({
+      network: parsed.network,
+      quoteNetwork: parsed.quoteNetwork,
+      fromAsset: parsed.fromToken?.symbol || best.fromAsset,
+      toAsset: parsed.toToken?.symbol || best.toAsset,
+      inputAmount: parsed.inputAmount,
+      bestProtocol: best.protocol,
+      executionStrategy: best.executionStrategy,
+      estimatedOutput: best.estimatedOutput,
+      minOutput: best.minOutput,
+      effectivePrice: best.effectivePrice,
+      priceImpactBps: best.priceImpactBps,
+      executableOnActiveNetwork: best.executableOnActiveNetwork,
+      blendedLegs: Array.isArray(best.blendedLegs)
+        ? best.blendedLegs.map((l: any) => ({
+            protocol: l.protocol,
+            weightPct: l.weightPct,
+            estimatedOutput: l.estimatedOutput,
+          }))
+        : undefined,
+      blendedImprovementBps: best.blendedImprovementBps,
+      venuesCompared: Array.isArray(parsed.allRoutes)
+        ? parsed.allRoutes.map((r: any) => ({
+            protocol: r.protocol,
+            estimatedOutput: r.estimatedOutput,
+            executableOnActiveNetwork: r.executableOnActiveNetwork,
+          }))
+        : [],
     });
   }
 
@@ -1646,6 +1804,22 @@ export type PureDeepBookReadFastPath =
       args: { fromAsset: string; toAsset: string; amount: number };
     }
   | {
+      tool: 'get_best_swap_quote';
+      args: {
+        fromAsset: string;
+        toAsset: string;
+        amount: number;
+        preferredProtocol?:
+          | 'cetus_aggregator'
+          | 'aftermath_router'
+          | 'sevenk_aggregator'
+          | 'bluefin_spot'
+          | 'deepbook_v3'
+          | 'blended'
+          | 'flowx';
+      };
+    }
+  | {
       tool: 'get_deepbook_orderbook';
       args: { poolKey?: string; baseAsset?: string; quoteAsset?: string; ticks: number };
     }
@@ -1655,14 +1829,96 @@ const DEEPBOOK_READ_DISQUALIFIER_RE =
   /\b(?:place|submit|execute|buy|sell|cancel|withdraw|send|transfer|launch|mint|deposit|chart|graph|plot|predict|forecast|analyze|analysis|rsi|macd|remember|forget)\b/i;
 
 const DEEPBOOK_ASSET_TOKEN = '(?:SUI|DEEP|DBUSDC|USDC|DBUSDT|USDT|WAL|DBTC|BTC)';
+const SPOT_QUOTE_ASSET_TOKEN =
+  '(?:0x[0-9a-fA-F]{1,64}::[A-Za-z_][A-Za-z0-9_]*::[A-Za-z_][A-Za-z0-9_]*|[A-Za-z][A-Za-z0-9]{1,14})';
+const NON_TOKEN_STOPWORDS = new Set([
+  'FOR',
+  'THE',
+  'BEST',
+  'QUOTE',
+  'SWAP',
+  'RATE',
+  'PRICE',
+  'GET',
+  'WHAT',
+  'HOW',
+  'MUCH',
+  'WILL',
+  'WOULD',
+  'INTO',
+  'FROM',
+  'WITH',
+  'ONLY',
+  'USING',
+  'EXCLUSIVELY',
+  'VIA',
+  'ON',
+  'AFTERMATH',
+  'BLUEFIN',
+  'DEEPBOOK',
+  'BLENDED',
+  'SPLIT',
+  'ROUTE',
+  'TODAY',
+  'NOW',
+]);
+
+function detectExclusiveQuoteProtocol(
+  clean: string
+):
+  | 'cetus_aggregator'
+  | 'aftermath_router'
+  | 'sevenk_aggregator'
+  | 'bluefin_spot'
+  | 'deepbook_v3'
+  | 'blended'
+  | undefined {
+  const venuePrefix = '(?:on|via|using|through|exclusively\\s+(?:on|via|using)|only\\s+(?:on|via|using)|from)';
+  const mentionsCetus = new RegExp(
+    `(?:\\b${venuePrefix}\\s+cetus\\b|\\bcetus\\s+(?:aggregator|dex|pool|clmm|agent|route|quote)\\b)`,
+    'i'
+  ).test(clean);
+  const mentionsAftermath = new RegExp(
+    `(?:\\b${venuePrefix}\\s+aftermath\\b|\\baftermath\\s+(?:router|dex|pool|agent|route|quote)\\b)`,
+    'i'
+  ).test(clean);
+  const mentions7k = new RegExp(
+    `(?:\\b${venuePrefix}\\s+(?:7k|sevenk)\\b|\\b(?:7k|sevenk)\\s+(?:aggregator|dex|agent|route|quote)\\b)`,
+    'i'
+  ).test(clean);
+  const mentionsBluefin = new RegExp(
+    `(?:\\b${venuePrefix}\\s+bluefin\\b|\\bbluefin\\s+(?:spot|dex|pool|clmm|agent|route|quote)\\b)`,
+    'i'
+  ).test(clean);
+  const mentionsDeepBook = new RegExp(
+    `(?:\\b${venuePrefix}\\s+(?:deepbook|deep\\s*book|clob)\\b|\\b(?:deepbook|deep\\s*book|clob)\\s+(?:v3|pool|agent|route|quote)\\b)`,
+    'i'
+  ).test(clean);
+  const mentionsBlended = /\b(?:blended|split\s+route|split\s+swap)\b/i.test(clean);
+  const count =
+    Number(mentionsCetus) +
+    Number(mentionsAftermath) +
+    Number(mentions7k) +
+    Number(mentionsBluefin) +
+    Number(mentionsDeepBook);
+  if (mentionsBlended && count === 0) return 'blended';
+  if (count !== 1) return undefined;
+  if (mentionsCetus) return 'cetus_aggregator';
+  if (mentionsAftermath) return 'aftermath_router';
+  if (mentions7k) return 'sevenk_aggregator';
+  if (mentionsBluefin) return 'bluefin_spot';
+  if (mentionsDeepBook) return 'deepbook_v3';
+  return undefined;
+}
 
 /**
- * Parses unambiguous read-only DeepBook V3 queries (pools, swap quotes, L2 orderbook, open orders)
- * for direct zero-LLM execution. Never matches mutating swap/order execution prompts.
+ * Parses unambiguous read-only Spot Aggregator & DeepBook V3 queries (multi-venue quotes,
+ * exclusive venue quotes, DeepBook pools, L2 orderbook, open orders) for direct zero-LLM
+ * execution. Never matches mutating swap/order execution prompts.
  */
 export function parsePureDeepBookReadFastPath(userInput: string): PureDeepBookReadFastPath | null {
   const clean = String(userInput || '').trim();
-  if (!clean || clean.length > 160) return null;
+  if (!clean || clean.length > 200) return null;
   if (COMPOUND_FASTPATH_BLOCK_RE.test(clean)) return null;
   if (DEEPBOOK_READ_DISQUALIFIER_RE.test(clean)) return null;
 
@@ -1717,26 +1973,48 @@ export function parsePureDeepBookReadFastPath(userInput: string): PureDeepBookRe
     };
   }
 
-  // 4. Read-only swap quote (must explicitly ask for a quote/estimate/simulation — NEVER imperative "swap X to Y")
+  // 4. Read-only swap quote across Cetus, Aftermath, 7K, Bluefin, Blended Split & DeepBook V3
+  // (must explicitly ask for a quote/estimate/simulation — NEVER imperative "swap X to Y")
   const isQuoteAsk =
-    /\b(?:quote|simulate|estimate|how\s+much\s+(?:would|will|do)\s+i\s+get|what(?:'s|\s+is)\s+the\s+(?:quote|rate|output))\b/i.test(
+    /\b(?:quote|simulate|estimate|how\s+much\s+(?:would|will|do)\s+i\s+get|what(?:'s|\s+is)\s+the\s+(?:best\s+)?(?:quote|rate|output))\b/i.test(
       clean
     );
   if (isQuoteAsk) {
     const quoteMatch = clean.match(
       new RegExp(
-        `\\b([0-9]+(?:\\.[0-9]+)?)\\s*(${DEEPBOOK_ASSET_TOKEN})\\s+(?:to|into|for|->)\\s*(${DEEPBOOK_ASSET_TOKEN})\\b`,
+        `\\b([0-9]+(?:\\.[0-9]+)?)\\s*(${SPOT_QUOTE_ASSET_TOKEN})\\s+(?:to|into|for|->)\\s*(${SPOT_QUOTE_ASSET_TOKEN})\\b`,
         'i'
       )
     );
     if (quoteMatch) {
       const amount = Number(quoteMatch[1]);
-      const fromAsset = quoteMatch[2]!.toUpperCase();
-      const toAsset = quoteMatch[3]!.toUpperCase();
-      if (Number.isFinite(amount) && amount > 0 && fromAsset !== toAsset) {
+      const rawFrom = quoteMatch[2]!.trim();
+      const rawTo = quoteMatch[3]!.trim();
+      const fromUpper = rawFrom.toUpperCase();
+      const toUpper = rawTo.toUpperCase();
+      const validTokens =
+        !NON_TOKEN_STOPWORDS.has(fromUpper) &&
+        !NON_TOKEN_STOPWORDS.has(toUpper) &&
+        !rawFrom.startsWith('$') &&
+        !rawTo.startsWith('$');
+      if (Number.isFinite(amount) && amount > 0 && validTokens && fromUpper !== toUpper) {
+        const fromAsset = rawFrom.includes('::') ? rawFrom : fromUpper;
+        const toAsset = rawTo.includes('::') ? rawTo : toUpper;
+        const exclusive = detectExclusiveQuoteProtocol(clean);
+        if (exclusive === 'deepbook_v3') {
+          return {
+            tool: 'get_deepbook_quote',
+            args: { fromAsset, toAsset, amount },
+          };
+        }
         return {
-          tool: 'get_deepbook_quote',
-          args: { fromAsset, toAsset, amount },
+          tool: 'get_best_swap_quote',
+          args: {
+            fromAsset,
+            toAsset,
+            amount,
+            ...(exclusive ? { preferredProtocol: exclusive } : {}),
+          },
         };
       }
     }
@@ -2077,6 +2355,64 @@ export function tryDeterministicToolReply(
       : `I've pulled up ${label}'s recent Sui history on screen — ${count} ${txWord} loaded.`;
   }
 
+  if (
+    step.tool === 'get_best_swap_quote' ||
+    step.tool === 'quote_cetus_swap' ||
+    step.tool === 'quote_aftermath_swap' ||
+    step.tool === 'quote_7k_swap' ||
+    step.tool === 'quote_bluefin_swap' ||
+    (step.tool === 'get_deepbook_quote' && parsed.bestRoute)
+  ) {
+    const best = parsed.bestRoute || {};
+    const inputAmt = Number(parsed.inputAmount ?? best.inputAmount);
+    const estOut = Number(best.estimatedOutput);
+    const minOut = Number(best.minOutput);
+    const fromAsset = String(parsed.fromToken?.symbol || best.fromAsset || '').toUpperCase();
+    const toAsset = String(parsed.toToken?.symbol || best.toAsset || '').toUpperCase();
+    if (!fromAsset || !toAsset || !Number.isFinite(inputAmt) || !(estOut > 0)) return null;
+    const labelMap: Record<string, string> = {
+      cetus_aggregator: 'Cetus Aggregator',
+      aftermath_router: 'Aftermath Router',
+      sevenk_aggregator: '7K Aggregator',
+      bluefin_spot: 'Bluefin Spot',
+      deepbook_v3: 'DeepBook V3',
+      blended: 'Blended Split',
+      flowx: 'FlowX',
+    };
+    const isBlended = best.protocol === 'blended' && Array.isArray(best.blendedLegs) && best.blendedLegs.length > 0;
+    const gainNote =
+      isBlended && typeof best.blendedImprovementBps === 'number' && best.blendedImprovementBps > 0
+        ? `, +${best.blendedImprovementBps} bps vs single venue`
+        : '';
+    const venueSummary = isBlended
+      ? `Blended Split (${best.blendedLegs
+          .map((l: any) => `${l.weightPct}% ${labelMap[String(l.protocol)] || String(l.protocol)}`)
+          .join(' + ')}${gainNote})`
+      : labelMap[String(best.protocol)] || String(best.protocol || 'best venue');
+    const allSingleRoutes = Array.isArray(parsed.allRoutes)
+      ? parsed.allRoutes.filter((r: any) => r?.protocol && r.protocol !== 'blended')
+      : [];
+    const comparedCount = allSingleRoutes.length || (Array.isArray(parsed.allRoutes) ? parsed.allRoutes.length : 1);
+    const comparisonTail =
+      allSingleRoutes.length >= 2
+        ? ` Compared: ${allSingleRoutes
+            .slice(0, 4)
+            .map(
+              (r: any) =>
+                `${labelMap[String(r.protocol)] || String(r.protocol)} (~${formatCompactNumber(Number(r.estimatedOutput))})`
+            )
+            .join(', ')}.`
+        : '';
+    const netNote =
+      best.executableOnActiveNetwork === false && parsed.quoteNetwork === 'mainnet'
+        ? ' (live Sui Mainnet quote)'
+        : '';
+    if (comparedCount === 1) {
+      return `${venueSummary} quote${netNote}: ${formatCompactNumber(inputAmt)} ${fromAsset} → ~${formatCompactNumber(estOut)} ${toAsset} (min ${formatCompactNumber(minOut)} ${toAsset} after slippage).`;
+    }
+    return `Best quote across ${comparedCount} Sui venues${netNote}: ${formatCompactNumber(inputAmt)} ${fromAsset} → ~${formatCompactNumber(estOut)} ${toAsset} via ${venueSummary} (min ${formatCompactNumber(minOut)} ${toAsset}).${comparisonTail}`;
+  }
+
   if (step.tool === 'get_deepbook_quote') {
     const inputAmt = Number(parsed.inputAmount);
     const estOut = Number(parsed.estimatedOutput);
@@ -2153,6 +2489,11 @@ export function tryDeterministicToolReply(
   }
 
   if (
+    step.tool === 'execute_spot_swap' ||
+    step.tool === 'swap_on_cetus' ||
+    step.tool === 'swap_on_aftermath' ||
+    step.tool === 'swap_on_7k' ||
+    step.tool === 'swap_on_bluefin' ||
     step.tool === 'swap_on_deepbook' ||
     step.tool === 'place_deepbook_limit_order' ||
     step.tool === 'buy_from_curve' ||
@@ -2163,7 +2504,14 @@ export function tryDeterministicToolReply(
     step.tool === 'purchase_kiosk_nft'
   ) {
     if (parsed.status === 'REQUIRES_CLIENT_ZK_PROOF') {
-      if (step.tool === 'swap_on_deepbook') {
+      if (
+        step.tool === 'execute_spot_swap' ||
+        step.tool === 'swap_on_cetus' ||
+        step.tool === 'swap_on_aftermath' ||
+        step.tool === 'swap_on_7k' ||
+        step.tool === 'swap_on_bluefin' ||
+        step.tool === 'swap_on_deepbook'
+      ) {
         const amt = step.args?.amount ? `${step.args.amount} ` : '';
         const fromA = step.args?.fromAsset ? String(step.args.fromAsset).toUpperCase() : '';
         const toA = step.args?.toAsset ? String(step.args.toAsset).toUpperCase() : '';
@@ -2195,6 +2543,36 @@ export function tryDeterministicToolReply(
       return describePendingZkIntentConversational(parsed.pendingZkIntent);
     }
     if (parsed.digest || parsed.status === 'CONFIRMED') {
+      if (
+        step.tool === 'execute_spot_swap' ||
+        step.tool === 'swap_on_cetus' ||
+        step.tool === 'swap_on_aftermath' ||
+        step.tool === 'swap_on_7k' ||
+        step.tool === 'swap_on_bluefin'
+      ) {
+        const fromA = String(parsed.fromAsset || step.args?.fromAsset || '').toUpperCase();
+        const toA = String(parsed.toAsset || step.args?.toAsset || '').toUpperCase();
+        const inAmt = parsed.inputAmount ?? step.args?.amount ?? '';
+        const outAmt = parsed.estimatedOutput ?? '';
+        const labelMap: Record<string, string> = {
+          cetus_aggregator: 'Cetus Aggregator',
+          aftermath_router: 'Aftermath Router',
+          sevenk_aggregator: '7K Aggregator',
+          bluefin_spot: 'Bluefin Spot',
+          deepbook_v3: 'DeepBook V3',
+          blended: 'Blended Multi-Venue Split',
+          flowx: 'FlowX',
+        };
+        const venue =
+          parsed.executedProtocol === 'blended' && Array.isArray(parsed.blendedLegs)
+            ? parsed.blendedLegs
+                .map((l: any) => `${l.weightPct}% ${labelMap[String(l.protocol)] || String(l.protocol)}`)
+                .join(' + ')
+            : labelMap[String(parsed.executedProtocol)] || 'the best Sui spot route';
+        return outAmt
+          ? `Swapped ${inAmt} ${fromA} for ~${outAmt} ${toA} via ${venue}.`
+          : `Completed your ${inAmt} ${fromA} to ${toA} swap via ${venue}.`;
+      }
       if (step.tool === 'swap_on_deepbook') {
         const fromA = String(parsed.fromAsset || step.args?.fromAsset || '').toUpperCase();
         const toA = String(parsed.toAsset || step.args?.toAsset || '').toUpperCase();
@@ -2534,4 +2912,48 @@ export function parseOpenNftArtStudioFastPath(
   }
 
   return null;
+}
+
+export interface BrowseNftMarketplaceFastPathParams {
+  search?: string;
+}
+
+const EXPLICIT_NFT_MARKETPLACE_BROWSE_RE =
+  /\b(?:browse|show(?:\s+me)?|view|list|explore|see|find|check|what(?:'s|\s+is|\s+are)?)\s+(?:all\s+|the\s+|existing\s+|open\s+|public\s+|available\s+|live\s+|platform\s+|community\s+)*(?:nft\s+)?(?:market\s*place|launchpad|kiosk\s+listings?|nft\s+listings?|collections?\s+(?:i\s+can\s+(?:buy|mint)|available|open|for\s+sale|on\s+the\s+plat\s*form)|nfts?\s+(?:for\s+sale|i\s+can\s+buy|available|listed))\b|\bwhat\s+(?:nfts?|collections?)\s+(?:can\s+i|are\s+(?:available|open)\s+to)\s+(?:buy|purchase|mint)\b/i;
+
+const PURE_FUNGIBLE_TOKEN_SHOPPING_RE =
+  /\b(?:tokens?|coins?|crypto|pools?|pairs?|dex|cetus|aftermath|7k|bluefin|deepbook|swap|swaps)\b/i;
+
+const MARKETPLACE_EXCLUSION_RE =
+  /\b(?:launch\s+(?:a|an|my|new)|create\s+(?:a|an|my|new)|deploy\s+(?:a|an|my|new)|list\s+my\s+nft|delist|burn\s+my|transfer\s+my|send\s+\d|swap\s+\d|buy\s+\d|purchase\s+["']|what\s+should\s+i\s+(?:buy|trade|hold))\b|\b(?:buy|purchase)\s+(?:this|that|the)\s+nft\s+["'0x]/i;
+
+/**
+ * Deterministic fast-path detector for browsing existing platform NFT collections (open to mint
+ * or policy-gated) and secondary Kiosk NFT listings for sale — triggered on queries like:
+ * - "I can buy on the plat form"
+ * - "what can I buy on the platform"
+ * - "what's for sale"
+ * - "show me collections I can buy or mint"
+ * - "browse NFT marketplace"
+ */
+export function parseBrowseNftMarketplaceFastPath(
+  userInput: string
+): BrowseNftMarketplaceFastPathParams | null {
+  const clean = String(userInput || '').trim();
+  if (!clean) return null;
+  if (MARKETPLACE_EXCLUSION_RE.test(clean)) return null;
+
+  const isExplicitNftBrowse = EXPLICIT_NFT_MARKETPLACE_BROWSE_RE.test(clean);
+  const isPlatformDiscovery = isPlatformBuyDiscoveryQuery(clean);
+  if (!isExplicitNftBrowse && !isPlatformDiscovery) return null;
+
+  // Don't hijack pure fungible-token swap queries like "what tokens can I swap on Cetus?"
+  // unless they also mention NFTs, collections, marketplace, or launchpad.
+  const mentionsNftOrMarket =
+    /\b(?:nfts?|collections?|kiosk|market\s*place|launchpad|for\s+sale)\b/i.test(clean);
+  if (!isExplicitNftBrowse && PURE_FUNGIBLE_TOKEN_SHOPPING_RE.test(clean) && !mentionsNftOrMarket) {
+    return null;
+  }
+
+  return {};
 }

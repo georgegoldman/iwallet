@@ -2237,6 +2237,95 @@ export async function listNftMarketplaceActivity(limit = 30): Promise<NftMarketp
   }
 }
 
+/**
+ * Counts how many editions of `collectionId` have been minted by `actorIdentityId`.
+ * Checks both `nft_marketplace_activity` (MINT events, resistant to transferring NFTs away
+ * to bypass per-wallet mint caps) and currently owned `platform_nfts` in the collection,
+ * taking the higher count.
+ */
+export async function countUserMintsForCollectionFromDb(
+  actorIdentityId: string,
+  collectionId: string
+): Promise<number> {
+  const cleanActor = actorIdentityId.trim().toLowerCase();
+  const cleanColl = collectionId.trim().toLowerCase();
+  if (!cleanActor || !cleanColl) return 0;
+
+  let activityCount = 0;
+  let ownedCount = 0;
+
+  try {
+    const [actRows, nftRows] = await Promise.all([
+      sb
+        .from('nft_marketplace_activity')
+        .select('metadata_json,summary')
+        .eq('event_kind', 'MINT')
+        .ilike('actor_identity_id', likeEscape(cleanActor))
+        .ilike('collection_id', likeEscape(cleanColl))
+        .limit(500),
+      sb
+        .from('platform_nfts')
+        .select('nft_id')
+        .ilike('owner_identity_id', likeEscape(cleanActor))
+        .ilike('collection_id', likeEscape(cleanColl))
+        .neq('custody_state', 'BURNED')
+        .limit(500),
+    ]);
+
+    if (actRows.error && isMissingSupabaseTableError(actRows.error)) {
+      throw new Error(actRows.error.message);
+    }
+    if (nftRows.error && isMissingSupabaseTableError(nftRows.error)) {
+      throw new Error(nftRows.error.message);
+    }
+
+    for (const row of (actRows.data || []) as Array<{ metadata_json?: Record<string, any>; summary?: string }>) {
+      const metaQty = Number(row.metadata_json?.quantity);
+      if (Number.isFinite(metaQty) && metaQty > 0) {
+        activityCount += Math.floor(metaQty);
+      } else {
+        const match = String(row.summary || '').match(/^Minted\s+(\d+)x\b/i);
+        activityCount += match ? Math.max(1, Number(match[1])) : 1;
+      }
+    }
+    ownedCount = Array.isArray(nftRows.data) ? nftRows.data.length : 0;
+    return Math.max(activityCount, ownedCount);
+  } catch (err) {
+    if (isMissingSupabaseTableError(err)) {
+      logMissingTableFallbackOnce('nft_marketplace_activity');
+      const { store } = await readNftFallbackStore().catch(() => ({
+        store: {
+          nfts: [] as PlatformNftRecord[],
+          activity: [] as NftMarketplaceActivityRecord[],
+        },
+      }));
+      for (const act of store.activity) {
+        if (
+          act.event_kind === 'MINT' &&
+          strEqCi(act.actor_identity_id, cleanActor) &&
+          strEqCi(act.collection_id, cleanColl)
+        ) {
+          const metaQty = Number(act.metadata_json?.quantity);
+          if (Number.isFinite(metaQty) && metaQty > 0) {
+            activityCount += Math.floor(metaQty);
+          } else {
+            const match = String(act.summary || '').match(/^Minted\s+(\d+)x\b/i);
+            activityCount += match ? Math.max(1, Number(match[1])) : 1;
+          }
+        }
+      }
+      ownedCount = store.nfts.filter(
+        (n) =>
+          n.custody_state !== 'BURNED' &&
+          strEqCi(n.owner_identity_id, cleanActor) &&
+          strEqCi(n.collection_id, cleanColl)
+      ).length;
+      return Math.max(activityCount, ownedCount);
+    }
+    return 0;
+  }
+}
+
 // =============================================================================
 // Prediction Markets & Positions (Layer 4 Prediction MCP + prediction-protocol)
 // =============================================================================

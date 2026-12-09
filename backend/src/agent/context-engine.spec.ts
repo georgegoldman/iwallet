@@ -7,7 +7,9 @@ import {
   classifyTurnDomains,
   groundEntitiesFromMemory,
   isDirectWalletBalanceQuery,
+  isPlatformBuyDiscoveryQuery,
   isPureLiveBalanceFastPathEligible,
+  parseBrowseNftMarketplaceFastPath,
   selectScopedToolsForTurn,
   shapeToolObservationForLlm,
   tryDeterministicToolReply,
@@ -710,5 +712,55 @@ describe('ContextEngine — Context Engineering vs Prompt Engineering', () => {
       'https://cdn.example.com/car-1.png',
       'https://cdn.example.com/car-2.png',
     ]);
+  });
+
+  it('classifies casual/typo platform shopping queries ("I can buy on the plat form") with NFT marketplace and spot discovery tools', () => {
+    const prompts = [
+      'I can buy on the plat form',
+      'what can I buy on the platform?',
+      "what's for sale on the marketplace",
+      'what tokens or NFTs can I buy here',
+    ];
+    const catalog = buildFullOpenAIToolCatalog();
+    for (const p of prompts) {
+      assert.equal(isPlatformBuyDiscoveryQuery(p), true, `Expected discovery match for "${p}"`);
+      const domains = classifyTurnDomains(p);
+      assert.ok(domains.has('nft'), `Expected nft domain for "${p}"`);
+      assert.ok(domains.has('deepbook_trade'), `Expected deepbook_trade domain for "${p}"`);
+      assert.ok(domains.has('market_intel'), `Expected market_intel domain for "${p}"`);
+      const scoped = selectScopedToolsForTurn(catalog, domains).map((t: any) => t.function.name);
+      assert.ok(scoped.includes('browse_nft_marketplace'), `Expected browse_nft_marketplace for "${p}"`);
+      assert.ok(scoped.includes('get_deepbook_pools'), `Expected get_deepbook_pools for "${p}"`);
+      assert.ok(scoped.includes('monitor_sui_market'), `Expected monitor_sui_market for "${p}"`);
+    }
+
+    assert.equal(isPlatformBuyDiscoveryQuery('Book me a flight to Lagos tomorrow'), false);
+    assert.equal(isPlatformBuyDiscoveryQuery('Send 1 SUI to @david'), false);
+
+    // Marketplace Browser fast-path fires on platform buy / for-sale / open collection browse queries
+    for (const q of [
+      'I can buy on the plat form',
+      'what can I buy on the platform?',
+      "what's for sale",
+      'show me collections I can buy or mint',
+      'browse NFT marketplace',
+      'what NFTs are available to buy on the platform',
+    ]) {
+      assert.ok(parseBrowseNftMarketplaceFastPath(q), `Expected Marketplace Browser fast-path for "${q}"`);
+    }
+    // Never hijacks specific token swaps, direct numeric buys, or forecast strategy questions
+    for (const nonMarket of [
+      'what tokens can I swap on Cetus?',
+      'buy 5 DEEP',
+      'what should I buy or trade today?',
+      'Send 1 SUI to @david',
+      'launch a new NFT collection called Lagos',
+    ]) {
+      assert.equal(
+        parseBrowseNftMarketplaceFastPath(nonMarket),
+        null,
+        `Must NOT hijack "${nonMarket}" with Marketplace Browser fast-path`
+      );
+    }
   });
 });

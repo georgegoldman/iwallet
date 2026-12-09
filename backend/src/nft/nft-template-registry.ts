@@ -36,6 +36,8 @@ export interface NftTemplateActionSpec {
   }>;
 }
 
+export type NftMintAccessDefault = 'community' | 'private' | 'policy_gated';
+
 export interface NftTemplateDescriptor {
   kind: NftTemplateKind;
   title: string;
@@ -46,6 +48,7 @@ export interface NftTemplateDescriptor {
   defaultLockInKiosk: boolean;
   defaultMutableMetadata: boolean;
   defaultRoyaltyBps: number;
+  defaultMintAccess: NftMintAccessDefault;
   builtInFields: ReadonlyArray<NftCustomFieldSpec>;
   supportedActions: ReadonlyArray<NftTemplateActionSpec>;
   emittedEvents: ReadonlyArray<string>;
@@ -77,6 +80,7 @@ export const NFT_TEMPLATE_CATALOG: Record<NftTemplateKind, NftTemplateDescriptor
     defaultLockInKiosk: true,
     defaultMutableMetadata: true,
     defaultRoyaltyBps: 500,
+    defaultMintAccess: 'community',
     builtInFields: [],
     supportedActions: [...COMMON_CUSTOM_ACTIONS],
     emittedEvents: [
@@ -100,6 +104,7 @@ export const NFT_TEMPLATE_CATALOG: Record<NftTemplateKind, NftTemplateDescriptor
     defaultLockInKiosk: true,
     defaultMutableMetadata: true,
     defaultRoyaltyBps: 500,
+    defaultMintAccess: 'community',
     builtInFields: [
       { name: 'event_name', type: 'string', label: 'Event', defaultValue: '', mutable: false, includeInDisplay: true },
       { name: 'venue', type: 'string', label: 'Venue', defaultValue: 'TBD', mutable: true, includeInDisplay: true },
@@ -165,6 +170,7 @@ export const NFT_TEMPLATE_CATALOG: Record<NftTemplateKind, NftTemplateDescriptor
     defaultLockInKiosk: true,
     defaultMutableMetadata: true,
     defaultRoyaltyBps: 500,
+    defaultMintAccess: 'private',
     builtInFields: [
       { name: 'membership_tier', type: 'string', label: 'Membership Tier', defaultValue: 'Member', mutable: true, includeInDisplay: true },
       { name: 'expires_at_ms', type: 'u64', label: 'Expires At (ms)', defaultValue: 0, mutable: true, includeInDisplay: true },
@@ -238,6 +244,7 @@ export const NFT_TEMPLATE_CATALOG: Record<NftTemplateKind, NftTemplateDescriptor
     defaultLockInKiosk: true,
     defaultMutableMetadata: true,
     defaultRoyaltyBps: 500,
+    defaultMintAccess: 'community',
     builtInFields: [
       { name: 'level', type: 'u64', label: 'Level', defaultValue: 1, mutable: true, includeInDisplay: true },
       { name: 'xp', type: 'u64', label: 'XP', defaultValue: 0, mutable: true, includeInDisplay: true },
@@ -303,6 +310,7 @@ export const NFT_TEMPLATE_CATALOG: Record<NftTemplateKind, NftTemplateDescriptor
     defaultLockInKiosk: false,
     defaultMutableMetadata: false,
     defaultRoyaltyBps: 0,
+    defaultMintAccess: 'private',
     builtInFields: [
       { name: 'recipient', type: 'address', label: 'Recipient', defaultValue: '0x0', mutable: false, includeInDisplay: true },
       { name: 'credential_type', type: 'string', label: 'Credential', defaultValue: 'Attendance', mutable: false, includeInDisplay: true },
@@ -342,6 +350,7 @@ export const NFT_TEMPLATE_CATALOG: Record<NftTemplateKind, NftTemplateDescriptor
     defaultLockInKiosk: true,
     defaultMutableMetadata: true,
     defaultRoyaltyBps: 500,
+    defaultMintAccess: 'private',
     builtInFields: [],
     supportedActions: [
       {

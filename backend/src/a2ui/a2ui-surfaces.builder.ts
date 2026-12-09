@@ -1,4 +1,8 @@
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
+import {
+  getDefaultMintAccessForTemplate,
+  type NftMintAccessMode,
+} from '../nft/nft-mint-policy.js';
 import { DEFAULT_NFT_WEBSITE_URL, normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
 import {
   A2UI_CATALOG_ID,
@@ -16,6 +20,12 @@ const TEMPLATE_OPTIONS = [
   { value: 'custom', label: 'Custom Move Schema' },
 ];
 
+const MINT_ACCESS_OPTIONS = [
+  { value: 'community', label: 'Community (Anyone can mint)' },
+  { value: 'private', label: 'Private (Creator-only)' },
+  { value: 'policy_gated', label: 'Policy-Gated (Authorization required)' },
+];
+
 export interface BuildNftStudioSurfaceOptions {
   recipientAddress?: string;
   collectionRef?: string;
@@ -25,6 +35,9 @@ export interface BuildNftStudioSurfaceOptions {
   tier?: string;
   lockInKiosk?: boolean;
   autoOpenModal?: boolean;
+  requiresInviteCode?: boolean;
+  mintAccess?: NftMintAccessMode;
+  mintPriceSui?: number;
 }
 
 export interface A2UINftCollectionChoiceItem {
@@ -36,6 +49,7 @@ export interface A2UINftCollectionChoiceItem {
   mintedCount: number;
   maxSupply: number;
   mintPaused?: boolean;
+  mintAccess?: NftMintAccessMode;
   templateKind?: string;
 }
 
@@ -95,11 +109,15 @@ export function buildNftStudioA2UISurface(
         ? `Select ${initialQty}`
         : 'Select'
       : 'Open studio';
+  const mintPriceHint =
+    isMint && typeof opts?.mintPriceSui === 'number' && opts.mintPriceSui > 0
+      ? ` (${opts.mintPriceSui} SUI / edition)`
+      : '';
   const subtitle = isLockedCollection
-    ? `Browse only avatars from your "${collectionDisplayName || 'collection'}" style and mint on-chain.`
+    ? `Browse only avatars from your "${collectionDisplayName || 'collection'}" style${mintPriceHint} and mint on-chain.`
     : isMint
-      ? 'Choose your NFT artwork, optional project link, and mint on-chain.'
-      : 'Configure your Move 2024 collection, artwork, and optional project link.';
+      ? `Choose your NFT artwork${mintPriceHint}, optional project link, and mint on-chain.`
+      : 'Configure your Move 2024 collection, artwork, mint access policy, and optional project link.';
 
   const formNodes: A2UIComponentNode[] = isMint
     ? [
@@ -147,6 +165,20 @@ export function buildNftStudioA2UISurface(
             bind: { '@path': 'form.recipientAddress' },
           },
         },
+        ...(opts?.requiresInviteCode
+          ? [
+              {
+                id: 'field-invite-code',
+                component: 'TextInput' as const,
+                props: {
+                  label: 'Authorization Invite / Claim Code',
+                  placeholder: 'Enter the collection claim code',
+                  required: true,
+                  bind: { '@path': 'form.inviteCode' },
+                },
+              },
+            ]
+          : []),
         {
           id: 'field-desc',
           component: 'TextInput',
@@ -186,10 +218,89 @@ export function buildNftStudioA2UISurface(
             'field-name',
             'field-symbol',
             'field-template',
+            'field-mint-access',
             'field-max-supply',
             'field-mint-price',
             'field-royalty',
+            'field-max-per-wallet',
           ],
+        },
+        {
+          id: 'field-mint-access',
+          component: 'Select',
+          props: {
+            label: 'Mint Access Policy',
+            options: MINT_ACCESS_OPTIONS,
+            bind: { '@path': 'form.mintAccess' },
+          },
+        },
+        {
+          id: 'field-max-per-wallet',
+          component: 'NumberInput',
+          props: {
+            label: 'Max Per Wallet (0 = Unlimited)',
+            min: 0,
+            max: 100000,
+            step: 1,
+            bind: { '@path': 'form.maxPerWallet' },
+          },
+        },
+        {
+          id: 'policy-grid',
+          component: 'Grid',
+          props: { columns: 2, gap: 10 },
+          children: [
+            'field-policy-allowlist',
+            'field-policy-invite-code',
+            'field-policy-req-collection',
+            'field-policy-min-sui',
+          ],
+        },
+        {
+          id: 'field-policy-allowlist',
+          component: 'TextInput',
+          props: {
+            label: 'Policy Allowlist (optional)',
+            placeholder: '@alice, bob.iwallet.sui, 0x... (comma-separated)',
+            bind: { '@path': 'form.allowlist' },
+          },
+        },
+        {
+          id: 'field-policy-invite-code',
+          component: 'TextInput',
+          props: {
+            label: 'Policy Invite / Claim Code (optional)',
+            placeholder: 'Secret claim phrase (hashed on save)',
+            bind: { '@path': 'form.inviteCode' },
+          },
+        },
+        {
+          id: 'field-policy-req-collection',
+          component: 'TextInput',
+          props: {
+            label: 'Required NFT Collection Gate (optional)',
+            placeholder: 'Collection name, symbol, or 0x ID minter must hold',
+            bind: { '@path': 'form.requiredCollectionRef' },
+          },
+        },
+        {
+          id: 'field-policy-min-sui',
+          component: 'NumberInput',
+          props: {
+            label: 'Min Vault SUI Balance (optional)',
+            min: 0,
+            max: 1000000,
+            step: 0.5,
+            bind: { '@path': 'form.minSuiBalance' },
+          },
+        },
+        {
+          id: 'field-policy-suins',
+          component: 'Toggle',
+          props: {
+            label: 'Require verified .iwallet.sui identity handle (Policy-Gated)',
+            bind: { '@path': 'form.requireSuiNsHandle' },
+          },
         },
         {
           id: 'field-name',
@@ -284,8 +395,21 @@ export function buildNftStudioA2UISurface(
       ];
 
   const formChildIds = isMint
-    ? ['mint-grid', 'field-desc', 'field-project-url', 'field-kiosk-lock']
-    : ['launch-grid', 'field-desc', 'field-project-url', 'field-kiosk-lock'];
+    ? [
+        'mint-grid',
+        ...(opts?.requiresInviteCode ? ['field-invite-code'] : []),
+        'field-desc',
+        'field-project-url',
+        'field-kiosk-lock',
+      ]
+    : [
+        'launch-grid',
+        'policy-grid',
+        'field-policy-suins',
+        'field-desc',
+        'field-project-url',
+        'field-kiosk-lock',
+      ];
 
   const components: A2UIComponentNode[] = [
     {
@@ -377,6 +501,9 @@ export function buildNftStudioA2UISurface(
     },
   ];
 
+  const defaultMintAccess =
+    opts?.mintAccess || getDefaultMintAccessForTemplate(studio.templateKind || 'collectible_pfp');
+
   const dataModel: Record<string, unknown> = {
     intent: isMint ? 'mint' : 'launch',
     form: isMint
@@ -385,6 +512,7 @@ export function buildNftStudioA2UISurface(
           quantity: initialQty,
           tier: opts?.tier?.trim() || 'Standard',
           recipientAddress: opts?.recipientAddress?.trim() || '',
+          inviteCode: '',
           description: opts?.description?.trim() || '',
           projectUrl: cleanProjectUrl,
           lockInKiosk: Boolean(opts?.lockInKiosk),
@@ -394,9 +522,16 @@ export function buildNftStudioA2UISurface(
           name: defaultName,
           symbol: defaultSymbol,
           templateKind: studio.templateKind || 'collectible_pfp',
+          mintAccess: defaultMintAccess,
           maxSupply: 100,
           mintPriceSui: 0,
           royaltyPct: 5,
+          maxPerWallet: 0,
+          allowlist: '',
+          inviteCode: '',
+          requiredCollectionRef: '',
+          minSuiBalance: 0,
+          requireSuiNsHandle: false,
           description: '',
           projectUrl: cleanProjectUrl,
           lockInKioskDefault: false,
@@ -468,6 +603,7 @@ export function buildNftCollectionChooserA2UISurface(
     mintedCount: Math.max(0, Math.floor(Number(c.mintedCount) || 0)),
     maxSupply: Math.max(0, Math.floor(Number(c.maxSupply) || 0)),
     ...(c.mintPaused ? { mintPaused: true } : {}),
+    ...(c.mintAccess ? { mintAccess: c.mintAccess } : {}),
     ...(c.templateKind ? { templateKind: c.templateKind } : {}),
   }));
 
@@ -504,5 +640,101 @@ export function buildNftCollectionChooserA2UISurface(
     rootId: 'chooser',
     components,
     dataModel,
+  };
+}
+
+export interface A2UINftMarketplaceListingItem {
+  nftId: string;
+  name: string;
+  collectionName: string;
+  collectionSymbol?: string;
+  imageUrl?: string;
+  priceSui: number;
+  priceUsd?: number;
+  royaltyPct?: number;
+  templateKind?: string;
+}
+
+export interface A2UINftMarketplaceCollectionItem {
+  collectionId: string;
+  name: string;
+  symbol?: string;
+  imageUrl?: string;
+  creatorHandle?: string;
+  isMine?: boolean;
+  templateKind?: string;
+  mintAccess: NftMintAccessMode;
+  publicMintOpen: boolean;
+  policyGatedOpen: boolean;
+  soldOut?: boolean;
+  mintPaused?: boolean;
+  mintPriceSui: number;
+  mintedCount: number;
+  maxSupply: number;
+  requiresInviteCode?: boolean;
+  requirements?: string[];
+  policySummary?: string;
+  viewerCanMintNow?: boolean;
+  viewerCanMintWithCode?: boolean;
+  viewerBlockedReason?: string;
+}
+
+/**
+ * Deterministic inline A2UI v1.0 Marketplace & Launchpad Browser surface.
+ * Rendered when a user asks what they can buy or mint on the platform (e.g.
+ * "I can buy on the plat form", "what can I buy on the platform", "what's for sale",
+ * or "browse NFT marketplace") — lets them inspect live listed Kiosk NFTs to buy AND
+ * open Community / Policy-Gated collections they can mint from in one click.
+ */
+export function buildNftMarketplaceBrowserA2UISurface(params: {
+  listings: A2UINftMarketplaceListingItem[];
+  collections: A2UINftMarketplaceCollectionItem[];
+  suiPriceUsd?: number;
+}): A2UISurfaceEnvelope {
+  const surfaceId = `a2ui-nft-market-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const listings = (params.listings || []).slice(0, 12);
+  const collections = (params.collections || []).slice(0, 16);
+
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'marketplace',
+      component: 'iwallet:NftMarketplaceBrowser',
+      props: {
+        listings,
+        collections,
+        ...(typeof params.suiPriceUsd === 'number' && params.suiPriceUsd > 0
+          ? { suiPriceUsd: params.suiPriceUsd }
+          : {}),
+      },
+    },
+  ];
+
+  const openCount = collections.filter((c) => c.publicMintOpen || c.policyGatedOpen || c.isMine).length;
+  const subtitleParts: string[] = [];
+  if (listings.length > 0) {
+    subtitleParts.push(`${listings.length} listed NFT${listings.length === 1 ? '' : 's'} to buy`);
+  }
+  if (openCount > 0) {
+    subtitleParts.push(`${openCount} collection${openCount === 1 ? '' : 's'} open to mint`);
+  }
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title: 'Available on iWallet',
+    subtitle:
+      subtitleParts.length > 0
+        ? `${subtitleParts.join(' · ')} — click any item to buy or mint.`
+        : 'Launch the first community collection or list an NFT from your Kiosk.',
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'marketplace',
+    components,
+    dataModel: {
+      listingsCount: listings.length,
+      collectionsCount: collections.length,
+    },
   };
 }

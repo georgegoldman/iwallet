@@ -21,6 +21,34 @@ const ptbLegInputSchema = z.discriminatedUnion('kind', [
       .describe('Recipient @username, <name>.iwallet.sui, explicit external .sui domain, or 0x Sui address'),
   }),
   z.object({
+    kind: z.literal('spot_aggregator_swap'),
+    fromAsset: z.string().min(1).describe('Input asset symbol (e.g. "SUI", "USDC", "BLUE", "LOFI") or Move Coin<T> type'),
+    toAsset: z.string().min(1).describe('Output asset symbol (including long-tail Sui tokens) or Move Coin<T> type'),
+    amount: z.union([z.number().positive(), z.string().min(1)]).describe('Input amount to swap'),
+    preferredProtocol: z
+      .enum([
+        'cetus_aggregator',
+        'aftermath_router',
+        'sevenk_aggregator',
+        'bluefin_spot',
+        'deepbook_v3',
+        'blended',
+        'flowx',
+      ])
+      .optional(),
+    allowBlendedSplit: z.boolean().optional(),
+    slippageBps: z.number().int().min(5).max(5000).optional(),
+    sendProceedsTo: z
+      .string()
+      .optional()
+      .describe('Optional recipient (@username, .iwallet.sui, or 0x address) to receive swapped output coin atomically inside this same PTB'),
+    sendProceedsAmount: z
+      .number()
+      .positive()
+      .optional()
+      .describe('Optional exact output amount to split and send to sendProceedsTo (leftover returns to vault)'),
+  }),
+  z.object({
     kind: z.literal('deepbook_swap'),
     fromAsset: z.string().min(1).describe('Input asset symbol (e.g. "SUI", "USDC", "DEEP")'),
     toAsset: z.string().min(1).describe('Output asset symbol (e.g. "USDC", "SUI")'),
@@ -178,6 +206,35 @@ export const ATOMIC_PTB_TOOLS: McpToolDefinition<any>[] = [
             continue;
           }
 
+          if (item.kind === 'spot_aggregator_swap') {
+            const sendRec = item.sendProceedsTo
+              ? await resolveAtomicPtbRecipient(item.sendProceedsTo)
+              : null;
+            resolvedLegs.push({
+              kind: 'spot_aggregator_swap',
+              taskId,
+              fromAsset: item.fromAsset,
+              toAsset: item.toAsset,
+              amount: item.amount,
+              ...(item.preferredProtocol ? { preferredProtocol: item.preferredProtocol } : {}),
+              ...(item.allowBlendedSplit !== undefined
+                ? { allowBlendedSplit: item.allowBlendedSplit }
+                : {}),
+              ...(item.slippageBps ? { slippageBps: item.slippageBps } : {}),
+              returnProceedsToVault: !sendRec,
+              ...(sendRec
+                ? {
+                    transferOutputTo: {
+                      recipientAddress: sendRec.address,
+                      ...(sendRec.suinsName ? { recipientSuinsName: sendRec.suinsName } : {}),
+                      ...(item.sendProceedsAmount ? { exactOutputAmount: item.sendProceedsAmount } : {}),
+                    },
+                  }
+                : {}),
+            });
+            continue;
+          }
+
           if (item.kind === 'deepbook_swap') {
             const sendRec = item.sendProceedsTo
               ? await resolveAtomicPtbRecipient(item.sendProceedsTo)
@@ -213,7 +270,7 @@ export const ATOMIC_PTB_TOOLS: McpToolDefinition<any>[] = [
               item.fundFromPriorSwapIndex < resolvedLegs.length
             ) {
               const prior = resolvedLegs[item.fundFromPriorSwapIndex];
-              if (prior?.kind === 'deepbook_swap') {
+              if (prior?.kind === 'deepbook_swap' || prior?.kind === 'spot_aggregator_swap') {
                 prior.returnProceedsToVault = false;
                 fundFromPriorSwapTaskId = prior.taskId;
               }

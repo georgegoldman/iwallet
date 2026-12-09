@@ -13,6 +13,7 @@ export type ZkIntentAction =
   | 'buy_from_curve'
   | 'sell_to_curve'
   | 'deepbook_swap'
+  | 'spot_aggregator_swap'
   | 'deepbook_limit_order'
   | 'purchase_kiosk_nft'
   | 'mint_paid_nft'

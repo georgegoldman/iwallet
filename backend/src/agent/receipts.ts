@@ -402,6 +402,106 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   }
 
   if (
+    (step.tool === 'execute_spot_swap' ||
+      step.tool === 'spot_aggregator_swap' ||
+      step.tool === 'swap_on_cetus' ||
+      step.tool === 'swap_on_aftermath' ||
+      step.tool === 'swap_on_7k' ||
+      step.tool === 'swap_on_bluefin') &&
+    parsed.digest
+  ) {
+    const net =
+      parsed.network === 'mainnet' ||
+      String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() === 'mainnet'
+        ? 'mainnet'
+        : 'testnet';
+    const fromAsset = String(parsed.fromAsset || args.fromAsset || 'SUI').toUpperCase();
+    const toAsset = String(parsed.toAsset || args.toAsset || 'USDC').toUpperCase();
+    const inputAmt = parsed.inputAmount ?? args.amount ?? '';
+    const estOut = parsed.estimatedOutput ?? '';
+    const protocolKey = String(parsed.executedProtocol || parsed.quotedBestProtocol || 'cetus_aggregator');
+    const protocolNameMap: Record<string, string> = {
+      cetus_aggregator: 'Cetus Aggregator',
+      aftermath_router: 'Aftermath Router',
+      sevenk_aggregator: '7K Aggregator',
+      bluefin_spot: 'Bluefin Spot',
+      deepbook_v3: 'DeepBook V3',
+      blended: 'Blended Multi-Venue Split',
+      flowx: 'FlowX',
+    };
+    const venueLabel = protocolNameMap[protocolKey] || protocolKey;
+    const isBlended =
+      protocolKey === 'blended' && Array.isArray(parsed.blendedLegs) && parsed.blendedLegs.length > 0;
+    const blendedSplitText = isBlended
+      ? parsed.blendedLegs
+          .map(
+            (l: any) =>
+              `${l.weightPct}% ${protocolNameMap[String(l.protocol)] || String(l.protocol)}`
+          )
+          .join(' + ')
+      : null;
+    const subProtocolsText =
+      Array.isArray(parsed.subProtocols) && parsed.subProtocols.length > 0
+        ? parsed.subProtocols.join(', ')
+        : null;
+    const improvementBps =
+      typeof parsed.blendedImprovementBps === 'number' && parsed.blendedImprovementBps > 0
+        ? `+${parsed.blendedImprovementBps} bps vs single venue`
+        : null;
+    const suiscanUrl =
+      typeof parsed.suiscanUrl === 'string' && parsed.suiscanUrl.startsWith('http')
+        ? parsed.suiscanUrl
+        : `https://suiscan.xyz/${net}/tx/${parsed.digest}`;
+
+    return {
+      type: 'SWAP',
+      title: `${venueLabel} Swap Receipt — ${fromAsset} → ${toAsset}`,
+      subtitle: isBlended
+        ? `Atomic single-PTB blended split settled back into IIdentityV2`
+        : `Atomic ZK-verified spot swap settled back into IIdentityV2`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Pulled ${inputAmt} ${fromAsset} from Agent iWallet via BN254 Groth16 ZK Proof`,
+        blendedSplitText
+          ? `Executed atomic blended split (${blendedSplitText})${improvementBps ? ` — ${improvementBps}` : ''}`
+          : `Executed spot swap via ${venueLabel}${subProtocolsText ? ` (${subProtocolsText})` : ''}`,
+        `Settled proceeds (${estOut ? `~${estOut} ${toAsset}` : toAsset}) directly back into IIdentityV2`,
+      ],
+      metrics: [
+        { label: 'Pair', value: `${fromAsset} → ${toAsset}` },
+        { label: 'Venue', value: blendedSplitText || venueLabel },
+        ...(estOut ? [{ label: 'Est. Output', value: `~${estOut} ${toAsset}` }] : []),
+        ...(typeof parsed.priceImpactBps === 'number' && parsed.priceImpactBps > 0
+          ? [{ label: 'Price Impact', value: `${(parsed.priceImpactBps / 100).toFixed(2)}%` }]
+          : []),
+        ...(typeof parsed.venuesCompared === 'number' && parsed.venuesCompared > 1
+          ? [{ label: 'Venues Raced', value: `${parsed.venuesCompared}` }]
+          : []),
+        ...(improvementBps ? [{ label: 'Blended Gain', value: improvementBps }] : []),
+      ],
+      transactions: [
+        {
+          label: isBlended ? 'Blended Spot Swap Tx' : `${venueLabel} Swap Tx`,
+          digest: String(parsed.digest),
+          suiscanUrl,
+        },
+      ],
+      objects: [
+        ...(parsed.identityId
+          ? [
+              {
+                label: 'Vault on Suiscan',
+                id: String(parsed.identityId),
+                suiscanUrl: `https://suiscan.xyz/${net}/account/${parsed.identityId}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (
     (step.tool === 'swap_on_deepbook' ||
       step.tool === 'deepbook_swap' ||
       (step.tool === 'swap_coin' && parsed.poolKey)) &&

@@ -92,11 +92,31 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (cap === 'prepare_passkey_bulk_transfer') {
     return "I'm preparing your Passkey atomic bulk payout right now.";
   }
-  if (cap === 'swap' || cap === 'deepbook_swap' || cap === 'swap_on_deepbook' || cap === 'swap_coin') {
-    return "I'm finding the best swap route on Sui right now.";
+  if (
+    cap === 'swap' ||
+    cap === 'deepbook_swap' ||
+    cap === 'swap_on_deepbook' ||
+    cap === 'spot_swap' ||
+    cap === 'execute_spot_swap' ||
+    cap === 'cetus_swap' ||
+    cap === 'aftermath_swap' ||
+    cap === 'sevenk_swap' ||
+    cap === 'bluefin_swap' ||
+    cap === 'swap_coin'
+  ) {
+    return "I'm finding the best swap route across Cetus, Aftermath, 7K, Bluefin, and DeepBook.";
   }
-  if (cap === 'deepbook_quote' || cap === 'get_deepbook_quote') {
-    return "I'm pulling a live DeepBook swap quote on Sui.";
+  if (
+    cap === 'deepbook_quote' ||
+    cap === 'get_deepbook_quote' ||
+    cap === 'spot_quote' ||
+    cap === 'get_best_swap_quote' ||
+    cap === 'cetus_quote' ||
+    cap === 'aftermath_quote' ||
+    cap === 'sevenk_quote' ||
+    cap === 'bluefin_quote'
+  ) {
+    return "I'm racing live swap quotes across Cetus, Aftermath, 7K, Bluefin, and DeepBook.";
   }
   if (cap === 'deepbook_pools' || cap === 'get_deepbook_pools') {
     return "I'm checking available DeepBook liquidity pools on Sui.";
@@ -279,6 +299,39 @@ export function formatToolProgressLabel(
       return fromA && toA
         ? `I'm checking the live DeepBook quote for ${fromA} to ${toA}.`
         : "I'm pulling a live DeepBook swap quote on Sui.";
+    }
+    case 'get_best_swap_quote': {
+      const fromA = sym(args?.fromAsset);
+      const toA = sym(args?.toAsset);
+      return fromA && toA
+        ? `I'm racing live quotes for ${fromA} to ${toA} across Cetus, Aftermath, 7K, Bluefin, and DeepBook.`
+        : "I'm racing live Sui swap quotes across Cetus, Aftermath, 7K, Bluefin, and DeepBook.";
+    }
+    case 'quote_cetus_swap':
+      return "I'm pulling a live Cetus Aggregator swap quote on Sui.";
+    case 'swap_on_cetus':
+      return "I'm executing your swap exclusively via Cetus Aggregator on Sui.";
+    case 'quote_aftermath_swap':
+      return "I'm pulling a live Aftermath Router swap quote on Sui.";
+    case 'swap_on_aftermath':
+      return "I'm executing your swap exclusively via Aftermath Router on Sui.";
+    case 'quote_7k_swap':
+      return "I'm pulling a live 7K Aggregator swap quote on Sui.";
+    case 'swap_on_7k':
+      return "I'm executing your swap exclusively via 7K Aggregator on Sui.";
+    case 'quote_bluefin_swap':
+      return "I'm pulling a live Bluefin Spot CLMM swap quote on Sui.";
+    case 'swap_on_bluefin':
+      return "I'm executing your swap exclusively via Bluefin Spot on Sui.";
+    case 'execute_spot_swap': {
+      const fromA = sym(args?.fromAsset);
+      const toA = sym(args?.toAsset);
+      const venue = args?.preferredProtocol
+        ? ` via ${String(args.preferredProtocol).replace(/_/g, ' ')}`
+        : '';
+      return fromA && toA
+        ? `I'm executing your best-route ${fromA} to ${toA} swap${venue} on Sui.`
+        : "I'm executing your best-route spot swap on Sui right now.";
     }
     case 'get_deepbook_orderbook':
       return "I'm reading the live DeepBook orderbook on Sui.";

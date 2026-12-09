@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Public } from '../auth/auth.guard.js';
-import { requireUser } from '../auth/user-context.js';
+import { currentUser, requireUser } from '../auth/user-context.js';
 import { NftKioskService } from './nft-kiosk.service.js';
 import {
   NftArtworkStorageService,
@@ -418,11 +418,14 @@ export class NftController {
     @Query('limit') limit?: string
   ) {
     try {
-      const data = await this.nftKiosk.browseMarketplace({
-        collectionRef: collection,
-        search,
-        limit: limit ? Number(limit) : undefined,
-      });
+      const data = await this.nftKiosk.browseMarketplace(
+        {
+          collectionRef: collection,
+          search,
+          limit: limit ? Number(limit) : undefined,
+        },
+        currentUser()
+      );
       return { ok: true, ...data };
     } catch (err) {
       this.wrapError(err);

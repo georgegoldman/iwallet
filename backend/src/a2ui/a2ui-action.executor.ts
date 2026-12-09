@@ -3,7 +3,7 @@ import { sanitizeSelectedNftArtwork } from '../agent/agent.service.js';
 import type { A2UIActionEnvelope } from './a2ui.types.js';
 
 export interface MappedMcpToolCall {
-  toolName: 'mint_nft' | 'launch_nft_collection' | 'update_nft_collection';
+  toolName: 'mint_nft' | 'launch_nft_collection' | 'update_nft_collection' | 'purchase_kiosk_nft';
   toolArgs: Record<string, unknown>;
   userSummary: string;
 }
@@ -68,6 +68,7 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
       const tier = asTrimmedString(form.tier, 48) || 'Standard';
       const quantity = Math.floor(asBoundedNumber(form.quantity, 1, 10, 1));
       const recipientAddress = asTrimmedString(form.recipientAddress, 120);
+      const inviteCode = asTrimmedString(form.inviteCode, 120);
       const collectionRef = asTrimmedString(form.collectionRef || ctx.collectionRef, 120);
       const lockInKiosk = Boolean(form.lockInKiosk);
       const rawUrl = asTrimmedString(form.projectUrl || form.website, 300);
@@ -89,6 +90,7 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
         ...(collectionRef ? { collectionRef } : {}),
         ...(name ? { name } : {}),
         ...(description ? { description } : {}),
+        ...(inviteCode ? { inviteCode } : {}),
         tier,
         quantity,
         ...(recipientAddress ? { recipientAddress } : { lockInKiosk }),
@@ -114,6 +116,14 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
       const symbol = asTrimmedString(form.symbol, 16).toUpperCase();
       const description = asTrimmedString(form.description, 400);
       const templateKind = asTrimmedString(form.templateKind, 32) || 'collectible_pfp';
+      const mintAccess = asTrimmedString(form.mintAccess, 32);
+      const allowlist = asTrimmedString(form.allowlist, 1000);
+      const inviteCode = asTrimmedString(form.inviteCode, 120);
+      const requiredCollectionRef = asTrimmedString(form.requiredCollectionRef, 160);
+      const minSuiBalance = asBoundedNumber(form.minSuiBalance, 0, 1_000_000, 0);
+      const maxPerWallet = Math.floor(asBoundedNumber(form.maxPerWallet, 0, 100_000, 0));
+      const requireSuiNsHandle = Boolean(form.requireSuiNsHandle);
+      const policySummary = asTrimmedString(form.policySummary, 280);
       const maxSupply = Math.floor(asBoundedNumber(form.maxSupply, 0, 1_000_000, 100));
       const mintPriceSui = asBoundedNumber(form.mintPriceSui, 0, 100_000, 0);
       const royaltyPct = asBoundedNumber(form.royaltyPct, 0, 25, 5);
@@ -140,6 +150,14 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
         ...(symbol ? { symbol } : {}),
         ...(description ? { description } : {}),
         templateKind,
+        ...(mintAccess ? { mintAccess } : {}),
+        ...(allowlist ? { allowlist } : {}),
+        ...(inviteCode ? { inviteCode } : {}),
+        ...(requiredCollectionRef ? { requiredCollectionRef } : {}),
+        ...(minSuiBalance > 0 ? { minSuiBalance } : {}),
+        ...(maxPerWallet > 0 ? { maxPerWallet } : {}),
+        ...(requireSuiNsHandle ? { requireSuiNsHandle: true } : {}),
+        ...(policySummary ? { policySummary } : {}),
         maxSupply,
         mintPriceSui,
         royaltyPct: isSoulbound ? 0 : royaltyPct,
@@ -168,11 +186,32 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
       if (rawUrl && !projectUrl) {
         throw new Error('Please enter a valid public project website URL (e.g. https://acme.xyz).');
       }
+      const mintAccess = asTrimmedString(form.mintAccess, 32);
+      const allowlist = form.allowlist !== undefined ? asTrimmedString(form.allowlist, 1000) : undefined;
+      const inviteCode = form.inviteCode !== undefined ? asTrimmedString(form.inviteCode, 120) : undefined;
+      const requiredCollectionRef =
+        form.requiredCollectionRef !== undefined
+          ? asTrimmedString(form.requiredCollectionRef, 160)
+          : undefined;
       const toolArgs: Record<string, unknown> = {
         collectionRef,
         ...(form.description !== undefined ? { description: asTrimmedString(form.description, 400) } : {}),
         ...(projectUrl ? { projectUrl, website: projectUrl } : {}),
         ...(form.mintPaused !== undefined ? { mintPaused: Boolean(form.mintPaused) } : {}),
+        ...(mintAccess ? { mintAccess } : {}),
+        ...(allowlist !== undefined ? { allowlist } : {}),
+        ...(inviteCode !== undefined ? { inviteCode } : {}),
+        ...(form.clearInviteCode ? { clearInviteCode: true } : {}),
+        ...(requiredCollectionRef !== undefined ? { requiredCollectionRef } : {}),
+        ...(form.minSuiBalance !== undefined
+          ? { minSuiBalance: asBoundedNumber(form.minSuiBalance, 0, 1_000_000, 0) }
+          : {}),
+        ...(form.maxPerWallet !== undefined
+          ? { maxPerWallet: Math.floor(asBoundedNumber(form.maxPerWallet, 0, 100_000, 0)) }
+          : {}),
+        ...(form.requireSuiNsHandle !== undefined
+          ? { requireSuiNsHandle: Boolean(form.requireSuiNsHandle) }
+          : {}),
         ...(form.mintPriceSui !== undefined
           ? { mintPriceSui: asBoundedNumber(form.mintPriceSui, 0, 100_000, 0) }
           : {}),
@@ -184,6 +223,24 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
         toolName: 'update_nft_collection',
         toolArgs,
         userSummary: `Update NFT collection "${collectionRef}"${projectUrl ? ` website to ${projectUrl}` : ''}`,
+      };
+    }
+
+    case 'nft.purchase_listing': {
+      const nftRef = asTrimmedString(form.nftRef || form.nftId || ctx.nftRef || ctx.nftId, 160);
+      if (!nftRef) {
+        throw new Error('Missing nftRef for Kiosk NFT purchase.');
+      }
+      const nftName = asTrimmedString(form.nftName || ctx.nftName, 120) || nftRef;
+      const priceNum = Number(form.priceSui ?? ctx.priceSui);
+      const priceSuffix = Number.isFinite(priceNum) && priceNum > 0 ? ` for ${priceNum} SUI` : '';
+      return {
+        toolName: 'purchase_kiosk_nft',
+        toolArgs: {
+          nftRef,
+          lockInBuyerKiosk: form.lockInBuyerKiosk !== false,
+        },
+        userSummary: `Buy "${nftName}"${priceSuffix}`,
       };
     }
 

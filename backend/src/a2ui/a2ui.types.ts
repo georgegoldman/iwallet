@@ -34,6 +34,7 @@ export const A2UI_ALLOWED_COMPONENTS = [
   // Trusted iWallet hybrid custom domain widgets
   'iwallet:NftPicturePicker',
   'iwallet:NftCollectionChooser',
+  'iwallet:NftMarketplaceBrowser',
   'iwallet:MarketChart',
 ] as const;
 
@@ -47,6 +48,7 @@ export const A2UI_ALLOWED_ACTIONS = [
   'nft.update_collection',
   'nft.select_collection',
   'nft.open_launch_studio',
+  'nft.purchase_listing',
   'surface.dismiss',
 ] as const;
 

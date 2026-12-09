@@ -167,9 +167,18 @@ export function appendGasStationSuiFunding(
   });
 }
 
+const activeGasStationNetwork: 'mainnet' | 'testnet' =
+  String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() === 'mainnet'
+    ? 'mainnet'
+    : 'testnet';
+
 export const gasStationClient = new SuiGrpcClient({
-  baseUrl: 'https://fullnode.testnet.sui.io:443',
-  network: 'testnet',
+  baseUrl:
+    process.env.SUI_RPC_URL ||
+    (activeGasStationNetwork === 'mainnet'
+      ? 'https://fullnode.mainnet.sui.io:443'
+      : 'https://fullnode.testnet.sui.io:443'),
+  network: activeGasStationNetwork,
 });
 
 /**

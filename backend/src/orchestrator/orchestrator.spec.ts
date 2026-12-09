@@ -1172,5 +1172,71 @@ describe('Orchestrator Phases 1–2 — Specialization, Planner, DAG, Risk Guard
     });
     assert.equal(preserveOut.usedFallbackToLegacy, false);
     assert.deepEqual(capturedGoals, [exactRequest]);
+
+    // 3. Typo-clipped platform discovery ("I can buy on the plat form") routes in 0ms fast-lane
+    // directly to the nft specialist (browse_nft_marketplace) so the A2UI Marketplace Browser renders!
+    const fastMarketCaps: string[] = [];
+    const orchFastMarket = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: new OrchestratorPlanner({
+        completeFn: async () => {
+          throw new Error('Planner must not be called when browse_nft_marketplace fast-lane hits');
+        },
+      }),
+      specialists: makeFakeSpecialists({
+        nft: async (ctx) => {
+          fastMarketCaps.push(ctx.task.capability);
+          return {
+            taskId: ctx.task.id,
+            specialist: 'nft',
+            capability: ctx.task.capability,
+            status: 'done',
+            reply: 'Here are the live collections you can mint or buy on the platform.',
+            steps: [],
+            receipts: [],
+          };
+        },
+      }),
+    });
+    const fastMarketOut = await orchFastMarket.submit({
+      user: TEST_USER,
+      sessionId: 'sess-platform-buy-fast',
+      request: 'I can buy on the plat form',
+      sourceTool: 'execute_iwallet_action',
+      sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-platform-buy-fast'),
+      history: [],
+    });
+    assert.equal(fastMarketOut.usedFastLane, true);
+    assert.deepEqual(fastMarketCaps, ['browse_nft_marketplace']);
+
+    // 4. Token-only platform discovery ("what tokens can I buy on the platform") where planner
+    // mistakenly returns out_of_scope -> scheduler delegates cleanly to AgentService.runTurn
+    const oosDiscoveryPlanner = new OrchestratorPlanner({
+      completeFn: async () =>
+        JSON.stringify({
+          status: 'out_of_scope',
+          summary: 'Unclear request',
+          outOfScopeReason: 'That request is not clear enough for me to act on.',
+          tasks: [],
+        }),
+    });
+    const orchDiscovery = new OrchestratorService(undefined, undefined, {
+      mode: 'on',
+      planner: oosDiscoveryPlanner,
+      specialists: makeFakeSpecialists({}),
+    });
+    const discoveryOut = await orchDiscovery.submit({
+      user: TEST_USER,
+      sessionId: 'sess-platform-buy-discovery',
+      request: 'what tokens can I buy on the platform',
+      sourceTool: 'execute_iwallet_action',
+      sharedMemory: OrchestratorService.createTestSharedMemory(TEST_USER, 'sess-platform-buy-discovery'),
+      history: [],
+    });
+    assert.equal(
+      discoveryOut.usedFallbackToLegacy,
+      true,
+      'Token platform discovery must delegate to AgentService.runTurn instead of returning out_of_scope'
+    );
   });
 });

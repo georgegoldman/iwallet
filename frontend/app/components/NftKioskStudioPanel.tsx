@@ -31,6 +31,65 @@ type TemplateKind =
   | 'soulbound_badge'
   | 'custom';
 
+type MintAccessMode = 'community' | 'private' | 'policy_gated';
+
+function defaultMintAccessForTemplate(kind: TemplateKind): MintAccessMode {
+  return kind === 'membership_pass' || kind === 'soulbound_badge' || kind === 'custom'
+    ? 'private'
+    : 'community';
+}
+
+function mintAccessBadgeInfo(c: any): { label: string; bg: string; border: string; color: string } {
+  const mode: MintAccessMode = (c.mintAccess || c.mintPolicy?.accessMode || (c.mint_paused ? 'private' : 'community')) as MintAccessMode;
+  const paused = Boolean(c.mintPolicy?.paused ?? (mode === 'community' && c.mint_paused));
+  if (c.soldOut) {
+    return {
+      label: 'Sold Out',
+      bg: 'rgba(239,68,68,0.16)',
+      border: 'rgba(239,68,68,0.4)',
+      color: '#fca5a5',
+    };
+  }
+  if (mode === 'private') {
+    return {
+      label: '🔒 Private · Creator Only',
+      bg: 'rgba(148,163,184,0.14)',
+      border: 'rgba(148,163,184,0.38)',
+      color: '#cbd5e1',
+    };
+  }
+  if (mode === 'policy_gated') {
+    if (paused) {
+      return {
+        label: '⏸ Policy · Paused',
+        bg: 'rgba(245,158,11,0.16)',
+        border: 'rgba(245,158,11,0.4)',
+        color: '#fcd34d',
+      };
+    }
+    return {
+      label: '🛡️ Policy-Gated',
+      bg: 'rgba(139,92,246,0.18)',
+      border: 'rgba(167,139,250,0.45)',
+      color: '#ddd6fe',
+    };
+  }
+  if (paused) {
+    return {
+      label: '⏸ Community · Paused',
+      bg: 'rgba(245,158,11,0.16)',
+      border: 'rgba(245,158,11,0.4)',
+      color: '#fcd34d',
+    };
+  }
+  return {
+    label: '🌐 Community Mint',
+    bg: 'rgba(16,185,129,0.16)',
+    border: 'rgba(16,185,129,0.4)',
+    color: '#6ee7b7',
+  };
+}
+
 interface CustomFieldDraft {
   name: string;
   type: 'string' | 'u64' | 'bool' | 'address';
@@ -152,6 +211,18 @@ export default function NftKioskStudioPanel({
   const [collLockDefault, setCollLockDefault] = useState(true);
   const [collMutable, setCollMutable] = useState(true);
 
+  // Collection Mint Access & Authorization Policy state
+  const [collMintAccess, setCollMintAccess] = useState<MintAccessMode>('community');
+  const [collMintAccessCustom, setCollMintAccessCustom] = useState(false);
+  const [collAllowlist, setCollAllowlist] = useState('');
+  const [collInviteCode, setCollInviteCode] = useState('');
+  const [collReqCollection, setCollReqCollection] = useState('');
+  const [collReqMinCount, setCollReqMinCount] = useState('1');
+  const [collMinSuiBalance, setCollMinSuiBalance] = useState('');
+  const [collRequireSuiNs, setCollRequireSuiNs] = useState(false);
+  const [collMaxPerWallet, setCollMaxPerWallet] = useState('');
+  const [collPolicySummary, setCollPolicySummary] = useState('');
+
   // Archetype-specific defaults
   const [eventVenue, setEventVenue] = useState('Landmark Centre');
   const [eventSeatSection, setEventSeatSection] = useState('VIP');
@@ -174,6 +245,7 @@ export default function NftKioskStudioPanel({
   const [mintProjectUrl, setMintProjectUrl] = useState('');
   const [mintLock, setMintLock] = useState(true);
   const [mintRecipient, setMintRecipient] = useState('');
+  const [mintInviteCode, setMintInviteCode] = useState('');
 
   // Community Launchpad inline per-collection customizer state (any user minting from any launched collection)
   const [launchpadMintCollId, setLaunchpadMintCollId] = useState<string | null>(null);
@@ -184,6 +256,7 @@ export default function NftKioskStudioPanel({
   const [launchpadMintTraits, setLaunchpadMintTraits] = useState('');
   const [launchpadMintQty, setLaunchpadMintQty] = useState('1');
   const [launchpadMintLock, setLaunchpadMintLock] = useState(true);
+  const [launchpadMintInviteCode, setLaunchpadMintInviteCode] = useState('');
   const [launchpadCustomArtMode, setLaunchpadCustomArtMode] = useState<'collection' | 'custom'>('collection');
   const [launchpadArtworkSelection, setLaunchpadArtworkSelection] = useState<NftArtworkSelection | null>(null);
   const [launchpadDeckCollection, setLaunchpadDeckCollection] = useState<any | null>(null);
@@ -195,6 +268,17 @@ export default function NftKioskStudioPanel({
   // Per-collection inline website URL editor (My Launched Collections)
   const [editingCollLinkId, setEditingCollLinkId] = useState<string | null>(null);
   const [editingCollLinkUrl, setEditingCollLinkUrl] = useState('');
+
+  // Per-collection inline Mint Access & Policy editor (My Launched Collections)
+  const [editingCollPolicyId, setEditingCollPolicyId] = useState<string | null>(null);
+  const [editPolicyAccess, setEditPolicyAccess] = useState<MintAccessMode>('community');
+  const [editPolicyAllowlist, setEditPolicyAllowlist] = useState('');
+  const [editPolicyInviteCode, setEditPolicyInviteCode] = useState('');
+  const [editPolicyReqCollection, setEditPolicyReqCollection] = useState('');
+  const [editPolicyMinSui, setEditPolicyMinSui] = useState('');
+  const [editPolicyMaxWallet, setEditPolicyMaxWallet] = useState('');
+  const [editPolicyRequireSuiNs, setEditPolicyRequireSuiNs] = useState(false);
+  const [editPolicySummary, setEditPolicySummary] = useState('');
 
   // Per-NFT inline prompt drawer
   const [activeNftId, setActiveNftId] = useState<string | null>(null);
@@ -257,7 +341,7 @@ export default function NftKioskStudioPanel({
     try {
       const qs = new URLSearchParams();
       if (search?.trim()) qs.set('search', search.trim());
-      const res = await fetch(
+      const res = await backendFetch(
         `${getBackendBaseUrl()}/api/nft-studio/marketplace${qs.toString() ? `?${qs.toString()}` : ''}`,
         { cache: 'no-store' }
       );
@@ -329,9 +413,26 @@ export default function NftKioskStudioPanel({
       ...(collSymbol.trim() ? [`symbol="${collSymbol.trim().toUpperCase()}"`] : []),
       `templateKind="${templateKind}"`,
       `deploymentMode="${deploymentMode}"`,
+      `mintAccess="${collMintAccess}"`,
       `maxSupply=${Number(collMaxSupply || 0)}`,
       `mintPriceSui=${Number(collMintPrice || 0)}`,
     ];
+    if (collMintAccess === 'policy_gated') {
+      if (collAllowlist.trim()) parts.push(`allowlist="${collAllowlist.trim()}"`);
+      if (collInviteCode.trim()) parts.push(`inviteCode="${collInviteCode.trim()}"`);
+      if (collReqCollection.trim()) {
+        parts.push(`requiredCollectionRef="${collReqCollection.trim()}"`);
+        if (Number(collReqMinCount || 1) > 1) {
+          parts.push(`requiredNftMinCount=${Math.max(1, Math.floor(Number(collReqMinCount)))}`);
+        }
+      }
+      if (Number(collMinSuiBalance || 0) > 0) parts.push(`minSuiBalance=${Number(collMinSuiBalance)}`);
+      if (collRequireSuiNs) parts.push('requireSuiNsHandle=true');
+      if (collPolicySummary.trim()) parts.push(`policySummary="${collPolicySummary.trim()}"`);
+    }
+    if (collMintAccess !== 'private' && Number(collMaxPerWallet || 0) > 0) {
+      parts.push(`maxPerWallet=${Math.max(1, Math.floor(Number(collMaxPerWallet)))}`);
+    }
     if (templateKind !== 'soulbound_badge') {
       parts.push(`royaltyPct=${Number(collRoyaltyPct || 0)}`);
       parts.push(`lockInKioskDefault=${collLockDefault}`);
@@ -587,14 +688,37 @@ export default function NftKioskStudioPanel({
                         }}
                       />
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 11.5, fontWeight: 800, color: '#fff' }}>
-                          {c.name} <span style={{ color: '#94a3b8', fontWeight: 600 }}>({c.symbol})</span>
+                        <div style={{ fontSize: 11.5, fontWeight: 800, color: '#fff', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span>
+                            {c.name} <span style={{ color: '#94a3b8', fontWeight: 600 }}>({c.symbol})</span>
+                          </span>
+                          {(() => {
+                            const badge = mintAccessBadgeInfo(c);
+                            return (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: '1.5px 6px',
+                                  borderRadius: 999,
+                                  background: badge.bg,
+                                  color: badge.color,
+                                  border: `1px solid ${badge.border}`,
+                                }}
+                              >
+                                {badge.label}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.6)' }}>
                           Minted: {c.minted_count}
-                          {c.max_supply > 0 ? ` / ${c.max_supply}` : ' · Open'} · Public Mint:{' '}
+                          {c.max_supply > 0 ? ` / ${c.max_supply}` : ' · Open'} · Mint:{' '}
                           {c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'} · Proceeds:{' '}
                           <strong style={{ color: '#6ee7b7' }}>{c.royaltyBalanceSui ?? 0} SUI</strong>
+                          {Array.isArray(c.mintPolicy?.requirements) && c.mintPolicy.requirements.length > 0 && (
+                            <> · {c.mintPolicy.requirements.join(' · ')}</>
+                          )}
                           {c.website && (
                             <>
                               {' · '}
@@ -628,21 +752,46 @@ export default function NftKioskStudioPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          dispatchToAgent(
-                            `Update my NFT collection "${c.name}" (${c.collection_id}) to ${
-                              c.mint_paused ? 'resume public minting (mintPaused=false)' : 'pause public minting (mintPaused=true)'
-                            }`
-                          )
-                        }
-                        style={smallBtnStyle(
-                          c.mint_paused ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)',
-                          c.mint_paused ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.38)',
-                          c.mint_paused ? '#6ee7b7' : '#fcd34d'
-                        )}
+                        onClick={() => {
+                          if (editingCollPolicyId === c.collection_id) {
+                            setEditingCollPolicyId(null);
+                          } else {
+                            const curMode: MintAccessMode = (c.mintAccess || c.mintPolicy?.accessMode || (c.mint_paused ? 'private' : 'community')) as MintAccessMode;
+                            setEditingCollPolicyId(c.collection_id);
+                            setEditPolicyAccess(curMode);
+                            setEditPolicyAllowlist('');
+                            setEditPolicyInviteCode('');
+                            setEditPolicyReqCollection(c.mintPolicy?.requiredCollectionRef || c.mintPolicy?.requiredCollectionName || '');
+                            setEditPolicyMinSui(c.mintPolicy?.minSuiBalance ? String(c.mintPolicy.minSuiBalance) : '');
+                            setEditPolicyMaxWallet(c.mintPolicy?.maxPerWallet ? String(c.mintPolicy.maxPerWallet) : '');
+                            setEditPolicyRequireSuiNs(Boolean(c.mintPolicy?.requireSuiNsHandle));
+                            setEditPolicySummary(c.mintPolicy?.policySummary || '');
+                          }
+                        }}
+                        style={smallBtnStyle('rgba(139,92,246,0.18)', 'rgba(167,139,250,0.42)', '#ddd6fe')}
                       >
-                        {c.mint_paused ? '▶ Resume Public Mint' : '⏸ Pause Public Mint'}
+                        🛡️ {editingCollPolicyId === c.collection_id ? 'Close Policy' : 'Access / Policy'}
                       </button>
+                      {(c.mintAccess || c.mintPolicy?.accessMode || (c.mint_paused ? 'private' : 'community')) !== 'private' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const isCurrentlyPaused = Boolean(c.mintPolicy?.paused ?? c.mint_paused);
+                            dispatchToAgent(
+                              `Update my NFT collection "${c.name}" (${c.collection_id}) to ${
+                                isCurrentlyPaused ? 'resume minting (mintPaused=false)' : 'pause minting (mintPaused=true)'
+                              }`
+                            );
+                          }}
+                          style={smallBtnStyle(
+                            (c.mintPolicy?.paused ?? c.mint_paused) ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)',
+                            (c.mintPolicy?.paused ?? c.mint_paused) ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.38)',
+                            (c.mintPolicy?.paused ?? c.mint_paused) ? '#6ee7b7' : '#fcd34d'
+                          )}
+                        >
+                          {(c.mintPolicy?.paused ?? c.mint_paused) ? '▶ Resume Mint' : '⏸ Pause Mint'}
+                        </button>
+                      )}
                       {(c.royaltyBalanceSui ?? 0) > 0 && (
                         <button
                           type="button"
@@ -657,6 +806,134 @@ export default function NftKioskStudioPanel({
                         </button>
                       )}
                     </div>
+                    {editingCollPolicyId === c.collection_id && (
+                      <div
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 7,
+                          paddingTop: 8,
+                          borderTop: '1px solid rgba(167,139,250,0.25)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {(
+                            [
+                              { id: 'community', label: '🌐 Community (Open)' },
+                              { id: 'private', label: '🔒 Private (Creator Only)' },
+                              { id: 'policy_gated', label: '🛡️ Policy-Gated (Auth)' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setEditPolicyAccess(opt.id)}
+                              style={smallBtnStyle(
+                                editPolicyAccess === opt.id ? 'rgba(139,92,246,0.28)' : 'rgba(255,255,255,0.05)',
+                                editPolicyAccess === opt.id ? 'rgba(167,139,250,0.58)' : 'rgba(255,255,255,0.12)',
+                                editPolicyAccess === opt.id ? '#f5f3ff' : '#cbd5e1'
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        {editPolicyAccess === 'policy_gated' && (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                            <input
+                              style={inputStyle}
+                              value={editPolicyAllowlist}
+                              onChange={(e) => setEditPolicyAllowlist(e.target.value)}
+                              placeholder="Allowlist (@alice, bob.iwallet.sui, 0x...)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={editPolicyInviteCode}
+                              onChange={(e) => setEditPolicyInviteCode(e.target.value)}
+                              placeholder="New Invite / Claim Code (optional)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={editPolicyReqCollection}
+                              onChange={(e) => setEditPolicyReqCollection(e.target.value)}
+                              placeholder="Required NFT Collection (name, symbol, or 0x ID)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={editPolicyMinSui}
+                              onChange={(e) => setEditPolicyMinSui(e.target.value)}
+                              placeholder="Min Vault SUI Balance (e.g. 5)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={editPolicyMaxWallet}
+                              onChange={(e) => setEditPolicyMaxWallet(e.target.value)}
+                              placeholder="Max Mints Per Wallet (e.g. 1)"
+                            />
+                            <input
+                              style={inputStyle}
+                              value={editPolicySummary}
+                              onChange={(e) => setEditPolicySummary(e.target.value)}
+                              placeholder="Policy Note (optional)"
+                            />
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, color: '#ddd6fe', gridColumn: '1 / -1' }}>
+                              <input
+                                type="checkbox"
+                                checked={editPolicyRequireSuiNs}
+                                onChange={(e) => setEditPolicyRequireSuiNs(e.target.checked)}
+                              />
+                              Require verified .iwallet.sui identity handle
+                            </label>
+                          </div>
+                        )}
+                        {editPolicyAccess === 'community' && (
+                          <input
+                            style={inputStyle}
+                            value={editPolicyMaxWallet}
+                            onChange={(e) => setEditPolicyMaxWallet(e.target.value)}
+                            placeholder="Optional Max Mints Per Wallet (0 or blank = unlimited)"
+                          />
+                        )}
+                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            onClick={() => setEditingCollPolicyId(null)}
+                            style={smallBtnStyle('rgba(255,255,255,0.05)', 'rgba(255,255,255,0.14)', '#cbd5e1')}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clauses: string[] = [`mintAccess="${editPolicyAccess}"`];
+                              if (editPolicyAccess === 'community') {
+                                clauses.push('mintPaused=false');
+                                if (Number(editPolicyMaxWallet || 0) > 0) {
+                                  clauses.push(`maxPerWallet=${Math.floor(Number(editPolicyMaxWallet))}`);
+                                }
+                              } else if (editPolicyAccess === 'policy_gated') {
+                                clauses.push('mintPaused=false');
+                                if (editPolicyAllowlist.trim()) clauses.push(`allowlist="${editPolicyAllowlist.trim()}"`);
+                                if (editPolicyInviteCode.trim()) clauses.push(`inviteCode="${editPolicyInviteCode.trim()}"`);
+                                if (editPolicyReqCollection.trim()) clauses.push(`requiredCollectionRef="${editPolicyReqCollection.trim()}"`);
+                                if (Number(editPolicyMinSui || 0) > 0) clauses.push(`minSuiBalance=${Number(editPolicyMinSui)}`);
+                                if (Number(editPolicyMaxWallet || 0) > 0) clauses.push(`maxPerWallet=${Math.floor(Number(editPolicyMaxWallet))}`);
+                                if (editPolicyRequireSuiNs) clauses.push('requireSuiNsHandle=true');
+                                if (editPolicySummary.trim()) clauses.push(`policySummary="${editPolicySummary.trim()}"`);
+                              }
+                              dispatchToAgent(
+                                `Update my NFT collection "${c.name}" (${c.collection_id}) mint policy: ${clauses.join(', ')}`
+                              );
+                              setEditingCollPolicyId(null);
+                            }}
+                            style={smallBtnStyle('rgba(16,185,129,0.2)', 'rgba(16,185,129,0.5)', '#6ee7b7')}
+                          >
+                            ✓ Save Mint Policy (MCP)
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {editingCollLinkId === c.collection_id && (
                       <div
                         style={{
@@ -1126,7 +1403,19 @@ export default function NftKioskStudioPanel({
                     String(c.creator_identity_id || '').toLowerCase() ===
                       String(portfolio.identityId).toLowerCase();
                   const isCustomizerOpen = launchpadMintCollId === c.collection_id;
-                  const canMint = isMine || Boolean(c.publicMintOpen);
+                  const mintAccess: MintAccessMode = (c.mintAccess || c.mintPolicy?.accessMode || (c.mint_paused ? 'private' : 'community')) as MintAccessMode;
+                  const eligibility = c.viewerEligibility;
+                  const policyReqs: string[] = Array.isArray(c.mintPolicy?.requirements)
+                    ? c.mintPolicy.requirements
+                    : [];
+                  const requiresCodeForViewer = Boolean(!isMine && c.mintPolicy?.requiresInviteCode);
+                  const canMint =
+                    !c.soldOut &&
+                    (isMine ||
+                      Boolean(c.publicMintOpen) ||
+                      (Boolean(c.policyGatedOpen) &&
+                        (!eligibility || eligibility.canMintNow || eligibility.canMintWithCode)));
+                  const badge = mintAccessBadgeInfo(c);
                   const qtyNum = Math.max(1, Math.min(10, Number(launchpadMintQty || 1)));
                   const totalCostSui = isMine ? 0 : Number(((c.mintPriceSui || 0) * qtyNum).toFixed(6));
 
@@ -1184,22 +1473,12 @@ export default function NftKioskStudioPanel({
                                 fontWeight: 700,
                                 padding: '2px 6px',
                                 borderRadius: 999,
-                                background: c.soldOut
-                                  ? 'rgba(239,68,68,0.16)'
-                                  : c.mint_paused
-                                    ? 'rgba(245,158,11,0.16)'
-                                    : 'rgba(16,185,129,0.16)',
-                                color: c.soldOut ? '#fca5a5' : c.mint_paused ? '#fcd34d' : '#6ee7b7',
-                                border: `1px solid ${
-                                  c.soldOut
-                                    ? 'rgba(239,68,68,0.4)'
-                                    : c.mint_paused
-                                      ? 'rgba(245,158,11,0.4)'
-                                      : 'rgba(16,185,129,0.4)'
-                                }`,
+                                background: badge.bg,
+                                color: badge.color,
+                                border: `1px solid ${badge.border}`,
                               }}
                             >
-                              {c.soldOut ? 'Sold Out' : c.mint_paused ? 'Paused' : 'Open Mint'}
+                              {badge.label}
                             </span>
                           </div>
                           <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.6)', marginTop: 2, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1284,6 +1563,39 @@ export default function NftKioskStudioPanel({
                         <span>Royalty: {c.royaltyPct}%</span>
                       </div>
 
+                      {(mintAccess === 'policy_gated' || policyReqs.length > 0) && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            {policyReqs.map((req, rIdx) => (
+                              <span
+                                key={rIdx}
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 600,
+                                  padding: '2px 6px',
+                                  borderRadius: 6,
+                                  background: 'rgba(139,92,246,0.12)',
+                                  border: '1px solid rgba(167,139,250,0.3)',
+                                  color: '#ddd6fe',
+                                }}
+                              >
+                                {req}
+                              </span>
+                            ))}
+                          </div>
+                          {c.mintPolicy?.policySummary && (
+                            <div style={{ fontSize: 9.5, color: 'rgba(221,214,254,0.85)' }}>
+                              {c.mintPolicy.policySummary}
+                            </div>
+                          )}
+                          {!isMine && eligibility && !eligibility.canMintNow && !eligibility.canMintWithCode && eligibility.reasons?.length > 0 && (
+                            <div style={{ fontSize: 9.5, color: '#fca5a5' }}>
+                              🔒 {eligibility.reasons[0]}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
                         <button
                           type="button"
@@ -1331,6 +1643,7 @@ export default function NftKioskStudioPanel({
                             setLaunchpadMintTraits('');
                             setLaunchpadMintQty('1');
                             setLaunchpadMintLock(c.lock_in_kiosk_default !== false);
+                            setLaunchpadMintInviteCode('');
                             setLaunchpadCustomArtMode('collection');
                             setLaunchpadArtworkSelection(null);
                             setLaunchpadCollectionUnitPicks([]);
@@ -1351,8 +1664,18 @@ export default function NftKioskStudioPanel({
                             : c.soldOut
                               ? 'Sold Out'
                               : !canMint
-                                ? 'Mint Paused'
-                                : '✨ Customize & Mint'}
+                                ? mintAccess === 'private'
+                                  ? '🔒 Creator Only'
+                                  : mintAccess === 'policy_gated'
+                                    ? '🛡️ Policy Not Met'
+                                    : 'Mint Paused'
+                                : isMine
+                                  ? '✨ Mint (Creator)'
+                                  : mintAccess === 'policy_gated'
+                                    ? requiresCodeForViewer
+                                      ? '🔑 Enter Code & Mint'
+                                      : '🛡️ Verify & Mint'
+                                    : '✨ Customize & Mint'}
                         </button>
                       </div>
 
@@ -1408,6 +1731,17 @@ export default function NftKioskStudioPanel({
                             onChange={(e) => setLaunchpadMintProjectUrl(e.target.value)}
                             placeholder="Project / Organization Website URL (optional — e.g. https://yourproject.xyz)"
                           />
+                          {requiresCodeForViewer && (
+                            <input
+                              style={{
+                                ...inputStyle,
+                                borderColor: 'rgba(167,139,250,0.5)',
+                              }}
+                              value={launchpadMintInviteCode}
+                              onChange={(e) => setLaunchpadMintInviteCode(e.target.value)}
+                              placeholder="🔑 Required Authorization Invite / Claim Code"
+                            />
+                          )}
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: 10.5, fontWeight: 700, color: '#cbd5e1' }}>Artwork:</span>
@@ -1527,6 +1861,9 @@ export default function NftKioskStudioPanel({
                                 const traitClause = launchpadMintTraits.trim()
                                   ? `, traits (${launchpadMintTraits.trim()})`
                                   : '';
+                                const inviteClause = launchpadMintInviteCode.trim()
+                                  ? `, inviteCode="${launchpadMintInviteCode.trim()}"`
+                                  : '';
                                 const custodyClause =
                                   c.transferable === false
                                     ? 'as a soulbound NFT to my wallet'
@@ -1534,7 +1871,7 @@ export default function NftKioskStudioPanel({
                                       ? 'locked directly in my Sui Kiosk'
                                       : 'placed in my Sui Kiosk';
                                 dispatchToAgent(
-                                  `Mint ${qtyNum} NFT "${launchpadMintName.trim() || c.name}" from collection "${c.name}" (${c.collection_id}) with tier="${launchpadMintTier.trim() || 'Standard'}"${descClause}${urlClause}${traitClause}${
+                                  `Mint ${qtyNum} NFT "${launchpadMintName.trim() || c.name}" from collection "${c.name}" (${c.collection_id}) with tier="${launchpadMintTier.trim() || 'Standard'}"${descClause}${urlClause}${traitClause}${inviteClause}${
                                     artClause ? `, ${artClause}` : ''
                                   }, ${custodyClause}`
                                 );
@@ -1681,7 +2018,13 @@ export default function NftKioskStudioPanel({
                   <button
                     key={tpl.kind}
                     type="button"
-                    onClick={() => setTemplateKind(tpl.kind as TemplateKind)}
+                    onClick={() => {
+                      const nextTpl = tpl.kind as TemplateKind;
+                      setTemplateKind(nextTpl);
+                      if (!collMintAccessCustom) {
+                        setCollMintAccess(defaultMintAccessForTemplate(nextTpl));
+                      }
+                    }}
                     style={{
                       textAlign: 'left',
                       padding: '8px 9px',
@@ -1807,6 +2150,130 @@ export default function NftKioskStudioPanel({
               placeholder="Company / Startup / DAO / Project Website URL (optional — e.g. https://acme.xyz, defaults to iWallet)"
             />
 
+            {/* Mint Access & Authorization Policy Selector */}
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+                padding: '9px 10px',
+                borderRadius: 10,
+                background: 'rgba(139,92,246,0.06)',
+                border: '1px solid rgba(167,139,250,0.22)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, fontWeight: 800, color: '#e2e8f0' }}>
+                  Mint Access &amp; Authorization Policy
+                </span>
+                <span style={{ fontSize: 9.5, color: '#c4b5fd' }}>
+                  {collMintAccess === 'community'
+                    ? 'Anyone on iWallet can mint'
+                    : collMintAccess === 'private'
+                      ? 'Strictly creator-only (locked on-chain)'
+                      : 'Non-creators must satisfy policy rules'}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                {(
+                  [
+                    { id: 'community', title: '🌐 Community', sub: 'Open public mint' },
+                    { id: 'private', title: '🔒 Private', sub: 'Creator-only' },
+                    { id: 'policy_gated', title: '🛡️ Policy-Gated', sub: 'Auth rules required' },
+                  ] as const
+                ).map((opt) => {
+                  const active = collMintAccess === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setCollMintAccess(opt.id);
+                        setCollMintAccessCustom(true);
+                      }}
+                      style={{
+                        textAlign: 'left',
+                        padding: '6px 8px',
+                        borderRadius: 8,
+                        cursor: 'pointer',
+                        background: active ? 'rgba(139,92,246,0.26)' : 'rgba(255,255,255,0.03)',
+                        border: active ? '1px solid rgba(167,139,250,0.62)' : '1px solid rgba(255,255,255,0.1)',
+                      }}
+                    >
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: active ? '#f5f3ff' : '#e2e8f0' }}>
+                        {opt.title}
+                      </div>
+                      <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.55)' }}>{opt.sub}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {collMintAccess === 'policy_gated' && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <input
+                    style={inputStyle}
+                    value={collAllowlist}
+                    onChange={(e) => setCollAllowlist(e.target.value)}
+                    placeholder="Allowlist (@alice, bob.iwallet.sui, 0x...)"
+                  />
+                  <input
+                    style={inputStyle}
+                    value={collInviteCode}
+                    onChange={(e) => setCollInviteCode(e.target.value)}
+                    placeholder="Secret Invite / Claim Code (optional)"
+                  />
+                  <input
+                    style={inputStyle}
+                    value={collReqCollection}
+                    onChange={(e) => setCollReqCollection(e.target.value)}
+                    placeholder="Required NFT Collection Gate (name/symbol/0x ID)"
+                  />
+                  <input
+                    style={inputStyle}
+                    value={collReqMinCount}
+                    onChange={(e) => setCollReqMinCount(e.target.value)}
+                    placeholder="Min Required NFTs (default 1)"
+                  />
+                  <input
+                    style={inputStyle}
+                    value={collMinSuiBalance}
+                    onChange={(e) => setCollMinSuiBalance(e.target.value)}
+                    placeholder="Min Vault SUI Balance (e.g. 5)"
+                  />
+                  <input
+                    style={inputStyle}
+                    value={collMaxPerWallet}
+                    onChange={(e) => setCollMaxPerWallet(e.target.value)}
+                    placeholder="Max Mints Per Wallet (e.g. 1)"
+                  />
+                  <input
+                    style={{ ...inputStyle, gridColumn: '1 / -1' }}
+                    value={collPolicySummary}
+                    onChange={(e) => setCollPolicySummary(e.target.value)}
+                    placeholder="Policy Description shown to minters (optional)"
+                  />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, color: '#ddd6fe', gridColumn: '1 / -1' }}>
+                    <input
+                      type="checkbox"
+                      checked={collRequireSuiNs}
+                      onChange={(e) => setCollRequireSuiNs(e.target.checked)}
+                    />
+                    Require verified on-chain .iwallet.sui SuiNS handle
+                  </label>
+                </div>
+              )}
+
+              {collMintAccess === 'community' && (
+                <input
+                  style={inputStyle}
+                  value={collMaxPerWallet}
+                  onChange={(e) => setCollMaxPerWallet(e.target.value)}
+                  placeholder="Optional Max Mints Per Wallet (blank or 0 = unlimited)"
+                />
+              )}
+            </div>
+
             <div style={{ display: 'flex', gap: 12, fontSize: 10.5, color: '#cbd5e1', flexWrap: 'wrap' }}>
               {!isSoulboundSelected && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -1904,7 +2371,13 @@ export default function NftKioskStudioPanel({
                   <optgroup label="My Launched Collections">
                     {portfolio.collections.map((c: any) => (
                       <option key={`mine-${c.collection_id}`} value={c.collection_id}>
-                        {c.name} ({c.symbol}) · Free (Creator)
+                        {c.name} ({c.symbol}) ·{' '}
+                        {c.mintAccess === 'private'
+                          ? 'Private'
+                          : c.mintAccess === 'policy_gated'
+                            ? 'Policy-Gated'
+                            : 'Community'}{' '}
+                        · Free (Creator)
                       </option>
                     ))}
                   </optgroup>
@@ -1912,23 +2385,26 @@ export default function NftKioskStudioPanel({
                 {Array.isArray(marketplace?.collections) &&
                   marketplace.collections.some(
                     (c: any) =>
-                      !portfolio?.identityId ||
-                      String(c.creator_identity_id || '').toLowerCase() !==
-                        String(portfolio.identityId).toLowerCase()
+                      (c.publicMintOpen || c.policyGatedOpen) &&
+                      (!portfolio?.identityId ||
+                        String(c.creator_identity_id || '').toLowerCase() !==
+                          String(portfolio.identityId).toLowerCase())
                   ) && (
-                    <optgroup label="Community Launchpad (Public Mint)">
+                    <optgroup label="Community & Policy-Gated Launchpad">
                       {marketplace.collections
                         .filter(
                           (c: any) =>
-                            c.publicMintOpen &&
+                            (c.publicMintOpen || c.policyGatedOpen) &&
                             (!portfolio?.identityId ||
                               String(c.creator_identity_id || '').toLowerCase() !==
                                 String(portfolio.identityId).toLowerCase())
                         )
                         .map((c: any) => (
                           <option key={`pub-${c.collection_id}`} value={c.collection_id}>
+                            {c.mintAccess === 'policy_gated' ? '🛡️ ' : '🌐 '}
                             {c.name} ({c.symbol}) by {c.creatorHandle || shortHex(c.creator_identity_id)} ·{' '}
                             {c.mintPriceSui > 0 ? `${c.mintPriceSui} SUI` : 'Free'}
+                            {c.mintPolicy?.requiresInviteCode ? ' · Code Required' : ''}
                           </option>
                         ))}
                     </optgroup>
@@ -1948,6 +2424,12 @@ export default function NftKioskStudioPanel({
               placeholder="Optional Project / Organization Website URL (e.g. https://yourproject.xyz)"
             />
             <input style={inputStyle} value={mintRecipient} onChange={(e) => setMintRecipient(e.target.value)} placeholder="Optional recipient @user / .iwallet.sui / 0x..." />
+            <input
+              style={inputStyle}
+              value={mintInviteCode}
+              onChange={(e) => setMintInviteCode(e.target.value)}
+              placeholder="Optional Authorization Invite / Claim Code (for code-gated collections)"
+            />
             <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: '#cbd5e1' }}>
               <input type="checkbox" checked={mintLock} onChange={(e) => setMintLock(e.target.checked)} />
               Lock directly in my Sui Kiosk on mint
@@ -1959,10 +2441,11 @@ export default function NftKioskStudioPanel({
                 const descClause = mintDescription.trim() ? `, description="${mintDescription.trim()}"` : '';
                 const cleanMintUrl = normalizeClientProjectUrl(mintProjectUrl || collProjectUrl);
                 const urlClause = cleanMintUrl ? `, projectUrl="${cleanMintUrl}"` : '';
+                const inviteClause = mintInviteCode.trim() ? `, inviteCode="${mintInviteCode.trim()}"` : '';
                 dispatchToAgent(
                   `Mint ${mintQty || 1} NFT "${mintName.trim() || 'Genesis Edition'}"${
                     mintCollectionRef.trim() ? ` from collection "${mintCollectionRef.trim()}"` : ''
-                  } with tier="${mintTier}"${descClause}${urlClause}, traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
+                  } with tier="${mintTier}"${descClause}${urlClause}${inviteClause}, traits (${mintTraits})${artClause ? `, ${artClause}` : ''}, ${
                     mintRecipient.trim()
                       ? `sent to ${mintRecipient.trim()}`
                       : mintLock

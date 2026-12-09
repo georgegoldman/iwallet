@@ -14,6 +14,10 @@ import {
   getDeepBookQuote,
   listDeepBookPools,
 } from '../deepbook/deepbook.service.js';
+import {
+  sanitizeSpotRouteForJson,
+  spotProtocolRouterSingleton,
+} from '../router/spot-router.service.js';
 import { formatToolProgressLabel } from '../orchestrator/briefing.js';
 import {
   describePendingZkIntentConversational,
@@ -65,12 +69,17 @@ import {
   getDiceBearStyle,
   type NftArtStudioPayload,
 } from '../nft/dicebear-catalog.js';
+import { resolveCollectionMintPolicy } from '../nft/nft-mint-policy.js';
+import { nftKioskServiceSingleton } from '../nft/nft-kiosk.service.js';
 import { normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
 import type { A2UIActionEnvelope, A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import {
   buildNftCollectionChooserA2UISurface,
+  buildNftMarketplaceBrowserA2UISurface,
   buildNftStudioA2UISurface,
   type A2UINftCollectionChoiceItem,
+  type A2UINftMarketplaceCollectionItem,
+  type A2UINftMarketplaceListingItem,
 } from '../a2ui/a2ui-surfaces.builder.js';
 import { mapA2UIActionToMcpTool } from '../a2ui/a2ui-action.executor.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
@@ -85,6 +94,7 @@ import {
   groundEntitiesFromMemory,
   isDirectWalletBalanceQuery,
   isPureLiveBalanceFastPathEligible,
+  parseBrowseNftMarketplaceFastPath,
   parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
@@ -171,6 +181,10 @@ const AUTONOMOUS_CANCEL_WINDOW_TOOLS = new Set([
   'execute_bulk_transfer',
   'swap_on_deepbook',
   'execute_spot_swap',
+  'swap_on_cetus',
+  'swap_on_aftermath',
+  'swap_on_7k',
+  'swap_on_bluefin',
   'swap_coin',
   'place_deepbook_limit_order',
   'place_limit_order',
@@ -225,7 +239,15 @@ function formatCancelWindowLabel(
       ? `Sending bulk payout to ${count} recipients in ${secs}s — say "stop" to cancel`
       : `Executing your bulk payout list in ${secs}s — say "stop" to cancel`;
   }
-  if (toolName === 'swap_on_deepbook' || toolName === 'swap_coin') {
+  if (
+    toolName === 'execute_spot_swap' ||
+    toolName === 'swap_on_cetus' ||
+    toolName === 'swap_on_aftermath' ||
+    toolName === 'swap_on_7k' ||
+    toolName === 'swap_on_bluefin' ||
+    toolName === 'swap_on_deepbook' ||
+    toolName === 'swap_coin'
+  ) {
     const amt = toolArgs?.amount ? `${toolArgs.amount} ` : '';
     const from = String(toolArgs?.fromAsset || '').toUpperCase();
     const to = String(toolArgs?.toAsset || '').toUpperCase();
@@ -544,7 +566,7 @@ export function tryBuildAtomicPtbFromToolCalls(
         .reverse()
         .find(
           (l) =>
-            l.kind === 'deepbook_swap' &&
+            (l.kind === 'deepbook_swap' || l.kind === 'spot_aggregator_swap') &&
             String(l.toAsset || '').toUpperCase() === asset &&
             !l.sendProceedsTo
         );
@@ -563,6 +585,46 @@ export function tryBuildAtomicPtbFromToolCalls(
         asset,
         amount: numAmt,
         recipient,
+      });
+      interceptedCallIds.push(tc.id);
+      continue;
+    }
+
+    if (
+      fnName === 'execute_spot_swap' ||
+      fnName === 'swap_on_cetus' ||
+      fnName === 'swap_on_aftermath' ||
+      fnName === 'swap_on_7k' ||
+      fnName === 'swap_on_bluefin'
+    ) {
+      const fromAsset = String(args.fromAsset || args.from || '').trim();
+      const toAsset = String(args.toAsset || args.to || '').trim();
+      const numAmt = typeof args.amount === 'number' ? args.amount : Number(args.amount);
+      if (!fromAsset || !toAsset || !Number.isFinite(numAmt) || numAmt <= 0) continue;
+      const impliedProtocol =
+        fnName === 'swap_on_cetus'
+          ? 'cetus_aggregator'
+          : fnName === 'swap_on_aftermath'
+            ? 'aftermath_router'
+            : fnName === 'swap_on_7k'
+              ? 'sevenk_aggregator'
+              : fnName === 'swap_on_bluefin'
+                ? 'bluefin_spot'
+                : args.preferredProtocol
+                  ? String(args.preferredProtocol)
+                  : undefined;
+      legs.push({
+        kind: 'spot_aggregator_swap',
+        fromAsset,
+        toAsset,
+        amount: numAmt,
+        ...(impliedProtocol ? { preferredProtocol: impliedProtocol } : {}),
+        ...(typeof args.allowBlendedSplit === 'boolean'
+          ? { allowBlendedSplit: args.allowBlendedSplit }
+          : fnName !== 'execute_spot_swap'
+            ? { allowBlendedSplit: false }
+            : {}),
+        ...(typeof args.slippageBps === 'number' ? { slippageBps: args.slippageBps } : {}),
       });
       interceptedCallIds.push(tc.id);
       continue;
@@ -902,6 +964,10 @@ const BALANCE_MUTATING_TOOLS = new Set([
   'execute_bulk_transfer',
   'swap_on_deepbook',
   'execute_spot_swap',
+  'swap_on_cetus',
+  'swap_on_aftermath',
+  'swap_on_7k',
+  'swap_on_bluefin',
   'swap_coin',
   'place_deepbook_limit_order',
   'place_limit_order',
@@ -1781,6 +1847,22 @@ export class AgentService {
       a2uiSurfaces.push(buildNftStudioA2UISurface(nftArtStudio));
     }
 
+    // Automatically attach the interactive Marketplace Browser A2UI surface whenever
+    // `browse_nft_marketplace` succeeded during this turn (both fast-path & LLM turns).
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const s = steps[i]!;
+      if (s.tool !== 'browse_nft_marketplace') continue;
+      try {
+        const parsed = JSON.parse(s.result);
+        if (parsed && typeof parsed === 'object' && parsed.ok !== false && Array.isArray(parsed.collections)) {
+          a2uiSurfaces.push(this.buildMarketplaceBrowserSurfaceFromPayload(parsed));
+          break;
+        }
+      } catch {
+        // ignore non-JSON
+      }
+    }
+
     return {
       reply,
       steps,
@@ -1894,6 +1976,7 @@ export class AgentService {
         ? artSpec.customImageUrls[0].trim()
         : undefined);
 
+    const resolvedPolicy = resolveCollectionMintPolicy(coll);
     return {
       collectionId: coll.collection_id,
       name: coll.name,
@@ -1902,7 +1985,8 @@ export class AgentService {
       ...(styleLabel ? { styleLabel } : {}),
       mintedCount: Math.max(0, Number(coll.minted_count || 0)),
       maxSupply: Math.max(0, Number(coll.max_supply || 0)),
-      ...(coll.mint_paused ? { mintPaused: true } : {}),
+      mintAccess: resolvedPolicy.accessMode,
+      ...(resolvedPolicy.accessMode === 'community' && coll.mint_paused ? { mintPaused: true } : {}),
       ...(coll.template_kind ? { templateKind: coll.template_kind } : {}),
     };
   }
@@ -1910,7 +1994,7 @@ export class AgentService {
   private buildNftStudioTurnArtifacts(
     params: OpenNftArtStudioFastPathParams,
     matchedColl: NftCollectionRecord | null,
-    opts?: { autoOpenModal?: boolean }
+    opts?: { autoOpenModal?: boolean; viewerIdentityId?: string }
   ): {
     studioPayload: NftArtStudioPayload;
     studioSurface: A2UISurfaceEnvelope;
@@ -1998,6 +2082,16 @@ export class AgentService {
         : {}),
     };
     const studioPayload = buildNftArtStudioPayload(args);
+    const matchedPolicy = matchedColl ? resolveCollectionMintPolicy(matchedColl) : null;
+    const isViewerCreator = Boolean(
+      matchedColl &&
+        opts?.viewerIdentityId &&
+        matchedColl.creator_identity_id.toLowerCase() === opts.viewerIdentityId.toLowerCase()
+    );
+    const collMintPriceSui =
+      matchedColl && !isViewerCreator && matchedColl.mint_price_mist
+        ? Number((Number(matchedColl.mint_price_mist) / 1e9).toFixed(4))
+        : 0;
     const surfaceOpts = {
       ...(params.recipientAddress ? { recipientAddress: params.recipientAddress } : {}),
       ...(matchedColl?.collection_id
@@ -2005,6 +2099,17 @@ export class AgentService {
         : params.collectionRef
           ? { collectionRef: params.collectionRef, collectionLabel: params.collectionRef }
           : {}),
+      ...(matchedPolicy
+        ? {
+            mintAccess: matchedPolicy.accessMode,
+            ...(collMintPriceSui > 0 ? { mintPriceSui: collMintPriceSui } : {}),
+            requiresInviteCode: Boolean(
+              !isViewerCreator &&
+                matchedPolicy.accessMode === 'policy_gated' &&
+                (matchedPolicy.inviteCodeHash || matchedPolicy.requiresInviteCode)
+            ),
+          }
+        : {}),
     };
     const persistedSurface = buildNftStudioA2UISurface(studioPayload, surfaceOpts);
     const studioSurface = opts?.autoOpenModal
@@ -2034,6 +2139,183 @@ export class AgentService {
           : `Open the studio below to configure artwork and launch${label}.`;
 
     return { studioPayload, studioSurface, persistedSurface, step, reply };
+  }
+
+  private buildMarketplaceBrowserSurfaceFromPayload(
+    market: any,
+    viewerIdentityId?: string
+  ): A2UISurfaceEnvelope {
+    const rawListings = Array.isArray(market?.listings) ? market.listings : [];
+    const rawCollections = Array.isArray(market?.collections) ? market.collections : [];
+
+    const listings: A2UINftMarketplaceListingItem[] = rawListings
+      .slice(0, 12)
+      .map((item: any) => ({
+        nftId: String(item.nft_id || item.nftId || ''),
+        name: String(item.name || 'Listed NFT'),
+        collectionName: String(item.collectionName || 'Sui NFT'),
+        ...(item.collectionSymbol ? { collectionSymbol: String(item.collectionSymbol) } : {}),
+        ...(typeof item.image_url === 'string' && item.image_url.trim()
+          ? { imageUrl: item.image_url.trim() }
+          : {}),
+        priceSui: Number(item.priceSui || 0),
+        ...(typeof item.priceUsd === 'number' && item.priceUsd > 0 ? { priceUsd: item.priceUsd } : {}),
+        ...(typeof item.royaltyPct === 'number' ? { royaltyPct: item.royaltyPct } : {}),
+        ...(item.template_kind ? { templateKind: String(item.template_kind) } : {}),
+      }))
+      .filter((l: A2UINftMarketplaceListingItem) => Boolean(l.nftId));
+
+    const collections: A2UINftMarketplaceCollectionItem[] = rawCollections
+      .slice(0, 16)
+      .map((c: any) => {
+        const isMine = Boolean(
+          c.viewerEligibility?.isCreator ||
+            (viewerIdentityId &&
+              String(c.creator_identity_id || '').toLowerCase() === viewerIdentityId.toLowerCase())
+        );
+        const mintAccess = (c.mintAccess || c.mintPolicy?.accessMode || 'community') as
+          | 'community'
+          | 'private'
+          | 'policy_gated';
+        const reqs = Array.isArray(c.mintPolicy?.requirements)
+          ? c.mintPolicy.requirements.map((r: unknown) => String(r)).filter(Boolean)
+          : [];
+        const elig = c.viewerEligibility;
+        const blockedReason =
+          elig && !elig.isCreator && !elig.canMintNow && !elig.canMintWithCode && Array.isArray(elig.reasons)
+            ? String(elig.reasons[0] || '')
+            : undefined;
+        return {
+          collectionId: String(c.collection_id || c.collectionId || ''),
+          name: String(c.name || 'Collection'),
+          ...(c.symbol ? { symbol: String(c.symbol) } : {}),
+          ...(typeof c.image_url === 'string' && c.image_url.trim()
+            ? { imageUrl: c.image_url.trim() }
+            : {}),
+          ...(c.creatorHandle ? { creatorHandle: String(c.creatorHandle) } : {}),
+          ...(isMine ? { isMine: true } : {}),
+          ...(c.templateKind || c.template_kind
+            ? { templateKind: String(c.templateKind || c.template_kind) }
+            : {}),
+          mintAccess,
+          publicMintOpen: Boolean(c.publicMintOpen),
+          policyGatedOpen: Boolean(c.policyGatedOpen),
+          ...(c.soldOut ? { soldOut: true } : {}),
+          ...(c.mint_paused && mintAccess === 'community' ? { mintPaused: true } : {}),
+          mintPriceSui: Number(c.mintPriceSui || 0),
+          mintedCount: Math.max(0, Number(c.minted_count ?? c.mintedCount ?? 0)),
+          maxSupply: Math.max(0, Number(c.max_supply ?? c.maxSupply ?? 0)),
+          ...(c.mintPolicy?.requiresInviteCode ? { requiresInviteCode: true } : {}),
+          ...(reqs.length > 0 ? { requirements: reqs } : {}),
+          ...(c.mintPolicy?.policySummary ? { policySummary: String(c.mintPolicy.policySummary) } : {}),
+          ...(elig ? { viewerCanMintNow: Boolean(elig.canMintNow) } : {}),
+          ...(elig ? { viewerCanMintWithCode: Boolean(elig.canMintWithCode) } : {}),
+          ...(blockedReason ? { viewerBlockedReason: blockedReason } : {}),
+        };
+      })
+      .filter((c: A2UINftMarketplaceCollectionItem) => Boolean(c.collectionId));
+
+    return buildNftMarketplaceBrowserA2UISurface({
+      listings,
+      collections,
+      suiPriceUsd: typeof market?.suiPriceUsd === 'number' ? market.suiPriceUsd : undefined,
+    });
+  }
+
+  /**
+   * Zero-LLM instant platform NFT Marketplace & Collection Browser (`browse_nft_marketplace`).
+   * Lets users immediately see existing listed NFTs they can buy AND open Community / Policy-Gated
+   * collections they can mint from in one click (identical in text chat & Gemini Live voice).
+   */
+  async browseNftMarketplaceFast(
+    ctx: AgentExecutionContext,
+    userInput: string,
+    options?: Pick<
+      AgentTurnOptions,
+      'useSystemTts' | 'sharedMemory' | 'onMemoryAdvance' | 'onProgress' | 'persistence' | 'turnId' | 'signal'
+    >
+  ): Promise<AgentTurnResult> {
+    assertExecutionContextParity(ctx);
+    if (options?.signal?.aborted) {
+      throw new TurnCancelledError('Marketplace browse cancelled by user');
+    }
+    return runWithExecutionContext(ctx, async () => {
+      const emit = createAgentProgressReporter(
+        options?.onProgress,
+        'wallet-execution-agent',
+        'NFT Marketplace',
+        options?.sharedMemory?.versionTag
+      );
+      emit('tool_exec', 'running', 'Scanning live platform collections & Kiosk listings…');
+
+      const [market, viewerIdentityId] = await Promise.all([
+        nftKioskServiceSingleton.browseMarketplace({ limit: 24 }, ctx.user),
+        this.resolveCreatorIdentityIdForNft(ctx),
+      ]);
+
+      const step: ToolExecutionStep = {
+        tool: 'browse_nft_marketplace',
+        args: { limit: 24 },
+        result: JSON.stringify({
+          ok: true,
+          ...market,
+        }),
+      };
+
+      const listingCount = Number(market.listingsCount || market.listings?.length || 0);
+      const openCount = Number(market.openCollectionsCount || 0);
+      const gatedCount = Number(market.policyGatedCollectionsCount || 0);
+      const totalMintable = openCount + gatedCount;
+
+      let reply = '';
+      if (listingCount > 0 && totalMintable > 0) {
+        reply = `I found ${listingCount} NFT${listingCount === 1 ? '' : 's'} listed for sale and ${totalMintable} collection${totalMintable === 1 ? '' : 's'} you can mint from (${openCount} open community${gatedCount > 0 ? `, ${gatedCount} policy-gated` : ''}). Select any item below to buy or mint directly.`;
+      } else if (listingCount > 0) {
+        reply = `I found ${listingCount} NFT${listingCount === 1 ? '' : 's'} listed for sale on the Kiosk marketplace. Select one below to buy directly.`;
+      } else if (totalMintable > 0) {
+        reply = `There ${totalMintable === 1 ? 'is' : 'are'} ${totalMintable} collection${totalMintable === 1 ? '' : 's'} open to mint on the platform right now (${openCount} open community${gatedCount > 0 ? `, ${gatedCount} policy-gated` : ''}), with no secondary Kiosk listings yet. Select any collection below to preview and mint directly.`;
+      } else {
+        reply =
+          'There are no open collections or Kiosk NFT listings on the platform yet. You can launch a new collection below, or ask to swap Sui tokens anytime.';
+      }
+
+      emit('tool_exec', 'done', 'Marketplace ready');
+
+      const finalized = await this.finalizeTurnResponse({
+        ctx,
+        userInput,
+        steps: [step],
+        initialReply: reply,
+        useSystemTts: Boolean(options?.useSystemTts),
+        sharedMemory: options?.sharedMemory,
+        onMemoryAdvance: options?.onMemoryAdvance,
+      });
+
+      const surface =
+        finalized.a2uiSurfaces && finalized.a2uiSurfaces.length > 0
+          ? finalized.a2uiSurfaces
+          : [this.buildMarketplaceBrowserSurfaceFromPayload(market, viewerIdentityId)];
+
+      if (options?.persistence !== 'client-owned') {
+        await this.persistChatTurnAndBroadcast({
+          ctx,
+          userText: userInput,
+          agentText: finalized.reply,
+          steps: finalized.steps,
+          receipts: finalized.receipts,
+          charts: finalized.charts,
+          a2uiSurfaces: surface,
+          source: 'chat',
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+        });
+      }
+
+      return {
+        ...finalized,
+        a2uiSurfaces: surface,
+      };
+    });
   }
 
   /**
@@ -2150,7 +2432,9 @@ export class AgentService {
       }
 
       const { studioPayload, studioSurface, persistedSurface, step, reply } =
-        this.buildNftStudioTurnArtifacts(params, matchedColl);
+        this.buildNftStudioTurnArtifacts(params, matchedColl, {
+          viewerIdentityId: creatorIdentityId,
+        });
 
       emit('tool_exec', 'done', 'NFT Artwork Studio ready');
 
@@ -2288,7 +2572,10 @@ export class AgentService {
         }
 
         const { studioPayload, studioSurface, persistedSurface, step, reply } =
-          this.buildNftStudioTurnArtifacts(studioParams, matchedColl, { autoOpenModal: true });
+          this.buildNftStudioTurnArtifacts(studioParams, matchedColl, {
+            autoOpenModal: true,
+            viewerIdentityId: creatorIdentityId,
+          });
 
         const finalized = await this.finalizeTurnResponse({
           ctx,
@@ -2398,6 +2685,10 @@ export class AgentService {
       } else if (mapped.toolName === 'update_nft_collection' && parsed?.status === 'updated') {
         const colName = parsed?.collection?.name || mapped.toolArgs.collectionRef || 'your collection';
         initialReply = `Done — I updated "${colName}" on Sui${parsed?.website ? ` (${parsed.website})` : ''}.`;
+      } else if (mapped.toolName === 'purchase_kiosk_nft' && parsed?.status === 'purchased') {
+        const nftName = parsed?.nft?.name || mapped.toolArgs.nftRef || 'your NFT';
+        const priceNote = parsed?.totalPaidSui ? ` for ${parsed.totalPaidSui} SUI` : '';
+        initialReply = `Done — I purchased "${nftName}"${priceNote} on the Sui Kiosk marketplace. Check your receipt below.`;
       } else {
         initialReply =
           tryDeterministicToolReply(steps, mapped.userSummary) ||
@@ -2878,14 +3169,39 @@ export class AgentService {
       emit('deepbook_read', 'running', formatToolProgressLabel(parsed.tool, parsed.args));
 
       let rawResult: unknown;
-      if (parsed.tool === 'get_deepbook_pools') {
-        rawResult = await listDeepBookPools();
-      } else if (parsed.tool === 'get_deepbook_quote') {
-        rawResult = await getDeepBookQuote(parsed.args);
-      } else if (parsed.tool === 'get_deepbook_orderbook') {
-        rawResult = await getDeepBookOrderBook(parsed.args);
-      } else {
-        rawResult = await getDeepBookOrdersAndBalances(parsed.args);
+      let fastReadError: string | null = null;
+      try {
+        if (parsed.tool === 'get_best_swap_quote') {
+          const quoted = await spotProtocolRouterSingleton.getBestSwapQuote(parsed.args);
+          rawResult = {
+            ...quoted,
+            bestRoute: sanitizeSpotRouteForJson(quoted.bestRoute),
+            bestExecutableRoute: quoted.bestExecutableRoute
+              ? sanitizeSpotRouteForJson(quoted.bestExecutableRoute)
+              : null,
+            allRoutes: quoted.allRoutes.map(sanitizeSpotRouteForJson),
+          };
+        } else if (parsed.tool === 'get_deepbook_pools') {
+          rawResult = await listDeepBookPools();
+        } else if (parsed.tool === 'get_deepbook_quote') {
+          rawResult = await getDeepBookQuote(parsed.args);
+        } else if (parsed.tool === 'get_deepbook_orderbook') {
+          rawResult = await getDeepBookOrderBook(parsed.args);
+        } else {
+          rawResult = await getDeepBookOrdersAndBalances(parsed.args);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/TOKEN_NOT_FOUND/i.test(msg)) {
+          const symMatch = msg.match(/token\s+"([^"]+)"/i);
+          const badSym = symMatch?.[1] || 'that token';
+          fastReadError = `I couldn't find a Sui token matching "${badSym}". Try a Sui ticker like SUI, USDC, BLUE, LOFI, DEEP, WAL, NAVX, or afSUI.`;
+        } else if (/NO_SPOT_ROUTE/i.test(msg)) {
+          fastReadError = `I couldn't find active liquidity for that swap pair across Cetus, Aftermath, 7K, Bluefin, or DeepBook right now.`;
+        } else {
+          throw err;
+        }
+        rawResult = { ok: false, error: fastReadError };
       }
       if (signal?.aborted) {
         throw new TurnCancelledError('DeepBook check cancelled by user');
@@ -2900,7 +3216,7 @@ export class AgentService {
       ];
 
       const reply = truncateHexAddressesInText(
-        tryDeterministicToolReply(steps, userInput) || 'Live DeepBook data loaded.'
+        fastReadError || tryDeterministicToolReply(steps, userInput) || 'Live Sui quote data loaded.'
       );
       if (options?.useSystemTts) {
         speakSystemTts(reply);
@@ -3113,6 +3429,22 @@ export class AgentService {
 
     // Zero-LLM direct read fast paths on live MCP instances (skips OpenAI + pgvector on pure reads)
     if (!options?.pendingConfirmation && this.mcp instanceof McpService && !isTestRunnerProcess()) {
+      const browseMarketplace =
+        !options?.specialist || options.specialist.agentId === 'nft'
+          ? parseBrowseNftMarketplaceFastPath(userInput)
+          : null;
+      if (browseMarketplace) {
+        return this.browseNftMarketplaceFast(ctx, userInput, {
+          useSystemTts,
+          sharedMemory: options?.sharedMemory,
+          onMemoryAdvance: options?.onMemoryAdvance,
+          onProgress: options?.onProgress,
+          persistence: options?.persistence,
+          turnId: options?.turnId,
+          signal,
+        });
+      }
+
       const openArtStudio =
         !options?.specialist || options.specialist.agentId === 'nft'
           ? parseOpenNftArtStudioFastPath(userInput, options?.selectedNftArtwork)

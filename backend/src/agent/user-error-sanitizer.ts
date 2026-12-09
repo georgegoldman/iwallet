@@ -43,6 +43,11 @@ const NFT_TOOL_NAMES = new Set([
 ]);
 
 const TRADE_TOOL_NAMES = new Set([
+  'execute_spot_swap',
+  'swap_on_cetus',
+  'swap_on_aftermath',
+  'swap_on_7k',
+  'swap_on_bluefin',
   'swap_on_deepbook',
   'place_deepbook_limit_order',
   'cancel_deepbook_orders',
@@ -159,7 +164,7 @@ function stripTechnicalErrorPrefixes(raw: string): string {
     .trim()
     .replace(/^Error(?:\s+[^:]{1,48})?:\s*/i, '')
     .replace(
-      /^(?:SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED|INSUFFICIENT_IWALLET_BALANCE|EXCEEDS_POLICY_BUDGET|LOCKED_IN_KIOSK|SOULBOUND_NON_TRANSFERABLE|FORBIDDEN_OWNERSHIP|VALIDATION_ERROR|NOT_FOUND|TOKEN_NOT_FOUND):\s*/i,
+      /^(?:SUBDOMAIN_NOT_FOUND|EXTERNAL_SUINS_NOT_FOUND|INVALID_RECIPIENT_ADDRESS|RECIPIENT_REQUIRED|INSUFFICIENT_IWALLET_BALANCE|EXCEEDS_POLICY_BUDGET|LOCKED_IN_KIOSK|SOULBOUND_NON_TRANSFERABLE|MINT_POLICY_DENIED|FORBIDDEN_OWNERSHIP|VALIDATION_ERROR|NOT_FOUND|TOKEN_NOT_FOUND):\s*/i,
       ''
     )
     .trim();
@@ -301,6 +306,17 @@ export function unwrapUserActionableToolError(
       handled: true,
       errorCode: 'RECIPIENT_REQUIRED',
       reply: clean || 'Please tell me who you want to send that to.',
+    };
+  }
+
+  if (checkCode('MINT_POLICY_DENIED')) {
+    const clean = stripTechnicalErrorPrefixes(effectiveMessage);
+    return {
+      handled: true,
+      errorCode: 'MINT_POLICY_DENIED',
+      reply:
+        clean ||
+        'Minting from this collection is restricted by its access policy. Please check the collection requirements or contact its creator.',
     };
   }
 

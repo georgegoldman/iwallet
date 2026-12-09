@@ -38,7 +38,7 @@ function buildFullOpenAITools() {
 
 describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
   it('assigns every registered MCP tool to exactly one agent with valid risk and passes boot integrity', () => {
-    assert.equal(MCP_TOOLS.length, 95, `Expected 95 registered MCP tools, got ${MCP_TOOLS.length}`);
+    assert.equal(MCP_TOOLS.length, 103, `Expected 103 registered MCP tools, got ${MCP_TOOLS.length}`);
     assert.doesNotThrow(() => assertTaxonomyIntegrity(MCP_TOOLS));
 
     // Every registered tool appears in OWNER_BY_TOOL and in exactly one TOOLS_BY_AGENT bucket
@@ -101,6 +101,23 @@ describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
     assert.ok(payrollCard?.capabilities.includes('prepare_passkey_bulk_transfer'));
     assert.ok(payrollCard?.readGrants.includes('resolve_transfer_recipient'));
     assert.ok(payrollCard?.readGrants.includes('get_agent_wallet_assets'));
+
+    // Dedicated spot DEX specialist agents (Cetus, Aftermath, 7K, Bluefin)
+    for (const [id, quoteCap, swapCap] of [
+      ['cetus', 'cetus_quote', 'cetus_swap'],
+      ['aftermath', 'aftermath_quote', 'aftermath_swap'],
+      ['sevenk', 'sevenk_quote', 'sevenk_swap'],
+      ['bluefin', 'bluefin_quote', 'bluefin_swap'],
+    ] as const) {
+      const card = cards.find((c) => c.id === id);
+      assert.ok(card, `Expected dedicated specialist agent card for "${id}"`);
+      assert.equal(card?.kind, 'venue');
+      assert.equal(card?.movesFunds, true);
+      assert.ok(card?.capabilities.includes(quoteCap));
+      assert.ok(card?.capabilities.includes(swapCap));
+      assert.ok(card?.readGrants.includes('resolve_token_metadata'));
+      assert.ok(card?.readGrants.includes('get_agent_wallet_assets'));
+    }
   });
 
   it('enforces risk vs readOnly consistency and rejects mutating tools in READ_GRANTS', () => {
@@ -307,8 +324,8 @@ describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
     );
   });
 
-  it('routes sample pairs accurately across registered DeepBook and Launchpad curve venues', () => {
-    assert.ok(VENUES.length >= 2);
+  it('routes sample pairs accurately across registered DeepBook, Cetus, Aftermath, 7K, Bluefin, and Launchpad curve venues', () => {
+    assert.ok(VENUES.length >= 6);
 
     assert.deepEqual(
       findSupportingVenues({ from: 'SUI', to: 'DBUSDC' }).map((v) => v.id),
@@ -316,7 +333,15 @@ describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
     );
     assert.deepEqual(
       findSupportingVenues({ from: 'SUI', to: 'USDC' }).map((v) => v.id),
-      ['deepbook']
+      ['deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin']
+    );
+    assert.deepEqual(
+      findSupportingVenues({ from: 'SUI', to: 'BLUE' }).map((v) => v.id),
+      ['cetus', 'aftermath', 'sevenk', 'bluefin']
+    );
+    assert.deepEqual(
+      findSupportingVenues({ from: 'SUI', to: 'LOFI' }).map((v) => v.id),
+      ['cetus', 'aftermath', 'sevenk', 'bluefin']
     );
     assert.deepEqual(
       findSupportingVenues({ from: 'SUI', to: '$PEPE' }).map((v) => v.id),
@@ -685,5 +710,107 @@ describe('Phase 0 — Wallet Agent Autonomous Route Planner', () => {
     assert.equal(badBridge.status, 'blocked');
     assert.match(badBridge.blockedReason || '', /outside the allowed bridge asset list/i);
     assert.equal(swapCalls, 1);
+  });
+
+  it('races dedicated Cetus, Aftermath, 7K, and Bluefin agents for best route + blended split, while respecting exclusive route overrides', async () => {
+    const called: string[] = [];
+    const makeAgentVenue = (id: 'cetus' | 'aftermath' | 'sevenk' | 'bluefin', out: number) =>
+      makeFakeVenue({
+        id,
+        label: `${id} Agent`,
+        quoteFn: async () => {
+          called.push(`quote:${id}`);
+          return {
+            venueId: id,
+            fromAsset: 'SUI',
+            toAsset: 'USDC',
+            inputAmount: 50,
+            outAmount: out,
+            minOut: out * 0.99,
+            feeBps: 10,
+            priceImpactBps: 8,
+            estimatedGasCostInOutAsset: 0,
+            expiresAt: Date.now() + 10_000,
+            route: { protocol: id },
+          };
+        },
+        swapFn: async () => {
+          called.push(`swap:${id}`);
+          return { ok: true, venueId: id, realisedOutAmount: out, summary: `Swapped via ${id}` };
+        },
+      });
+
+    const venues = [
+      makeAgentVenue('cetus', 95.1),
+      makeAgentVenue('aftermath', 94.8),
+      makeAgentVenue('sevenk', 95.4),
+      makeAgentVenue('bluefin', 95.9),
+    ];
+
+    // 1. Default mode (no exclusive venue): races all 4 venue agents and picks Bluefin (95.9)
+    const defaultPlanner = new WalletRoutePlanner(venues);
+    const bestRes = await defaultPlanner.planAndExecute({
+      fromAsset: 'SUI',
+      toAsset: 'USDC',
+      amount: 50,
+    });
+    assert.equal(bestRes.status, 'executed');
+    assert.equal(bestRes.winnerVenueId, 'bluefin');
+    assert.equal(bestRes.candidates.length, 4);
+    assert.ok(called.includes('quote:cetus'));
+    assert.ok(called.includes('quote:aftermath'));
+    assert.ok(called.includes('quote:sevenk'));
+    assert.ok(called.includes('quote:bluefin'));
+    assert.ok(called.includes('swap:bluefin'));
+
+    // 2. Blended split beats single venue: executes blended split across ['cetus', 'bluefin']
+    let blendedExecuted = false;
+    const blendedPlanner = new WalletRoutePlanner(venues, {
+      evaluateBlendedRoute: async (req) => ({
+        participatingVenues: ['cetus', 'bluefin'],
+        improvementBps: 42,
+        quote: {
+          venueId: 'cetus',
+          fromAsset: req.fromAsset,
+          toAsset: req.toAsset,
+          inputAmount: req.amount,
+          outAmount: 96.3, // strictly beats Bluefin 95.9!
+          minOut: 95.3,
+          feeBps: 10,
+          priceImpactBps: 5,
+          estimatedGasCostInOutAsset: 0,
+          expiresAt: Date.now() + 10_000,
+          route: { protocol: 'blended' },
+        },
+        execute: async () => {
+          blendedExecuted = true;
+          return { ok: true, venueId: 'cetus', realisedOutAmount: 96.3, summary: 'Blended executed' };
+        },
+      }),
+    });
+    const blendRes = await blendedPlanner.planAndExecute({
+      fromAsset: 'SUI',
+      toAsset: 'USDC',
+      amount: 50,
+    });
+    assert.equal(blendRes.status, 'executed');
+    assert.equal(blendRes.blendedExecution, true);
+    assert.deepEqual(blendRes.blendedVenues, ['cetus', 'bluefin']);
+    assert.equal(blendedExecuted, true);
+
+    // 3. Exclusive user route override (`preferredVenue: 'aftermath'`): bypasses other venues AND blended split!
+    called.length = 0;
+    blendedExecuted = false;
+    const exclusiveRes = await blendedPlanner.planAndExecute({
+      fromAsset: 'SUI',
+      toAsset: 'USDC',
+      amount: 50,
+      preferredVenue: 'aftermath',
+    });
+    assert.equal(exclusiveRes.status, 'executed');
+    assert.equal(exclusiveRes.winnerVenueId, 'aftermath');
+    assert.equal(exclusiveRes.blendedExecution, undefined);
+    assert.equal(blendedExecuted, false);
+    assert.deepEqual(called, ['swap:aftermath']);
   });
 });

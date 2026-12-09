@@ -33,6 +33,7 @@ import {
   saveLaunchedTokenToDb,
   updateTokenLastBoughtCoin,
 } from '../db.js';
+import { spotProtocolRouterSingleton } from '../router/spot-router.service.js';
 import { saveBulkPayoutDraftToDb } from '../user_data.js';
 import { nftKioskServiceSingleton } from '../nft/nft-kiosk.service.js';
 import { predictionMarketServiceSingleton } from '../prediction/prediction.service.js';
@@ -952,6 +953,27 @@ export async function executePendingZkIntentOnServer(
       })) as Record<string, any>;
       break;
     }
+    case 'spot_aggregator_swap': {
+      const p = intent.actionPayload || {};
+      toolArgs = {
+        fromAsset: p.fromAsset || intent.asset,
+        toAsset: p.toAsset,
+        amount: p.amount,
+        slippageBps: p.slippageBps,
+        preferredProtocol: p.preferredProtocol,
+        allowBlendedSplit: p.allowBlendedSplit,
+      };
+      result = (await spotProtocolRouterSingleton.executeSpotSwap({
+        fromAsset: String(p.fromAsset || intent.asset),
+        toAsset: String(p.toAsset || ''),
+        amount: Number(p.amount),
+        slippageBps: p.slippageBps !== undefined ? Number(p.slippageBps) : undefined,
+        preferredProtocol: p.preferredProtocol ? String(p.preferredProtocol) : undefined,
+        allowBlendedSplit: typeof p.allowBlendedSplit === 'boolean' ? p.allowBlendedSplit : true,
+        clientProof,
+      })) as Record<string, any>;
+      break;
+    }
     case 'deepbook_limit_order': {
       const p = intent.actionPayload || {};
       toolArgs = {
@@ -1175,13 +1197,15 @@ export async function executePendingZkIntentOnServer(
   const canonicalToolName =
     intent.action === 'deepbook_swap'
       ? 'swap_on_deepbook'
-      : intent.action === 'deepbook_limit_order'
-        ? 'place_deepbook_limit_order'
-        : intent.action === 'mint_paid_nft'
-          ? 'mint_nft'
-          : intent.action === 'nft_gas_share' || intent.action === 'nft_vault_object'
-            ? nftGasMethodToTool[String(intent.actionPayload?.method || '')] || 'launch_nft_collection'
-            : intent.action;
+      : intent.action === 'spot_aggregator_swap'
+        ? 'execute_spot_swap'
+        : intent.action === 'deepbook_limit_order'
+          ? 'place_deepbook_limit_order'
+          : intent.action === 'mint_paid_nft'
+            ? 'mint_nft'
+            : intent.action === 'nft_gas_share' || intent.action === 'nft_vault_object'
+              ? nftGasMethodToTool[String(intent.actionPayload?.method || '')] || 'launch_nft_collection'
+              : intent.action;
   return {
     ok: true,
     intentId: intent.intentId,

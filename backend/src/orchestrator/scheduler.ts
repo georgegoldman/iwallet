@@ -1,5 +1,7 @@
 import {
   classifyTurnDomains,
+  isPlatformBuyDiscoveryQuery,
+  parseBrowseNftMarketplaceFastPath,
   parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
@@ -162,6 +164,14 @@ export function detectReadOnlyFastLane(
     };
   }
 
+  if (parseBrowseNftMarketplaceFastPath(request)) {
+    return {
+      specialist: 'nft',
+      capability: 'browse_nft_marketplace',
+      domain: 'nft',
+    };
+  }
+
   if (parseOpenNftArtStudioFastPath(request, selectedNftArtwork)) {
     return {
       specialist: 'nft',
@@ -189,6 +199,7 @@ export function detectReadOnlyFastLane(
   const pureDeepBook = parsePureDeepBookReadFastPath(request);
   if (pureDeepBook) {
     const capMap: Record<typeof pureDeepBook.tool, string> = {
+      get_best_swap_quote: 'spot_quote',
       get_deepbook_pools: 'deepbook_pools',
       get_deepbook_quote: 'deepbook_quote',
       get_deepbook_orderbook: 'deepbook_orderbook',
@@ -589,6 +600,17 @@ export class OrchestratorScheduler {
 
     const plan: OrchestratorPlan = planRes.plan;
     if (plan.status === 'out_of_scope') {
+      if (isPlatformBuyDiscoveryQuery(input.request)) {
+        return {
+          status: 'fallback_legacy',
+          fallbackReason: 'platform_discovery_delegated_to_agent_run_turn',
+          usedFastLane: false,
+          plannerMs: planRes.elapsedMs,
+          iterations: planRes.attempts,
+          results: [],
+          pendingChainTasks: [],
+        };
+      }
       return {
         status: 'out_of_scope',
         usedFastLane: false,
@@ -608,6 +630,7 @@ export class OrchestratorScheduler {
       const domains = classifyTurnDomains(input.request, input.history);
       if (
         domains.size > 0 ||
+        isPlatformBuyDiscoveryQuery(input.request) ||
         Boolean(parseOpenNftArtStudioFastPath(input.request, input.selectedNftArtwork)) ||
         /\bmint\b/i.test(input.request)
       ) {

@@ -20,7 +20,10 @@ import { runWithServerConfirmedTransfer } from '../../mcp/tools/transfer-coin.to
 import { REGISTERED_AGENT_IDS, type AgentId } from '../../mcp/tools/types.js';
 import { WalletRoutePlanner } from '../../agents/wallet/route-planner.js';
 import type { SwapRequest, VenueDescriptor } from '../../agents/venues/types.js';
-import { createLiveVenueAdapters } from './venue-adapters.js';
+import {
+  createBlendedSpotRouteEvaluator,
+  createLiveVenueAdapters,
+} from './venue-adapters.js';
 import type {
   BlackboardSlice,
   ResolvedEntity,
@@ -134,6 +137,23 @@ function detectPlaybookErrorCode(turnRes: AgentTurnResult): string | undefined {
   return undefined;
 }
 
+function normalizePreferredVenueAgentId(raw: unknown): AgentId | undefined {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (!clean || clean === 'auto' || clean === 'best' || clean === 'blended') return undefined;
+  if (clean === 'cetus' || clean === 'cetus_aggregator') return 'cetus';
+  if (clean === 'aftermath' || clean === 'aftermath_router' || clean === 'af') return 'aftermath';
+  if (clean === '7k' || clean === 'sevenk' || clean === '7k_aggregator' || clean === 'sevenk_aggregator') {
+    return 'sevenk';
+  }
+  if (clean === 'bluefin' || clean === 'bluefin_spot' || clean === 'bluefin7k') return 'bluefin';
+  if (clean === 'deepbook' || clean === 'deepbook_v3' || clean === 'clob') return 'deepbook';
+  if (clean === 'launchpad' || clean === 'bonding_curve' || clean === 'curve') return 'launchpad';
+  return clean as AgentId;
+}
+
 function parseSwapInputs(ctx: SpecialistRunContext): SwapRequest | null {
   const inputs = ctx.task.inputs || {};
   const fromAsset = String(inputs.fromAsset || inputs.from || '').trim();
@@ -150,10 +170,9 @@ function parseSwapInputs(ctx: SpecialistRunContext): SwapRequest | null {
       typeof inputs.slippageBps === 'number' && Number.isFinite(inputs.slippageBps)
         ? inputs.slippageBps
         : undefined,
-    preferredVenue:
-      typeof inputs.preferredVenue === 'string' && inputs.preferredVenue.trim()
-        ? (inputs.preferredVenue.trim().toLowerCase() as AgentId)
-        : undefined,
+    preferredVenue: normalizePreferredVenueAgentId(
+      inputs.preferredVenue ?? inputs.preferredProtocol ?? inputs.venue
+    ),
     minReceived:
       typeof inputs.minReceived === 'number' && Number.isFinite(inputs.minReceived)
         ? inputs.minReceived
@@ -238,7 +257,10 @@ export class SpecialistRegistry {
   ) {
     this.routePlanner =
       opts?.routePlanner ??
-      new WalletRoutePlanner(opts?.venues ?? createLiveVenueAdapters());
+      new WalletRoutePlanner(opts?.venues ?? createLiveVenueAdapters(), {
+        quoteTimeoutMs: 4500,
+        evaluateBlendedRoute: createBlendedSpotRouteEvaluator(),
+      });
 
     for (const agentId of REGISTERED_AGENT_IDS) {
       this.agents.set(agentId, this.buildSpecialist(agentId));
@@ -665,8 +687,19 @@ export class SpecialistRegistry {
 
               const rawExec = decision.execution?.raw as Record<string, any> | undefined;
               const isPendingZk = decision.execution?.status === 'REQUIRES_CLIENT_ZK_PROOF';
-              const toolName =
-                decision.winnerVenueId === 'deepbook' ? 'swap_on_deepbook' : 'buy_from_curve';
+              const toolName = decision.blendedExecution
+                ? 'execute_spot_swap'
+                : decision.winnerVenueId === 'cetus'
+                  ? 'swap_on_cetus'
+                  : decision.winnerVenueId === 'aftermath'
+                    ? 'swap_on_aftermath'
+                    : decision.winnerVenueId === 'sevenk'
+                      ? 'swap_on_7k'
+                      : decision.winnerVenueId === 'bluefin'
+                        ? 'swap_on_bluefin'
+                        : decision.winnerVenueId === 'deepbook'
+                          ? 'swap_on_deepbook'
+                          : 'buy_from_curve';
               const step = {
                 tool: toolName,
                 args: swapReq as unknown as Record<string, unknown>,

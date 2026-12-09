@@ -39,7 +39,9 @@ import {
 import {
   classifyTurnDomains,
   isDirectWalletBalanceQuery,
+  isPlatformBuyDiscoveryQuery,
   isPureLiveBalanceFastPathEligible,
+  parseBrowseNftMarketplaceFastPath,
   parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
@@ -335,16 +337,68 @@ export function isLikelySelfEchoTranscript(
 }
 
 const STALLED_PROCESSING_PROMISE_RE =
-  /\b(?:please\s+be\s+patient(?:\s+as\s+i\s+process(?:\s+the\s+data)?)?|processing\s+(?:the|your)\s+(?:data|request)|one\s+moment(?:\s+please)?|hold\s+on(?:\s+a\s+moment)?|give\s+me\s+a\s+(?:second|moment)|let\s+me\s+(?:look\s+into|check|analyze|process|pull\s+up)|i(?:'ll|\s+will)\s+(?:check|analyze|look|process|gather)|working\s+on\s+(?:that|it|your\s+request))\b/i;
+  /\b(?:please\s+be\s+patient(?:\s+as\s+i\s+process(?:\s+the\s+data)?)?|processing\s+(?:the|your)\s+(?:data|request)|one\s+moment(?:\s+please)?|hold\s+on(?:\s+a\s+moment)?|give\s+me\s+a\s+(?:second|moment)|let\s+me\s+(?:try\s+)?(?:look\s+into|check|analyze|process|pull\s+up|bring\s+up|open(?:ing)?|reopen(?:ing)?|launch(?:ing)?|show(?:ing)?|display(?:ing)?|call(?:ing)?)|i(?:'ll|\s+will)\s+(?:try\s+(?:to\s+)?)?(?:check|analyze|look|process|gather|open|reopen|show|display|launch|pull\s+up|bring\s+up|call)|working\s+on\s+(?:that|it|your\s+request))\b/i;
+
+const STALLED_UI_OPEN_PROMISE_RE =
+  /\b(?:i(?:'m|\s+am)\s+(?:now\s+)?(?:opening|reopening|calling|launching|showing|displaying|pulling\s+up|bringing\s+up|loading)\b[^.?!]{0,110}\b(?:nft|collection|chooser|studio|marketplace|launchpad|picker|screen|card|display|panel|interface|browser|chart|history|it)\b|(?:opening|reopening|calling|launching|pulling\s+up)\s+(?:the\s+|your\s+)?(?:interactive\s+)?(?:nft|collection\s+chooser|mint(?:ing)?\s+studio|art\s+studio|marketplace|launchpad|picture\s+picker|browser)\b)/i;
 
 /**
- * Detects spoken filler/processing-promise replies where Gemini Live stalled
- * and closed `turnComplete` without actually emitting a worker `toolCall`.
+ * Detects spoken filler/processing-promise OR hallucinated UI-opening replies where Gemini Live
+ * stalled and closed `turnComplete` without actually emitting a worker `toolCall`.
  */
 export function isStalledProcessingPromise(text?: string | null): boolean {
   const clean = String(text || '').trim();
-  if (!clean || clean.length > 220) return false;
+  if (!clean) return false;
+  if (clean.length <= 380 && STALLED_UI_OPEN_PROMISE_RE.test(clean)) return true;
+  if (clean.length > 260) return false;
   return STALLED_PROCESSING_PROMISE_RE.test(clean);
+}
+
+/**
+ * When Gemini Live claims it is opening an interactive UI (e.g. "Let me try opening it again.
+ * I'm calling the interactive NFT collection chooser and minting studio now.") in response to a
+ * user complaint like "I don't see it" or "nothing opened", resolves an actionable recovery prompt
+ * so the backend worker actually opens the intended A2UI surface instead of forwarding "I don't see it".
+ */
+export function resolveStalledRecoveryPrompt(
+  userText: string,
+  agentText: string,
+  recentHistory: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  selectedNftArtwork?: SelectedNftArtworkPayload | null
+): string {
+  const cleanUser = String(userText || '').trim();
+  const cleanAgent = String(agentText || '').trim();
+  if (
+    cleanUser &&
+    (matchesDeterministicFastPath(cleanUser, selectedNftArtwork) ||
+      isPlatformBuyDiscoveryQuery(cleanUser) ||
+      EXPLICIT_LIVE_ACTION_REQUEST_RE.test(cleanUser))
+  ) {
+    return cleanUser;
+  }
+
+  // Look back across the last few user turns for the most recent actionable NFT / marketplace / UI prompt
+  for (let i = recentHistory.length - 1; i >= Math.max(0, recentHistory.length - 10); i -= 1) {
+    const entry = recentHistory[i];
+    if (!entry || entry.role !== 'user') continue;
+    const candidate = String(entry.content || '').trim();
+    if (!candidate) continue;
+    if (
+      parseBrowseNftMarketplaceFastPath(candidate) ||
+      parseOpenNftArtStudioFastPath(candidate, selectedNftArtwork) ||
+      isPlatformBuyDiscoveryQuery(candidate)
+    ) {
+      return candidate;
+    }
+  }
+
+  if (/\b(?:marketplace|for\s+sale|buy|listings?|available\s+collections?)\b/i.test(cleanAgent)) {
+    return 'browse NFT marketplace';
+  }
+  if (/\b(?:collection\s+chooser|mint(?:ing)?\s+studio|art\s+studio|picture\s+picker|nft)\b/i.test(cleanAgent)) {
+    return 'mint an NFT';
+  }
+  return cleanUser;
 }
 
 /**
@@ -362,11 +416,12 @@ export function isUnverifiedBalanceVoiceTurn(
 }
 
 const EXPLICIT_LIVE_ACTION_REQUEST_RE =
-  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|show|display|pull\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|art\s*studio|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address)\b|\b(?:show|render|draw|plot|graph|display|build|open)\b[^.?!]{0,45}\b(?:chart|candlesticks?|candles?|ohlcv?|graph|plot)\b|\b(?:predict|forecast|analy[sz]e|scan)\b[^.?!]{0,45}\b(?:sui|market|deep|wal|usdc|btc|tokens?|\$[a-z]{2,10})\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona)\b)/i;
+  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address)\b|\b(?:show|render|draw|plot|graph|display|build|open)\b[^.?!]{0,45}\b(?:chart|candlesticks?|candles?|ohlcv?|graph|plot)\b|\b(?:predict|forecast|analy[sz]e|scan)\b[^.?!]{0,45}\b(?:sui|market|deep|wal|usdc|btc|tokens?|\$[a-z]{2,10})\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona)\b)/i;
 
 /**
  * Returns true when `text` matches any zero-LLM deterministic screen/read fast path shared
- * with text `/api/chat` (balances, NFT Studio / Collection Chooser, live SUI price, history, DeepBook).
+ * with text `/api/chat` (balances, NFT Marketplace Browser, NFT Studio / Collection Chooser,
+ * live SUI price, history, DeepBook).
  */
 export function matchesDeterministicFastPath(
   text?: string | null,
@@ -376,6 +431,7 @@ export function matchesDeterministicFastPath(
   if (!clean) return false;
   return Boolean(
     isDirectWalletBalanceQuery(clean) ||
+      parseBrowseNftMarketplaceFastPath(clean) ||
       parseOpenNftArtStudioFastPath(clean, selectedNftArtwork) ||
       parsePureSuiPriceFastPath(clean) ||
       parsePureHistoryFastPath(clean) ||
@@ -397,7 +453,7 @@ export function isSkippedActionableLiveVoiceTurn(
 ): boolean {
   const cleanUser = String(userText || '').trim();
   if (!cleanUser) return false;
-  if (matchesDeterministicFastPath(cleanUser, selectedNftArtwork)) {
+  if (matchesDeterministicFastPath(cleanUser, selectedNftArtwork) || isPlatformBuyDiscoveryQuery(cleanUser)) {
     return true;
   }
   if (
@@ -425,7 +481,16 @@ export function buildWorkerIntentKey(
 ): { key: string; isReadOnlyCacheable: boolean } {
   const clean = String(requestText || '').trim();
   const isMutating = MUTATING_WORKER_INTENT_RE.test(clean);
-  if (kind === 'wallet' && !isMutating && isDirectWalletBalanceQuery(clean)) {
+  // Never serve stale cache for interactive A2UI UI-opening turns — the user may explicitly
+  // ask to reopen a Marketplace Browser, Collection Chooser, or Art Studio card on screen.
+  const isInteractiveUiOpen = Boolean(
+    parseBrowseNftMarketplaceFastPath(clean) ||
+      parseOpenNftArtStudioFastPath(clean) ||
+      /\b(?:open|reopen|show|browse|display)\b[^.?!]{0,40}\b(?:studio|chooser|marketplace|launchpad|collections?|picker|chart)\b/i.test(
+        clean
+      )
+  );
+  if (kind === 'wallet' && !isMutating && !isInteractiveUiOpen && isDirectWalletBalanceQuery(clean)) {
     return { key: 'wallet:live_balance', isReadOnlyCacheable: true };
   }
   const normalized = clean
@@ -435,7 +500,7 @@ export function buildWorkerIntentKey(
     .slice(0, 120);
   return {
     key: `${kind}:${normalized || 'empty'}`,
-    isReadOnlyCacheable: kind === 'market' ? true : !isMutating,
+    isReadOnlyCacheable: isInteractiveUiOpen ? false : kind === 'market' ? true : !isMutating,
   };
 }
 
@@ -2030,7 +2095,12 @@ export class LiveVoiceSessionBridge {
           !this.turnHandledToolCall &&
           !workerPending &&
           isStalledProcessingPromise(cleanAgent)
-            ? cleanUser || recentUserSpeechPrompt
+            ? resolveStalledRecoveryPrompt(
+                cleanUser || recentUserSpeechPrompt,
+                cleanAgent,
+                this.conversationHistory,
+                this.selectedNftArtwork
+              )
             : '';
         const unverifiedBalancePrompt =
           !this.turnHandledToolCall &&
@@ -2050,6 +2120,7 @@ export class LiveVoiceSessionBridge {
           stalledUserPrompt || unverifiedBalancePrompt || skippedActionablePrompt;
 
         if (recoveryPrompt) {
+          const displayUserPrompt = cleanUser || recentUserSpeechPrompt || recoveryPrompt;
           if (cleanUser && !cameFromTypedTurn) {
             this.emitFinalUserTranscript(cleanUser);
           }
@@ -2066,6 +2137,7 @@ export class LiveVoiceSessionBridge {
           this.turnHandledToolCall = true;
           await this.recoverStalledVoiceTurn(recoveryPrompt, {
             skipEmitUserTranscript: cameFromTypedTurn,
+            displayUserText: displayUserPrompt,
           });
           return;
         }
@@ -2331,19 +2403,21 @@ export class LiveVoiceSessionBridge {
 
   private async recoverStalledVoiceTurn(
     userPrompt: string,
-    opts?: { skipEmitUserTranscript?: boolean }
+    opts?: { skipEmitUserTranscript?: boolean; displayUserText?: string }
   ): Promise<void> {
     if (this.closed) return;
+    const shownUserText = (opts?.displayUserText || userPrompt).trim() || userPrompt;
     if (opts?.skipEmitUserTranscript) {
       const lastHist = this.conversationHistory[this.conversationHistory.length - 1];
-      if (!(lastHist?.role === 'user' && lastHist.content === userPrompt.slice(0, 1200))) {
-        this.pushHistory('user', userPrompt);
+      if (!(lastHist?.role === 'user' && lastHist.content === shownUserText.slice(0, 1200))) {
+        this.pushHistory('user', shownUserText);
       }
     } else {
-      this.emitFinalUserTranscript(userPrompt);
+      this.emitFinalUserTranscript(shownUserText);
     }
 
     const isBalanceQuery = isDirectWalletBalanceQuery(userPrompt);
+    const isNftMarketplacePrompt = Boolean(parseBrowseNftMarketplaceFastPath(userPrompt));
     const isNftStudioPrompt = Boolean(
       parseOpenNftArtStudioFastPath(userPrompt, this.selectedNftArtwork)
     );
@@ -2354,6 +2428,7 @@ export class LiveVoiceSessionBridge {
       );
     const useMarketWorker =
       !isBalanceQuery &&
+      !isNftMarketplacePrompt &&
       !isNftStudioPrompt &&
       !isExplicitCurveAction &&
       Boolean(this.marketResearch) &&
@@ -2524,7 +2599,7 @@ export class LiveVoiceSessionBridge {
         status: hasPendingZkOnly ? 'pending_device_zk' : 'ok',
         ...(useMarketWorker ? { asset, horizon } : {}),
       };
-      if (intent.isReadOnlyCacheable) {
+      if (intent.isReadOnlyCacheable && !hasInteractiveDisplay) {
         this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
       }
 
@@ -2534,7 +2609,7 @@ export class LiveVoiceSessionBridge {
       const stalledArtifactPayload: Record<string, unknown> = {
         type: 'turn_artifacts',
         artifactId,
-        userText: userPrompt,
+        userText: shownUserText,
         reply: safeReplyText,
         steps,
         receipts,
@@ -3389,15 +3464,14 @@ export class LiveVoiceSessionBridge {
                   asset: orchOutcome.asset,
                   horizon: orchOutcome.horizon,
                 };
-                if (intent.isReadOnlyCacheable && settledOutcome.status === 'ok') {
-                  this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
-                }
-
                 const orchHasInteractiveUi = Boolean(
                   orchOutcome.nftArtStudio ||
                     (Array.isArray(orchOutcome.a2uiSurfaces) && orchOutcome.a2uiSurfaces.length > 0) ||
                     (Array.isArray(orchOutcome.charts) && orchOutcome.charts.length > 0)
                 );
+                if (intent.isReadOnlyCacheable && settledOutcome.status === 'ok' && !orchHasInteractiveUi) {
+                  this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+                }
                 functionResponses.push({
                   id: fc.id,
                   name,
@@ -3697,14 +3771,14 @@ export class LiveVoiceSessionBridge {
                 spokenReply: finalSpoken,
                 status: 'ok',
               };
-              if (intent.isReadOnlyCacheable) {
-                this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
-              }
               const turnHasInteractiveUi = Boolean(
                 turnRes.nftArtStudio ||
                   (Array.isArray(turnRes.a2uiSurfaces) && turnRes.a2uiSurfaces.length > 0) ||
                   (Array.isArray(turnRes.charts) && turnRes.charts.length > 0)
               );
+              if (intent.isReadOnlyCacheable && !turnHasInteractiveUi) {
+                this.rememberReadOnlyWorkerOutcome(intent.key, settledOutcome);
+              }
               functionResponses.push({
                 id: fc.id,
                 name,

@@ -8,6 +8,7 @@ import OnChainEChartsLineCard, {
 import {
   formatProjectUrlHost,
   normalizeClientProjectUrl,
+  resolveDiceBearDisplayUrl,
   type NftArtStudioPayloadClient,
   type NftArtworkSelection,
   type NftTemplateKindClient,
@@ -17,6 +18,8 @@ import {
   isA2UIPathRef,
   type A2UIActionDescriptor,
   type A2UINftCollectionChoiceItemClient,
+  type A2UINftMarketplaceCollectionItemClient,
+  type A2UINftMarketplaceListingItemClient,
 } from '../../lib/a2ui';
 
 export interface A2UICatalogRenderContext {
@@ -679,6 +682,24 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
     );
   },
 
+  'iwallet:NftMarketplaceBrowser': (props, _children, ctx) => {
+    const rawListings = Array.isArray(props.listings)
+      ? (props.listings as A2UINftMarketplaceListingItemClient[])
+      : [];
+    const rawCollections = Array.isArray(props.collections)
+      ? (props.collections as A2UINftMarketplaceCollectionItemClient[])
+      : [];
+    return (
+      <NftMarketplaceBrowserWidget
+        listings={rawListings}
+        collections={rawCollections}
+        isMobile={ctx.isMobile}
+        busyAction={ctx.busyAction}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
+  },
+
   'iwallet:MarketChart': (props, _children, ctx) => {
     const spec = props.spec as EChartsLineChartSpecClient | undefined;
     if (!spec || spec.kind !== 'echarts_line_chart') return null;
@@ -741,7 +762,15 @@ function NftCollectionChooserWidget({
             item.maxSupply > 0
               ? `${item.mintedCount} / ${item.maxSupply}`
               : `${item.mintedCount} minted`;
-          const metaText = [item.styleLabel, supplyLabel].filter(Boolean).join(' · ');
+          const accessLabel =
+            item.mintAccess === 'private'
+              ? 'Private'
+              : item.mintAccess === 'policy_gated'
+                ? 'Policy-gated'
+                : item.mintAccess === 'community'
+                  ? 'Community'
+                  : undefined;
+          const metaText = [accessLabel, item.styleLabel, supplyLabel].filter(Boolean).join(' · ');
           const initialLetter = (item.name || 'N').trim().charAt(0).toUpperCase();
 
           return (
@@ -1007,6 +1036,554 @@ function NftCollectionChooserWidget({
               <path d="M9 18l6-6-6-6" />
             </svg>
           )}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function NftMarketplaceBrowserWidget({
+  listings,
+  collections,
+  isMobile,
+  busyAction,
+  onDispatchAction,
+}: {
+  listings: A2UINftMarketplaceListingItemClient[];
+  collections: A2UINftMarketplaceCollectionItemClient[];
+  isMobile: boolean;
+  busyAction: string | null;
+  onDispatchAction: (action: A2UIActionDescriptor) => void;
+}) {
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!busyAction) {
+      setActiveKey(null);
+    }
+  }, [busyAction]);
+
+  const disabledAll = Boolean(busyAction);
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        maxWidth: 540,
+        borderRadius: 10,
+        background: 'rgba(255, 255, 255, 0.03)',
+        border: '1px solid rgba(255, 255, 255, 0.08)',
+        overflow: 'hidden',
+        color: '#f5f5f5',
+      }}
+    >
+      {/* Section 1: Listed Kiosk NFTs for Sale */}
+      {listings.length > 0 && (
+        <div>
+          <div
+            style={{
+              padding: '7px 12px',
+              fontSize: 10.5,
+              fontWeight: 600,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              color: '#86efac',
+              background: 'rgba(16, 185, 129, 0.06)',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            }}
+          >
+            Listed to Buy ({listings.length})
+          </div>
+          <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+            {listings.map((item, idx) => {
+              const rowKey = `buy:${item.nftId}`;
+              const isRowLoading =
+                activeKey === rowKey && busyAction === 'nft.purchase_listing';
+              const isHovered = hoveredKey === rowKey && !disabledAll;
+              const initialLetter = (item.name || 'N').trim().charAt(0).toUpperCase();
+              const imgSrc = item.imageUrl ? resolveDiceBearDisplayUrl(item.imageUrl) : '';
+              const priceLabel = `${item.priceSui} SUI`;
+              const metaParts = [
+                item.collectionName,
+                item.priceUsd && item.priceUsd > 0 ? `~$${item.priceUsd}` : null,
+                typeof item.royaltyPct === 'number' && item.royaltyPct > 0
+                  ? `${item.royaltyPct}% royalty`
+                  : null,
+              ].filter(Boolean);
+
+              return (
+                <button
+                  key={item.nftId}
+                  type="button"
+                  disabled={disabledAll}
+                  onMouseEnter={() => setHoveredKey(rowKey)}
+                  onMouseLeave={() => setHoveredKey((k) => (k === rowKey ? null : k))}
+                  onClick={() => {
+                    if (disabledAll) return;
+                    setActiveKey(rowKey);
+                    onDispatchAction({
+                      name: 'nft.purchase_listing',
+                      payload: {
+                        nftRef: item.nftId,
+                        nftName: item.name,
+                        priceSui: item.priceSui,
+                      },
+                    });
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: isMobile ? '9px 10px' : '10px 12px',
+                    background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
+                    border: 'none',
+                    borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                    cursor: disabledAll ? 'not-allowed' : 'pointer',
+                    opacity: disabledAll && !isRowLoading ? 0.6 : 1,
+                    textAlign: 'left',
+                    transition: 'background 0.14s ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: 7,
+                        overflow: 'hidden',
+                        background: '#111111',
+                        border: '1px solid rgba(16, 185, 129, 0.25)',
+                        flexShrink: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13,
+                        fontWeight: 500,
+                        color: '#a3a3a3',
+                      }}
+                    >
+                      {imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt=""
+                          loading="lazy"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
+                      ) : (
+                        initialLetter
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 500,
+                          color: '#f5f5f5',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {item.name}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          color: '#737373',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {metaParts.join(' · ')}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      padding: '4px 9px',
+                      borderRadius: 7,
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      border: '1px solid rgba(16, 185, 129, 0.4)',
+                      color: '#6ee7b7',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {isRowLoading ? 'Buying…' : `Buy · ${priceLabel}`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Section 2: Collections Open to Mint (Community & Policy-Gated) */}
+      {collections.length > 0 && (
+        <div
+          style={{
+            borderTop: listings.length > 0 ? '1px solid rgba(255, 255, 255, 0.08)' : 'none',
+          }}
+        >
+          <div
+            style={{
+              padding: '7px 12px',
+              fontSize: 10.5,
+              fontWeight: 600,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              color: '#a3a3a3',
+              background: 'rgba(255, 255, 255, 0.02)',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            }}
+          >
+            Collections Open to Mint ({collections.length})
+          </div>
+          <div style={{ maxHeight: 340, overflowY: 'auto' }}>
+            {collections.map((item, idx) => {
+              const rowKey = `mint:${item.collectionId}`;
+              const isSoldOut = Boolean(item.soldOut) || (item.maxSupply > 0 && item.mintedCount >= item.maxSupply);
+              const isPolicyBlocked =
+                !item.isMine &&
+                item.mintAccess === 'policy_gated' &&
+                item.viewerCanMintNow === false &&
+                item.viewerCanMintWithCode === false;
+              const isUnavailable =
+                isSoldOut ||
+                (!item.isMine && item.mintAccess === 'private') ||
+                (!item.isMine && Boolean(item.mintPaused)) ||
+                (!item.isMine && !item.publicMintOpen && !item.policyGatedOpen) ||
+                isPolicyBlocked;
+              const isRowLoading =
+                activeKey === rowKey && busyAction === 'nft.select_collection';
+              const isHovered = hoveredKey === rowKey && !isUnavailable && !disabledAll;
+              const initialLetter = (item.name || 'C').trim().charAt(0).toUpperCase();
+              const imgSrc = item.imageUrl ? resolveDiceBearDisplayUrl(item.imageUrl) : '';
+              const supplyLabel =
+                item.maxSupply > 0
+                  ? `${item.mintedCount} / ${item.maxSupply}`
+                  : `${item.mintedCount} minted`;
+              const priceLabel = item.isMine
+                ? 'Free (Yours)'
+                : item.mintPriceSui > 0
+                  ? `${item.mintPriceSui} SUI`
+                  : 'Free';
+              const creatorLabel = item.isMine
+                ? 'by You'
+                : item.creatorHandle
+                  ? `by ${item.creatorHandle}`
+                  : null;
+              const metaText = [creatorLabel, priceLabel, supplyLabel].filter(Boolean).join(' · ');
+
+              const accessBadge =
+                item.mintAccess === 'policy_gated'
+                  ? {
+                      label: 'Policy-gated',
+                      bg: 'rgba(139, 92, 246, 0.16)',
+                      border: 'rgba(167, 139, 250, 0.38)',
+                      color: '#ddd6fe',
+                    }
+                  : item.mintAccess === 'private'
+                    ? {
+                        label: 'Private',
+                        bg: 'rgba(148, 163, 184, 0.14)',
+                        border: 'rgba(148, 163, 184, 0.32)',
+                        color: '#cbd5e1',
+                      }
+                    : {
+                        label: 'Community',
+                        bg: 'rgba(16, 185, 129, 0.14)',
+                        border: 'rgba(16, 185, 129, 0.34)',
+                        color: '#6ee7b7',
+                      };
+
+              const ctaLabel = isSoldOut
+                ? 'Sold out'
+                : isPolicyBlocked
+                  ? 'Policy required'
+                  : isUnavailable
+                    ? 'Closed'
+                    : isRowLoading
+                      ? 'Opening…'
+                      : !item.isMine && item.mintAccess === 'policy_gated'
+                        ? item.requiresInviteCode
+                          ? 'Code & Mint'
+                          : 'Verify & Mint'
+                        : 'Mint';
+
+              return (
+                <button
+                  key={item.collectionId}
+                  type="button"
+                  disabled={disabledAll || isUnavailable}
+                  onMouseEnter={() => setHoveredKey(rowKey)}
+                  onMouseLeave={() => setHoveredKey((k) => (k === rowKey ? null : k))}
+                  onClick={() => {
+                    if (disabledAll || isUnavailable) return;
+                    setActiveKey(rowKey);
+                    onDispatchAction({
+                      name: 'nft.select_collection',
+                      payload: {
+                        collectionRef: item.collectionId,
+                        collectionName: item.name,
+                      },
+                    });
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: isMobile ? '9px 10px' : '10px 12px',
+                    background: isHovered ? 'rgba(255, 255, 255, 0.04)' : 'transparent',
+                    border: 'none',
+                    borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : 'none',
+                    cursor: disabledAll || isUnavailable ? 'not-allowed' : 'pointer',
+                    opacity: isUnavailable ? 0.58 : disabledAll && !isRowLoading ? 0.6 : 1,
+                    textAlign: 'left',
+                    transition: 'background 0.14s ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: 7,
+                        overflow: 'hidden',
+                        background: '#111111',
+                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                        flexShrink: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 13,
+                        fontWeight: 500,
+                        color: '#a3a3a3',
+                      }}
+                    >
+                      {imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt=""
+                          loading="lazy"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
+                      ) : (
+                        initialLetter
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 500,
+                            color: '#f5f5f5',
+                            letterSpacing: '-0.01em',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.name}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 600,
+                            padding: '1px 6px',
+                            borderRadius: 999,
+                            background: accessBadge.bg,
+                            border: `1px solid ${accessBadge.border}`,
+                            color: accessBadge.color,
+                          }}
+                        >
+                          {accessBadge.label}
+                        </span>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          color: '#737373',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {metaText}
+                      </span>
+                      {item.mintAccess === 'policy_gated' &&
+                        Array.isArray(item.requirements) &&
+                        item.requirements.length > 0 && (
+                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 1 }}>
+                            {item.requirements.slice(0, 3).map((req, rIdx) => (
+                              <span
+                                key={rIdx}
+                                style={{
+                                  fontSize: 9.5,
+                                  padding: '1px 5px',
+                                  borderRadius: 5,
+                                  background: 'rgba(139, 92, 246, 0.1)',
+                                  border: '1px solid rgba(167, 139, 250, 0.25)',
+                                  color: '#c4b5fd',
+                                }}
+                              >
+                                {req}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      {isPolicyBlocked && item.viewerBlockedReason && (
+                        <span style={{ fontSize: 10.5, color: '#fca5a5' }}>
+                          {item.viewerBlockedReason}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 12,
+                      fontWeight: 500,
+                      color: isUnavailable
+                        ? '#525252'
+                        : isRowLoading || isHovered
+                          ? '#f5f5f5'
+                          : '#a3a3a3',
+                      flexShrink: 0,
+                      transition: 'color 0.14s ease',
+                    }}
+                  >
+                    {ctaLabel}
+                    {!isUnavailable && !isRowLoading && (
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M9 18l6-6-6-6" />
+                      </svg>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {listings.length === 0 && collections.length === 0 && (
+        <div style={{ padding: '14px 12px', fontSize: 12, color: '#737373' }}>
+          No open collections or listed NFTs on the platform yet.
+        </div>
+      )}
+
+      {/* Footer: Create New Collection */}
+      <button
+        type="button"
+        disabled={disabledAll}
+        onMouseEnter={() => setHoveredKey('__new__')}
+        onMouseLeave={() => setHoveredKey((k) => (k === '__new__' ? null : k))}
+        onClick={() => {
+          if (disabledAll) return;
+          setActiveKey('__new__');
+          onDispatchAction({
+            name: 'nft.open_launch_studio',
+            payload: {},
+          });
+        }}
+        style={{
+          width: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: isMobile ? '9px 10px' : '10px 12px',
+          background:
+            hoveredKey === '__new__' && !disabledAll
+              ? 'rgba(255, 255, 255, 0.04)'
+              : 'rgba(255, 255, 255, 0.015)',
+          border: 'none',
+          borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+          cursor: disabledAll ? 'not-allowed' : 'pointer',
+          opacity:
+            disabledAll && !(activeKey === '__new__' && busyAction === 'nft.open_launch_studio')
+              ? 0.6
+              : 1,
+          textAlign: 'left',
+          transition: 'background 0.14s ease',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 7,
+              background: 'rgba(255, 255, 255, 0.02)',
+              border: '1px dashed rgba(255, 255, 255, 0.16)',
+              flexShrink: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: hoveredKey === '__new__' ? '#f5f5f5' : '#a3a3a3',
+            }}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: '#f5f5f5' }}>
+              Launch your own collection
+            </span>
+            <span style={{ fontSize: 11.5, color: '#737373' }}>
+              Deploy a Community, Private, or Policy-Gated NFT collection
+            </span>
+          </div>
+        </div>
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            fontSize: 12,
+            fontWeight: 500,
+            color: hoveredKey === '__new__' ? '#f5f5f5' : '#a3a3a3',
+            flexShrink: 0,
+          }}
+        >
+          {activeKey === '__new__' && busyAction === 'nft.open_launch_studio' ? 'Opening…' : 'Create'}
         </span>
       </button>
     </div>

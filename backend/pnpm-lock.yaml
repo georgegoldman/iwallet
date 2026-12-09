@@ -8,6 +8,12 @@ importers:
 
   .:
     dependencies:
+      '@bluefin-exchange/bluefin7k-aggregator-sdk':
+        specifier: ^7.7.0
+        version: 7.7.0(@mysten/sui@2.36.0(typescript@6.0.3))(@pythnetwork/pyth-sui-js@4.0.0(@mysten/sui@2.36.0(typescript@6.0.3))(axios@1.21.1(debug@4.4.3)))
+      '@cetusprotocol/aggregator-sdk':
+        specifier: ^1.7.7
+        version: 1.7.7(axios@1.21.1(debug@4.4.3))(typescript@6.0.3)
       '@google/genai':
         specifier: ^3.6.0
         version: 3.6.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))
@@ -53,6 +59,9 @@ importers:
       '@supabase/supabase-js':
         specifier: ^2.119.0
         version: 2.119.0
+      aftermath-ts-sdk:
+        specifier: ^6.7.0
+        version: 6.7.0(@mysten/sui@2.36.0(typescript@6.0.3))
       circomlibjs:
         specifier: ^0.1.7
         version: 0.1.7
@@ -152,8 +161,19 @@ packages:
     resolution: {integrity: sha512-XACkbAmAhBGDfxr8Uny2k0ErDwLpauseccNWdIFs4fiisGTqiCByzkH60/4xTmbV3FTj8bQ6cXYIhhaqe0MK1g==}
     engines: {node: ^22.22.3 || ^24.15.0 || >=26.0.0, npm: ^6.11.0 || ^7.5.6 || >=8.0.0, yarn: '>= 1.13.0'}
 
+  '@bluefin-exchange/bluefin7k-aggregator-sdk@7.7.0':
+    resolution: {integrity: sha512-9/Caqr3eEXnft7v7hc4MJ75eEn0k5qf2AEKiaAsQLgbgXptitt4fDlcBQvlDS1yaXvKarPmdwm0mv2SSnxTCYA==}
+    engines: {node: '>=24'}
+    peerDependencies:
+      '@mysten/sui': ^2.31.3
+      '@pythnetwork/pyth-sui-js': ^4.0.0
+
   '@borewit/text-codec@0.2.3':
     resolution: {integrity: sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw==}
+
+  '@cetusprotocol/aggregator-sdk@1.7.7':
+    resolution: {integrity: sha512-HkOlJx4vZfu/z4A+s+KB6NCON+m9NNTRVDzBVQRCxYg7Hw618bQdNOyt7pba0xh0vZx80PfYrsEBYAAlovIlLg==}
+    engines: {node: '>=22'}
 
   '@colors/colors@1.5.0':
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
@@ -662,6 +682,10 @@ packages:
     peerDependencies:
       '@mysten/sui': ^2.39.1
 
+  '@mysten/sui@2.31.2':
+    resolution: {integrity: sha512-AarMaFrTlRUZyhHNRh/hrAIaxgrYXupbXypJq0TbGmgouJspwzg+fsk0aH4/67kkCeUC23idueQ2lc7BMyTlMg==}
+    engines: {node: '>=22'}
+
   '@mysten/sui@2.36.0':
     resolution: {integrity: sha512-caOeKw7Cml0ligqLv7977keIq7EZJQuAbHjL5lCeUP71l5hKZT20xKRgXNAQb8mIHsVXq8YscbXvhqJdyo9ebQ==}
     engines: {node: '>=22'}
@@ -942,6 +966,16 @@ packages:
 
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
+
+  '@pythnetwork/hermes-client@3.1.0':
+    resolution: {integrity: sha512-KEILjOCtnq/CRfnmDSnNS3egBuSupDglAE/dIDy8Y9S+zMm69lFQJUP87fuymWdpkI0JKmGHWtVX6R9edEGNtA==}
+    engines: {node: ^24.0.0}
+
+  '@pythnetwork/pyth-sui-js@4.0.0':
+    resolution: {integrity: sha512-O/RX3X6NmgJCJGMN4zCaxdqhqcyWCSuqV+3Wnzr50cxa2d2eyNkyuLgMEjqSQ5TJuY8XobX9OPuXQwbwNl/NnQ==}
+    engines: {node: ^24.0.0}
+    peerDependencies:
+      '@mysten/sui': ^2.7.0
 
   '@scure/base@2.4.0':
     resolution: {integrity: sha512-thZ1TuJwFwBblOhgsjDKvvGirBxNp+wSvY/DR6tJBJOTDhdAAcHJ8Vbr2eFnqaxeca4+t0i9KBf+uHYGWwZORg==}
@@ -1234,6 +1268,12 @@ packages:
     resolution: {integrity: sha512-y5ArHvQ7BVule/+L9yE2nYMhceiJhgsqo58lOfnisQ7bg+Kjfmkgr7JBuVFiTkl+ErdShpp829QstZQyLugl8g==}
     engines: {node: '>=20'}
 
+  '@zodios/core@10.9.6':
+    resolution: {integrity: sha512-aH4rOdb3AcezN7ws8vDgBfGboZMk2JGGzEq/DtW65MhnRxyTGRuLJRWVQ/2KxDgWvV2F5oTkAS+5pnjKbl0n+A==}
+    peerDependencies:
+      axios: ^0.x || ^1.0.0
+      zod: ^3.x
+
   abbrev@1.1.1:
     resolution: {integrity: sha512-nne9/IiQ/hzIhY6pdDnbBtz7DjPTKrY00P/zvPSm5pOFkl6xuGrGnXn/VtTNNfNtAfZ9/1RtehkszU9qcTii0Q==}
 
@@ -1243,6 +1283,11 @@ packages:
 
   aes-js@3.0.0:
     resolution: {integrity: sha512-H7wUZRn8WpTq9jocdxQ2c8x2sKo9ZVmzfRE13GiNJXfp7NcKYEdvl3vspKjXox6RIG2VtaRe4JFvxG4rqp2Zuw==}
+
+  aftermath-ts-sdk@6.7.0:
+    resolution: {integrity: sha512-hyjF+3OUk6Z7NR0Z3qDzFG0/PC3NOtMu6wn5W/c3NkJY9eCffl6/56J2ZH1lq6OWWUgb7r9SOtgtWMN2efohOA==}
+    peerDependencies:
+      '@mysten/sui': '>=2.0.0 <3.0.0'
 
   agent-base@6.0.2:
     resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
@@ -1354,6 +1399,9 @@ packages:
   bindings@1.5.0:
     resolution: {integrity: sha512-p2q/t/mhvuOj/UeLlV6566GD/guowlr0hHxClI0W9m7MWYkL1F0hLo+0Aexs9HSPCtR1SXQ0TD3MMKrXZajbiQ==}
 
+  bip39@3.1.2:
+    resolution: {integrity: sha512-inxKLEH+Weos8f5rBYNKuOrpOIcNWtKnrLur9x72s4Cb8w4Mm0jJktUPkev7+1pQuivxFqkiut9+AcrwunLHxA==}
+
   bl@4.1.0:
     resolution: {integrity: sha512-1W07cM9gS6DcLperZfFSj+bWLtaPGSOHWhPiGzXmvVJbRLdG82sH/Kn8EtW1VqWVA54AKf2h5k5BbnIbwF3h6w==}
 
@@ -1398,6 +1446,9 @@ packages:
 
   buffer@5.7.1:
     resolution: {integrity: sha512-EHcyIPBQ4BSGlvjB16k5KgAJ27CIsHY/2JBmCRReo48y9rQ3MaUzWX3KVlBa4U7MyX02HdVj0K7C3WaB3ju7FQ==}
+
+  buffer@6.0.3:
+    resolution: {integrity: sha512-FTiCpNxtwiZZHEZbcbTIcZjERVICn9yq/pDFkTl95/AxzD1naBctN7YO68riM/gLSDY7sdrMby8hofADYuuqOA==}
 
   busboy@1.6.0:
     resolution: {integrity: sha512-8SFQbg/0hQ9xy3UNTB0YEnsNBbWfhf7RtnzpL7TkBiTBRfrQ9Fxcnz7VJsleJpyp6rVLvXiuORqjlHi5q+PYuA==}
@@ -1549,6 +1600,9 @@ packages:
     resolution: {integrity: sha512-0R9ikRb668HB7QDxT1vkpuUBtqc53YyAwMwGeUFKRojY/NWKvdZ+9UYtRfGmhqNbRkTSVpMbmyhXipFFv2cb/A==}
     engines: {node: '>= 12'}
 
+  date-fns@4.4.0:
+    resolution: {integrity: sha512-+1UMbeh68lH1SegH83CGWwpb6OHHbpSgr3+s5Eww5M4CAgswBpoWS0AjTOfEJ33HiYKz1hdj/KTFprzXHmq/6w==}
+
   debug@4.4.3:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
     engines: {node: '>=6.0'}
@@ -1584,6 +1638,10 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  dotenv@16.6.1:
+    resolution: {integrity: sha512-uBq4egWHTcTt33a72vpSG0z3HnPuIl6NqYcTrKEg2azoEyl2hpW0zqlxysq2pK9HlDIHyHyakeYaYnSAwd8bow==}
+    engines: {node: '>=12'}
 
   dotenv@18.0.8:
     resolution: {integrity: sha512-2KDeoFoK/zRtcnbunCDlLG5VWVMcyqeQc6iK65o231nfNAcuGrKoqUQfJFUtBI+QlShk5HKIHxwebBtUl3rEfA==}
@@ -2920,6 +2978,10 @@ packages:
   util-deprecate@1.0.2:
     resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
 
+  uuid@13.0.2:
+    resolution: {integrity: sha512-vzi9uRZ926x4XV73S/4qQaTwPXM2JBj6/6lI/byHH1jOpCzb0zDbfytgA9LcN/hzb2l7WQSQnxITOVx5un/wGw==}
+    hasBin: true
+
   valibot@1.5.0:
     resolution: {integrity: sha512-nil6AkP2TChWL43Z5uJ6GTxX01CUA+g8LWUM+N/rB9NBbkUMaUsi9PUNzlUPgoKASgmx9f7eGOYpJ04/fSa6FQ==}
     peerDependencies:
@@ -3012,6 +3074,9 @@ packages:
     peerDependencies:
       zod: ^3.25.28 || ^4
 
+  zod@3.25.76:
+    resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
+
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
@@ -3057,7 +3122,27 @@ snapshots:
     transitivePeerDependencies:
       - chokidar
 
+  '@bluefin-exchange/bluefin7k-aggregator-sdk@7.7.0(@mysten/sui@2.36.0(typescript@6.0.3))(@pythnetwork/pyth-sui-js@4.0.0(@mysten/sui@2.36.0(typescript@6.0.3))(axios@1.21.1(debug@4.4.3)))':
+    dependencies:
+      '@mysten/sui': 2.36.0(typescript@6.0.3)
+      '@pythnetwork/pyth-sui-js': 4.0.0(@mysten/sui@2.36.0(typescript@6.0.3))(axios@1.21.1(debug@4.4.3))
+      uuid: 13.0.2
+
   '@borewit/text-codec@0.2.3': {}
+
+  '@cetusprotocol/aggregator-sdk@1.7.7(axios@1.21.1(debug@4.4.3))(typescript@6.0.3)':
+    dependencies:
+      '@mysten/sui': 2.31.2(typescript@6.0.3)
+      '@pythnetwork/hermes-client': 3.1.0(axios@1.21.1(debug@4.4.3))
+      bip39: 3.1.2
+      dotenv: 16.6.1
+      json-bigint: 1.0.0
+      node-fetch: 3.3.2
+    transitivePeerDependencies:
+      - '@gql.tada/svelte-support'
+      - '@gql.tada/vue-support'
+      - axios
+      - typescript
 
   '@colors/colors@1.5.0':
     optional: true
@@ -3654,6 +3739,28 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
 
+  '@mysten/sui@2.31.2(typescript@6.0.3)':
+    dependencies:
+      '@graphql-typed-document-node/core': 3.2.0(graphql@17.0.2)
+      '@mysten/bcs': 2.1.4
+      '@mysten/utils': 0.4.2
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      '@protobuf-ts/grpcweb-transport': 2.11.1
+      '@protobuf-ts/runtime': 2.11.1
+      '@protobuf-ts/runtime-rpc': 2.11.1
+      '@scure/base': 2.4.0
+      '@scure/bip32': 2.4.0
+      '@scure/bip39': 2.4.0
+      gql.tada: 1.11.4(graphql@17.0.2)(typescript@6.0.3)
+      graphql: 17.0.2
+      poseidon-lite: 0.3.0
+      valibot: 1.5.0(typescript@6.0.3)
+    transitivePeerDependencies:
+      - '@gql.tada/svelte-support'
+      - '@gql.tada/vue-support'
+      - typescript
+
   '@mysten/sui@2.36.0(typescript@6.0.3)':
     dependencies:
       '@graphql-typed-document-node/core': 3.2.0(graphql@17.0.2)
@@ -3909,6 +4016,22 @@ snapshots:
   '@protobufjs/pool@1.1.0': {}
 
   '@protobufjs/utf8@1.1.2': {}
+
+  '@pythnetwork/hermes-client@3.1.0(axios@1.21.1(debug@4.4.3))':
+    dependencies:
+      '@zodios/core': 10.9.6(axios@1.21.1(debug@4.4.3))(zod@3.25.76)
+      eventsource: 3.0.7
+      zod: 3.25.76
+    transitivePeerDependencies:
+      - axios
+
+  '@pythnetwork/pyth-sui-js@4.0.0(@mysten/sui@2.36.0(typescript@6.0.3))(axios@1.21.1(debug@4.4.3))':
+    dependencies:
+      '@mysten/sui': 2.36.0(typescript@6.0.3)
+      '@pythnetwork/hermes-client': 3.1.0(axios@1.21.1(debug@4.4.3))
+      buffer: 6.0.3
+    transitivePeerDependencies:
+      - axios
 
   '@scure/base@2.4.0': {}
 
@@ -4235,6 +4358,11 @@ snapshots:
     dependencies:
       system-architecture: 1.0.0
 
+  '@zodios/core@10.9.6(axios@1.21.1(debug@4.4.3))(zod@3.25.76)':
+    dependencies:
+      axios: 1.21.1(debug@4.4.3)
+      zod: 3.25.76
+
   abbrev@1.1.1:
     optional: true
 
@@ -4244,6 +4372,11 @@ snapshots:
       negotiator: 1.1.0
 
   aes-js@3.0.0: {}
+
+  aftermath-ts-sdk@6.7.0(@mysten/sui@2.36.0(typescript@6.0.3)):
+    dependencies:
+      '@mysten/sui': 2.36.0(typescript@6.0.3)
+      date-fns: 4.4.0
 
   agent-base@6.0.2:
     dependencies:
@@ -4350,6 +4483,10 @@ snapshots:
     dependencies:
       file-uri-to-path: 1.0.0
 
+  bip39@3.1.2:
+    dependencies:
+      '@noble/hashes': 1.8.0
+
   bl@4.1.0:
     dependencies:
       buffer: 5.7.1
@@ -4415,6 +4552,11 @@ snapshots:
   buffer-equal-constant-time@1.0.1: {}
 
   buffer@5.7.1:
+    dependencies:
+      base64-js: 1.5.1
+      ieee754: 1.2.1
+
+  buffer@6.0.3:
     dependencies:
       base64-js: 1.5.1
       ieee754: 1.2.1
@@ -4570,6 +4712,8 @@ snapshots:
 
   data-uri-to-buffer@4.0.1: {}
 
+  date-fns@4.4.0: {}
+
   debug@4.4.3:
     dependencies:
       ms: 2.1.3
@@ -4592,6 +4736,8 @@ snapshots:
   depd@2.0.0: {}
 
   detect-libc@2.1.2: {}
+
+  dotenv@16.6.1: {}
 
   dotenv@18.0.8: {}
 
@@ -6095,6 +6241,8 @@ snapshots:
 
   util-deprecate@1.0.2: {}
 
+  uuid@13.0.2: {}
+
   valibot@1.5.0(typescript@6.0.3):
     optionalDependencies:
       typescript: 6.0.3
@@ -6147,5 +6295,7 @@ snapshots:
   zod-to-json-schema@3.25.2(zod@4.6.7):
     dependencies:
       zod: 4.6.7
+
+  zod@3.25.76: {}
 
   zod@4.6.7: {}

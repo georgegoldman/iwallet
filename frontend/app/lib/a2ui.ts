@@ -31,7 +31,44 @@ export interface A2UINftCollectionChoiceItemClient {
   mintedCount: number;
   maxSupply: number;
   mintPaused?: boolean;
+  mintAccess?: 'community' | 'private' | 'policy_gated';
   templateKind?: string;
+}
+
+export interface A2UINftMarketplaceListingItemClient {
+  nftId: string;
+  name: string;
+  collectionName: string;
+  collectionSymbol?: string;
+  imageUrl?: string;
+  priceSui: number;
+  priceUsd?: number;
+  royaltyPct?: number;
+  templateKind?: string;
+}
+
+export interface A2UINftMarketplaceCollectionItemClient {
+  collectionId: string;
+  name: string;
+  symbol?: string;
+  imageUrl?: string;
+  creatorHandle?: string;
+  isMine?: boolean;
+  templateKind?: string;
+  mintAccess: 'community' | 'private' | 'policy_gated';
+  publicMintOpen: boolean;
+  policyGatedOpen: boolean;
+  soldOut?: boolean;
+  mintPaused?: boolean;
+  mintPriceSui: number;
+  mintedCount: number;
+  maxSupply: number;
+  requiresInviteCode?: boolean;
+  requirements?: string[];
+  policySummary?: string;
+  viewerCanMintNow?: boolean;
+  viewerCanMintWithCode?: boolean;
+  viewerBlockedReason?: string;
 }
 
 export interface A2UISurfaceEnvelopeClient {

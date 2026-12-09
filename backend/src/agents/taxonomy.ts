@@ -46,19 +46,19 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'get_agent_wallet_assets',
     owner: 'wallet',
-    grantedTo: ['payroll', 'deepbook', 'perps', 'yield', 'prediction', 'nft'],
+    grantedTo: ['payroll', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'yield', 'prediction', 'nft'],
     reason: 'read-only vault balance check before bulk payouts, DeFi trades, perps margin, LP/yield deposits, prediction bets, or Kiosk purchases',
   },
   {
     tool: 'resolve_token_metadata',
     owner: 'wallet',
-    grantedTo: ['payroll', 'deepbook', 'yield', 'prediction'],
+    grantedTo: ['payroll', 'deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'yield', 'prediction'],
     reason: 'resolves arbitrary Sui Coin<T> tickers and Move type tags before composing bulk payouts, spot, yield, or prediction PTBs',
   },
   {
     tool: 'get_sui_price',
     owner: 'market',
-    grantedTo: ['deepbook', 'perps', 'prediction'],
+    grantedTo: ['deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'prediction'],
     reason: 'USD quote context while evaluating spot prices, perp notional/margin, or prediction stakes',
   },
 ];
@@ -113,8 +113,9 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     kind: 'venue',
     name: 'Spot & CLOB DEX Worker',
     summary:
-      'Unified Spot Aggregator & DeepBook V3 CLOB worker: races quotes across Cetus Aggregator, Aftermath, FlowX, and DeepBook V3, executes atomic swaps, and manages CLOB limit orders & BalanceManager.',
-    specialization: 'Spot aggregator swaps (Cetus/Aftermath/FlowX/DeepBook) and DeepBook V3 CLOB',
+      'Unified Spot Aggregator & DeepBook V3 CLOB worker: races quotes across Cetus Aggregator, Aftermath Router, 7K Meta-Aggregator, Bluefin Spot CLMM, and DeepBook V3 — with automatic blended split routing and long-tail Coin<T> discovery — executes atomic ZK swaps, and manages CLOB limit orders & BalanceManager.',
+    specialization:
+      'Everyday market swaps, long-tail tokens, and best blended spot execution (Cetus / Aftermath / 7K / Bluefin / DeepBook V3)',
     capabilities: [
       'spot_quote',
       'spot_swap',
@@ -128,6 +129,42 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'deepbook_cancel_orders',
       'deepbook_withdraw_manager',
     ],
+  },
+  cetus: {
+    id: 'cetus',
+    kind: 'venue',
+    name: 'Cetus Swap Agent',
+    summary:
+      'Dedicated Sui DEX venue specialist for Cetus Aggregator V3 (Cetus CLMM/DLMM + Cetus-aggregated pools). Handles quotes and atomic ZK-verified swaps for everyday market pairs and long-tail Sui tokens; raced automatically by Wallet Agent unless explicitly requested.',
+    specialization: 'Cetus Aggregator V3 spot quotes, long-tail tokens, and atomic swaps',
+    capabilities: ['cetus_quote', 'cetus_swap'],
+  },
+  aftermath: {
+    id: 'aftermath',
+    kind: 'venue',
+    name: 'Aftermath Swap Agent',
+    summary:
+      'Dedicated Sui DEX venue specialist for Aftermath Smart Router (Aftermath AMM + multi-hop Sui DEX routing). Handles quotes and atomic ZK-verified swaps for everyday market pairs and long-tail Sui tokens; raced automatically by Wallet Agent unless explicitly requested.',
+    specialization: 'Aftermath Smart Router spot quotes, long-tail tokens, and atomic swaps',
+    capabilities: ['aftermath_quote', 'aftermath_swap'],
+  },
+  sevenk: {
+    id: 'sevenk',
+    kind: 'venue',
+    name: '7K Aggregator Agent',
+    summary:
+      'Dedicated Sui DEX venue specialist for 7K Meta-Aggregator across Sui liquidity venues. Handles quotes and atomic ZK-verified swaps for everyday market pairs and long-tail Sui tokens; raced automatically by Wallet Agent unless explicitly requested.',
+    specialization: '7K Meta-Aggregator spot quotes, long-tail tokens, and atomic swaps',
+    capabilities: ['sevenk_quote', 'sevenk_swap'],
+  },
+  bluefin: {
+    id: 'bluefin',
+    kind: 'venue',
+    name: 'Bluefin Spot Agent',
+    summary:
+      'Dedicated Sui DEX venue specialist for Bluefin Spot CLMM liquidity pools. Handles tight-spread quotes and atomic ZK-verified swaps on Bluefin Spot; raced automatically by Wallet Agent unless explicitly requested.',
+    specialization: 'Bluefin Spot CLMM quotes, tight-spread swaps, and atomic execution',
+    capabilities: ['bluefin_quote', 'bluefin_swap'],
   },
   perps: {
     id: 'perps',
@@ -333,9 +370,69 @@ function isLaunchpadCurveToken(raw: string, knownCurveSymbols?: ReadonlySet<stri
   return false;
 }
 
+const KNOWN_SUI_SPOT_AGGREGATOR_SYMBOLS = new Set([
+  'SUI',
+  'USDC',
+  'USDC.E',
+  'USDT',
+  'DEEP',
+  'WAL',
+  'BTC',
+  'WBTC',
+  'XBTC',
+  'CETUS',
+  'BLUE',
+  'NAVX',
+  'NAVI',
+  'SCA',
+  'NS',
+  'SUINS',
+  'BUCK',
+  'SEND',
+  'AFSUI',
+  'HASUI',
+  'VSUI',
+  'SSUI',
+  'TURBOS',
+  'FLOWX',
+  'LOFI',
+  'HIPPO',
+  'SUDENG',
+  'BLUB',
+]);
+
+function isDeepBookOnlyTestnetAlias(raw: string): boolean {
+  const upper = String(raw || '').trim().toUpperCase();
+  return upper === 'DBUSDC' || upper === 'DBUSDT' || upper === 'DBTC';
+}
+
+function supportsSpotAggregatorPair(pair: SwapPair): boolean {
+  const from = String(pair.from || '').trim();
+  const to = String(pair.to || '').trim();
+  if (!from || !to) return false;
+  if (from.startsWith('$') || to.startsWith('$')) return false;
+  const fromUpper = from.toUpperCase();
+  const toUpper = to.toUpperCase();
+  if (fromUpper === toUpper) return false;
+  if (isDeepBookOnlyTestnetAlias(fromUpper) || isDeepBookOnlyTestnetAlias(toUpper)) {
+    return false;
+  }
+  if (
+    pair.knownCurveSymbols &&
+    (pair.knownCurveSymbols.has(fromUpper) || pair.knownCurveSymbols.has(toUpper))
+  ) {
+    return false;
+  }
+  const isKnown = (s: string) =>
+    /^0x[0-9a-fA-F]{1,64}::[A-Za-z_][A-Za-z0-9_]*::[A-Za-z_][A-Za-z0-9_]*$/.test(s) ||
+    KNOWN_SUI_SPOT_AGGREGATOR_SYMBOLS.has(s.toUpperCase());
+  return isKnown(from) && isKnown(to);
+}
+
 /**
  * Static venue descriptors registered in Phase 0.
- * Adding a new DEX (e.g. Cetus) appends one descriptor here (plus its tool definitions).
+ * Each DEX venue (DeepBook, Cetus, Aftermath, 7K, Bluefin, Launchpad) is a first-class registered
+ * specialist agent raced in parallel by `WalletRoutePlanner` unless the user exclusively requests one.
  */
 export const VENUES: readonly VenueDescriptor[] = [
   {
@@ -346,7 +443,6 @@ export const VENUES: readonly VenueDescriptor[] = [
       const from = String(pair.from || '').trim();
       const to = String(pair.to || '').trim();
       if (!from || !to) return false;
-      // Explicit $TOKEN prefix targets launchpad bonding curves, not DeepBook pools.
       if (from.startsWith('$') || to.startsWith('$')) return false;
       try {
         resolveDeepBookSwapRoute({ fromAsset: from, toAsset: to });
@@ -355,6 +451,30 @@ export const VENUES: readonly VenueDescriptor[] = [
         return false;
       }
     },
+  },
+  {
+    id: 'cetus',
+    kind: 'venue',
+    label: 'Cetus Swap Agent',
+    supports: supportsSpotAggregatorPair,
+  },
+  {
+    id: 'aftermath',
+    kind: 'venue',
+    label: 'Aftermath Swap Agent',
+    supports: supportsSpotAggregatorPair,
+  },
+  {
+    id: 'sevenk',
+    kind: 'venue',
+    label: '7K Aggregator Agent',
+    supports: supportsSpotAggregatorPair,
+  },
+  {
+    id: 'bluefin',
+    kind: 'venue',
+    label: 'Bluefin Spot Agent',
+    supports: supportsSpotAggregatorPair,
   },
   {
     id: 'launchpad',
@@ -737,7 +857,13 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...pick('identity', ['find_platform_names']),
     ],
     history: pick('wallet', ['get_iwallet_onchain_history']),
-    deepbook_trade: [...canonical('deepbook')],
+    deepbook_trade: [
+      ...canonical('deepbook'),
+      ...canonical('cetus'),
+      ...canonical('aftermath'),
+      ...canonical('sevenk'),
+      ...canonical('bluefin'),
+    ],
     launchpad_curve: [...canonical('launchpad')],
     nft: [...canonical('nft')],
     memory_persona: [

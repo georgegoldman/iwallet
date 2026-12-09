@@ -26,6 +26,17 @@ export interface RouteFailureRecord {
   retryable: boolean;
 }
 
+export interface BlendedRouteProposal {
+  /** Participating venue AgentIds combined into 1 atomic PTB (e.g. ['cetus', 'bluefin']). */
+  participatingVenues: AgentId[];
+  /** Combined net output quote across the blended split legs. */
+  quote: VenueQuote;
+  /** Expected basis points gained over the best single venue. */
+  improvementBps: number;
+  /** Executes the single atomic multi-venue blended PTB. */
+  execute: (signal?: AbortSignal) => Promise<VenueSwapResult>;
+}
+
 export interface RouteDecision {
   status: 'executed' | 'blocked' | 'no_route' | 'failed';
   fromAsset: string;
@@ -33,6 +44,10 @@ export interface RouteDecision {
   amount: number;
   /** True when only one candidate existed and we skipped parallel comparison quoting. */
   singleCandidateFastPath: boolean;
+  /** True when execution used an atomic cross-venue blended split across multiple venue agents. */
+  blendedExecution?: boolean;
+  /** Participating venue AgentIds when `blendedExecution` is true. */
+  blendedVenues?: AgentId[];
   candidates: RouteCandidateScore[];
   skippedVenues: Array<{ venueId: AgentId; reason: string }>;
   attempts: RouteFailureRecord[];
@@ -76,6 +91,15 @@ export interface RoutePlannerOptions {
   riskGuard?: (input: RouteRiskGuardInput) => Promise<RouteRiskGuardDecision> | RouteRiskGuardDecision;
   /** Allowlist of bridge assets for future atomic multi-hop routing. */
   allowedBridgeAssets?: ReadonlySet<string>;
+  /**
+   * Optional cross-venue blended split evaluator called ONLY when the user did NOT lock an
+   * exclusive `preferredVenue` and >=2 venues returned executable quotes.
+   */
+  evaluateBlendedRoute?: (
+    req: SwapRequest,
+    ranked: readonly RouteCandidateScore[],
+    signal?: AbortSignal
+  ) => Promise<BlendedRouteProposal | null>;
 }
 
 interface VenueHealthState {
@@ -280,6 +304,7 @@ export class WalletRoutePlanner {
   private readonly now: () => number;
   private readonly riskGuard?: RoutePlannerOptions['riskGuard'];
   private readonly allowedBridgeAssets: ReadonlySet<string>;
+  private readonly evaluateBlendedRoute?: RoutePlannerOptions['evaluateBlendedRoute'];
 
   constructor(venues: readonly VenueDescriptor[], opts: RoutePlannerOptions = {}) {
     this.venues = venues;
@@ -288,6 +313,7 @@ export class WalletRoutePlanner {
     this.now = opts.now ?? (() => Date.now());
     this.riskGuard = opts.riskGuard;
     this.allowedBridgeAssets = opts.allowedBridgeAssets ?? ALLOWED_BRIDGE_ASSETS;
+    this.evaluateBlendedRoute = opts.evaluateBlendedRoute;
     this.health = new VenueHealthTracker({
       failureThreshold: opts.circuitFailureThreshold,
       cooldownMs: opts.circuitCooldownMs,
@@ -623,6 +649,16 @@ export class WalletRoutePlanner {
 
     const ranked = this.sortCandidates(scored);
     if (ranked.length === 0) {
+      const hasMainnetOnlySkip = skippedVenues.some((s) => /mainnet-only|not executable on active testnet/i.test(s.reason));
+      const deepBookDry = skippedVenues.some(
+        (s) => s.venueId === 'deepbook' && /zero_liquidity|no fillable|no resting/i.test(s.reason)
+      );
+      const summary =
+        hasMainnetOnlySkip && deepBookDry
+          ? `DeepBook V3 Testnet currently has no fillable liquidity for ${req.amount} ${req.fromAsset} to ${req.toAsset}, and Cetus, Aftermath, 7K, and Bluefin execute on Sui Mainnet (you're on Testnet). You can ask for a live Mainnet quote, try a liquid Testnet pair like SUI to DEEP, or switch to Mainnet.`
+          : hasMainnetOnlySkip
+            ? `Cetus, Aftermath, 7K, and Bluefin Spot execute on Sui Mainnet, and no Testnet pool has fillable liquidity for ${req.amount} ${req.fromAsset} to ${req.toAsset}. You can still request a live Mainnet quote or swap liquid Testnet pairs like SUI to DEEP.`
+            : `No venue returned an executable quote for ${req.amount} ${req.fromAsset} to ${req.toAsset}.`;
       return {
         status: 'no_route',
         fromAsset: req.fromAsset,
@@ -632,7 +668,7 @@ export class WalletRoutePlanner {
         candidates: [],
         skippedVenues,
         attempts,
-        summary: `No venue returned an executable quote for ${req.amount} ${req.fromAsset} to ${req.toAsset}.`,
+        summary,
         decidedAt,
       };
     }
@@ -665,6 +701,97 @@ export class WalletRoutePlanner {
     }
 
     await runCancelWindowIfNeeded();
+
+    // 5b. Cross-venue blended split execution (ONLY when user did NOT lock an exclusive preferredVenue
+    // and >= 2 venues returned executable quotes). If splitting across multiple venue agents beats
+    // the top single venue, execute it atomically in 1 PTB (falling back to top single venue on retryable error).
+    if (!req.preferredVenue && this.evaluateBlendedRoute && ranked.length >= 2) {
+      let proposal: BlendedRouteProposal | null = null;
+      try {
+        proposal = await withTimeout(
+          this.evaluateBlendedRoute(req, ranked, signal),
+          Math.max(this.quoteTimeoutMs, 3500),
+          signal
+        );
+      } catch {
+        proposal = null;
+      }
+
+      const meetsMin =
+        proposal &&
+        (typeof req.minReceived !== 'number' || proposal.quote.outAmount >= req.minReceived);
+      if (
+        proposal &&
+        meetsMin &&
+        proposal.quote.outAmount > topCandidate.quote.outAmount &&
+        proposal.participatingVenues.length >= 2
+      ) {
+        emitProgress?.({
+          stageId: 'route_execute_blended',
+          status: 'running',
+          label: `I'm executing a blended split swap for ${req.amount} ${req.fromAsset} to ${req.toAsset} across ${proposal.participatingVenues.join(' + ')}.`,
+        });
+        const blendedExec = await proposal.execute(signal);
+        if (blendedExec.ok) {
+          emitProgress?.({
+            stageId: 'route_execute_blended',
+            status: 'done',
+            label: `Blended swap prepared across ${proposal.participatingVenues.join(' + ')}`,
+          });
+          for (const vid of proposal.participatingVenues) {
+            this.health.recordSuccess(vid);
+          }
+          const realised =
+            typeof blendedExec.realisedOutAmount === 'number'
+              ? blendedExec.realisedOutAmount
+              : proposal.quote.outAmount;
+          return {
+            status: 'executed',
+            fromAsset: req.fromAsset,
+            toAsset: req.toAsset,
+            amount: req.amount,
+            singleCandidateFastPath: false,
+            blendedExecution: true,
+            blendedVenues: proposal.participatingVenues,
+            candidates: ranked,
+            skippedVenues,
+            attempts,
+            winnerVenueId: proposal.participatingVenues[0],
+            winningQuote: proposal.quote,
+            execution: blendedExec,
+            summary:
+              blendedExec.summary ||
+              `Swapped ${req.amount} ${req.fromAsset} to ${realised} ${req.toAsset} via blended split (${proposal.participatingVenues.join(' + ')}, +${proposal.improvementBps} bps vs best single venue).`,
+            decidedAt,
+          };
+        }
+        attempts.push({
+          venueId: proposal.participatingVenues[0]!,
+          reason: blendedExec.errorMessage || blendedExec.summary || 'Blended split failed',
+          retryable: blendedExec.retryable !== false,
+        });
+        if (blendedExec.retryable === false) {
+          return {
+            status: 'failed',
+            fromAsset: req.fromAsset,
+            toAsset: req.toAsset,
+            amount: req.amount,
+            singleCandidateFastPath: false,
+            blendedExecution: true,
+            blendedVenues: proposal.participatingVenues,
+            candidates: ranked,
+            skippedVenues,
+            attempts,
+            execution: blendedExec,
+            summary:
+              blendedExec.errorMessage ||
+              blendedExec.summary ||
+              'Blended spot swap failed.',
+            decidedAt,
+          };
+        }
+      }
+    }
 
     // 6. Execute best route with automatic fallback (up to maxFallbacks retries)
     const maxAttempts = 1 + this.maxFallbacks;

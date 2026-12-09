@@ -82,7 +82,10 @@ export default function A2UISurfaceRenderer({
   const isModalSurface = Boolean(surface.presentation === 'modal' || pickerNode);
   const isMint = dataModel.intent === 'mint' || studioPayload?.intent === 'mint';
   const isLockedCollection = Boolean(isMint && studioPayload?.lockedCollectionStyle);
-  const [detailsOpen, setDetailsOpen] = useState<boolean>(() => !isLockedCollection);
+  const requiresInviteCodeField = nodeMap.has('field-invite-code');
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(
+    () => !isLockedCollection || requiresInviteCodeField
+  );
 
   useEffect(() => {
     setPortalMounted(true);
@@ -101,7 +104,7 @@ export default function A2UISurfaceRenderer({
       !Boolean(
         (surface.dataModel?.intent === 'mint' || studioPayload?.intent === 'mint') &&
           studioPayload?.lockedCollectionStyle
-      )
+      ) || Boolean((surface.components || []).some((c) => c.id === 'field-invite-code'))
     );
     userInteractedRef.current = false;
   }, [surface.surfaceId]); // eslint-disable-line react-hooks/exhaustive-deps

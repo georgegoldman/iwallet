@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { nftKioskServiceSingleton } from '../../nft/nft-kiosk.service.js';
+import { NFT_MINT_ACCESS_MODES } from '../../nft/nft-mint-policy.js';
 import { NFT_TEMPLATE_KINDS } from '../../nft/nft-template-registry.js';
 import {
   asStructuredError,
@@ -32,6 +33,60 @@ const customFieldSpecSchema = z.object({
   defaultValue: z.union([z.string(), z.number(), z.boolean()]).optional().describe('Default field value on mint'),
   mutable: z.boolean().default(true).describe('Whether this field can be updated after mint'),
   includeInDisplay: z.boolean().default(true).describe('Whether to expose this field in Sui Display V2'),
+});
+
+const mintPolicySchema = z.object({
+  accessMode: z
+    .enum(NFT_MINT_ACCESS_MODES)
+    .optional()
+    .describe('community (open public mint), private (creator-only), or policy_gated (authorization rules required)'),
+  allowlist: z
+    .union([z.array(z.string()), z.string()])
+    .optional()
+    .describe('Approved minters (@handle, name.iwallet.sui, 0x address/identityId, or email)'),
+  inviteCode: z
+    .string()
+    .optional()
+    .describe('Secret invite / claim code required to mint (stored hashed, never leaked publicly)'),
+  clearInviteCode: z.boolean().optional().describe('Set true on update to clear an existing invite code'),
+  requiredCollectionRef: z
+    .string()
+    .optional()
+    .describe('NFT collection name, symbol, 0x ID, or Move StructType the minter must already hold'),
+  requiredNftMinCount: z
+    .number()
+    .int()
+    .min(1)
+    .max(1000)
+    .optional()
+    .describe('Minimum number of active NFTs required from requiredCollectionRef (default 1)'),
+  minSuiBalance: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('Minimum SUI balance required in the minter iWallet vault'),
+  requireSuiNsHandle: z
+    .boolean()
+    .optional()
+    .describe('Require a verified on-chain .iwallet.sui identity handle'),
+  maxPerWallet: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Maximum editions each non-creator wallet may mint (0 = unlimited)'),
+  mintStartAtMs: z
+    .union([z.number(), z.string()])
+    .optional()
+    .describe('Optional mint window start time (epoch ms or ISO date string)'),
+  mintEndAtMs: z
+    .union([z.number(), z.string()])
+    .optional()
+    .describe('Optional mint window end time (epoch ms or ISO date string)'),
+  policySummary: z
+    .string()
+    .optional()
+    .describe('Human-readable policy description shown on the Launchpad'),
 });
 
 const SERVER = 'wallet-kiosk-launch' as const;
@@ -223,6 +278,33 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       royaltyPct: z.number().min(0).max(25).default(5).describe('Creator royalty percentage enforced on Kiosk secondary sales (0-25%)'),
       lockInKioskDefault: z.boolean().default(false).describe('When true, newly minted & purchased NFTs are locked inside Sui Kiosks via Mysten canonical kiosk_lock_rule (default false = non-custodial IIdentityV2 iWallet vault)'),
       mutableMetadata: z.boolean().default(true).describe('When true, metadata/traits/accessories can be mutated until frozen'),
+      mintAccess: z
+        .enum(NFT_MINT_ACCESS_MODES)
+        .optional()
+        .describe(
+          'Collection mint access policy: "community" (open public mint — default for collectible_pfp, event_ticket, gaming_asset), "private" (creator-only issuance — default for membership_pass, soulbound_badge, custom), or "policy_gated" (authorization rules required before non-creators can mint).'
+        ),
+      mintPaused: z.boolean().optional().describe('Optional initial pause state for community minting'),
+      mintPolicy: mintPolicySchema.optional().describe('Structured authorization & rate-limit mint policy'),
+      allowlist: z
+        .union([z.array(z.string()), z.string()])
+        .optional()
+        .describe('Shorthand allowlist of approved minters (@handle, .iwallet.sui, 0x address, or email); auto-enables policy_gated mode'),
+      inviteCode: z
+        .string()
+        .optional()
+        .describe('Shorthand secret invite/claim code required to mint; auto-enables policy_gated mode'),
+      requiredCollectionRef: z
+        .string()
+        .optional()
+        .describe('Shorthand holder-gate collection name, symbol, 0x ID, or Move type required to mint; auto-enables policy_gated mode'),
+      requiredNftMinCount: z.number().int().min(1).max(1000).optional().describe('Minimum NFTs required from requiredCollectionRef'),
+      minSuiBalance: z.number().min(0).optional().describe('Minimum vault SUI balance required to mint'),
+      requireSuiNsHandle: z.boolean().optional().describe('Require verified on-chain .iwallet.sui handle to mint'),
+      maxPerWallet: z.number().int().min(0).optional().describe('Maximum mints per non-creator wallet (0 = unlimited)'),
+      mintStartAtMs: z.union([z.number(), z.string()]).optional().describe('Mint window open time (epoch ms or ISO string)'),
+      mintEndAtMs: z.union([z.number(), z.string()]).optional().describe('Mint window close time (epoch ms or ISO string)'),
+      policySummary: z.string().optional().describe('Human-readable summary of authorization policy requirements'),
       autoMintGenesis: z.boolean().optional().describe('Auto-mint Genesis Edition #1 on launch (default true for dedicated contracts so Suiscan immediately indexes the collection on /nfts/collections and /nfts/new-nfts)'),
       idempotencyKey: z.string().optional().describe('Optional idempotency key preventing duplicate deploys on retry'),
     },
@@ -259,11 +341,15 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Mints 1 to 10 customized on-chain NFTs from ANY collection launched on iWallet (either the caller own collection OR another platform user open public collection — automatically paying any public mintPriceSui from the minter iWallet vault into the creator collection proceeds), letting the minter customize name, description, tier, traits, and artwork (DiceBear or custom uploads) to their taste, and locking/placing straight into their own Sui Kiosk.',
+      'Mints 1 to 10 customized on-chain NFTs from a collection contract according to its mint policy: creator can always mint/issue from their own collection; other platform users can mint from open community collections OR from policy_gated authorization collections when they satisfy every configured policy rule (allowlist, inviteCode, required NFT holder gate, min SUI balance, verified .iwallet.sui handle, per-wallet limit, mint window); private collections are strictly creator-only.',
     schema: {
       collectionRef: z.string().optional().describe('Collection name, symbol, or 0x object ID'),
       name: z.string().optional().describe('NFT display name'),
       description: z.string().optional().describe('NFT description'),
+      inviteCode: z
+        .string()
+        .optional()
+        .describe('Invite or claim code when minting from a code-gated authorization collection'),
       url: z.string().optional().describe('Optional explicit single artwork image URL (stored on-chain as url: sui::url::Url)'),
       imageUrl: z.string().optional().describe('Deprecated alias for url'),
       dicebearStyle: z.string().optional().describe('DiceBear v11.x style slug (any of 69 styles); generates unique deterministic artwork for each minted edition (#1, #2, ...)'),
@@ -342,7 +428,7 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Updates an existing NFT collection owned by the user: mint price, max supply, royalty percentage, Kiosk lock default, pause/resume public minting, description, images, or custom project/organization website URL.',
+      'Updates an existing NFT collection owned by the user: mint access policy (community / private / policy_gated), authorization rules (allowlist, inviteCode, requiredCollectionRef, minSuiBalance, requireSuiNsHandle, maxPerWallet, mint window), mint price, max supply, royalty percentage, Kiosk lock default, pause/resume minting, description, images, or custom project/organization website URL.',
     schema: {
       collectionRef: z.string().describe('Collection name, symbol, or 0x object ID'),
       description: z.string().optional(),
@@ -355,6 +441,19 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       royaltyPct: z.number().min(0).max(25).optional(),
       lockInKioskDefault: z.boolean().optional(),
       mintPaused: z.boolean().optional(),
+      mintAccess: z.enum(NFT_MINT_ACCESS_MODES).optional().describe('Switch collection access mode: community, private, or policy_gated'),
+      mintPolicy: mintPolicySchema.optional().describe('Updated authorization / rate-limit policy fields'),
+      allowlist: z.union([z.array(z.string()), z.string()]).nullable().optional().describe('Updated allowlist (pass null or [] to clear)'),
+      inviteCode: z.string().nullable().optional().describe('New secret invite/claim code (pass "" or null to remove)'),
+      clearInviteCode: z.boolean().optional().describe('Set true to remove an existing invite/claim code'),
+      requiredCollectionRef: z.string().nullable().optional().describe('Required NFT collection/Move type holder gate (pass "" or null to clear)'),
+      requiredNftMinCount: z.number().int().min(1).max(1000).nullable().optional(),
+      minSuiBalance: z.number().min(0).nullable().optional(),
+      requireSuiNsHandle: z.boolean().optional(),
+      maxPerWallet: z.number().int().min(0).nullable().optional(),
+      mintStartAtMs: z.union([z.number(), z.string()]).nullable().optional(),
+      mintEndAtMs: z.union([z.number(), z.string()]).nullable().optional(),
+      policySummary: z.string().nullable().optional(),
     },
     handler: async (args, user) => {
       const startedAtMs = Date.now();
@@ -414,10 +513,10 @@ export const NFT_KIOSK_TOOLS: McpToolDefinition<any>[] = [
       search: z.string().optional(),
       limit: z.number().int().min(1).max(50).default(20),
     },
-    handler: async (args) => {
+    handler: async (args, user) => {
       const startedAtMs = Date.now();
       try {
-        const result = await nftKioskServiceSingleton.browseMarketplace(args);
+        const result = await nftKioskServiceSingleton.browseMarketplace(args, user);
         return asStructuredOk({ server: SERVER, tool: 'browse_nft_marketplace', startedAtMs }, result);
       } catch (error) {
         return asStructuredError({ server: SERVER, tool: 'browse_nft_marketplace', startedAtMs }, 'Error browsing NFT marketplace', error);

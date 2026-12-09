@@ -48,3 +48,73 @@ test('TokenRegistryService resolves canonical tickers, mainnet LSTs, external to
     normalizeMoveCoinType('0x9999::custom_meme::MEME')
   );
 });
+
+test('TokenRegistryService resolves Bluefin/DeFi canonical tokens and discovers long-tail Sui tokens via highest-liquidity DexScreener + gRPC validation', async () => {
+  const realLongTail =
+    '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::fud::FUD';
+  const spoofLongTail =
+    '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::fud::FUD';
+
+  const registry = new TokenRegistryService({
+    getNetwork: () => 'mainnet',
+    lookupLaunchedToken: async () => null,
+    fetchExternalList: async () => null,
+    searchDexScreener: async (q) => {
+      if (q === 'FUD') {
+        return {
+          pairs: [
+            {
+              chainId: 'solana',
+              dexId: 'raydium',
+              liquidity: { usd: 9_000_000 },
+              baseToken: { address: 'SolanaAddrNotMove', symbol: 'FUD', name: 'Wrong Chain' },
+            },
+            {
+              chainId: 'sui',
+              dexId: 'cetus',
+              liquidity: { usd: 150 },
+              baseToken: { address: spoofLongTail, symbol: 'FUD', name: 'Spoof FUD' },
+            },
+            {
+              chainId: 'sui',
+              dexId: 'bluefin',
+              liquidity: { usd: 185_000 },
+              baseToken: { address: realLongTail, symbol: 'FUD', name: 'Fud the Pug' },
+            },
+          ],
+        };
+      }
+      return { pairs: [] };
+    },
+    fetchRpcCoinMetadata: async (coinType) => {
+      if (coinType === realLongTail) {
+        return { symbol: 'FUD', name: 'Fud the Pug', decimals: 5, iconUrl: 'https://fud.sui/icon.png' };
+      }
+      return null;
+    },
+  });
+
+  const blue = await registry.resolveTokenMetadata('BLUE');
+  assert.equal(blue.symbol, 'BLUE');
+  assert.equal(blue.decimals, 9);
+  assert.equal(blue.source, 'canonical');
+
+  const ns = await registry.resolveTokenMetadata('NS');
+  assert.equal(ns.symbol, 'NS');
+  assert.equal(ns.decimals, 6);
+
+  const blub = await registry.resolveTokenMetadata('BLUB');
+  assert.equal(blub.symbol, 'BLUB');
+  assert.equal(blub.decimals, 2);
+
+  const sudengAlias = await registry.resolveTokenMetadata('SUDENG');
+  assert.equal(sudengAlias.symbol, 'HIPPO');
+
+  const fud = await registry.resolveTokenMetadata('FUD');
+  assert.equal(fud.coinType, realLongTail);
+  assert.equal(fud.decimals, 5);
+  assert.equal(fud.source, 'dexscreener_rpc');
+  assert.equal(fud.verified, true);
+  assert.equal(fud.liquidityUsd, 185_000);
+  assert.equal(fud.primaryDex, 'bluefin');
+});
