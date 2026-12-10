@@ -581,4 +581,55 @@ describe('LocalChatDagEngine (local device chat_dag_* + chat_ingest_queue + chat
       ['m_065']
     );
   });
+
+  it('decontaminateThreadRoom strips pre-creation main duplicates while keeping all genuine thread messages and main intact', async () => {
+    const engine = new LocalChatDagEngine(new InMemoryChatDagDriver());
+    const baseRoom = '0xabc123';
+    const threadRoom = `${baseRoom}::thread::conv_new_thread`;
+    const mainTs = 1_795_000_000_000;
+    const threadCreatedAt = 1_796_000_000_000;
+
+    // 1. Seed main room with historical messages
+    await engine.ingestMessages({
+      roomKey: baseRoom,
+      source: 'live',
+      messages: [
+        { id: 'main_1', createdAtMs: mainTs, role: 'user', text: 'Old main prompt 1' },
+        { id: 'main_2', createdAtMs: mainTs + 1000, role: 'agent', text: 'Old main reply 1' },
+      ],
+    });
+
+    // 2. Simulate contaminated thread room containing both stolen pre-creation main copies AND its own genuine turn
+    await engine.ingestMessages({
+      roomKey: threadRoom,
+      source: 'live',
+      messages: [
+        { id: 'main_1', createdAtMs: mainTs, role: 'user', text: 'Old main prompt 1' },
+        { id: 'main_2', createdAtMs: mainTs + 1000, role: 'agent', text: 'Old main reply 1' },
+        { id: 'new_1', createdAtMs: threadCreatedAt + 5000, role: 'user', text: 'I have $200 make $10 daily' },
+        { id: 'new_2', createdAtMs: threadCreatedAt + 8000, role: 'agent', text: 'Autopilot ready.' },
+      ],
+    });
+
+    const cleaned = await engine.decontaminateThreadRoom({
+      baseRoomKey: baseRoom,
+      threadRoomKey: threadRoom,
+      threadCreatedAtMs: threadCreatedAt,
+    });
+    assert.equal(cleaned.removedNodes, 2);
+    assert.equal(cleaned.remainingNodes, 2);
+
+    const threadMsgs = await engine.reconstructRoomMessages(threadRoom);
+    assert.deepEqual(
+      threadMsgs.map((m) => m.id),
+      ['new_1', 'new_2']
+    );
+
+    // Main room must remain 100% untouched
+    const mainMsgs = await engine.reconstructRoomMessages(baseRoom);
+    assert.deepEqual(
+      mainMsgs.map((m) => m.id),
+      ['main_1', 'main_2']
+    );
+  });
 });

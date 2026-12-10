@@ -10,40 +10,39 @@ interface MatrixColumn {
 
 const MATRIX_COLUMNS: MatrixColumn[] = [
   {
-    heading: 'INTELLIGENCE & MODES',
+    heading: 'EVERYDAY EXPERIENCE',
     links: [
-      { label: 'Voice Sphere (/voice)', href: '#voice-chat' },
-      { label: 'Conversational Chat (/chat)', href: '#voice-chat' },
-      { label: '@username.iwallet.sui', href: '#identity' },
-      { label: 'Live Balances & Receipts', href: '#payments' },
+      { label: 'Hands-Free Voice Mode', href: '#voice-chat' },
+      { label: 'Smart Chat & Live Cards', href: '#voice-chat' },
+      { label: 'Simple @username Handles', href: '#identity' },
+      { label: 'Synced Across Devices', href: '#voice-chat' },
     ],
   },
   {
-    heading: 'WHAT IT CAN DO',
+    heading: 'MONEY & TRADING',
     links: [
-      { label: 'Send SUI, USDC & Tokens', href: '#payments' },
-      { label: 'Swap on Bonding Curves', href: '#trading-launchpad' },
-      { label: 'Launch Custom Tokens', href: '#trading-launchpad' },
-      { label: 'Market Feed & Graduation', href: '#trading-launchpad' },
-      { label: 'Mint NFTs & Save Objects', href: '#collectibles' },
+      { label: 'Send & Split Group Payouts', href: '#payments' },
+      { label: 'Best-Price Token Swaps', href: '#trading-defi' },
+      { label: 'Smart Market Checkups', href: '#trading-defi' },
+      { label: 'Auto-Earn & 24/7 Monitor', href: '#autopilot' },
     ],
   },
   {
-    heading: 'GUARDRAILS & KEYS',
+    heading: 'CREATE & COLLECT',
     links: [
-      { label: 'Spending Budget Calibration', href: '#guardrails' },
-      { label: 'Multi-Coin Per-Asset Caps', href: '#guardrails' },
-      { label: 'Mysten Seal', href: '#autonomous-mcp' },
-      { label: 'Export & Import Backup', href: '#export-import' },
+      { label: 'Avatar & Art Studio', href: '#nft-launchpad' },
+      { label: 'Launch Passes & Drops', href: '#nft-launchpad' },
+      { label: 'Browse & Trade Collectibles', href: '#nft-launchpad' },
+      { label: 'Launch Community Tokens', href: '#nft-launchpad' },
     ],
   },
   {
-    heading: 'GUIDES & SAFETY',
+    heading: 'SAFETY & HELP',
     links: [
-      { label: '5-Step First-Run Quickstart', href: '#quickstart' },
-      { label: 'Verified Prompts to Try', href: '#prompts' },
-      { label: 'Avoid Vault Rotation Loss', href: '#recovery-rules' },
-      { label: 'Passkey Origin (rpId)', href: '#passkeys' },
+      { label: 'Things You Can Say', href: '#prompts' },
+      { label: '5-Step Getting Started', href: '#quickstart' },
+      { label: 'Spending Limits & Face ID', href: '#guardrails' },
+      { label: 'Easy Backup & Recovery', href: '#iwallet-key-json' },
       { label: 'Frequently Asked', href: '#faq' },
     ],
   },
@@ -51,32 +50,49 @@ const MATRIX_COLUMNS: MatrixColumn[] = [
 
 const SAMPLE_PROMPTS = [
   {
-    prompt: '"Send 0.5 SUI to @david"',
-    action: 'Resolves david.iwallet.sui on-chain and executes an autonomous ZK-verified transfer within your SUI cap.',
+    prompt: '"I have $200, help me earn daily"',
+    action:
+      'Gives you an honest breakdown of realistic returns and opens Auto-Earn: parks idle funds in yield pools while watching for small, safe trading gains 24/7.',
   },
   {
-    prompt: '"Stage my incoming coins"',
-    action: 'Absorbs pending Slush Wallet transfers (Receiving<Coin<T>> & send_funds) into staged vault balances.',
+    prompt: '"Swap 5 SUI to USDC and send 3 USDC to @david"',
+    action:
+      'Finds the best exchange rate automatically, converts your tokens, and sends the exact amount to @david in one smooth step.',
+  },
+  {
+    prompt: '"Split 3 SUI equally between @david, @johnson, and @progress and pay"',
+    action:
+      'Checks every recipient and pays the whole group at once — great for splitting bills, prizes, or team payouts.',
+  },
+  {
+    prompt: '"Should I buy SUI today?"',
+    action:
+      'Checks live news, market trends, and price charts, then shows a clear Go / Wait / Skip card with suggested amounts and safety stop-loss levels.',
+  },
+  {
+    prompt: '"Show me NFTs I can buy right now"',
+    action:
+      'Opens a live gallery of collectibles, passes, and marketplace listings you can inspect and buy directly inside chat.',
+  },
+  {
+    prompt: '"Create an event ticket drop with custom art"',
+    action:
+      'Opens the built-in Art Studio with 69 animated & illustrated styles (or upload your own pictures) to launch tickets, passes, or mystery drops in minutes.',
   },
   {
     prompt: '"Launch GOLDMAN token with 0.1 SUI"',
-    action: 'Compiles and deploys a dynamic Move coin, burns UpgradeCap & TreasuryCap, and seeds a BondingCurveTunnel.',
+    action:
+      'Creates a fair community token with built-in trading liquidity and live price tracking — zero coding required.',
   },
   {
-    prompt: '"Buy 0.05 SUI of GOLDMAN"',
-    action: 'Swaps SUI for GOLDMAN on the constant-product bonding curve and stages tokens directly into your vault.',
+    prompt: '"Trust @david for larger transfers"',
+    action:
+      'Adds @david to your trusted contacts list so you can send them any amount instantly without extra Face ID popups.',
   },
   {
-    prompt: '"Show token market feed"',
-    action: 'Fetches live bonding-curve reserves, spot pricing, recent trades, and 500 SUI Cetus graduation progress.',
-  },
-  {
-    prompt: '"Check my balance and recent transfers"',
-    action: 'Reads live on-chain SUI, USDC, and custom token holdings plus recent Suiscan transaction receipts.',
-  },
-  {
-    prompt: '"Mint an iWallet NFT to @david"',
-    action: 'Mints an on-chain Sui Testnet collectible object and delivers it to @david or your own vault.',
+    prompt: '"Check my balance and recent activity"',
+    action:
+      'Shows every token and collectible you hold in real time, plus clean, searchable receipts for every past transaction.',
   },
 ];
 
@@ -1281,101 +1297,98 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
         {/* Complete Feature & Security Guide */}
         <main className="doc-container">
         <div className="doc-manual">
-          {/* Section 1: Voice Sphere, Chat & Identity */}
+          {/* Section 1: Voice, Chat & Simple Identity */}
           <section id="voice-chat" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">01 · Intelligence</span>
-              <h2 className="doc-section-title">Voice Sphere, Chat &amp; Identity</h2>
+              <span className="doc-section-kicker">01 · How It Feels</span>
+              <h2 className="doc-section-title">Just talk or type — no crypto menus</h2>
             </div>
             <div className="doc-section-body">
               <p>
-                iWallet replaces raw addresses and multi-screen DEX forms with an intelligent AI
-                agent backed directly by on-chain MCP tools. Once signed in, switch freely between{' '}
-                <strong>Voice Mode</strong> (<span className="doc-code">/voice</span>) and{' '}
-                <strong>Conversational Chat</strong> (<span className="doc-code">/chat</span>)—both
-                connect to the exact same on-chain Sui vault and transaction receipts.
+                iWallet replaces confusing wallet addresses and complex trading screens with a
+                personal money assistant you can talk to or chat with. Switch freely between{' '}
+                <strong>Live Voice</strong> (<span className="doc-code">/voice</span>) and{' '}
+                <strong>Chat</strong> (<span className="doc-code">/chat</span>) in light or dark
+                mode — both share your same balance, interactive cards, and synced history across
+                phone and desktop.
               </p>
 
               <div id="identity" className="doc-comparison">
                 <div className="doc-panel">
-                  <div className="doc-panel-label">Modes</div>
-                  <h3 className="doc-panel-heading">Voice Sphere &amp; Live Chat</h3>
+                  <div className="doc-panel-label">Voice + Visuals Together</div>
+                  <h3 className="doc-panel-heading">Hands-Free Voice &amp; Interactive Cards</h3>
                   <p className="doc-panel-copy">
-                    In <strong>Voice</strong>, tap the center orb to speak hands-free commands and
-                    hear natural spoken summaries. In <strong>Chat</strong>, type requests, review
-                    structured execution receipts with Suiscan links, or copy vault IDs cleanly.
+                    Speak naturally and even choose your assistant&apos;s voice style. While you
+                    talk or type, rich interactive cards appear right on screen — live price
+                    charts, trade plans, Auto-Earn dashboards, collectible galleries, and clean
+                    receipts.
                   </p>
                 </div>
                 <div className="doc-panel">
-                  <div className="doc-panel-label">SuiNS &amp; Persona</div>
+                  <div className="doc-panel-label">Human Names</div>
                   <h3 className="doc-panel-heading">@username.iwallet.sui</h3>
                   <p className="doc-panel-copy">
-                    Your identity registers an on-chain <span className="doc-code">.iwallet.sui</span>{' '}
-                    SuiNS Subdomain NFT plus an optional custom voice call-name and pronunciation so
-                    peers and agents address you without hex strings.
+                    Claim a simple handle like <span className="doc-code">@david</span> instead of
+                    sharing long random codes. You can also save nicknames like{' '}
+                    <em>&ldquo;my brother&rdquo;</em> or <em>&ldquo;designer&rdquo;</em> so sending
+                    money feels like sending a text message.
                   </p>
                 </div>
               </div>
 
               <div className="doc-callout">
-                <strong>Safe Name Resolution:</strong> Sending to an exact{' '}
-                <span className="doc-code">@username</span>,{' '}
-                <span className="doc-code">name.iwallet.sui</span>, or{' '}
-                <span className="doc-code">0x...</span> address executes immediately. If a typo
-                matches closely by similarity only, the agent pauses cleanly to confirm which handle
-                you meant before moving funds.
+                <strong>Built-In Typo Protection:</strong> Exact{' '}
+                <span className="doc-code">@names</span> and saved contacts go through right away.
+                If a name looks like a close typo, iWallet always pauses and asks you to confirm
+                before sending a cent.
               </div>
             </div>
           </section>
 
-          {/* Section 2: Funding, Staging & Autonomous Multi-Asset Payments */}
+          {/* Section 2: Send Money, Split Bills & Pay Teams */}
           <section id="payments" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">02 · Payments</span>
-              <h2 className="doc-section-title">Fund, stage, and send across Sui</h2>
+              <span className="doc-section-kicker">02 · Send &amp; Split</span>
+              <h2 className="doc-section-title">Instant sends, swaps &amp; group payouts</h2>
             </div>
             <div className="doc-section-body">
               <p>
-                Your vault acts as a programmable <span className="doc-code">IIdentityV2</span>{' '}
-                account capable of holding <span className="doc-code">SUI</span>,{' '}
-                <span className="doc-code">USDC</span>, <span className="doc-code">DEEP</span>, and
-                any newly launched Move tokens—with Gas Station sponsorship covering execution fees.
+                Hold and send <span className="doc-code">SUI</span>,{' '}
+                <span className="doc-code">USDC</span>, and other Sui tokens from one place —
+                without worrying about network gas fees or juggling multiple confirmation popups.
               </p>
               <div className="doc-steps">
                 <div className="doc-step">
                   <span className="doc-step-num">01</span>
                   <div>
-                    <h3 className="doc-step-title">Receive from Slush Wallet or external wallets</h3>
+                    <h3 className="doc-step-title">Combine multiple steps into one action</h3>
                     <p className="doc-step-desc">
-                      Open <strong>Profile → Fund Agent iWallet</strong>, copy your{' '}
-                      <span className="doc-code">.iwallet.sui</span> address, and send SUI or USDC
-                      from Slush Wallet just like any Sui transfer.
+                      Say <em>&ldquo;Swap 5 SUI to USDC and send 3 USDC to @david&rdquo;</em>.
+                      iWallet handles the conversion and the transfer together in one seamless step
+                      — either everything succeeds cleanly, or nothing moves.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">02</span>
                   <div>
-                    <h3 className="doc-step-title">Stage incoming coins into vault custody</h3>
+                    <h3 className="doc-step-title">Pay a whole group or team at once</h3>
                     <p className="doc-step-desc">
-                      Incoming coins arrive as <span className="doc-code">Pending Incoming</span>.
-                      Click <strong>Stage Incoming Coins</strong> in Profile or ask the assistant{' '}
-                      <em>&ldquo;Stage my incoming coins&rdquo;</em> to absorb both{' '}
-                      <span className="doc-code">Receiving&lt;Coin&lt;T&gt;&gt;</span> and{' '}
-                      <span className="doc-code">send_funds</span> balances into spendable vault
-                      reserves.
+                      Build a payout list in chat, adjust amounts, or split a total equally across
+                      up to <strong>150 people</strong> in one shot. Perfect for paying teammates,
+                      splitting dinner, or sending community rewards.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">03</span>
                   <div>
-                    <h3 className="doc-step-title">Autonomous multi-asset transfers &amp; receipts</h3>
+                    <h3 className="doc-step-title">Easy deposits from other wallets</h3>
                     <p className="doc-step-desc">
-                      Say or type any transfer (for example{' '}
-                      <em>&ldquo;Send 2 USDC to @david&rdquo;</em>). iWallet verifies your
-                      recipient, generates a BN254 Groth16 ZK withdrawal proof, settles on Sui
-                      Testnet, and posts a clickable Suiscan receipt card.
+                      Share your <span className="doc-code">username.iwallet.sui</span> handle to
+                      receive funds from Slush or any Sui wallet. Then tap{' '}
+                      <strong>Stage Incoming Coins</strong> (or ask in chat) to make new deposits
+                      instantly spendable.
                     </p>
                   </div>
                 </div>
@@ -1383,66 +1396,172 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             </div>
           </section>
 
-          {/* Section 3: Bonding Curves, Token Launchpad & Collectibles */}
-          <section id="trading-launchpad" className="doc-section">
+          {/* Section 3: Best-Price Swaps & Smart Market Checkups */}
+          <section id="trading-defi" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">03 · DeFi &amp; Launch</span>
-              <h2 className="doc-section-title">Swap curves, launch tokens &amp; mint NFTs</h2>
+              <span className="doc-section-kicker">03 · Trade Smarter</span>
+              <h2 className="doc-section-title">Best-price swaps &amp; beginner-safe insights</h2>
             </div>
             <div className="doc-section-body">
               <p>
-                Beyond peer-to-peer transfers, your iWallet intelligence directly operates Sui Move
-                token deployment, constant-product bonding-curve markets, live price/liquidity
-                discovery, and collectible minting from the same chat or voice prompt bar.
+                Whether you&apos;re making a quick swap or checking if today is a good time to buy,
+                iWallet does the comparison shopping and risk checking for you before you spend.
+              </p>
+
+              <div className="doc-comparison">
+                <div className="doc-panel">
+                  <div className="doc-panel-label">Automatic Best Rate</div>
+                  <h3 className="doc-panel-heading">Compares Top Sui Exchanges For You</h3>
+                  <p className="doc-panel-copy">
+                    Every swap quietly checks prices across major Sui exchanges (Cetus, Aftermath,
+                    7K, Bluefin, and DeepBook) and picks the route that gives you the most back —
+                    even splitting large swaps across venues automatically, or letting you set a
+                    target limit price.
+                  </p>
+                </div>
+                <div className="doc-panel">
+                  <div className="doc-panel-label">Look Before You Leap</div>
+                  <h3 className="doc-panel-heading">Clear Go / Wait / Skip Trade Plans</h3>
+                  <p className="doc-panel-copy">
+                    Ask about any token and iWallet checks breaking news, sudden crashes, and price
+                    trends. You get an easy-to-read chart and a safety card showing whether to buy
+                    now, wait for a dip, or skip to protect your balance — never pushing reckless
+                    trades.
+                  </p>
+                </div>
+              </div>
+
+              <div className="doc-panel">
+                <div className="doc-panel-label">More Ways to Participate</div>
+                <h3 className="doc-panel-heading">Prediction Markets &amp; Advanced Trading</h3>
+                <p className="doc-panel-copy">
+                  Explore live event prediction markets where you can check odds and back outcomes,
+                  or track perpetual futures funding and positions with built-in leverage safety
+                  caps when you&apos;re ready for more advanced tools.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 4: Auto-Earn — Stake, Earn Yield & Monitor 24/7 */}
+          <section id="autopilot" className="doc-section">
+            <div className="doc-section-rail">
+              <span className="doc-section-kicker">04 · Auto-Earn</span>
+              <h2 className="doc-section-title">Put idle funds to work &amp; monitor 24/7</h2>
+            </div>
+            <div className="doc-section-body">
+              <p>
+                Want your money working even when you aren&apos;t staring at charts? Tell iWallet
+                your budget and goal — like <em>&ldquo;I have $200, help me earn daily&rdquo;</em>.
+                Instead of giving vague advice, iWallet is transparent about what&apos;s realistic
+                and opens an interactive <strong>Autopilot</strong> panel you control in one click.
               </p>
 
               <div className="doc-steps">
                 <div className="doc-step">
                   <span className="doc-step-num">01</span>
                   <div>
-                    <h3 className="doc-step-title">Anti-rug dynamic Token Launchpad</h3>
+                    <h3 className="doc-step-title">Earn passive yield while waiting</h3>
                     <p className="doc-step-desc">
-                      Ask the agent to launch a ticker (for example{' '}
-                      <em>&ldquo;Launch PEPE coin seeded with 0.1 SUI&rdquo;</em>). It compiles a
-                      Move coin module, withdraws seed liquidity from your vault, burns both{' '}
-                      <span className="doc-code">UpgradeCap</span> and{' '}
-                      <span className="doc-code">TreasuryCap</span>, and opens a live{' '}
-                      <span className="doc-code">BondingCurveTunnel</span>.
+                      When the market is choppy or risky, iWallet doesn&apos;t force bad trades or
+                      leave your balance sitting idle. It parks funds in trusted Sui yield pools
+                      (like Kriya, Suilend/STEAMM, Turbos, or Aftermath) so you keep earning steady
+                      passive yield automatically.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">02</span>
                   <div>
-                    <h3 className="doc-step-title">Buy &amp; sell directly on Bonding Curves</h3>
+                    <h3 className="doc-step-title">Watch markets 24/7 for small, clean gains</h3>
                     <p className="doc-step-desc">
-                      Prompt <em>&ldquo;Buy 0.05 SUI of GOLDMAN&rdquo;</em> or{' '}
-                      <em>&ldquo;Sell 500 GOLDMAN&rdquo;</em>. Swaps execute against the{' '}
-                      <span className="doc-code">x * y = k</span> tunnel curve, crediting bought
-                      tokens straight into your vault&apos;s{' '}
-                      <span className="doc-code">staged_balances</span>.
+                      Autopilot scans liquid Sui assets around the clock looking for setups that
+                      can make a real positive gain after trading fees — even modest cent-to-dollar
+                      wins that add up over time — while keeping a large portion of your stake in
+                      safe yield.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">03</span>
                   <div>
-                    <h3 className="doc-step-title">Live Market Feed &amp; 500 SUI Cetus graduation</h3>
+                    <h3 className="doc-step-title">Automatic profit-locks &amp; 1-tap exit anytime</h3>
                     <p className="doc-step-desc">
-                      Query <em>&ldquo;Show token market feed&rdquo;</em> to inspect real-time SUI
-                      and token reserves, spot price, recent trades, and progress toward the{' '}
-                      <span className="doc-code">500 SUI</span> Cetus graduation threshold.
+                      As soon as a position moves into profit, a trailing safety floor locks in
+                      gains and sweeps profits back into yield. Daily loss caps protect your
+                      downside, and you can tap <strong>Pause to 100% Yield</strong> or{' '}
+                      <strong>Recall 100% to Vault</strong> anytime.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="doc-callout doc-callout-safe">
+                <strong>Safe Preview Mode Today:</strong> Auto-Earn currently runs in live{' '}
+                <strong>Practice / Shadow Mode</strong> using real Sui prices, news alerts, and
+                real yield rates so you can watch how it performs risk-free. When live Mainnet mode
+                turns on, your staked funds stay locked in a closed vault that can only ever return
+                back to your own wallet.
+              </div>
+            </div>
+          </section>
+
+          {/* Section 5: Create, Collect & Launch */}
+          <section id="nft-launchpad" className="doc-section">
+            <div className="doc-section-rail">
+              <span className="doc-section-kicker">05 · Create &amp; Collect</span>
+              <h2 className="doc-section-title">Digital art, tickets, passes &amp; tokens</h2>
+            </div>
+            <div className="doc-section-body">
+              <p>
+                Whether you&apos;re a creator, event organizer, community, or collector, iWallet
+                lets you design, launch, and trade digital items straight from chat — with zero
+                code.
+              </p>
+
+              <div className="doc-steps">
+                <div className="doc-step">
+                  <span className="doc-step-num">01</span>
+                  <div>
+                    <h3 className="doc-step-title">Built-in Art Studio &amp; Custom Uploads</h3>
+                    <p className="doc-step-desc">
+                      Pick from <strong>69 illustrated &amp; animated avatar styles</strong> —
+                      customize blinking, winking, or talking animations — or upload your own
+                      images to create collectibles, event tickets, VIP membership passes, game
+                      items, or non-transferable achievement badges.
+                    </p>
+                  </div>
+                </div>
+                <div className="doc-step">
+                  <span className="doc-step-num">02</span>
+                  <div>
+                    <h3 className="doc-step-title">Early-Access Drops &amp; Mystery Reveals</h3>
+                    <p className="doc-step-desc">
+                      Run multi-stage drops with invite codes, allowlists, holder-only access, or
+                      public mints — and optionally keep artwork hidden behind a mystery cover
+                      until you&apos;re ready to reveal the collection.
                     </p>
                   </div>
                 </div>
                 <div id="collectibles" className="doc-step">
+                  <span className="doc-step-num">03</span>
+                  <div>
+                    <h3 className="doc-step-title">Browse, Buy &amp; Sell Across Sui Marketplaces</h3>
+                    <p className="doc-step-desc">
+                      Explore both iWallet drops and external Sui marketplace listings right inside
+                      chat. Buy, list for sale, gift to a <span className="doc-code">@friend</span>,
+                      or collect creator royalties automatically.
+                    </p>
+                  </div>
+                </div>
+                <div className="doc-step">
                   <span className="doc-step-num">04</span>
                   <div>
-                    <h3 className="doc-step-title">Mint NFTs &amp; remember Sui objects</h3>
+                    <h3 className="doc-step-title">Fair Community Token Launchpad</h3>
                     <p className="doc-step-desc">
-                      Ask <em>&ldquo;Mint an NFT for @david&rdquo;</em> to deploy an on-chain badge,
-                      or save frequently referenced tunnel/pool IDs so your assistant remembers them
-                      across conversations.
+                      Launch a community token in one prompt with built-in anti-rug protections
+                      (nobody can print extra supply or alter the token contract), instant buying
+                      and selling, and automatic progress tracking toward major exchange listing.
                     </p>
                   </div>
                 </div>
@@ -1450,16 +1569,15 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             </div>
           </section>
 
-          {/* Section 4: Actionable Prompt Reference */}
+          {/* Section 6: Things You Can Say */}
           <section id="prompts" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">04 · Command Guide</span>
-              <h2 className="doc-section-title">Prompts you can try today</h2>
+              <span className="doc-section-kicker">06 · Try It Out</span>
+              <h2 className="doc-section-title">Things you can say today</h2>
             </div>
             <div className="doc-section-body">
               <p>
-                Speak or type naturally—here are exact examples wired directly to verified MCP
-                tools:
+                No special commands to memorize — just speak or type in plain English:
               </p>
               <div className="doc-prompts-list">
                 {SAMPLE_PROMPTS.map((item) => (
@@ -1472,11 +1590,11 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             </div>
           </section>
 
-          {/* Section 5: Quickstart */}
+          {/* Section 7: Getting Started */}
           <section id="quickstart" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">05 · First Run</span>
-              <h2 className="doc-section-title">Five steps from zero to live</h2>
+              <span className="doc-section-kicker">07 · Getting Started</span>
+              <h2 className="doc-section-title">Five easy steps to get live</h2>
             </div>
             <div className="doc-section-body">
               <div className="doc-steps">
@@ -1485,49 +1603,51 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
                   <div>
                     <h3 className="doc-step-title">Sign in with Google</h3>
                     <p className="doc-step-desc">
-                      Open Studio and click <strong>Start transacting</strong> to authenticate.
+                      Click <strong>Open iWallet Studio</strong> — no passwords or 12-word recovery
+                      phrases to write down.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">02</span>
                   <div>
-                    <h3 className="doc-step-title">Claim @username.iwallet.sui &amp; Passkey</h3>
+                    <h3 className="doc-step-title">Pick your @username &amp; lock with Face ID</h3>
                     <p className="doc-step-desc">
-                      Pick your SuiNS handle and confirm Face ID, Touch ID, or device Passkey once
-                      to create your on-chain <span className="doc-code">IIdentityV2</span> vault
-                      with Mysten Seal autonomy enabled.
+                      Choose your <span className="doc-code">@username.iwallet.sui</span> handle
+                      and confirm once with Face ID, Touch ID, or your device Passkey to create
+                      your personal vault.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">03</span>
                   <div>
-                    <h3 className="doc-step-title">Fund &amp; Stage from Slush</h3>
+                    <h3 className="doc-step-title">Add funds anytime</h3>
                     <p className="doc-step-desc">
-                      Send SUI or USDC to <span className="doc-code">username.iwallet.sui</span>{' '}
-                      and click <strong>Stage Incoming Coins</strong> in Profile.
+                      Send SUI or USDC to your <span className="doc-code">username.iwallet.sui</span>{' '}
+                      handle and tap <strong>Stage Incoming Coins</strong> in Profile (or say{' '}
+                      <em>&ldquo;stage my incoming coins&rdquo;</em>).
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">04</span>
                   <div>
-                    <h3 className="doc-step-title">Calibrate your coin limits once</h3>
+                    <h3 className="doc-step-title">Set your comfort spending limits</h3>
                     <p className="doc-step-desc">
-                      Set your preferred caps for <span className="doc-code">SUI</span>,{' '}
-                      <span className="doc-code">USDC</span>, or custom tokens using the Passkey
-                      volume fader in Profile.
+                      Slide to choose how much your assistant can spend automatically for each
+                      currency, and optionally add trusted friends or family so sending to them is
+                      always effortless.
                     </p>
                   </div>
                 </div>
                 <div className="doc-step">
                   <span className="doc-step-num">05</span>
                   <div>
-                    <h3 className="doc-step-title">Run Voice or Chat freely</h3>
+                    <h3 className="doc-step-title">Start talking or chatting</h3>
                     <p className="doc-step-desc">
-                      Send assets, trade bonding curves, and query live holdings effortlessly within
-                      your Passkey-approved limits.
+                      Send money, split group payouts, swap tokens, test Auto-Earn, or launch
+                      collectibles — all from one clean workspace.
                     </p>
                   </div>
                 </div>
@@ -1535,120 +1655,100 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
             </div>
           </section>
 
-          {/* Section 6: Guardrails & Mysten Seal Execution (Security Sub-Section) */}
+          {/* Section 8: Safety & Limits */}
           <section id="guardrails" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">06 · Security Layer</span>
-              <h2 className="doc-section-title">Guardrails &amp; Mysten Seal</h2>
+              <span className="doc-section-kicker">08 · Safety First</span>
+              <h2 className="doc-section-title">You set the rules. You stay in control.</h2>
             </div>
             <div className="doc-section-body">
               <p>
-                Autonomy does not mean unconstrained risk. iWallet separates{' '}
-                <strong>human guardrail configuration</strong> from{' '}
-                <strong>day-to-day agent execution</strong>:
+                Convenience shouldn&apos;t mean giving up control. With iWallet, your money stays in
+                your own personal vault — never pooled in a company account — and every rule is
+                enforced directly on the network, not just by an AI prompt.
               </p>
 
               <div className="doc-comparison">
                 <div className="doc-panel">
-                  <div className="doc-panel-label">Passkey Control</div>
-                  <h3 className="doc-panel-heading">Per-Coin Spending Limits (v3)</h3>
+                  <div className="doc-panel-label">Your Rules</div>
+                  <h3 className="doc-panel-heading">Spending Limits &amp; Trusted Contacts</h3>
                   <p className="doc-panel-copy">
-                    In <strong>Profile → Spending Budget Calibration (Passkey)</strong>, pick{' '}
-                    <span className="doc-code">SUI</span>, <span className="doc-code">USDC</span>,{' '}
-                    <span className="doc-code">DEEP</span>, or any custom token (or click a coin in{' '}
-                    <strong>All Vault Balances</strong>), drag the vertical fader, and sign once.
-                    Limits enforce independently per asset under Move contract v3.
+                    Set separate spending caps for <span className="doc-code">SUI</span>,{' '}
+                    <span className="doc-code">USDC</span>, or any token using a simple slider
+                    signed with Face ID or Touch ID. Mark close contacts as <strong>Trusted</strong>{' '}
+                    for smooth higher transfers, while anything else over your cap requires your
+                    direct biometric confirmation.
                   </p>
                 </div>
                 <div id="autonomous-mcp" className="doc-panel">
-                  <div className="doc-panel-label">Mysten Seal (`agent-seal`)</div>
-                  <h3 className="doc-panel-heading">Zero-Interference Execution</h3>
+                  <div className="doc-panel-label">Zero Friction</div>
+                  <h3 className="doc-panel-heading">Fast Everyday Actions, Zero Popups</h3>
                   <p className="doc-panel-copy">
-                    Once your vault delegates execution access via Mysten Seal (automatic on new
-                    vaults, or 1-click inside Profile on legacy browser vaults), MCP tools execute
-                    Groth16 proofs autonomously under the hood—strictly capped by your on-chain
-                    Passkey guardrails.
+                    Once your limits are set, everyday sends, swaps, and mints within your rules
+                    happen smoothly in the background — while strict cryptographic checks guarantee
+                    no one (not even our servers) can bend your limits or redirect a payment.
                   </p>
                 </div>
               </div>
             </div>
           </section>
 
-          {/* Section 7: .iwallet-key.json Backup & Passkey Origin Guide */}
+          {/* Section 9: Easy Backup & Device Recovery */}
           <section id="iwallet-key-json" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">07 · Key Custody</span>
-              <h2 className="doc-section-title">.iwallet-key.json &amp; Passkey Domains</h2>
+              <span className="doc-section-kicker">09 · Backup &amp; Keys</span>
+              <h2 className="doc-section-title">Your keys stay on your device — easy to back up</h2>
             </div>
             <div className="doc-section-body">
               <p>
-                <span className="doc-code">.iwallet-key.json</span> is a direct client-only ZK
-                secret export (<span className="doc-code">iwallet-zk-secret-v1</span>) — or compact{' '}
-                <span className="doc-code">iwallet-secret-v1:...</span> string — with{' '}
-                <strong>no export passphrase or mnemonic required</strong>. Inside each browser,
-                your secret is wrapped at rest by an origin-bound WebCrypto{' '}
-                <strong>AES-256-GCM</strong> key inside IndexedDB.
+                Your private signing key is generated directly on your own phone or computer and
+                stays encrypted there — <strong>never uploaded to our servers</strong>. No 12-word
+                seed phrases required.
               </p>
 
               <div className="doc-callout doc-callout-safe">
-                <strong>Machine-Local Custody (Origin-Independent on Desktop):</strong>
-                <br />
-                Neither Railway nor Vercel ever stores your{' '}
-                <span className="doc-code">zk_secret</span>, <span className="doc-code">salt</span>,
-                or exported <span className="doc-code">.iwallet-key.json</span> file. On desktop,
-                the loopback Machine Signer (<span className="doc-code">127.0.0.1:4789</span>)
-                stores keys in <span className="doc-code">~/.iwallet/zk-keys/</span> (
-                <span className="doc-code">chmod 0600</span>) and generates Groth16 proofs directly
-                on your machine — shared across <span className="doc-code">localhost:3000</span>,{' '}
-                <span className="doc-code">iwalletfi.vercel.app</span>, and all browsers. On mobile,
-                your key stays wrapped inside WebCrypto IndexedDB.
+                <strong>Private by Design:</strong> Neither iWallet nor our hosting providers ever
+                see or store your private key. On desktop, the optional local helper lets you share
+                your key seamlessly across browsers on your own computer; on mobile, it stays locked
+                in your browser&apos;s encrypted vault.
               </div>
 
               <div id="export-import">
                 <p style={{ marginBottom: 14 }}>
-                  <strong>
-                    How to move your ZK key to another device (or reset it with your Passkey)
-                  </strong>
+                  <strong>Switching phones or lost an old device? Here&apos;s how easy it is:</strong>
                 </p>
                 <div className="doc-steps">
                   <div className="doc-step">
                     <span className="doc-step-num">01</span>
                     <div>
-                      <h3 className="doc-step-title">Export ZK Secret on original device</h3>
+                      <h3 className="doc-step-title">Save a 1-tap backup file</h3>
                       <p className="doc-step-desc">
-                        Open <strong>Settings → Security → Export ZK Secret</strong> where your key
-                        lives and tap <strong>Download .iwallet-key.json</strong>,{' '}
-                        <strong>Copy ZK Secret</strong>, or <strong>Share ZK Key</strong> (1 click,
-                        no password).
+                        Open <strong>Settings → Security → Export ZK Secret</strong> to download a{' '}
+                        <span className="doc-code">.iwallet-key.json</span> file or copy your backup
+                        code in one tap.
                       </p>
                     </div>
                   </div>
                   <div className="doc-step">
                     <span className="doc-step-num">02</span>
                     <div>
-                      <h3 className="doc-step-title">1-Click Import on destination device</h3>
+                      <h3 className="doc-step-title">Import on your new phone or browser</h3>
                       <p className="doc-step-desc">
-                        Sign into the same Google account on your phone or new browser, open{' '}
-                        <strong>Settings → Security</strong>, and select{' '}
-                        <span className="doc-code">.iwallet-key.json</span> or paste your{' '}
-                        <span className="doc-code">iwallet-secret-v1:...</span> string. Your browser
-                        verifies the Poseidon commitment locally and saves it to WebCrypto IndexedDB
-                        automatically.
+                        Sign into the same Google account on your new device, open{' '}
+                        <strong>Settings → Security</strong>, and upload the file or paste the code.
+                        Your wallet is ready immediately.
                       </p>
                     </div>
                   </div>
                   <div className="doc-step">
                     <span className="doc-step-num">03</span>
                     <div>
-                      <h3 className="doc-step-title">Lost old device? Reset ZK Key with Passkey</h3>
+                      <h3 className="doc-step-title">Lost your old device? Reset with Face ID</h3>
                       <p className="doc-step-desc">
-                        Click <strong>Reset ZK Key with Passkey</strong> in{' '}
-                        <strong>Settings → Security</strong>. Your browser generates a fresh
-                        Poseidon key locally and signs{' '}
-                        <span className="doc-code">prototype::rotate_identity_hash_v6</span> with
-                        your Passkey — keeping your exact vault ID, balances, spending caps, and{' '}
-                        <span className="doc-code">.iwallet.sui</span> handle intact while
-                        permanently revoking the old key.
+                        Tap <strong>Reset ZK Key with Passkey</strong> in{' '}
+                        <strong>Settings → Security</strong>. Your Face ID or Touch ID creates a
+                        brand-new key and cancels the old one — keeping your exact balance,
+                        collectibles, and <span className="doc-code">@username</span> untouched.
                       </p>
                     </div>
                   </div>
@@ -1656,80 +1756,99 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
               </div>
 
               <div id="recovery-rules" className="doc-callout doc-callout-warn">
-                <strong>Keep your exported ZK secret private:</strong>
-                <br />
-                Anyone with your <span className="doc-code">.iwallet-key.json</span> or{' '}
-                <span className="doc-code">iwallet-secret-v1:...</span> string can generate Groth16
-                proofs up to your active spending cap. Your Passkey remains the sole on-chain vault
-                owner and can rotate/revoke the ZK key in place anytime via{' '}
-                <strong>Reset ZK Key with Passkey</strong>.
+                <strong>Keep your backup file private:</strong> Store your{' '}
+                <span className="doc-code">.iwallet-key.json</span> file somewhere safe, just like a
+                spare house key. If you ever think someone saw it, use{' '}
+                <strong>Reset ZK Key with Passkey</strong> to revoke it instantly.
               </div>
 
               <div id="passkeys" className="doc-panel">
-                <div className="doc-panel-label">WebAuthn Origin Lock (rpId)</div>
-                <h3 className="doc-panel-heading">Why online Passkeys cannot sign on localhost</h3>
+                <div className="doc-panel-label">Quick Tip on Passkeys</div>
+                <h3 className="doc-panel-heading">Use the same web address for Face ID settings</h3>
                 <p className="doc-panel-copy">
-                  Browsers bind WebAuthn Passkeys to the creation hostname (such as your production
-                  URL vs <span className="doc-code">localhost</span>). Calibrate Passkey budgets on
-                  the same origin where that Passkey was created—or create a separate test identity
-                  when developing on <span className="doc-code">http://localhost:3000</span>.
+                  For your protection, browsers tie Face ID / Touch ID Passkeys to the exact website
+                  where you created them. Always adjust spending limits on the same URL you signed
+                  up with.
                 </p>
               </div>
             </div>
           </section>
 
-          {/* Section 8: FAQ */}
+          {/* Section 10: FAQ */}
           <section id="faq" className="doc-section">
             <div className="doc-section-rail">
-              <span className="doc-section-kicker">08 · Questions</span>
+              <span className="doc-section-kicker">10 · Questions</span>
               <h2 className="doc-section-title">Frequently asked</h2>
             </div>
             <div className="doc-section-body">
               <div className="doc-faq-list">
                 <details className="doc-faq-item" open>
                   <summary>
-                    <span>What network does iWallet currently run on?</span>
+                    <span>Is iWallet free to try right now?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
-                    iWallet runs on Sui Testnet with Gas Station sponsorship enabled, SuiNS{' '}
-                    <span className="doc-code">.iwallet.sui</span> handles, Move v3 per-coin
-                    policies, bonding-curve token pools, and BN254 Groth16 ZK withdrawal verification.
+                    Yes! iWallet currently runs on <strong>Sui Testnet</strong> with sponsored
+                    network fees so you can test sending, group payouts, token swaps, NFT drops,
+                    and Auto-Earn freely with zero real-money risk.
                   </p>
                 </details>
                 <details className="doc-faq-item">
                   <summary>
-                    <span>Do I have to click approve on every send or swap?</span>
+                    <span>How does Auto-Earn work when I have a daily profit goal?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
-                    No. When <strong>Autonomous MCP (Seal ✓)</strong> is active and your request
-                    targets a clear recipient within your active per-coin spending limit, sends and
-                    bonding-curve swaps execute autonomously without popups.
+                    No legitimate tool can promise fixed daily crypto returns, so iWallet is always
+                    honest with you up front. Instead of taking wild risks, Auto-Earn parks idle
+                    funds in yield pools so they earn continuously, scans liquid markets 24/7 for
+                    clean small gains above fees, locks in profits automatically, and lets you pause
+                    or withdraw 100% back to your wallet in one click.
                   </p>
                 </details>
                 <details className="doc-faq-item">
                   <summary>
-                    <span>Can the AI agent spend more than my Passkey limit?</span>
+                    <span>Do I have to tap approve on every single transfer or swap?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
-                    No. On-chain Move smart contracts verify every withdrawal against your
-                    Passkey-signed per-coin cap and active epoch window regardless of how a tool is
-                    called.
+                    No. Anything within your chosen spending limits — or sent to a contact on your{' '}
+                    <strong>Trusted</strong> list — happens smoothly right when you ask. Larger
+                    transfers outside your limits simply ask for a quick Face ID or Touch ID tap.
                   </p>
                 </details>
                 <details className="doc-faq-item">
                   <summary>
-                    <span>Why didn&apos;t funds sent from Slush Wallet show as spendable yet?</span>
+                    <span>Can the AI ever spend more than I allow or take my money?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
-                    Direct transfers to your vault ID or <span className="doc-code">.iwallet.sui</span>{' '}
-                    handle first appear as <strong>Pending Incoming</strong>. Click{' '}
-                    <strong>Stage Incoming Coins</strong> in Profile (or say{' '}
-                    <em>&ldquo;stage my incoming coins&rdquo;</em>) to absorb them into staged vault
-                    balances.
+                    No. Your spending limits are enforced directly by the wallet&apos;s on-chain
+                    rules, not just AI instructions, and our servers never hold your private keys.
+                    You can lower limits, pause Auto-Earn, or withdraw everything yourself anytime.
+                  </p>
+                </details>
+                <details className="doc-faq-item">
+                  <summary>
+                    <span>Do I need coding or design skills to launch NFTs or tokens?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    Not at all. Pick artwork from 69 built-in styles (or upload your own), describe
+                    your event ticket, collectible drop, or community token in plain English, and
+                    iWallet sets up everything automatically.
+                  </p>
+                </details>
+                <details className="doc-faq-item">
+                  <summary>
+                    <span>Why don&apos;t deposits from another wallet show as spendable right away?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    New deposits first land safely under <strong>Pending Incoming</strong>. Tap{' '}
+                    <strong>Stage Incoming Coins</strong> in your Profile — or just say{' '}
+                    <em>&ldquo;stage my incoming coins&rdquo;</em> — to add them to your active
+                    balance.
                   </p>
                 </details>
               </div>

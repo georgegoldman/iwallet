@@ -10,7 +10,11 @@ export interface MappedMcpToolCall {
     | 'purchase_kiosk_nft'
     | 'reveal_nft_collection'
     | 'execute_spot_swap'
-    | 'place_deepbook_limit_order';
+    | 'place_deepbook_limit_order'
+    | 'start_autopilot_session'
+    | 'run_autopilot_scan'
+    | 'pause_autopilot_to_yield'
+    | 'recall_autopilot_session';
   toolArgs: Record<string, unknown>;
   userSummary: string;
 }
@@ -333,6 +337,98 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
           quantity,
         },
         userSummary: `Place guarded DeepBook BUY limit: ${quantity} ${baseAsset} @ $${price}`,
+      };
+    }
+
+    case 'autopilot.start': {
+      const amountUsd = asBoundedNumber(form.amountUsd ?? ctx.amountUsd, 10, 1_000_000, 0);
+      if (amountUsd < 10) {
+        throw new Error('Please enter a stake amount of at least $10 USD.');
+      }
+      const dailyTargetUsd = asBoundedNumber(
+        form.dailyTargetUsd ?? ctx.dailyTargetUsd,
+        0.5,
+        100_000,
+        Math.max(1, Number((amountUsd * 0.02).toFixed(2)))
+      );
+      const rawTier = asTrimmedString(form.riskTier || ctx.riskTier, 24).toUpperCase();
+      const riskTier =
+        rawTier === 'CONSERVATIVE' || rawTier === 'MODERATE' || rawTier === 'AGGRESSIVE'
+          ? rawTier
+          : 'MODERATE';
+      const rawProto = asTrimmedString(
+        form.safeHarborProtocol || ctx.safeHarborProtocol,
+        32
+      ).toLowerCase();
+      const allowedProtos = new Set([
+        'steamm',
+        'turbos',
+        'momentum',
+        'kriya',
+        'flowx',
+        'magma_ferra',
+        'aftermath_lst',
+      ]);
+      const safeHarborProtocol = allowedProtos.has(rawProto) ? rawProto : undefined;
+      const durationHours = Math.floor(
+        asBoundedNumber(form.durationHours ?? ctx.durationHours, 1, 24 * 90, 24 * 14)
+      );
+      return {
+        toolName: 'start_autopilot_session',
+        toolArgs: {
+          amountUsd,
+          dailyTargetUsd,
+          riskTier,
+          ...(safeHarborProtocol ? { safeHarborProtocol } : {}),
+          durationHours,
+        },
+        userSummary: `Stake $${amountUsd} into Autopilot (${riskTier} · Safe Harbor Yield + 24/7 Micro-Margin Monitor)`,
+      };
+    }
+
+    case 'autopilot.scan_now': {
+      const sessionId = asTrimmedString(form.sessionId || ctx.sessionId, 80);
+      return {
+        toolName: 'run_autopilot_scan',
+        toolArgs: {
+          ...(sessionId ? { sessionId } : {}),
+        },
+        userSummary: 'Run live Autopilot margin scan & Safe Harbor yield check',
+      };
+    }
+
+    case 'autopilot.pause_to_yield': {
+      const sessionId = asTrimmedString(form.sessionId || ctx.sessionId, 80);
+      return {
+        toolName: 'pause_autopilot_to_yield',
+        toolArgs: {
+          action: 'pause',
+          ...(sessionId ? { sessionId } : {}),
+        },
+        userSummary: 'Pause directional trades and park 100% of Autopilot funds in Safe Harbor yield',
+      };
+    }
+
+    case 'autopilot.resume': {
+      const sessionId = asTrimmedString(form.sessionId || ctx.sessionId, 80);
+      return {
+        toolName: 'pause_autopilot_to_yield',
+        toolArgs: {
+          action: 'resume',
+          ...(sessionId ? { sessionId } : {}),
+        },
+        userSummary: 'Resume Autopilot 24/7 micro-margin monitoring',
+      };
+    }
+
+    case 'autopilot.recall': {
+      const sessionId = asTrimmedString(form.sessionId || ctx.sessionId, 80);
+      return {
+        toolName: 'recall_autopilot_session',
+        toolArgs: {
+          ...(sessionId ? { sessionId } : {}),
+        },
+        userSummary: 'Recall 100% of Autopilot staked capital + earnings back to my IIdentityV2 vault',
       };
     }
 

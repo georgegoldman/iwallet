@@ -17,6 +17,8 @@ export interface PersistedMemoryPanelState {
 
 export interface StudioWorkspaceSnapshot {
   messages?: Array<Record<string, any>>;
+  /** Explicit conversation ID that `messages` belongs to — prevents cross-thread leakage on reload. */
+  messagesConversationId?: string;
   composerDraft?: string;
   activeConversationId?: string;
   sidebarOpen?: boolean;
@@ -404,6 +406,25 @@ export function loadStudioWorkspace(
   }
 }
 
+export function extractMessagesForConversation(
+  snap: StudioWorkspaceSnapshot | null | undefined,
+  conversationId: string
+): Array<Record<string, any>> {
+  if (!snap || !Array.isArray(snap.messages) || snap.messages.length === 0) {
+    return [];
+  }
+  const cleanTarget = String(conversationId || 'main').trim() || 'main';
+  if (typeof snap.messagesConversationId === 'string' && snap.messagesConversationId.trim()) {
+    return snap.messagesConversationId.trim() === cleanTarget ? snap.messages : [];
+  }
+  // Legacy snapshots written before `messagesConversationId` existed ONLY belong to `'main'`.
+  const legacyOwner =
+    typeof snap.activeConversationId === 'string' && snap.activeConversationId.trim()
+      ? snap.activeConversationId.trim()
+      : 'main';
+  return cleanTarget === 'main' && legacyOwner === 'main' ? snap.messages : [];
+}
+
 export function saveStudioWorkspace(
   userKey: string | null | undefined,
   patch: Partial<StudioWorkspaceSnapshot>,
@@ -423,17 +444,70 @@ export function saveStudioWorkspace(
       patch.composerDraft !== undefined && SENSITIVE_VALUE_RE.test(patch.composerDraft)
         ? ''
         : patch.composerDraft;
-    // Never clobber non-empty cached messages with an empty pre-hydration [] unless explicitly cleared
-    const preserveExistingMessages =
-      Array.isArray(patch.messages) &&
-      patch.messages.length === 0 &&
-      !options?.allowClearMessages &&
-      Array.isArray(existing.messages) &&
-      existing.messages.length > 0;
+
+    const existingConvOwner = (
+      existing.messagesConversationId ||
+      existing.activeConversationId ||
+      'main'
+    ).trim();
+    const nextActiveConv = (
+      patch.activeConversationId ??
+      existing.activeConversationId ??
+      'main'
+    ).trim();
+    const switchedConversation =
+      typeof patch.activeConversationId === 'string' &&
+      patch.activeConversationId.trim().length > 0 &&
+      patch.activeConversationId.trim() !== existingConvOwner;
+
+    let resolvedMessages: Array<Record<string, any>> | undefined;
+    let resolvedMessagesConvId: string | undefined;
+
+    if (switchedConversation) {
+      // NEVER carry cached messages from an outgoing conversation into a different conversationId.
+      const incomingMatchesTarget =
+        Array.isArray(patch.messages) &&
+        patch.messages.length > 0 &&
+        patch.messagesConversationId?.trim() === nextActiveConv;
+      resolvedMessages = incomingMatchesTarget ? patch.messages : [];
+      resolvedMessagesConvId = nextActiveConv;
+    } else if (Array.isArray(patch.messages)) {
+      const incomingOwner = (patch.messagesConversationId ?? nextActiveConv).trim();
+      if (incomingOwner !== nextActiveConv) {
+        // Reject mismatched messages patch rather than writing Thread A's messages under Thread B.
+        resolvedMessages = existing.messages;
+        resolvedMessagesConvId = existing.messagesConversationId ?? existingConvOwner;
+      } else if (
+        patch.messages.length === 0 &&
+        !options?.allowClearMessages &&
+        Array.isArray(existing.messages) &&
+        existing.messages.length > 0 &&
+        existingConvOwner === nextActiveConv
+      ) {
+        // Never clobber non-empty cached messages for the SAME thread on pre-hydration empty flushes
+        resolvedMessages = existing.messages;
+        resolvedMessagesConvId = existingConvOwner;
+      } else {
+        resolvedMessages = patch.messages;
+        resolvedMessagesConvId = nextActiveConv;
+      }
+    } else if (existingConvOwner !== nextActiveConv) {
+      resolvedMessages = [];
+      resolvedMessagesConvId = nextActiveConv;
+    } else {
+      resolvedMessages = existing.messages;
+      resolvedMessagesConvId =
+        existing.messagesConversationId ??
+        (Array.isArray(existing.messages) && existing.messages.length > 0
+          ? existingConvOwner
+          : undefined);
+    }
+
     const next: StudioWorkspaceSnapshot = stripCachedStudioBalances({
       ...existing,
       ...patch,
-      ...(preserveExistingMessages ? { messages: existing.messages } : {}),
+      ...(resolvedMessages !== undefined ? { messages: resolvedMessages } : {}),
+      ...(resolvedMessagesConvId ? { messagesConversationId: resolvedMessagesConvId } : {}),
       ...(safeDraft !== undefined ? { composerDraft: safeDraft } : {}),
       updatedAt: Date.now(),
     });

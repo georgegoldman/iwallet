@@ -266,6 +266,130 @@ export interface A2UITradePlanCardPropsClient {
   };
 }
 
+export interface A2UIAutopilotSafeHarborVenueClient {
+  id: string;
+  protocol: string;
+  protocolLabel: string;
+  kind: 'yield_vault' | 'concentrated_lp' | 'dlmm_lp' | 'lst_staking';
+  pairOrAsset: string;
+  apyPct: number;
+  tvlUsd: number | null;
+  riskTier: 'low' | 'medium' | 'high';
+  receiptToken: string;
+  source: 'defillama_live' | 'canonical_catalog';
+}
+
+export interface A2UIAutopilotWatchlistItemClient {
+  symbol: string;
+  spotPriceUsd: number;
+  change24hPct: number | null;
+  rsi14: number | null;
+  liquidityUsd: number | null;
+  newsShock: boolean;
+  newsSentimentScore: number;
+  newsSentimentLabel: string;
+  mlRegime: string;
+  grossUpsidePct: number;
+  roundTripFeePct: number;
+  netEdgeAfterFeesPct: number;
+  expectedProfitOnSliceUsd: number;
+  qualifiesForMicroMargin: boolean;
+  verdict: 'QUALIFIES_MICRO_MARGIN' | 'HOLD_SAFE_HARBOR';
+  reason: string;
+  confidenceScore: number;
+}
+
+export interface A2UIAutopilotPositionClient {
+  id: string;
+  cartridgeId: string;
+  symbol: string;
+  status: 'OPEN' | 'CLOSING' | 'CLOSED';
+  allocatedUsd: number;
+  quantity: number;
+  entryPriceUsd: number;
+  currentPriceUsd: number;
+  highWaterMarkUsd: number;
+  takeProfitUsd: number;
+  trailingStopUsd: number;
+  hardStopUsd: number;
+  trailingStopBps: number;
+  profitLockArmed: boolean;
+  unrealizedPnlUsd: number;
+  unrealizedPnlPct: number;
+  realizedPnlUsd: number | null;
+  stagnationDeadline: string;
+  exitReason: string | null;
+  openedAt: string;
+  updatedAt: string;
+}
+
+export interface A2UIAutopilotCockpitSnapshotClient {
+  kind: 'autopilot_cockpit';
+  mode: 'proposal' | 'active' | 'paused_in_yield' | 'cooldown_24h' | 'recalled';
+  paperTrade: boolean;
+  network: string;
+  sessionId: string | null;
+  sessionVaultId: string | null;
+  parentIdentityId: string | null;
+  riskTier: 'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE';
+  initialDepositUsd: number;
+  currentEquityUsd: number;
+  highWaterEquityUsd: number;
+  totalPnlUsd: number;
+  totalPnlPct: number;
+  accruedYieldUsd: number;
+  realizedTradePnlUsd: number;
+  unrealizedTradePnlUsd: number;
+  dailyTargetUsd: number;
+  requiredDailyPct: number;
+  dailyGoalRealismStatus: string;
+  dailyGoalRealismNote: string;
+  safeHarbor: {
+    protocol: string;
+    protocolLabel: string;
+    kind: string;
+    pairOrAsset: string;
+    apyPct: number;
+    apySource: 'defillama_live' | 'canonical_catalog';
+    allocatedUsd: number;
+    allocationPct: number;
+    projectedDailyYieldUsd: number;
+    projectedMonthlyYieldUsd: number;
+    accruedYieldUsd: number;
+  };
+  availableSafeHarborVenues: A2UIAutopilotSafeHarborVenueClient[];
+  activeTrading: {
+    allocatedUsd: number;
+    allocationPct: number;
+    openPositionsCount: number;
+    closedTradesCount: number;
+    winningTradesCount: number;
+    microMarginMinNetPct: number;
+    roundTripFeePct: number;
+    maxDailyDrawdownPct: number;
+  };
+  cioDecision: {
+    regime: string;
+    confidence: number;
+    safeHarborPct: number;
+    spotMomentumPct: number;
+    rangeGridPct: number;
+    reasoningSummary: string;
+    updatedAt: string;
+  };
+  openPositions: A2UIAutopilotPositionClient[];
+  recentClosedPositions: A2UIAutopilotPositionClient[];
+  watchlist: A2UIAutopilotWatchlistItemClient[];
+  recentEvents: Array<{
+    timestamp: string;
+    type: string;
+    summary: string;
+  }>;
+  expiresAt: string | null;
+  lastScanAt: string;
+  disclaimer: string;
+}
+
 export interface A2UISurfaceEnvelopeClient {
   version: '1.0';
   kind: 'a2ui_surface';

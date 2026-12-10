@@ -38,7 +38,7 @@ function buildFullOpenAITools() {
 
 describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
   it('assigns every registered MCP tool to exactly one agent with valid risk and passes boot integrity', () => {
-    assert.equal(MCP_TOOLS.length, 106, `Expected 106 registered MCP tools, got ${MCP_TOOLS.length}`);
+    assert.equal(MCP_TOOLS.length, 111, `Expected 111 registered MCP tools, got ${MCP_TOOLS.length}`);
     assert.doesNotThrow(() => assertTaxonomyIntegrity(MCP_TOOLS));
 
     // Every registered tool appears in OWNER_BY_TOOL and in exactly one TOOLS_BY_AGENT bucket
@@ -88,6 +88,10 @@ describe('Phase 0 — Agent Tool Taxonomy (single source of truth)', () => {
     const yieldCard = cards.find((c) => c.id === 'yield');
     assert.equal(yieldCard?.movesFunds, true);
     assert.ok(yieldCard?.capabilities.includes('stake_lst'));
+    assert.ok(yieldCard?.capabilities.includes('get_autopilot_status'));
+    assert.ok(yieldCard?.capabilities.includes('start_autopilot_session'));
+    assert.ok(yieldCard?.capabilities.includes('pause_autopilot_to_yield'));
+    assert.ok(yieldCard?.capabilities.includes('recall_autopilot_session'));
 
     const predictionCard = cards.find((c) => c.id === 'prediction');
     assert.equal(predictionCard?.movesFunds, true);

@@ -232,6 +232,7 @@ export async function mirrorChatDagToLocalMachineDaemon(
     edges: Array<Record<string, any>>;
     searchDocs?: Array<Record<string, any>>;
     syncMeta?: Record<string, any> | null;
+    replace?: boolean;
   },
   signerUrl: string = DEFAULT_LOCAL_SIGNER_URL
 ): Promise<boolean> {
@@ -247,6 +248,31 @@ export async function mirrorChatDagToLocalMachineDaemon(
         body: JSON.stringify(snapshot),
       },
       3500
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as Record<string, any>;
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteChatDagFromLocalMachineDaemon(
+  roomKey: string,
+  signerUrl: string = DEFAULT_LOCAL_SIGNER_URL
+): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function' || !roomKey.trim()) {
+    return false;
+  }
+  try {
+    const res = await fetchWithTimeout(
+      `${signerUrl}/chat-dag/delete`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomKey: roomKey.trim().toLowerCase() }),
+      },
+      2500
     );
     if (!res.ok) return false;
     const data = (await res.json()) as Record<string, any>;

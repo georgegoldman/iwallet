@@ -1,3 +1,4 @@
+import type { AutopilotCockpitSnapshot } from '../autopilot/autopilot.types.js';
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import {
   getDefaultMintAccessForTemplate,
@@ -1145,6 +1146,59 @@ export function buildTradePlanA2UISurface(input: A2UITradePlanCardInput): A2UISu
       asset: input.asset,
       verdict: plan.verdict,
       ...(plan.execution.swapArgs ? { swapAmount: plan.execution.swapArgs.amount } : {}),
+    },
+  };
+}
+
+/**
+ * Deterministic inline A2UI v1.0 Autopilot Stake-Monitor-Yield Cockpit (`iwallet:AutopilotCockpit`).
+ * Renders interactive stake configuration (Proposal mode) or live monitoring telemetry (Active/Paused/Recalled):
+ * Safe Harbor liquidity yield accrual, CIO regime split, positive micro-margin watchlist scan,
+ * open/closed positions with profit-lock stops, and 1-click sovereign controls.
+ */
+export function buildAutopilotCockpitA2UISurface(
+  cockpit: AutopilotCockpitSnapshot
+): A2UISurfaceEnvelope {
+  const surfaceId = `a2ui-autopilot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const modeLabel =
+    cockpit.mode === 'proposal'
+      ? `Stake & Earn Proposal ($${cockpit.initialDepositUsd})`
+      : cockpit.mode === 'active'
+        ? `Active · $${cockpit.currentEquityUsd.toFixed(2)} Equity`
+        : cockpit.mode === 'paused_in_yield'
+          ? `Paused in Safe Harbor Yield (${cockpit.safeHarbor.apyPct}% APY)`
+          : cockpit.mode === 'cooldown_24h'
+            ? '24h Drawdown Cooldown · 100% Safe Harbor'
+            : 'Session Recalled to Vault';
+
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'autopilot-cockpit',
+      component: 'iwallet:AutopilotCockpit',
+      props: {
+        cockpit,
+      },
+    },
+  ];
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title: `iWallet Autopilot · ${modeLabel}`,
+    subtitle: cockpit.cioDecision.reasoningSummary,
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'autopilot-cockpit',
+    components,
+    dataModel: {
+      mode: cockpit.mode,
+      sessionId: cockpit.sessionId,
+      amountUsd: cockpit.initialDepositUsd,
+      dailyTargetUsd: cockpit.dailyTargetUsd,
+      riskTier: cockpit.riskTier,
+      safeHarborProtocol: cockpit.safeHarbor.protocol,
     },
   };
 }

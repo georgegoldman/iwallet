@@ -86,6 +86,24 @@ export function loadMachineChatDagSnapshot(
   }
 }
 
+export function deleteMachineChatDagSnapshot(
+  roomKeyRaw: string,
+  vaultDirOverride?: string,
+  chatDagDirOverride?: string
+): { deleted: boolean; chatDagDir: string } {
+  const roomKey = normalizeRoomKey(roomKeyRaw);
+  const chatDagDir = getMachineChatDagDir(vaultDirOverride, chatDagDirOverride);
+  if (!roomKey) return { deleted: false, chatDagDir };
+  const filePath = getRoomFilePath(roomKey, chatDagDir);
+  if (!fs.existsSync(filePath)) return { deleted: false, chatDagDir };
+  try {
+    fs.unlinkSync(filePath);
+    return { deleted: true, chatDagDir };
+  } catch {
+    return { deleted: false, chatDagDir };
+  }
+}
+
 export function upsertMachineChatDagSnapshot(
   input: {
     roomKey: string;
@@ -94,6 +112,8 @@ export function upsertMachineChatDagSnapshot(
     queue?: Array<Record<string, any>>;
     searchDocs?: Array<Record<string, any>>;
     syncMeta?: Record<string, any> | null;
+    /** When true, replaces the stored snapshot instead of unioning stale existing nodes. */
+    replace?: boolean;
   },
   vaultDirOverride?: string,
   chatDagDirOverride?: string
@@ -112,7 +132,9 @@ export function upsertMachineChatDagSnapshot(
   const chatDagDir = getMachineChatDagDir(vaultDirOverride, chatDagDirOverride);
   ensureChatDagDir(chatDagDir);
 
-  const existing = loadMachineChatDagSnapshot(roomKey, vaultDirOverride, chatDagDirOverride).snapshot;
+  const existing = input.replace
+    ? null
+    : loadMachineChatDagSnapshot(roomKey, vaultDirOverride, chatDagDirOverride).snapshot;
 
   const nodesById = new Map<string, Record<string, any>>();
   for (const n of existing?.chat_dag_nodes || []) {

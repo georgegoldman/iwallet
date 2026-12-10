@@ -9,6 +9,14 @@ import {
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
 
+function resolveTurnPersistence(body: Record<string, any> | null | undefined): 'client-owned' | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  if (body.persistence === 'client-owned') return 'client-owned';
+  const convId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+  if (convId && convId !== 'main') return 'client-owned';
+  return undefined;
+}
+
 @Controller('api')
 export class AgentController {
   constructor(private readonly agent: AgentService) {}
@@ -44,7 +52,10 @@ export class AgentController {
 
       const launchPrompt = `Launch a new coin with symbol "${tokenSymbol || 'PEPE'}", name "${tokenName || 'Pepe Coin'}", description "${tokenDesc || 'Launched via iWallet Agentic Commerce'}", logo URL "${logoUrl || 'https://example.com/logo.png'}", and fundingAmountSui ${Number(fundingAmountSui) || 0.1} using launch_and_tunnel against my synced policyObjectId ${activePolicy}.`;
       console.log(`\n🚀 [Launch Form Submitted]: ${launchPrompt}`);
-      const result = await this.agent.runTurn(ctx, launchPrompt);
+      const persistence = resolveTurnPersistence(body);
+      const result = await this.agent.runTurn(ctx, launchPrompt, {
+        ...(persistence ? { persistence } : {}),
+      });
 
       return result;
     } catch (err) {
@@ -148,6 +159,7 @@ export class AgentController {
             }
           : null;
       const cleanSelectedNftArtwork = sanitizeSelectedNftArtwork(selectedNftArtwork);
+      const persistence = resolveTurnPersistence(body);
       const ctx = requireExecutionContext();
       console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);
       const result = await this.agent.runTurn(ctx, String(message), {
@@ -156,6 +168,7 @@ export class AgentController {
         pendingConfirmation: cleanPendingConfirmation,
         activeHistoryContext: cleanActiveHistoryContext,
         selectedNftArtwork: cleanSelectedNftArtwork,
+        ...(persistence ? { persistence } : {}),
       });
       console.log(`🤖 [Agent]: ${result.reply}\n`);
 
@@ -202,8 +215,10 @@ export class AgentController {
       console.log(
         `\n🧩 [A2UI Action (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${envelope.actionName} (${envelope.surfaceId})`
       );
+      const persistence = resolveTurnPersistence(body);
       const result = await this.agent.executeA2UIAction(ctx, envelope, {
         useSystemTts: false,
+        ...(persistence ? { persistence } : {}),
       });
       console.log(`🤖 [A2UI Result]: ${result.reply}\n`);
       return result;

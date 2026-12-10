@@ -2441,6 +2441,125 @@ export class LocalChatDagEngine {
       await this.driver.deleteRoom(cleanRoom);
     });
   }
+
+  /**
+   * Self-heals a non-main conversation room that accumulated pre-creation duplicate nodes
+   * copied from `baseRoomKey` during earlier cross-thread race conditions.
+   * Only removes nodes that BOTH exist in `baseRoomKey` AND predate `threadCreatedAtMs - graceMs`,
+   * guaranteeing zero data loss for genuine messages in either room.
+   */
+  async decontaminateThreadRoom(params: {
+    baseRoomKey: string;
+    threadRoomKey: string;
+    threadCreatedAtMs: number;
+    graceMs?: number;
+  }): Promise<{ removedNodes: number; remainingNodes: number }> {
+    const cleanBase = params.baseRoomKey.trim().toLowerCase();
+    const cleanThread = params.threadRoomKey.trim().toLowerCase();
+    const createdAtMs = Number(params.threadCreatedAtMs || 0);
+    if (
+      !cleanBase ||
+      !cleanThread ||
+      cleanBase === cleanThread ||
+      !cleanThread.includes('::thread::') ||
+      !Number.isFinite(createdAtMs) ||
+      createdAtMs <= 0
+    ) {
+      return { removedNodes: 0, remainingNodes: 0 };
+    }
+
+    const graceMs = Math.max(0, Number(params.graceMs ?? 60_000));
+    const cutoffMs = createdAtMs - graceMs;
+
+    const baseNodes = await this.driver.getRoomNodes(cleanBase);
+    if (baseNodes.length === 0) {
+      const threadCount = (await this.driver.getRoomNodes(cleanThread)).length;
+      return { removedNodes: 0, remainingNodes: threadCount };
+    }
+    const baseNodeIds = new Set(baseNodes.map((n) => n.nodeId));
+
+    const result = await this.withRoomLock(cleanThread, async () => {
+      const [threadNodes, threadEdges, metaRaw] = await Promise.all([
+        this.driver.getRoomNodes(cleanThread),
+        this.driver.getRoomEdges(cleanThread),
+        this.driver.getSyncMeta(cleanThread),
+      ]);
+      if (threadNodes.length === 0) {
+        return { removedNodes: 0, remainingNodes: 0 };
+      }
+
+      const contaminatedIds = new Set<string>();
+      for (const n of threadNodes) {
+        if (
+          baseNodeIds.has(n.nodeId) &&
+          Number.isFinite(n.createdAtMs) &&
+          n.createdAtMs > 0 &&
+          n.createdAtMs < cutoffMs
+        ) {
+          contaminatedIds.add(n.nodeId);
+        }
+      }
+      if (contaminatedIds.size === 0) {
+        return { removedNodes: 0, remainingNodes: threadNodes.length };
+      }
+
+      const keptNodesRaw = threadNodes.filter((n) => !contaminatedIds.has(n.nodeId));
+      const keptIdSet = new Set(keptNodesRaw.map((n) => n.nodeId));
+      const keptNodes: LocalChatDagNode[] = keptNodesRaw.map((n) => ({
+        ...n,
+        parentIds: (n.parentIds || []).filter((pid) => keptIdSet.has(pid)),
+      }));
+      const keptEdges: LocalChatDagEdge[] = threadEdges.filter(
+        (e) => keptIdSet.has(e.parentId) && keptIdSet.has(e.childId)
+      );
+
+      await this.driver.deleteRoom(cleanThread);
+
+      const orderedKept = sortDagNodesDeterministic(keptNodes);
+      const maxClock = orderedKept.reduce((m, n) => Math.max(m, n.lamportClock), 0);
+      const nowMs = Date.now();
+
+      if (orderedKept.length > 0) {
+        await this.driver.putNodes(orderedKept);
+      }
+      if (keptEdges.length > 0) {
+        await this.driver.putEdges(keptEdges);
+      }
+      if (orderedKept.length > 0) {
+        await this.driver.putJobs(
+          orderedKept.map((n) => ({
+            roomKey: cleanThread,
+            nodeId: n.nodeId,
+            jobKind: 'index' as const,
+            status: 'pending' as const,
+            attempts: 0,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          }))
+        );
+      }
+
+      const baseMeta = metaRaw || defaultSyncMeta(cleanThread);
+      await this.driver.putSyncMeta({
+        ...baseMeta,
+        roomKey: cleanThread,
+        headNodeIds:
+          orderedKept.length > 0 ? [orderedKept[orderedKept.length - 1]!.nodeId] : [],
+        maxLamportClock: maxClock,
+        durableReconcileVersion: DURABLE_RECONCILE_VERSION,
+      });
+
+      return {
+        removedNodes: contaminatedIds.size,
+        remainingNodes: orderedKept.length,
+      };
+    });
+
+    if (result.removedNodes > 0 && result.remainingNodes > 0) {
+      await this.drainLocalIndexQueue(cleanThread);
+    }
+    return result;
+  }
 }
 
 let singletonEngine: LocalChatDagEngine | null = null;

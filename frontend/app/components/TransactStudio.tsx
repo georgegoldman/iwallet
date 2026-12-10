@@ -9,6 +9,7 @@ import { Transaction } from '@mysten/sui/transactions';
 import AnonLiveHud from './AnonLiveHud';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
 import AgentMemoryPanel from './AgentMemoryPanel';
+import MemWalBackupPanel from './MemWalBackupPanel';
 import { VaultSendAssetsCard } from './VaultSendAssetsCard';
 import { collapseTurnEchoes } from '../lib/chatEchoCollapse';
 import {
@@ -72,6 +73,7 @@ import {
   type ChatConversationMeta,
 } from '../lib/chatConversations';
 import {
+  deleteChatDagFromLocalMachineDaemon,
   loadChatDagFromLocalMachineDaemon,
   mirrorChatDagToLocalMachineDaemon,
 } from '../lib/localSignerClient';
@@ -110,6 +112,7 @@ import {
 import {
   clearPendingZkIntentsSession,
   clearUserWorkspaceSnapshots,
+  extractMessagesForConversation,
   isValidDrawerId,
   isValidMarketView,
   isValidSettingsTab,
@@ -2256,6 +2259,8 @@ const DEFAULT_VOICE_PERSONA_CLIENT: UserVoicePersonaClient = {
   customPersona: '',
 };
 
+const EMPTY_CHAT_MESSAGES: ChatMessage[] = [];
+
 type SettingsTabId = 'profile' | 'voice' | 'vault' | 'memory' | 'security';
 
 export default function TransactStudio({
@@ -2275,6 +2280,8 @@ export default function TransactStudio({
     typeof window !== 'undefined' ? resolveWorkspaceUserKey(getStoredGoogleSession()) : null;
   const initialStudioSnap =
     typeof window !== 'undefined' ? loadStudioWorkspace(initialStoredUserKey) : null;
+  const initialConversationsSnap =
+    typeof window !== 'undefined' ? loadConversationState(initialStoredUserKey) : null;
   const initialSettingsSnap =
     typeof window !== 'undefined' ? loadSettingsWorkspace(initialStoredUserKey) : null;
 
@@ -2888,27 +2895,44 @@ export default function TransactStudio({
   const [isNarrowMobile, setIsNarrowMobile] = useState(false);
   const [latestReceipt, setLatestReceipt] = useState<ExecutionReceipt | null>(null);
   const [copiedReceiptField, setCopiedReceiptField] = useState<string>('');
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    (!initialStudioSnap?.activeConversationId ||
-      initialStudioSnap.activeConversationId === MAIN_CONVERSATION_ID) &&
-    Array.isArray(initialStudioSnap?.messages) &&
-    initialStudioSnap.messages.length > 0
-      ? sanitizeHydratedMessages(initialStudioSnap.messages)
-      : []
-  );
-
   // Layered Multi-Conversation Threads (Gemini / Claude / ChatGPT sidebar UX)
-  const [conversations, setConversations] = useState<ChatConversationMeta[]>(() => [
-    createConversationMeta({
-      id: MAIN_CONVERSATION_ID,
-      title: DEFAULT_CONVERSATION_TITLE,
-      titleSource: 'default',
-    }),
-  ]);
-  const [activeConversationId, setActiveConversationId] = useState<string>(
-    () => initialStudioSnap?.activeConversationId || MAIN_CONVERSATION_ID
+  // Atomic `{ conversationId, messages }` state makes it structurally impossible for messages
+  // from one conversation to bleed into another thread's UI, metadata, or IndexedDB/MemWal room.
+  const initialActiveConvId =
+    initialConversationsSnap?.activeConversationId ||
+    initialStudioSnap?.activeConversationId ||
+    MAIN_CONVERSATION_ID;
+  const [conversations, setConversations] = useState<ChatConversationMeta[]>(() =>
+    initialConversationsSnap && initialConversationsSnap.conversations.length > 0
+      ? initialConversationsSnap.conversations
+      : [
+          createConversationMeta({
+            id: MAIN_CONVERSATION_ID,
+            title: DEFAULT_CONVERSATION_TITLE,
+            titleSource: 'default',
+          }),
+        ]
   );
-  const [deletedConversationIds, setDeletedConversationIds] = useState<string[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string>(
+    () => initialActiveConvId
+  );
+  const [deletedConversationIds, setDeletedConversationIds] = useState<string[]>(
+    () => initialConversationsSnap?.deletedIds ?? []
+  );
+  const [threadMessagesState, setThreadMessagesState] = useState<{
+    conversationId: string;
+    messages: ChatMessage[];
+  }>(() => {
+    const cachedMsgs = extractMessagesForConversation(initialStudioSnap, initialActiveConvId);
+    return {
+      conversationId: initialActiveConvId,
+      messages: cachedMsgs.length > 0 ? sanitizeHydratedMessages(cachedMsgs) : [],
+    };
+  });
+  const messages =
+    threadMessagesState.conversationId === activeConversationId
+      ? threadMessagesState.messages
+      : EMPTY_CHAT_MESSAGES;
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof initialStudioSnap?.sidebarOpen === 'boolean' ? initialStudioSnap.sidebarOpen : false
   );
@@ -2919,10 +2943,32 @@ export default function TransactStudio({
   const deletedConversationIdsRef = useRef<string[]>(deletedConversationIds);
   deletedConversationIdsRef.current = deletedConversationIds;
   const conversationSwitchEpochRef = useRef<number>(0);
-  const messagesBelongToConvIdRef = useRef<string>(activeConversationId);
+  const threadMessagesStateRef = useRef(threadMessagesState);
+  threadMessagesStateRef.current = threadMessagesState;
   const hydratedConversationsUserKeyRef = useRef<string | null>(null);
   const aiTitledConvIdsRef = useRef<Set<string>>(new Set());
   const lastSyncedConvMetaJsonRef = useRef<string>('');
+  const decontaminatedForRoomRef = useRef<string>('');
+
+  const setConversationMessagesAtomic = useCallback(
+    (convId: string, nextMessages: ChatMessage[]) => {
+      setThreadMessagesState({ conversationId: convId, messages: nextMessages });
+    },
+    []
+  );
+
+  const updateMessagesForConversation = useCallback(
+    (convId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      setThreadMessagesState((prev) => {
+        if (prev.conversationId !== convId || activeConversationIdRef.current !== convId) {
+          return prev;
+        }
+        const next = updater(prev.messages);
+        return next === prev.messages ? prev : { conversationId: convId, messages: next };
+      });
+    },
+    []
+  );
   const [headerRenamingTitle, setHeaderRenamingTitle] = useState<boolean>(false);
   const [headerRenameDraft, setHeaderRenameDraft] = useState<string>('');
   const {
@@ -3602,15 +3648,23 @@ export default function TransactStudio({
       clearTimeout(draftSaveTimerRef.current);
       draftSaveTimerRef.current = null;
     }
-    const serializableMessages = messages.map(
-      ({ animateReveal: _anim, fromLiveTool: _live, pendingZkIntentId: _zkId, ...rest }) => rest
-    );
+    const { conversationId: msgsConvId, messages: stateMsgs } = threadMessagesStateRef.current;
+    const currentActiveConvId = activeConversationIdRef.current;
+    const messagesMatchActive = msgsConvId === currentActiveConvId;
+    const serializableMessages = messagesMatchActive
+      ? stateMsgs.map(
+          ({ animateReveal: _anim, fromLiveTool: _live, pendingZkIntentId: _zkId, ...rest }) => rest
+        )
+      : [];
     saveStudioWorkspace(workspaceUserKey, {
-      ...(serializableMessages.length > 0
-        ? { messages: serializableMessages as Array<Record<string, any>> }
+      ...(messagesMatchActive
+        ? {
+            messages: serializableMessages as Array<Record<string, any>>,
+            messagesConversationId: msgsConvId,
+          }
         : {}),
       composerDraft: composerDraftRef.current,
-      activeConversationId: activeConversationIdRef.current,
+      activeConversationId: currentActiveConvId,
       sidebarOpen,
       activeDrawer,
       marketDrawerView,
@@ -3773,15 +3827,14 @@ export default function TransactStudio({
       if (savedStudio.pendingConfirmation?.domain) {
         setPendingConfirmation((prev) => prev || (savedStudio.pendingConfirmation as any));
       }
-      if (
-        (!savedStudio.activeConversationId ||
-          savedStudio.activeConversationId === activeConversationIdRef.current) &&
-        Array.isArray(savedStudio.messages) &&
-        savedStudio.messages.length > 0
-      ) {
-        const cleanedLocal = sanitizeHydratedMessages(savedStudio.messages);
+      const activeConvForStudio = activeConversationIdRef.current;
+      const scopedStudioMsgs = extractMessagesForConversation(savedStudio, activeConvForStudio);
+      if (scopedStudioMsgs.length > 0) {
+        const cleanedLocal = sanitizeHydratedMessages(scopedStudioMsgs);
         if (cleanedLocal.length > 0) {
-          setMessages((prev) => (prev.length > 0 ? prev : cleanedLocal));
+          updateMessagesForConversation(activeConvForStudio, (prev) =>
+            prev.length > 0 ? prev : cleanedLocal
+          );
         }
       }
     } else if (typeof window !== 'undefined' && window.innerWidth >= 1140) {
@@ -3886,15 +3939,14 @@ export default function TransactStudio({
       sessionStorage.removeItem('iwallet_luma_volume');
       setLatestReceipt(null);
       const savedStudioForMsgs = loadStudioWorkspace(workspaceUserKey);
-      const savedMsgs =
-        !savedStudioForMsgs?.activeConversationId ||
-        savedStudioForMsgs.activeConversationId === activeConversationIdRef.current
-          ? savedStudioForMsgs?.messages
-          : undefined;
-      if (Array.isArray(savedMsgs) && savedMsgs.length > 0) {
+      const activeConvForSession = activeConversationIdRef.current;
+      const savedMsgs = extractMessagesForConversation(savedStudioForMsgs, activeConvForSession);
+      if (savedMsgs.length > 0) {
         const cleaned = sanitizeHydratedMessages(savedMsgs);
         if (cleaned.length > 0) {
-          setMessages((prev) => (prev.length > 0 ? prev : cleaned));
+          updateMessagesForConversation(activeConvForSession, (prev) =>
+            prev.length > 0 ? prev : cleaned
+          );
         }
       }
     } catch {
@@ -4292,7 +4344,10 @@ export default function TransactStudio({
       setConversations(stored.conversations);
       setDeletedConversationIds(stored.deletedIds);
       const nextActive = stored.activeConversationId || stored.conversations[0]!.id;
-      messagesBelongToConvIdRef.current = nextActive;
+      const changedThread = nextActive !== activeConversationIdRef.current;
+      if (changedThread) {
+        conversationSwitchEpochRef.current += 1;
+      }
       activeConversationIdRef.current = nextActive;
       setActiveConversationId(nextActive);
       const savedDraft = loadThreadComposerDraft(workspaceUserKey, nextActive);
@@ -4300,8 +4355,27 @@ export default function TransactStudio({
         composerDraftRef.current = savedDraft;
         setComposerDraft(savedDraft);
       }
-      if (nextActive !== MAIN_CONVERSATION_ID) {
-        setMessages([]);
+      if (changedThread || threadMessagesStateRef.current.conversationId !== nextActive) {
+        setConversationMessagesAtomic(nextActive, []);
+        const targetRoom = resolveThreadRoomKey(baseLocalChatRoomKeyRef.current, nextActive);
+        if (targetRoom) {
+          const epoch = conversationSwitchEpochRef.current;
+          void getLocalChatDagEngine()
+            .reconstructRoomMessages(targetRoom, { maxMessages: 2000 })
+            .then((loaded) => {
+              if (
+                conversationSwitchEpochRef.current !== epoch ||
+                activeConversationIdRef.current !== nextActive
+              ) {
+                return;
+              }
+              const sanitized = sanitizeHydratedMessages(loaded as ChatMessage[]);
+              if (sanitized.length > 0) {
+                setConversationMessagesAtomic(nextActive, sanitized);
+              }
+            })
+            .catch(() => {});
+        }
       }
     } else {
       const initialMain = createConversationMeta({
@@ -4311,11 +4385,16 @@ export default function TransactStudio({
       });
       setConversations([initialMain]);
       setDeletedConversationIds([]);
-      messagesBelongToConvIdRef.current = MAIN_CONVERSATION_ID;
+      if (activeConversationIdRef.current !== MAIN_CONVERSATION_ID) {
+        conversationSwitchEpochRef.current += 1;
+      }
       activeConversationIdRef.current = MAIN_CONVERSATION_ID;
       setActiveConversationId(MAIN_CONVERSATION_ID);
+      if (threadMessagesStateRef.current.conversationId !== MAIN_CONVERSATION_ID) {
+        setConversationMessagesAtomic(MAIN_CONVERSATION_ID, []);
+      }
     }
-  }, [authChecked, authSession, workspaceUserKey]);
+  }, [authChecked, authSession, workspaceUserKey, setConversationMessagesAtomic]);
 
   // Persist conversation list per user in localStorage on every metadata update
   useEffect(() => {
@@ -4331,9 +4410,9 @@ export default function TransactStudio({
   // Keep active conversation metadata (title, preview, count, updatedAt) synchronized with messages
   // Works seamlessly for BOTH text chat and Gemini Live voice turns!
   useEffect(() => {
-    if (messagesBelongToConvIdRef.current !== activeConversationId) return;
-    const convId = activeConversationId;
-    const cleanMsgs = messages.filter(
+    const { conversationId: convId, messages: convMsgs } = threadMessagesState;
+    if (convId !== activeConversationId) return;
+    const cleanMsgs = convMsgs.filter(
       (m) => typeof m.text === 'string' && m.text.trim().length > 0
     );
     if (cleanMsgs.length === 0) return;
@@ -4421,7 +4500,7 @@ export default function TransactStudio({
         );
       });
     }
-  }, [messages, activeConversationId, reauthRequired]);
+  }, [threadMessagesState, activeConversationId, reauthRequired]);
 
   // Debounced cross-device sync of conversation titles/pins/tombstones into user_records.preferences_json
   useEffect(() => {
@@ -4482,7 +4561,8 @@ export default function TransactStudio({
     async (targetId: string, opts?: { isBrandNew?: boolean; focusComposer?: boolean }) => {
       const prevConvId = activeConversationIdRef.current;
       const prevRoomKey = localChatRoomKeyRef.current;
-      const prevMsgs = messagesRef.current;
+      const prevState = threadMessagesStateRef.current;
+      const prevMsgs = prevState.conversationId === prevConvId ? prevState.messages : [];
       const targetRoomKey = resolveThreadRoomKey(baseLocalChatRoomKey, targetId);
 
       // If abandoning an untouched empty "New Chat" draft to another conversation, let it vanish cleanly (Gemini style)
@@ -4522,9 +4602,9 @@ export default function TransactStudio({
       }
 
       const epoch = ++conversationSwitchEpochRef.current;
-      messagesBelongToConvIdRef.current = targetId;
       activeConversationIdRef.current = targetId;
       setActiveConversationId(targetId);
+      setConversationMessagesAtomic(targetId, []);
 
       // Clear per-thread transient UI state
       setHeaderRenamingTitle(false);
@@ -4552,7 +4632,6 @@ export default function TransactStudio({
 
       if (opts?.isBrandNew) {
         setIsHydratingThread(false);
-        setMessages([]);
         if (opts.focusComposer) {
           window.setTimeout(() => {
             document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
@@ -4563,22 +4642,39 @@ export default function TransactStudio({
 
       // Show calm skeleton shimmer while hydrating thread from local IndexedDB
       setIsHydratingThread(true);
-      setMessages([]);
       if (!targetRoomKey) {
         setIsHydratingThread(false);
         return;
       }
-      let loadedCount = 0;
       try {
         const engine = getLocalChatDagEngine();
+        if (targetId !== MAIN_CONVERSATION_ID && baseLocalChatRoomKey && targetRoomKey !== baseLocalChatRoomKey) {
+          const targetMeta = conversationsRef.current.find((c) => c.id === targetId);
+          if (targetMeta?.createdAtMs) {
+            await engine
+              .decontaminateThreadRoom({
+                baseRoomKey: baseLocalChatRoomKey,
+                threadRoomKey: targetRoomKey,
+                threadCreatedAtMs: targetMeta.createdAtMs,
+              })
+              .catch(() => {});
+          }
+        }
         const loaded = await engine.reconstructRoomMessages(targetRoomKey, { maxMessages: 2000 });
-        if (conversationSwitchEpochRef.current !== epoch) return;
+        if (
+          conversationSwitchEpochRef.current !== epoch ||
+          activeConversationIdRef.current !== targetId
+        ) {
+          return;
+        }
         const sanitized = sanitizeHydratedMessages(loaded as ChatMessage[]);
-        loadedCount = sanitized.length;
-        setMessages(sanitized);
+        setConversationMessagesAtomic(targetId, sanitized);
       } catch {
-        if (conversationSwitchEpochRef.current === epoch) {
-          setMessages([]);
+        if (
+          conversationSwitchEpochRef.current === epoch &&
+          activeConversationIdRef.current === targetId
+        ) {
+          setConversationMessagesAtomic(targetId, []);
         }
       } finally {
         if (conversationSwitchEpochRef.current === epoch) {
@@ -4601,6 +4697,7 @@ export default function TransactStudio({
       effectiveGmail,
       sessionStoreSessionId,
       flushPendingChatSync,
+      setConversationMessagesAtomic,
     ]
   );
 
@@ -4668,6 +4765,7 @@ export default function TransactStudio({
       const roomToDelete = resolveThreadRoomKey(baseLocalChatRoomKey, conversationId);
       if (roomToDelete) {
         void getLocalChatDagEngine().deleteRoom(roomToDelete).catch(() => {});
+        void deleteChatDagFromLocalMachineDaemon(roomToDelete).catch(() => {});
       }
       if (workspaceUserKey) {
         saveThreadComposerDraft(workspaceUserKey, conversationId, '');
@@ -4762,19 +4860,50 @@ export default function TransactStudio({
     async (reason?: string) => {
       if (typeof window === 'undefined' || !localChatRoomKey) return;
       const reqEpoch = conversationSwitchEpochRef.current;
-      const reqRoomKey = localChatRoomKey;
-      const reqBaseRoom = baseLocalChatRoomKey || reqRoomKey;
+      const reqConvId = activeConversationIdRef.current;
+      const reqBaseRoom = (baseLocalChatRoomKeyRef.current || baseLocalChatRoomKey || '').trim().toLowerCase();
+      const reqRoomKey = resolveThreadRoomKey(reqBaseRoom, reqConvId) || localChatRoomKey;
       const engine = getLocalChatDagEngine();
 
       // 1. Hydrate immediately from local device IndexedDB (`chat_dag_nodes`)
       try {
+        if (reqConvId !== MAIN_CONVERSATION_ID && reqBaseRoom && reqRoomKey !== reqBaseRoom) {
+          const activeMeta = conversationsRef.current.find((c) => c.id === reqConvId);
+          if (activeMeta?.createdAtMs) {
+            const preCleaned = await engine
+              .decontaminateThreadRoom({
+                baseRoomKey: reqBaseRoom,
+                threadRoomKey: reqRoomKey,
+                threadCreatedAtMs: activeMeta.createdAtMs,
+              })
+              .catch(() => ({ removedNodes: 0, remainingNodes: 0 }));
+            if (preCleaned.removedNodes > 0) {
+              const cleanSnap = await engine.exportRoomSnapshot(reqRoomKey);
+              void mirrorChatDagToLocalMachineDaemon({
+                roomKey: cleanSnap.roomKey,
+                nodes: cleanSnap.nodes,
+                edges: cleanSnap.edges,
+                searchDocs: cleanSnap.searchDocs,
+                syncMeta: cleanSnap.syncMeta,
+                replace: true,
+              });
+            }
+          }
+        }
         const localMsgs = await engine.reconstructRoomMessages(reqRoomKey, {
           maxMessages: 2000,
         });
-        if (conversationSwitchEpochRef.current !== reqEpoch) return;
+        if (
+          conversationSwitchEpochRef.current !== reqEpoch ||
+          activeConversationIdRef.current !== reqConvId
+        ) {
+          return;
+        }
         if (localMsgs.length > 0) {
           const sanitizedLocal = sanitizeHydratedMessages(localMsgs as ChatMessage[]);
-          setMessages((prev) => mergeClientAndServerMessages(sanitizedLocal, prev).merged);
+          updateMessagesForConversation(reqConvId, (prev) =>
+            mergeClientAndServerMessages(sanitizedLocal, prev).merged
+          );
         }
       } catch {
         // Non-fatal
@@ -4784,7 +4913,12 @@ export default function TransactStudio({
       if (reason === 'mount') {
         try {
           const daemonSnap = await loadChatDagFromLocalMachineDaemon(reqRoomKey);
-          if (conversationSwitchEpochRef.current !== reqEpoch) return;
+          if (
+            conversationSwitchEpochRef.current !== reqEpoch ||
+            activeConversationIdRef.current !== reqConvId
+          ) {
+            return;
+          }
           if (daemonSnap && Array.isArray(daemonSnap.chat_dag_nodes) && daemonSnap.chat_dag_nodes.length > 0) {
             const imported = await engine.ingestPortableSegments({
               roomKey: reqRoomKey,
@@ -4801,14 +4935,26 @@ export default function TransactStudio({
                 },
               ],
             });
-            if (conversationSwitchEpochRef.current !== reqEpoch) return;
+            if (
+              conversationSwitchEpochRef.current !== reqEpoch ||
+              activeConversationIdRef.current !== reqConvId
+            ) {
+              return;
+            }
             if (imported.insertedNodes > 0) {
               const hydratedFromDaemon = await engine.reconstructRoomMessages(reqRoomKey, {
                 maxMessages: 2000,
               });
-              if (conversationSwitchEpochRef.current !== reqEpoch) return;
+              if (
+                conversationSwitchEpochRef.current !== reqEpoch ||
+                activeConversationIdRef.current !== reqConvId
+              ) {
+                return;
+              }
               const sanitizedDaemon = sanitizeHydratedMessages(hydratedFromDaemon as ChatMessage[]);
-              setMessages((prev) => mergeClientAndServerMessages(sanitizedDaemon, prev).merged);
+              updateMessagesForConversation(reqConvId, (prev) =>
+                mergeClientAndServerMessages(sanitizedDaemon, prev).merged
+              );
             }
           }
         } catch {
@@ -4852,21 +4998,24 @@ export default function TransactStudio({
           let sawDurableInventory = false;
           let resolvedBaseRoom = currentBase;
           let activeRoomUpdatedEver = false;
-          let activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeConversationIdRef.current);
+          let activeTargetConvId = activeConversationIdRef.current;
+          let activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeTargetConvId);
           const touchedThreadRooms = new Map<string, string>(); // convId -> targetRoomKey
           let mergedDeletedSet = new Set<string>(deletedConversationIdsRef.current);
           let highWaterCursor: string | null = storedCursor;
           let didCatchUpReset = false;
           let backfillIncomplete = false;
 
-          const refreshActiveStageFromLocalDag = async (targetRoom: string) => {
-            if (conversationSwitchEpochRef.current !== reqEpoch) return;
+          const refreshActiveStageFromLocalDag = async (targetConvId: string, targetRoom: string) => {
+            if (activeConversationIdRef.current !== targetConvId) return;
             const refreshed = await engine.reconstructRoomMessages(targetRoom, {
               maxMessages: 2000,
             });
-            if (conversationSwitchEpochRef.current !== reqEpoch) return;
+            if (activeConversationIdRef.current !== targetConvId) return;
             const sanitizedRefreshed = sanitizeHydratedMessages(refreshed as ChatMessage[]);
-            setMessages((prev) => mergeClientAndServerMessages(sanitizedRefreshed, prev).merged);
+            updateMessagesForConversation(targetConvId, (prev) =>
+              mergeClientAndServerMessages(sanitizedRefreshed, prev).merged
+            );
           };
 
           for (let page = 0; page < 30; page += 1) {
@@ -4922,6 +5071,7 @@ export default function TransactStudio({
                 const delRoom = resolveThreadRoomKey(resolvedBaseRoom, delId);
                 if (delRoom) {
                   void engine.deleteRoom(delRoom).catch(() => {});
+                  void deleteChatDagFromLocalMachineDaemon(delRoom).catch(() => {});
                 }
               }
               if (mergedConvs.conversations.length > 0) {
@@ -4953,7 +5103,8 @@ export default function TransactStudio({
             const scannedIds = Array.isArray(pulled.scannedSegmentIds)
               ? pulled.scannedSegmentIds.filter(Boolean)
               : [];
-            activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeConversationIdRef.current);
+            activeTargetConvId = activeConversationIdRef.current;
+            activeTargetRoom = resolveThreadRoomKey(resolvedBaseRoom, activeTargetConvId);
             let pageActiveUpdated = page === 0 && resolvedBaseRoom !== currentBase;
 
             if (pulledSegments.length > 0 || scannedIds.length > 0) {
@@ -4989,10 +5140,16 @@ export default function TransactStudio({
                   segments: roomSegs,
                   source: 'memwal_restore',
                 });
+                const currentActiveRoom = resolveThreadRoomKey(
+                  resolvedBaseRoom,
+                  activeConversationIdRef.current
+                );
                 if (
                   (ingested.insertedNodes > 0 || ingested.updatedNodes > 0) &&
-                  (segRoom === activeTargetRoom || segRoom === reqRoomKey)
+                  segRoom === currentActiveRoom
                 ) {
+                  activeTargetConvId = activeConversationIdRef.current;
+                  activeTargetRoom = currentActiveRoom;
                   pageActiveUpdated = true;
                   activeRoomUpdatedEver = true;
                 }
@@ -5007,7 +5164,7 @@ export default function TransactStudio({
             // instead of blocking the user until all historical pages finish downloading.
             if (pageActiveUpdated) {
               activeRoomUpdatedEver = true;
-              await refreshActiveStageFromLocalDag(activeTargetRoom);
+              await refreshActiveStageFromLocalDag(activeTargetConvId, activeTargetRoom);
             }
 
             // Advance pagination cursor cleanly — NEVER break just because pulledSegments.length === 0
@@ -5150,8 +5307,65 @@ export default function TransactStudio({
             }
           }
 
+          // Self-healing decontamination: scrub any pre-creation `main` duplicates from non-main
+          // local IndexedDB thread rooms once per session/account so previously squished threads
+          // immediately separate cleanly without losing a single genuine message.
+          if (
+            resolvedBaseRoom &&
+            !backfillIncomplete &&
+            decontaminatedForRoomRef.current !== resolvedBaseRoom
+          ) {
+            decontaminatedForRoomRef.current = resolvedBaseRoom;
+            for (const conv of conversationsRef.current) {
+              if (!conv?.id || conv.id === MAIN_CONVERSATION_ID || mergedDeletedSet.has(conv.id)) {
+                continue;
+              }
+              const tRoom = resolveThreadRoomKey(resolvedBaseRoom, conv.id);
+              if (!tRoom || tRoom === resolvedBaseRoom) continue;
+              const cleaned = await engine
+                .decontaminateThreadRoom({
+                  baseRoomKey: resolvedBaseRoom,
+                  threadRoomKey: tRoom,
+                  threadCreatedAtMs: conv.createdAtMs,
+                })
+                .catch(() => ({ removedNodes: 0, remainingNodes: 0 }));
+              if (cleaned.removedNodes > 0) {
+                const cleanSnap = await engine.exportRoomSnapshot(tRoom);
+                void mirrorChatDagToLocalMachineDaemon({
+                  roomKey: cleanSnap.roomKey,
+                  nodes: cleanSnap.nodes,
+                  edges: cleanSnap.edges,
+                  searchDocs: cleanSnap.searchDocs,
+                  syncMeta: cleanSnap.syncMeta,
+                  replace: true,
+                });
+                const cleanThreadMsgs = sanitizeHydratedMessages(
+                  (await engine.reconstructRoomMessages(tRoom, { maxMessages: 2000 })) as ChatMessage[]
+                );
+                const cleanNonEmpty = cleanThreadMsgs.filter(
+                  (m) => typeof m.text === 'string' && m.text.trim().length > 0
+                );
+                const lastClean = cleanNonEmpty[cleanNonEmpty.length - 1];
+                setConversations((prev) =>
+                  prev.map((c) =>
+                    c.id === conv.id
+                      ? {
+                          ...c,
+                          messageCount: cleanNonEmpty.length,
+                          ...(lastClean ? { lastMessagePreview: buildMessagePreview(lastClean.text) } : {}),
+                        }
+                      : c
+                  )
+                );
+                if (activeConversationIdRef.current === conv.id) {
+                  setConversationMessagesAtomic(conv.id, cleanThreadMsgs);
+                }
+              }
+            }
+          }
+
           // Mirror active thread snapshot to local machine daemon (`:4789`) if updated
-          if (activeRoomUpdatedEver && conversationSwitchEpochRef.current === reqEpoch) {
+          if (activeRoomUpdatedEver && activeConversationIdRef.current === activeTargetConvId) {
             const snap = await engine.exportRoomSnapshot(activeTargetRoom);
             void mirrorChatDagToLocalMachineDaemon({
               roomKey: snap.roomKey,
@@ -5223,6 +5437,8 @@ export default function TransactStudio({
       reauthRequired,
       flushPendingChatSync,
       switchToConversationThread,
+      setConversationMessagesAtomic,
+      updateMessagesForConversation,
     ]
   );
   syncFromLocalDeviceAndMemWalRef.current = syncFromLocalDeviceAndMemWal;
@@ -5356,27 +5572,42 @@ export default function TransactStudio({
           }
         }
 
-        // One-time read-only seed: migrate any pre-existing Supabase `user_records` chat history
-        // into the legacy `'main'` conversation room (`baseLocalChatRoomKey`)
+        // True one-time read-only seed: migrate pre-DAG legacy Supabase `user_records.chat_messages_json`
+        // into `'main'` ONLY for single-thread accounts that have never seeded or synced DAG segments.
+        // Never re-merge flat `data.messages` into multi-thread accounts (prevents cross-thread bleed).
         const seedBaseRoom = serverCanonRoom || baseLocalChatRoomKey;
-        if (Array.isArray(data.messages) && data.messages.length > 0) {
-          if (activeConversationIdRef.current === MAIN_CONVERSATION_ID) {
-            setMessages((prev) => mergeClientAndServerMessages(data.messages, prev).merged);
-          }
-          if (seedBaseRoom) {
-            const engine = getLocalChatDagEngine();
-            const meta = await engine.getSyncMeta(seedBaseRoom);
-            if (!meta.seededFromLegacyServer) {
-              await engine.ingestMessages({
-                roomKey: seedBaseRoom,
-                userAddress: verifiedPasskeyOwner || effectiveUserAddress,
-                userGmail: effectiveGmail,
-                vaultId: effectiveUserAddress,
-                sessionId: sessionStoreSessionId,
-                source: 'legacy_seed',
-                messages: sanitizeHydratedMessages(data.messages),
-                enqueueMemWalSync: false,
-              });
+        const hasMultiThreadDirectory =
+          Array.isArray(data.preferences?.chatConversations) &&
+          data.preferences.chatConversations.some(
+            (c: any) => c && typeof c.id === 'string' && c.id.trim() && c.id !== MAIN_CONVERSATION_ID
+          );
+        if (
+          Array.isArray(data.messages) &&
+          data.messages.length > 0 &&
+          seedBaseRoom &&
+          !hasMultiThreadDirectory
+        ) {
+          const engine = getLocalChatDagEngine();
+          const meta = await engine.getSyncMeta(seedBaseRoom);
+          if (
+            !meta.seededFromLegacyServer &&
+            meta.maxLamportClock === 0 &&
+            meta.syncedSegmentIds.length === 0
+          ) {
+            await engine.ingestMessages({
+              roomKey: seedBaseRoom,
+              userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+              userGmail: effectiveGmail,
+              vaultId: effectiveUserAddress,
+              sessionId: sessionStoreSessionId,
+              source: 'legacy_seed',
+              messages: sanitizeHydratedMessages(data.messages),
+              enqueueMemWalSync: false,
+            });
+            if (activeConversationIdRef.current === MAIN_CONVERSATION_ID) {
+              updateMessagesForConversation(MAIN_CONVERSATION_ID, (prev) =>
+                mergeClientAndServerMessages(data.messages, prev).merged
+              );
             }
           }
         }
@@ -5413,6 +5644,7 @@ export default function TransactStudio({
       flushPendingChatSync,
       buildSerializedUserRecord,
       promptGoogleReauth,
+      updateMessagesForConversation,
     ]
   );
 
@@ -5550,19 +5782,23 @@ export default function TransactStudio({
   ]);
 
   // Write every chat update locally (`chat_dag_nodes`, `chat_dag_edges`, `chat_ingest_queue`, `chat_search_index`),
-  // mirror to `~/.iwallet/chat-dag/`, and silently flush checkpoints to MemWal / Walrus in the background
+  // mirror to `~/.iwallet/chat-dag/`, and silently flush checkpoints to MemWal / Walrus in the background.
+  // Reads atomic `{ conversationId, messages }` so messages from Thread A can NEVER be written into Thread B's room.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!localChatRoomKey || messages.length === 0) return;
-    if (messagesBelongToConvIdRef.current !== activeConversationId) return;
+    const { conversationId: msgsConvId, messages: stateMsgs } = threadMessagesState;
+    if (!baseLocalChatRoomKey || stateMsgs.length === 0) return;
+    if (msgsConvId !== activeConversationId) return;
+    const targetRoomKey = resolveThreadRoomKey(baseLocalChatRoomKey, msgsConvId);
+    if (!targetRoomKey) return;
 
     let cancelled = false;
     const engine = getLocalChatDagEngine();
-    const cleanMessages = sanitizeHydratedMessages(messages);
+    const cleanMessages = sanitizeHydratedMessages(stateMsgs);
 
     void engine
       .ingestMessages({
-        roomKey: localChatRoomKey,
+        roomKey: targetRoomKey,
         userAddress: verifiedPasskeyOwner || effectiveUserAddress,
         userGmail: effectiveGmail,
         vaultId: effectiveUserAddress,
@@ -5572,7 +5808,7 @@ export default function TransactStudio({
       })
       .then((res) => {
         if (res.insertedCount > 0 || res.updatedCount > 0) {
-          dirtySyncRoomsRef.current.add(localChatRoomKey);
+          dirtySyncRoomsRef.current.add(targetRoomKey);
         }
       })
       .catch(() => {});
@@ -5580,7 +5816,7 @@ export default function TransactStudio({
     const daemonTimer = setTimeout(() => {
       if (cancelled) return;
       void engine
-        .exportRoomSnapshot(localChatRoomKey)
+        .exportRoomSnapshot(targetRoomKey)
         .then((snap) =>
           mirrorChatDagToLocalMachineDaemon({
             roomKey: snap.roomKey,
@@ -5595,7 +5831,7 @@ export default function TransactStudio({
 
     const syncTimer = setTimeout(() => {
       if (cancelled || reauthRequired) return;
-      void flushPendingChatSync([localChatRoomKey]);
+      void flushPendingChatSync([targetRoomKey]);
     }, 150);
 
     return () => {
@@ -5604,9 +5840,9 @@ export default function TransactStudio({
       clearTimeout(syncTimer);
     };
   }, [
-    messages,
+    threadMessagesState,
     activeConversationId,
-    localChatRoomKey,
+    baseLocalChatRoomKey,
     verifiedPasskeyOwner,
     effectiveUserAddress,
     effectiveGmail,
@@ -5664,8 +5900,8 @@ export default function TransactStudio({
         hydratedConversationsUserKeyRef.current = null;
         aiTitledConvIdsRef.current.clear();
         lastSyncedConvMetaJsonRef.current = '';
+        decontaminatedForRoomRef.current = '';
         conversationSwitchEpochRef.current += 1;
-        messagesBelongToConvIdRef.current = MAIN_CONVERSATION_ID;
         activeConversationIdRef.current = MAIN_CONVERSATION_ID;
         setActiveConversationId(MAIN_CONVERSATION_ID);
         setConversations([
@@ -5679,7 +5915,7 @@ export default function TransactStudio({
         setAuthSession(null);
         setOnChainIWallet(null);
         setAgentPortfolio(null);
-        setMessages([]);
+        setConversationMessagesAtomic(MAIN_CONVERSATION_ID, []);
         return;
       }
       if (detail?.session) {
@@ -5703,8 +5939,8 @@ export default function TransactStudio({
             hydratedConversationsUserKeyRef.current = null;
             aiTitledConvIdsRef.current.clear();
             lastSyncedConvMetaJsonRef.current = '';
+            decontaminatedForRoomRef.current = '';
             conversationSwitchEpochRef.current += 1;
-            messagesBelongToConvIdRef.current = MAIN_CONVERSATION_ID;
             activeConversationIdRef.current = MAIN_CONVERSATION_ID;
             setActiveConversationId(MAIN_CONVERSATION_ID);
             setConversations([
@@ -5717,7 +5953,7 @@ export default function TransactStudio({
             setDeletedConversationIds([]);
             setOnChainIWallet(null);
             setAgentPortfolio(null);
-            setMessages([]);
+            setConversationMessagesAtomic(MAIN_CONVERSATION_ID, []);
           }
           return detail.session;
         });
@@ -6686,7 +6922,7 @@ export default function TransactStudio({
       resetIsolationBoundary();
       saveGoogleSession(res.session);
       setAuthSession(res.session);
-      setMessages([]);
+      setConversationMessagesAtomic(activeConversationIdRef.current, []);
       setOnChainIWallet(null);
       setAgentPortfolio(null);
       setSyncedPolicyId('');
@@ -6779,7 +7015,10 @@ export default function TransactStudio({
     setAuthChecked(false);
     setAgentPortfolio(null);
     setLatestReceipt(null);
-    setMessages([]);
+    conversationSwitchEpochRef.current += 1;
+    activeConversationIdRef.current = MAIN_CONVERSATION_ID;
+    setActiveConversationId(MAIN_CONVERSATION_ID);
+    setConversationMessagesAtomic(MAIN_CONVERSATION_ID, []);
     sessionStorage.removeItem('iwallet_latest_receipt');
     sessionStorage.removeItem('iwallet_messages');
     setPendingZkIntents([]);
@@ -6937,6 +7176,8 @@ export default function TransactStudio({
   async function handleApproveAndProveIntent(intent: PendingZkIntentClient) {
     if (provingIntentRef.current) return;
     provingIntentRef.current = intent.intentId;
+    const originConvId = activeConversationIdRef.current;
+    const originRoomKey = localChatRoomKeyRef.current;
     attemptedAutoProveIdsRef.current.add(intent.intentId);
     const zkRunId = `zk-${intent.intentId}`;
     const proveStartedAt = Date.now();
@@ -7068,33 +7309,10 @@ export default function TransactStudio({
       const successMsg = uiCopy.completedReply(rawResult);
 
       const finalReceipts = resolvedReceipt ? [resolvedReceipt] : undefined;
-      setMessages((prev) => {
-        const matchIdx = [...prev]
-          .reverse()
-          .findIndex((m) => m.role === 'agent' && m.pendingZkIntentId === intent.intentId);
-        if (matchIdx !== -1) {
-          const targetIdx = prev.length - 1 - matchIdx;
-          const updated = [...prev];
-          const existing = updated[targetIdx];
-          const prevFloor =
-            targetIdx > 0 ? updated[targetIdx - 1]?.createdAtMs ?? 0 : 0;
-          const existingMs = existing.createdAtMs ?? nextMonotonicChatTimestampMs(prevFloor);
-          updated[targetIdx] = {
-            ...existing,
-            createdAtMs: existingMs,
-            text: successMsg,
-            timestamp: existing.timestamp || formatTurnClockTime(new Date(existingMs)),
-            receipts: finalReceipts || existing.receipts,
-            pendingZkIntentId: undefined,
-            fromLiveTool: false,
-            animateReveal: false,
-          };
-          return updated;
-        }
-        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
-        return [
-          ...prev,
-          {
+      if (activeConversationIdRef.current !== originConvId) {
+        if (originRoomKey) {
+          const msgMs = Date.now();
+          const receiptMsg: ChatMessage = {
             id: createChatMsgId(),
             createdAtMs: msgMs,
             role: 'agent',
@@ -7102,9 +7320,59 @@ export default function TransactStudio({
             timestamp: formatTurnClockTime(new Date(msgMs)),
             receipts: finalReceipts,
             animateReveal: false,
-          },
-        ];
-      });
+          };
+          void getLocalChatDagEngine()
+            .ingestMessages({
+              roomKey: originRoomKey,
+              userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+              userGmail: effectiveGmail,
+              vaultId: effectiveUserAddress,
+              sessionId: sessionStoreSessionId,
+              source: 'live',
+              messages: sanitizeHydratedMessages([receiptMsg]),
+            })
+            .then(() => void flushPendingChatSync([originRoomKey]))
+            .catch(() => {});
+        }
+      } else {
+        updateMessagesForConversation(originConvId, (prev) => {
+          const matchIdx = [...prev]
+            .reverse()
+            .findIndex((m) => m.role === 'agent' && m.pendingZkIntentId === intent.intentId);
+          if (matchIdx !== -1) {
+            const targetIdx = prev.length - 1 - matchIdx;
+            const updated = [...prev];
+            const existing = updated[targetIdx];
+            const prevFloor =
+              targetIdx > 0 ? updated[targetIdx - 1]?.createdAtMs ?? 0 : 0;
+            const existingMs = existing.createdAtMs ?? nextMonotonicChatTimestampMs(prevFloor);
+            updated[targetIdx] = {
+              ...existing,
+              createdAtMs: existingMs,
+              text: successMsg,
+              timestamp: existing.timestamp || formatTurnClockTime(new Date(existingMs)),
+              receipts: finalReceipts || existing.receipts,
+              pendingZkIntentId: undefined,
+              fromLiveTool: false,
+              animateReveal: false,
+            };
+            return updated;
+          }
+          const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+          return [
+            ...prev,
+            {
+              id: createChatMsgId(),
+              createdAtMs: msgMs,
+              role: 'agent',
+              text: successMsg,
+              timestamp: formatTurnClockTime(new Date(msgMs)),
+              receipts: finalReceipts,
+              animateReveal: false,
+            },
+          ];
+        });
+      }
       if (effectiveUserAddress) {
         fetchWalletBalance(effectiveUserAddress).catch(() => {});
         fetchAgentPortfolio(undefined, false).catch(() => {});
@@ -8056,11 +8324,13 @@ export default function TransactStudio({
     }
 
     const launchMsgId = createChatMsgId();
+    const originConvId = activeConversationIdRef.current;
+    const originRoomKey = localChatRoomKeyRef.current;
     setLaunching(true);
     setActiveDrawer('none');
     setAiState('thinking');
     setVoiceStatus(`Launching $${tokenSymbol} (${tokenName}) right now…`);
-    setMessages((prev) => {
+    updateMessagesForConversation(originConvId, (prev) => {
       const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
       return [
         ...prev,
@@ -8086,18 +8356,22 @@ export default function TransactStudio({
           fundingAmountSui: Number(fundingAmountSui || 0.1),
           policyObjectId: syncedPolicyId || agentPortfolio?.identityId || undefined,
           userAddress: effectiveUserAddress || undefined,
+          conversationId: originConvId,
+          persistence: 'client-owned',
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || isAuthRequiredErrorText(res.status, data?.error)) {
-        setMessages((prev) => prev.filter((m) => m.id !== launchMsgId));
+        updateMessagesForConversation(originConvId, (prev) =>
+          prev.filter((m) => m.id !== launchMsgId)
+        );
         promptGoogleReauth(
           'Your sign-in session expired before launching this token. Tap Continue with Google to reconnect.',
           `Launch $${tokenSymbol} (${tokenName})`
         );
         setAiState('idle');
       } else if (data.error) {
-        setMessages((prev) => [
+        updateMessagesForConversation(originConvId, (prev) => [
           ...prev,
           {
             id: createChatMsgId(),
@@ -8124,33 +8398,49 @@ export default function TransactStudio({
           Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
             ? String(data.pendingZkIntents[0]?.intentId || '') || undefined
             : undefined;
-        if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
+        const switchedAwayMidFlight = activeConversationIdRef.current !== originConvId;
+        if (!switchedAwayMidFlight && Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
           enqueuePendingZkIntents(data.pendingZkIntents);
         }
-        const launchMsgId = createChatMsgId();
-        if (nftArtStudio || a2uiSurfaces.length > 0) {
-          setSelectedNftArtwork(null);
-          setActiveArtStudioTurnKey(launchMsgId);
-        } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
-          setSelectedNftArtwork(null);
-          setActiveArtStudioTurnKey(null);
+        const launchReplyId = createChatMsgId();
+        const launchReplyMsg: ChatMessage = {
+          id: launchReplyId,
+          createdAtMs: Date.now(),
+          role: 'agent',
+          text: data.reply,
+          timestamp: formatTurnClockTime(),
+          steps: data.steps || [],
+          receipts: recs,
+          ...(nftArtStudio ? { nftArtStudio } : {}),
+          ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
+          animateReveal: true,
+          ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
+        };
+        if (switchedAwayMidFlight) {
+          if (originRoomKey) {
+            void getLocalChatDagEngine()
+              .ingestMessages({
+                roomKey: originRoomKey,
+                userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+                userGmail: effectiveGmail,
+                vaultId: effectiveUserAddress,
+                sessionId: sessionStoreSessionId,
+                source: 'live',
+                messages: sanitizeHydratedMessages([launchReplyMsg]),
+              })
+              .then(() => void flushPendingChatSync([originRoomKey]))
+              .catch(() => {});
+          }
+        } else {
+          if (nftArtStudio || a2uiSurfaces.length > 0) {
+            setSelectedNftArtwork(null);
+            setActiveArtStudioTurnKey(launchReplyId);
+          } else if (recs.some((r) => r.type === 'LAUNCH' || r.type === 'NFT')) {
+            setSelectedNftArtwork(null);
+            setActiveArtStudioTurnKey(null);
+          }
+          updateMessagesForConversation(originConvId, (prev) => [...prev, launchReplyMsg]);
         }
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: launchMsgId,
-            createdAtMs: Date.now(),
-            role: 'agent',
-            text: data.reply,
-            timestamp: formatTurnClockTime(),
-            steps: data.steps || [],
-            receipts: recs,
-            ...(nftArtStudio ? { nftArtStudio } : {}),
-            ...(a2uiSurfaces.length > 0 ? { a2uiSurfaces } : {}),
-            animateReveal: true,
-            ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
-          },
-        ]);
         await fetchMarketFeed();
         await fetchAgentPortfolio();
         if (effectiveUserAddress) {
@@ -8164,13 +8454,15 @@ export default function TransactStudio({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (isAuthRequiredErrorText(undefined, msg)) {
-        setMessages((prev) => prev.filter((m) => m.id !== launchMsgId));
+        updateMessagesForConversation(originConvId, (prev) =>
+          prev.filter((m) => m.id !== launchMsgId)
+        );
         promptGoogleReauth(
           'Your sign-in session expired before launching this token. Tap Continue with Google to reconnect.',
           `Launch $${tokenSymbol} (${tokenName})`
         );
       } else {
-        setMessages((prev) => [
+        updateMessagesForConversation(originConvId, (prev) => [
           ...prev,
           {
             id: createChatMsgId(),
@@ -8359,7 +8651,7 @@ export default function TransactStudio({
 
     setLiveTranscript('');
     if (!opts?.skipUserBubble) {
-      setMessages((prev) => {
+      updateMessagesForConversation(originConvId, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
         return [
           ...prev,
@@ -8434,18 +8726,22 @@ export default function TransactStudio({
           selectedNftArtwork: selectedNftArtworkRef.current || undefined,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
+          conversationId: originConvId,
+          persistence: 'client-owned',
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || isAuthRequiredErrorText(res.status, data?.error)) {
-        setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+        updateMessagesForConversation(originConvId, (prev) =>
+          prev.filter((m) => m.id !== userMsgId)
+        );
         promptGoogleReauth(
           'Your sign-in session expired on this device. Tap Continue with Google to run your request automatically.',
           effectiveText
         );
         setAiState(restoredIdleOrLiveState());
       } else if (data.error) {
-        setMessages((prev) => {
+        updateMessagesForConversation(originConvId, (prev) => {
           const errMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
           return [
             ...prev,
@@ -8574,7 +8870,7 @@ export default function TransactStudio({
             setSelectedNftArtwork(null);
             setActiveArtStudioTurnKey(null);
           }
-          setMessages((prev) => [...prev, agentReplyMsg]);
+          updateMessagesForConversation(originConvId, (prev) => [...prev, agentReplyMsg]);
           if (typeof data.reply === 'string' && data.reply.trim()) {
             syncTextTurnToLiveRef.current?.(effectiveText, data.reply);
           }
@@ -8608,13 +8904,15 @@ export default function TransactStudio({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (isAuthRequiredErrorText(undefined, msg)) {
-        setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+        updateMessagesForConversation(originConvId, (prev) =>
+          prev.filter((m) => m.id !== userMsgId)
+        );
         promptGoogleReauth(
           'Your sign-in session expired on this device. Tap Continue with Google to run your request automatically.',
           effectiveText
         );
       } else {
-        setMessages((prev) => [
+        updateMessagesForConversation(originConvId, (prev) => [
           ...prev,
           {
             id: createChatMsgId(),
@@ -8641,6 +8939,8 @@ export default function TransactStudio({
   async function handleA2UIAction(
     envelope: A2UIActionEnvelopeClient
   ): Promise<A2UIActionDispatchResult> {
+    const originConvId = activeConversationIdRef.current;
+    const originRoomKey = localChatRoomKeyRef.current;
     const restoredIdleOrLiveState = () =>
       isLiveActiveRef.current ? (isLiveMutedRef.current ? 'idle' : 'listening') : 'idle';
     const startedAt = Date.now();
@@ -8683,7 +8983,11 @@ export default function TransactStudio({
       const res = await backendFetch(`${getBackendBaseUrl()}/api/a2ui/action`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ renderer_to_agent: envelope }),
+        body: JSON.stringify({
+          renderer_to_agent: envelope,
+          conversationId: originConvId,
+          persistence: 'client-owned',
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || isAuthRequiredErrorText(res.status, data?.error)) {
@@ -8712,26 +9016,19 @@ export default function TransactStudio({
         Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0
           ? String(data.pendingZkIntents[0]?.intentId || '') || undefined
           : undefined;
-      if (Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
+      const switchedAwayMidFlight = activeConversationIdRef.current !== originConvId;
+      if (!switchedAwayMidFlight && Array.isArray(data.pendingZkIntents) && data.pendingZkIntents.length > 0) {
         enqueuePendingZkIntents(data.pendingZkIntents);
       }
 
       const msgId = createChatMsgId();
-      if (nextSurfaces.length > 0) {
-        setSelectedNftArtwork(null);
-        setActiveArtStudioTurnKey(msgId);
-      } else if (recs.length > 0 || firstPendingZkId) {
-        setSelectedNftArtwork(null);
-        setActiveArtStudioTurnKey(null);
-      }
       const cleanA2uiReply = sanitizeAgentDisplayText(
         String(data.reply || 'Done — confirmed on Sui.')
       );
-      setMessages((prev) => {
-        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
-        return [
-          ...prev,
-          {
+      if (switchedAwayMidFlight) {
+        if (originRoomKey) {
+          const msgMs = Date.now();
+          const a2uiReplyMsg: ChatMessage = {
             id: msgId,
             createdAtMs: msgMs,
             role: 'agent',
@@ -8740,11 +9037,61 @@ export default function TransactStudio({
             steps: data.steps || [],
             receipts: recs.length > 0 ? recs : undefined,
             ...(nextSurfaces.length > 0 ? { a2uiSurfaces: nextSurfaces } : {}),
-            animateReveal: true,
+            animateReveal: false,
             ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
-          },
-        ];
-      });
+          };
+          void getLocalChatDagEngine()
+            .ingestMessages({
+              roomKey: originRoomKey,
+              userAddress: verifiedPasskeyOwner || effectiveUserAddress,
+              userGmail: effectiveGmail,
+              vaultId: effectiveUserAddress,
+              sessionId: sessionStoreSessionId,
+              source: 'live',
+              messages: sanitizeHydratedMessages([a2uiReplyMsg]),
+            })
+            .then(() => void flushPendingChatSync([originRoomKey]))
+            .catch(() => {});
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === originConvId
+                ? {
+                    ...c,
+                    lastMessagePreview: buildMessagePreview(a2uiReplyMsg.text),
+                    messageCount: c.messageCount + 1,
+                    updatedAtMs: Math.max(c.updatedAtMs, Date.now()),
+                  }
+                : c
+            )
+          );
+        }
+      } else {
+        if (nextSurfaces.length > 0) {
+          setSelectedNftArtwork(null);
+          setActiveArtStudioTurnKey(msgId);
+        } else if (recs.length > 0 || firstPendingZkId) {
+          setSelectedNftArtwork(null);
+          setActiveArtStudioTurnKey(null);
+        }
+        updateMessagesForConversation(originConvId, (prev) => {
+          const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+          return [
+            ...prev,
+            {
+              id: msgId,
+              createdAtMs: msgMs,
+              role: 'agent',
+              text: cleanA2uiReply,
+              timestamp: formatTurnClockTime(new Date(msgMs)),
+              steps: data.steps || [],
+              receipts: recs.length > 0 ? recs : undefined,
+              ...(nextSurfaces.length > 0 ? { a2uiSurfaces: nextSurfaces } : {}),
+              animateReveal: true,
+              ...(firstPendingZkId ? { pendingZkIntentId: firstPendingZkId } : {}),
+            },
+          ];
+        });
+      }
       if (cleanA2uiReply.trim()) {
         const a2uiSummaryLabel =
           envelope.actionName === 'nft.select_collection'
@@ -8876,6 +9223,7 @@ export default function TransactStudio({
   }
 
   async function executeAmbientDepositToIWallet(targetAsset: string, targetAmount: string) {
+    const originConvId = activeConversationIdRef.current;
     setDepositingAsset(true);
     try {
       await fetchAgentPortfolio();
@@ -8886,7 +9234,7 @@ export default function TransactStudio({
         serverStatus?.iwalletIdentityId ||
         `your Agent .${SUINS_PARENT_DOMAIN} subdomain`;
       const infoMsg = `Send ${targetAmount} ${targetAsset} directly to ${targetName} (${agentPortfolio?.identityId || serverStatus?.iwalletIdentityId || ''}) from any Sui wallet on or off the platform, then ask me to stage received coins.`;
-      setMessages((prev) => [
+      updateMessagesForConversation(originConvId, (prev) => [
         ...prev,
         {
           id: createChatMsgId(),
@@ -9087,7 +9435,7 @@ export default function TransactStudio({
       pendingInputTranscriptRef.current = null;
       if (!pending) return;
       setLiveTranscript('');
-      setMessages((prev) => {
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
         return applyFinalInputTranscript(prev, pending, msgMs, {
           ts: formatTurnClockTime(new Date(msgMs)),
@@ -9109,7 +9457,7 @@ export default function TransactStudio({
         }
         pendingInputTranscriptRef.current = null;
         setLiveTranscript('');
-        setMessages((prev) => {
+        updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
           const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
           return applyFinalInputTranscript(prev, txt, msgMs, {
             ts: formatTurnClockTime(new Date(msgMs)),
@@ -9144,7 +9492,7 @@ export default function TransactStudio({
         }
         pendingOutputTranscriptRef.current = null;
         const finalAgentText = txt.trim();
-        setMessages((prev) => {
+        updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
           const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
           return applyFinalOutputTranscript(prev, finalAgentText, msgMs, {
             ts: formatTurnClockTime(new Date(msgMs)),
@@ -9285,7 +9633,7 @@ export default function TransactStudio({
         (payload.steps && payload.steps.length > 0) ||
         Boolean(sanitizedReply)
       ) {
-        setMessages((prev) => {
+        updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
           const nowMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
           const ts = formatTurnClockTime(new Date(nowMs));
           // Deterministic turn identity: exactly one agent bubble (`${artifactId}:a`) + one user bubble
@@ -10206,7 +10554,7 @@ export default function TransactStudio({
       });
       setPendingOwnerSend(null);
       const isBulkDone = Boolean(res.isBulk && Array.isArray(res.bulkRecipients) && res.bulkRecipients.length > 0);
-      setMessages((prev) => {
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
         return [
           ...prev,
@@ -10256,7 +10604,7 @@ export default function TransactStudio({
       if (Array.isArray(res.trustedRecipients)) {
         setTrustedRecipients(res.trustedRecipients);
       }
-      setMessages((prev) => {
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
         return [
           ...prev,
@@ -11948,7 +12296,7 @@ export default function TransactStudio({
                   : settingsTab === 'vault'
                     ? 'Balances & Limits'
                     : settingsTab === 'memory'
-                      ? 'Memory'
+                      ? 'Memory & Backup'
                       : 'Security';
             return (
               <>
@@ -12488,8 +12836,8 @@ export default function TransactStudio({
                 },
                 {
                   id: 'memory' as const,
-                  title: 'Memory',
-                  subtitle: 'Saved contacts & preferences',
+                  title: 'Memory & Backup',
+                  subtitle: 'MemWal cloud backups & notes',
                 },
                 {
                   id: 'security' as const,
@@ -14952,7 +15300,7 @@ export default function TransactStudio({
                           enqueuePendingZkIntents([intent]);
                         }}
                         onSendConfirmed={({ summary, receipt }) => {
-                          setMessages((prev) => [
+                          updateMessagesForConversation(activeConversationIdRef.current, (prev) => [
                             ...prev,
                             {
                               id: createChatMsgId(),
@@ -15049,33 +15397,44 @@ export default function TransactStudio({
                 )}
 
                 {settingsTab === 'memory' && (
-                  <div
-                    style={{
-                      background: 'rgba(14, 14, 14, 0.88)',
-                      border: '1px solid rgba(255, 186, 120, 0.22)',
-                      borderRadius: 20,
-                      padding: isMobile ? 16 : 22,
-                      backdropFilter: 'blur(18px)',
-                      WebkitBackdropFilter: 'blur(18px)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 12,
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
-                        What Your Assistant Remembers
-                      </div>
-                      <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
-                        View, search, or edit saved contacts, preferences, and notes.
-                      </div>
-                    </div>
-                    <AgentMemoryPanel
+                  <>
+                    <MemWalBackupPanel
                       isOpen={isSettingsView && settingsTab === 'memory'}
-                      agentHandle={authSession.iwalletSuinsName || authSession.iwalletAgentName}
-                      userStorageKey={workspaceUserKey}
+                      isMobile={isMobile}
+                      passkeyPublicKey={authSession.passkeyPublicKey}
+                      onRefreshBalances={() => {
+                        void refreshProfileVaultData();
+                        void fetchAgentPortfolio();
+                      }}
                     />
-                  </div>
+                    <div
+                      style={{
+                        background: 'rgba(14, 14, 14, 0.88)',
+                        border: '1px solid rgba(255, 186, 120, 0.22)',
+                        borderRadius: 20,
+                        padding: isMobile ? 16 : 22,
+                        backdropFilter: 'blur(18px)',
+                        WebkitBackdropFilter: 'blur(18px)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 12,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: '#fff7ed' }}>
+                          What Your Assistant Remembers
+                        </div>
+                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.62)', marginTop: 2 }}>
+                          View, search, or edit saved contacts, preferences, and notes.
+                        </div>
+                      </div>
+                      <AgentMemoryPanel
+                        isOpen={isSettingsView && settingsTab === 'memory'}
+                        agentHandle={authSession.iwalletSuinsName || authSession.iwalletAgentName}
+                        userStorageKey={workspaceUserKey}
+                      />
+                    </div>
+                  </>
                 )}
 
                 {settingsTab === 'security' && (() => {
@@ -16336,7 +16695,7 @@ export default function TransactStudio({
                       cursor: 'pointer',
                     }}
                   >
-                    Memory
+                    Backup & Memory
                   </button>
                 </>
               )}
@@ -16360,6 +16719,7 @@ export default function TransactStudio({
               }}
             >
               <SpatialConversationStage
+                key={activeConversationId}
                 ref={stageRef}
                 aiState={aiState}
                 isMobile={isMobile}

@@ -263,6 +263,53 @@ describe('Machine-Local ZK Vault & Loopback Signer', () => {
       assert.equal(snapJson.found, true);
       assert.equal(snapJson.snapshot.chat_dag_nodes.length, 1);
       assert.equal(snapJson.snapshot.chat_search_index.length, 1);
+
+      // 10. Replace mode removes stale nodes instead of re-unioning them, and /chat-dag/delete removes room file
+      const replaceRes = await fetch(`${baseUrl}/chat-dag/upsert`, {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          roomKey,
+          replace: true,
+          nodes: [{ nodeId: 'n2', roomKey, role: 'user', lamportClock: 1, contentText: 'Clean only' }],
+          edges: [],
+          searchDocs: [{ nodeId: 'n2', roomKey, contentText: 'Clean only' }],
+          syncMeta: { maxLamportClock: 1, syncedSegmentIds: ['seg_2'] },
+        }),
+      });
+      assert.equal(replaceRes.status, 200);
+      const snapAfterReplace = (await (
+        await fetch(`${baseUrl}/chat-dag/snapshot?roomKey=${encodeURIComponent(roomKey)}`, {
+          headers: { Origin: 'http://localhost:3000' },
+        })
+      ).json()) as any;
+      assert.deepEqual(
+        snapAfterReplace.snapshot.chat_dag_nodes.map((n: any) => n.nodeId),
+        ['n2']
+      );
+
+      const delRes = await fetch(`${baseUrl}/chat-dag/delete`, {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost:3000',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ roomKey }),
+      });
+      assert.equal(delRes.status, 200);
+      const delJson = (await delRes.json()) as any;
+      assert.equal(delJson.ok, true);
+      assert.equal(delJson.deleted, true);
+
+      const snapAfterDel = (await (
+        await fetch(`${baseUrl}/chat-dag/snapshot?roomKey=${encodeURIComponent(roomKey)}`, {
+          headers: { Origin: 'http://localhost:3000' },
+        })
+      ).json()) as any;
+      assert.equal(snapAfterDel.found, false);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });

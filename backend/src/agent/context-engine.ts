@@ -37,6 +37,7 @@ export type TurnDomain =
   | 'bulk_transfer'
   | 'history'
   | 'deepbook_trade'
+  | 'yield_autopilot'
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona';
@@ -73,7 +74,7 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   market_intel:
     /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal)\b/i,
   market_forecast:
-    /\b(?:predict|prediction|predictions|forecast|forecasts|outlook|projection|projections|future\s+(?:market\s+)?movements?|market\s+movements?|price\s+targets?|scenarios?|bull\s+case|bear\s+case|where\s+is\s+.+?\s+(?:going|headed)|will\s+.+?\s+(?:go\s+up|go\s+down|rise|fall|drop|pump|dump|rally|crash|breakout)|next\s+move|conduct\s+(?:your\s+)?(?:own\s+)?research|market\s+research|deep\s+research|speculative|macro\s+outlook|fear\s*(?:&|and)\s*greed|strateg(?:y|ies)|best\s+(?:play|token|coin|move|trade|market)|what\s+should\s+i\s+(?:buy|sell|trade|hold|do)|recommend(?:ation)?|financial\s+advice|tailored\s+to\s+(?:me|you)|trade\s+setup|trade\s+(?:a\s+)?market|which\s+market\s+to\s+trade|good\s+returns?|make\s+\$?\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily)|daily\s+(?:profit|return|income|target|goal)|market\s+trends?|look\s+at\s+the\s+market|come\s+up\s+with)\b/i,
+    /\b(?:predict|prediction|predictions|forecast|forecasts|outlook|projection|projections|future\s+(?:market\s+)?movements?|market\s+movements?|price\s+targets?|scenarios?|bull\s+case|bear\s+case|where\s+is\s+.+?\s+(?:going|headed)|will\s+.+?\s+(?:go\s+up|go\s+down|rise|fall|drop|pump|dump|rally|crash|breakout)|next\s+move|conduct\s+(?:your\s+)?(?:own\s+)?research|market\s+research|deep\s+research|speculative|macro\s+outlook|fear\s*(?:&|and)\s*greed|strateg(?:y|ies)|best\s+(?:play|token|coin|move|trade|market)|what\s+should\s+i\s+(?:buy|sell|trade|hold|do)|recommend(?:ation)?|financial\s+advice|tailored\s+to\s+(?:me|you)|trade\s+setup|trade\s+(?:a\s+)?market|which\s+market\s+to\s+trade|good\s+returns?|(?:make|earn|get|generate)\s+(?:in\s+|me\s+|about\s+|around\s+)?\$?\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily|\/\s*day|every\s*day)|daily\s+(?:profit|return|income|target|goal)|market\s+trends?|look\s+at\s+the\s+market|come\s+up\s+with)\b|\$\s*\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily|\/\s*day)/i,
   chart_viz:
     /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
   transfer:
@@ -84,6 +85,8 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /\b(?:history|transactions?|txs?|activity|activities|past|previous|recent|receipts?|ledger|row\s*#?\d+|pull\s+up)\b/i,
   deepbook_trade:
     /\b(?:deepbook|deep\s*book|clob|order\s*book|level\s*2|l2\s*book|limit\s*order|market\s*order|cancel\s*(?:my\s+)?orders?|balance\s*manager|cetus|aftermath|7k|sevenk|bluefin|blended|aggregator|split\s+route|long[\s-]*tail|swap(?:ping)?|convert|exchange|quote|(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx)\s*(?:to|for|into|\/|-|_)\s*(?:sui|deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx)|(?:buy|sell)\s+(?:\d+(?:\.\d+)?\s*)?(?:deep|usdc|dbusdc|usdt|dbusdt|wal|btc|dbtc|blue|navx|sca|ns|buck|send|afsui|hasui|vsui|ssui|lofi|hippo|blub|turbos|flowx))\b|0x[a-f0-9]{1,64}::[a-z0-9_]+::[a-z0-9_]+/i,
+  yield_autopilot:
+    /\b(?:auto\s*pilot|safe\s*harbor|yield\s*(?:vault|pool|farm|opportunit(?:y|ies)|apy|protocol)?|liquidity\s*(?:pool|protocol|vault|provid(?:e|ing))|provide\s+liquidity|stake(?:\s+(?:my|the|\$?\d+))?|staking|liquid\s+stak(?:e|ing)|afsui|hasui|steamm|kriya|turbos|suilend|passive\s+(?:yield|income|return)|micro[\s-]*margin|positive\s+margin|pause\s+(?:to\s+)?yield|recall\s+(?:auto\s*pilot|session|stake)|monitor\s+(?:for\s+me|my\s+funds?|the\s+market\s+for\s+me)|put\s+(?:my\s+)?funds?\s+(?:to\s+work|in\s+(?:a\s+)?liquidity)|(?:make|earn|get|generate)\s+(?:in\s+|me\s+|about\s+|around\s+)?\$?\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily|\/\s*day|every\s*day)|daily\s+(?:profit|return|income|target|goal|yield))\b|\$\s*\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily|\/\s*day)/i,
   launchpad_curve:
     /\b(?:launch|deploy|mint\s+(?:a\s+)?(?:coin|token)|create\s+(?:a\s+)?(?:coin|token)|meme\s*coin|bonding\s*curve|tunnel|buy|sell|swap|trade|market|spot\s*price|reserves?|graduate|graduation|cetus|close\s+tunnel)\b|\$[a-z]{2,10}\b/i,
   nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean|blind\s+reveal|mystery\s+reveal|reveal\s+(?:my\s+|the\s+)?(?:nft|collection|drop)|mint\s+phas(?:e|es)|og\s+phase|eligib(?:le|ility)|allowlist|whitelist|drop\s+(?:card|spotlight|stats|details))\b/i,
@@ -117,6 +120,7 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'get_agent_wallet_assets',
   'get_sui_price',
   'predict_market_outlook',
+  'get_autopilot_status',
   'monitor_sui_market',
   'send_asset',
   'manage_bulk_payout_list',
@@ -261,6 +265,16 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Liquid stake SUI from IIdentityV2 for afSUI or haSUI LST.',
   claim_rewards:
     'Claim accrued LP fees, ve(3,3) gauge emissions, or vault rewards directly into IIdentityV2.',
+  get_autopilot_status:
+    'Inspect the user active Autopilot stake, Safe Harbor liquidity yield accrued, CIO regime, and live micro-margin watchlist scan — OR build an interactive Stake & Activate Autopilot proposal card for capital/daily-target prompts (e.g. "I have $200 make $10 daily").',
+  start_autopilot_session:
+    'Stake/commit capital USD into Shadow/Paper Autopilot: parks idle liquidity in Safe Harbor yield protocol earning continuous APY and monitors liquid Sui pairs 24/7 for clean positive net-after-fee micro-margin trades.',
+  run_autopilot_scan:
+    'Trigger an immediate Autopilot CIO regime + positive micro-margin watchlist scan, Safe Harbor yield tick, and RiskDaemon stop/profit-lock check.',
+  pause_autopilot_to_yield:
+    'Pause directional trading and park 100% of staked Autopilot funds in Safe Harbor yield (or pass action="resume" to resume active monitoring).',
+  recall_autopilot_session:
+    'Owner kill switch: close all Autopilot positions, settle final Safe Harbor yield + trade PnL, and recall 100% of funds back to IIdentityV2.',
   list_prediction_markets:
     'List active on-chain Sui prediction markets with implied odds, liquidity pools, and volume.',
   get_market_odds:
@@ -777,6 +791,11 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     ...(input.domains.has('deepbook_trade')
       ? [
           '- Spot Swaps, Long-Tail Tokens & Blended Execution (Best-Route First): We have dedicated specialist agents for Cetus, Aftermath, 7K, Bluefin Spot, and DeepBook V3. For EVERY everyday market swap, long-tail token swap, or blended spot execution where the user did NOT exclusively name a route, ALWAYS check & execute via get_best_swap_quote / execute_spot_swap (leaving preferredProtocol unset so all 5 venue agents + cross-venue blended split race for the best output). ONLY route exclusively via swap_on_cetus / swap_on_aftermath / swap_on_7k / swap_on_bluefin / swap_on_deepbook (or quote_*_swap / preferredProtocol) when the user explicitly requests that specific venue. Use DeepBook CLOB tools for resting limit orders and L2 orderbooks.',
+        ]
+      : []),
+    ...(input.domains.has('yield_autopilot')
+      ? [
+          '- Autopilot Stake-Monitor-Yield Framework: NEVER reply with a generic lecture when users ask to grow capital, target daily returns (e.g. "I have $200 make $10 daily"), stake funds for automated monitoring, or earn liquidity yield. ALWAYS call get_autopilot_status (passing question, proposedCapitalUsd, dailyTargetUsd) — or start_autopilot_session directly if they explicitly instruct to start/stake now — so the interactive AutopilotCockpit card renders on screen with live Safe Harbor yield APY, honest daily-target math, positive micro-margin scan, and 1-click Stake / Pause to Yield / Recall controls.',
         ]
       : []),
     '- Save facts/aliases via remember_user_fact (with semanticContext).',
@@ -1740,6 +1759,53 @@ export function shapeToolObservationForLlm(
         : undefined,
       disclaimer: parsed.disclaimer,
       uiChartRendered: hasChart,
+    });
+  }
+
+  if (
+    (toolName === 'get_autopilot_status' ||
+      toolName === 'start_autopilot_session' ||
+      toolName === 'run_autopilot_scan' ||
+      toolName === 'pause_autopilot_to_yield' ||
+      toolName === 'recall_autopilot_session') &&
+    parsed.cockpit?.kind === 'autopilot_cockpit'
+  ) {
+    const c = parsed.cockpit;
+    return JSON.stringify({
+      ok: true,
+      uiAutopilotCockpitRendered: true,
+      mode: c.mode,
+      paperTrade: c.paperTrade,
+      riskTier: c.riskTier,
+      initialDepositUsd: c.initialDepositUsd,
+      currentEquityUsd: c.currentEquityUsd,
+      totalPnlUsd: c.totalPnlUsd,
+      accruedYieldUsd: c.accruedYieldUsd,
+      realizedTradePnlUsd: c.realizedTradePnlUsd,
+      dailyTargetUsd: c.dailyTargetUsd,
+      dailyGoalRealismNote: c.dailyGoalRealismNote,
+      safeHarbor: {
+        protocolLabel: c.safeHarbor?.protocolLabel,
+        apyPct: c.safeHarbor?.apyPct,
+        allocationPct: c.safeHarbor?.allocationPct,
+        projectedDailyYieldUsd: c.safeHarbor?.projectedDailyYieldUsd,
+      },
+      cioDecision: {
+        regime: c.cioDecision?.regime,
+        confidence: c.cioDecision?.confidence,
+        safeHarborPct: c.cioDecision?.safeHarborPct,
+        spotMomentumPct: c.cioDecision?.spotMomentumPct,
+        rangeGridPct: c.cioDecision?.rangeGridPct,
+        reasoningSummary: c.cioDecision?.reasoningSummary,
+      },
+      openPositionsCount: Array.isArray(c.openPositions) ? c.openPositions.length : 0,
+      qualifyingWatchlist: Array.isArray(c.watchlist)
+        ? c.watchlist
+            .filter((w: any) => w.qualifiesForMicroMargin)
+            .map((w: any) => `${w.symbol} (+${w.netEdgeAfterFeesPct}% net)`)
+        : [],
+      instruction:
+        'The interactive AutopilotCockpit card is already visible on screen. Reply concisely in 2-3 sentences: be honest about daily-return realism without lecturing, highlight the Safe Harbor yield protocol & APY keeping idle liquidity earning, note whether any asset currently clears positive micro-margin after fees, and point the user to the 1-click Stake / Pause / Recall controls on the card.',
     });
   }
 

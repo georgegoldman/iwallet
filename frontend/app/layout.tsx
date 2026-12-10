@@ -17,14 +17,14 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: 'iWallet | One Intelligent Wallet for Autonomous Finance',
   description:
-    'Speak. Send. Trade. Money at the speed of thought—send assets, trade, launch tokens, and mint NFTs effortlessly on Sui.',
+    'Speak. Send. Trade. Earn. Your everyday smart wallet — send money to @friends, split team payouts, swap at the best price, put spare funds to work 24/7, and create or collect digital art without seed phrases.',
   openGraph: {
     type: 'website',
     url: SITE_URL,
     siteName: 'iWallet',
-    title: 'iWallet — Speak. Send. Trade.',
+    title: 'iWallet — Speak. Send. Trade. Earn.',
     description:
-      'One intelligent wallet for transfers, trading, and autonomous finance. Money at the speed of thought.',
+      'One smart wallet for sending money, splitting bills, best-price swaps, automated earning, and digital collectibles — all by voice or chat.',
     images: [
       {
         url: '/og-image.png',
@@ -66,7 +66,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var p=window.localStorage.getItem('iwallet:studio_theme:v1');var pref=(p==='dark'||p==='light'||p==='system')?p:'system';var t=pref==='dark'?'dark':pref==='light'?'light':(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');var d=document.documentElement;d.dataset.theme=t;d.dataset.themePref=pref;d.style.colorScheme=t;var mc=document.querySelector('meta[name="theme-color"]');if(mc)mc.content=t==='dark'?'#0b0b0d':'#ffffff';}catch(_e){document.documentElement.dataset.theme='light';document.documentElement.dataset.themePref='system';}})();`,
+            __html: `(function(){try{var p=window.localStorage.getItem('iwallet:studio_theme:v1');var pref=(p==='dark'||p==='light'||p==='system')?p:'system';var t=pref==='dark'?'dark':pref==='light'?'light':(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');var d=document.documentElement;d.dataset.theme=t;d.dataset.themePref=pref;d.style.colorScheme=t;var mc=document.querySelector('meta[name="theme-color"]');if(mc)mc.content=t==='dark'?'#0b0b0d':'#ffffff';var hasHash=window.location.hash.indexOf('id_token=')!==-1;var tabUser=window.sessionStorage.getItem('iwallet:active_user_id');var hasTabProf=Boolean(tabUser&&window.localStorage.getItem('iwallet:profile:'+tabUser));var profCount=0;for(var i=0;i<window.localStorage.length;i++){var k=window.localStorage.key(i);if(k&&k.indexOf('iwallet:profile:')===0)profCount++;}d.dataset.hasSession=(hasHash||hasTabProf||profCount===1)?'1':'0';}catch(_e){document.documentElement.dataset.theme='light';document.documentElement.dataset.themePref='system';document.documentElement.dataset.hasSession='0';}})();`,
           }}
         />
         <style>{`
@@ -143,6 +143,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }
           html {
             scroll-behavior: smooth;
+          }
+          html[data-has-session="1"] .doc-home-root {
+            visibility: hidden;
           }
           @keyframes iwShimmerSweep {
             0% {

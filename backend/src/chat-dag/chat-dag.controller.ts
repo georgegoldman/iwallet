@@ -17,6 +17,8 @@ import {
   resolveScopedSegmentRoomKey,
   type PortableChatDagSegment,
 } from './memwal-chat-sync.service.js';
+import { MemWalBackupService } from './memwal-backup.service.js';
+import { isValidBackupFrequency } from './memwal-backup.types.js';
 import type { ChatDagNode } from './chat-dag.types.js';
 
 export function isSupabaseChatDagEnabled(): boolean {
@@ -126,6 +128,7 @@ export class ChatDagController {
     private readonly queue: ChatIngestQueueService,
     private readonly indexer: ChatSearchIndexerService,
     private readonly memwalSync: MemWalChatSyncService,
+    private readonly memwalBackup: MemWalBackupService,
     @Optional() private readonly vaultGateway?: VaultEventsGateway
   ) {}
 
@@ -609,5 +612,124 @@ export class ChatDagController {
   @Get('memwal/pull')
   async pullMemWalSegmentsGet(@Query('cursor') cursorRaw?: string) {
     return this.pullMemWalSegmentsPost({ cursor: cursorRaw });
+  }
+
+  // =========================================================================
+  // WhatsApp-style Scheduled MemWal Cloud Backup (Daily / Weekly / Monthly)
+  // Pay with ANY asset in wallet — system auto-converts exact WAL equivalent
+  // =========================================================================
+
+  @Get('memwal/backup/status')
+  async getMemWalBackupStatus() {
+    try {
+      const user = requireUser();
+      const status = await this.memwalBackup.getBackupStatus(user);
+      return { ok: true, ...status };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        500
+      );
+    }
+  }
+
+  @Post('memwal/backup/config')
+  @HttpCode(200)
+  async updateMemWalBackupConfig(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      if (body?.frequency !== undefined && !isValidBackupFrequency(body.frequency)) {
+        throw new HttpException(
+          { ok: false, error: 'Invalid backup frequency. Choose off, daily, weekly, or monthly.' },
+          400
+        );
+      }
+      const status = await this.memwalBackup.updateBackupConfig(user, {
+        ...(body?.frequency !== undefined ? { frequency: body.frequency } : {}),
+        ...(body?.preferredHourUtc !== undefined
+          ? { preferredHourUtc: Number(body.preferredHourUtc) }
+          : {}),
+        ...(typeof body?.paymentAsset === 'string' && body.paymentAsset.trim()
+          ? { paymentAsset: body.paymentAsset.trim() }
+          : {}),
+        ...(typeof body?.includeMemory === 'boolean'
+          ? { includeMemory: body.includeMemory }
+          : {}),
+      });
+      return { ok: true, ...status };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
+  }
+
+  @Post('memwal/backup/payment/prepare')
+  @HttpCode(200)
+  async prepareMemWalBackupPayment(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const prepared = await this.memwalBackup.prepareBackupPayment(user, {
+        asset: typeof body?.asset === 'string' ? body.asset.trim() : undefined,
+        backupCount: body?.backupCount !== undefined ? Number(body.backupCount) : 1,
+        mode: body?.mode === 'topup_reserve' ? 'topup_reserve' : 'backup_now',
+      });
+      return { ok: true, ...prepared };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
+  }
+
+  @Post('memwal/backup/payment/execute')
+  @HttpCode(200)
+  async executeMemWalBackupPayment(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      const sendTicket = String(body?.sendTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!sendTicket || !txBytesBase64 || !passkeySignature) {
+        throw new HttpException(
+          { ok: false, error: 'Missing sendTicket, txBytesBase64, or passkeySignature.' },
+          400
+        );
+      }
+      const res = await this.memwalBackup.executeBackupPayment(user, {
+        sendTicket,
+        txBytesBase64,
+        passkeySignature,
+        quote: body?.quote && typeof body.quote === 'object' ? body.quote : {},
+      });
+      return { ok: true, ...res };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
+  }
+
+  @Post('memwal/backup/run-now')
+  @HttpCode(200)
+  async runMemWalBackupNow() {
+    try {
+      const user = requireUser();
+      const res = await this.memwalBackup.runManualBackupFromReserve(user);
+      return res;
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
   }
 }

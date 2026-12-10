@@ -184,16 +184,22 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
   yield: {
     id: 'yield',
     kind: 'venue',
-    name: 'Yield & LP Worker',
+    name: 'Yield, LP & Autopilot Worker',
     summary:
-      'Capital deployment worker routing STEAMM (Suilend), Turbos CLMM, Momentum, Kriya, FlowX LP, Magma/Ferra DLMM, and Aftermath Liquid Staking (afSUI) into/out of IIdentityV2 Bag.',
-    specialization: 'Liquidity pools, yield vaults, LST staking (afSUI), and reward claims',
+      'Capital deployment & autonomous trading worker routing Safe Harbor liquidity protocols (STEAMM/Suilend, Kriya, Turbos CLMM, Momentum, FlowX, Aftermath afSUI) and closed-loop Autopilot staking, 24/7 positive micro-margin monitoring, pause-to-yield, and owner recall.',
+    specialization:
+      'Autopilot stake-monitor-yield sessions, Safe Harbor liquidity pools, yield vaults, LST staking (afSUI), and reward claims',
     capabilities: [
       'list_yield_opportunities',
       'provide_liquidity',
       'enter_yield_vault',
       'stake_lst',
       'claim_rewards',
+      'get_autopilot_status',
+      'start_autopilot_session',
+      'run_autopilot_scan',
+      'pause_autopilot_to_yield',
+      'recall_autopilot_session',
     ],
   },
   prediction: {
@@ -800,6 +806,7 @@ export type LegacyTurnDomain =
   | 'bulk_transfer'
   | 'history'
   | 'deepbook_trade'
+  | 'yield_autopilot'
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona';
@@ -866,6 +873,10 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...canonical('aftermath'),
       ...canonical('sevenk'),
       ...canonical('bluefin'),
+    ],
+    yield_autopilot: [
+      ...canonical('yield'),
+      ...pick('yield', ['get_agent_wallet_assets', 'resolve_token_metadata']),
     ],
     launchpad_curve: [...canonical('launchpad')],
     nft: [...canonical('nft')],

@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from 'react';
 import DocLandingView from './doc/DocLandingView';
 import TransactStudioClientLoader from './components/TransactStudioClientLoader';
-import ThemeBootScreen from './components/ThemeBootScreen';
 import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
@@ -16,7 +15,11 @@ export default function RootPage() {
       const hasHashToken =
         typeof window !== 'undefined' && window.location.hash.includes('id_token=');
       const stored = getStoredGoogleSession();
-      setAuthState(stored || hasHashToken ? 'authenticated' : 'unauthenticated');
+      const isAuthed = Boolean(stored || hasHashToken);
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.hasSession = isAuthed ? '1' : '0';
+      }
+      setAuthState(isAuthed ? 'authenticated' : 'unauthenticated');
     };
 
     syncAuth();
@@ -29,16 +32,11 @@ export default function RootPage() {
     };
   }, []);
 
-  // Prevent flash while hydrating localStorage auth state
-  if (authState === 'checking') {
-    return <ThemeBootScreen />;
-  }
-
   // Authenticated users render the Studio directly at `/`
   if (authState === 'authenticated') {
     return <TransactStudioClientLoader initialView="hub" />;
   }
 
-  // Unauthenticated home uses the `/doc` interactive experience directly
+  // Unauthenticated home renders `/doc` landing view directly (never the Studio chat shimmer)
   return <DocLandingView isHome />;
 }

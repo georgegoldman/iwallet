@@ -187,8 +187,9 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
     ].join(', ');
 
     const heroEl = root.querySelector<HTMLElement>('.doc-hero-split');
-    const targets = Array.from(root.querySelectorAll<HTMLElement>(REVEAL_SELECTOR));
-    const sections = Array.from(root.querySelectorAll<HTMLElement>('.doc-section'));
+    const observedSet = new WeakSet<HTMLElement>();
+    let targets: HTMLElement[] = [];
+    let sections: HTMLElement[] = [];
     let heroPulsed = false;
 
     const revealElement = (el: HTMLElement, delayMs = 0) => {
@@ -221,12 +222,12 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
         }
       },
       {
-        threshold: 0.16,
-        rootMargin: '0px 0px -12% 0px',
+        threshold: 0.12,
+        rootMargin: '0px 0px -8% 0px',
       }
     );
     if (heroEl) {
-      if (heroEl.getBoundingClientRect().top < (window.innerHeight || 800) * 0.82) {
+      if (heroEl.getBoundingClientRect().top < (window.innerHeight || 800) * 0.88) {
         triggerHeroArrival();
       }
       heroObserver.observe(heroEl);
@@ -243,7 +244,7 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
           const el = entry.target as HTMLElement;
           if (el.getAttribute('data-in-view') !== 'true') {
             const isSectionRule = el.classList.contains('doc-section');
-            const delayMs = isSectionRule ? 0 : Math.min(batchIdx * 65, 240);
+            const delayMs = isSectionRule ? 0 : Math.min(batchIdx * 55, 200);
             if (!isSectionRule) batchIdx += 1;
             revealElement(el, delayMs);
           }
@@ -251,25 +252,48 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
         }
       },
       {
-        threshold: 0.06,
-        rootMargin: '0px 0px -6% 0px',
+        threshold: 0.01,
+        rootMargin: '0px 0px 40px 0px',
       }
     );
 
-    // Synchronously reveal elements already in or above the viewport on hydration/intro completion
-    let initialBatchIdx = 0;
-    const vh = window.innerHeight || 800;
-    for (const el of targets) {
-      const rect = el.getBoundingClientRect();
-      if (rect.top < vh * 0.92) {
-        const isSectionRule = el.classList.contains('doc-section');
-        const delayMs = isSectionRule ? 0 : Math.min(initialBatchIdx * 65, 240);
-        if (!isSectionRule) initialBatchIdx += 1;
-        revealElement(el, delayMs);
-      } else {
-        observer.observe(el);
+    // Sweep every unrevealed element in or above the current viewport so fast scrolling,
+    // anchor jumps, mobile viewports, or React updates NEVER leave any section stuck hidden.
+    const sweepVisibleElements = () => {
+      const vh = window.innerHeight || 800;
+      let batchIdx = 0;
+      for (const el of targets) {
+        if (el.getAttribute('data-in-view') === 'true') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= vh * 0.98) {
+          const isSectionRule = el.classList.contains('doc-section');
+          const delayMs = isSectionRule ? 0 : Math.min(batchIdx * 45, 180);
+          if (!isSectionRule) batchIdx += 1;
+          revealElement(el, delayMs);
+          observer.unobserve(el);
+        }
       }
-    }
+    };
+
+    const syncTargetsFromDom = () => {
+      targets = Array.from(root.querySelectorAll<HTMLElement>(REVEAL_SELECTOR));
+      sections = Array.from(root.querySelectorAll<HTMLElement>('.doc-section'));
+      for (const el of targets) {
+        if (el.getAttribute('data-in-view') !== 'true' && !observedSet.has(el)) {
+          observedSet.add(el);
+          observer.observe(el);
+        }
+      }
+      sweepVisibleElements();
+    };
+
+    syncTargetsFromDom();
+
+    // Keep targets & observer synced whenever sections mount/update (e.g. hydration or Fast Refresh)
+    const mutationObserver = new MutationObserver(() => {
+      syncTargetsFromDom();
+    });
+    mutationObserver.observe(root, { childList: true, subtree: true });
 
     const CHAPTER_PULSES: Array<[number, number]> = [
       [-0.22, 0.36],
@@ -279,6 +303,8 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
       [0.0, 0.45],
       [-0.18, -0.05],
       [0.22, -0.18],
+      [-0.12, 0.24],
+      [0.15, -0.08],
       [-0.035, 0.595],
     ];
 
@@ -330,7 +356,7 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
             heroEl.removeAttribute('data-in-view');
             heroPulsed = false;
           }
-        } else if (heroEl.getBoundingClientRect().top < window.innerHeight * 0.42) {
+        } else if (heroEl.getBoundingClientRect().top < window.innerHeight * 0.9) {
           triggerHeroArrival();
         }
       }
@@ -364,7 +390,8 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
         lastActiveSectionRef.current = null;
       }
 
-      // 4. Safety pass near bottom of page so footer & final FAQ never stay hidden
+      // 4. Live viewport sweep on every scroll/resize frame so NO section or card ever stays hidden
+      sweepVisibleElements();
       if (scrollY + window.innerHeight >= document.documentElement.scrollHeight - 72) {
         triggerHeroArrival();
         for (const el of targets) {
@@ -406,6 +433,7 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
     return () => {
       heroObserver.disconnect();
       observer.disconnect();
+      mutationObserver.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('scroll', scheduleScrollUpdate);
       window.removeEventListener('resize', scheduleScrollUpdate);
@@ -578,7 +606,7 @@ export default function DocMotionStage({ matrixColumns, isHome = false, children
           </nav>
 
           <div className="doc-hairline-footer">
-            <span>iWallet Intelligent Wallet · Sui Testnet</span>
+            <span>iWallet · Your Everyday Smart Wallet on Sui</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
               <a
                 href="https://x.com/iwalletfi"

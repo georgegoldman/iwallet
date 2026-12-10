@@ -243,6 +243,25 @@ export function mergePreferencesJson(
   if (mergedConvPrefs.deletedConversationIds !== undefined) {
     merged.deletedConversationIds = mergedConvPrefs.deletedConversationIds;
   }
+  if (
+    existingObj.memwalBackup &&
+    typeof existingObj.memwalBackup === 'object' &&
+    incomingObj.memwalBackup &&
+    typeof incomingObj.memwalBackup === 'object'
+  ) {
+    merged.memwalBackup = {
+      ...existingObj.memwalBackup,
+      ...incomingObj.memwalBackup,
+      config: {
+        ...(existingObj.memwalBackup.config || {}),
+        ...(incomingObj.memwalBackup.config || {}),
+      },
+      reserve: {
+        ...(existingObj.memwalBackup.reserve || {}),
+        ...(incomingObj.memwalBackup.reserve || {}),
+      },
+    };
+  }
   return JSON.stringify(merged);
 }
 

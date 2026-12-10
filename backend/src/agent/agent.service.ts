@@ -73,6 +73,7 @@ import { resolveCollectionMintPolicy } from '../nft/nft-mint-policy.js';
 import { normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
 import type { A2UIActionEnvelope, A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import {
+  buildAutopilotCockpitA2UISurface,
   buildNftCollectionChooserA2UISurface,
   buildNftDropCardA2UISurface,
   buildNftMarketplaceBrowserA2UISurface,
@@ -1853,9 +1854,32 @@ export class AgentService {
     let attachedMarket = false;
     let attachedDropCard = false;
     let attachedTradePlan = false;
+    let attachedAutopilot = false;
     for (let i = steps.length - 1; i >= 0; i -= 1) {
       const s = steps[i]!;
       if (
+        !attachedAutopilot &&
+        (s.tool === 'get_autopilot_status' ||
+          s.tool === 'start_autopilot_session' ||
+          s.tool === 'run_autopilot_scan' ||
+          s.tool === 'pause_autopilot_to_yield' ||
+          s.tool === 'recall_autopilot_session')
+      ) {
+        try {
+          const parsed = JSON.parse(s.result);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            parsed.ok !== false &&
+            parsed.cockpit?.kind === 'autopilot_cockpit'
+          ) {
+            a2uiSurfaces.push(buildAutopilotCockpitA2UISurface(parsed.cockpit));
+            attachedAutopilot = true;
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      } else if (
         !attachedMarket &&
         (s.tool === 'browse_nft_marketplace' || s.tool === 'discover_external_sui_nfts')
       ) {
@@ -1905,7 +1929,7 @@ export class AgentService {
           // ignore non-JSON
         }
       }
-      if (attachedMarket && attachedDropCard && attachedTradePlan) break;
+      if (attachedMarket && attachedDropCard && attachedTradePlan && attachedAutopilot) break;
     }
 
     return {
@@ -2869,6 +2893,21 @@ export class AgentService {
         initialReply = `Done — executed your guarded best-route swap (${mapped.toolArgs.amount} ${mapped.toolArgs.fromAsset} → ${mapped.toolArgs.toAsset}) on Sui. Check your receipt below.`;
       } else if (mapped.toolName === 'place_deepbook_limit_order' && (parsed?.digest || parsed?.orderId)) {
         initialReply = `Done — placed your guarded DeepBook BUY limit order (${mapped.toolArgs.quantity} ${mapped.toolArgs.baseAsset} @ $${mapped.toolArgs.price}). Check your receipt below.`;
+      } else if (mapped.toolName === 'start_autopilot_session' && parsed?.cockpit) {
+        const c = parsed.cockpit;
+        initialReply = `Autopilot activated in Shadow Mode with $${c.initialDepositUsd} staked! Idle funds are earning ${c.safeHarbor.apyPct}% APY in ${c.safeHarbor.protocolLabel} (${c.safeHarbor.allocationPct}% Safe Harbor / ${c.activeTrading.allocationPct}% active micro-margin), with live 24/7 monitoring below.`;
+      } else if (mapped.toolName === 'run_autopilot_scan' && parsed?.cockpit) {
+        const c = parsed.cockpit;
+        initialReply = `Completed live Autopilot scan (${c.cioDecision.regime.replace(/_/g, ' ')}, ${Math.round(c.cioDecision.confidence * 100)}% confidence). Equity is $${c.currentEquityUsd.toFixed(2)} with $${c.accruedYieldUsd.toFixed(4)} Safe Harbor yield accrued.`;
+      } else if (mapped.toolName === 'pause_autopilot_to_yield' && parsed?.cockpit) {
+        const c = parsed.cockpit;
+        initialReply =
+          mapped.toolArgs.action === 'resume'
+            ? `Resumed Autopilot 24/7 micro-margin monitoring (${c.cioDecision.regime.replace(/_/g, ' ')}). Your live cockpit is updated below.`
+            : `Paused directional trading — 100% of your $${c.currentEquityUsd.toFixed(2)} is now parked safely in ${c.safeHarbor.protocolLabel} (${c.safeHarbor.apyPct}% APY) continuing to earn passive yield.`;
+      } else if (mapped.toolName === 'recall_autopilot_session' && parsed?.cockpit) {
+        const c = parsed.cockpit;
+        initialReply = `Recalled 100% of your Autopilot session ($${c.currentEquityUsd.toFixed(2)}, total P&L ${c.totalPnlUsd >= 0 ? '+' : ''}$${c.totalPnlUsd.toFixed(4)}) back to your IIdentityV2 vault.`;
       } else {
         initialReply =
           tryDeterministicToolReply(steps, mapped.userSummary) ||
@@ -3942,6 +3981,27 @@ export class AgentService {
 
       let msg = response.choices[0]?.message;
       if (
+        domains.has('yield_autopilot') &&
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        scopedTools.some(
+          (t) => t.type === 'function' && t.function.name === 'get_autopilot_status'
+        )
+      ) {
+        assertNotAborted();
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages,
+            tools: scopedTools,
+            tool_choice: {
+              type: 'function',
+              function: { name: 'get_autopilot_status' },
+            },
+          },
+          openAiReqOpts
+        );
+        msg = response.choices[0]?.message;
+      } else if (
         domains.has('market_forecast') &&
         (!msg?.tool_calls || msg.tool_calls.length === 0) &&
         scopedTools.some(
@@ -4121,6 +4181,13 @@ export class AgentService {
                 toolArgs,
                 options?.selectedNftArtwork
               );
+              if (
+                toolCall.function.name === 'get_autopilot_status' &&
+                !effectiveToolArgs.question &&
+                userInput
+              ) {
+                effectiveToolArgs.question = userInput;
+              }
 
               // Hard server-side picture-selection gate: NEVER auto-mint or auto-launch NFTs
               // without letting the user choose their exact NFT picture(s) first.

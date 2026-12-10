@@ -302,6 +302,18 @@ export function formatToolProgressLabel(
       return "I'm checking your vault policy settings on Sui.";
     case 'get_deepbook_pools':
       return "I'm checking available DeepBook liquidity pools on Sui.";
+    case 'get_autopilot_status':
+      return "I'm scanning Safe Harbor liquidity APYs and live Sui micro-margin opportunities for you.";
+    case 'start_autopilot_session':
+      return "I'm staking your capital into Safe Harbor liquidity and activating 24/7 micro-margin monitoring.";
+    case 'run_autopilot_scan':
+      return "I'm running a live Autopilot regime, yield accrual, and micro-margin scan now.";
+    case 'pause_autopilot_to_yield':
+      return args?.action === 'resume'
+        ? "I'm resuming your Autopilot 24/7 positive-margin monitor now."
+        : "I'm pausing directional trades and moving 100% of your stake into Safe Harbor yield.";
+    case 'recall_autopilot_session':
+      return "I'm unwinding all positions and recalling 100% of your Autopilot capital back to your vault.";
     case 'get_deepbook_quote': {
       const fromA = sym(args?.fromAsset);
       const toA = sym(args?.toAsset);

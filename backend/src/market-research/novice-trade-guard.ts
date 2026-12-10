@@ -124,15 +124,15 @@ function roundQty(val: number): number {
 
 /**
  * Extracts an explicit daily USD profit goal from natural-language prompts
- * (e.g. "make $10 daily", "target 15 dollars a day", "goal of $20/day").
+ * (e.g. "make $10 daily", "make in $10 daily", "earn $15/day", "target 15 dollars a day", "goal of $20/day").
  */
 export function inferDailyTargetUsdFromQuestion(question?: string, defaultTarget = 10): number {
   const text = String(question || '');
   const m = text.match(
-    /(?:\$\s*(\d+(?:\.\d+)?)\s*(?:\/\s*day|per\s*day|a\s*day|daily)|(\d+(?:\.\d+)?)\s*(?:usd|dollars?|usdc)\s*(?:\/\s*day|per\s*day|a\s*day|daily)|daily\s*(?:goal|target|profit)\s*(?:of\s*)?\$?\s*(\d+(?:\.\d+)?))/i
+    /(?:(?:make|earn|get|generate|target|aim(?:ing)?\s+for)\s+(?:in\s+|me\s+|about\s+|around\s+)?\$\s*(\d+(?:\.\d+)?)\s*(?:\/\s*day|per\s*day|a\s*day|daily|every\s*day)|\$\s*(\d+(?:\.\d+)?)\s*(?:\/\s*day|per\s*day|a\s*day|daily|every\s*day)|(\d+(?:\.\d+)?)\s*(?:usd|dollars?|usdc)\s*(?:\/\s*day|per\s*day|a\s*day|daily|every\s*day)|daily\s*(?:goal|target|profit|return|income)\s*(?:of\s*)?\$?\s*(\d+(?:\.\d+)?))/i
   );
-  const raw = Number(m?.[1] || m?.[2] || m?.[3] || '');
-  if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
+  const raw = Number(m?.[1] || m?.[2] || m?.[3] || m?.[4] || '');
+  if (Number.isFinite(raw) && raw >= 0.5 && raw <= 10_000) {
     return Number(raw.toFixed(2));
   }
   return defaultTarget;
@@ -140,18 +140,18 @@ export function inferDailyTargetUsdFromQuestion(question?: string, defaultTarget
 
 /**
  * Extracts an explicit trading capital / budget amount from prompts like
- * "I have $200 trade a market that will give me good returns", "invest $350",
- * or "trade with 150 dollars" (strictly ignoring daily profit phrases like "$10 daily").
+ * "I have $200 make in $10 daily", "I have $200 trade a market that will give me good returns",
+ * "stake $350", "invest $350", or "trade with 150 dollars" (strictly ignoring daily profit phrases like "$10 daily").
  */
 export function inferUserBudgetUsdFromQuestion(question?: string): number | null {
   const text = String(question || '');
   // Remove daily-goal phrases first so "$10 daily" is never mistaken for account capital
   const stripped = text.replace(
-    /(?:\$\s*\d+(?:\.\d+)?\s*(?:\/\s*day|per\s*day|a\s*day|daily)|\d+(?:\.\d+)?\s*(?:usd|dollars?|usdc)\s*(?:\/\s*day|per\s*day|a\s*day|daily)|daily\s*(?:goal|target|profit)\s*(?:of\s*)?\$?\s*\d+(?:\.\d+)?)/gi,
+    /(?:(?:make|earn|get|generate|target|aim(?:ing)?\s+for)\s+(?:in\s+|me\s+|about\s+|around\s+)?\$\s*\d+(?:\.\d+)?\s*(?:\/\s*day|per\s*day|a\s*day|daily|every\s*day)|\$\s*\d+(?:\.\d+)?\s*(?:\/\s*day|per\s*day|a\s*day|daily|every\s*day)|\d+(?:\.\d+)?\s*(?:usd|dollars?|usdc)\s*(?:\/\s*day|per\s*day|a\s*day|daily|every\s*day)|daily\s*(?:goal|target|profit|return|income)\s*(?:of\s*)?\$?\s*\d+(?:\.\d+)?)/gi,
     ' '
   );
   const m = stripped.match(
-    /(?:(?:i\s+have|with|using|budget\s+(?:of\s+)?|invest(?:ing)?|trade\s+(?:with\s+)?|capital\s+(?:of\s+)?|start(?:ing)?\s+with)\s+\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:usd|usdc|dollars?)?|\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:to\s+(?:trade|invest)|capital|budget))/i
+    /(?:(?:i\s+have|with|using|budget\s+(?:of\s+)?|stake(?:d|ing)?|commit|deposit|put|invest(?:ing)?|trade\s+(?:with\s+)?|capital\s+(?:of\s+)?|start(?:ing)?\s+with)\s+\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:usd|usdc|dollars?)?|\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:to\s+(?:trade|invest|stake|earn)|capital|budget|in\s+(?:liquidity|yield|autopilot)))/i
   );
   const rawStr = (m?.[1] || m?.[2] || '').replace(/,/g, '');
   const val = Number(rawStr);

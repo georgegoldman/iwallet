@@ -17,12 +17,15 @@ import {
   getByA2UIPath,
   isA2UIPathRef,
   type A2UIActionDescriptor,
+  type A2UIAutopilotCockpitSnapshotClient,
   type A2UINftCollectionChoiceItemClient,
   type A2UINftDropCardPropsClient,
   type A2UINftMarketplaceCollectionItemClient,
   type A2UINftMarketplaceListingItemClient,
   type A2UITradePlanCardPropsClient,
 } from '../../lib/a2ui';
+import { backendFetch } from '../../lib/backendFetch';
+import { getBackendBaseUrl } from '../../lib/googleAuth';
 
 export interface A2UICatalogRenderContext {
   dataModel: Record<string, unknown>;
@@ -727,6 +730,19 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
     return (
       <TradePlanCardWidget
         data={tradeProps}
+        isMobile={ctx.isMobile}
+        busyAction={ctx.busyAction}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
+  },
+
+  'iwallet:AutopilotCockpit': (props, _children, ctx) => {
+    const cockpit = props.cockpit as A2UIAutopilotCockpitSnapshotClient | undefined;
+    if (!cockpit || cockpit.kind !== 'autopilot_cockpit') return null;
+    return (
+      <AutopilotCockpitWidget
+        initialCockpit={cockpit}
         isMobile={ctx.isMobile}
         busyAction={ctx.busyAction}
         onDispatchAction={ctx.onDispatchAction}
@@ -2908,9 +2924,854 @@ function TradePlanCardWidget({
               🛡️ Execution Locked — Capital Protection Active
             </span>
           ) : null}
+
+          <button
+            type="button"
+            disabled={disabledAll}
+            onClick={() =>
+              onDispatchAction({
+                name: 'autopilot.start',
+                payload: {
+                  amountUsd: Math.max(10, Math.round(plan.dailyGoal.equityUsd || 200)),
+                  dailyTargetUsd: plan.dailyGoal.targetUsd || 10,
+                  riskTier: 'MODERATE',
+                },
+              })
+            }
+            style={{
+              padding: '7px 12px',
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 700,
+              background: 'rgba(56, 189, 248, 0.14)',
+              border: '1px solid rgba(56, 189, 248, 0.42)',
+              color: '#7dd3fc',
+              cursor: disabledAll ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {busyAction === 'autopilot.start'
+              ? 'Activating Autopilot…'
+              : `🌊 Park $${Math.max(10, Math.round(plan.dailyGoal.equityUsd || 200))} in Safe Harbor Yield & Monitor 24/7`}
+          </button>
         </div>
 
         <div style={{ fontSize: 10, color: '#64748b' }}>{plan.disclaimer}</div>
+      </div>
+    </div>
+  );
+}
+
+function AutopilotCockpitWidget({
+  initialCockpit,
+  isMobile,
+  busyAction,
+  onDispatchAction,
+}: {
+  initialCockpit: A2UIAutopilotCockpitSnapshotClient;
+  isMobile: boolean;
+  busyAction: string | null;
+  onDispatchAction: (action: A2UIActionDescriptor) => void;
+}) {
+  const [cockpit, setCockpit] = useState<A2UIAutopilotCockpitSnapshotClient>(initialCockpit);
+  const [stakeAmountStr, setStakeAmountStr] = useState<string>(
+    String(Math.max(10, Math.round(initialCockpit.initialDepositUsd || 200)))
+  );
+  const [dailyTargetStr, setDailyTargetStr] = useState<string>(
+    String(initialCockpit.dailyTargetUsd || 10)
+  );
+  const [selectedTier, setSelectedTier] = useState<'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE'>(
+    initialCockpit.riskTier || 'MODERATE'
+  );
+  const [selectedProtocol, setSelectedProtocol] = useState<string>(
+    initialCockpit.safeHarbor?.protocol || 'kriya'
+  );
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [refreshErr, setRefreshErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCockpit(initialCockpit);
+    setStakeAmountStr(String(Math.max(10, Math.round(initialCockpit.initialDepositUsd || 200))));
+    setDailyTargetStr(String(initialCockpit.dailyTargetUsd || 10));
+    setSelectedTier(initialCockpit.riskTier || 'MODERATE');
+    setSelectedProtocol(initialCockpit.safeHarbor?.protocol || 'kriya');
+  }, [initialCockpit]);
+
+  const disabledAll = Boolean(busyAction) || refreshing;
+  const isProposal = cockpit.mode === 'proposal' || cockpit.mode === 'recalled';
+  const isActive = cockpit.mode === 'active';
+  const isPaused = cockpit.mode === 'paused_in_yield' || cockpit.mode === 'cooldown_24h';
+
+  const parsedStakeUsd = Math.max(10, Number(stakeAmountStr) || cockpit.initialDepositUsd || 200);
+  const parsedTargetUsd = Math.max(0.5, Number(dailyTargetStr) || cockpit.dailyTargetUsd || 10);
+
+  const selectedVenue =
+    cockpit.availableSafeHarborVenues.find((v) => v.protocol === selectedProtocol) ||
+    cockpit.availableSafeHarborVenues[0] || {
+      protocol: cockpit.safeHarbor.protocol,
+      protocolLabel: cockpit.safeHarbor.protocolLabel,
+      pairOrAsset: cockpit.safeHarbor.pairOrAsset,
+      apyPct: cockpit.safeHarbor.apyPct,
+      riskTier: 'low' as const,
+      source: cockpit.safeHarbor.apySource,
+    };
+
+  const livePassiveDailyUsd = Number(
+    ((parsedStakeUsd * (selectedVenue.apyPct / 100)) / 365.25).toFixed(4)
+  );
+  const livePassiveMonthlyUsd = Number(
+    ((parsedStakeUsd * (selectedVenue.apyPct / 100)) / 12).toFixed(2)
+  );
+
+  const handleLiveRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshErr(null);
+    try {
+      const qs = new URLSearchParams({ fresh: '1' });
+      if (isProposal) {
+        qs.set('capitalUsd', String(parsedStakeUsd));
+        qs.set('dailyTargetUsd', String(parsedTargetUsd));
+        qs.set('riskTier', selectedTier);
+      }
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/autopilot/status?${qs.toString()}`);
+      const json = await res.json();
+      if (res.ok && json?.ok && json?.cockpit?.kind === 'autopilot_cockpit') {
+        setCockpit(json.cockpit);
+      } else {
+        setRefreshErr(json?.error || 'Could not refresh live telemetry right now.');
+      }
+    } catch {
+      setRefreshErr('Network hiccup refreshing live telemetry.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const statusTone = isActive
+    ? {
+        bg: 'rgba(16, 185, 129, 0.12)',
+        border: 'rgba(16, 185, 129, 0.42)',
+        accent: '#6ee7b7',
+        pill: 'ACTIVE · 24/7 MONITOR',
+      }
+    : isPaused
+      ? {
+          bg: 'rgba(56, 189, 248, 0.12)',
+          border: 'rgba(56, 189, 248, 0.4)',
+          accent: '#7dd3fc',
+          pill:
+            cockpit.mode === 'cooldown_24h'
+              ? '24H COOLDOWN · 100% YIELD'
+              : 'PAUSED · 100% SAFE HARBOR YIELD',
+        }
+      : cockpit.mode === 'recalled'
+        ? {
+            bg: 'rgba(148, 163, 184, 0.12)',
+            border: 'rgba(148, 163, 184, 0.34)',
+            accent: '#cbd5e1',
+            pill: 'RECALLED TO VAULT',
+          }
+        : {
+            bg: 'rgba(245, 158, 11, 0.12)',
+            border: 'rgba(245, 158, 11, 0.42)',
+            accent: '#fcd34d',
+            pill: 'READY TO STAKE · SAFE HARBOR + MONITOR',
+          };
+
+  const formatSignedUsd = (v: number, decimals = 4) => {
+    const abs = Math.abs(v);
+    const d = abs >= 1 ? 2 : decimals;
+    return `${v >= 0 ? '+' : '-'}$${abs.toFixed(d)}`;
+  };
+
+  const safePct = Math.max(0, Math.min(100, cockpit.safeHarbor.allocationPct));
+  const activePct = Math.max(0, 100 - safePct);
+
+  return (
+    <div
+      style={{
+        borderRadius: 12,
+        border: `1px solid ${statusTone.border}`,
+        background: '#0d0d10',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      {/* Top Status Banner */}
+      <div
+        style={{
+          padding: isMobile ? '11px 12px' : '12px 14px',
+          background: statusTone.bg,
+          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 800,
+                letterSpacing: '0.05em',
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: 'rgba(0, 0, 0, 0.38)',
+                border: `1px solid ${statusTone.border}`,
+                color: statusTone.accent,
+              }}
+            >
+              {statusTone.pill}
+            </span>
+            <span
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: 999,
+                background: 'rgba(255, 255, 255, 0.08)',
+                color: '#cbd5e1',
+              }}
+            >
+              {cockpit.paperTrade ? 'SHADOW PAPER MODE' : 'LIVE ON-CHAIN'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={handleLiveRefresh}
+            style={{
+              padding: '4px 9px',
+              borderRadius: 7,
+              fontSize: 11,
+              fontWeight: 600,
+              background: 'rgba(255, 255, 255, 0.06)',
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              color: '#e2e8f0',
+              cursor: refreshing ? 'wait' : 'pointer',
+            }}
+          >
+            {refreshing ? 'Refreshing…' : '↻ Refresh Live'}
+          </button>
+        </div>
+
+        <div style={{ fontSize: 12, color: '#e2e8f0', lineHeight: 1.45 }}>
+          {cockpit.cioDecision.reasoningSummary}
+        </div>
+        {refreshErr ? (
+          <div style={{ fontSize: 11, color: '#fca5a5' }}>{refreshErr}</div>
+        ) : null}
+      </div>
+
+      {/* 4 Live KPI Cards */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))',
+          gap: 8,
+          padding: '10px 12px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+        }}
+      >
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '8px 10px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            {isProposal ? 'Proposed Stake' : 'Live Equity'}
+          </div>
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+            ${(isProposal ? parsedStakeUsd : cockpit.currentEquityUsd).toFixed(2)}
+          </div>
+          <div
+            style={{
+              fontSize: 10.5,
+              color: cockpit.totalPnlUsd >= 0 ? '#6ee7b7' : '#fca5a5',
+              marginTop: 2,
+            }}
+          >
+            {isProposal
+              ? `Goal $${parsedTargetUsd}/day`
+              : `${formatSignedUsd(cockpit.totalPnlUsd)} (${cockpit.totalPnlPct >= 0 ? '+' : ''}${cockpit.totalPnlPct}%)`}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: 'rgba(56, 189, 248, 0.06)',
+            border: '1px solid rgba(56, 189, 248, 0.22)',
+            borderRadius: 8,
+            padding: '8px 10px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#7dd3fc', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Safe Harbor Yield
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+            {(isProposal ? selectedVenue.apyPct : cockpit.safeHarbor.apyPct).toFixed(2)}% APY
+          </div>
+          <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+            {isProposal
+              ? `~$${livePassiveDailyUsd.toFixed(3)}/day (~$${livePassiveMonthlyUsd}/mo)`
+              : `Accrued ${formatSignedUsd(cockpit.accruedYieldUsd, 5)} · $${cockpit.safeHarbor.allocatedUsd.toFixed(2)} parked`}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '8px 10px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Micro-Margin Engine
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#6ee7b7', marginTop: 2 }}>
+            {isProposal
+              ? `+${cockpit.activeTrading.microMarginMinNetPct}%+ Net`
+              : `${formatSignedUsd(cockpit.realizedTradePnlUsd + cockpit.unrealizedTradePnlUsd)}`}
+          </div>
+          <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+            {isProposal
+              ? `After ${cockpit.activeTrading.roundTripFeePct}% est. fees`
+              : `${cockpit.activeTrading.openPositionsCount} open · ${cockpit.activeTrading.closedTradesCount} closed`}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.07)',
+            borderRadius: 8,
+            padding: '8px 10px',
+          }}
+        >
+          <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            CIO Market Regime
+          </div>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+            {cockpit.cioDecision.regime.replace(/_/g, ' ')}
+          </div>
+          <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+            Conf {Math.round(cockpit.cioDecision.confidence * 100)}% · {safePct}% Yield / {activePct}% Trade
+          </div>
+        </div>
+      </div>
+
+      {/* Allocation Split Bar */}
+      <div
+        style={{
+          padding: '8px 12px',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 10.5,
+            color: '#cbd5e1',
+          }}
+        >
+          <span>
+            🌊 Safe Harbor ({isProposal ? selectedVenue.protocolLabel : cockpit.safeHarbor.protocolLabel}):{' '}
+            <strong>{safePct}%</strong>
+          </span>
+          <span>
+            ⚡ Active Micro-Margin: <strong>{activePct}%</strong>
+          </span>
+        </div>
+        <div
+          style={{
+            height: 7,
+            borderRadius: 999,
+            background: 'rgba(255, 255, 255, 0.08)',
+            overflow: 'hidden',
+            display: 'flex',
+          }}
+        >
+          <div style={{ width: `${safePct}%`, background: '#38bdf8', transition: 'width 200ms ease' }} />
+          <div style={{ width: `${activePct}%`, background: '#34d399', transition: 'width 200ms ease' }} />
+        </div>
+      </div>
+
+      {/* Proposal Stake Configurator */}
+      {isProposal ? (
+        <div
+          style={{
+            padding: '10px 12px',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            background: 'rgba(255, 255, 255, 0.015)',
+          }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: isMobile ? '1fr 1fr' : '1fr 1fr 1.6fr',
+              gap: 8,
+            }}
+          >
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>STAKE CAPITAL (USD)</span>
+              <input
+                type="number"
+                min={10}
+                max={1000000}
+                step={10}
+                value={stakeAmountStr}
+                onChange={(e) => setStakeAmountStr(e.target.value)}
+                style={{
+                  background: 'rgba(0, 0, 0, 0.4)',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  borderRadius: 7,
+                  padding: '6px 9px',
+                  fontSize: 12.5,
+                  color: '#f8fafc',
+                  fontWeight: 600,
+                }}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>DAILY GOAL (USD)</span>
+              <input
+                type="number"
+                min={0.5}
+                max={10000}
+                step={0.5}
+                value={dailyTargetStr}
+                onChange={(e) => setDailyTargetStr(e.target.value)}
+                style={{
+                  background: 'rgba(0, 0, 0, 0.4)',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  borderRadius: 7,
+                  padding: '6px 9px',
+                  fontSize: 12.5,
+                  color: '#f8fafc',
+                  fontWeight: 600,
+                }}
+              />
+            </label>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                gridColumn: isMobile ? '1 / -1' : undefined,
+              }}
+            >
+              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>RISK TIER & SAFE HARBOR FLOOR</span>
+              <div style={{ display: 'flex', gap: 5 }}>
+                {(
+                  [
+                    { id: 'CONSERVATIVE', label: 'Conservative (75% Yield)' },
+                    { id: 'MODERATE', label: 'Moderate (50% Yield)' },
+                    { id: 'AGGRESSIVE', label: 'Aggressive (30% Yield)' },
+                  ] as const
+                ).map((t) => {
+                  const active = selectedTier === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSelectedTier(t.id)}
+                      style={{
+                        flex: 1,
+                        padding: '6px 6px',
+                        borderRadius: 7,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        background: active ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+                        border: active
+                          ? '1px solid rgba(56, 189, 248, 0.55)'
+                          : '1px solid rgba(255, 255, 255, 0.1)',
+                        color: active ? '#7dd3fc' : '#cbd5e1',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Safe Harbor Protocol Picker */}
+          {cockpit.availableSafeHarborVenues.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <span style={{ fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>
+                SAFE HARBOR LIQUIDITY PROTOCOL (EARNS WHILE IDLE)
+              </span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {cockpit.availableSafeHarborVenues.slice(0, 5).map((v) => {
+                  const active = selectedProtocol === v.protocol;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => setSelectedProtocol(v.protocol)}
+                      style={{
+                        padding: '5px 9px',
+                        borderRadius: 8,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        background: active ? 'rgba(16, 185, 129, 0.18)' : 'rgba(255, 255, 255, 0.03)',
+                        border: active
+                          ? '1px solid rgba(16, 185, 129, 0.5)'
+                          : '1px solid rgba(255, 255, 255, 0.1)',
+                        color: active ? '#6ee7b7' : '#cbd5e1',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {v.protocolLabel} · {v.pairOrAsset} ({v.apyPct}% APY)
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Open Micro-Margin Positions */}
+      {cockpit.openPositions.length > 0 ? (
+        <div
+          style={{
+            padding: '9px 12px',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Active Monitored Positions (Fast Risk Watchdog)
+          </div>
+          {cockpit.openPositions.map((pos) => (
+            <div
+              key={pos.id}
+              style={{
+                background: 'rgba(16, 185, 129, 0.06)',
+                border: '1px solid rgba(16, 185, 129, 0.22)',
+                borderRadius: 8,
+                padding: '7px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 700, color: '#f8fafc' }}>
+                  {pos.symbol} · ${pos.allocatedUsd.toFixed(2)} ({pos.quantity} {pos.symbol})
+                  {pos.profitLockArmed ? (
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: 'rgba(16, 185, 129, 0.2)',
+                        color: '#6ee7b7',
+                      }}
+                    >
+                      🔒 PROFIT LOCK
+                    </span>
+                  ) : null}
+                </span>
+                <span style={{ fontWeight: 700, color: pos.unrealizedPnlUsd >= 0 ? '#6ee7b7' : '#fca5a5' }}>
+                  {formatSignedUsd(pos.unrealizedPnlUsd)} ({pos.unrealizedPnlPct >= 0 ? '+' : ''}
+                  {pos.unrealizedPnlPct}%)
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 10.5, color: '#94a3b8' }}>
+                <span>Entry ${pos.entryPriceUsd}</span>
+                <span>Live ${pos.currentPriceUsd}</span>
+                <span style={{ color: '#6ee7b7' }}>TP ${pos.takeProfitUsd}</span>
+                <span style={{ color: '#fcd34d' }}>Trail SL ${pos.trailingStopUsd}</span>
+                <span style={{ color: '#fca5a5' }}>Hard SL ${pos.hardStopUsd}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Live Watchlist Micro-Margin Scanner */}
+      {cockpit.watchlist.length > 0 ? (
+        <div
+          style={{
+            padding: '9px 12px',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Live Sui Positive-Margin Watchlist Scan
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr',
+              gap: 6,
+            }}
+          >
+            {cockpit.watchlist.slice(0, 4).map((w) => (
+              <div
+                key={w.symbol}
+                style={{
+                  background: w.qualifiesForMicroMargin
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : 'rgba(255, 255, 255, 0.025)',
+                  border: w.qualifiesForMicroMargin
+                    ? '1px solid rgba(16, 185, 129, 0.32)'
+                    : '1px solid rgba(255, 255, 255, 0.07)',
+                  borderRadius: 8,
+                  padding: '6px 9px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                  <span style={{ fontWeight: 700, color: '#f8fafc' }}>
+                    {w.symbol} · ${w.spotPriceUsd}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      color: w.qualifiesForMicroMargin ? '#6ee7b7' : '#94a3b8',
+                    }}
+                  >
+                    {w.qualifiesForMicroMargin
+                      ? `✓ +${w.netEdgeAfterFeesPct}% net`
+                      : `SAFE HARBOR (${w.netEdgeAfterFeesPct >= 0 ? '+' : ''}${w.netEdgeAfterFeesPct}%)`}
+                  </span>
+                </div>
+                <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.35 }}>
+                  {w.mlRegime.replace(/_/g, ' ')}
+                  {w.newsShock ? ' · ⚠ NEWS SHOCK' : ''} · {w.reason}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Recently Closed Trades */}
+      {cockpit.recentClosedPositions.length > 0 ? (
+        <div
+          style={{
+            padding: '8px 12px',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Settled Trades (Swept Back to Safe Harbor)
+          </div>
+          {cockpit.recentClosedPositions.slice(0, 3).map((pos) => (
+            <div
+              key={pos.id}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: 11,
+                color: '#cbd5e1',
+              }}
+            >
+              <span>
+                <strong>{pos.symbol}</strong> (${pos.allocatedUsd.toFixed(2)}) —{' '}
+                <span style={{ color: '#94a3b8' }}>{pos.exitReason || 'Closed'}</span>
+              </span>
+              <span
+                style={{
+                  fontWeight: 700,
+                  flexShrink: 0,
+                  color: (pos.realizedPnlUsd ?? 0) >= 0 ? '#6ee7b7' : '#fca5a5',
+                }}
+              >
+                {formatSignedUsd(pos.realizedPnlUsd ?? 0)}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Realism Note + Sovereign Controls */}
+      <div
+        style={{
+          padding: '10px 12px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45 }}>
+          {cockpit.dailyGoalRealismNote}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          {isProposal ? (
+            <button
+              type="button"
+              disabled={disabledAll}
+              onClick={() =>
+                onDispatchAction({
+                  name: 'autopilot.start',
+                  payload: {
+                    amountUsd: parsedStakeUsd,
+                    dailyTargetUsd: parsedTargetUsd,
+                    riskTier: selectedTier,
+                    safeHarborProtocol: selectedProtocol,
+                  },
+                })
+              }
+              style={{
+                padding: '8px 14px',
+                borderRadius: 8,
+                fontSize: 12,
+                fontWeight: 700,
+                background: 'rgba(16, 185, 129, 0.22)',
+                border: '1px solid rgba(16, 185, 129, 0.55)',
+                color: '#6ee7b7',
+                cursor: disabledAll ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {busyAction === 'autopilot.start'
+                ? 'Staking & Activating Autopilot…'
+                : `⚡ Stake $${parsedStakeUsd} & Activate Autopilot (${selectedVenue.apyPct}% Safe Harbor + 24/7 Monitor)`}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={disabledAll}
+                onClick={() =>
+                  onDispatchAction({
+                    name: 'autopilot.scan_now',
+                    payload: { sessionId: cockpit.sessionId },
+                  })
+                }
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: 8,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  background: 'rgba(16, 185, 129, 0.16)',
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  color: '#6ee7b7',
+                  cursor: disabledAll ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {busyAction === 'autopilot.scan_now' ? 'Scanning…' : '🔍 Scan Margin Now'}
+              </button>
+
+              {isActive ? (
+                <button
+                  type="button"
+                  disabled={disabledAll}
+                  onClick={() =>
+                    onDispatchAction({
+                      name: 'autopilot.pause_to_yield',
+                      payload: { sessionId: cockpit.sessionId },
+                    })
+                  }
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: 8,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    border: '1px solid rgba(56, 189, 248, 0.42)',
+                    color: '#7dd3fc',
+                    cursor: disabledAll ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {busyAction === 'autopilot.pause_to_yield'
+                    ? 'Moving to Yield…'
+                    : '🌊 Pause to 100% Safe Harbor Yield'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={disabledAll}
+                  onClick={() =>
+                    onDispatchAction({
+                      name: 'autopilot.resume',
+                      payload: { sessionId: cockpit.sessionId },
+                    })
+                  }
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: 8,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    background: 'rgba(16, 185, 129, 0.16)',
+                    border: '1px solid rgba(16, 185, 129, 0.42)',
+                    color: '#6ee7b7',
+                    cursor: disabledAll ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {busyAction === 'autopilot.resume' ? 'Resuming…' : '▶ Resume 24/7 Monitor'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={disabledAll}
+                onClick={() =>
+                  onDispatchAction({
+                    name: 'autopilot.recall',
+                    payload: { sessionId: cockpit.sessionId },
+                  })
+                }
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: 8,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  background: 'rgba(239, 68, 68, 0.12)',
+                  border: '1px solid rgba(239, 68, 68, 0.36)',
+                  color: '#fca5a5',
+                  cursor: disabledAll ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {busyAction === 'autopilot.recall' ? 'Recalling…' : '↩ Recall 100% to Vault'}
+              </button>
+            </>
+          )}
+        </div>
+
+        <div style={{ fontSize: 10, color: '#64748b' }}>{cockpit.disclaimer}</div>
       </div>
     </div>
   );

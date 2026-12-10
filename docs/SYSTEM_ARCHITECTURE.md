@@ -9,7 +9,7 @@
 
 1. **Zero-Knowledge Non-Custodial Vaults (`IIdentityV2`, V7)**: User assets (any `Coin<T>` and any Sui `key + store` NFT) are owned by an on-chain shared `IIdentityV2` object via Sui Transfer-To-Object (`Receiving<T>`). The backend **never holds private keys or ZK secrets**; every outflow requires a BN254 Groth16 proof verified on-chain via `sui::groth16` against an intent hash binding `(nonce, amount_or_object_tag, recipient)`.
 2. **PTB-First Atomic Execution (1 PTB · 1 Signature)**: Multistep workflows — multi-recipient sends, **DeepBook Swap → Send Proceeds**, **Swap → Limit Order**, **NFT Mint/Transfer/List/Burn + Token Transfers**, **Prediction Bets**, and **Dedicated NFT Collection Boot** — are automatically fused into a single atomic Sui PTB and authorized once via a single ZK bundle.
-3. **Federated 4-Server MCP Execution Bus (92 Tools)**: All mutations pass strictly through domain-isolated Model Context Protocol (MCP) servers with tool annotations, idempotency locks, and isolated per-turn execution workers.
+3. **Federated 4-Server MCP Execution Bus (111 Tools)**: All mutations pass strictly through domain-isolated Model Context Protocol (MCP) servers with tool annotations, idempotency locks, and isolated per-turn execution workers.
 4. **On-Chain Policy Guardrails (`AgentPolicy`)**: Per-coin spend limits, recipient allowlists, and replay-protected nonces are enforced deterministically in Sui Move — independent of LLM behavior.
 5. **Self-Sustaining Gas Station**: Gas is sponsored up front for seamless UX (including zero-balance onboarding), while funded vaults reimburse gas back to the Gas Station inside the same atomic PTB.
 
@@ -32,16 +32,16 @@ flowchart TB
         A2UI_BE["A2UI v1.0 Builder & Deterministic Action Executor"]
         AGENT["AgentService + Automatic Multi-Tool PTB Interceptor"]
         ORCH["Orchestrator (Planner · Blackboard · RiskGuard · Scheduler)"]
-        SPEC["11 Specialist Agents (Wallet · DeepBook · Perps · Yield · Prediction · NFT · Launchpad · Identity · Market · Memory · Policy)"]
+        SPEC["16 Specialist Agents (Wallet · Payroll · DeepBook · Cetus · Aftermath · 7K · Bluefin · Perps · Yield/Autopilot · Prediction · NFT · Launchpad · Identity · Market · Memory · Policy)"]
         PTB["Atomic Cross-Agent PTB Assembler (Up to 1,024 Move Calls · Single-Sign Bundle)"]
         SSE["Real-Time Settlement Bus (SSE Receipts & Progress Stream)"]
     end
 
-    subgraph L3["Layer 3 — Federated 4-Server MCP Bus (92 Tools · Zero Duplicates)"]
+    subgraph L3["Layer 3 — Federated 4-Server MCP Bus (111 Tools · Zero Duplicates)"]
         MCP_BUS["Federated McpService (InMemoryTransport Reads · Isolated Subprocess Turns · Idempotency)"]
-        M1["wallet-kiosk-launch (65 tools)"]
-        M2["spot-perps (16 tools)"]
-        M3["yield-lp (5 tools)"]
+        M1["wallet-kiosk-launch (71 tools)"]
+        M2["spot-perps (24 tools)"]
+        M3["yield-lp (10 tools)"]
         M4["prediction (6 tools)"]
     end
 
@@ -221,9 +221,9 @@ flowchart LR
 | **Frontend Studio & UI** | `frontend/app/components/TransactStudio.tsx`, `ChatSearchOverlay.tsx`, `layout.tsx` | Unified chat & live voice workspace, morphing search pill, A2UI cards, receipts, and icon font shimmer skeleton. |
 | **Client ZK & Auth** | `frontend/app/lib/zkClient.ts`, `localSignerClient.ts`, `googleAuth.ts` | Client-side Poseidon derivation, BN254 Groth16 WASM proving, bundle proving (`provePendingZkBundleOnDevice`), Passkey & OAuth sessions. |
 | **Agent & Context Engine** | `backend/src/agent/agent.service.ts`, `context-engine.ts`, `receipts.ts` | Domain tool slicing, automatic multi-tool PTB fusion (`tryBuildAtomicPtbFromToolCalls`), deterministic confirmations, structured receipts. |
-| **Multi-Agent Orchestrator** | `backend/src/orchestrator/{planner,blackboard,risk-guard,scheduler,ptb-assembler}.ts` | DAG task planning across 11 specialists, recipient pre-resolution, risk gating, cross-agent atomic PTB assembly, and dry-run validation. |
-| **A2UI v1.0 Protocol** | `backend/src/a2ui/{a2ui.types,a2ui-surfaces.builder,a2ui-action.executor}.ts` | Strictly validated declarative UI surfaces (NFT Collection Chooser, Launch Studio, Mint Studio) mapped deterministically to MCP tools. |
-| **Federated MCP Bus** | `backend/src/mcp/{mcp.service.ts,servers/*,tools/*}` | 4 domain MCP servers (`wallet-kiosk-launch=65`, `spot-perps=16`, `yield-lp=5`, `prediction=6` = **92 tools**) with `InMemoryTransport` reads and isolated subprocess turns. |
+| **Multi-Agent Orchestrator** | `backend/src/orchestrator/{planner,blackboard,risk-guard,scheduler,ptb-assembler}.ts` | DAG task planning across 16 specialists, recipient pre-resolution, risk gating, cross-agent atomic PTB assembly, and dry-run validation. |
+| **A2UI v1.0 Protocol** | `backend/src/a2ui/{a2ui.types,a2ui-surfaces.builder,a2ui-action.executor}.ts` | Strictly validated declarative UI surfaces (Autopilot Cockpit, Guarded TradePlanCard, NFT Collection Chooser, Marketplace Browser, Drop Card, Launch/Mint Studio) mapped deterministically to MCP tools. |
+| **Federated MCP Bus** | `backend/src/mcp/{mcp.service.ts,servers/*,tools/*}` | 4 domain MCP servers (`wallet-kiosk-launch=71`, `spot-perps=24`, `yield-lp=10`, `prediction=6` = **111 tools**) with `InMemoryTransport` reads and isolated subprocess turns. |
 | **ZK Relay & Gas Station** | `backend/src/zk/`, `backend/src/gas-station/`, `backend/src/iwallet_zk.ts` | HMAC-signed single/bundle ZK intent tokens, `/api/zk/execute-bundle`, vault mutex locking, adaptive gas estimation & vault reimbursement. |
 | **NFT Studio & Compiler** | `backend/src/nft/{nft-kiosk.service,nft-template-compiler,dicebear-catalog}.ts` | Dynamic Move 2024 compilation (`v2.6`), single-PTB collection boot, Sui Kiosk + TransferPolicy royalties, V7 vault NFT custody, DiceBear art studio. |
 | **Sui Move Packages** | `iwallet-protocol/`, `nft-protocol/`, `memcoin-protocol/`, `prediction-protocol/`, `seal_policy/` | On-chain ZK vault (`IIdentityV2` V7), NFT & royalty policies, bonding-curve launchpad + Cetus graduation, prediction markets, Mysten Seal policy. |

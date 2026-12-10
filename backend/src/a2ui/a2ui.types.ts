@@ -38,6 +38,7 @@ export const A2UI_ALLOWED_COMPONENTS = [
   'iwallet:NftDropCard',
   'iwallet:MarketChart',
   'iwallet:TradePlanCard',
+  'iwallet:AutopilotCockpit',
 ] as const;
 
 export type A2UIComponentName = (typeof A2UI_ALLOWED_COMPONENTS)[number];
@@ -56,6 +57,11 @@ export const A2UI_ALLOWED_ACTIONS = [
   'nft.purchase_listing',
   'trade.execute_swap_plan',
   'trade.place_limit_plan',
+  'autopilot.start',
+  'autopilot.scan_now',
+  'autopilot.pause_to_yield',
+  'autopilot.resume',
+  'autopilot.recall',
   'surface.dismiss',
 ] as const;
 

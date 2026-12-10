@@ -15,12 +15,14 @@ interface NavLinkItem {
 
 const PRIMARY_NAV_ITEMS: NavLinkItem[] = [
   { label: 'Voice & Chat', href: '#voice-chat' },
-  { label: 'Payments', href: '#payments' },
-  { label: 'Trade & Launch', href: '#trading-launchpad' },
-  { label: 'Prompts', href: '#prompts' },
-  { label: 'Quickstart', href: '#quickstart' },
-  { label: 'Guardrails', href: '#guardrails' },
-  { label: '.iwallet-key.json', href: '#iwallet-key-json' },
+  { label: 'Send & Split', href: '#payments' },
+  { label: 'Swap & Insights', href: '#trading-defi' },
+  { label: 'Auto-Earn', href: '#autopilot' },
+  { label: 'Create & Collect', href: '#nft-launchpad' },
+  { label: 'Things to Say', href: '#prompts' },
+  { label: 'Getting Started', href: '#quickstart' },
+  { label: 'Safety & Limits', href: '#guardrails' },
+  { label: 'Backup & Keys', href: '#iwallet-key-json' },
   { label: 'FAQ', href: '#faq' },
 ];
 

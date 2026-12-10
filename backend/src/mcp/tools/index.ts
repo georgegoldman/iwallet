@@ -6,6 +6,7 @@ import { DEEPBOOK_TOOLS } from './deepbook.tool.js';
 import { SPOT_AGGREGATOR_TOOLS } from './spot-aggregator.tool.js';
 import { PERPS_TOOLS } from './perps.tool.js';
 import { YIELD_LP_TOOLS } from './yield.tool.js';
+import { AUTOPILOT_TOOLS } from './autopilot.tool.js';
 import { PREDICTION_TOOLS } from './prediction.tool.js';
 import { TOKEN_REGISTRY_TOOLS } from './token-registry.tool.js';
 import { MINT_NFT_TOOLS, NFT_KIOSK_TOOLS } from './mint-nft.tool.js';
@@ -28,6 +29,7 @@ export {
   SPOT_AGGREGATOR_TOOLS,
   PERPS_TOOLS,
   YIELD_LP_TOOLS,
+  AUTOPILOT_TOOLS,
   PREDICTION_TOOLS,
   TOKEN_REGISTRY_TOOLS,
   MINT_NFT_TOOLS,
@@ -57,6 +59,7 @@ export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...SPOT_AGGREGATOR_TOOLS,
   ...PERPS_TOOLS,
   ...YIELD_LP_TOOLS,
+  ...AUTOPILOT_TOOLS,
   ...PREDICTION_TOOLS,
   ...TOKEN_REGISTRY_TOOLS,
   ...MINT_NFT_TOOLS,

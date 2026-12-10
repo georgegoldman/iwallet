@@ -11,6 +11,7 @@ import {
   saveSecretToMachineVault,
 } from './vault-store.js';
 import {
+  deleteMachineChatDagSnapshot,
   getMachineChatDagDir,
   loadMachineChatDagSnapshot,
   upsertMachineChatDagSnapshot,
@@ -293,6 +294,7 @@ export function createLocalSignerServer(options?: CreateLocalSignerOptions): htt
             queue: Array.isArray(body.queue) ? body.queue : [],
             searchDocs: Array.isArray(body.searchDocs) ? body.searchDocs : [],
             syncMeta: body.syncMeta && typeof body.syncMeta === 'object' ? body.syncMeta : null,
+            replace: Boolean(body.replace),
           },
           vaultDir
         );
@@ -302,6 +304,17 @@ export function createLocalSignerServer(options?: CreateLocalSignerOptions): htt
           nodeCount: saved.nodeCount,
           edgeCount: saved.edgeCount,
           searchDocCount: saved.searchDocCount,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/chat-dag/delete') {
+        const body = await readJsonBody(req, 64 * 1024);
+        const resDel = deleteMachineChatDagSnapshot(String(body.roomKey || ''), vaultDir);
+        sendJson(res, 200, {
+          ok: true,
+          deleted: resDel.deleted,
+          chatDagDir: resDel.chatDagDir,
         });
         return;
       }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   clearPendingZkIntentsSession,
+  extractMessagesForConversation,
   filterValidPendingZkIntents,
   loadComposerDraft,
   loadPendingZkIntentsSession,
@@ -123,4 +124,51 @@ test('saveStudioWorkspace never wipes non-empty cached messages on pre-hydration
     { allowClearMessages: true, storageOverride: storage }
   );
   assert.equal(loadStudioWorkspace('alice@gmail.com', storage)?.messages?.length, 0);
+});
+
+test('saveStudioWorkspace & extractMessagesForConversation NEVER leak Thread A messages into Thread B', () => {
+  const storage = createMemoryStorage();
+  const mainMsgs = [
+    { id: 'main-1', createdAtMs: NOW, role: 'user', text: 'Main thread question' },
+    { id: 'main-2', createdAtMs: NOW + 1000, role: 'agent', text: 'Main thread reply' },
+  ];
+
+  saveStudioWorkspace(
+    'alice@gmail.com',
+    { activeConversationId: 'main', messagesConversationId: 'main', messages: mainMsgs },
+    { storageOverride: storage }
+  );
+  assert.equal(extractMessagesForConversation(loadStudioWorkspace('alice@gmail.com', storage), 'main').length, 2);
+  assert.equal(extractMessagesForConversation(loadStudioWorkspace('alice@gmail.com', storage), 'conv_new').length, 0);
+
+  // Switching to a brand-new empty thread (without sending `messages` or sending empty `[]`)
+  // MUST clear `main`'s cached messages so reload never copies them into `conv_new`!
+  saveStudioWorkspace(
+    'alice@gmail.com',
+    { activeConversationId: 'conv_new' },
+    { storageOverride: storage }
+  );
+  const afterSwitch = loadStudioWorkspace('alice@gmail.com', storage);
+  assert.equal(afterSwitch?.activeConversationId, 'conv_new');
+  assert.equal(afterSwitch?.messagesConversationId, 'conv_new');
+  assert.equal(afterSwitch?.messages?.length, 0);
+  assert.equal(extractMessagesForConversation(afterSwitch, 'conv_new').length, 0);
+
+  // Mismatched messagesConversationId patch is rejected rather than contaminating conv_new
+  saveStudioWorkspace(
+    'alice@gmail.com',
+    { activeConversationId: 'conv_new', messagesConversationId: 'main', messages: mainMsgs },
+    { storageOverride: storage }
+  );
+  const afterMismatch = loadStudioWorkspace('alice@gmail.com', storage);
+  assert.equal(extractMessagesForConversation(afterMismatch, 'conv_new').length, 0);
+
+  // Legacy snapshot (no messagesConversationId) only hydrates into 'main', never into another thread
+  storage.setItem(
+    'iwallet:ui:alice@gmail.com:studio',
+    JSON.stringify({ messages: mainMsgs })
+  );
+  const legacySnap = loadStudioWorkspace('alice@gmail.com', storage);
+  assert.equal(extractMessagesForConversation(legacySnap, 'main').length, 2);
+  assert.equal(extractMessagesForConversation(legacySnap, 'conv_new').length, 0);
 });
