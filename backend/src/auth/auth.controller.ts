@@ -99,6 +99,7 @@ export class AuthController {
       const session = await this.auth.loginWithGoogle(idToken, {
         expectedNonce,
         intent,
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
       });
 
       res.setHeader(
@@ -273,7 +274,12 @@ export class AuthController {
       };
     }
 
-    const issued = await this.auth.issueSessionForUser(hydrated);
+    const issued = await this.auth.issueSessionForUser(hydrated, USER_SESSION_SECONDS, {
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+    });
+    if (u.sessionJti && issued.jti && u.sessionJti !== issued.jti) {
+      this.auth.sessionRegistry.markRevoked(u.sessionJti);
+    }
     res.setHeader(
       'Set-Cookie',
       buildSessionCookieHeader(issued.token, USER_SESSION_SECONDS, isSecureRequest(req))

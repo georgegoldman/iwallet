@@ -89,6 +89,7 @@ test('proxyAuthRequest forwards headers & normalizes Set-Cookie with Cache-Contr
       cookie: 'iwallet_session=old_tok',
       authorization: 'Bearer old_tok',
       'x-session-id': 'tab-1',
+      'user-agent': 'Mozilla/5.0 Chrome/130',
     },
   });
 
@@ -102,6 +103,7 @@ test('proxyAuthRequest forwards headers & normalizes Set-Cookie with Cache-Contr
   assert.equal(capturedHeaders['cookie'], 'iwallet_session=old_tok');
   assert.equal(capturedHeaders['authorization'], 'Bearer old_tok');
   assert.equal(capturedHeaders['x-session-id'], 'tab-1');
+  assert.equal(capturedHeaders['user-agent'], 'Mozilla/5.0 Chrome/130');
   assert.equal(proxied.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
 
   const setCookie = proxied.headers.get('set-cookie') || '';

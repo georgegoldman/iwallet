@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { normalizeBackendOrigin } from './lib/backendUrl';
 import { SessionStoreProvider, useSessionStoreApi } from './lib/sessionStore';
 import {
   getStudioTheme,
@@ -148,6 +149,80 @@ export function useStudioTheme(): StudioThemeContextValue {
   return useContext(StudioThemeContext);
 }
 
+function ClientErrorReporter() {
+  useEffect(() => {
+    const sent = new Set<string>();
+    const send = (payload: { kind: string; message: string; stack?: string }) => {
+      try {
+        const msg = String(payload.message || '').trim().slice(0, 400);
+        if (!msg) return;
+        const sig = `${payload.kind}|${msg}`;
+        if (sent.has(sig)) return;
+        sent.add(sig);
+        if (sent.size > 40) sent.clear();
+        const baseUrl =
+          normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL) || 'http://localhost:3001';
+        const url = `${baseUrl}/api/telemetry/client-error`;
+        const body = JSON.stringify({
+          kind: payload.kind,
+          message: msg,
+          stack: payload.stack ? String(payload.stack).slice(0, 1200) : undefined,
+          route: typeof window !== 'undefined' ? window.location.pathname : '',
+        });
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          // Use CORS-safelisted text/plain so cross-origin sendBeacon (Vercel -> Railway) isn't blocked;
+          // backend parses JSON regardless of Content-Type.
+          const blob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
+          navigator.sendBeacon(url, blob);
+        } else {
+          void fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+            keepalive: true,
+          }).catch(() => {});
+        }
+      } catch {
+        // never throw inside an error handler
+      }
+    };
+
+    const onError = (event: ErrorEvent) => {
+      const msg = event.message || event.error?.message || '';
+      if (!msg || /ResizeObserver loop/i.test(msg)) return;
+      send({
+        kind: 'window_error',
+        message: msg,
+        stack: event.error?.stack || `${event.filename || ''}:${event.lineno || 0}:${event.colno || 0}`,
+      });
+    };
+
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === 'string'
+            ? reason
+            : '';
+      if (!msg || /AbortError/i.test(msg)) return;
+      send({
+        kind: 'unhandled_rejection',
+        message: msg,
+        stack: reason instanceof Error ? reason.stack : undefined,
+      });
+    };
+
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+  return null;
+}
+
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
     () =>
@@ -166,6 +241,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <StudioThemeProvider>
       <QueryClientProvider client={queryClient}>
+        <ClientErrorReporter />
         <SessionStoreProvider>{children}</SessionStoreProvider>
       </QueryClientProvider>
     </StudioThemeProvider>

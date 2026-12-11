@@ -17,6 +17,7 @@ import {
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
 import { verifyGoogleIdToken } from './google-jwt.js';
 import { getBackendHmacSecret } from './hmac-secret.js';
+import { SessionRegistry } from './session-registry.js';
 import type { AuthUser } from './user-context.js';
 
 const ISSUER = 'iwallet-backend';
@@ -96,6 +97,7 @@ export class AuthService {
   private secretPromise: Promise<Uint8Array> | null = null;
   private ephemeralTestMode = false;
   private revokedHydrated = false;
+  public sessionRegistry = new SessionRegistry();
   private readonly challenges = new Map<string, Challenge>();
   private readonly consumedGoogleTokens = new Map<string, number>();
   private readonly revokedSessionJtis = new Map<string, number>();
@@ -108,6 +110,7 @@ export class AuthService {
     const svc = new AuthService();
     svc.ephemeralTestMode = true;
     svc.revokedHydrated = true;
+    svc.sessionRegistry = new SessionRegistry({ ephemeralTestMode: true });
     return svc;
   }
 
@@ -162,7 +165,11 @@ export class AuthService {
 
   // ---------------------------------------------------------------- sessions
 
-  async issueSessionForUser(user: AuthUser, seconds: number = USER_SESSION_SECONDS): Promise<Session> {
+  async issueSessionForUser(
+    user: AuthUser,
+    seconds: number = USER_SESSION_SECONDS,
+    opts?: { userAgent?: string | null }
+  ): Promise<Session> {
     const secret = await this.getSecret();
     const kind = user.kind || 'user';
     const jti = crypto.randomUUID();
@@ -183,10 +190,17 @@ export class AuthService {
       .setIssuedAt()
       .setExpirationTime(`${seconds}s`)
       .sign(secret);
+    const expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
+    this.sessionRegistry.recordIssued({
+      jti,
+      user: { ...user, kind },
+      expiresAtIso: expiresAt,
+      userAgent: opts?.userAgent,
+    });
     return {
       token,
       jti,
-      expiresAt: new Date(Date.now() + seconds * 1000).toISOString(),
+      expiresAt,
       user: {
         address: user.address || '',
         gmail: user.gmail || '',
@@ -198,6 +212,19 @@ export class AuthService {
         agentName: user.agentName,
       },
     };
+  }
+
+  /** Non-blocking heartbeat / live WebSocket presence update for an authenticated session. */
+  touchSessionActivity(
+    user: AuthUser,
+    opts?: { userAgent?: string | null; wsConnected?: boolean; force?: boolean }
+  ): void {
+    this.sessionRegistry.touchActivity({
+      user,
+      userAgent: opts?.userAgent,
+      wsConnected: opts?.wsConnected,
+      force: opts?.force,
+    });
   }
 
   /** Verifies a backend session token, checks server-side JTI revocation, and returns the principal. */
@@ -263,6 +290,7 @@ export class AuthService {
             : Date.now() + USER_SESSION_SECONDS * 1000;
         this.revokedSessionJtis.set(payload.jti, expMs);
         this.persistRevokedListNonBlocking();
+        this.sessionRegistry.markRevoked(payload.jti);
         return true;
       }
     } catch {
@@ -278,6 +306,7 @@ export class AuthService {
     loginOpts?: {
       expectedNonce?: string;
       intent?: AuthIntent;
+      userAgent?: string | null;
       verifyFn?: typeof verifyGoogleIdToken;
       resolveFn?: (gmail: string) => Promise<{ address: string; agentId?: string; agentName?: string }>;
     }
@@ -333,7 +362,8 @@ export class AuthService {
         kind: 'user',
         method: 'google',
       },
-      USER_SESSION_SECONDS
+      USER_SESSION_SECONDS,
+      { userAgent: loginOpts?.userAgent }
     );
 
     return {

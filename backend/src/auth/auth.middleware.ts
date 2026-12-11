@@ -52,6 +52,9 @@ export function createAuthMiddleware(auth: AuthService) {
       });
       req.user = ctx.user;
       req.executionContext = ctx;
+      auth.touchSessionActivity(ctx.user, {
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+      });
       return runWithExecutionContext(ctx, () => next());
     } catch (err) {
       req.authError = `Invalid or expired session (${err instanceof Error ? err.message : String(err)}). Please sign in again.`;

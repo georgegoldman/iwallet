@@ -102,9 +102,17 @@ describe('Production Auth Hardening — OIDC Nonce, Replay Guard, JTI Revocation
       /already exchanged/i
     );
 
-    // 4. Revoking on logout immediately invalidates the session JWT
+    // 4. Active session registry tracks login, WS presence, and removes on logout
+    assert.equal(auth.sessionRegistry.getActiveSessionsSnapshot().length, 1);
+    auth.touchSessionActivity(verifiedPrincipal, { wsConnected: true, userAgent: 'Chrome/130' });
+    const liveSnap = auth.sessionRegistry.getActiveSessionsSnapshot();
+    assert.equal(liveSnap[0]?.ws_connected, true);
+    assert.equal(liveSnap[0]?.user_agent, 'Chrome/130');
+
+    // 5. Revoking on logout immediately invalidates the session JWT and clears active presence
     const revoked = await auth.revokeSessionToken(session.token);
     assert.equal(revoked, true);
+    assert.equal(auth.sessionRegistry.getActiveSessionsSnapshot().length, 0);
     await assert.rejects(() => auth.verifySession(session.token), /revoked/i);
   });
 });

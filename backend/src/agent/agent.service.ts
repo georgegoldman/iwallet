@@ -27,11 +27,13 @@ import {
 import {
   assertExecutionContextParity,
   createExecutionContext,
+  currentUser,
   requireExecutionContext,
   runWithExecutionContext,
   type AgentExecutionContext,
   type AuthUser,
 } from '../auth/user-context.js';
+import { recordSystemError } from '../common/error-telemetry.js';
 import {
   getLatestLaunchedToken,
   getLatestPolicyFromDb,
@@ -1598,6 +1600,19 @@ export class AgentService {
           `[AgentService] Sanitized internal error for tool=${s.tool} code=${unwrapped.errorCode || 'INTERNAL_ERROR'}:`,
           unwrapped.rawDiagnostic || s.result
         );
+        const caller = currentUser();
+        recordSystemError({
+          source: 'agent',
+          severity:
+            unwrapped.errorCode === 'GAS_STATION_UNAVAILABLE' ? 'critical' : 'error',
+          category: 'agent_tool_error',
+          route: `tool:${s.tool}`,
+          errorCode: unwrapped.errorCode || 'INTERNAL_ERROR',
+          message: String(unwrapped.rawDiagnostic || s.result || `Tool ${s.tool} failed`),
+          userGmail: caller?.gmail || null,
+          identityId: caller?.agentId || null,
+          metadata: { tool: s.tool },
+        });
       }
       if (unwrapped.reply) {
         reply = unwrapped.reply;

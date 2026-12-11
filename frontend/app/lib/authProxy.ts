@@ -103,7 +103,14 @@ export async function proxyAuthRequest(
   const clientIsHttps = isRequestHttps(req.headers, req.url);
   const forwardHeaders = new Headers();
 
-  const passthroughHeaderNames = ['cookie', 'authorization', 'x-session-id', 'content-type', 'accept'];
+  const passthroughHeaderNames = [
+    'cookie',
+    'authorization',
+    'x-session-id',
+    'content-type',
+    'accept',
+    'user-agent',
+  ];
   for (const name of passthroughHeaderNames) {
     const val = req.headers.get(name);
     if (val) forwardHeaders.set(name, val);

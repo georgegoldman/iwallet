@@ -141,16 +141,19 @@ export class VaultEventsGateway implements OnModuleDestroy {
     }
 
     const requestedVaultId = (parsedUrl.searchParams.get('identityId') || '').trim();
+    const userAgent =
+      typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      void this.initializeVaultSocketSession(ws, user, requestedVaultId);
+      void this.initializeVaultSocketSession(ws, user, requestedVaultId, userAgent);
     });
   }
 
   private async initializeVaultSocketSession(
     ws: WebSocket,
     user: AuthUser,
-    requestedVaultId: string
+    requestedVaultId: string,
+    userAgent?: string | null
   ): Promise<void> {
     const resolveFn =
       this.deps.resolveUserVaultIdsFn || ((u: AuthUser) => this.resolveDefaultUserVaultIds(u));
@@ -203,9 +206,20 @@ export class VaultEventsGateway implements OnModuleDestroy {
       accountAddresses,
     };
     this.clients.add(clientEntry);
+    this.auth.touchSessionActivity(user, { wsConnected: true, userAgent });
 
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       this.clients.delete(clientEntry);
+      const jti = user.sessionJti;
+      const hasOtherTab =
+        Boolean(jti) &&
+        Array.from(this.clients).some((c) => c.user.sessionJti && c.user.sessionJti === jti);
+      if (!hasOtherTab) {
+        this.auth.touchSessionActivity(user, { wsConnected: false });
+      }
     };
     ws.on('close', cleanup);
     ws.on('error', cleanup);
