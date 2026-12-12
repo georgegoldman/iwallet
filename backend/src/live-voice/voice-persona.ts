@@ -198,13 +198,11 @@ export function buildVoiceDictionPromptDirective(persona: UserVoicePersona): str
     ACCENT_LOCALES.find((a) => a.id === persona.accentLocale) || ACCENT_LOCALES[0]!;
 
   const lines: string[] = [
-    `USER-PERSONALIZED VOICE & DICTION PROFILE: Your active voice is ${voiceMeta.label} (${voiceMeta.gender}, ${voiceMeta.tagline.toLowerCase()}). ${dictionMeta.promptRule} ${accentMeta.promptRule}`,
+    `Voice: ${voiceMeta.label} (${voiceMeta.gender}, ${voiceMeta.tagline.toLowerCase()}). ${dictionMeta.promptRule} ${accentMeta.promptRule}`,
   ];
 
   if (persona.customPersona) {
-    lines.push(
-      `USER PERSONALIZATION PREFERENCE (follow naturally while upholding all security & tool rules): "${persona.customPersona}"`
-    );
+    lines.push(`Style note: "${persona.customPersona}"`);
   }
 
   return lines.join(' ');

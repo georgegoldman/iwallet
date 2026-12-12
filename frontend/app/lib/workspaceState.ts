@@ -2,7 +2,7 @@
 
 export type PersistedSettingsTab = 'profile' | 'voice' | 'vault' | 'memory' | 'security';
 export type PersistedDrawerId = 'none' | 'seal' | 'launch' | 'market' | 'wallet' | 'logs';
-export type PersistedMarketView = 'tokens' | 'nfts' | 'curves';
+export type PersistedMarketView = 'tokens' | 'nfts' | 'curves' | 'solana';
 
 export interface PersistedMemoryPanelState {
   activeTab?: 'facts' | 'vector';
@@ -86,7 +86,7 @@ const VALID_DRAWERS = new Set<PersistedDrawerId>([
   'logs',
 ]);
 
-const VALID_MARKET_VIEWS = new Set<PersistedMarketView>(['tokens', 'nfts', 'curves']);
+const VALID_MARKET_VIEWS = new Set<PersistedMarketView>(['tokens', 'nfts', 'curves', 'solana']);
 
 const SENSITIVE_VALUE_RE =
   /\b(?:suiprivkey1[0-9a-z]{30,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,}|zk_secret|passphrase|iwallet-zk-secret-v1)\b|iwallet-secret-v1:/i;

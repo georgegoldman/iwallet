@@ -29,6 +29,14 @@ export interface SharedMemoryForecastSummary {
   readonly executiveSummary: string;
 }
 
+export interface SharedMemorySolanaContext {
+  readonly vaultOwner?: string | null;
+  readonly vaultPda?: string | null;
+  readonly lastToken?: string | null;
+  readonly lastVerdict?: string | null;
+  readonly lastSummary?: string | null;
+}
+
 export interface SharedMemoryExecutionStepMeta {
   readonly version: number;
   readonly versionTag: string;
@@ -66,6 +74,7 @@ export interface ImmutableSharedMemoryState {
   readonly walletSnapshot: Readonly<UserVaultPortfolioSummary> | null;
   readonly marketScan: Readonly<MarketScanSummary> | null;
   readonly latestForecast: Readonly<SharedMemoryForecastSummary> | null;
+  readonly solanaContext?: Readonly<SharedMemorySolanaContext> | null;
   readonly observations: ReadonlyArray<Readonly<SharedMemoryObservation>>;
   readonly executionStack: ReadonlyArray<Readonly<SharedMemoryExecutionStepMeta>>;
   readonly suiIdentityVersion?: string | null;
@@ -79,6 +88,7 @@ export interface AdvanceSharedMemoryInput {
   walletSnapshot?: UserVaultPortfolioSummary | null;
   marketScan?: MarketScanSummary | null;
   latestForecast?: SharedMemoryForecastSummary | null;
+  solanaContext?: SharedMemorySolanaContext | null;
   suiIdentityVersion?: string | null;
   pendingAction?: PendingVoiceAction | null;
   lastTxDigest?: string | null;
@@ -118,6 +128,7 @@ function computeSharedMemoryHash(payload: {
   walletSnapshot: unknown;
   marketScan: unknown;
   latestForecast: unknown;
+  solanaContext?: unknown;
   observations: unknown;
 }): string {
   return crypto
@@ -174,6 +185,7 @@ export function createInitialSharedMemory(
     walletSnapshot: null,
     marketScan: null,
     latestForecast: null,
+    solanaContext: null,
     observations: Object.freeze([]),
     executionStack,
     suiIdentityVersion: opts?.suiIdentityVersion ?? null,
@@ -220,6 +232,21 @@ export function advanceSharedMemory(
         : null
       : prev.latestForecast;
 
+  const solanaContext =
+    update.solanaContext !== undefined
+      ? update.solanaContext
+        ? cloneAndFreeze({
+            vaultOwner: update.solanaContext.vaultOwner ?? prev.solanaContext?.vaultOwner ?? null,
+            vaultPda: update.solanaContext.vaultPda ?? prev.solanaContext?.vaultPda ?? null,
+            lastToken: update.solanaContext.lastToken ?? prev.solanaContext?.lastToken ?? null,
+            lastVerdict: update.solanaContext.lastVerdict ?? prev.solanaContext?.lastVerdict ?? null,
+            lastSummary: update.solanaContext.lastSummary
+              ? update.solanaContext.lastSummary.replace(/\s+/g, ' ').trim().slice(0, 140)
+              : (prev.solanaContext?.lastSummary ?? null),
+          })
+        : null
+      : (prev.solanaContext ?? null);
+
   const newObs: Array<Readonly<SharedMemoryObservation>> = (update.observations || [])
     .filter((o) => o && typeof o.summary === 'string' && o.summary.trim().length > 0)
     .map((o, idx) =>
@@ -246,6 +273,7 @@ export function advanceSharedMemory(
     walletSnapshot,
     marketScan,
     latestForecast,
+    solanaContext,
     observations,
   });
 
@@ -289,6 +317,7 @@ export function advanceSharedMemory(
     walletSnapshot,
     marketScan,
     latestForecast,
+    solanaContext,
     observations,
     executionStack,
     suiIdentityVersion,
@@ -368,6 +397,17 @@ export function projectSharedMemoryContextSlice(
             spotPriceUsd: state.latestForecast.spotPriceUsd,
             directionalBias: state.latestForecast.directionalBias,
             confidenceScore: state.latestForecast.confidenceScore,
+          },
+        }
+      : {}),
+    ...(state.solanaContext
+      ? {
+          solanaContext: {
+            ...(state.solanaContext.vaultOwner ? { vaultOwner: state.solanaContext.vaultOwner } : {}),
+            ...(state.solanaContext.vaultPda ? { vaultPda: state.solanaContext.vaultPda } : {}),
+            ...(state.solanaContext.lastToken ? { lastToken: state.solanaContext.lastToken } : {}),
+            ...(state.solanaContext.lastVerdict ? { lastVerdict: state.solanaContext.lastVerdict } : {}),
+            ...(state.solanaContext.lastSummary ? { lastSummary: state.solanaContext.lastSummary } : {}),
           },
         }
       : {}),

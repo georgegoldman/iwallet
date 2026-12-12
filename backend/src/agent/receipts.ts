@@ -60,7 +60,10 @@ export function truncateHexAddressesInText(text: string): string {
  */
 export function sanitizeForSpeech(text: string): string {
   return text
-    .replace(/https?:\/\/\S+/gi, 'on Suiscan')
+    .replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/gi, '$1')
+    .replace(/https?:\/\/(?:suiscan\.xyz|suivision\.xyz)\S*/gi, 'on Suiscan')
+    .replace(/https?:\/\/explorer\.solana\.com\S*/gi, 'on Solana Explorer')
+    .replace(/https?:\/\/\S+/gi, '')
     .replace(
       /\b(?:your\s+)?(?:iwallet|vault|deposit)\s+address\s+is\s*:?\s*0x[a-fA-F0-9]{4}(?:[a-fA-F0-9]{4,}|…[a-fA-F0-9]{4})\.?/gi,
       ''

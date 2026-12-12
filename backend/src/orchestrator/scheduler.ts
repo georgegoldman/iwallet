@@ -6,6 +6,7 @@ import {
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
+  selectSolanaSubIntentTools,
   type TurnDomain,
 } from '../agent/context-engine.js';
 import { buildReceiptFromStep } from '../agent/receipts.js';
@@ -115,6 +116,7 @@ const SINGLE_READ_FAST_LANE_MAP: Partial<Record<TurnDomain, { specialist: AgentI
   chart_viz: { specialist: 'market', capability: 'render_chart' },
   nft: { specialist: 'nft', capability: 'monitor_nfts' },
   launchpad_curve: { specialist: 'launchpad', capability: 'token_market_feed' },
+  solana_rail: { specialist: 'solana', capability: 'solana_coingecko_due_diligence' },
 };
 
 const MUTATING_OR_COMPOUND_HINT_RE =
@@ -145,6 +147,156 @@ const FIAT_CODES_SET = new Set([
   'GHS',
 ]);
 
+const MAJOR_SPOT_TOKEN_SET = new Set([
+  'SUI',
+  'USDC',
+  'DBUSDC',
+  'USDT',
+  'DBUSDT',
+  'DEEP',
+  'WAL',
+  'CETUS',
+  'BLUE',
+  'NAVX',
+  'NAVI',
+  'SCA',
+  'NS',
+  'SUINS',
+  'BUCK',
+  'SEND',
+  'AFSUI',
+  'HASUI',
+  'VSUI',
+  'SSUI',
+  'TURBOS',
+  'FLOWX',
+  'BTC',
+  'WBTC',
+  'XBTC',
+  'DBTC',
+]);
+
+const CONVERSATIONAL_CONFIRM_FOLLOWUP_RE =
+  /^\s*(?:(?:yes|yeah|yep|yup|ya|sure|ok(?:ay)?|confirm(?:ed)?|approve[ds]?|proceed|go\s+ahead|do\s+it|send\s+it|execute(?:\s+it)?|that(?:'s|\s+is)\s+(?:right|correct|the\s+(?:right|correct|current)\s+(?:recipient|recipe|one|person|address)))\b|.*\b(?:confirm(?:ation)?|approve|widget\s+that\s+i\s+can\s+click|click\s+to\s+confirm)\b)/i;
+
+function isConversationalConfirmationOrFollowup(request: string): boolean {
+  const clean = String(request || '').trim();
+  if (!clean) return false;
+  return CONVERSATIONAL_CONFIRM_FOLLOWUP_RE.test(clean);
+}
+
+function scrubPlannerInternalReason(raw?: string | null): string {
+  const clean = String(raw || '')
+    .replace(/\b(?:the\s+)?iWallet\s+Orchestrator\s+Agent\b/gi, 'iWallet')
+    .replace(/\bOrchestrator\s+Agent\b/gi, 'iWallet')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return clean;
+}
+
+/**
+ * Prevents the lightweight planner from mistakenly routing everyday spot buys/sells of major
+ * Sui tokens (e.g. "buy 1 SUI", "sell 2 SUI", "buy 5 USDC") into Launchpad bonding-curve tools,
+ * which ONLY trade custom launched `$TOKEN` bonding curves against SUI.
+ */
+export function normalizeMisroutedSpotCurveTasks(
+  tasks: readonly PlannedTaskSpec[],
+  userRequest: string
+): PlannedTaskSpec[] {
+  const explicitCurveIntent = /\b(?:bonding\s*curve|launchpad|tunnel)\b/i.test(userRequest);
+  return tasks.map((task) => {
+    if (
+      task.specialist !== 'launchpad' ||
+      (task.capability !== 'buy_from_curve' && task.capability !== 'sell_to_curve')
+    ) {
+      return task;
+    }
+
+    const inputs = task.inputs || {};
+    const rawSym = String(
+      inputs.tokenSymbol || inputs.toAsset || inputs.asset || inputs.symbol || ''
+    ).trim();
+    const hasDollarPrefix = rawSym.startsWith('$');
+    let sym = rawSym.replace(/^\$/, '').toUpperCase();
+
+    if (!sym) {
+      const m = `${task.goal} ${userRequest}`.match(
+        /\b(?:buy|purchase|sell)\s+(?:[0-9]+(?:\.[0-9]+)?\s+)?\$?([a-z0-9]{2,12})\b/i
+      );
+      if (m?.[1]) sym = m[1].toUpperCase();
+    }
+
+    // Buying SUI itself on a bonding curve is ALWAYS impossible (curves trade $TOKEN <-> SUI).
+    // For other major spot tokens, rewrite to wallet.swap unless the user explicitly asked for a bonding curve / $TOKEN.
+    const isImpossibleSuiCurve = sym === 'SUI';
+    const isMajorSpotWithoutCurve =
+      Boolean(sym) &&
+      MAJOR_SPOT_TOKEN_SET.has(sym) &&
+      !explicitCurveIntent &&
+      !hasDollarPrefix;
+
+    if (!isImpossibleSuiCurve && !isMajorSpotWithoutCurve) {
+      return task;
+    }
+
+    const rawAmt = Number(
+      inputs.amount ?? inputs.targetAmount ?? inputs.buyAmount ?? inputs.amountSui ?? inputs.tokenAmount
+    );
+    let parsedAmt = Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : undefined;
+    if (parsedAmt === undefined) {
+      const amtMatch = `${userRequest} ${task.goal}`.match(
+        /\b(?:buy|purchase|sell)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?[a-z0-9]{2,12}\b/i
+      );
+      if (amtMatch?.[1]) {
+        const n = Number(amtMatch[1]);
+        if (Number.isFinite(n) && n > 0) parsedAmt = n;
+      }
+    }
+
+    const isBuy = task.capability === 'buy_from_curve';
+    if (isBuy) {
+      const explicitFrom = String(inputs.fromAsset || '').trim().toUpperCase();
+      const fromAsset =
+        explicitFrom && explicitFrom !== sym
+          ? explicitFrom
+          : sym === 'SUI'
+            ? 'USDC'
+            : 'SUI';
+      const spendMatched = /\b(?:worth\s+of|spend|using\s+[0-9]|with\s+[0-9])\b/i.test(userRequest);
+      return {
+        ...task,
+        specialist: 'wallet',
+        capability: 'swap',
+        kind: 'commit',
+        inputs: {
+          fromAsset,
+          toAsset: sym,
+          ...(parsedAmt !== undefined
+            ? spendMatched
+              ? { amount: parsedAmt }
+              : { targetAmount: parsedAmt }
+            : {}),
+        },
+      };
+    }
+
+    const explicitTo = String(inputs.toAsset || '').trim().toUpperCase();
+    const toAsset =
+      explicitTo && explicitTo !== sym ? explicitTo : sym === 'SUI' ? 'USDC' : 'SUI';
+    return {
+      ...task,
+      specialist: 'wallet',
+      capability: 'swap',
+      kind: 'commit',
+      inputs: {
+        fromAsset: sym,
+        toAsset,
+        ...(parsedAmt !== undefined ? { amount: parsedAmt } : {}),
+      },
+    };
+  });
+}
+
 /**
  * Fast-lane detector for single read-only domains (balance, price, forecast, intel, chart,
  * history, read-only DeepBook, read-only NFT intel, read-only launchpad curve feed).
@@ -156,6 +308,18 @@ export function detectReadOnlyFastLane(
   sourceTool?: string,
   selectedNftArtwork?: any
 ): FastLaneMatch | null {
+  // Pure Solana + CoinGecko turns ALWAYS route to the isolated Solana specialist before
+  // `delegate_market_research` (Sui-only) or Sui fast-paths can intercept them.
+  const preDomains = classifyTurnDomains(request, history);
+  if (preDomains.size === 1 && preDomains.has('solana_rail')) {
+    const pickedSolTools = selectSolanaSubIntentTools(request, history);
+    return {
+      specialist: 'solana',
+      capability: pickedSolTools[0] || 'solana_coingecko_due_diligence',
+      domain: 'solana_rail',
+    };
+  }
+
   if (sourceTool === 'delegate_market_research') {
     return {
       specialist: 'market',
@@ -216,7 +380,7 @@ export function detectReadOnlyFastLane(
     return null;
   }
 
-  const domains = classifyTurnDomains(request, history);
+  const domains = preDomains;
   if (domains.size !== 1) return null;
   const [onlyDomain] = Array.from(domains);
   if (!onlyDomain) return null;
@@ -292,7 +456,68 @@ export function detectDirectSingleCommitFastLane(
     }
   }
 
-  // 2. Direct explicit single send ("Send 1 SUI to @david", "Transfer 2.5 USDC to alice.sui", "Send 0.2 SUI to 0x...")
+  // 2. Direct single spot buy/sell ("Buy 1 SUI", "Buy 5 SUI with USDC", "Sell 2 SUI")
+  const spotBuyMatch = clean.match(
+    /^(?:please\s+)?(?:buy|purchase)\s+([0-9]+(?:\.[0-9]+)?)\s+([a-z0-9]{2,12})(?:\s+(?:with|using)\s+([a-z0-9]{2,12}))?\s*[.!]?$/i
+  );
+  if (spotBuyMatch) {
+    const targetAmount = Number(spotBuyMatch[1]);
+    const toAsset = spotBuyMatch[2]!.toUpperCase();
+    const fromAsset = (spotBuyMatch[3]?.toUpperCase() || (toAsset === 'SUI' ? 'USDC' : 'SUI'));
+    if (
+      Number.isFinite(targetAmount) &&
+      targetAmount > 0 &&
+      MAJOR_SPOT_TOKEN_SET.has(toAsset) &&
+      MAJOR_SPOT_TOKEN_SET.has(fromAsset) &&
+      fromAsset !== toAsset
+    ) {
+      return {
+        id: 'fast_spot_buy_1',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: clean,
+        inputs: {
+          fromAsset,
+          toAsset,
+          targetAmount,
+        },
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+  }
+
+  const spotSellMatch = clean.match(
+    /^(?:please\s+)?sell\s+([0-9]+(?:\.[0-9]+)?)\s+([a-z0-9]{2,12})(?:\s+(?:for|to|into)\s+([a-z0-9]{2,12}))?\s*[.!]?$/i
+  );
+  if (spotSellMatch) {
+    const amount = Number(spotSellMatch[1]);
+    const fromAsset = spotSellMatch[2]!.toUpperCase();
+    const toAsset = (spotSellMatch[3]?.toUpperCase() || (fromAsset === 'SUI' ? 'USDC' : 'SUI'));
+    if (
+      Number.isFinite(amount) &&
+      amount > 0 &&
+      MAJOR_SPOT_TOKEN_SET.has(fromAsset) &&
+      MAJOR_SPOT_TOKEN_SET.has(toAsset) &&
+      fromAsset !== toAsset
+    ) {
+      return {
+        id: 'fast_spot_sell_1',
+        specialist: 'wallet',
+        capability: 'swap',
+        goal: clean,
+        inputs: {
+          fromAsset,
+          toAsset,
+          amount,
+        },
+        dependsOn: [],
+        kind: 'commit',
+      };
+    }
+  }
+
+  // 3. Direct explicit single send ("Send 1 SUI to @david", "Transfer 2.5 USDC to alice.sui", "Send 0.2 SUI to 0x...")
   const sendMatch = clean.match(
     /^(?:please\s+)?(?:send|transfer|pay|tip)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\s+to\s+(@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{16,64})\s*[.!]?$/i
   );
@@ -415,7 +640,7 @@ export class OrchestratorScheduler {
             if (res?.status === 'external_suins' && res.targetAddress) {
               return { address: res.targetAddress, domain: res.domain, isExternal: Boolean(res.isExternal) };
             }
-            if (res?.status === 'raw_address' && res.targetAddress) {
+            if ((res?.status === 'address' || res?.status === 'raw_address') && res.targetAddress) {
               return { address: res.targetAddress, isExternal: Boolean(res.isExternal) };
             }
             return null;
@@ -600,10 +825,16 @@ export class OrchestratorScheduler {
 
     const plan: OrchestratorPlan = planRes.plan;
     if (plan.status === 'out_of_scope') {
-      if (isPlatformBuyDiscoveryQuery(input.request)) {
+      const reasonRaw = String(plan.outOfScopeReason || '');
+      if (
+        isPlatformBuyDiscoveryQuery(input.request) ||
+        isConversationalConfirmationOrFollowup(input.request) ||
+        input.sourceTool === 'user_decision' ||
+        /\b(?:confirm(?:ation)?|approv(?:e|al)|orchestrator|widget)\b/i.test(reasonRaw)
+      ) {
         return {
           status: 'fallback_legacy',
-          fallbackReason: 'platform_discovery_delegated_to_agent_run_turn',
+          fallbackReason: 'out_of_scope_followup_delegated_to_agent_run_turn',
           usedFastLane: false,
           plannerMs: planRes.elapsedMs,
           iterations: planRes.attempts,
@@ -619,7 +850,8 @@ export class OrchestratorScheduler {
         results: [],
         pendingChainTasks: [],
         outOfScopeReason:
-          plan.outOfScopeReason || "I don't have a specialist agent configured for that task yet.",
+          scrubPlannerInternalReason(plan.outOfScopeReason) ||
+          "I can't handle that kind of request just yet.",
       };
     }
 
@@ -631,6 +863,8 @@ export class OrchestratorScheduler {
       if (
         domains.size > 0 ||
         isPlatformBuyDiscoveryQuery(input.request) ||
+        isConversationalConfirmationOrFollowup(input.request) ||
+        input.sourceTool === 'user_decision' ||
         Boolean(parseOpenNftArtStudioFastPath(input.request, input.selectedNftArtwork)) ||
         /\bmint\b/i.test(input.request)
       ) {
@@ -651,16 +885,18 @@ export class OrchestratorScheduler {
         iterations: planRes.attempts,
         results: [],
         pendingChainTasks: [],
-        clarifyQuestion: plan.clarifyQuestion || plan.summary,
+        clarifyQuestion: scrubPlannerInternalReason(plan.clarifyQuestion || plan.summary),
       };
     }
 
     // Preserve the user's exact utterance for single-task NFT specialist runs so planner
-    // paraphrasing never strips collection names/quantities or bypasses A2UI studio/chooser paths.
+    // paraphrasing never strips collection names/quantities or bypasses A2UI studio/chooser paths,
+    // and deterministically rewrite any misrouted major spot token buy/sell off Launchpad curves.
+    const normalizedPlanTasks = normalizeMisroutedSpotCurveTasks(plan.tasks, input.request);
     const effectivePlanTasks: PlannedTaskSpec[] =
-      plan.tasks.length === 1 && plan.tasks[0]?.specialist === 'nft'
-        ? [{ ...plan.tasks[0]!, goal: input.request }]
-        : plan.tasks;
+      normalizedPlanTasks.length === 1 && normalizedPlanTasks[0]?.specialist === 'nft'
+        ? [{ ...normalizedPlanTasks[0]!, goal: input.request }]
+        : normalizedPlanTasks;
 
     // 3. Execute the task DAG with parallel waves, Risk Guard, and bounded replanning
     if (effectivePlanTasks.length >= 2) {

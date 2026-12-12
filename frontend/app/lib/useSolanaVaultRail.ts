@@ -1,0 +1,358 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  getOrCreateDeviceSolanaOwner,
+  getOrCreateLocalSolanaZkIdentity,
+  proveSolanaWithdrawOnDevice,
+  signSolanaTxOnDevice,
+  verifySolanaActionWithPasskey,
+  type DeviceSolanaOwner,
+} from './solanaZkClient';
+
+const BACKEND_URL = (
+  process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001'
+).replace(/\/+$/, '');
+
+export interface SolanaVaultTokenClient {
+  mint: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  amount: number;
+  formattedBalance: string;
+  valueUsd: number | null;
+  isNative?: boolean;
+}
+
+export interface SolanaVaultStateClient {
+  exists: boolean;
+  vaultPda: string;
+  treasuryPda: string;
+  tokens?: SolanaVaultTokenClient[];
+  vault: {
+    vaultPda: string;
+    treasuryPda: string;
+    owner: string;
+    identityHashHex: string;
+    maxTxSol: number;
+    dailyCapSol: number;
+    spentTodaySol: number;
+    remainingDailySol: number;
+    txCount: number;
+    paused: boolean;
+    treasuryBalanceSol: number;
+    treasuryValueUsd: number | null;
+    explorerVaultUrl: string;
+    explorerTreasuryUrl: string;
+  } | null;
+}
+
+export interface UseSolanaVaultRailParams {
+  userKey: string;
+  userKeys: ReadonlyArray<string | null | undefined>;
+  passkeyCredentialId?: string | null;
+  enabled?: boolean;
+}
+
+/**
+ * Isolated Solana ZK Vault hook matching Sui iWallet's zero-wallet, zero-gas, Passkey-native UX.
+ * Automatically provisions the user's non-custodial Solana Groth16 Vault PDA silently on Devnet
+ * (0 wallet popups, 0 gas fees, keys strictly on-device) and exposes balance + Passkey limit controls.
+ */
+export function useSolanaVaultRail({
+  userKey,
+  userKeys,
+  passkeyCredentialId = null,
+  enabled = true,
+}: UseSolanaVaultRailParams) {
+  const [deviceOwner, setDeviceOwner] = useState<DeviceSolanaOwner | null>(null);
+  const [vaultData, setVaultData] = useState<SolanaVaultStateClient | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+  const [updatingPolicy, setUpdatingPolicy] = useState(false);
+  const [sendingZk, setSendingZk] = useState(false);
+  const [lastTxUrl, setLastTxUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const autoProvisionedRef = useRef<string>('');
+  const userKeysKey = userKeys
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter(Boolean)
+    .join('|');
+
+  const fetchVault = useCallback(async (ownerAddress: string): Promise<SolanaVaultStateClient | null> => {
+    if (!ownerAddress) return null;
+    setLoading(true);
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/solana/vault/${encodeURIComponent(ownerAddress)}`);
+      if (!res.ok) return null;
+      const json = (await res.json()) as SolanaVaultStateClient;
+      setVaultData(json);
+      return json;
+    } catch {
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const silentAutoProvision = useCallback(
+    async (owner: DeviceSolanaOwner) => {
+      setProvisioning(true);
+      try {
+        const localId = await getOrCreateLocalSolanaZkIdentity(owner.ownerAddress);
+        const buildRes = await fetch(`${BACKEND_URL}/api/solana/vault/build-init`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: owner.ownerAddress,
+            identityHashHex: localId.identityHashHex,
+            maxTxSol: 0.02,
+            dailyCapSol: 0.1,
+            initialDepositSol: 0.05,
+            sponsored: true,
+          }),
+        });
+        if (!buildRes.ok) return;
+        const built = await buildRes.json();
+        if (!built?.transactionBase64) return;
+        const signedTxBase64 = signSolanaTxOnDevice(owner.keypair, built.transactionBase64);
+        const relayRes = await fetch(`${BACKEND_URL}/api/solana/vault/relay-sponsored`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transactionBase64: signedTxBase64 }),
+        });
+        if (relayRes.ok) {
+          await fetchVault(owner.ownerAddress);
+        }
+      } catch {
+        // Non-fatal: user can still trigger refresh or update limit later
+      } finally {
+        setProvisioning(false);
+      }
+    },
+    [fetchVault]
+  );
+
+  useEffect(() => {
+    if (!enabled || !userKey) return;
+    const owner = getOrCreateDeviceSolanaOwner(userKey);
+    setDeviceOwner(owner);
+
+    // Bind owner address so Chat & Voice ("What is my Solana balance?") resolve automatically
+    const cleanKeys = userKeysKey ? userKeysKey.split('|') : [userKey];
+    void fetch(`${BACKEND_URL}/api/solana/vault/bind-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ownerAddress: owner.ownerAddress,
+        userKeys: cleanKeys,
+      }),
+    }).catch(() => {});
+
+    void fetchVault(owner.ownerAddress).then((data) => {
+      if (data && !data.exists && autoProvisionedRef.current !== owner.ownerAddress) {
+        autoProvisionedRef.current = owner.ownerAddress;
+        void silentAutoProvision(owner);
+      }
+    });
+  }, [enabled, userKey, userKeysKey, fetchVault, silentAutoProvision]);
+
+  const refreshSolVault = useCallback(async () => {
+    if (!deviceOwner) return;
+    setError(null);
+    const data = await fetchVault(deviceOwner.ownerAddress);
+    if (data && !data.exists) {
+      await silentAutoProvision(deviceOwner);
+    }
+  }, [deviceOwner, fetchVault, silentAutoProvision]);
+
+  const updateSolPolicy = useCallback(
+    async (params: { dailyCapSol?: number; maxTxSol?: number; paused?: boolean }) => {
+      if (!deviceOwner) return;
+      setError(null);
+      setSuccess(null);
+      setUpdatingPolicy(true);
+      try {
+        if (passkeyCredentialId) {
+          await verifySolanaActionWithPasskey(passkeyCredentialId);
+        }
+        // Ensure vault exists before updating policy
+        let current = vaultData;
+        if (!current?.exists) {
+          await silentAutoProvision(deviceOwner);
+          current = await fetchVault(deviceOwner.ownerAddress);
+        }
+        const nextDaily = Math.max(
+          0.01,
+          params.dailyCapSol ?? current?.vault?.dailyCapSol ?? 0.1
+        );
+        const nextMaxTx = Math.min(
+          nextDaily,
+          Math.max(0.01, params.maxTxSol ?? current?.vault?.maxTxSol ?? Math.min(nextDaily, 0.25))
+        );
+        const nextPaused = params.paused ?? Boolean(current?.vault?.paused);
+
+        const buildRes = await fetch(`${BACKEND_URL}/api/solana/vault/build-policy`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: deviceOwner.ownerAddress,
+            maxTxSol: nextMaxTx,
+            dailyCapSol: nextDaily,
+            paused: nextPaused,
+            sponsored: true,
+          }),
+        });
+        const built = await buildRes.json();
+        if (!buildRes.ok) {
+          throw new Error(built?.message || 'Failed to prepare SOL spending limit update');
+        }
+
+        const signedTxBase64 = signSolanaTxOnDevice(deviceOwner.keypair, built.transactionBase64);
+        const relayRes = await fetch(`${BACKEND_URL}/api/solana/vault/relay-sponsored`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transactionBase64: signedTxBase64 }),
+        });
+        const relayJson = await relayRes.json();
+        if (!relayRes.ok) {
+          throw new Error(relayJson?.message || 'Failed to confirm SOL spending limit on Solana');
+        }
+
+        await fetchVault(deviceOwner.ownerAddress);
+        setLastTxUrl(relayJson?.explorerUrl || null);
+        setSuccess(
+          params.paused !== undefined && params.dailyCapSol === undefined && params.maxTxSol === undefined
+            ? nextPaused
+              ? 'Solana vault paused on-chain (0 gas).'
+              : 'Solana vault resumed on-chain (0 gas).'
+            : `Updated SOL limits (daily ${nextDaily.toFixed(2)} SOL, per-tx ${nextMaxTx.toFixed(2)} SOL) on Solana Devnet (0 gas).`
+        );
+      } catch (err: any) {
+        setError(err?.message || 'Could not update SOL spending limit.');
+      } finally {
+        setUpdatingPolicy(false);
+      }
+    },
+    [deviceOwner, passkeyCredentialId, vaultData, silentAutoProvision, fetchVault]
+  );
+
+  const executeZkWithdraw = useCallback(
+    async (recipientAddress: string, amountSol: number) => {
+      if (!deviceOwner) return;
+      const recipient = recipientAddress.trim() || deviceOwner.ownerAddress;
+      if (!Number.isFinite(amountSol) || amountSol <= 0) {
+        setError('Enter a valid SOL amount greater than 0.');
+        return;
+      }
+      setError(null);
+      setSuccess(null);
+      setLastTxUrl(null);
+      setSendingZk(true);
+      try {
+        let current = vaultData;
+        if (!current?.exists || !current.vaultPda) {
+          await silentAutoProvision(deviceOwner);
+          current = await fetchVault(deviceOwner.ownerAddress);
+        }
+        if (!current?.vaultPda) {
+          throw new Error('Solana vault is still activating. Try again in a moment.');
+        }
+        const amountLamports = BigInt(Math.max(1, Math.round(amountSol * 1_000_000_000)));
+        const proof = await proveSolanaWithdrawOnDevice({
+          ownerAddress: deviceOwner.ownerAddress,
+          vaultPda: current.vaultPda,
+          recipient,
+          amountLamports,
+        });
+        const res = await fetch(`${BACKEND_URL}/api/solana/vault/execute-zk-withdraw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: deviceOwner.ownerAddress,
+            recipientAddress: recipient,
+            amountLamports: amountLamports.toString(),
+            nonceHex: proof.nonceHex,
+            proofAHex: proof.proofAHex,
+            proofBHex: proof.proofBHex,
+            proofCHex: proof.proofCHex,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json?.message || json?.error || 'Zero-fee Solana ZK transfer rejected');
+        }
+        await fetchVault(deviceOwner.ownerAddress);
+        setLastTxUrl(json?.explorerUrl || null);
+        setSuccess(`Sent ${json.amountSol ?? amountSol} SOL via on-chain Groth16 proof (0 gas fee).`);
+      } catch (err: any) {
+        setError(err?.message || 'Solana ZK transfer failed.');
+      } finally {
+        setSendingZk(false);
+      }
+    },
+    [deviceOwner, vaultData, silentAutoProvision, fetchVault]
+  );
+
+  const fallbackBalanceSol = Number(vaultData?.vault?.treasuryBalanceSol ?? 0);
+  const tokens: SolanaVaultTokenClient[] =
+    Array.isArray(vaultData?.tokens) && vaultData.tokens.length > 0
+      ? vaultData.tokens
+      : [
+          {
+            mint: 'So11111111111111111111111111111111111111112',
+            symbol: 'SOL',
+            name: 'Solana Native',
+            decimals: 9,
+            amount: fallbackBalanceSol,
+            formattedBalance: `${fallbackBalanceSol.toFixed(4)} SOL`,
+            valueUsd: vaultData?.vault?.treasuryValueUsd ?? null,
+            isNative: true,
+          },
+          {
+            mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
+            symbol: 'USDC',
+            name: 'USD Coin (SPL)',
+            decimals: 6,
+            amount: 0,
+            formattedBalance: '0.00 USDC',
+            valueUsd: 0,
+          },
+        ];
+
+  return {
+    ownerAddress: deviceOwner?.ownerAddress || null,
+    vaultData,
+    exists: Boolean(vaultData?.exists),
+    treasuryPda: vaultData?.treasuryPda || null,
+    tokens,
+    balanceSol: fallbackBalanceSol,
+    valueUsd: vaultData?.vault?.treasuryValueUsd ?? null,
+    dailyCapSol: Number(vaultData?.vault?.dailyCapSol ?? 0.1),
+    maxTxSol: Number(vaultData?.vault?.maxTxSol ?? 0.02),
+    spentTodaySol: Number(vaultData?.vault?.spentTodaySol ?? 0),
+    remainingDailySol: Number(vaultData?.vault?.remainingDailySol ?? 0.1),
+    txCount: Number(vaultData?.vault?.txCount ?? 0),
+    paused: Boolean(vaultData?.vault?.paused),
+    explorerVaultUrl: vaultData?.vault?.explorerVaultUrl || null,
+    explorerTreasuryUrl: vaultData?.vault?.explorerTreasuryUrl || null,
+    loading: loading || provisioning,
+    provisioning,
+    updatingPolicy,
+    sendingZk,
+    lastTxUrl,
+    error,
+    success,
+    clearMessages: () => {
+      setError(null);
+      setSuccess(null);
+      setLastTxUrl(null);
+    },
+    refreshSolVault,
+    updateSolPolicy,
+    executeZkWithdraw,
+  };
+}

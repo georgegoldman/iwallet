@@ -12,6 +12,7 @@ import { MemoryModule } from './memory/memory.module.js';
 import { NftModule } from './nft/nft.module.js';
 import { OrchestratorModule } from './orchestrator/orchestrator.module.js';
 import { PolicyModule } from './policy/policy.module.js';
+import { SolanaModule } from './solana/solana.module.js';
 import { StatusModule } from './status/status.module.js';
 import { UiModule } from './ui/ui.module.js';
 import { UserDataModule } from './user-data/user-data.module.js';
@@ -34,6 +35,7 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     StatusModule,
     IWalletModule,
     PolicyModule,
+    SolanaModule,
     UserDataModule,
     UiModule,
   ],

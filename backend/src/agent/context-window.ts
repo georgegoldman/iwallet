@@ -72,7 +72,8 @@ const TRIVIAL_FILLER_RE = /^(?:ok|okay|k|cool|nice|great|thanks|thank\s+you|got\
 const ACTION_SALIENCE_RE =
   /\b(?:sent|transfer(?:red)?|launched|tunnel|bought|sold|swapped|minted|graduated|policy|budget|remember(?:ed)?|saved|confirmed|allowlist)\b/i;
 
-const KNOWN_ASSETS_RE = /\b(?:SUI|USDC|DEEP|CETUS|WAL|NS)\b|\$[A-Za-z]{2,10}\b/g;
+const KNOWN_ASSETS_RE =
+  /\b(?:SUI|USDC|DEEP|CETUS|WAL|NS|SOL|JUP|BONK|WIF|RAY|JTO|ORCA)\b|\$[A-Za-z]{2,10}\b/g;
 
 /**
  * Fast, deterministic token estimator (~3.8 chars/token + 4 framing tokens per message).
@@ -437,6 +438,17 @@ export function pruneMemoryForTurnBudget(params: {
   const allFacts = Array.isArray(params.facts) ? [...params.facts] : [];
   const allSemantic = Array.isArray(params.semanticMemories) ? [...params.semanticMemories] : [];
   if (allFacts.length === 0 && allSemantic.length === 0) {
+    return { keptFacts: [], keptSemantic: [], promptBlock: '' };
+  }
+
+  // Chain isolation: pure Solana/CoinGecko turns stay free of unrelated Sui contacts/facts
+  if (
+    params.domains.size === 1 &&
+    params.domains.has('solana_rail') &&
+    !/\b(?:remember|forget|recall|my\s+(?:wallet|vault|brother|sister|friend|preference|rule))\b/i.test(
+      params.userInput
+    )
+  ) {
     return { keptFacts: [], keptSemantic: [], promptBlock: '' };
   }
 

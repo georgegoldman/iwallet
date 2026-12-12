@@ -7,6 +7,9 @@
 export const BASE_CALIBRATION_TICKS = [0.1, 0.5, 1, 2, 5, 10, 25, 50, 100] as const;
 const EXTENDED_TOP_TICKS = [250, 500, 1000, 2500, 5000, 10000] as const;
 
+const SOL_BASE_TICKS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10] as const;
+const SOL_EXTENDED_TICKS = [25, 50, 100, 250, 500, 1000] as const;
+
 const STABLE_BASE_TICKS = [1, 5, 10, 25, 50, 100, 250, 500, 1000] as const;
 const STABLE_EXTENDED_TICKS = [2500, 5000, 10000, 25000, 50000, 100000] as const;
 
@@ -44,9 +47,11 @@ export function buildCoinCalibrationScale(params: {
   currentCap: number;
   hasDedicatedPolicy: boolean;
   vaultBalance?: number;
+  allowDecrease?: boolean;
 }): CalibrationScale {
   const sym = (params.symbol || 'SUI').trim().toUpperCase();
   const isSui = sym === 'SUI';
+  const isSol = sym === 'SOL';
   const isStableLike = sym === 'USDC' || sym === 'DBUSDC' || sym === 'USDT' || sym === 'DEEP';
 
   const cleanCurrent =
@@ -58,11 +63,15 @@ export function buildCoinCalibrationScale(params: {
 
   const baseTicks: readonly number[] = isSui
     ? BASE_CALIBRATION_TICKS
+    : isSol
+    ? SOL_BASE_TICKS
     : isStableLike
     ? STABLE_BASE_TICKS
     : TOKEN_BASE_TICKS;
   const extTicks: readonly number[] = isSui
     ? EXTENDED_TOP_TICKS
+    : isSol
+    ? SOL_EXTENDED_TICKS
     : isStableLike
     ? STABLE_EXTENDED_TICKS
     : TOKEN_EXTENDED_TICKS;
@@ -90,8 +99,11 @@ export function buildCoinCalibrationScale(params: {
   const minSui = ticks[0];
   const maxSui = ticks[ticks.length - 1];
   const effectiveCurrent = params.hasDedicatedPolicy || isSui ? cleanCurrent : 0;
-  const floorSui =
-    effectiveCurrent > minSui ? Math.min(maxSui, Number(effectiveCurrent.toFixed(4))) : minSui;
+  const floorSui = params.allowDecrease
+    ? minSui
+    : effectiveCurrent > minSui
+      ? Math.min(maxSui, Number(effectiveCurrent.toFixed(4)))
+      : minSui;
 
   const initialDraft =
     params.hasDedicatedPolicy || isSui
@@ -117,7 +129,8 @@ export function buildCoinCalibrationScale(params: {
 export function snapCoinBudgetStep(val: number, minTick = 0.1): number {
   if (!Number.isFinite(val) || val <= minTick) return minTick;
   let step = 0.05;
-  if (val >= 100000) step = 1000;
+  if (val < 0.1 && minTick < 0.1) step = 0.01;
+  else if (val >= 100000) step = 1000;
   else if (val >= 10000) step = 100;
   else if (val >= 1000) step = 25;
   else if (val >= 100) step = 5;
@@ -182,5 +195,9 @@ export function formatCalibrationTickLabel(val: number): string {
   }
   if (val >= 1000) return `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
   if (Number.isInteger(val)) return String(val);
+  if (val < 1) {
+    const fixed2 = val.toFixed(2);
+    return fixed2.endsWith('0') ? val.toFixed(1) : fixed2;
+  }
   return val.toFixed(1);
 }

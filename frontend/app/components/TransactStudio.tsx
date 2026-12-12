@@ -210,6 +210,8 @@ import { buildCoinCalibrationScale, clampBudgetIncrease } from '../lib/budgetCal
 import BudgetCalibrationFader from './BudgetCalibrationFader';
 import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
 import NftKioskStudioPanel from './NftKioskStudioPanel';
+import SolanaRailPanel from './SolanaRailPanel';
+import { useSolanaVaultRail } from '../lib/useSolanaVaultRail';
 import {
   buildActiveHistoryContext,
   filterHistoryRows,
@@ -2296,6 +2298,12 @@ export default function TransactStudio({
     }
     return 'profile';
   });
+  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'solana'>('sui');
+  const [solCapMode, setSolCapMode] = useState<'daily' | 'perTx'>('daily');
+  const [solBudgetDraft, setSolBudgetDraft] = useState<number>(0.1);
+  const [solPerTxDraft, setSolPerTxDraft] = useState<number>(0.02);
+  const [solZkRecipient, setSolZkRecipient] = useState<string>('');
+  const [solZkAmount, setSolZkAmount] = useState<string>('0.005');
   const [mobileSettingsShowList, setMobileSettingsShowList] = useState<boolean>(() => {
     const urlTab = readSettingsTabFromUrl();
     return !urlTab || urlTab === 'profile';
@@ -2638,7 +2646,7 @@ export default function TransactStudio({
 
   // Live Token Market & Bonding Curve Graph State
   const [tokens, setTokens] = useState<EnrichedToken[]>([]);
-  const [marketDrawerView, setMarketDrawerView] = useState<'tokens' | 'nfts' | 'curves'>(() =>
+  const [marketDrawerView, setMarketDrawerView] = useState<'tokens' | 'nfts' | 'curves' | 'solana'>(() =>
     initialStudioSnap?.marketDrawerView && isValidMarketView(initialStudioSnap.marketDrawerView)
       ? initialStudioSnap.marketDrawerView
       : 'tokens'
@@ -3512,6 +3520,30 @@ export default function TransactStudio({
   useEffect(() => {
     bindSessionPrincipal(workspaceUserKey);
   }, [bindSessionPrincipal, workspaceUserKey]);
+
+  const solanaVault = useSolanaVaultRail({
+    userKey: workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '',
+    userKeys: [
+      authSession?.gmail,
+      authSession?.passkeyAddress,
+      authSession?.iwalletIdentityId,
+      verifiedIdentityId,
+    ],
+    passkeyCredentialId: authSession?.passkeyCredentialId || null,
+    enabled: Boolean(authSession),
+  });
+
+  useEffect(() => {
+    if (solanaVault.exists && Number.isFinite(solanaVault.dailyCapSol) && solanaVault.dailyCapSol > 0) {
+      setSolBudgetDraft(solanaVault.dailyCapSol);
+    }
+    if (solanaVault.exists && Number.isFinite(solanaVault.maxTxSol) && solanaVault.maxTxSol > 0) {
+      setSolPerTxDraft(solanaVault.maxTxSol);
+    }
+    if (solanaVault.ownerAddress) {
+      setSolZkRecipient((prev) => prev || solanaVault.ownerAddress || '');
+    }
+  }, [solanaVault.exists, solanaVault.dailyCapSol, solanaVault.maxTxSol, solanaVault.ownerAddress]);
 
   const isolatedBalanceQuery = useIsolatedWalletBalanceQuery(
     sessionStoreUserId,
@@ -9492,12 +9524,19 @@ export default function TransactStudio({
         }
         pendingOutputTranscriptRef.current = null;
         const finalAgentText = txt.trim();
+        // Interim pre-tool narrations ("I am performing the live price check...") belong in the
+        // transient live status pill, NOT as a persisted chat bubble that duplicates turn_artifacts.
+        if (meta?.workerPending) {
+          setVoiceStatus(finalAgentText);
+          setLiveOutputText('');
+          return;
+        }
         updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
           const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
           return applyFinalOutputTranscript(prev, finalAgentText, msgMs, {
             ts: formatTurnClockTime(new Date(msgMs)),
             makeId: createChatMsgId,
-            workerPending: Boolean(meta?.workerPending),
+            workerPending: false,
           });
         });
         setLiveOutputText('');
@@ -9508,6 +9547,8 @@ export default function TransactStudio({
         }
         pendingOutputTranscriptRef.current = null;
         setLiveOutputText('');
+      } else if (meta?.workerPending) {
+        setVoiceStatus(txt);
       } else {
         pendingOutputTranscriptRef.current = txt;
         if (!outputTranscriptTimerRef.current) {
@@ -9536,6 +9577,13 @@ export default function TransactStudio({
           if (oldest) seenLiveArtifactIdsRef.current.delete(oldest);
         }
       }
+
+      if (outputTranscriptTimerRef.current) {
+        clearTimeout(outputTranscriptTimerRef.current);
+        outputTranscriptTimerRef.current = null;
+      }
+      pendingOutputTranscriptRef.current = null;
+      setLiveOutputText('');
 
       if (payload.policyId) setSyncedPolicyId(payload.policyId);
       const recs: ExecutionReceipt[] = Array.isArray(payload.receipts)
@@ -14618,7 +14666,594 @@ export default function TransactStudio({
 
                 {settingsTab === 'vault' && (
                   <>
-                    {/* All Vault Balances */}
+                    {/* Multi-Chain Account Switcher (Isolated Sui, Solana, and upcoming Stellar rails) */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: 6,
+                        borderRadius: 14,
+                        background: 'rgba(14, 14, 14, 0.9)',
+                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {(
+                          [
+                            { id: 'sui' as const, label: 'Sui', badge: `${allProfileBalances.length}` },
+                            { id: 'solana' as const, label: 'Solana', badge: `${solanaVault.tokens.length}` },
+                          ] as const
+                        ).map((chain) => {
+                          const active = vaultChainTab === chain.id;
+                          return (
+                            <button
+                              key={chain.id}
+                              type="button"
+                              onClick={() => {
+                                setVaultChainTab(chain.id);
+                                solanaVault.clearMessages();
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 7,
+                                padding: '7px 14px',
+                                borderRadius: 10,
+                                border: active
+                                  ? '1px solid rgba(251, 52, 1, 0.72)'
+                                  : '1px solid rgba(255, 255, 255, 0.08)',
+                                background: active
+                                  ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
+                                  : 'transparent',
+                                color: active ? '#fff1ec' : '#94a3b8',
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: '50%',
+                                  background: active ? '#fb3401' : '#64748b',
+                                }}
+                              />
+                              <span>{chain.label}</span>
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontFamily: 'monospace',
+                                  opacity: 0.78,
+                                }}
+                              >
+                                ({chain.badge})
+                              </span>
+                            </button>
+                          );
+                        })}
+                        <span
+                          title="Stellar isolated ZK Vault rail coming next"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '7px 12px',
+                            borderRadius: 10,
+                            border: '1px dashed rgba(255, 255, 255, 0.14)',
+                            color: '#64748b',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            userSelect: 'none',
+                          }}
+                        >
+                          <span>Stellar</span>
+                          <span style={{ fontSize: 10, opacity: 0.75 }}>Soon</span>
+                        </span>
+                      </div>
+                      <span style={{ fontSize: 11, color: '#94a3b8', paddingRight: 6 }}>
+                        {vaultChainTab === 'sui' ? 'Sui Testnet' : 'Solana Devnet · 0 Gas'}
+                      </span>
+                    </div>
+
+                    {vaultChainTab === 'solana' ? (
+                      <>
+                        {/* Solana Vault Balances (SOL + Solana USDC + SPL Tokens) */}
+                        <div
+                          style={{
+                            background: 'rgba(14, 14, 14, 0.9)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                              Your Balances ({solanaVault.tokens.length})
+                            </span>
+                            <button
+                              type="button"
+                              disabled={solanaVault.loading}
+                              onClick={() => void solanaVault.refreshSolVault()}
+                              style={{
+                                background: 'rgba(251, 52, 1, 0.14)',
+                                border: '1px solid rgba(251, 52, 1, 0.42)',
+                                color: '#ff8d69',
+                                borderRadius: 8,
+                                padding: '5px 11px',
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                                cursor: solanaVault.loading ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {solanaVault.loading ? 'Refreshing...' : '↻ Refresh'}
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {solanaVault.tokens.map((tok) => {
+                              const isNative = Boolean(tok.isNative);
+                              const rowCapText = isNative
+                                ? solanaVault.provisioning
+                                  ? 'Activating vault…'
+                                  : solanaVault.paused
+                                    ? 'Paused'
+                                    : `Limit: ${solanaVault.dailyCapSol.toFixed(2)} SOL`
+                                : 'Standard limit';
+                              return (
+                                <button
+                                  key={tok.mint}
+                                  type="button"
+                                  onClick={() => {
+                                    if (isNative) {
+                                      setSolCapMode('daily');
+                                      setSolBudgetDraft(solanaVault.dailyCapSol);
+                                    }
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: 10,
+                                    background: isNative
+                                      ? 'rgba(251, 52, 1, 0.14)'
+                                      : 'rgba(0, 0, 0, 0.32)',
+                                    border: isNative
+                                      ? '1px solid rgba(251, 52, 1, 0.62)'
+                                      : '1px solid rgba(255, 255, 255, 0.08)',
+                                    borderRadius: 12,
+                                    padding: '10px 14px',
+                                    fontSize: 13,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                    <span style={{ fontWeight: 700, color: '#fff7ed' }}>{tok.symbol}</span>
+                                    <span style={{ fontSize: 11.5, color: '#94a3b8' }}>{tok.name}</span>
+                                    <span
+                                      style={{
+                                        fontSize: 10,
+                                        fontFamily: 'monospace',
+                                        fontWeight: 700,
+                                        padding: '2px 7px',
+                                        borderRadius: 999,
+                                        background: isNative
+                                          ? 'rgba(16, 185, 129, 0.15)'
+                                          : 'rgba(148, 163, 184, 0.12)',
+                                        border: isNative
+                                          ? '1px solid rgba(52, 211, 153, 0.35)'
+                                          : '1px solid rgba(148, 163, 184, 0.24)',
+                                        color: isNative ? '#6ee7b7' : '#94a3b8',
+                                      }}
+                                    >
+                                      {rowCapText}
+                                    </span>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <div style={{ textAlign: 'right' }}>
+                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 13.5 }}>
+                                        {isNative && solanaVault.provisioning ? '…' : tok.formattedBalance}
+                                      </div>
+                                      {isNative && tok.valueUsd !== null && (
+                                        <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                                          ~${tok.valueUsd.toFixed(2)} USD (CoinGecko)
+                                        </div>
+                                      )}
+                                    </div>
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        color: isNative ? '#ff5c2b' : '#64748b',
+                                        fontWeight: 700,
+                                      }}
+                                    >
+                                      {isNative ? '●' : '›'}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Solana Spending Limit (Same BudgetCalibrationFader as Sui, Passkey + 0 Gas) */}
+                        <div
+                          style={{
+                            background: 'rgba(14, 14, 14, 0.9)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 12,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                              Spending Limit
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                                padding: '3px 10px',
+                                borderRadius: 999,
+                                background: solanaVault.paused
+                                  ? 'rgba(244, 63, 94, 0.18)'
+                                  : 'rgba(16, 185, 129, 0.16)',
+                                border: solanaVault.paused
+                                  ? '1px solid rgba(244, 63, 94, 0.4)'
+                                  : '1px solid rgba(52, 211, 153, 0.35)',
+                                color: solanaVault.paused ? '#fda4af' : '#6ee7b7',
+                              }}
+                            >
+                              {solanaVault.paused
+                                ? 'SOL Vault Paused'
+                                : `${solanaVault.remainingDailySol.toFixed(2)} SOL left`}
+                            </span>
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: 6,
+                              padding: 6,
+                              borderRadius: 12,
+                              background: 'rgba(0, 0, 0, 0.3)',
+                              border: '1px solid rgba(255, 255, 255, 0.08)',
+                            }}
+                          >
+                            {(
+                              [
+                                { id: 'daily' as const, label: 'SOL Daily' },
+                                { id: 'perTx' as const, label: 'SOL Per-Tx' },
+                              ] as const
+                            ).map((mode) => {
+                              const active = solCapMode === mode.id;
+                              return (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  disabled={solanaVault.updatingPolicy}
+                                  onClick={() => {
+                                    setSolCapMode(mode.id);
+                                    solanaVault.clearMessages();
+                                  }}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    padding: '6px 12px',
+                                    borderRadius: 999,
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    fontFamily: 'monospace',
+                                    cursor: 'pointer',
+                                    border: active
+                                      ? '1px solid rgba(251, 52, 1, 0.72)'
+                                      : '1px solid rgba(255, 255, 255, 0.12)',
+                                    background: active
+                                      ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
+                                      : 'rgba(255, 255, 255, 0.05)',
+                                    color: active ? '#fff1ec' : '#cbd5e1',
+                                    boxShadow: active ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      width: 6,
+                                      height: 6,
+                                      borderRadius: '50%',
+                                      background: active ? '#fb3401' : '#64748b',
+                                    }}
+                                  />
+                                  <span>{mode.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <BudgetCalibrationFader
+                            value={solCapMode === 'daily' ? solBudgetDraft : solPerTxDraft}
+                            unitLabel="SOL"
+                            hasDedicatedPolicy={true}
+                            allowDecrease={true}
+                            currentCapSui={
+                              solCapMode === 'daily' ? solanaVault.dailyCapSol : solanaVault.maxTxSol
+                            }
+                            amountSpentSui={solCapMode === 'daily' ? solanaVault.spentTodaySol : 0}
+                            remainingSui={
+                              solCapMode === 'daily'
+                                ? solanaVault.remainingDailySol
+                                : solanaVault.maxTxSol
+                            }
+                            vaultSuiBalance={solanaVault.balanceSol}
+                            disabled={solanaVault.updatingPolicy || solanaVault.provisioning}
+                            onChange={(nextVal) => {
+                              solanaVault.clearMessages();
+                              if (solCapMode === 'daily') {
+                                setSolBudgetDraft(nextVal);
+                                if (solPerTxDraft > nextVal) setSolPerTxDraft(nextVal);
+                              } else {
+                                setSolPerTxDraft(nextVal);
+                                if (solBudgetDraft < nextVal) setSolBudgetDraft(nextVal);
+                              }
+                            }}
+                          />
+
+                          {solanaVault.error && (
+                            <div
+                              style={{
+                                fontSize: 12,
+                                color: '#fda4af',
+                                background: 'rgba(244, 63, 94, 0.12)',
+                                border: '1px solid rgba(244, 63, 94, 0.35)',
+                                borderRadius: 10,
+                                padding: '8px 12px',
+                              }}
+                            >
+                              {solanaVault.error}
+                            </div>
+                          )}
+
+                          {solanaVault.success && (
+                            <div
+                              style={{
+                                fontSize: 12,
+                                color: '#6ee7b7',
+                                background: 'rgba(16, 185, 129, 0.14)',
+                                border: '1px solid rgba(52, 211, 153, 0.38)',
+                                borderRadius: 10,
+                                padding: '8px 12px',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 8,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <span>{solanaVault.success}</span>
+                              {solanaVault.lastTxUrl && (
+                                <a
+                                  href={solanaVault.lastTxUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#6ee7b7', fontWeight: 700, textDecoration: 'underline' }}
+                                >
+                                  Solana Explorer
+                                </a>
+                              )}
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={solanaVault.updatingPolicy || solanaVault.provisioning}
+                            onClick={() =>
+                              void solanaVault.updateSolPolicy({
+                                dailyCapSol: Math.max(solBudgetDraft, solPerTxDraft),
+                                maxTxSol: Math.min(solPerTxDraft, Math.max(solBudgetDraft, solPerTxDraft)),
+                              })
+                            }
+                            style={{
+                              width: '100%',
+                              background: '#d42b00',
+                              border: '1px solid #d42b00',
+                              color: '#ffffff',
+                              borderRadius: 12,
+                              padding: '11px 16px',
+                              fontSize: 13,
+                              fontWeight: 700,
+                              cursor: solanaVault.updatingPolicy ? 'wait' : 'pointer',
+                            }}
+                          >
+                            {solanaVault.updatingPolicy
+                              ? 'Updating SOL spending limit…'
+                              : `Update SOL ${solCapMode === 'daily' ? 'Daily' : 'Per-Tx'} Limit to ${(solCapMode === 'daily' ? solBudgetDraft : solPerTxDraft).toFixed(2)} SOL`}
+                          </button>
+                        </div>
+
+                        {/* Zero-Fee Autonomous Groth16 SOL Send */}
+                        <div
+                          style={{
+                            background: 'rgba(14, 14, 14, 0.9)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                              Send SOL (Zero-Fee ZK Proof)
+                            </span>
+                            <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#94a3b8' }}>
+                              {solanaVault.txCount} ZK proofs verified
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                            <input
+                              type="text"
+                              value={solZkRecipient}
+                              onChange={(e) => setSolZkRecipient(e.target.value)}
+                              placeholder="Recipient Solana base58 address"
+                              disabled={solanaVault.sendingZk}
+                              style={{
+                                flex: '1 1 210px',
+                                minWidth: 0,
+                                background: 'rgba(0, 0, 0, 0.4)',
+                                border: '1px solid rgba(255, 255, 255, 0.14)',
+                                borderRadius: 11,
+                                padding: '9px 12px',
+                                fontSize: 12,
+                                color: '#f8fafc',
+                                outline: 'none',
+                                fontFamily: 'monospace',
+                              }}
+                            />
+                            <input
+                              type="text"
+                              value={solZkAmount}
+                              onChange={(e) => setSolZkAmount(e.target.value)}
+                              placeholder="0.005"
+                              disabled={solanaVault.sendingZk}
+                              style={{
+                                width: 88,
+                                background: 'rgba(0, 0, 0, 0.4)',
+                                border: '1px solid rgba(255, 255, 255, 0.14)',
+                                borderRadius: 11,
+                                padding: '9px 12px',
+                                fontSize: 12.5,
+                                color: '#f8fafc',
+                                outline: 'none',
+                                fontFamily: 'monospace',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={solanaVault.sendingZk || solanaVault.provisioning || solanaVault.paused}
+                              onClick={() =>
+                                void solanaVault.executeZkWithdraw(
+                                  solZkRecipient,
+                                  Number(solZkAmount || 0)
+                                )
+                              }
+                              style={{
+                                padding: '9px 16px',
+                                borderRadius: 11,
+                                background: '#d42b00',
+                                border: '1px solid #d42b00',
+                                color: '#ffffff',
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                cursor: solanaVault.sendingZk ? 'wait' : 'pointer',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {solanaVault.sendingZk ? 'Proving & Sending…' : 'Send SOL (0 Gas)'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Add Money & Kill-Switch (Solana) */}
+                        <div
+                          style={{
+                            background: 'rgba(14, 14, 14, 0.9)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                            Add Money to Your Solana Balance
+                          </div>
+                          <div style={{ fontSize: 12, color: 'rgba(255, 241, 236, 0.7)', lineHeight: 1.5 }}>
+                            Send SOL, Solana USDC, or any SPL token to your non-custodial Solana ZK Vault:{' '}
+                            <strong style={{ fontFamily: 'monospace' }}>
+                              {solanaVault.treasuryPda
+                                ? `${solanaVault.treasuryPda.slice(0, 8)}…${solanaVault.treasuryPda.slice(-6)}`
+                                : 'Activating…'}
+                            </strong>
+                          </div>
+                          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                            {solanaVault.treasuryPda && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(solanaVault.treasuryPda!);
+                                  setCopiedReceiptField(solanaVault.treasuryPda!);
+                                  setTimeout(() => setCopiedReceiptField(''), 1500);
+                                }}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 200,
+                                  background: '#d42b00',
+                                  border: '1px solid #d42b00',
+                                  color: '#ffffff',
+                                  borderRadius: 11,
+                                  padding: '10px 14px',
+                                  fontWeight: 700,
+                                  fontSize: 12.5,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {copiedReceiptField === solanaVault.treasuryPda
+                                  ? '✓ Copied Solana Address'
+                                  : 'Copy Solana Deposit Address'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={solanaVault.updatingPolicy || solanaVault.provisioning}
+                              onClick={() => void solanaVault.updateSolPolicy({ paused: !solanaVault.paused })}
+                              style={{
+                                background: solanaVault.paused
+                                  ? 'rgba(16, 185, 129, 0.16)'
+                                  : 'rgba(239, 68, 68, 0.14)',
+                                border: solanaVault.paused
+                                  ? '1px solid rgba(52, 211, 153, 0.4)'
+                                  : '1px solid rgba(248, 113, 113, 0.4)',
+                                color: solanaVault.paused ? '#6ee7b7' : '#fca5a5',
+                                borderRadius: 11,
+                                padding: '10px 14px',
+                                fontWeight: 700,
+                                fontSize: 12,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {solanaVault.paused ? 'Resume SOL Vault' : 'Pause SOL Vault'}
+                            </button>
+                            {solanaVault.explorerTreasuryUrl && (
+                              <a
+                                href={solanaVault.explorerTreasuryUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ fontSize: 12, color: '#ff8d69', fontWeight: 600, textDecoration: 'underline' }}
+                              >
+                                Solana Explorer
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                    {/* All Sui Vault Balances */}
                     <div
                       style={{
                         background: 'rgba(14, 14, 14, 0.9)',
@@ -14691,7 +15326,8 @@ export default function TransactStudio({
                           })();
                           const k = normalizeCoinTypeKey(bal.coinType);
                           const isRowSui = k === normalizeCoinTypeKey(PROFILE_SUI_COIN_TYPE);
-                          const isRowSelected = k === normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
+                          const isRowSelected =
+                            k === normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
                           const rowCoinPolicy = isRowSui ? null : coinPolicyByKey.get(k);
                           const rowCapText = isRowSui
                             ? `Limit: ${formatBudgetCoinNum(Number(activePolicyInfo?.budgetCapSui ?? 0.5))} SUI`
@@ -14786,7 +15422,7 @@ export default function TransactStudio({
                       </div>
                     </div>
 
-                    {/* Spending Budget Calibration (Passkey Signed) */}
+                    {/* Sui Spending Budget Calibration (Passkey Signed) */}
                     <div
                       style={{
                         background: 'rgba(14, 14, 14, 0.9)',
@@ -15392,6 +16028,8 @@ export default function TransactStudio({
                           </button>
                         </div>
                       </div>
+                    )}
+                      </>
                     )}
                   </>
                 )}
@@ -17475,7 +18113,7 @@ export default function TransactStudio({
                 }}
               />
               <span style={{ fontSize: 14, fontWeight: 700, letterSpacing: '-0.01em' }}>
-                Sui Market, NFT & Curve Terminal
+                Multi-Rail Market, Solana Guard & NFT Terminal
               </span>
             </div>
             <button
@@ -17491,6 +18129,7 @@ export default function TransactStudio({
             {(
               [
                 ['tokens', '📈 Tokens & DEX'],
+                ['solana', '⚡ Solana · CG'],
                 ['nfts', '🖼️ Sui NFTs'],
                 ['curves', '◈ Curves'],
               ] as const
@@ -17526,6 +18165,17 @@ export default function TransactStudio({
           {marketDrawerView === 'tokens' ? (
             <SuiMarketIntelTerminal
               mode="tokens"
+              onAskCopilot={(prompt) => {
+                setActiveDrawer('none');
+                void sendVoiceOrChatPrompt(prompt);
+              }}
+            />
+          ) : marketDrawerView === 'solana' ? (
+            <SolanaRailPanel
+              mode="terminal"
+              isMobile={isMobile}
+              userKey={workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || 'default'}
+              passkeyCredentialId={authSession.passkeyCredentialId || null}
               onAskCopilot={(prompt) => {
                 setActiveDrawer('none');
                 void sendVoiceOrChatPrompt(prompt);

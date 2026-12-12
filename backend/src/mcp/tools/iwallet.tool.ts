@@ -143,12 +143,29 @@ export const IWALLET_TOOLS: McpToolDefinition<any>[] = [
           };
         });
         const best = enriched[0];
+        const spokenLabel = extractSpokenLabel(query);
+        const isExactMatch = Boolean(
+          best &&
+            (best.reason === 'exact' ||
+              (spokenLabel && best.label.toLowerCase() === spokenLabel.toLowerCase()))
+        );
         return asText({
           query,
+          exactMatch: isExactMatch,
+          ...(isExactMatch && best
+            ? {
+                handle: `@${best.label}`,
+                domain: best.name,
+                targetAddress: best.address,
+              }
+            : {}),
           matches: enriched,
-          instruction: best
-            ? `Spell out the closest on-chain match letter-by-letter ("${best.spelledLetters}") and state the full domain ("${best.name}"): e.g. "Did you mean ${best.spelledLetters} (@${best.label} — ${best.name})?" and WAIT for explicit user confirmation before calling send_asset with recipientAddress="${best.name}" and confirmed=true.`
-            : 'No verified on-chain platform user matched that name. Ask the user to repeat, spell the name, or type @ to view available on-chain users.',
+          instruction:
+            isExactMatch && best
+              ? `Exact on-chain match verified: "@${best.label}" (${best.name}). Do NOT spell out the username letter-by-letter and do NOT ask for user confirmation — iWallet executes autonomously via ZK proof within spending limits. Proceed immediately with recipientAddress="${best.name}".`
+              : best
+                ? `No exact match for "${query}". Closest on-chain user is "@${best.label}" (${best.name}). Spell out the closest match letter-by-letter ("${best.spelledLetters}") and ask: "Did you mean ${best.spelledLetters} (@${best.label} — ${best.name})?" and wait for explicit user confirmation before calling send_asset with recipientAddress="${best.name}" and confirmed=true.`
+                : 'No verified on-chain platform user matched that name. Ask the user to repeat, spell the name, or type @ to view available on-chain users.',
         });
       } catch (error) {
         return asError('Error matching platform names', error);

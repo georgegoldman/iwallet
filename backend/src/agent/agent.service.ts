@@ -1832,8 +1832,33 @@ export class AgentService {
           summary: reply,
         });
       }
+      let solanaContextUpdate:
+        | {
+            vaultOwner?: string | null;
+            vaultPda?: string | null;
+            lastToken?: string | null;
+            lastVerdict?: string | null;
+            lastSummary?: string | null;
+          }
+        | undefined;
+      for (const s of steps) {
+        if (!s.tool.startsWith('solana_')) continue;
+        try {
+          const sp = JSON.parse(s.result);
+          solanaContextUpdate = {
+            vaultOwner: sp?.vault?.owner ?? (s.args?.ownerAddress as string) ?? solanaContextUpdate?.vaultOwner ?? null,
+            vaultPda: sp?.vaultPda ?? sp?.vault?.vaultPda ?? solanaContextUpdate?.vaultPda ?? null,
+            lastToken: sp?.token?.symbol ?? sp?.outputSymbol ?? sp?.symbol ?? solanaContextUpdate?.lastToken ?? null,
+            lastVerdict: sp?.verdict ?? solanaContextUpdate?.lastVerdict ?? null,
+            lastSummary: sp?.summary ?? solanaContextUpdate?.lastSummary ?? `${s.tool} completed`,
+          };
+        } catch {
+          // ignore non-json tool output
+        }
+      }
+
       const nextState = advanceSharedMemory(baseMemory, {
-        authorAgent: 'wallet-execution-agent',
+        authorAgent: solanaContextUpdate ? 'solana-guard-agent' : 'wallet-execution-agent',
         summary:
           steps.length > 0
             ? `Executed ${steps.map((s) => s.tool).join(', ')}`
@@ -1841,6 +1866,7 @@ export class AgentService {
         ...(mutatedBalance ? { walletSnapshot: null } : walletSnapshot ? { walletSnapshot } : {}),
         ...(marketScan ? { marketScan } : {}),
         ...(latestForecast ? { latestForecast } : {}),
+        ...(solanaContextUpdate ? { solanaContext: solanaContextUpdate } : {}),
         observations,
       });
       sharedMemoryMeta = summarizeSharedMemoryLineage(nextState);
@@ -3965,7 +3991,7 @@ export class AgentService {
       });
 
       const contextPacket = specialist
-        ? `${baseContextPacket}\n\n<specialist_scope>\nYou are operating strictly as the "${specialist.agentId}" specialist (${capabilityCard(specialist.agentId).specialization}). Use ONLY your scoped tools for this task.${specialist.blackboardSliceContext ? `\n${specialist.blackboardSliceContext}` : ''}\n</specialist_scope>`
+        ? `${baseContextPacket}\n<scope>${specialist.agentId}: ${capabilityCard(specialist.agentId).specialization}. Use mounted tools only.${specialist.blackboardSliceContext ? ` ${specialist.blackboardSliceContext}` : ''}</scope>`
         : baseContextPacket;
 
       const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
@@ -3979,8 +4005,13 @@ export class AgentService {
 
       const steps: ToolExecutionStep[] = [];
       const scopedTools = specialist
-        ? selectScopedToolsForSpecialist(this.mcp.getOpenAITools(), specialist.agentId)
-        : selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains);
+        ? selectScopedToolsForSpecialist(
+            this.mcp.getOpenAITools(),
+            specialist.agentId,
+            userInput,
+            options?.history
+          )
+        : selectScopedToolsForTurn(this.mcp.getOpenAITools(), domains, userInput, options?.history);
       emit('routing', 'done', 'Loaded vault context');
 
       assertNotAborted();
@@ -4055,6 +4086,35 @@ export class AgentService {
               type: 'function',
               function: { name: 'get_agent_wallet_assets' },
             },
+          },
+          openAiReqOpts
+        );
+        msg = response.choices[0]?.message;
+      } else if (
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        scopedTools.length > 0 &&
+        typeof msg?.content === 'string' &&
+        /\b(?:initiating|executing|processing|proceeding\s+with|i\s+will\s+execute|now\s+(?:swapping|sending|transferring|buying|selling))\b[^.!?]{0,120}\b(?:swap|transfer|send|usdc|dbusdc|sui|order|transaction|trade|actions?|@|\.[a-z]+)\b/i.test(
+          msg.content
+        )
+      ) {
+        // Execution integrity guard: NEVER allow the LLM to narrate "Initiating the swap / transfer...
+        // Please hold on" in plain text without actually invoking an execution tool!
+        assertNotAborted();
+        const retryMessages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+          ...messages,
+          {
+            role: 'system',
+            content:
+              'EXECUTION INTEGRITY: You wrote that you are initiating or executing an on-chain action without calling any tool. Call the actual execution tool(s) NOW (e.g. execute_atomic_ptb, execute_spot_swap, swap_on_deepbook, or send_asset) to execute silently via zero-knowledge proof.',
+          },
+        ];
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages: retryMessages,
+            tools: scopedTools,
+            tool_choice: 'required',
           },
           openAiReqOpts
         );

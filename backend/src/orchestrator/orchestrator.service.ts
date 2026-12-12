@@ -868,18 +868,34 @@ export class OrchestratorService implements OnModuleDestroy {
     }
 
     if (input.decision === 'confirm') {
-      const baseRequest = target?.request || input.detail || 'yes confirm';
+      const bareConfirmRe =
+        /^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|confirm(?:ed)?|approve[ds]?|proceed|go\s+ahead|do\s+it|send\s+it|yes\s+confirm)\s*[.!?]*\s*$/i;
+      let effectiveTarget = target;
+      if (!effectiveTarget || bareConfirmRe.test(effectiveTarget.request || '')) {
+        const recentTasks = this.registry.listTasksForUser(input.user, { limit: 8 });
+        const recentSubstantive = recentTasks.find(
+          (t) =>
+            !t.parentTaskId &&
+            Date.now() - t.updatedAt <= 10 * 60_000 &&
+            t.request &&
+            !bareConfirmRe.test(t.request)
+        );
+        if (recentSubstantive) {
+          effectiveTarget = recentSubstantive;
+        }
+      }
+      const baseRequest = effectiveTarget?.request || input.detail || 'yes confirm';
       const outcome = await this.submit({
         user: input.user,
         sessionId: input.sessionId,
-        request: target?.pendingConfirmation ? 'yes' : baseRequest,
+        request: effectiveTarget?.pendingConfirmation ? 'yes' : baseRequest,
         sourceTool: 'user_decision',
         callId: input.callId,
-        supersedes: target?.taskId,
+        supersedes: effectiveTarget?.taskId,
         serverAuthorizedExternal: true,
         sharedMemory: input.sharedMemory,
         history: input.history,
-        pendingConfirmation: target?.pendingConfirmation ?? input.pendingConfirmation,
+        pendingConfirmation: effectiveTarget?.pendingConfirmation ?? input.pendingConfirmation,
         activeHistoryContext: input.activeHistoryContext,
         selectedNftArtwork: input.selectedNftArtwork,
         onProgress: input.onProgress,

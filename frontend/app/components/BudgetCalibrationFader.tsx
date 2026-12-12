@@ -17,6 +17,7 @@ interface BudgetCalibrationFaderProps {
   amountSpentSui: number;
   remainingSui: number;
   vaultSuiBalance: number;
+  allowDecrease?: boolean;
   isExpired?: boolean;
   disabled?: boolean;
   onChange: (nextVal: number) => void;
@@ -39,6 +40,7 @@ export default function BudgetCalibrationFader({
   amountSpentSui,
   remainingSui,
   vaultSuiBalance,
+  allowDecrease = false,
   isExpired = false,
   disabled = false,
   onChange,
@@ -48,6 +50,7 @@ export default function BudgetCalibrationFader({
 
   const sym = (unitLabel || 'SUI').trim().toUpperCase();
   const isSui = sym === 'SUI';
+  const isSol = sym === 'SOL';
 
   const scale = useMemo(
     () =>
@@ -56,8 +59,9 @@ export default function BudgetCalibrationFader({
         currentCap: currentCapSui,
         hasDedicatedPolicy,
         vaultBalance: vaultSuiBalance,
+        allowDecrease,
       }),
-    [sym, currentCapSui, hasDedicatedPolicy, vaultSuiBalance]
+    [sym, currentCapSui, hasDedicatedPolicy, vaultSuiBalance, allowDecrease]
   );
 
   const safeValue = useMemo(
@@ -92,8 +96,15 @@ export default function BudgetCalibrationFader({
     [disabled, onChange, scale.floorSui, scale.ticks]
   );
 
-  const stepAmount =
-    safeValue >= 10000
+  const stepAmount = isSol
+    ? safeValue >= 5
+      ? 0.5
+      : safeValue >= 1
+      ? 0.1
+      : safeValue >= 0.1
+      ? 0.05
+      : 0.01
+    : safeValue >= 10000
       ? 500
       : safeValue >= 1000
       ? 50
@@ -105,7 +116,7 @@ export default function BudgetCalibrationFader({
       ? 0.5
       : 0.25;
   const deltaAboveCap = hasDedicatedPolicy ? Math.max(0, safeValue - currentCapSui) : safeValue;
-  const maxEditableLimit = isSui ? 100_000 : Math.max(10_000_000, scale.maxSui);
+  const maxEditableLimit = isSui ? 100_000 : isSol ? 10_000 : Math.max(10_000_000, scale.maxSui);
 
   const handleNudge = (delta: number) => {
     if (disabled) return;
@@ -118,6 +129,22 @@ export default function BudgetCalibrationFader({
   };
 
   const quickPresets = useMemo(() => {
+    if (isSol) {
+      const solCandidates = [
+        0.02,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1,
+        ...(vaultSuiBalance > scale.floorSui
+          ? [Number(Math.min(scale.maxSui, vaultSuiBalance).toFixed(2))]
+          : []),
+      ];
+      return Array.from(new Set(solCandidates))
+        .filter((v) => v >= scale.floorSui && v <= scale.maxSui)
+        .slice(0, 5);
+    }
     const isNonSui = !isSui;
     const deltas = isNonSui
       ? currentCapSui >= 1000
@@ -144,6 +171,7 @@ export default function BudgetCalibrationFader({
     );
   }, [
     isSui,
+    isSol,
     currentCapSui,
     hasDedicatedPolicy,
     scale.floorSui,

@@ -67,8 +67,12 @@ const norm = (t: unknown): string =>
     .replace(/[^a-z0-9.]+/g, ' ')
     .trim();
 
-const hasBalanceTool = (m: LiveChatMessage): boolean =>
-  Array.isArray(m.steps) && m.steps.some((s) => BALANCE_TOOLS.has(String(s?.tool || '')));
+const hasAuthoritativeTool = (m: LiveChatMessage): boolean =>
+  Array.isArray(m.steps) &&
+  m.steps.some((s) => {
+    const tool = String(s?.tool || '');
+    return BALANCE_TOOLS.has(tool) || tool.startsWith('solana_');
+  });
 
 function defaultMakeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -169,10 +173,10 @@ export function applyFinalOutputTranscript<T extends LiveChatMessage>(
     const sameTurnBubble =
       hasStableId(last) && nowMs - (last.createdAtMs ?? nowMs) <= SAME_TURN_USER_LOOKBACK_MS;
 
-    // Authoritative live-chain balance replies and interactive A2UI/Studio display captions
-    // stay exactly as the execution engine produced them (identical to text mode).
+    // Authoritative live-chain balance / Solana CoinGecko replies and interactive A2UI/Studio
+    // display captions stay verbatim as the execution engine produced them (identical to text mode).
     if (
-      (hasBalanceTool(last) || (hasInteractiveUi && Boolean(last.text?.trim()))) &&
+      (hasAuthoritativeTool(last) || (hasInteractiveUi && Boolean(last.text?.trim()))) &&
       (last.fromLiveTool || sameTurnBubble)
     ) {
       const updated = [...prev];

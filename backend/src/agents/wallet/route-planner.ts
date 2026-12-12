@@ -364,6 +364,89 @@ export class WalletRoutePlanner {
     });
   }
 
+  /**
+   * Estimates the required `fromAsset` input amount to receive approximately `targetOutput` of
+   * `toAsset` (e.g. "buy 1 SUI" using USDC). Probes reverse quote (`toAsset -> fromAsset`) first
+   * and falls back to 1-unit forward quote inversion, applying a 1% slippage cushion.
+   */
+  async estimateInputForTargetOutput(
+    params: {
+      fromAsset: string;
+      toAsset: string;
+      targetOutput: number;
+      preferredVenue?: AgentId;
+      slippageBps?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<number | null> {
+    if (!Number.isFinite(params.targetOutput) || params.targetOutput <= 0) return null;
+    const round6 = (v: number) => Math.max(0.000001, Math.round(v * 1_000_000) / 1_000_000);
+    const eligible = this.venues.filter(
+      (v) =>
+        (!params.preferredVenue || v.id === params.preferredVenue) &&
+        typeof v.quote === 'function' &&
+        !this.health.isCircuitOpen(v.id)
+    );
+
+    // 1. Reverse quote: how much `fromAsset` equals `targetOutput` of `toAsset`
+    const reverseMatches = eligible.filter((v) =>
+      v.supports({ from: params.toAsset, to: params.fromAsset })
+    );
+    if (reverseMatches.length > 0) {
+      const revQuotes = await Promise.all(
+        reverseMatches.map((v) =>
+          withTimeout(
+            v.quote!({
+              fromAsset: params.toAsset,
+              toAsset: params.fromAsset,
+              amount: params.targetOutput,
+              slippageBps: params.slippageBps,
+              preferredVenue: params.preferredVenue,
+            }),
+            this.quoteTimeoutMs,
+            signal
+          ).catch(() => null)
+        )
+      );
+      const validRev = revQuotes
+        .filter((q): q is VenueQuote => Boolean(q && Number.isFinite(q.outAmount) && q.outAmount > 0))
+        .sort((a, b) => b.outAmount - a.outAmount);
+      if (validRev[0]) {
+        return round6(validRev[0].outAmount * 1.01);
+      }
+    }
+
+    // 2. Forward 1-unit inversion: 1 `fromAsset` -> X `toAsset` => need `targetOutput / X`
+    const forwardMatches = eligible.filter((v) =>
+      v.supports({ from: params.fromAsset, to: params.toAsset })
+    );
+    if (forwardMatches.length > 0) {
+      const fwdQuotes = await Promise.all(
+        forwardMatches.map((v) =>
+          withTimeout(
+            v.quote!({
+              fromAsset: params.fromAsset,
+              toAsset: params.toAsset,
+              amount: 1,
+              slippageBps: params.slippageBps,
+              preferredVenue: params.preferredVenue,
+            }),
+            this.quoteTimeoutMs,
+            signal
+          ).catch(() => null)
+        )
+      );
+      const validFwd = fwdQuotes
+        .filter((q): q is VenueQuote => Boolean(q && Number.isFinite(q.outAmount) && q.outAmount > 0))
+        .sort((a, b) => b.outAmount - a.outAmount);
+      if (validFwd[0]) {
+        return round6((params.targetOutput / validFwd[0].outAmount) * 1.01);
+      }
+    }
+
+    return null;
+  }
+
   async planAndExecute(
     req: SwapRequest,
     signal?: AbortSignal,

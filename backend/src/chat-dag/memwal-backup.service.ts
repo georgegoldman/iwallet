@@ -39,7 +39,7 @@ import {
 } from './memwal-backup.types.js';
 import { MemWalChatSyncService } from './memwal-chat-sync.service.js';
 
-const SCHEDULER_INTERVAL_MS = 5 * 60 * 1000; // Check every 5 minutes for due Daily/Weekly/Monthly backups
+const SCHEDULER_INTERVAL_MS = 30 * 60 * 1000; // Check every 30 minutes for due Daily/Weekly/Monthly backups
 const LOW_RESERVE_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000; // Re-check in 6h if user reserve needs top-up
 const MAX_HISTORY_ITEMS = 20;
 
@@ -123,7 +123,7 @@ export class MemWalBackupService implements OnModuleInit, OnModuleDestroy {
       this.schedulerTimer.unref();
     }
     console.log(
-      '[MemWalBackup] ✅ Automated Daily/Weekly/Monthly MemWal Cloud Backup scheduler online (sweep every 5m)'
+      '[MemWalBackup] ✅ Automated Daily/Weekly/Monthly MemWal Cloud Backup scheduler online (sweep every 30m)'
     );
   }
 
@@ -836,7 +836,7 @@ export class MemWalBackupService implements OnModuleInit, OnModuleDestroy {
     } else {
       const { data, error } = await sb
         .from('user_records')
-        .select('*')
+        .select('user_address, gmail_email, iwallet_identity_id, iwallet_agent_name, preferences_json')
         .ilike('preferences_json', '%"memwalBackup"%')
         .limit(200);
       if (error || !Array.isArray(data)) {

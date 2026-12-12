@@ -201,6 +201,7 @@ export class AutopilotService implements OnModuleInit, OnModuleDestroy {
   private readonly lastWatchlistBySession = new Map<string, WatchlistAssetEvaluation[]>();
   private fastTimer: NodeJS.Timeout | null = null;
   private slowTimer: NodeJS.Timeout | null = null;
+  private fastIdleBackoffUntilMs = 0;
 
   constructor() {
     this.deps = {};
@@ -215,6 +216,7 @@ export class AutopilotService implements OnModuleInit, OnModuleDestroy {
     (svc as any).lastWatchlistBySession = new Map();
     (svc as any).fastTimer = null;
     (svc as any).slowTimer = null;
+    (svc as any).fastIdleBackoffUntilMs = 0;
     return svc;
   }
 
@@ -312,7 +314,15 @@ export class AutopilotService implements OnModuleInit, OnModuleDestroy {
   }
 
   async tickAllActiveSessionsFast(): Promise<void> {
+    if (this.fastIdleBackoffUntilMs > this.nowMs()) {
+      return;
+    }
     const sessions = await this.store.listActiveSessions();
+    if (sessions.length === 0) {
+      this.fastIdleBackoffUntilMs = this.nowMs() + SLOW_CIO_INTERVAL_MS;
+      return;
+    }
+    this.fastIdleBackoffUntilMs = 0;
     for (const session of sessions) {
       if (Date.parse(session.expires_at) <= this.nowMs()) continue;
       await this.withSessionLock(session.id, async () => {
@@ -483,6 +493,7 @@ export class AutopilotService implements OnModuleInit, OnModuleDestroy {
     user: AuthUser,
     input: StartAutopilotSessionInput
   ): Promise<AutopilotCockpitSnapshot> {
+    this.fastIdleBackoffUntilMs = 0;
     const amountUsd = Number(input.amountUsd);
     if (!Number.isFinite(amountUsd) || amountUsd < 10 || amountUsd > 1_000_000) {
       throw new Error('Stake amount must be between $10 and $1,000,000 USD.');

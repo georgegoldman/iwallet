@@ -41,6 +41,7 @@ import {
   isDirectWalletBalanceQuery,
   isPlatformBuyDiscoveryQuery,
   isPureLiveBalanceFastPathEligible,
+  isStandaloneSolanaBase58Address,
   parseBrowseNftMarketplaceFastPath,
   parseOpenNftArtStudioFastPath,
   parsePureDeepBookReadFastPath,
@@ -88,6 +89,7 @@ import {
   OrchestratorService,
   type OrchestratorPushNotification,
 } from '../orchestrator/orchestrator.service.js';
+import { runWithServerConfirmedTransfer } from '../mcp/tools/transfer-coin.tool.js';
 import type { UserDecisionKind } from '../orchestrator/types.js';
 
 export { getConfiguredGeminiApiKey, inspectGeminiEnvVars, stripPrematureCompletionClaims };
@@ -239,13 +241,18 @@ export function buildLiveVoiceStatusPayload(params: {
 
 /**
  * Strips non-Latin script ASR hallucinations (Arabic, Cyrillic, Devanagari, CJK, Hangul, etc.)
+ * and ASR non-speech markers (`<noise>`, `<silence>`, `[inaudible]`, etc.)
  * while preserving natural inter-word spacing on English transcript chunks.
  */
 export function sanitizeEnglishTranscript(raw: string): string {
   if (!raw) return '';
   const hadLeadingSpace = /^\s/.test(raw);
   const hadTrailingSpace = /\s$/.test(raw);
-  const cleaned = raw.replace(
+  const withoutNoiseMarkers = raw.replace(
+    /[<\[]\s*(?:noise|silence|laughter|laugh|music|cough|applause|inaudible|unintelligible|sigh|snort|breath|breathing|background[_\s-]*noise|crosstalk)\s*[>\]]/gi,
+    ' '
+  );
+  const cleaned = withoutNoiseMarkers.replace(
     /[^\u0009\u000A\u000D\u0020-\u007E\u00A0-\u024F\u2013-\u2026€£¥₦✓↗↙•]/g,
     ''
   );
@@ -342,7 +349,52 @@ const STALLED_PROCESSING_PROMISE_RE =
   /\b(?:please\s+be\s+patient(?:\s+as\s+i\s+process(?:\s+the\s+data)?)?|processing\s+(?:the|your)\s+(?:data|request)|one\s+moment(?:\s+please)?|hold\s+on(?:\s+a\s+moment)?|give\s+me\s+a\s+(?:second|moment)|let\s+me\s+(?:try\s+)?(?:look\s+into|check|analyze|process|pull\s+up|bring\s+up|open(?:ing)?|reopen(?:ing)?|launch(?:ing)?|show(?:ing)?|display(?:ing)?|call(?:ing)?)|i(?:'ll|\s+will)\s+(?:try\s+(?:to\s+)?)?(?:check|analyze|look|process|gather|open|reopen|show|display|launch|pull\s+up|bring\s+up|call)|working\s+on\s+(?:that|it|your\s+request))\b/i;
 
 const STALLED_UI_OPEN_PROMISE_RE =
-  /\b(?:i(?:'m|\s+am)\s+(?:now\s+)?(?:opening|reopening|calling|launching|showing|displaying|pulling\s+up|bringing\s+up|loading)\b[^.?!]{0,110}\b(?:nft|collection|chooser|studio|marketplace|launchpad|picker|screen|card|display|panel|interface|browser|chart|history|it)\b|(?:opening|reopening|calling|launching|pulling\s+up)\s+(?:the\s+|your\s+)?(?:interactive\s+)?(?:nft|collection\s+chooser|mint(?:ing)?\s+studio|art\s+studio|marketplace|launchpad|picture\s+picker|browser)\b)/i;
+  /\b(?:i(?:'m|\s+am)\s+(?:now\s+)?(?:opening|reopening|calling|launching|showing|displaying|pulling\s+up|bringing\s+up|loading)\b[^.?!]{0,110}\b(?:nft|collection|chooser|studio|marketplace|launchpad|picker|screen|card|display|panel|interface|browser|chart|history|it)\b|(?:opening|reopening|calling|launching|pulling\s+up)\s+(?:the\s+|your\s+)?(?:interactive\s+)?(?:nft|collection\s+chooser|mint(?:ing)?\s+studio|art\s+studio|marketplace|launchpad|picture\s+picker|browser)\b|i(?:'m|\s+am)\s+(?:now\s+)?(?:checking|performing|setting\s+up|auditing|scanning|scouting|running|executing|preparing)\b[^.?!]{0,110}\b(?:price|swap|quote|trade|token|sol|solana|jup|bonk|wif|sui|pool|vault|treasury|audit|guard)\b|(?:have\s+been|has\s+been|are\s+now|is\s+now)\s+(?:presented|shown|displayed|ready)\s+on\s+(?:your\s+)?(?:screen|ui)\b|please\s+confirm\s+on\s+the\s+(?:ui|screen)\b)/i;
+
+/**
+ * Repairs Gemini Live ASR sub-word space fragmentation in finance/Solana utterances
+ * (e.g. "Che ck pri ce for swa pping one sou l to J P with 8 bad quote." ->
+ *  "check price for swapping 1 SOL to JUP with 8% bad quote.") so voice and text
+ * route identically through `classifyTurnDomains` and `solana-coingecko` MCP tools.
+ */
+export function normalizeVoiceAsrTranscript(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  let out = s
+    .replace(/\bche\s+ck\b/gi, 'check')
+    .replace(/\bpri\s+ce\b/gi, 'price')
+    .replace(/\bdu\s+e\b/gi, 'due')
+    .replace(/\bdi\s*lige\s*nce\b/gi, 'diligence')
+    .replace(/\bme\s+mo\b/gi, 'memo')
+    .replace(/\bli\s+quid\s*ity\b/gi, 'liquidity')
+    .replace(/\bho\s+lder\b/gi, 'holder')
+    .replace(/\bse\s+curity\b/gi, 'security')
+    .replace(/\bcompa\s*rab\s*les\b/gi, 'comparables')
+    .replace(/\bswa\s+pp?ing\b/gi, 'swapping')
+    .replace(/\bswa\s+p\b/gi, 'swap')
+    .replace(/\bqu\s+ote\b/gi, 'quote')
+    .replace(/\bau\s+dit\b/gi, 'audit')
+    .replace(/\bcoin\s+gecko\b/gi, 'CoinGecko')
+    .replace(/\bmega\s+filter\b/gi, 'megafilter')
+    .replace(/\bsol\s+ana\b/gi, 'Solana')
+    .replace(/\b(?:sle\s*eve|su\s+i|s\s+u\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
+    .replace(/\b(?:one)\s+(?=sou\s*l\b|sol\b|sui\b|usdc\b|jup\b)/gi, '1 ')
+    .replace(/\b(?:two)\s+(?=sou\s*l\b|sol\b|sui\b|usdc\b|jup\b)/gi, '2 ')
+    .replace(/\bsou\s+l\b/gi, 'SOL')
+    .replace(/\bso\s+l\b/gi, 'SOL')
+    .replace(/\bju\s+p\b/gi, 'JUP')
+    .replace(/\bbo\s+nk\b/gi, 'BONK')
+    .replace(/\bwi\s+f\b/gi, 'WIF');
+
+  // Normalize "J P" / "juice" -> "JUP" and "soul" -> "SOL" only in swap/price/Solana/quote/audit context
+  if (/\b(?:sol|solana|swap|swapping|price|quote|audit|coingecko|rug|pool|jup|bonk|wif|devnet|vault|due\s*diligence|memo)\b/i.test(out)) {
+    out = out.replace(/\bsoul\b/gi, 'SOL');
+    out = out.replace(/\bj\s+p\b/gi, 'JUP');
+    out = out.replace(/\bju\s*ice\b/gi, 'JUP');
+    out = out.replace(/\b(\d+(?:\.\d+)?)\s+(?=bad\s+quote\b)/gi, '$1% ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
 
 /**
  * Detects spoken filler/processing-promise OR hallucinated UI-opening replies where Gemini Live
@@ -368,7 +420,7 @@ export function resolveStalledRecoveryPrompt(
   recentHistory: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
   selectedNftArtwork?: SelectedNftArtworkPayload | null
 ): string {
-  const cleanUser = String(userText || '').trim();
+  const cleanUser = normalizeVoiceAsrTranscript(userText);
   const cleanAgent = String(agentText || '').trim();
   if (
     cleanUser &&
@@ -379,21 +431,30 @@ export function resolveStalledRecoveryPrompt(
     return cleanUser;
   }
 
-  // Look back across the last few user turns for the most recent actionable NFT / marketplace / UI prompt
+  // Look back across the last few user turns for the most recent actionable NFT / marketplace / Solana prompt
   for (let i = recentHistory.length - 1; i >= Math.max(0, recentHistory.length - 10); i -= 1) {
     const entry = recentHistory[i];
     if (!entry || entry.role !== 'user') continue;
-    const candidate = String(entry.content || '').trim();
+    const candidate = normalizeVoiceAsrTranscript(entry.content);
     if (!candidate) continue;
     if (
       parseBrowseNftMarketplaceFastPath(candidate) ||
       parseOpenNftArtStudioFastPath(candidate, selectedNftArtwork) ||
-      isPlatformBuyDiscoveryQuery(candidate)
+      isPlatformBuyDiscoveryQuery(candidate) ||
+      EXPLICIT_LIVE_ACTION_REQUEST_RE.test(candidate)
     ) {
       return candidate;
     }
   }
 
+  const agentSwapMatch = cleanAgent.match(
+    /\b(?:swap(?:ping)?|quote|price(?:\s+sanity)?)\b[^.?!]{0,45}\b(\d+(?:\.\d+)?)\s+(sol|jup|bonk|wif|usdc|ray|orca|jto)\s+(?:to|for|into)\s+(sol|jup|bonk|wif|usdc|ray|orca|jto)\b/i
+  );
+  if (agentSwapMatch) {
+    const pctMatch = cleanAgent.match(/\b(\d+(?:\.\d+)?)\s*%\s*(?:bad\s+quote|slippage|deviation)?/i);
+    const badQuoteSuffix = pctMatch ? ` with ${pctMatch[1]}% bad quote` : '';
+    return `Check price sanity for swapping ${agentSwapMatch[1]} ${agentSwapMatch[2]!.toUpperCase()} to ${agentSwapMatch[3]!.toUpperCase()}${badQuoteSuffix}`;
+  }
   if (/\b(?:marketplace|for\s+sale|buy|listings?|available\s+collections?)\b/i.test(cleanAgent)) {
     return 'browse NFT marketplace';
   }
@@ -410,15 +471,26 @@ export function resolveStalledRecoveryPrompt(
  */
 export function isUnverifiedBalanceVoiceTurn(
   userText?: string | null,
-  _agentText?: string | null
+  agentText?: string | null
 ): boolean {
-  const cleanUser = String(userText || '').trim();
+  const cleanUser = normalizeVoiceAsrTranscript(userText);
   if (!cleanUser) return false;
-  return isDirectWalletBalanceQuery(cleanUser);
+  if (isDirectWalletBalanceQuery(cleanUser)) return true;
+  const cleanAgent = String(agentText || '').trim();
+  if (
+    cleanAgent &&
+    /\bbalances?\b/i.test(cleanUser) &&
+    /\b(?:can'?t|cannot|unable\s+to|couldn'?t)\s+(?:get|fetch|check|retrieve)\b[^.?!]{0,60}\b(?:sui|wallet|vault|live)\s+balance\b/i.test(
+      cleanAgent
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const EXPLICIT_LIVE_ACTION_REQUEST_RE =
-  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address)\b|\b(?:show|render|draw|plot|graph|display|build|open)\b[^.?!]{0,45}\b(?:chart|candlesticks?|candles?|ohlcv?|graph|plot)\b|\b(?:predict|forecast|analy[sz]e|scan)\b[^.?!]{0,45}\b(?:sui|market|deep|wal|usdc|btc|tokens?|\$[a-z]{2,10})\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona)\b)/i;
+  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|solana\s+(?:vault|treasury|pools?|balance))\b|\b(?:show|render|draw|plot|graph|display|build|open)\b[^.?!]{0,45}\b(?:chart|candlesticks?|candles?|ohlcv?|graph|plot)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|jup|bonk|wif|popcat|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|tokens?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44})\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|my\s+(?:solana|sol)\s+(?:balance|vault|limit))\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|jup|bonk|wif|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona)\b)/i;
 
 /**
  * Returns true when `text` matches any zero-LLM deterministic screen/read fast path shared
@@ -447,14 +519,45 @@ export function matchesDeterministicFastPath(
  * Guarantees Gemini Live renders the exact same interactive screen UI and executes the exact
  * same flow as text `/api/chat` without degrading into plain-text Q&A.
  */
+export function resolveStandaloneSolanaAddressFollowup(
+  rawText: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
+): string {
+  const clean = String(rawText || '').trim();
+  if (!isStandaloneSolanaBase58Address(clean)) return clean;
+  const recentUsers = (recentHistory || [])
+    .filter((m) => m.role === 'user' && m.content && !isStandaloneSolanaBase58Address(m.content))
+    .slice(-3)
+    .map((m) => normalizeVoiceAsrTranscript(m.content))
+    .filter(Boolean);
+  const lastIntent = recentUsers[recentUsers.length - 1] || '';
+  if (lastIntent) {
+    if (
+      /\b(?:treasury|squads|runway|wallet\s+audit|audit\s+(?:this\s+|my\s+|solana\s+)?(?:wallet|treasury))\b/i.test(
+        lastIntent
+      )
+    ) {
+      return `Audit Solana treasury ${clean} (${lastIntent})`;
+    }
+    if (/\b(?:zk\s*vault|vault\s+pda|spending\s+limit|daily\s+cap)\b/i.test(lastIntent)) {
+      return `Inspect Solana ZK vault ${clean} (${lastIntent})`;
+    }
+    return `Write a CoinGecko due-diligence memo on Solana token ${clean} fulfilling the user request: ${lastIntent}`;
+  }
+  return `Write a CoinGecko due-diligence memo on Solana token ${clean} with price history, liquidity, holder concentration, security flags, and same-category comparables`;
+}
+
 export function isSkippedActionableLiveVoiceTurn(
   userText?: string | null,
   _agentText?: string | null,
   selectedNftArtwork?: SelectedNftArtworkPayload | null,
   opts?: { hasPendingConfirmation?: boolean }
 ): boolean {
-  const cleanUser = String(userText || '').trim();
+  const cleanUser = normalizeVoiceAsrTranscript(userText);
   if (!cleanUser) return false;
+  if (isStandaloneSolanaBase58Address(cleanUser)) {
+    return true;
+  }
   if (matchesDeterministicFastPath(cleanUser, selectedNftArtwork) || isPlatformBuyDiscoveryQuery(cleanUser)) {
     return true;
   }
@@ -745,7 +848,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'delegate_market_research',
       ...asyncBehavior,
       description:
-        'Live Sui market scans, technical analysis, strategy setups, and probabilistic price forecasts from live observations (asset="AUTO" if unnamed).',
+        'Sui-ONLY market scans, technical analysis, strategy setups, and probabilistic price forecasts (asset="AUTO" if unnamed). NEVER call for Solana, SOL, JUP, BONK, WIF, CoinGecko, or SPL mint addresses; use execute_iwallet_action for Solana.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -1023,8 +1126,8 @@ export class LiveVoiceSessionBridge {
     String(process.env.GEMINI_LIVE_STREAMING_TOOL_UPDATES || '')
       .trim()
       .toLowerCase() !== 'false';
-  private silentToolWatchdogMs = 700;
-  private pacedCheckinIntervalMs = 3500;
+  private silentToolWatchdogMs = 1500;
+  private pacedCheckinIntervalMs = 12000;
   private turnAudioChunksSent = 0;
   private conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private activeHistoryContext: ActiveHistoryContextPayload | null = null;
@@ -1208,7 +1311,7 @@ export class LiveVoiceSessionBridge {
         const scheduleCheckin = () => {
           state.pacedCheckinTimer = setTimeout(() => {
             state.pacedCheckinTimer = null;
-            if (state.finished || this.closed || state.pacedCheckinCount >= 2) return;
+            if (state.finished || this.closed || state.pacedCheckinCount >= 1) return;
             const nowMs = Date.now();
             const enoughGap =
               state.lastNarrationAtMs === 0 ||
@@ -1813,7 +1916,10 @@ export class LiveVoiceSessionBridge {
       ) {
         this.pendingTypedUserText = '';
         this.turnHandledToolCall = true;
-        void this.recoverStalledVoiceTurn(text, { skipEmitUserTranscript: true });
+        const resolvedText = isStandaloneSolanaBase58Address(text)
+          ? resolveStandaloneSolanaAddressFollowup(text, this.conversationHistory)
+          : text;
+        void this.recoverStalledVoiceTurn(resolvedText, { skipEmitUserTranscript: true });
         return;
       }
 
@@ -2104,27 +2210,29 @@ export class LiveVoiceSessionBridge {
                 this.selectedNftArtwork
               )
             : '';
+        const normalizedCleanUser = normalizeVoiceAsrTranscript(cleanUser);
         const unverifiedBalancePrompt =
           !this.turnHandledToolCall &&
           !workerPending &&
-          isUnverifiedBalanceVoiceTurn(cleanUser, cleanAgent)
-            ? cleanUser
+          isUnverifiedBalanceVoiceTurn(normalizedCleanUser, cleanAgent)
+            ? normalizedCleanUser
             : '';
         const skippedActionablePrompt =
           !this.turnHandledToolCall &&
           !workerPending &&
-          isSkippedActionableLiveVoiceTurn(cleanUser, cleanAgent, this.selectedNftArtwork, {
+          isSkippedActionableLiveVoiceTurn(normalizedCleanUser, cleanAgent, this.selectedNftArtwork, {
             hasPendingConfirmation: Boolean(this.pendingConfirmation),
           })
-            ? cleanUser
+            ? normalizedCleanUser
             : '';
         const recoveryPrompt =
           stalledUserPrompt || unverifiedBalancePrompt || skippedActionablePrompt;
 
         if (recoveryPrompt) {
-          const displayUserPrompt = cleanUser || recentUserSpeechPrompt || recoveryPrompt;
+          const displayUserPrompt =
+            normalizedCleanUser || cleanUser || recentUserSpeechPrompt || recoveryPrompt;
           if (cleanUser && !cameFromTypedTurn) {
-            this.emitFinalUserTranscript(cleanUser);
+            this.emitFinalUserTranscript(displayUserPrompt);
           }
           // Clear any interim conversational output transcript before displaying the authoritative UI result
           this.sendToClient({
@@ -2138,7 +2246,7 @@ export class LiveVoiceSessionBridge {
           this.pendingOutputTranscript = '';
           this.turnHandledToolCall = true;
           await this.recoverStalledVoiceTurn(recoveryPrompt, {
-            skipEmitUserTranscript: cameFromTypedTurn,
+            skipEmitUserTranscript: cameFromTypedTurn || Boolean(cleanUser),
             displayUserText: displayUserPrompt,
           });
           return;
@@ -2159,7 +2267,9 @@ export class LiveVoiceSessionBridge {
           this.emitFinalUserTranscript(cleanUser);
         }
         if (cleanAgent) {
-          this.pushHistory('assistant', cleanAgent);
+          if (!workerPending) {
+            this.pushHistory('assistant', cleanAgent);
+          }
           this.sendToClient({
             type: 'output_transcript',
             text: cleanAgent,
@@ -2435,6 +2545,7 @@ export class LiveVoiceSessionBridge {
       !isExplicitCurveAction &&
       Boolean(this.marketResearch) &&
       (domains.has('market_forecast') || domains.has('market_intel')) &&
+      !domains.has('solana_rail') &&
       !domains.has('nft') &&
       !domains.has('transfer') &&
       !domains.has('bulk_transfer') &&
@@ -3091,21 +3202,112 @@ export class LiveVoiceSessionBridge {
                 if (out.selectedHistoryRow !== undefined) {
                   batchSelectedHistoryRow = out.selectedHistoryRow;
                 }
+                this.pushHistory('user', detail || decision);
+                this.pushHistory('assistant', out.reply);
                 this.awaitingClientZkProof = out.responseStatus === 'pending_device_zk';
+                functionResponses.push({
+                  id: fc.id,
+                  name,
+                  ...schedulingField,
+                  response: {
+                    status: decRes.outcome.responseStatus || 'ok',
+                    decision: decRes.decision,
+                    ...(decRes.taskId ? { taskId: decRes.taskId } : {}),
+                    memoryVersion: this.sharedMemory.versionTag,
+                    spokenReply: decRes.spokenReply,
+                    instruction: decRes.instruction,
+                  },
+                });
+              } else if (decRes.outcome?.usedFallbackToLegacy) {
+                const taskRecord = decRes.taskId
+                  ? this.orchestrator.registry.getTask(this.user, decRes.taskId)
+                  : null;
+                const fallbackReq = this.pendingConfirmation
+                  ? 'yes'
+                  : (detail || taskRecord?.request || 'yes confirm').trim();
+                const runFallback = () =>
+                  this.runDelegatedWalletTurn(fallbackReq, decisionOnProgress, batchArtifactId);
+                const turnRes =
+                  decision === 'confirm'
+                    ? await runWithServerConfirmedTransfer(runFallback)
+                    : await runFallback();
+                this.pendingConfirmation = turnRes.pendingConfirmation || null;
+                batchPendingConfirmation = this.pendingConfirmation;
+                emitArtifacts = true;
+                batchUserTexts.push(detail || decision);
+                batchReplies.push(turnRes.reply);
+                if (Array.isArray(turnRes.steps) && turnRes.steps.length) {
+                  batchSteps.push(...turnRes.steps);
+                }
+                if (Array.isArray(turnRes.receipts) && turnRes.receipts.length) {
+                  batchReceipts.push(...turnRes.receipts);
+                }
+                if (Array.isArray(turnRes.charts) && turnRes.charts.length) {
+                  batchCharts.push(...turnRes.charts);
+                }
+                if (turnRes.nftArtStudio) batchNftArtStudio = turnRes.nftArtStudio;
+                if (Array.isArray(turnRes.a2uiSurfaces) && turnRes.a2uiSurfaces.length) {
+                  batchA2uiSurfaces.push(...turnRes.a2uiSurfaces);
+                }
+                if (Array.isArray(turnRes.pendingZkIntents) && turnRes.pendingZkIntents.length) {
+                  batchZkIntents.push(...turnRes.pendingZkIntents);
+                }
+                if (turnRes.policyId) batchPolicyId = turnRes.policyId;
+                if (turnRes.pendingDeposit) batchPendingDeposit = turnRes.pendingDeposit;
+                if (turnRes.pendingOwnerSend) batchPendingOwnerSend = turnRes.pendingOwnerSend;
+                if (turnRes.pendingTrustedRecipient) {
+                  batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
+                }
+                if (turnRes.updatedVoicePersona) {
+                  batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
+                }
+                this.pushHistory('user', fallbackReq);
+                this.pushHistory('assistant', turnRes.reply);
+                const hasPendingZkOnly =
+                  Array.isArray(turnRes.pendingZkIntents) &&
+                  turnRes.pendingZkIntents.length > 0 &&
+                  (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+                const hasPendingPasskeyOnly =
+                  (turnRes.pendingOwnerSend?.mode === 'prepared' ||
+                    Boolean(turnRes.pendingTrustedRecipient)) &&
+                  (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
+                this.awaitingClientZkProof = hasPendingZkOnly;
+                const fallbackSpoken =
+                  sanitizeForSpeech(turnRes.reply) || 'Done. Check your screen for details.';
+                functionResponses.push({
+                  id: fc.id,
+                  name,
+                  ...schedulingField,
+                  response: {
+                    status: hasPendingPasskeyOnly
+                      ? 'pending_passkey_direct_send'
+                      : hasPendingZkOnly
+                        ? 'pending_device_zk'
+                        : 'ok',
+                    decision: decRes.decision,
+                    ...(decRes.taskId ? { taskId: decRes.taskId } : {}),
+                    memoryVersion: this.sharedMemory.versionTag,
+                    spokenReply: fallbackSpoken,
+                    instruction: hasPendingZkOnly
+                      ? 'This request is still in progress and has NOT finished yet. Let the user know warmly in 1 short present-tense sentence without technical jargon, and NEVER claim it is complete yet.'
+                      : 'Deliver spokenReply warmly and concisely in 1-2 short first-person sentences without mentioning any internal agents.',
+                  },
+                });
+              } else {
+                functionResponses.push({
+                  id: fc.id,
+                  name,
+                  ...schedulingField,
+                  response: {
+                    status: 'ok',
+                    decision: decRes.decision,
+                    ...(decRes.taskId ? { taskId: decRes.taskId } : {}),
+                    memoryVersion: this.sharedMemory.versionTag,
+                    spokenReply: decRes.spokenReply,
+                    instruction: decRes.instruction,
+                  },
+                });
               }
-              functionResponses.push({
-                id: fc.id,
-                name,
-                ...schedulingField,
-                response: {
-                  status: decRes.outcome?.responseStatus || 'ok',
-                  decision: decRes.decision,
-                  ...(decRes.taskId ? { taskId: decRes.taskId } : {}),
-                  memoryVersion: this.sharedMemory.versionTag,
-                  spokenReply: decRes.spokenReply,
-                  instruction: decRes.instruction,
-                },
-              });
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
               functionResponses.push({
@@ -3149,18 +3351,39 @@ export class LiveVoiceSessionBridge {
           continue;
         }
 
-        const rawArgsRequest = String(args.request || args.command || args.query || '').trim();
+        const rawArgsRequest = normalizeVoiceAsrTranscript(
+          String(args.request || args.command || args.query || '').trim()
+        );
         const typedPrefix = this.pendingTypedUserText.trim();
         this.pendingTypedUserText = '';
-        const spokenPrefix = typedPrefix || this.flushPendingUserSpeech(rawArgsRequest);
-        // If Gemini Live paraphrased away a deterministic fast-path intent (e.g. user said
-        // "I want to mint an NFT" and Gemini passed "list owned NFT collections"), preserve the
-        // user's exact spoken/typed words so the exact same interactive UI renders as text chat.
-        const preserveExactUtterance =
+        const spokenPrefix =
+          typedPrefix || normalizeVoiceAsrTranscript(this.flushPendingUserSpeech(rawArgsRequest));
+        // Always keep exact typed user text verbatim so Gemini Live can NEVER mangle typed
+        // base58 Solana mints, 0x Sui addresses, or stress-test flags. Also preserve spoken
+        // Solana/CoinGecko cues if Gemini paraphrased them away.
+        const droppedSolanaCue =
           Boolean(spokenPrefix) &&
-          matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
-          !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork);
-        const requestText = preserveExactUtterance ? spokenPrefix : rawArgsRequest || spokenPrefix;
+          (/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana|bonk|jup|wif|popcat|orca|raydium)\b/i.test(
+            spokenPrefix
+          ) ||
+            /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(spokenPrefix)) &&
+          (!/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana)\b/i.test(
+            rawArgsRequest
+          ) ||
+            (/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(spokenPrefix) &&
+              !/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(rawArgsRequest)));
+        const preserveExactUtterance =
+          Boolean(typedPrefix) ||
+          droppedSolanaCue ||
+          (Boolean(spokenPrefix) &&
+            matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
+            !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork));
+        const rawResolvedRequest = preserveExactUtterance
+          ? spokenPrefix
+          : rawArgsRequest || spokenPrefix;
+        const requestText = isStandaloneSolanaBase58Address(rawResolvedRequest)
+          ? resolveStandaloneSolanaAddressFollowup(rawResolvedRequest, this.conversationHistory)
+          : rawResolvedRequest;
 
         if (!requestText) {
           functionResponses.push({
@@ -3177,7 +3400,12 @@ export class LiveVoiceSessionBridge {
           continue;
         }
 
-        const isMarketCall = name === 'delegate_market_research';
+        const requestDomains = classifyTurnDomains(requestText, this.conversationHistory);
+        const isPureSolanaRail = requestDomains.size === 1 && requestDomains.has('solana_rail');
+        // Never allow Gemini Live's Sui-only `delegate_market_research` call to hijack a pure
+        // Solana + CoinGecko turn (e.g. raw SPL mint due-diligence memo or comparables query).
+        const isMarketCall = name === 'delegate_market_research' && !isPureSolanaRail;
+        const effectiveToolArgs = isPureSolanaRail ? { request: requestText } : args;
         const intent = buildWorkerIntentKey(isMarketCall ? 'market' : 'wallet', requestText);
 
         // Invalidate any speculative read snapshot as soon as a non-matching or mutating action runs
@@ -3367,7 +3595,7 @@ export class LiveVoiceSessionBridge {
                 sessionId: this.sessionCtx.sessionId,
                 request: requestText,
                 sourceTool: isMarketCall ? 'delegate_market_research' : 'execute_iwallet_action',
-                toolArgs: args,
+                toolArgs: effectiveToolArgs,
                 artifactId: batchArtifactId,
                 callId: fc.id,
                 sharedMemory: this.sharedMemory,

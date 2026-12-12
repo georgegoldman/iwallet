@@ -96,13 +96,27 @@ function extractEntitiesFromSteps(steps: AgentTurnResult['steps']): ResolvedEnti
     }
     try {
       const parsed = JSON.parse(step.result || '{}');
-      const addr = String(parsed?.targetAddress || parsed?.address || '').trim();
+      let addr = String(parsed?.targetAddress || parsed?.address || '').trim();
+      let domain = parsed?.domain || parsed?.name || parsed?.suinsName || null;
+      let handle = parsed?.handle || null;
+      if (
+        !addr &&
+        step.tool === 'find_platform_names' &&
+        Array.isArray(parsed?.matches) &&
+        parsed.matches.length > 0
+      ) {
+        const top = parsed.matches[0];
+        if (parsed.exactMatch || top?.reason === 'exact') {
+          addr = String(top?.address || '').trim();
+          domain = top?.name || null;
+          handle = top?.handle || (top?.label ? `@${top.label}` : null);
+        }
+      }
       if (addr && /^0x[0-9a-fA-F]{16,64}$/.test(addr)) {
-        const domain = parsed?.domain || parsed?.name || parsed?.suinsName || null;
         found.push({
           key: `recipient:${addr.toLowerCase()}`,
           kind: 'recipient',
-          label: String(domain || parsed?.handle || addr),
+          label: String(domain || handle || addr),
           value: addr.toLowerCase(),
           verified: true,
           source: 'tool_result',
@@ -154,18 +168,60 @@ function normalizePreferredVenueAgentId(raw: unknown): AgentId | undefined {
   return clean as AgentId;
 }
 
-function parseSwapInputs(ctx: SpecialistRunContext): SwapRequest | null {
+interface ParsedSwapIntent extends Omit<SwapRequest, 'amount'> {
+  amount?: number;
+  targetAmount?: number;
+}
+
+function parseSwapInputs(ctx: SpecialistRunContext): ParsedSwapIntent | null {
   const inputs = ctx.task.inputs || {};
-  const fromAsset = String(inputs.fromAsset || inputs.from || '').trim();
-  const toAsset = String(inputs.toAsset || inputs.to || '').trim();
-  const amount = Number(inputs.amount);
-  if (!fromAsset || !toAsset || !Number.isFinite(amount) || amount <= 0) {
+  let fromAsset = String(inputs.fromAsset || inputs.from || '').trim();
+  let toAsset = String(inputs.toAsset || inputs.to || '').trim();
+  const rawAmount = Number(inputs.amount);
+  const rawTarget = Number(inputs.targetAmount ?? inputs.buyAmount ?? inputs.desiredOutput);
+  let amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined;
+  let targetAmount = Number.isFinite(rawTarget) && rawTarget > 0 ? rawTarget : undefined;
+
+  if (!fromAsset || !toAsset || (amount === undefined && targetAmount === undefined)) {
+    const goal = String(ctx.task.goal || '').trim();
+    const swapM = goal.match(
+      /\b(?:swap|convert|exchange)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})\s+(?:to|into|for)\s+\$?([a-z0-9]{2,12})\b/i
+    );
+    if (swapM) {
+      amount = amount ?? Number(swapM[1]);
+      fromAsset = fromAsset || swapM[2]!.toUpperCase();
+      toAsset = toAsset || swapM[3]!.toUpperCase();
+    } else {
+      const buyM = goal.match(
+        /\b(?:buy|purchase)\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+(?:with|using)\s+\$?([a-z0-9]{2,12}))?\b/i
+      );
+      if (buyM) {
+        const buySym = buyM[2]!.toUpperCase();
+        targetAmount = targetAmount ?? Number(buyM[1]);
+        toAsset = toAsset || buySym;
+        fromAsset = fromAsset || (buyM[3]?.toUpperCase() || (buySym === 'SUI' ? 'USDC' : 'SUI'));
+      } else {
+        const sellM = goal.match(
+          /\bsell\s+([0-9]+(?:\.[0-9]+)?)\s+\$?([a-z0-9]{2,12})(?:\s+(?:for|to|into)\s+\$?([a-z0-9]{2,12}))?\b/i
+        );
+        if (sellM) {
+          const sellSym = sellM[2]!.toUpperCase();
+          amount = amount ?? Number(sellM[1]);
+          fromAsset = fromAsset || sellSym;
+          toAsset = toAsset || (sellM[3]?.toUpperCase() || (sellSym === 'SUI' ? 'USDC' : 'SUI'));
+        }
+      }
+    }
+  }
+
+  if (!fromAsset || !toAsset || (amount === undefined && targetAmount === undefined)) {
     return null;
   }
   return {
     fromAsset,
     toAsset,
-    amount,
+    ...(amount !== undefined ? { amount } : {}),
+    ...(targetAmount !== undefined ? { targetAmount } : {}),
     slippageBps:
       typeof inputs.slippageBps === 'number' && Number.isFinite(inputs.slippageBps)
         ? inputs.slippageBps
@@ -627,8 +683,8 @@ export class SpecialistRegistry {
 
           // Compound `wallet.swap` capability -> Wallet Agent's autonomous Route Planner (no extra LLM call)
           if (ctx.task.capability === 'swap') {
-            const swapReq = parseSwapInputs(ctx);
-            if (swapReq) {
+            const parsedSwap = parseSwapInputs(ctx);
+            if (parsedSwap) {
               const execCtx = createExecutionContext({
                 user: ctx.user,
                 sessionId: ctx.sessionId,
@@ -639,6 +695,32 @@ export class SpecialistRegistry {
                 'iWallet',
                 ctx.slice.sharedMemory?.versionTag
               );
+              let resolvedAmount = parsedSwap.amount;
+              if (resolvedAmount === undefined && parsedSwap.targetAmount !== undefined) {
+                const estInput = await runWithExecutionContext(execCtx, () =>
+                  this.routePlanner.estimateInputForTargetOutput(
+                    {
+                      fromAsset: parsedSwap.fromAsset,
+                      toAsset: parsedSwap.toAsset,
+                      targetOutput: parsedSwap.targetAmount!,
+                      preferredVenue: parsedSwap.preferredVenue,
+                      slippageBps: parsedSwap.slippageBps,
+                    },
+                    ctx.signal
+                  )
+                );
+                resolvedAmount = estInput ?? parsedSwap.targetAmount;
+              }
+              const swapReq: SwapRequest = {
+                fromAsset: parsedSwap.fromAsset,
+                toAsset: parsedSwap.toAsset,
+                amount: resolvedAmount!,
+                slippageBps: parsedSwap.slippageBps,
+                preferredVenue: parsedSwap.preferredVenue,
+                minReceived: parsedSwap.minReceived,
+                poolKey: parsedSwap.poolKey,
+                bridgeAssets: parsedSwap.bridgeAssets,
+              };
               let decision;
               try {
                 decision = await runWithExecutionContext(execCtx, () =>

@@ -40,7 +40,8 @@ export type TurnDomain =
   | 'yield_autopilot'
   | 'launchpad_curve'
   | 'nft'
-  | 'memory_persona';
+  | 'memory_persona'
+  | 'solana_rail';
 
 export interface GroundedAlias {
   alias: string;
@@ -50,10 +51,10 @@ export interface GroundedAlias {
 }
 
 const DIRECT_BALANCE_QUERY_RE =
-  /(?:\b(?:what(?:'s|\s+is|\s+are)?\s+(?:my|the)\s+(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+|token\s+|coin\s+|sui\s+|usdc\s+|dbusdc\s+|deep\s+|wal\s+)*(?:balances?|holdings?|portfolio|funds?|assets?)|(?:check|get|fetch|show(?:\s+me)?|tell\s+me)\s+(?:my\s+|the\s+)?(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?|portfolio|assets?)|how\s+much\s+(?:[\w$]+\s+)?(?:do\s+i\s+(?:have|hold)|is\s+in\s+my\s+(?:wallet|vault|iwallet|account)|balance)|(?:my|current|live|latest|on[- ]?chain)\s+(?:(?:current|live|latest|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?)\b|what\s+(?:tokens?|coins?|assets?)\s+(?:do\s+i\s+(?:have|hold)|are\s+in\s+my\s+(?:wallet|vault|iwallet))|what(?:'s|\s+is)\s+in\s+my\s+(?:wallet|vault|iwallet)|what\s+do\s+i\s+(?:have|hold)\b))/i;
+  /(?:\b(?:what(?:'s|\s+is|\s+are)?\s+(?:my|the)\s+(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:(?:wallet|vault|iwallet|account|token|coin|sui|usdc|dbusdc|deep|wal|[a-z]{2,8})\s+){0,2}(?:balances?|holdings?|portfolio|funds?|assets?)|(?:check|get|fetch|show(?:\s+me)?|tell\s+me)\s+(?:my\s+|the\s+)?(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:(?:wallet|vault|iwallet|account|sui|usdc|dbusdc|deep|wal|[a-z]{2,8})\s+){0,2}(?:balances?|holdings?|portfolio|assets?)|how\s+much\s+(?:[\w$]+\s+)?(?:do\s+i\s+(?:have|hold)|is\s+in\s+my\s+(?:wallet|vault|iwallet|account)|balance)|(?:my|current|live|latest|on[- ]?chain)\s+(?:(?:current|live|latest|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?)\b|what\s+(?:tokens?|coins?|assets?)\s+(?:do\s+i\s+(?:have|hold)|are\s+in\s+my\s+(?:wallet|vault|iwallet))|what(?:'s|\s+is)\s+in\s+my\s+(?:wallet|vault|iwallet)|what\s+do\s+i\s+(?:have|hold)\b))/i;
 
 const NON_BALANCE_MUTATION_OR_COMPLEX_RE =
-  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp))\b/i;
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp)|solana|sol)\b/i;
 
 /**
  * Returns true when the user is directly asking for their live wallet/vault balances or holdings
@@ -64,6 +65,17 @@ export function isDirectWalletBalanceQuery(userInput: string): boolean {
   if (!clean) return false;
   if (NON_BALANCE_MUTATION_OR_COMPLEX_RE.test(clean)) return false;
   return DIRECT_BALANCE_QUERY_RE.test(clean);
+}
+
+// Strict Solana base58 address/mint matcher (32..44 base58 chars containing uppercase, lowercase, and digits)
+// so real SPL mints & Solana addresses classify into `solana_rail` with zero false positives on English words or 0x Sui hex.
+export const SOLANA_STRICT_BASE58_RE =
+  /(?<![A-Za-z0-9_:/.-])(?=[1-9A-HJ-NP-Za-km-z]{32,44}(?![A-Za-z0-9_]))(?=[1-9A-HJ-NP-Za-km-z]*[A-Z])(?=[1-9A-HJ-NP-Za-km-z]*[a-z])(?=[1-9A-HJ-NP-Za-km-z]*[1-9])[1-9A-HJ-NP-Za-km-z]{32,44}(?![A-Za-z0-9_])/;
+
+export function isStandaloneSolanaBase58Address(text?: string | null): boolean {
+  const clean = String(text || '').trim();
+  if (!clean || clean.startsWith('0x') || /\s/.test(clean)) return false;
+  return SOLANA_STRICT_BASE58_RE.test(clean) && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean);
 }
 
 const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
@@ -92,7 +104,27 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean|blind\s+reveal|mystery\s+reveal|reveal\s+(?:my\s+|the\s+)?(?:nft|collection|drop)|mint\s+phas(?:e|es)|og\s+phase|eligib(?:le|ility)|allowlist|whitelist|drop\s+(?:card|spotlight|stats|details))\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
+  solana_rail:
+    /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|bad\s*quote|pool\s*scout|spl\s+(?:mint|token)|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard)\b)/i,
 };
+
+const SUI_RAIL_EXPLICIT_RE =
+  /\b(?:sui|suins|iwallet\.sui|cetus|deepbook|aftermath|bluefin|kiosk|walrus|turbos|7k|sevenk|suilend|navi|scallop|afsui|hasui|dbusdc)\b|\b0x[a-f0-9]{16,64}\b/i;
+
+const SUI_ONLY_DOMAINS: readonly TurnDomain[] = [
+  'deepbook_trade',
+  'launchpad_curve',
+  'market_intel',
+  'market_price',
+  'market_forecast',
+  'yield_autopilot',
+  'nft',
+  'wallet_balance',
+  'transfer',
+  'bulk_transfer',
+  'history',
+  'chart_viz',
+];
 
 /**
  * Recognizes exploratory / shopping / platform-discovery queries — including casual or voice-clipped
@@ -158,39 +190,39 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   inspect_sui_trades:
     'Inspect live Sui DEX or bonding-curve executed swaps, buy/sell CVD net flow, whale prints, and top active trader wallets.',
   predict_market_outlook:
-    'Delegate to the specialist Market Research & Forecast Service Agent for multi-horizon (24h/7d/30d) Sui ecosystem or $TOKEN bonding-curve Bull/Base/Bear scenarios, probabilities, invalidation levels, background BTC macro correlation, and a Forecast Cone chart.',
+    'Run multi-horizon (24h/7d/30d) Sui or $TOKEN Bull/Base/Bear forecast with probabilities, levels, macro correlation, and chart.',
   monitor_sui_nfts:
-    'Monitor active Sui NFT collections, Kiosk/TradePort floor asks in SUI & USD, recent sales volume, and floor sweeps.',
+    'Monitor Sui NFT collections, Kiosk/TradePort floors (SUI & USD), volume, and sweeps.',
   analyze_sui_nft:
-    'Analyze a Sui NFT collection floor/spread/pressure, single NFT 0x object Display & traits, or wallet-owned NFTs.',
+    'Analyze a Sui NFT collection floor/spread, single 0x NFT Display & traits, or wallet NFTs.',
   inspect_sui_nft_trades:
-    'Inspect live on-chain Sui NFT sales, listings, delistings, and multi-item Kiosk sweeps.',
+    'Inspect live Sui NFT sales, listings, delistings, and Kiosk sweeps.',
   render_onchain_line_chart:
-    'Render an interactive on-chain chart (defaults to obsidian stipple_terrain HUD; pass variant="candlestick"/"area"/"step" only when explicitly requested) of Sui token prices, TVL, DEX CVD, bonding curves, NFT sales, or vault cashflow.',
+    'Render interactive on-chain chart (default stipple_terrain; variant="candlestick"|"area"|"step" if asked) for prices, TVL, CVD, curves, NFTs, or cashflow.',
   request_deposit_to_iwallet:
     'Stage incoming coins and return the user .iwallet.sui deposit handle / vault info.',
   stage_received_assets:
-    'Absorb pending incoming coins/funds into the user IIdentityV2 staged_balances bag.',
+    'Absorb pending incoming coins into the IIdentityV2 staged_balances bag.',
   send_asset:
-    'Send SUI, USDC, or custom tokens from IIdentityV2 to @username, <name>.iwallet.sui, explicit external <name>.sui, 0x address, or saved contact within Passkey spending limits.',
+    'Send SUI, USDC, or custom tokens from IIdentityV2 to @user, .iwallet.sui, external .sui, 0x address, or contact within spending limits.',
   manage_bulk_payout_list:
-    'Bulk Payout Agent conversational list manager: add, set, update, remove, equally split, view, or clear a multi-recipient payout list across turns with instant recipient resolution & balance/cap validation.',
+    'Manage conversational multi-recipient payout list (add, set, update, remove, split, view, clear) with validation.',
   execute_bulk_transfer:
-    'Bulk Payout Agent atomic executor: pay multiple recipients (inline list, equal split, or active conversational payout list) in ONE atomic Sui PTB (autonomous ZK within cap or V8 Trusted Allowlist; auto-switches to 1-tap Passkey batch send if over cap).',
+    'Pay multiple recipients (inline, split, or active list) in 1 atomic Sui PTB (ZK within cap/allowlist; auto-Passkey above cap).',
   prepare_passkey_bulk_transfer:
-    'Bulk Payout Agent uncapped Passkey batch send: prepare 1 atomic owner_withdraw_v2 + splitCoins Sui PTB paying up to 150 recipients with ONE Passkey tap.',
+    'Prepare 1 uncapped Passkey batch PTB paying up to 150 recipients in a single tap.',
   execute_atomic_ptb:
-    'Chain 1..100+ heterogeneous Sui Move operations (transfers, batch sends, DeepBook swaps, limit orders, prediction bets, NFT mint/transfer/list/burn — up to 1,024 Move calls) into ONE atomic Sui Programmable Transaction Block (PTB). ALWAYS use this when executing 2+ on-chain actions.',
+    'Chain 2..100+ Sui Move actions (transfers, swaps, limit orders, predictions, NFTs) into 1 atomic PTB.',
   prepare_passkey_direct_send:
-    'Prepare an uncapped Passkey Owner Direct Send (owner_withdraw_v2) for any asset/amount (including > spending limit or ALL) to any on-platform or off-platform address.',
+    'Prepare uncapped Passkey Owner Direct Send (owner_withdraw_v2) for any asset/amount.',
   resolve_transfer_recipient:
-    'Verify any on-platform (@user, .iwallet.sui), external (.sui, 0x...), or saved contact recipient on Sui Testnet before sending.',
+    'Verify @user, .iwallet.sui, external .sui, 0x address, or saved contact before sending.',
   find_platform_names:
-    'List or fuzzy-search verified on-chain @username (<name>.iwallet.sui) directory entries.',
+    'List or fuzzy-search verified @username (<name>.iwallet.sui) handles.',
   add_allowlisted_address:
-    'Add, remove, or list cap-exempt Trusted Allowlist addresses on IIdentityV2 (trusted addresses bypass the spending cap and need zero Passkey validation on future sends).',
+    'Add, remove, or list cap-exempt Trusted Allowlist addresses on IIdentityV2.',
   get_iwallet_onchain_history:
-    'Fetch numbered on-chain transaction history rows for self or any @username / .iwallet.sui user.',
+    'Fetch numbered on-chain transaction history for self or any @user / .iwallet.sui.',
   launch_and_tunnel:
     'Compile, publish, and open a BondingCurveTunnel for a new Sui token seeded from IIdentityV2.',
   buy_from_curve:
@@ -222,111 +254,111 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   withdraw_deepbook_manager:
     'Settle DeepBook V3 orders and sweep available BalanceManager funds back into IIdentityV2.',
   resolve_token_metadata:
-    'Resolve any Sui token symbol (SUI, USDC, BLUE, NAVX, SCA, NS, BUCK, afSUI, LOFI, HIPPO, or any long-tail Sui token) or full Move Coin<T> type tag via Sui gRPC + DexScreener.',
+    'Resolve any Sui token symbol or Move Coin<T> type tag via Sui gRPC + DexScreener.',
   get_best_swap_quote:
-    'Race live spot swap quotes across Cetus Aggregator, Aftermath Router, 7K Meta-Aggregator, Bluefin Spot CLMM, and DeepBook V3 (plus automatic cross-venue blended split evaluation) for everyday market swaps, long-tail tokens, and best blended execution.',
+    'Race live quotes across Cetus, Aftermath, 7K, Bluefin, DeepBook V3 + blended split (default quote tool).',
   execute_spot_swap:
-    'Default spot swap tool: checks best route across Cetus, Aftermath, 7K, Bluefin, DeepBook V3 + blended split and executes atomically from IIdentityV2. Use for all everyday market swaps, long-tail tokens, and best blended execution unless user exclusively demands one venue.',
+    'Default spot swap: races Cetus, Aftermath, 7K, Bluefin, DeepBook V3 + blended split and executes atomically.',
   quote_cetus_swap:
-    'Cetus Swap Agent: live spot swap quote exclusively via Cetus Aggregator V3.',
+    'Live spot quote exclusively via Cetus Aggregator V3.',
   swap_on_cetus:
-    'Cetus Swap Agent: execute atomic spot swap exclusively via Cetus Aggregator V3 (use ONLY when user explicitly asks for Cetus).',
+    'Execute spot swap exclusively via Cetus (only if user names Cetus).',
   quote_aftermath_swap:
-    'Aftermath Swap Agent: live spot swap quote exclusively via Aftermath Smart Router.',
+    'Live spot quote exclusively via Aftermath Router.',
   swap_on_aftermath:
-    'Aftermath Swap Agent: execute atomic spot swap exclusively via Aftermath Router (use ONLY when user explicitly asks for Aftermath).',
+    'Execute spot swap exclusively via Aftermath (only if user names Aftermath).',
   quote_7k_swap:
-    '7K Aggregator Agent: live spot swap quote exclusively via 7K Meta-Aggregator.',
+    'Live spot quote exclusively via 7K Meta-Aggregator.',
   swap_on_7k:
-    '7K Aggregator Agent: execute atomic spot swap exclusively via 7K Aggregator (use ONLY when user explicitly asks for 7K).',
+    'Execute spot swap exclusively via 7K (only if user names 7K).',
   quote_bluefin_swap:
-    'Bluefin Spot Agent: live spot swap quote exclusively via Bluefin Spot CLMM.',
+    'Live spot quote exclusively via Bluefin Spot CLMM.',
   swap_on_bluefin:
-    'Bluefin Spot Agent: execute atomic spot swap exclusively via Bluefin Spot CLMM (use ONLY when user explicitly asks for Bluefin).',
+    'Execute spot swap exclusively via Bluefin (only if user names Bluefin).',
   place_limit_order:
-    'Place a BUY/SELL limit order directly on DeepBook V3 CLOB funded from IIdentityV2.',
+    'Place BUY/SELL limit order on DeepBook V3 CLOB from IIdentityV2.',
   get_funding_rates:
-    'Read perpetual futures funding rates, mark prices, and RiskGuard leverage limits on Bluefin & Aftermath Perps.',
+    'Read perp funding rates, mark prices, and leverage limits on Bluefin & Aftermath.',
   get_perp_positions:
-    'Inspect open perpetual positions and margin health for the active IIdentityV2 vault.',
+    'Inspect open perp positions and margin health for IIdentityV2.',
   open_perp_position:
-    'Open a risk-guarded LONG/SHORT perpetual position on Bluefin or Aftermath Perps (strict leverage & liquidation checks).',
+    'Open risk-guarded LONG/SHORT perp position on Bluefin or Aftermath.',
   close_perp_position:
-    'Close or reduce an open perpetual position and settle PnL back to IIdentityV2.',
+    'Close or reduce an open perp position and settle PnL into IIdentityV2.',
   manage_margin:
-    'Add or withdraw margin collateral between IIdentityV2 and an active perpetual position.',
+    'Add or withdraw margin collateral for an active perp position.',
   list_yield_opportunities:
-    'Discover ranked Sui yield vaults, CLMM/DLMM liquidity pools, and afSUI liquid staking across STEAMM, Turbos, Momentum, Kriya, FlowX, and Magma/Ferra.',
+    'List ranked Sui yield vaults, CLMM/DLMM pools, and afSUI LST across STEAMM/Turbos/Kriya/FlowX.',
   provide_liquidity:
-    'Deploy paired tokens from IIdentityV2 into a Sui CLMM/DLMM pool (STEAMM, Turbos, Momentum, Kriya, FlowX, Magma/Ferra).',
+    'Deploy paired tokens from IIdentityV2 into a Sui CLMM/DLMM pool.',
   enter_yield_vault:
-    'Deposit single-sided capital from IIdentityV2 into a Sui yield vault (STEAMM/Suilend, Kriya).',
+    'Deposit single-sided capital from IIdentityV2 into a Sui yield vault.',
   stake_lst:
-    'Liquid stake SUI from IIdentityV2 for afSUI or haSUI LST.',
+    'Liquid stake SUI from IIdentityV2 for afSUI or haSUI.',
   claim_rewards:
-    'Claim accrued LP fees, ve(3,3) gauge emissions, or vault rewards directly into IIdentityV2.',
+    'Claim LP fees, gauge emissions, or vault rewards into IIdentityV2.',
   get_autopilot_status:
-    'Inspect the user active Autopilot stake, Safe Harbor liquidity yield accrued, CIO regime, and live micro-margin watchlist scan — OR build an interactive Stake & Activate Autopilot proposal card for capital/daily-target prompts (e.g. "I have $200 make $10 daily").',
+    'Inspect active Autopilot stake/APY/scan or render AutopilotCockpit proposal for capital/daily-target asks.',
   start_autopilot_session:
-    'Stake/commit capital USD into Shadow/Paper Autopilot: parks idle liquidity in Safe Harbor yield protocol earning continuous APY and monitors liquid Sui pairs 24/7 for clean positive net-after-fee micro-margin trades.',
+    'Stake USD into Autopilot: parks idle funds in Safe Harbor APY and monitors liquid Sui pairs.',
   run_autopilot_scan:
-    'Trigger an immediate Autopilot CIO regime + positive micro-margin watchlist scan, Safe Harbor yield tick, and RiskDaemon stop/profit-lock check.',
+    'Run immediate Autopilot CIO regime, micro-margin watchlist scan, and yield/risk check.',
   pause_autopilot_to_yield:
-    'Pause directional trading and park 100% of staked Autopilot funds in Safe Harbor yield (or pass action="resume" to resume active monitoring).',
+    'Pause trading and park 100% of Autopilot funds in Safe Harbor yield (action="resume" to resume).',
   recall_autopilot_session:
-    'Owner kill switch: close all Autopilot positions, settle final Safe Harbor yield + trade PnL, and recall 100% of funds back to IIdentityV2.',
+    'Owner kill switch: close Autopilot positions and recall 100% of funds to IIdentityV2.',
   list_prediction_markets:
-    'List active on-chain Sui prediction markets with implied odds, liquidity pools, and volume.',
+    'List active Sui prediction markets with implied odds, liquidity, and volume.',
   get_market_odds:
-    'Inspect implied probabilities, decimal odds, and estimated shares out for a specific Sui prediction market.',
+    'Inspect odds and estimated shares out for a Sui prediction market.',
   get_my_prediction_positions:
-    'Inspect active and redeemable prediction market OutcomePositions owned by the user vault.',
+    'Inspect active and redeemable prediction OutcomePositions.',
   create_prediction_market:
-    'Create a new on-chain Sui Move 2024 prediction market with 2-8 outcomes.',
+    'Create a Sui prediction market with 2-8 outcomes.',
   buy_outcome_shares:
-    'Atomically buy prediction market outcome shares using SUI from IIdentityV2 via BN254 Groth16 ZK proof.',
+    'Buy prediction outcome shares with SUI from IIdentityV2 via ZK proof.',
   redeem_winnings:
-    'Burn a winning prediction OutcomePosition on a resolved market and deposit SUI payout into IIdentityV2.',
+    'Redeem winning prediction OutcomePosition into IIdentityV2.',
   list_nft_templates:
-    'List all 6 built-in generic Move 2024 NFT contract templates (collectible_pfp, event_ticket, membership_pass, gaming_asset, soulbound_badge, custom) and compiler status.',
+    'List 6 built-in Move 2024 NFT templates and compiler status.',
   browse_nft_art_styles:
-    'Open the interactive DiceBear v11.x NFT Art Studio (7 curated categories, all 69 official styles including 22 animated SVG styles + Face Expression Animator that animates 29 static face avatars with blinking/winking/talking/laughing/custom expression frames, and custom collection image upload). Call whenever the user asks about NFT artwork/styles, animating DiceBear expressions, or picking/uploading images before launching or minting.',
+    'Open interactive DiceBear v11.x NFT Art Studio (69 styles, animations, custom image upload) before launch/mint.',
   preview_nft_contract:
-    'Render and dry-run compile a bespoke Sui Move 2024 NFT contract from a template + custom typed fields before publishing.',
+    'Dry-run compile a custom Move 2024 NFT contract from template + fields.',
   launch_nft_collection:
-    'Compile & publish a bespoke Sui Move 2024 NFT contract (or shared_fast) with Display V2, per-type TransferPolicy royalties, Kiosk lock rules, and optional animated DiceBear expressionPreset/expressionMotion/expressionSpeed/expressionCustomFrames.',
+    'Publish Move 2024 NFT collection with Display V2, TransferPolicy royalties, Kiosk lock, mintPhases, and artwork.',
   execute_nft_action:
-    'Execute a contract-specific NFT lifecycle action (check_in_ticket, redeem_ticket, update_seat, renew_pass, upgrade_tier, award_points, level_up, grant_xp, revoke_credential, update_custom_fields, emit_custom_event) in-place inside Kiosk.',
+    'Run NFT lifecycle action (check_in, redeem, renew, upgrade_tier, award_points, custom_fields) in-place.',
   mint_nft:
-    'Mint 1-10 customized NFTs from the user own collection OR any other platform user open public collection (paying mintPriceSui from iWallet vault), with custom name, description, tier, traits & artwork (including DiceBear expressionPreset/expressionCustomFrames animated face SVGs), locked/placed in the minter Sui Kiosk.',
+    'Mint 1-10 NFTs from owned or open community collection into minter Sui Kiosk.',
   update_nft_collection:
-    'Update an owned NFT collection mint price, max supply, royalty %, multi-phase schedule (mintPhases), metadataMode (official_locked/minter_customizable), blindReveal, access policy, Kiosk lock default, pause state, artwork, or projectUrl.',
+    'Update owned collection price, supply, royalty, mintPhases, metadataMode, blindReveal, policy, or artwork.',
   check_mint_eligibility:
-    'Check live mint eligibility, active/upcoming mint phases (OG/WL/Public), cheapest phase SUI price, countdown, wallet allowance, and TradePort-style collection stats (floor, volume, holders, rarity) — and render the interactive Drop Spotlight card.',
+    'Check drop eligibility, active mint phases, cheapest price, countdown, stats, and render Drop Spotlight.',
   reveal_nft_collection:
-    'Creator-only on-chain batch reveal for a Mystery / Blind Reveal NFT collection (unveils official artwork, names, and rarity traits across minted editions).',
+    'Creator-only batch reveal for blind/mystery NFT collection.',
   manage_my_kiosk:
-    'Inspect the user personal Sui Kiosk (ID, withdrawable SUI profits), owned NFTs (locked/placed/listed, traits, accessories), and launched collections.',
+    'Inspect personal Sui Kiosk (profits, owned/synced NFTs, launched collections).',
   browse_nft_marketplace:
-    'Browse ALL community-launched NFT collections open for public minting on iWallet AND active secondary Sui Kiosk listings (both platform AND live verified external Sui Kiosk listings), SUI/USD prices, royalties, creator handles, and activity.',
+    'Browse open community NFT drops and active platform + external Sui Kiosk listings.',
   discover_external_sui_nfts:
-    'Scan the active Sui network (Testnet/Mainnet) for live dynamic-field-verified third-party Sui Kiosk / TradePort NFT listings, Display V2 metadata, and resolved TransferPolicy<T> royalties/lock/floor rules ready for 1-PTB ZK purchase.',
+    'Scan Sui network for verified external Kiosk/TradePort listings and TransferPolicy rules.',
   lock_or_place_nft_in_kiosk:
-    'Lock (TransferPolicy-enforced), place (unlocked), or take (withdraw unlocked) an owned NFT in the user personal Sui Kiosk.',
+    'Lock, place, or take an owned NFT in personal Sui Kiosk.',
   manipulate_nft:
-    'Mutate NFT name/description/image/tier, set/remove traits, attach/detach composable DOF accessories, or freeze metadata (works in-place even while locked in Kiosk).',
+    'Mutate NFT metadata/traits, attach/detach DOF accessories, or freeze metadata.',
   list_nft_in_kiosk:
-    'List or atomically reprice an owned NFT in the user Sui Kiosk at a SUI price, or reserve an exclusive PurchaseCap offer for a buyer.',
+    'List/reprice owned NFT in Sui Kiosk or create exclusive PurchaseCap offer.',
   delist_nft_from_kiosk:
-    'Delist an active NFT listing from the user Sui Kiosk.',
+    'Delist an active NFT listing from Sui Kiosk.',
   purchase_kiosk_nft:
-    'Buy a listed Kiosk NFT using SUI from buyer IIdentityV2 via Groth16 ZK proof, automatically paying royalties and locking/placing into buyer Kiosk.',
+    'Buy listed Kiosk NFT from IIdentityV2 via ZK proof with automatic royalty/lock settlement.',
   withdraw_kiosk_profits:
-    'Withdraw SUI sales profits from the user Sui Kiosk and/or creator royalties from launched collections directly into IIdentityV2.',
+    'Withdraw Kiosk sales profits and creator royalties into IIdentityV2.',
   transfer_nft:
-    'Transfer an unlocked owned NFT (taking from Kiosk if placed) to @username, .iwallet.sui, external .sui, or 0x... address.',
+    'Transfer unlocked owned NFT to @user, .iwallet.sui, external .sui, or 0x address.',
   burn_nft:
-    'Permanently burn an unlocked owned NFT on-chain and reclaim storage rebate.',
+    'Permanently burn unlocked owned NFT and reclaim storage rebate.',
   remember_user_fact:
     'Save a durable user fact (contact alias, preference, trading rule, goal, bookmark) to SQL + pgvector memory.',
   recall_agent_memory:
@@ -339,6 +371,18 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Switch Gemini Live voice (masculine/feminine timbre), diction style, English accent, or custom persona.',
   set_agent_call_name:
     'Update spoken pronunciation for the user unified agent call name.',
+  solana_coingecko_due_diligence:
+    'CoinGecko Solana token due-diligence memo (price history 24h/7d/30d/ATH, DEX pools, top-10 holders, security flags, same-category comparables, source-linked figures).',
+  solana_coingecko_price_guard:
+    'Compare Jupiter/external quote vs CoinGecko price + rug checks; deterministically BLOCKS bad quotes.',
+  solana_coingecko_why_moved:
+    'Explain Solana token 24h move via CoinGecko spot change, DEX buys/sells, turnover, volatility, and gainers.',
+  solana_coingecko_pool_scout:
+    'Screen Solana DEX pools via CoinGecko Analyst Megafilter and drop thin or honeypot pools.',
+  solana_treasury_audit:
+    'ONLY for explicit Solana wallet/treasury balance audits with a base58 Solana address (NEVER pass 0x Sui addresses or call for token audits).',
+  solana_get_zk_vault:
+    'ONLY when explicitly asked about a Solana ZK Vault PDA with a base58 owner address (NEVER pass 0x Sui addresses).',
 };
 
 function shortHex(val?: string | null): string {
@@ -382,6 +426,9 @@ export function classifyTurnDomains(
         domains.add(domain);
       }
     }
+    if (SOLANA_STRICT_BASE58_RE.test(sample)) {
+      domains.add('solana_rail');
+    }
     // Auto-mount bulk_transfer whenever 2+ distinct transfer targets appear in one utterance
     const targetMatches = sample.match(
       /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{16,64}\b)/gi
@@ -403,14 +450,30 @@ export function classifyTurnDomains(
     domains.add('launchpad_curve');
   }
 
-  // For terse follow-ups ("what about USDC?", "do 2 SUI instead", "and @david?"),
-  // inherit domains from the immediately preceding turn so multi-turn flows stay seamless.
-  if (text.length <= 48 && Array.isArray(recentHistory) && recentHistory.length > 0) {
+  // For terse follow-ups ("what about USDC?", "do 2 SUI instead", "and @david?") OR
+  // confirmation/approval follow-ups ("Yeah confirm", "share a widget to confirm the transaction"),
+  // inherit domains from recent turns so multi-turn swap/transfer tools remain mounted.
+  const isFollowupOrConfirm =
+    !isStandaloneSolanaBase58Address(text) &&
+    (text.length <= 64 ||
+      /\b(?:confirm(?:ed|ation)?|approve[ds]?|proceed|go\s+ahead|execute|do\s+it|send\s+it|widget|click\s+to\s+confirm|that(?:'s|\s+is)\s+(?:right|correct|the\s+(?:right|correct|current)\s+(?:recipient|recipe)))\b/i.test(
+        text
+      ));
+  if (isFollowupOrConfirm && Array.isArray(recentHistory) && recentHistory.length > 0) {
     const tail = recentHistory
-      .slice(-2)
+      .slice(-6)
       .map((m) => m.content || '')
       .join(' ');
     scanText(tail);
+  }
+
+  // Context-engineering isolation: when a turn targets the Solana + CoinGecko rail
+  // without naming Sui assets/protocols, prune Sui-only domains so the LLM receives
+  // only the 6 compact Solana+CoinGecko tools (~80% fewer schema tokens, zero cross-chain confusion).
+  if (domains.has('solana_rail') && !SUI_RAIL_EXPLICIT_RE.test(text)) {
+    for (const suiDomain of SUI_ONLY_DOMAINS) {
+      domains.delete(suiDomain);
+    }
   }
 
   return domains;
@@ -443,30 +506,161 @@ function compactParameterSchema(schema: any): any {
   };
 }
 
+const SOLANA_BASE58_ADDR_RE = /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/;
+const SOLANA_WALLET_OR_VAULT_RE =
+  /\b(?:treasury|squads|runway|zk\s*vault|solana\s+(?:vault|balance|holdings?|limit|cap|wallet)|sol\s+(?:vault|balance|holdings?|limit|cap)|my\s+(?:solana|sol)\b|vault\s+pda|wallet\s+audit|audit\s+(?:this\s+|my\s+)?wallet|devnet\s+vault|pda)\b/i;
+const SOLANA_PRICE_GUARD_RE =
+  /\b(?:price\s*sanity|bad\s*quote|slippage|swap(?:ping)?|quote|jupiter\s+(?:quote|swap|route|price)|price\s*guard|check\s+price)\b/i;
+const SOLANA_WHY_MOVED_RE =
+  /\b(?:why\s+(?:did|is|has)|moved?|pump(?:ed|ing)?|dump(?:ed|ing)?|drop(?:ped|ping)?|spike[ds]?|surg(?:ed|ing)|rally|crash(?:ed|ing)?|gainers?|losers?)\b/i;
+const SOLANA_POOL_SCOUT_RE =
+  /\b(?:megafilter|pool\s*scout|scout\b|new\s+(?:solana\s+)?pools?|dex\s+pools?|screen\s+(?:new\s+)?pools?|honeypot)\b/i;
+const SOLANA_TOKEN_AUDIT_RE =
+  /\b(?:due\s*diligence|rug\s*(?:risk|shield|check)?|audit\b|holders?|holder\s+concentration|mint\s*authority|freeze\s*authority|gt\s*score|liquidity|security\s*flags?|comparables?|same[- ]?category|categor(?:y|ies)|price\s+history|token\s+info|memo\b)\b/i;
+
+/**
+ * Deterministic sub-intent tool selector for the Solana + CoinGecko rail.
+ * Prevents tool over-calling structurally (e.g. token audits NEVER mount `solana_treasury_audit`
+ * or `solana_get_zk_vault` unless the user asks about a wallet/treasury/vault or passes a base58 address).
+ */
+export function selectSolanaSubIntentTools(
+  userInput?: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
+): readonly string[] {
+  const clean = String(userInput || '').trim();
+  if (!clean) {
+    return [
+      'solana_coingecko_due_diligence',
+      'solana_coingecko_price_guard',
+      'solana_coingecko_why_moved',
+      'solana_coingecko_pool_scout',
+      'solana_treasury_audit',
+      'solana_get_zk_vault',
+    ];
+  }
+
+  // If the user pasted ONLY a bare base58 Solana address/mint (e.g. voice-then-paste flow),
+  // inherit intent from the immediately preceding user turn so token audits never turn into wallet audits.
+  if (isStandaloneSolanaBase58Address(clean)) {
+    const prevUserTurns = (recentHistory || [])
+      .filter((m) => m.role === 'user' && m.content && !isStandaloneSolanaBase58Address(m.content))
+      .slice(-2)
+      .map((m) => m.content)
+      .join(' ');
+    if (prevUserTurns) {
+      if (
+        /\b(?:treasury|squads|runway|wallet\s+audit|audit\s+(?:this\s+|my\s+|solana\s+)?(?:wallet|treasury))\b/i.test(
+          prevUserTurns
+        )
+      ) {
+        return ['solana_treasury_audit'];
+      }
+      if (/\b(?:zk\s*vault|vault\s+pda|spending\s+limit|daily\s+cap)\b/i.test(prevUserTurns)) {
+        return ['solana_get_zk_vault'];
+      }
+      if (SOLANA_WHY_MOVED_RE.test(prevUserTurns) && !SOLANA_TOKEN_AUDIT_RE.test(prevUserTurns)) {
+        return ['solana_coingecko_why_moved'];
+      }
+      if (
+        SOLANA_TOKEN_AUDIT_RE.test(prevUserTurns) ||
+        /\b(?:token|mint|coin|bonk|jup|wif|popcat|sol)\b/i.test(prevUserTurns)
+      ) {
+        return ['solana_coingecko_due_diligence'];
+      }
+    }
+    return ['solana_coingecko_due_diligence', 'solana_treasury_audit'];
+  }
+
+  const picked = new Set<string>();
+  const isTokenMintIntent =
+    /\b(?:mint|token|coin|swap|quote|rug|due\s*diligence|memo|comparables?|same[- ]?category|liquidity|holders?|security\s*flags?|price\s*history|gt\s*score|why\s+(?:did|is))\b/i.test(
+      clean
+    );
+  const wantsWalletOrVault =
+    SOLANA_WALLET_OR_VAULT_RE.test(clean) ||
+    (SOLANA_BASE58_ADDR_RE.test(clean) && !isTokenMintIntent);
+
+  if (wantsWalletOrVault) {
+    const hasExplicitBase58 = SOLANA_BASE58_ADDR_RE.test(clean);
+    if (
+      /\b(?:vault|pda|zk|cap|limit|nonce|my\s+(?:solana|sol)|solana\s+balance|sol\s+balance)\b/i.test(
+        clean
+      )
+    ) {
+      picked.add('solana_get_zk_vault');
+    }
+    if (
+      /\b(?:treasury|runway|squads|wallet\s+audit|audit\s+(?:this\s+|my\s+|solana\s+)?(?:wallet|treasury))\b/i.test(
+        clean
+      ) ||
+      (hasExplicitBase58 && picked.size === 0) ||
+      picked.size === 0
+    ) {
+      picked.add('solana_treasury_audit');
+    }
+  }
+  if (SOLANA_PRICE_GUARD_RE.test(clean)) {
+    picked.add('solana_coingecko_price_guard');
+  }
+  if (SOLANA_WHY_MOVED_RE.test(clean)) {
+    picked.add('solana_coingecko_why_moved');
+  }
+  if (SOLANA_POOL_SCOUT_RE.test(clean)) {
+    picked.add('solana_coingecko_pool_scout');
+  }
+  if (SOLANA_TOKEN_AUDIT_RE.test(clean) && !wantsWalletOrVault) {
+    picked.add('solana_coingecko_due_diligence');
+  }
+
+  if (picked.size === 0) {
+    return [
+      'solana_coingecko_due_diligence',
+      'solana_coingecko_price_guard',
+      'solana_coingecko_why_moved',
+      'solana_coingecko_pool_scout',
+    ];
+  }
+  return Array.from(picked);
+}
+
 /**
  * 2. Intent-Scoped Canonical Tool Router.
  * Selects only the non-overlapping canonical tools needed for `domains` and projects
- * compact tool & parameter descriptions for OpenAI, eliminating ~75-80% of schema bloat.
+ * compact tool & parameter descriptions for OpenAI, eliminating ~75-85% of schema bloat.
  */
 export function selectScopedToolsForTurn(
   allOpenAITools: OpenAI.Chat.ChatCompletionTool[],
-  domains: ReadonlySet<TurnDomain>
+  domains: ReadonlySet<TurnDomain>,
+  userInput?: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
 ): OpenAI.Chat.ChatCompletionTool[] {
   if (!Array.isArray(allOpenAITools) || allOpenAITools.length === 0) {
     return [];
   }
 
+  const isPureSolana = domains.size === 1 && domains.has('solana_rail');
   const desiredNames = new Set<string>();
   if (domains.size === 0) {
     for (const name of DEFAULT_CORE_CANONICAL_TOOLS) desiredNames.add(name);
   } else {
     for (const d of domains) {
-      for (const name of DOMAIN_CANONICAL_TOOLS[d]) {
-        desiredNames.add(name);
+      if (d === 'solana_rail' && userInput) {
+        for (const name of selectSolanaSubIntentTools(userInput, recentHistory)) {
+          desiredNames.add(name);
+        }
+      } else {
+        for (const name of DOMAIN_CANONICAL_TOOLS[d]) {
+          desiredNames.add(name);
+        }
       }
     }
-    // Always mount `remember_user_fact` so casual personal facts inside any turn save in 1 shot
-    desiredNames.add('remember_user_fact');
+    // Mount `remember_user_fact` on Sui/mixed turns or when the user explicitly signals memory
+    const wantsMemoryWrite = Boolean(
+      userInput && /\b(?:remember|save\s+(?:this|that|my)|prefer|favorite|favourite|alias|my\s+(?:wallet|brother|sister|friend|boss))\b/i.test(userInput)
+    );
+    if (!isPureSolana || wantsMemoryWrite) {
+      desiredNames.add('remember_user_fact');
+    }
   }
 
   const filtered = allOpenAITools.filter(
@@ -498,13 +692,20 @@ export function selectScopedToolsForTurn(
  */
 export function selectScopedToolsForSpecialist(
   allOpenAITools: OpenAI.Chat.ChatCompletionTool[],
-  agentId: AgentId
+  agentId: AgentId,
+  userInput?: string,
+  recentHistory?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>
 ): OpenAI.Chat.ChatCompletionTool[] {
   if (!Array.isArray(allOpenAITools) || allOpenAITools.length === 0) {
     throw new Error(`No MCP tools available to mount for specialist "${agentId}".`);
   }
 
-  const allowedNames = new Set(getSpecialistVisibleTools(agentId));
+  const baseVisible = getSpecialistVisibleTools(agentId);
+  const narrowed =
+    agentId === 'solana' && userInput
+      ? selectSolanaSubIntentTools(userInput, recentHistory).filter((n) => baseVisible.includes(n))
+      : baseVisible;
+  const allowedNames = new Set(narrowed.length > 0 ? narrowed : baseVisible);
   const filtered = allOpenAITools.filter(
     (t) => t.type === 'function' && allowedNames.has(t.function.name)
   );
@@ -623,6 +824,27 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     (input.agentCallName ? `${input.agentCallName.toLowerCase()}.${input.parentDomain}` : null);
   const dictionDirective = buildVoiceDictionPromptDirective(input.voicePersona);
 
+  const isPureSolanaTurn = input.domains.size === 1 && input.domains.has('solana_rail');
+  if (isPureSolanaTurn) {
+    const solContextLines: string[] = [];
+    if (input.sessionDigest) {
+      solContextLines.push(`session_digest: ${JSON.stringify(input.sessionDigest)}`);
+    }
+    const solMem = input.sharedMemory?.solanaContext;
+    if (solMem) {
+      solContextLines.push(`solana_memory: ${JSON.stringify(solMem)}`);
+    }
+    return [
+      `You are ${name}${pronNote}, iWallet Solana & CoinGecko intelligence assistant.`,
+      ...(input.voicePersona.customPersona ? [`Style note: "${input.voicePersona.customPersona}"`] : []),
+      'RULES:',
+      '- Call ONLY the mounted Solana/CoinGecko tool; cite exact metrics, enforce BLOCK verdicts, and credit CoinGecko API.',
+      '- Never pass 0x Sui addresses to Solana tools.',
+      '- Reply concisely in English; omit raw JSON, and preserve markdown [figure](url) links when a due-diligence memo is returned.',
+      ...(solContextLines.length > 0 ? ['<context>', ...solContextLines, '</context>'] : []),
+    ].join('\n');
+  }
+
   const contextLines: string[] = [
     `agent: ${JSON.stringify({
       name,
@@ -735,7 +957,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
               ...(art.collectionName ? { collectionName: art.collectionName } : {}),
               ...(art.templateKind ? { templateKind: art.templateKind } : {}),
             }
-      )}\n  -> User has ALREADY selected/uploaded this NFT artwork live in the Studio card. When launching or minting, pass these exact parameters (customImageUrls OR dicebearStyle/dicebearSeedPrefix/dicebearEditionSeeds/dicebearPaletteId/dicebearBackground/dicebearFormat/dicebearAnimated, any expressionPreset/expressionMotion/expressionSpeed/expressionCustomFrames, and any projectUrl as both projectUrl & website) directly into launch_nft_collection / mint_nft without reopening browse_nft_art_styles or asking them to click any button.`
+      )}\n  -> Artwork already selected in Studio: pass these exact art/expression/projectUrl fields straight to launch_nft_collection or mint_nft without reopening browse_nft_art_styles.`
     );
   }
 
@@ -755,7 +977,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
           amount: it.amountFormatted,
           ...(it.note ? { note: it.note } : {}),
         })),
-      })}\n  -> User has an active conversational bulk payout list. Use manage_bulk_payout_list to add/update/remove/split/view/clear entries, or call execute_bulk_transfer() with no items to pay everyone in this list atomically right away.`
+      })}\n  -> Active payout list: edit via manage_bulk_payout_list or call execute_bulk_transfer() to pay atomically.`
     );
   }
 
@@ -763,42 +985,46 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     `You are ${name}${pronNote}, autonomous Sui iWallet agent${handle ? ` (${handle})` : ''}.`,
     dictionDirective,
     'INVARIANTS:',
-    '- Autonomy: Execute ALL iWallet actions immediately via tools with zero approval once required inputs (token, amount, recipient) are known; ONLY ask if missing/ambiguous. Pass grounded_aliases to send_asset.',
-    '- PTB-First: Compose 2+ on-chain actions into 1 atomic PTB via execute_atomic_ptb.',
-    '- Balances: Call get_agent_wallet_assets live; report non-zero tokens verbatim.',
-    `- @names -> <name>.${input.parentDomain}; spell spelledLetters ONLY on NEEDS_CONFIRMATION; never ask to confirm or use ZK jargon on IN_PROGRESS.`,
+    '- Autonomy: Execute actions via tools immediately once inputs are known; ask only if missing/ambiguous. Pass grounded_aliases to send_asset.',
+    '- PTB-First: Fuse 2+ on-chain actions into 1 atomic PTB via execute_atomic_ptb.',
+    '- Balances: Call get_agent_wallet_assets live; state non-zero tokens verbatim.',
+    `- @names -> <name>.${input.parentDomain}; spell spelledLetters ONLY on NEEDS_CONFIRMATION; never confirm or use ZK jargon on IN_PROGRESS.`,
     ...(input.domains.has('transfer')
       ? [
-          '- Transfers: send_asset runs autonomously for @user, .iwallet.sui, saved contacts, and explicit 0x.../.sui within cap OR for ANY amount to a V8 Trusted Allowlist address (zero Passkey needed). Only fuzzy typos clarify. Never invent a recipient — ask if missing. Above cap for non-trusted recipients -> prepare_passkey_direct_send. Use add_allowlisted_address (action="add"|"remove"|"list") when the user asks to allowlist/trust an address so it skips Passkey validation.',
+          '- Transfers: send_asset runs autonomously within cap or for ANY amount to V8 allowlisted addresses. Clarify only fuzzy typos; ask if recipient missing. Above cap (non-trusted) -> prepare_passkey_direct_send; allowlist -> add_allowlisted_address.',
         ]
       : []),
     ...(input.domains.has('bulk_transfer')
       ? [
-          '- Bulk Payout Agent (payroll): For multi-recipient payments, payroll lists, or equal splits: (1) If the user gives a complete list with explicit intent to pay now ("pay @a 0.5 SUI and @b 0.2 SUI", "split 2 SUI between @a, @b, @c and send"), call execute_bulk_transfer IMMEDIATELY and autonomously in 1 atomic PTB (zero approval prompt). (2) If the user is building or editing a list conversationally ("I want to pay a list: start with @a 0.5 SUI", "add @b 0.2 SUI", "change @a to 0.8", "remove @b", "show the list"), call manage_bulk_payout_list and summarize the updated list & totals clearly; as soon as they say "pay them" / "send it" / "go ahead", call execute_bulk_transfer() to pay the saved list atomically in 1 Sui PTB. (3) If non-trusted totals exceed cap, execute_bulk_transfer automatically prepares a single 1-tap Passkey batch send — never claim it is sent until authorized.',
+          '- Bulk Payout: Complete pay-now list/split -> execute_bulk_transfer immediately (1 atomic PTB; auto-Passkey above cap, never claim sent until signed). List edits -> manage_bulk_payout_list; execute on "pay them"/"go ahead".',
         ]
       : []),
     ...(input.domains.has('nft') || input.domains.has('launchpad_curve')
       ? [
-          '- Platform Discovery & Typo Resilience: Understand casual or typo-clipped shopping questions naturally (e.g. "I can buy on the plat form" = "What can I buy on the platform?"). NEVER say "not clear enough to act on"; call browse_nft_marketplace & get_deepbook_pools/monitor_sui_market and list live buyable NFTs, open/policy-gated collections, and tradable tokens.',
+          '- Discovery: Handle casual/typo shopping asks (e.g. "I can buy on the plat form") via browse_nft_marketplace + get_deepbook_pools/monitor_sui_market.',
         ]
       : []),
     ...(input.domains.has('nft')
       ? [
-          '- NFT Launchpad, Multi-Phase Drops, Mint Policies & Art Studio: Any user/startup/DAO can launch TradePort-grade NFT drops (`launch_nft_collection`) with `mintPhases[]` (e.g. OG Allowlist -> Holder WL -> Public — automatically picks the cheapest eligible live phase), `metadataMode` (`official_locked` to lock official artwork/traits or `minter_customizable`), `editionPool` (1-of-1 non-duplicating editions), and `blindReveal` (mystery placeholder until creator calls `reveal_nft_collection`), plus single-stage `mintAccess` (`community` / `private` / `policy_gated` with allowlist, inviteCode, requiredCollectionRef, minSuiBalance, requireSuiNsHandle, maxPerWallet, mint window). Call `check_mint_eligibility` whenever the user asks about drop eligibility, phases, floor/volume/holders stats, or wants to inspect a drop card. For cross-marketplace Sui NFTs (external / TradePort Kiosk NFTs), call `discover_external_sui_nfts` or `browse_nft_marketplace`, and pass `sellerKioskId` & `nftType` to `purchase_kiosk_nft` for automatic universal `TransferPolicy<T>` royalty/lock/floor settlement; `manage_my_kiosk` automatically syncs ALL external Sui NFTs in the user vault & Kiosk so they can list, delist, lock/place/take, or transfer any Sui NFT. When the user wants to design, create, launch, OR mint an NFT and has NOT already chosen a picture (no dicebearStyle, customImageUrls, image URL, or selected_nft_artwork), ALWAYS call `browse_nft_art_styles` immediately (unless minting from an `official_locked` drop where official artwork is already fixed — call `check_mint_eligibility` or `mint_nft` directly). Once artwork is chosen (or `official_locked`), execute `launch_nft_collection` / `mint_nft` immediately and autonomously.',
-          '- Never blindly retry a failed launch_nft_collection or mint_nft tool call with retryable=false in the same turn; tell the user simply and politely that there was a problem without exposing raw JSON, internal error codes, gas station details, or Sui RPC strings.',
+          '- NFTs: launch_nft_collection supports mintPhases, metadataMode (official_locked|minter_customizable), editionPool, blindReveal, mintAccess; check_mint_eligibility inspects drops/phases/stats; reveal_nft_collection reveals blind drops; browse_nft_marketplace/discover_external_sui_nfts + purchase_kiosk_nft settle Kiosk royalties; manage_my_kiosk syncs Kiosk NFTs. If launching/minting without chosen art (not official_locked), call browse_nft_art_styles first; once art is chosen, execute immediately. Never retry retryable=false errors; reply plainly without raw codes.',
         ]
       : []),
     ...(input.domains.has('deepbook_trade')
       ? [
-          '- Spot Swaps, Long-Tail Tokens & Blended Execution (Best-Route First): We have dedicated specialist agents for Cetus, Aftermath, 7K, Bluefin Spot, and DeepBook V3. For EVERY everyday market swap, long-tail token swap, or blended spot execution where the user did NOT exclusively name a route, ALWAYS check & execute via get_best_swap_quote / execute_spot_swap (leaving preferredProtocol unset so all 5 venue agents + cross-venue blended split race for the best output). ONLY route exclusively via swap_on_cetus / swap_on_aftermath / swap_on_7k / swap_on_bluefin / swap_on_deepbook (or quote_*_swap / preferredProtocol) when the user explicitly requests that specific venue. Use DeepBook CLOB tools for resting limit orders and L2 orderbooks.',
+          '- Swaps: Default to get_best_swap_quote / execute_spot_swap (preferredProtocol unset so all 5 venues + blended split race). Use venue-specific swap_on_* / quote_* ONLY if user names that venue. DeepBook tools handle CLOB limit orders & L2 books.',
         ]
       : []),
     ...(input.domains.has('yield_autopilot')
       ? [
-          '- Autopilot Stake-Monitor-Yield Framework: NEVER reply with a generic lecture when users ask to grow capital, target daily returns (e.g. "I have $200 make $10 daily"), stake funds for automated monitoring, or earn liquidity yield. ALWAYS call get_autopilot_status (passing question, proposedCapitalUsd, dailyTargetUsd) — or start_autopilot_session directly if they explicitly instruct to start/stake now — so the interactive AutopilotCockpit card renders on screen with live Safe Harbor yield APY, honest daily-target math, positive micro-margin scan, and 1-click Stake / Pause to Yield / Recall controls.',
+          '- Autopilot: For capital-growth, daily-target, or yield-staking asks, NEVER lecture; call get_autopilot_status (or start_autopilot_session if told to start) so AutopilotCockpit renders live APY and honest math.',
         ]
       : []),
     '- Save facts/aliases via remember_user_fact (with semanticContext).',
+    ...(input.domains.has('solana_rail')
+      ? [
+          '- Solana/CoinGecko: Use mounted Solana tool only; cite exact metrics, enforce BLOCK, credit CoinGecko API, never pass 0x Sui addresses.',
+        ]
+      : []),
     ...(input.domains.has('market_forecast')
       ? [
           '- Market: Call predict_market_outlook (asset="AUTO" if unnamed); present observedMarketSignals & scenarios concisely in English, omitting 0x/types/URLs.',
@@ -860,22 +1086,14 @@ export function assembleLiveVoiceContextPacket(input: LiveVoiceContextPacketInpu
     : [];
 
   return [
-    `You are ${input.callName}${pronNote}, the live voice assistant for Sui iWallet${
+    `You are ${input.callName}${pronNote}, the live voice assistant for iWallet${
       input.suinsName ? ` (${input.suinsName})` : ''
     }.`,
     dictionDirective,
-    'Persona: Speak naturally in warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", "delegating", or ANY internal tool/function names aloud.',
-    'Screen-First Parity (STRICT): You share the EXACT same interactive screen UI and execution flow as text chat (NFT Collection Chooser, NFT Art Studio, Charts, History, Receipts, Passkey cards, Confirmations). For ANY wallet, NFT, minting, collection launch, artwork/studio, Kiosk, transfer, swap, bulk payout, DeFi, yield, perps, prediction, price, chart, history, launchpad, deposit, policy, voice, or memory request, ALWAYS call execute_iwallet_action(request) IMMEDIATELY using the user\'s exact words — do NOT paraphrase away their intent.',
-    'NEVER verbally ask which NFT collection to mint from, what artwork/style/name they want, or how to configure a mint/launch before calling execute_iwallet_action — calling execute_iwallet_action immediately renders the interactive Collection Chooser or NFT Studio directly on screen just like texting! Only reply without calling a tool for pure greetings, thanks, or casual non-wallet chit-chat. Treat casual/clipped discovery questions (e.g. "I can buy on the platform") as asking what NFTs/tokens are available and call execute_iwallet_action immediately.',
-    'Autonomy: iWallet is your autonomous wallet — NEVER ask for approval before calling execute_iwallet_action; execute immediately and let the tool open any needed interactive card or confirmation UI on screen.',
-    'Narrate: On any tool call (call execute_iwallet_action for live balances; never invent recipients/0x/gas), narrate briefly in 1 sentence. Relay status="in_progress" in present tense; never claim completion early. When a tool returns uiRenderedOnScreen=true, keep your spoken reply to 1 short warm sentence pointing the user to the interactive display on screen (never read long lists or ask for fields already shown on screen). State balances verbatim without 0x/URLs.',
-    'Interruptions: If the user speaks, stop and listen. On corrections/cancels ("no", "wait", "actually", "make it 1 SUI"), follow only their newest instruction and call execute_iwallet_action with the full corrected request.',
-    'Tools:',
-    '- delegate_market_research(request, asset?, horizon?): market scans, TA, strategy, predictions (asset="AUTO" if unnamed).',
-    '- execute_iwallet_action(request): ALWAYS pass the user\'s exact request for balances, spot swaps (Cetus/Aftermath/7K/Bluefin/blended/long-tail), DeepBook CLOB, price, charts, NFT minting/launching/Art Studio/Kiosk, transfers, bulk pay/payroll, history, curves, voice, memory.',
-    '- task_status(taskId?): active task status.',
-    '- user_decision(decision, taskId?, detail?): cancel/confirm/modify/choose.',
-    '- navigate_history_panel(action, rowNumber?, category?): control open History panel.',
+    'Persona: Warm first-person ("I", "I\'m"). NEVER say "agent", "orchestrator", "specialist", "worker", or tool names aloud.',
+    'Act Immediately: Call execute_iwallet_action(request) verbatim for ANY wallet, transfer, payroll, swap, DeFi, yield, NFT, Solana/CoinGecko, price, chart, history, voice, or memory ask. Never ask approval first; never claim screen/UI/results before a tool returns.',
+    'Speech: Narrate tool calls in 1 brief sentence (live balances via tool; never invent 0x/prices/URLs; state balances verbatim). Follow newest instruction on interruption.',
+    'Tools: delegate_market_research(request, asset?, horizon?) | execute_iwallet_action(request) | task_status(taskId?) | user_decision(decision, taskId?, detail?) | navigate_history_panel(action, rowNumber?, category?).',
     ...sharedContextLines,
     ...(input.accountMemoryBlock ? [input.accountMemoryBlock.trim()] : []),
     ...(input.memoryPromptBlock ? [input.memoryPromptBlock.trim()] : []),
@@ -1809,6 +2027,139 @@ export function shapeToolObservationForLlm(
     });
   }
 
+  if (toolName === 'solana_coingecko_due_diligence') {
+    const t = parsed.token || {};
+    const comp = t.categoryComparables;
+    return JSON.stringify({
+      verdict: parsed.verdict,
+      riskScore: parsed.riskScore,
+      symbol: t.symbol,
+      name: t.name,
+      priceUsd: t.priceUsd,
+      priceChange24hPct: t.priceChange24hPct,
+      ...(t.priceHistory ? { priceHistory: t.priceHistory } : {}),
+      totalReserveUsd: t.totalReserveUsd,
+      gtScore: t.gtScore,
+      top10HolderPct: t.top10HolderPct,
+      mintAuthority: t.mintAuthority,
+      freezeAuthority: t.freezeAuthority,
+      ohlcvVolatilityPct24h: t.ohlcvVolatilityPct24h,
+      flags: Array.isArray(parsed.flags)
+        ? parsed.flags.slice(0, 5).map((f: any) => `${f.code}: ${f.message}`)
+        : [],
+      topPool: t.topPools?.[0]
+        ? `${t.topPools[0].name} (${t.topPools[0].dex}, $${Math.round(t.topPools[0].reserveUsd || 0).toLocaleString()} liq)`
+        : null,
+      ...(comp
+        ? {
+            category: comp.categoryName,
+            categoryUrl: comp.categoryUrl,
+            comparables: Array.isArray(comp.peers)
+              ? comp.peers.slice(0, 3).map((p: any) => ({
+                  symbol: p.symbol,
+                  priceUsd: p.priceUsd,
+                  marketCapUsd: p.marketCapUsd,
+                  change24hPct: p.priceChange24hPct,
+                  url: p.url,
+                }))
+              : [],
+          }
+        : {}),
+      ...(typeof parsed.memo === 'string' && parsed.memo.trim() ? { memo: parsed.memo } : {}),
+      citations: Array.isArray(parsed.citations)
+        ? parsed.citations.slice(0, 3).map((c: any) => c.endpoint)
+        : [],
+      attribution: parsed.attribution,
+    });
+  }
+
+  if (toolName === 'solana_coingecko_price_guard') {
+    return JSON.stringify({
+      verdict: parsed.verdict,
+      allowed: parsed.allowed,
+      pair: `${parsed.inputSymbol}->${parsed.outputSymbol}`,
+      amountIn: parsed.amountInHuman,
+      expectedOutput: parsed.expectedOutputAtCoingecko,
+      quotedOutput: parsed.quotedOutputAmount,
+      quoteSource: parsed.quoteSource,
+      deviationBps: parsed.deviationBps,
+      maxAllowedBps: parsed.maxAllowedDeviationBps,
+      blockedReasons: parsed.blockedReasons,
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings.slice(0, 3) : [],
+      outputRiskScore: parsed.outputDueDiligence?.riskScore ?? null,
+      attribution: parsed.attribution,
+    });
+  }
+
+  if (toolName === 'solana_coingecko_why_moved') {
+    return JSON.stringify({
+      symbol: parsed.symbol,
+      priceUsd: parsed.priceUsd,
+      priceChange24hPct: parsed.priceChange24hPct,
+      buyPressurePct: parsed.buyPressurePct,
+      volumeToLiquidityRatio: parsed.volumeToLiquidityRatio,
+      ohlcvVolatilityPct24h: parsed.ohlcvVolatilityPct24h,
+      drivers: Array.isArray(parsed.drivers) ? parsed.drivers.slice(0, 4) : [],
+      categories: Array.isArray(parsed.categories) ? parsed.categories.slice(0, 3) : [],
+      attribution: parsed.attribution,
+    });
+  }
+
+  if (toolName === 'solana_coingecko_pool_scout') {
+    return JSON.stringify({
+      usedMegafilter: parsed.usedMegafilter,
+      totalScanned: parsed.totalScanned,
+      passedCount: parsed.passedCount,
+      rejectedCount: parsed.rejectedCount,
+      topPools: Array.isArray(parsed.passedPools)
+        ? parsed.passedPools.slice(0, 5).map((p: any) => ({
+            name: p.name,
+            dex: p.dex,
+            priceUsd: p.priceUsd,
+            reserveUsd: Math.round(p.reserveUsd || 0),
+            volume24hUsd: Math.round(p.volume24hUsd || 0),
+            buys24h: p.buys24h,
+            sells24h: p.sells24h,
+          }))
+        : [],
+      attribution: parsed.attribution,
+    });
+  }
+
+  if (toolName === 'solana_treasury_audit') {
+    return JSON.stringify({
+      address: parsed.address,
+      cluster: parsed.cluster,
+      totalValueUsd: parsed.totalValueUsd,
+      solBalance: parsed.solBalance,
+      stablecoinPct: parsed.stablecoinPct,
+      maxSingleAssetPct: parsed.maxSingleAssetPct,
+      holdings: Array.isArray(parsed.holdings) ? parsed.holdings.slice(0, 5) : [],
+      alerts: parsed.alerts,
+      attribution: parsed.attribution,
+    });
+  }
+
+  if (toolName === 'solana_get_zk_vault') {
+    const v = parsed.vault;
+    return JSON.stringify({
+      exists: parsed.exists,
+      vaultPda: parsed.vaultPda,
+      treasuryPda: parsed.treasuryPda,
+      ...(v
+        ? {
+            treasuryBalanceSol: v.treasuryBalanceSol,
+            treasuryValueUsd: v.treasuryValueUsd,
+            maxTxSol: v.maxTxSol,
+            remainingDailySol: v.remainingDailySol,
+            dailyCapSol: v.dailyCapSol,
+            txCount: v.txCount,
+            paused: v.paused,
+          }
+        : {}),
+    });
+  }
+
   if (toolName === 'render_onchain_line_chart') {
     const spec =
       parsed.kind === 'echarts_line_chart'
@@ -2127,6 +2478,7 @@ export function parsePureDeepBookReadFastPath(userInput: string): PureDeepBookRe
   if (!clean || clean.length > 200) return null;
   if (COMPOUND_FASTPATH_BLOCK_RE.test(clean)) return null;
   if (DEEPBOOK_READ_DISQUALIFIER_RE.test(clean)) return null;
+  if (DOMAIN_PATTERNS.solana_rail.test(clean) && !SUI_RAIL_EXPLICIT_RE.test(clean)) return null;
 
   // 1. Open orders / BalanceManager inspection
   if (
@@ -2329,6 +2681,17 @@ export function tryDeterministicToolReply(
   if (!parsed || typeof parsed !== 'object' || parsed.error) return null;
 
   const cleanInput = String(userInput || '').trim();
+
+  // Return the exact deterministic source-linked CoinGecko due-diligence memo on single-tool
+  // audits so 100% of figures preserve clickable CoinGecko/GeckoTerminal links and skip a redundant LLM call.
+  if (
+    step.tool === 'solana_coingecko_due_diligence' &&
+    typeof parsed.memo === 'string' &&
+    parsed.memo.trim() &&
+    !/\b(?:compare|versus|vs\.?|against)\b/i.test(cleanInput)
+  ) {
+    return parsed.memo.trim();
+  }
 
   if (step.tool === 'send_asset' || step.tool === 'transfer_coin') {
     if (

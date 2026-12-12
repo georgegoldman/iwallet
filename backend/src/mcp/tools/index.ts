@@ -17,6 +17,7 @@ import { PROFILE_TOOLS } from './profile.tool.js';
 import { PRICE_TOOLS } from './price.tool.js';
 import { MARKET_INTEL_TOOLS } from './market-intel.tool.js';
 import { MARKET_RESEARCH_TOOLS } from './market-research.tool.js';
+import { SOLANA_TOOLS } from './solana.tool.js';
 import type { McpToolDefinition } from './types.js';
 
 export * from './types.js';
@@ -41,6 +42,7 @@ export {
   PRICE_TOOLS,
   MARKET_INTEL_TOOLS,
   MARKET_RESEARCH_TOOLS,
+  SOLANA_TOOLS,
 };
 
 /**
@@ -70,6 +72,7 @@ export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...PRICE_TOOLS,
   ...MARKET_INTEL_TOOLS,
   ...MARKET_RESEARCH_TOOLS,
+  ...SOLANA_TOOLS,
 ];
 
 export const MCP_TOOLS_BY_NAME = new Map<string, McpToolDefinition<any>>(

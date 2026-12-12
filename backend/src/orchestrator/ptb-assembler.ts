@@ -510,20 +510,6 @@ export function checkTasksFusibility(
           details: `Swap task "${task.id}" is missing fromAsset or toAsset.`,
         };
       }
-      // Verify DeepBook supports this pair before attempting PTB fusion (bonding-curve swaps run via venue adapter)
-      try {
-        resolveDeepBookSwapRoute({
-          fromAsset,
-          toAsset,
-          poolKey: typeof inputs.poolKey === 'string' ? inputs.poolKey : undefined,
-        });
-      } catch {
-        return {
-          fusible: false,
-          reason: 'UNSUPPORTED_LEG',
-          details: `Swap pair ${fromAsset} -> ${toAsset} is not a direct DeepBook PTB leg.`,
-        };
-      }
       if (amount === null) {
         return {
           fusible: false,
@@ -532,20 +518,75 @@ export function checkTasksFusibility(
         };
       }
 
+      const rawPref = String(inputs.preferredVenue || inputs.preferredProtocol || '')
+        .trim()
+        .toLowerCase();
+      const explicitSpotProtocol: SpotProtocolId | undefined =
+        task.specialist === 'cetus' || rawPref === 'cetus' || rawPref === 'cetus_aggregator'
+          ? 'cetus_aggregator'
+          : task.specialist === 'aftermath' || rawPref === 'aftermath' || rawPref === 'aftermath_router'
+            ? 'aftermath_router'
+            : task.specialist === 'sevenk' || rawPref === '7k' || rawPref === 'sevenk' || rawPref === 'sevenk_aggregator'
+              ? 'sevenk_aggregator'
+              : task.specialist === 'bluefin' || rawPref === 'bluefin' || rawPref === 'bluefin_spot'
+                ? 'bluefin_spot'
+                : rawPref === 'blended'
+                  ? 'blended'
+                  : undefined;
+
+      let deepBookSupported = false;
+      if (!explicitSpotProtocol) {
+        try {
+          resolveDeepBookSwapRoute({
+            fromAsset,
+            toAsset,
+            poolKey: typeof inputs.poolKey === 'string' ? inputs.poolKey : undefined,
+          });
+          deepBookSupported = true;
+        } catch {
+          deepBookSupported = false;
+        }
+      }
+
+      const isDollarCurveToken =
+        String(inputs.fromAsset || inputs.from || '').trim().startsWith('$') ||
+        String(inputs.toAsset || inputs.to || '').trim().startsWith('$');
+      if (!deepBookSupported && isDollarCurveToken) {
+        return {
+          fusible: false,
+          reason: 'UNSUPPORTED_LEG',
+          details: `Swap pair ${fromAsset} -> ${toAsset} is a Launchpad bonding-curve swap and runs via venue adapter.`,
+        };
+      }
+
       swapTaskMap.set(task.id, { fromAsset, toAsset });
-      legs.push({
-        kind: 'deepbook_swap',
-        taskId: task.id,
-        fromAsset,
-        toAsset,
-        amount,
-        ...(typeof inputs.poolKey === 'string' && inputs.poolKey.trim()
-          ? { poolKey: inputs.poolKey.trim() }
-          : {}),
-        ...(typeof inputs.slippageBps === 'number' ? { slippageBps: inputs.slippageBps } : {}),
-        ...(typeof inputs.payWithDeep === 'boolean' ? { payWithDeep: inputs.payWithDeep } : {}),
-        returnProceedsToVault: true,
-      });
+      if (deepBookSupported) {
+        legs.push({
+          kind: 'deepbook_swap',
+          taskId: task.id,
+          fromAsset,
+          toAsset,
+          amount,
+          ...(typeof inputs.poolKey === 'string' && inputs.poolKey.trim()
+            ? { poolKey: inputs.poolKey.trim() }
+            : {}),
+          ...(typeof inputs.slippageBps === 'number' ? { slippageBps: inputs.slippageBps } : {}),
+          ...(typeof inputs.payWithDeep === 'boolean' ? { payWithDeep: inputs.payWithDeep } : {}),
+          returnProceedsToVault: true,
+        });
+      } else {
+        legs.push({
+          kind: 'spot_aggregator_swap',
+          taskId: task.id,
+          fromAsset,
+          toAsset,
+          amount,
+          ...(explicitSpotProtocol ? { preferredProtocol: explicitSpotProtocol } : {}),
+          ...(typeof inputs.slippageBps === 'number' ? { slippageBps: inputs.slippageBps } : {}),
+          allowBlendedSplit: !explicitSpotProtocol || explicitSpotProtocol === 'blended',
+          returnProceedsToVault: true,
+        });
+      }
       continue;
     }
 
@@ -557,12 +598,18 @@ export function checkTasksFusibility(
           ? inputs.amountInBaseUnits
           : undefined;
       const dependsOnSwapId = (task.dependsOn || []).find((depId) => swapTaskMap.has(depId));
+      const priorSwapOut = dependsOnSwapId ? swapTaskMap.get(dependsOnSwapId)?.toAsset : undefined;
+      const matchesSwapOut =
+        Boolean(priorSwapOut) &&
+        (priorSwapOut === asset ||
+          (priorSwapOut === 'USDC' && asset === 'DBUSDC') ||
+          (priorSwapOut === 'DBUSDC' && asset === 'USDC'));
 
       // Atomic Swap -> Direct Recipient Delivery in ONE single Sui PTB signed ONCE:
-      // When a transfer depends on a prior DeepBook swap producing the same asset, fold it
+      // When a transfer depends on a prior swap producing the same asset, fold it
       // directly onto the swap leg (`transferOutputTo`), binding the swap's ZK withdrawal
       // recipient to `resolvedRec.address` so Move Policy enforces both spending cap & allowlist!
-      if (dependsOnSwapId && swapTaskMap.get(dependsOnSwapId)?.toAsset === asset) {
+      if (dependsOnSwapId && matchesSwapOut) {
         const resolvedRec = resolveKnownRecipientFromTask(task, blackboard);
         if (!resolvedRec) {
           return {
@@ -572,7 +619,9 @@ export function checkTasksFusibility(
           };
         }
         const swapLeg = legs.find(
-          (l): l is PtbDeepBookSwapLeg => l.kind === 'deepbook_swap' && l.taskId === dependsOnSwapId
+          (l): l is PtbDeepBookSwapLeg | PtbSpotAggregatorSwapLeg =>
+            (l.kind === 'deepbook_swap' || l.kind === 'spot_aggregator_swap') &&
+            l.taskId === dependsOnSwapId
         );
         if (swapLeg && !swapLeg.transferOutputTo) {
           const sendAllProceeds =
@@ -1146,17 +1195,111 @@ export async function assembleAtomicPtb(
         toAsset: leg.toAsset,
         poolKey: leg.poolKey,
       });
-      const quote: DeepBookQuoteResult = await getSwapQuote({
-        fromAsset: route.fromCoin,
-        toAsset: route.toCoin,
-        amount: leg.amount,
-        poolKey: route.poolKey,
-        slippageBps: leg.slippageBps,
-        payWithDeep: leg.payWithDeep,
-      });
-      if (quote.estimatedOutput <= 0) {
+      let quote: DeepBookQuoteResult | null = null;
+      let deepBookQuoteErr: unknown = null;
+      try {
+        quote = await getSwapQuote({
+          fromAsset: route.fromCoin,
+          toAsset: route.toCoin,
+          amount: leg.amount,
+          poolKey: route.poolKey,
+          slippageBps: leg.slippageBps,
+          payWithDeep: leg.payWithDeep,
+        });
+      } catch (err) {
+        deepBookQuoteErr = err;
+      }
+
+      // If DeepBook pool is dry/unavailable and user did NOT lock a specific DeepBook poolKey,
+      // fall back seamlessly to Spot Aggregator (Cetus / Aftermath / Blended) when executable!
+      if ((!quote || quote.estimatedOutput <= 0) && !leg.poolKey && !deps.getSwapQuote) {
+        const fallbackQuoted = await spotRouter
+          .getBestSwapQuote({
+            fromAsset: leg.fromAsset,
+            toAsset: leg.toAsset,
+            amount: leg.amount,
+            slippageBps: leg.slippageBps,
+            allowBlendedSplit: true,
+          })
+          .catch(() => null);
+        const fallbackRoute =
+          fallbackQuoted?.bestRoute?.executableOnActiveNetwork &&
+          fallbackQuoted.bestRoute.protocol !== 'deepbook_v3'
+            ? fallbackQuoted.bestRoute
+            : fallbackQuoted?.bestExecutableRoute &&
+                fallbackQuoted.bestExecutableRoute.protocol !== 'deepbook_v3'
+              ? fallbackQuoted.bestExecutableRoute
+              : null;
+        if (fallbackQuoted && fallbackRoute) {
+          const withdrawCoinType = toAggregatorCoinType(fallbackQuoted.fromToken.coinType);
+          const returnCoinType = toAggregatorCoinType(fallbackQuoted.toToken.coinType);
+          const amountBaseUnits = BigInt(fallbackRoute.inputAmountBase);
+          const zkRes = await withdrawLeg(i, {
+            asset: withdrawCoinType,
+            amountInBaseUnits: amountBaseUnits,
+            ...(leg.transferOutputTo
+              ? { recipientAddress: leg.transferOutputTo.recipientAddress, autoAllowlist: true }
+              : {}),
+          });
+          const swapped = await spotRouter.appendSpotSwapToTx({
+            tx: activeTx,
+            route: fallbackRoute,
+            withdrawnCoin: zkRes.withdrawnCoin,
+            walletAddress: gasStationAddress,
+            slippageBps: fallbackQuoted.slippageBps,
+          });
+          activeTx = swapped.tx;
+          if (leg.transferOutputTo) {
+            if (
+              leg.transferOutputTo.exactOutputAmount !== undefined &&
+              leg.transferOutputTo.exactOutputAmount > 0
+            ) {
+              const exactBase = toBaseUnitsBigInt(
+                leg.transferOutputTo.exactOutputAmount,
+                fallbackQuoted.toToken.decimals
+              );
+              const [sendCoin] = activeTx.splitCoins(swapped.outputCoin, [activeTx.pure.u64(exactBase)]);
+              appendTransfer(activeTx, {
+                withdrawnCoin: sendCoin,
+                recipientAddress: leg.transferOutputTo.recipientAddress,
+              });
+              appendReturnCoinToVaultAddress(
+                activeTx,
+                zkRes.identityId,
+                returnCoinType,
+                swapped.outputCoin as any,
+                IWALLET_PACKAGE_ID
+              );
+            } else {
+              appendTransfer(activeTx, {
+                withdrawnCoin: swapped.outputCoin as any,
+                recipientAddress: leg.transferOutputTo.recipientAddress,
+              });
+            }
+          } else if (leg.returnProceedsToVault === false) {
+            swapOutputCoins.set(leg.taskId, {
+              coin: swapped.outputCoin as any,
+              coinType: returnCoinType,
+            });
+          } else {
+            appendReturnCoinToVaultAddress(
+              activeTx,
+              zkRes.identityId,
+              returnCoinType,
+              swapped.outputCoin as any,
+              IWALLET_PACKAGE_ID
+            );
+          }
+          continue;
+        }
+      }
+
+      if (deepBookQuoteErr) {
+        throw deepBookQuoteErr;
+      }
+      if (!quote || quote.estimatedOutput <= 0) {
         throw new Error(
-          `DeepBook pool ${route.poolKey} currently has no fillable liquidity for ${quote.inputAmount} ${route.fromCoin}.`
+          `DeepBook pool ${route.poolKey} currently has no fillable liquidity for ${quote?.inputAmount ?? leg.amount} ${route.fromCoin}.`
         );
       }
       const amountBaseUnits = toBaseUnitsBigInt(quote.inputAmount, route.fromMeta.decimals);
@@ -1446,10 +1589,27 @@ export async function assembleAtomicPtb(
           returnProceedsToVault: shouldReturnToVault,
         });
         if (leg.transferOutputTo && swapFrag.outputCoin) {
-          appendTransfer(activeTx, {
-            withdrawnCoin: swapFrag.outputCoin,
-            recipientAddress: leg.transferOutputTo.recipientAddress,
-          });
+          const outMeta = swapFrag.outputMeta || route.toMeta;
+          if (
+            leg.transferOutputTo.exactOutputAmount !== undefined &&
+            leg.transferOutputTo.exactOutputAmount > 0
+          ) {
+            const exactBase = toBaseUnitsBigInt(
+              leg.transferOutputTo.exactOutputAmount,
+              outMeta.decimals
+            );
+            const [sendCoin] = activeTx.splitCoins(swapFrag.outputCoin, [activeTx.pure.u64(exactBase)]);
+            appendTransfer(activeTx, {
+              withdrawnCoin: sendCoin,
+              recipientAddress: leg.transferOutputTo.recipientAddress,
+            });
+            activeTx.transferObjects([swapFrag.outputCoin], activeTx.pure.address(zkRes.identityId));
+          } else {
+            appendTransfer(activeTx, {
+              withdrawnCoin: swapFrag.outputCoin,
+              recipientAddress: leg.transferOutputTo.recipientAddress,
+            });
+          }
         }
         continue;
       }
@@ -1621,6 +1781,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
   const custodyMode = getAgentCustodyMode(agent);
 
   let effectiveClientProofs: PtbClientLegProof[] | undefined = params.clientProofs;
+  const effectiveLegs: PtbLegSpec[] = [...params.legs];
 
   if (!effectiveClientProofs && custodyMode === 'user-machine') {
     const proofRequests: PendingZkBundleProofRequest[] = [];
@@ -1682,26 +1843,86 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
           toAsset: leg.toAsset,
           poolKey: leg.poolKey,
         });
-        const quote = await getSwapQuote({
-          fromAsset: route.fromCoin,
-          toAsset: route.toCoin,
-          amount: leg.amount,
-          poolKey: route.poolKey,
-          slippageBps: leg.slippageBps,
-          payWithDeep: leg.payWithDeep,
-        });
-        withdrawalReq = {
-          action: 'deepbook_swap',
-          asset: route.fromMeta.type,
-          amountInBaseUnits: toBaseUnitsBigInt(quote.inputAmount, route.fromMeta.decimals),
-          ...(leg.transferOutputTo
-            ? {
-                recipientAddress: leg.transferOutputTo.recipientAddress,
-                recipientSuinsName: leg.transferOutputTo.recipientSuinsName,
-                autoAllowlist: true,
-              }
-            : {}),
-        };
+        let quote: DeepBookQuoteResult | null = null;
+        let quoteErr: unknown = null;
+        try {
+          quote = await getSwapQuote({
+            fromAsset: route.fromCoin,
+            toAsset: route.toCoin,
+            amount: leg.amount,
+            poolKey: route.poolKey,
+            slippageBps: leg.slippageBps,
+            payWithDeep: leg.payWithDeep,
+          });
+        } catch (err) {
+          quoteErr = err;
+        }
+        if ((!quote || quote.estimatedOutput <= 0) && !leg.poolKey && !deps.getSwapQuote) {
+          const spotRouter = deps.spotRouter ?? spotProtocolRouterSingleton;
+          const fallbackQuoted = await spotRouter
+            .getBestSwapQuote({
+              fromAsset: leg.fromAsset,
+              toAsset: leg.toAsset,
+              amount: leg.amount,
+              slippageBps: leg.slippageBps,
+              allowBlendedSplit: true,
+            })
+            .catch(() => null);
+          const fallbackRoute =
+            fallbackQuoted?.bestRoute?.executableOnActiveNetwork &&
+            fallbackQuoted.bestRoute.protocol !== 'deepbook_v3'
+              ? fallbackQuoted.bestRoute
+              : fallbackQuoted?.bestExecutableRoute &&
+                  fallbackQuoted.bestExecutableRoute.protocol !== 'deepbook_v3'
+                ? fallbackQuoted.bestExecutableRoute
+                : null;
+          if (fallbackQuoted && fallbackRoute) {
+            const promotedLeg: PtbSpotAggregatorSwapLeg = {
+              kind: 'spot_aggregator_swap',
+              taskId: leg.taskId,
+              fromAsset: leg.fromAsset,
+              toAsset: leg.toAsset,
+              amount: leg.amount,
+              slippageBps: leg.slippageBps,
+              allowBlendedSplit: true,
+              returnProceedsToVault: leg.returnProceedsToVault,
+              ...(leg.transferOutputTo ? { transferOutputTo: leg.transferOutputTo } : {}),
+            };
+            effectiveLegs[i] = promotedLeg;
+            withdrawalReq = {
+              action: 'spot_aggregator_swap',
+              asset: toAggregatorCoinType(fallbackQuoted.fromToken.coinType),
+              amountInBaseUnits: BigInt(fallbackRoute.inputAmountBase),
+              ...(leg.transferOutputTo
+                ? {
+                    recipientAddress: leg.transferOutputTo.recipientAddress,
+                    recipientSuinsName: leg.transferOutputTo.recipientSuinsName,
+                    autoAllowlist: true,
+                  }
+                : {}),
+            };
+          }
+        }
+        if (!withdrawalReq) {
+          if (quoteErr) throw quoteErr;
+          if (!quote || quote.estimatedOutput <= 0) {
+            throw new Error(
+              `DeepBook pool ${route.poolKey} currently has no fillable liquidity for ${quote?.inputAmount ?? leg.amount} ${route.fromCoin}.`
+            );
+          }
+          withdrawalReq = {
+            action: 'deepbook_swap',
+            asset: route.fromMeta.type,
+            amountInBaseUnits: toBaseUnitsBigInt(quote.inputAmount, route.fromMeta.decimals),
+            ...(leg.transferOutputTo
+              ? {
+                  recipientAddress: leg.transferOutputTo.recipientAddress,
+                  recipientSuinsName: leg.transferOutputTo.recipientSuinsName,
+                  autoAllowlist: true,
+                }
+              : {}),
+          };
+        }
       } else if (leg.kind === 'spot_aggregator_swap') {
         const spotRouter = deps.spotRouter ?? spotProtocolRouterSingleton;
         const quoted = await spotRouter.getBestSwapQuote({
@@ -1893,7 +2114,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
       )
         .trim()
         .toLowerCase();
-      const legsSummary = params.legs.map(describePtbLeg);
+      const legsSummary = effectiveLegs.map(describePtbLeg);
       const summary = `Atomic PTB (${effectiveActionCount} step${effectiveActionCount === 1 ? '' : 's'}): ${legsSummary.join(' · ')}`;
       const firstReq = proofRequests[0];
 
@@ -1905,7 +2126,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         identityHashLeHex: firstReq?.identityHashLeHex || '',
         summary,
         legsSummary,
-        legs: params.legs as unknown as Array<Record<string, any>>,
+        legs: effectiveLegs as unknown as Array<Record<string, any>>,
         proofRequests,
       });
 
@@ -1929,7 +2150,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         nonceHex: firstReq?.nonceHex || '',
         intentHashHex: firstReq?.intentHashHex || '',
         actionPayload: {
-          legs: params.legs,
+          legs: effectiveLegs,
           legsSummary,
           proofCount: pendingZkBundle.proofRequests.length,
         },
@@ -1951,7 +2172,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
     const tx = new Transaction();
     const shouldReimburseVaultGas = !deps.sponsorAndSign && Boolean(identityId);
     const assembled = await assembleAtomicPtb(tx, {
-      legs: params.legs,
+      legs: effectiveLegs,
       clientProofs: effectiveClientProofs,
       agentName: agent.name,
       deferSuiUnstageForGasReimbursement: shouldReimburseVaultGas,

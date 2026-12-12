@@ -55,6 +55,7 @@ export interface SpatialTurnMessage {
   nftArtStudio?: NftArtStudioPayloadClient;
   a2uiSurfaces?: A2UISurfaceEnvelopeClient[];
   workerTrace?: LiveWorkerTraceSummary;
+  fromLiveTool?: boolean;
   animateReveal?: boolean;
 }
 
@@ -129,13 +130,67 @@ export function cleanSpatialProse(raw: string): string {
   if (!raw) return '';
   const safe = sanitizeAgentDisplayText(raw);
   return safe
+    .replace(/([^\n])[ \t]+#{1,6}[ \t]+/g, '$1\n\n')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^[ \t]*[-*]\s+/gm, '• ')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-function HighlightedProse({
+type InlineProseToken =
+  | { kind: 'text'; value: string }
+  | { kind: 'link'; label: string; href: string };
+
+const INLINE_MD_LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+
+function parseInlineMarkdownLinks(text: string): InlineProseToken[] {
+  const tokens: InlineProseToken[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  INLINE_MD_LINK_RE.lastIndex = 0;
+  while ((match = INLINE_MD_LINK_RE.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      tokens.push({ kind: 'text', value: text.slice(lastIdx, match.index) });
+    }
+    tokens.push({ kind: 'link', label: match[1], href: match[2] });
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    tokens.push({ kind: 'text', value: text.slice(lastIdx) });
+  }
+  return tokens;
+}
+
+function visibleLengthOfProse(text: string): number {
+  const tokens = parseInlineMarkdownLinks(text);
+  let total = 0;
+  for (const t of tokens) {
+    total += t.kind === 'link' ? t.label.length : t.value.length;
+  }
+  return total;
+}
+
+function sliceProsePreservingLinks(text: string, visibleChars: number): string {
+  const tokens = parseInlineMarkdownLinks(text);
+  let remaining = visibleChars;
+  let out = '';
+  for (const t of tokens) {
+    if (remaining <= 0) break;
+    if (t.kind === 'text') {
+      out += t.value.slice(0, remaining);
+      remaining -= t.value.length;
+    } else {
+      const part = t.label.slice(0, remaining);
+      out += `[${part}](${t.href})`;
+      remaining -= t.label.length;
+    }
+  }
+  return out;
+}
+
+function HighlightedPlainSegment({
   text,
   query,
   isFocusedTurn = false,
@@ -174,6 +229,52 @@ function HighlightedProse({
   );
 }
 
+function HighlightedProse({
+  text,
+  query,
+  isFocusedTurn = false,
+}: {
+  text: string;
+  query?: string;
+  isFocusedTurn?: boolean;
+}) {
+  const tokens = parseInlineMarkdownLinks(text);
+  if (tokens.length === 1 && tokens[0].kind === 'text') {
+    return <HighlightedPlainSegment text={text} query={query} isFocusedTurn={isFocusedTurn} />;
+  }
+  return (
+    <>
+      {tokens.map((tok, i) =>
+        tok.kind === 'link' ? (
+          <a
+            key={i}
+            href={tok.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              color: '#fb3401',
+              textDecoration: 'underline',
+              textDecorationColor: 'rgba(251, 52, 1, 0.48)',
+              textUnderlineOffset: '2px',
+              fontWeight: 600,
+            }}
+          >
+            <HighlightedPlainSegment text={tok.label} query={query} isFocusedTurn={isFocusedTurn} />
+          </a>
+        ) : (
+          <HighlightedPlainSegment
+            key={i}
+            text={tok.value}
+            query={query}
+            isFocusedTurn={isFocusedTurn}
+          />
+        )
+      )}
+    </>
+  );
+}
+
 /**
  * Progressively spells out the AI's spoken words on screen at natural speech cadence,
  * supporting both streaming chunks (Gemini Live `outputTranscription`) and full-turn
@@ -197,25 +298,26 @@ function ProgressiveSpelledText({
   onTick?: () => void;
 }) {
   const cleanText = cleanSpatialProse(text);
-  const [visibleLen, setVisibleLen] = useState<number>(() => (animate ? 0 : cleanText.length));
-  const targetRef = useRef(cleanText);
-  targetRef.current = cleanText;
+  const totalDisplayLen = visibleLengthOfProse(cleanText);
+  const [visibleLen, setVisibleLen] = useState<number>(() => (animate ? 0 : totalDisplayLen));
+  const targetLenRef = useRef(totalDisplayLen);
+  targetLenRef.current = totalDisplayLen;
   const onTickRef = useRef(onTick);
   onTickRef.current = onTick;
 
   useEffect(() => {
     if (!animate) {
-      setVisibleLen(cleanText.length);
+      setVisibleLen(totalDisplayLen);
       return;
     }
-    setVisibleLen((prev) => (prev > cleanText.length ? cleanText.length : prev));
-  }, [animate, cleanText]);
+    setVisibleLen((prev) => (prev > totalDisplayLen ? totalDisplayLen : prev));
+  }, [animate, totalDisplayLen]);
 
   useEffect(() => {
     if (!animate) return;
-    if (visibleLen >= cleanText.length) return;
+    if (visibleLen >= totalDisplayLen) return;
 
-    const remaining = cleanText.length - visibleLen;
+    const remaining = totalDisplayLen - visibleLen;
     // Lower timer cadence on mobile / streaming captions so live voice stays buttery smooth
     const lowChurn = Boolean(isMobile || isStreaming);
     const stepChars = lowChurn
@@ -225,11 +327,11 @@ function ProgressiveSpelledText({
           ? 4
           : 2
       : remaining > 220
-        ? 3
+        ? 4
         : remaining > 90
           ? 2
           : 1;
-    const nextChar = cleanText[visibleLen] || '';
+    const nextChar = cleanText[Math.min(visibleLen, cleanText.length - 1)] || '';
     const punctuationPause =
       nextChar === '.' || nextChar === '!' || nextChar === '?'
         ? lowChurn
@@ -244,15 +346,15 @@ function ProgressiveSpelledText({
             : 22;
 
     const timer = setTimeout(() => {
-      setVisibleLen((prev) => Math.min(targetRef.current.length, prev + stepChars));
+      setVisibleLen((prev) => Math.min(targetLenRef.current, prev + stepChars));
       onTickRef.current?.();
     }, punctuationPause);
 
     return () => clearTimeout(timer);
-  }, [animate, cleanText, visibleLen, isMobile, isStreaming]);
+  }, [animate, cleanText, totalDisplayLen, visibleLen, isMobile, isStreaming]);
 
-  const shown = animate ? cleanText.slice(0, visibleLen) : cleanText;
-  const showCaret = Boolean((animate && visibleLen < cleanText.length) || isStreaming);
+  const shown = animate ? sliceProsePreservingLinks(cleanText, visibleLen) : cleanText;
+  const showCaret = Boolean((animate && visibleLen < totalDisplayLen) || isStreaming);
 
   return (
     <span>
@@ -1328,7 +1430,15 @@ const SpatialConversationStage = React.memo(
 
   const showLiveUserTurn = Boolean(liveTranscript.trim());
 
-  const showStreamingAgentTurn = Boolean(liveOutputText.trim());
+  const lastVisibleMessage = visibleMessages[visibleMessages.length - 1];
+  const suppressDuplicateToolEchoStream = Boolean(
+    lastVisibleMessage &&
+      lastVisibleMessage.role === 'agent' &&
+      lastVisibleMessage.fromLiveTool
+  );
+  const showStreamingAgentTurn = Boolean(
+    liveOutputText.trim() && !suppressDuplicateToolEchoStream
+  );
   const hasActiveProgress = Boolean(liveProgressRun && liveProgressRun.steps.length > 0);
   // NEVER suppress active thinking/worker telemetry when a spoken preamble exists
   const showThinkingTurn = aiState === 'thinking' || hasActiveProgress;

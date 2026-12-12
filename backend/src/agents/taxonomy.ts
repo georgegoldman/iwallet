@@ -327,6 +327,22 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     specialization: 'On-chain spending guardrails and allowlist',
     capabilities: ['create_risk_policy', 'add_allowlisted_address', 'validate_agent_trade'],
   },
+  solana: {
+    id: 'solana',
+    kind: 'core',
+    name: 'Solana Rail & CoinGecko Guard Agent',
+    summary:
+      'Isolated Solana ZK Vault PDA & CoinGecko Analyst AI specialist: audits Solana tokens for rug risks, checks Jupiter quotes against CoinGecko prices, explains why Solana tokens moved, scouts pools via CoinGecko Megafilter, audits Solana RPC treasuries, and inspects on-chain Solana Groth16 ZK vaults.',
+    specialization: 'Solana ZK Vault PDAs and CoinGecko-grounded market risk guardrails',
+    capabilities: [
+      'solana_coingecko_due_diligence',
+      'solana_coingecko_price_guard',
+      'solana_coingecko_why_moved',
+      'solana_coingecko_pool_scout',
+      'solana_treasury_audit',
+      'solana_get_zk_vault',
+    ],
+  },
 };
 
 function isSuiAssetToken(raw: string): boolean {
@@ -809,7 +825,8 @@ export type LegacyTurnDomain =
   | 'yield_autopilot'
   | 'launchpad_curve'
   | 'nft'
-  | 'memory_persona';
+  | 'memory_persona'
+  | 'solana_rail';
 
 /**
  * Derives `DOMAIN_CANONICAL_TOOLS` from the single-source-of-truth taxonomy so `context-engine.ts`
@@ -884,5 +901,6 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...canonical('memory'),
       ...pick('identity', ['set_agent_call_name', 'check_agent_call_name_available']),
     ],
+    solana_rail: [...canonical('solana')],
   };
 }

@@ -1,6 +1,9 @@
 # IWallet Architecture: Trustless ZK Agentic Authorization
 **Architect:** George-Goldman
 
+> **New from Dec 11, 2026 (Superteam Earn x CoinGecko Long Tail Hackathon, AI Agents Track):**
+> Added a cleanly isolated **Solana Rail** (`solana-protocol/`, `backend/src/solana/`, `backend/src/mcp/servers/solana-coingecko.mcp-server.ts`, `frontend/app/components/SolanaRailPanel.tsx`) integrated directly into the existing iWallet Studio chat, Market Drawer (`Solana · CG`), and Settings (`Balances & Limits`) alongside Sui. Features a live Solana Devnet BN254 Groth16 ZK Spend-Policy Vault PDA (`DQjPrzkoJbRr1PWsyRNVHkiGZ7VJYfUnaRNpCt2HLmSP`, `groth16-solana 0.3.1`), deterministic CoinGecko Analyst Pro Risk & Price-Sanity Guard, Solana Actions/Blinks vault funding, and a standalone MCP server (`pnpm --dir backend run mcp:solana`). Zero entanglement with the Sui rail. See [solana-protocol/README.md](./solana-protocol/README.md) for full setup, CoinGecko API usage, live Solana Devnet proof transactions, and verification commands.
+
 ## Executive Summary
 IWallet is a trustless, zero-knowledge authorization layer built on the Sui network. It enables autonomous AI agents to execute high-frequency decentralized finance (DeFi) operations on behalf of users without ever taking custody of user funds or requiring human-in-the-loop transaction signing. By combining Groth16 zero-knowledge proofs over the BN254 curve, Trusted Execution Environments (TEEs), and Sui's Programmable Transaction Blocks (PTBs), IWallet achieves true cryptographic sovereignty.
 
