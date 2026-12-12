@@ -2,6 +2,7 @@
 
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { Keypair, PublicKey, Transaction } from '@solana/web3.js';
+import { signAccountPasskeyChallenge } from './googleAuth';
 import {
   BN254_R,
   DEFAULT_CIRCUIT_WASM_URL,
@@ -114,37 +115,25 @@ export function signSolanaTxOnDevice(keypair: Keypair, transactionBase64: string
 }
 
 /**
- * Prompts the user's enrolled WebAuthn Passkey (TouchID / FaceID / device PIN) to authorize
- * sensitive Solana Vault owner mutations (activation, limit updates, kill-switch) with zero
- * wallet extension popups. Gracefully returns false when no Passkey is enrolled on this device.
+ * Prompts the user's enrolled WebAuthn Passkey using iWallet's exact discoverable Passkey
+ * provider (`rpId` + 180s timeout, no restrictive `allowCredentials` filter) so cross-device
+ * QR scans on phones show the logged-in email Passkey identically to Sui spending-limit updates.
  */
-export async function verifySolanaActionWithPasskey(
-  credentialIdBase64Url?: string | null
-): Promise<boolean> {
-  if (
-    typeof window === 'undefined' ||
-    !credentialIdBase64Url ||
-    !window.PublicKeyCredential ||
-    !navigator.credentials?.get
-  ) {
+export async function verifySolanaActionWithPasskey(params: {
+  passkeyPublicKey?: string | null;
+  challengeMessage?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
     return false;
   }
-  const norm = credentialIdBase64Url.replace(/-/g, '+').replace(/_/g, '/');
-  const pad = norm.length % 4 === 0 ? norm : norm + '='.repeat(4 - (norm.length % 4));
-  const rawId = Uint8Array.from(atob(pad), (c) => c.charCodeAt(0));
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      allowCredentials: [{ id: rawId, type: 'public-key' }],
-      userVerification: 'preferred',
-      timeout: 60_000,
-    },
-  });
-  if (!assertion) {
-    throw new Error('Passkey verification was cancelled.');
+  const cleanPk = (params.passkeyPublicKey || '').trim();
+  if (!cleanPk) {
+    return false;
   }
+  const msg =
+    params.challengeMessage ||
+    `iWallet Solana Vault Authorization (${new Date().toISOString()})`;
+  await signAccountPasskeyChallenge(msg, cleanPk);
   return true;
 }
 

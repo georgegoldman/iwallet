@@ -58,7 +58,7 @@ export interface SolanaRailPanelProps {
   isMobile?: boolean;
   isDark?: boolean;
   userKey?: string;
-  passkeyCredentialId?: string | null;
+  passkeyPublicKey?: string | null;
   onAskCopilot?: (prompt: string) => void;
 }
 
@@ -118,7 +118,7 @@ export default function SolanaRailPanel({
   isMobile = false,
   isDark = true,
   userKey = 'default',
-  passkeyCredentialId = null,
+  passkeyPublicKey = null,
   onAskCopilot,
 }: SolanaRailPanelProps) {
   const [status, setStatus] = useState<RailStatus | null>(null);
@@ -225,9 +225,12 @@ export default function SolanaRailPanel({
     if (!deviceOwner) return;
     setErrorMsg('');
     try {
-      if (passkeyCredentialId) {
+      if (passkeyPublicKey) {
         setBusyMsg('Confirm with your Passkey (zero gas fees)...');
-        await verifySolanaActionWithPasskey(passkeyCredentialId);
+        await verifySolanaActionWithPasskey({
+          passkeyPublicKey,
+          challengeMessage: `iWallet Solana Vault Activation: daily=${initDailyCap} SOL, perTx=${initMaxTx} SOL, owner=${deviceOwner.ownerAddress}`,
+        });
       }
       setBusyMsg('Creating your gas-free Solana ZK Vault on Devnet...');
       const localId = zkIdentity || (await getOrCreateLocalSolanaZkIdentity(deviceOwner.ownerAddress));
@@ -266,9 +269,12 @@ export default function SolanaRailPanel({
     if (!deviceOwner || !vaultData?.vault) return;
     setErrorMsg('');
     try {
-      if (passkeyCredentialId) {
+      if (passkeyPublicKey) {
         setBusyMsg('Confirm with your Passkey (zero gas fees)...');
-        await verifySolanaActionWithPasskey(passkeyCredentialId);
+        await verifySolanaActionWithPasskey({
+          passkeyPublicKey,
+          challengeMessage: `iWallet Solana Vault Policy Update: daily=${nextDailyCap ?? vaultData.vault.dailyCapSol} SOL, perTx=${nextMaxTx ?? vaultData.vault.maxTxSol} SOL, paused=${nextPaused}, owner=${deviceOwner.ownerAddress}`,
+        });
       }
       setBusyMsg(
         nextMaxTx !== undefined
@@ -587,7 +593,7 @@ export default function SolanaRailPanel({
           >
             {busyMsg
               ? busyMsg
-              : passkeyCredentialId
+              : passkeyPublicKey
                 ? 'Activate Solana Vault with Passkey (Zero Gas + 0.05 SOL Starter)'
                 : 'Activate Solana Vault (Zero Gas + 0.05 SOL Starter)'}
           </button>

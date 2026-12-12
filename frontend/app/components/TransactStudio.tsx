@@ -3529,7 +3529,7 @@ export default function TransactStudio({
       authSession?.iwalletIdentityId,
       verifiedIdentityId,
     ],
-    passkeyCredentialId: authSession?.passkeyCredentialId || null,
+    passkeyPublicKey: authSession?.passkeyPublicKey || null,
     enabled: Boolean(authSession),
   });
 
@@ -18175,7 +18175,7 @@ export default function TransactStudio({
               mode="terminal"
               isMobile={isMobile}
               userKey={workspaceUserKey || authSession.gmail || authSession.iwalletIdentityId || 'default'}
-              passkeyCredentialId={authSession.passkeyCredentialId || null}
+              passkeyPublicKey={authSession.passkeyPublicKey || null}
               onAskCopilot={(prompt) => {
                 setActiveDrawer('none');
                 void sendVoiceOrChatPrompt(prompt);

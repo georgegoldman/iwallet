@@ -51,7 +51,7 @@ export interface SolanaVaultStateClient {
 export interface UseSolanaVaultRailParams {
   userKey: string;
   userKeys: ReadonlyArray<string | null | undefined>;
-  passkeyCredentialId?: string | null;
+  passkeyPublicKey?: string | null;
   enabled?: boolean;
 }
 
@@ -63,7 +63,7 @@ export interface UseSolanaVaultRailParams {
 export function useSolanaVaultRail({
   userKey,
   userKeys,
-  passkeyCredentialId = null,
+  passkeyPublicKey = null,
   enabled = true,
 }: UseSolanaVaultRailParams) {
   const [deviceOwner, setDeviceOwner] = useState<DeviceSolanaOwner | null>(null);
@@ -176,9 +176,6 @@ export function useSolanaVaultRail({
       setSuccess(null);
       setUpdatingPolicy(true);
       try {
-        if (passkeyCredentialId) {
-          await verifySolanaActionWithPasskey(passkeyCredentialId);
-        }
         // Ensure vault exists before updating policy
         let current = vaultData;
         if (!current?.exists) {
@@ -194,6 +191,13 @@ export function useSolanaVaultRail({
           Math.max(0.01, params.maxTxSol ?? current?.vault?.maxTxSol ?? Math.min(nextDaily, 0.25))
         );
         const nextPaused = params.paused ?? Boolean(current?.vault?.paused);
+
+        if (passkeyPublicKey) {
+          await verifySolanaActionWithPasskey({
+            passkeyPublicKey,
+            challengeMessage: `iWallet Solana Vault Policy Update: daily=${nextDaily} SOL, perTx=${nextMaxTx} SOL, paused=${nextPaused}, owner=${deviceOwner.ownerAddress}`,
+          });
+        }
 
         const buildRes = await fetch(`${BACKEND_URL}/api/solana/vault/build-policy`, {
           method: 'POST',
@@ -237,7 +241,7 @@ export function useSolanaVaultRail({
         setUpdatingPolicy(false);
       }
     },
-    [deviceOwner, passkeyCredentialId, vaultData, silentAutoProvision, fetchVault]
+    [deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
   );
 
   const executeZkWithdraw = useCallback(
