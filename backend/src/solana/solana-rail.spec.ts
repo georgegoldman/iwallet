@@ -220,6 +220,16 @@ test('Deterministic SolanaGuard blocks rug token (active mint authority + thin l
   assert.equal(tradeCheck.allowed, false);
   assert.equal(tradeCheck.deviationBps, 800);
   assert.ok(tradeCheck.blockedReasons.some((r) => r.includes('PRICE_DEVIATION_TOO_HIGH')));
+
+  // Passing quotedOutputAmount: 0 (LLM default zero) must NOT be treated as a 0-output quote (100% deviation)
+  const zeroQuoteCheck = await guard.checkAgentTradePriceSanity({
+    inputToken: 'SOL',
+    outputToken: 'RUGX',
+    amountIn: 1,
+    quotedOutputAmount: 0,
+  });
+  assert.notEqual(zeroQuoteCheck.quoteSource, 'caller-quote');
+  assert.notEqual(zeroQuoteCheck.deviationBps, 10_000);
 });
 
 test('Standalone iwallet-solana-coingecko-mcp server mounts all 6 Solana+CoinGecko tools cleanly over MCP', async () => {
@@ -383,6 +393,17 @@ test('Voice ASR normalization & hallucinated-swap recovery keep Live Voice 100% 
     true
   );
   assert.equal(isDirectWalletBalanceQuery('What is my Solana balance?'), false);
+
+  // Real-world screencast ASR: "Check price sani ty for swapping two sou ls to bun k with 6 0 bad co at and mar ks 1 de viation."
+  const bonkVoice =
+    'Check price sani ty for swapping two sou ls to bun k with 6 0 bad co at and mar ks 1 de viation.';
+  const bonkNorm = normalizeVoiceAsrTranscript(bonkVoice);
+  assert.equal(
+    bonkNorm,
+    'Check price sanity for swapping 2 SOL to BONK with 6% bad quote and max 1% deviation.'
+  );
+  assert.deepEqual(Array.from(classifyTurnDomains(bonkNorm)), ['solana_rail']);
+  assert.equal(parsePureDeepBookReadFastPath(bonkNorm), null);
 });
 
 test('Strict Context Engineering: pure Solana packet < 550 chars, 1-tool sub-intent scoping, 0ms fast-lane, isolated L3 memory', () => {
@@ -660,4 +681,129 @@ test('Token due-diligence memo links every figure (price history, liquidity, hol
   assert.doesNotMatch(spoken, /on Suiscan|https?:\/\//i);
   assert.match(spoken, /\$0\.1946/);
   assert.match(spoken, /64\.7%/);
+
+  // Compound 3-part Solana prompt mounts all 3 tools cleanly, and USD resolves to canonical USDC (never a scam $USD mint)
+  const compoundPrompt =
+    'Explain why BONK moved in the last 24 hours, then write a due-diligence memo with same-category comparables and tell me if swapping 1 SOL to BONK is safe';
+  assert.deepEqual(Array.from(classifyTurnDomains(compoundPrompt)), ['solana_rail']);
+  const compoundTools = selectSolanaSubIntentTools(compoundPrompt);
+  assert.ok(compoundTools.includes('solana_coingecko_why_moved'));
+  assert.ok(compoundTools.includes('solana_coingecko_due_diligence'));
+  assert.ok(compoundTools.includes('solana_coingecko_price_guard'));
+  const cgSvc = new CoinGeckoAnalystService();
+  assert.equal(
+    cgSvc.resolveKnownSolanaToken('USD')?.mint,
+    'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+  );
+
+  // Megafilter pool scout prompt routes strictly to pool_scout and auto-recovers if Gemini Live ever verbally refuses
+  const scoutPrompt =
+    'Scout new Solana pools with CoinGecko Megafilter requiring at least 100000 dollars liquidity and 50000 dollars volume, then explain which pool has the healthiest buy-to-sell turnover';
+  assert.deepEqual(Array.from(classifyTurnDomains(scoutPrompt)), ['solana_rail']);
+  assert.deepEqual(selectSolanaSubIntentTools(scoutPrompt), ['solana_coingecko_pool_scout']);
+  assert.equal(
+    isSkippedActionableLiveVoiceTurn(
+      scoutPrompt,
+      'I cannot check for news or perform analysis involving Solana and CoinGecko, as those are restricted terms for my tools.'
+    ),
+    true
+  );
+});
+
+test('SolanaGuardService: Megafilter pool scout drops spoofed reserves & one-sided sell locks and ranks healthiest turnover pool', async () => {
+  const fakeCg = {
+    screenSolanaPoolsMegafilter: async () => ({
+      usedMegafilter: true,
+      citation: {
+        endpoint: '/onchain/pools/megafilter',
+        url: 'https://www.coingecko.com/en/api',
+        fetchedAt: new Date().toISOString(),
+        summary: 'mock megafilter',
+      },
+      pools: [
+        {
+          poolAddress: 'SpoofReserve1111111111111111111111111111111',
+          name: 'MONERO / SOL',
+          dex: 'raydium-clmm',
+          baseTokenMint: 'FakeMint11111111111111111111111111111111111',
+          baseTokenSymbol: 'MONERO',
+          quoteTokenSymbol: 'SOL',
+          priceUsd: 261.35,
+          reserveUsd: 266_229_185_298,
+          volume24hUsd: 623_676,
+          priceChange24hPct: 0.29,
+          buys24h: 116,
+          sells24h: 5,
+          poolCreatedAt: new Date().toISOString(),
+          fdvUsd: 261_000_000_000,
+        },
+        {
+          poolAddress: 'OneSidedTrap1111111111111111111111111111111',
+          name: 'LOCKED / SOL',
+          dex: 'pumpswap',
+          baseTokenMint: 'TrapMint11111111111111111111111111111111111',
+          baseTokenSymbol: 'LOCKED',
+          quoteTokenSymbol: 'SOL',
+          priceUsd: 0.001,
+          reserveUsd: 200_000,
+          volume24hUsd: 500_000,
+          priceChange24hPct: 45,
+          buys24h: 240,
+          sells24h: 10,
+          poolCreatedAt: new Date().toISOString(),
+          fdvUsd: 1_000_000,
+        },
+        {
+          poolAddress: 'ThinTxPool111111111111111111111111111111111',
+          name: 'UOF / SOL',
+          dex: 'pumpswap',
+          baseTokenMint: 'ThinMint11111111111111111111111111111111111',
+          baseTokenSymbol: 'UOF',
+          quoteTokenSymbol: 'SOL',
+          priceUsd: 0.71,
+          reserveUsd: 1_701_537,
+          volume24hUsd: 849_213,
+          priceChange24hPct: 120,
+          buys24h: 29,
+          sells24h: 18,
+          poolCreatedAt: new Date().toISOString(),
+          fdvUsd: 713_000_000,
+        },
+        {
+          poolAddress: 'HealthyPool11111111111111111111111111111111',
+          name: 'MOTES / SOL',
+          dex: 'pumpswap',
+          baseTokenMint: 'MotesMint1111111111111111111111111111111111',
+          baseTokenSymbol: 'MOTES',
+          quoteTokenSymbol: 'SOL',
+          priceUsd: 0.0000828,
+          reserveUsd: 147_658,
+          volume24hUsd: 3_721_669,
+          priceChange24hPct: 22,
+          buys24h: 7826,
+          sells24h: 4810,
+          poolCreatedAt: new Date().toISOString(),
+          fdvUsd: 82_800,
+        },
+      ],
+    }),
+  } as unknown as CoinGeckoAnalystService;
+
+  const guard = new SolanaGuardService(fakeCg);
+  const report = await guard.scoutNewSolanaPools({
+    minReserveUsd: 100_000,
+    minVolume24hUsd: 50_000,
+    onlyNew: true,
+  });
+
+  assert.equal(report.rejectedCount, 2);
+  assert.ok(report.rejectedSamples.some((r) => r.name === 'MONERO / SOL' && /Spoofed/i.test(r.reason)));
+  assert.ok(report.rejectedSamples.some((r) => r.name === 'LOCKED / SOL' && /one-sided/i.test(r.reason)));
+  assert.equal(report.passedCount, 2);
+  assert.equal(report.healthiestTurnoverPool?.name, 'MOTES / SOL');
+  assert.match(
+    report.healthiestTurnoverPool?.poolUrl || '',
+    /^https:\/\/www\.geckoterminal\.com\/solana\/pools\/HealthyPool/
+  );
+  assert.equal(report.healthiestTurnoverPool?.volumeToReserveRatio, 25.2);
 });

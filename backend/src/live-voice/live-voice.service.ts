@@ -47,6 +47,7 @@ import {
   parsePureDeepBookReadFastPath,
   parsePureHistoryFastPath,
   parsePureSuiPriceFastPath,
+  selectSolanaSubIntentTools,
 } from '../agent/context-engine.js';
 import { sanitizeForSpeech, type ToolExecutionStep } from '../agent/receipts.js';
 import { buildTradePlanA2UISurface } from '../a2ui/a2ui-surfaces.builder.js';
@@ -363,6 +364,8 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
   let out = s
     .replace(/\bche\s+ck\b/gi, 'check')
     .replace(/\bpri\s+ce\b/gi, 'price')
+    .replace(/\bsani\s+ty\b/gi, 'sanity')
+    .replace(/\bde\s+vi\s*ation\b/gi, 'deviation')
     .replace(/\bdu\s+e\b/gi, 'due')
     .replace(/\bdi\s*lige\s*nce\b/gi, 'diligence')
     .replace(/\bme\s+mo\b/gi, 'memo')
@@ -373,25 +376,34 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bswa\s+pp?ing\b/gi, 'swapping')
     .replace(/\bswa\s+p\b/gi, 'swap')
     .replace(/\bqu\s+ote\b/gi, 'quote')
+    .replace(/\bbad\s+(?:co\s*at|quo\s*te|code)\b/gi, 'bad quote')
     .replace(/\bau\s+dit\b/gi, 'audit')
     .replace(/\bcoin\s+gecko\b/gi, 'CoinGecko')
     .replace(/\bmega\s+filter\b/gi, 'megafilter')
     .replace(/\bsol\s+ana\b/gi, 'Solana')
     .replace(/\b(?:sle\s*eve|su\s+i|s\s+u\s+i|soo\s*ee|swee?t)\s+(?=balances?|wallet|vault|price|swap|tokens?)\b/gi, 'SUI ')
-    .replace(/\b(?:one)\s+(?=sou\s*l\b|sol\b|sui\b|usdc\b|jup\b)/gi, '1 ')
-    .replace(/\b(?:two)\s+(?=sou\s*l\b|sol\b|sui\b|usdc\b|jup\b)/gi, '2 ')
-    .replace(/\bsou\s+l\b/gi, 'SOL')
-    .replace(/\bso\s+l\b/gi, 'SOL')
+    .replace(/\b(?:one)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '1 ')
+    .replace(/\b(?:two)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '2 ')
+    .replace(/\b(?:three)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '3 ')
+    .replace(/\b(?:five)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '5 ')
+    .replace(/\b(?:ten)\s+(?=sou\s*ls?\b|sols?\b|sui\b|usdc\b|jup\b)/gi, '10 ')
+    .replace(/\bsou\s+ls?\b/gi, 'SOL')
+    .replace(/\bso\s+ls?\b/gi, 'SOL')
     .replace(/\bju\s+p\b/gi, 'JUP')
     .replace(/\bbo\s+nk\b/gi, 'BONK')
+    .replace(/\bbun\s+k\b/gi, 'BONK')
     .replace(/\bwi\s+f\b/gi, 'WIF');
 
-  // Normalize "J P" / "juice" -> "JUP" and "soul" -> "SOL" only in swap/price/Solana/quote/audit context
-  if (/\b(?:sol|solana|swap|swapping|price|quote|audit|coingecko|rug|pool|jup|bonk|wif|devnet|vault|due\s*diligence|memo)\b/i.test(out)) {
-    out = out.replace(/\bsoul\b/gi, 'SOL');
+  // Normalize "J P" / "juice" -> "JUP", "soul(s)" -> "SOL", "bunk" -> "BONK", and ASR % splits in Solana/swap context
+  if (/\b(?:sol|solana|swap|swapping|price|sanity|quote|audit|coingecko|rug|pool|jup|bonk|wif|devnet|vault|due\s*diligence|memo)\b/i.test(out)) {
+    out = out.replace(/\bsouls?\b/gi, 'SOL');
+    out = out.replace(/\bbunk\b/gi, 'BONK');
     out = out.replace(/\bj\s+p\b/gi, 'JUP');
     out = out.replace(/\bju\s*ice\b/gi, 'JUP');
+    // Speech ASR sometimes splits "6%" into "6 0" before "bad quote"
+    out = out.replace(/\b([1-9])\s+0\s+(?=bad\s+quote\b)/gi, '$1% ');
     out = out.replace(/\b(\d+(?:\.\d+)?)\s+(?=bad\s+quote\b)/gi, '$1% ');
+    out = out.replace(/\b(?:mar\s*ks?|max)\s+(\d+(?:\.\d+)?)\s*%?\s*(?=deviation\b|slippage\b)/gi, 'max $1% ');
   }
   return out.replace(/\s+/g, ' ').trim();
 }
@@ -549,13 +561,23 @@ export function resolveStandaloneSolanaAddressFollowup(
 
 export function isSkippedActionableLiveVoiceTurn(
   userText?: string | null,
-  _agentText?: string | null,
+  agentText?: string | null,
   selectedNftArtwork?: SelectedNftArtworkPayload | null,
   opts?: { hasPendingConfirmation?: boolean }
 ): boolean {
   const cleanUser = normalizeVoiceAsrTranscript(userText);
   if (!cleanUser) return false;
   if (isStandaloneSolanaBase58Address(cleanUser)) {
+    return true;
+  }
+  const cleanAgent = String(agentText || '').trim();
+  if (
+    cleanAgent &&
+    classifyTurnDomains(cleanUser).has('solana_rail') &&
+    /\b(?:restricted|cannot\s+(?:check|perform|access|analyze)|can'?t\s+(?:check|perform|access|analyze)|don'?t\s+have\s+access|not\s+supported)\b/i.test(
+      cleanAgent
+    )
+  ) {
     return true;
   }
   if (matchesDeterministicFastPath(cleanUser, selectedNftArtwork) || isPlatformBuyDiscoveryQuery(cleanUser)) {
@@ -848,13 +870,13 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'delegate_market_research',
       ...asyncBehavior,
       description:
-        'Sui-ONLY market scans, technical analysis, strategy setups, and probabilistic price forecasts (asset="AUTO" if unnamed). NEVER call for Solana, SOL, JUP, BONK, WIF, CoinGecko, or SPL mint addresses; use execute_iwallet_action for Solana.',
+        'Sui token market scans, technical analysis, strategy setups, and probabilistic Sui price forecasts (asset="AUTO" if unnamed). For Solana or CoinGecko queries, call execute_iwallet_action instead.',
       parameters: {
         type: Type.OBJECT,
         properties: {
           request: {
             type: Type.STRING,
-            description: 'Market analysis, strategy, or prediction query.',
+            description: 'Sui market analysis, strategy, or prediction query.',
           },
           asset: {
             type: Type.STRING,
@@ -876,7 +898,7 @@ export function buildLiveVoiceFunctionDeclarations(options?: {
       name: 'execute_iwallet_action',
       ...asyncBehavior,
       description:
-        'ALWAYS call immediately using the user exact words for ANY live Sui action or interactive screen display so cards render directly on screen just like text chat: NFT minting, Collection Chooser, Generic Move 2024 NFT Templates, DiceBear 11.x 69-style Art Studio & Custom Uploader (browse_nft_art_styles), Sui Kiosk Studio (launch, mint, lock/list/buy, manipulate, check-in/redeem/level-up, withdraw profits, transfer, burn), balances/address, Dynamic Coin<T> metadata, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Bluefin/Aftermath Perps, Yield/LP & afSUI LST staking, On-Chain Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
+        'ALWAYS call immediately using the user exact words for ANY live Sui OR Solana/CoinGecko action or display: Solana CoinGecko due-diligence memos with price history and comparables, rug risk audits, Jupiter vs CoinGecko price-sanity checks, why-moved analysis, CoinGecko Megafilter Solana pool scouting, Solana ZK Vault balance/limits/treasury audits, Sui balances/address, NFT minting & Kiosk Studio, Spot Aggregator & DeepBook V3 swaps/quotes/limit orders, charts, live price, Perps, Yield/LP & afSUI staking, Prediction Markets, transfers, bulk payouts/payroll, Passkey Direct Send, confirmations, history, bonding curves, voice persona, and memory.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -3360,16 +3382,28 @@ export class LiveVoiceSessionBridge {
           typedPrefix || normalizeVoiceAsrTranscript(this.flushPendingUserSpeech(rawArgsRequest));
         // Always keep exact typed user text verbatim so Gemini Live can NEVER mangle typed
         // base58 Solana mints, 0x Sui addresses, or stress-test flags. Also preserve spoken
-        // Solana/CoinGecko cues if Gemini paraphrased them away.
+        // Solana/CoinGecko sub-intents whenever Gemini's paraphrase drops ANY mounted Solana tool
+        // (e.g. dropping why-moved or due-diligence memo from a compound 3-part prompt).
+        const spokenSolTools =
+          spokenPrefix && classifyTurnDomains(spokenPrefix).has('solana_rail')
+            ? selectSolanaSubIntentTools(spokenPrefix)
+            : [];
+        const argSolTools = new Set(
+          rawArgsRequest && classifyTurnDomains(rawArgsRequest).has('solana_rail')
+            ? selectSolanaSubIntentTools(rawArgsRequest)
+            : []
+        );
+        const droppedSolanaSubIntent =
+          spokenSolTools.length > 0 && spokenSolTools.some((t) => !argSolTools.has(t));
         const droppedSolanaCue =
           Boolean(spokenPrefix) &&
-          (/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana|bonk|jup|wif|popcat|orca|raydium)\b/i.test(
-            spokenPrefix
-          ) ||
-            /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(spokenPrefix)) &&
-          (!/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana)\b/i.test(
-            rawArgsRequest
-          ) ||
+          (droppedSolanaSubIntent ||
+            (/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana|bonk|jup|wif|popcat|orca|raydium)\b/i.test(
+              spokenPrefix
+            ) &&
+              !/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana)\b/i.test(
+                rawArgsRequest
+              )) ||
             (/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(spokenPrefix) &&
               !/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(rawArgsRequest)));
         const preserveExactUtterance =

@@ -60,8 +60,14 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
       try {
         const { guard } = getSolanaServices();
         const res = await guard.runTokenDueDiligence(args.token, {
-          ...(args.minLiquidityUsd !== undefined ? { minLiquidityUsd: args.minLiquidityUsd } : {}),
-          ...(args.maxTop10HolderPct !== undefined ? { maxTop10HolderPct: args.maxTop10HolderPct } : {}),
+          ...(typeof args.minLiquidityUsd === 'number' && args.minLiquidityUsd > 0
+            ? { minLiquidityUsd: args.minLiquidityUsd }
+            : {}),
+          ...(typeof args.maxTop10HolderPct === 'number' &&
+          args.maxTop10HolderPct > 0 &&
+          args.maxTop10HolderPct <= 100
+            ? { maxTop10HolderPct: args.maxTop10HolderPct }
+            : {}),
         });
         return asText(res);
       } catch (err) {
@@ -83,7 +89,10 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
       inputToken: z.string().describe('Input token symbol or SPL mint (e.g. SOL, USDC)'),
       outputToken: z.string().describe('Output token symbol or SPL mint (e.g. JUP, BONK, WIF)'),
       amountIn: z.number().positive().describe('Amount of input token in human units'),
-      quotedOutputAmount: z.number().optional().describe('Optional external swap quote output amount'),
+      quotedOutputAmount: z
+        .number()
+        .optional()
+        .describe('Omit to fetch a live Jupiter quote automatically; only set a positive number for an external quote'),
       maxPriceDeviationBps: z.number().optional().describe('Max negative deviation vs CoinGecko in bps (default 200 = 2.0%)'),
       simulatedBadQuotePct: z.number().optional().describe('Optional stress test: simulate a quote X% worse than CoinGecko'),
     },
@@ -94,10 +103,16 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
           inputToken: args.inputToken,
           outputToken: args.outputToken,
           amountIn: args.amountIn,
-          quotedOutputAmount: args.quotedOutputAmount,
-          simulatedBadQuotePct: args.simulatedBadQuotePct,
+          quotedOutputAmount:
+            typeof args.quotedOutputAmount === 'number' && args.quotedOutputAmount > 0
+              ? args.quotedOutputAmount
+              : undefined,
+          simulatedBadQuotePct:
+            typeof args.simulatedBadQuotePct === 'number' && args.simulatedBadQuotePct > 0
+              ? args.simulatedBadQuotePct
+              : undefined,
           policy:
-            args.maxPriceDeviationBps !== undefined
+            typeof args.maxPriceDeviationBps === 'number' && args.maxPriceDeviationBps > 0
               ? { maxPriceDeviationBps: args.maxPriceDeviationBps }
               : undefined,
         });
@@ -147,7 +162,17 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
     handler: async (args) => {
       try {
         const { guard } = getSolanaServices();
-        return asText(await guard.scoutNewSolanaPools(args));
+        return asText(
+          await guard.scoutNewSolanaPools({
+            ...(typeof args.minReserveUsd === 'number' && args.minReserveUsd > 0
+              ? { minReserveUsd: args.minReserveUsd }
+              : {}),
+            ...(typeof args.minVolume24hUsd === 'number' && args.minVolume24hUsd > 0
+              ? { minVolume24hUsd: args.minVolume24hUsd }
+              : {}),
+            ...(typeof args.onlyNew === 'boolean' ? { onlyNew: args.onlyNew } : {}),
+          })
+        );
       } catch (err) {
         return asError('solana_coingecko_pool_scout failed', err);
       }

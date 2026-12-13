@@ -270,11 +270,25 @@ export interface PoolScoutReport {
   rejectedCount: number;
   passedPools: Array<
     ScreenedSolanaPool & {
+      poolUrl: string;
       buySellRatio: number | null;
       volumeToReserveRatio: number;
       scoutNote: string;
     }
   >;
+  healthiestTurnoverPool: {
+    name: string;
+    dex: string;
+    poolAddress: string;
+    poolUrl: string;
+    reserveUsd: number;
+    volume24hUsd: number;
+    buys24h: number;
+    sells24h: number;
+    buySellRatio: number | null;
+    volumeToReserveRatio: number;
+    reason: string;
+  } | null;
   rejectedSamples: Array<{
     name: string;
     poolAddress: string;
@@ -311,6 +325,55 @@ export interface TreasuryAuditReport {
   attribution: string;
 }
 
+function sanitizeGuardPolicy(overrides?: Partial<GuardPolicy>): GuardPolicy {
+  const o = overrides || {};
+  const maxPriceDeviationBps =
+    typeof o.maxPriceDeviationBps === 'number' &&
+    Number.isFinite(o.maxPriceDeviationBps) &&
+    o.maxPriceDeviationBps > 0
+      ? Math.min(5000, Math.round(o.maxPriceDeviationBps))
+      : DEFAULT_SOLANA_GUARD_POLICY.maxPriceDeviationBps;
+  const minLiquidityUsd =
+    typeof o.minLiquidityUsd === 'number' &&
+    Number.isFinite(o.minLiquidityUsd) &&
+    o.minLiquidityUsd > 0
+      ? o.minLiquidityUsd
+      : DEFAULT_SOLANA_GUARD_POLICY.minLiquidityUsd;
+  const maxTop10HolderPct =
+    typeof o.maxTop10HolderPct === 'number' &&
+    Number.isFinite(o.maxTop10HolderPct) &&
+    o.maxTop10HolderPct > 0 &&
+    o.maxTop10HolderPct <= 100
+      ? o.maxTop10HolderPct
+      : DEFAULT_SOLANA_GUARD_POLICY.maxTop10HolderPct;
+  const minGtScore =
+    typeof o.minGtScore === 'number' &&
+    Number.isFinite(o.minGtScore) &&
+    o.minGtScore > 0 &&
+    o.minGtScore <= 100
+      ? o.minGtScore
+      : DEFAULT_SOLANA_GUARD_POLICY.minGtScore;
+  const maxVolatility24hPct =
+    typeof o.maxVolatility24hPct === 'number' &&
+    Number.isFinite(o.maxVolatility24hPct) &&
+    o.maxVolatility24hPct > 0
+      ? o.maxVolatility24hPct
+      : DEFAULT_SOLANA_GUARD_POLICY.maxVolatility24hPct;
+  const blockActiveMintAuthority =
+    typeof o.blockActiveMintAuthority === 'boolean'
+      ? o.blockActiveMintAuthority
+      : DEFAULT_SOLANA_GUARD_POLICY.blockActiveMintAuthority;
+
+  return {
+    maxPriceDeviationBps,
+    minLiquidityUsd,
+    maxTop10HolderPct,
+    minGtScore,
+    maxVolatility24hPct,
+    blockActiveMintAuthority,
+  };
+}
+
 @Injectable()
 export class SolanaGuardService {
   constructor(private readonly coingecko: CoinGeckoAnalystService) {}
@@ -319,7 +382,7 @@ export class SolanaGuardService {
     queryOrMint: string,
     overrides?: Partial<GuardPolicy>
   ): Promise<TokenDueDiligenceReport> {
-    const policy: GuardPolicy = { ...DEFAULT_SOLANA_GUARD_POLICY, ...(overrides || {}) };
+    const policy: GuardPolicy = sanitizeGuardPolicy(overrides);
     const token = await this.coingecko.fetchSolanaTokenDueDiligence(queryOrMint);
 
     const flags: RiskFlag[] = [];
@@ -459,7 +522,7 @@ export class SolanaGuardService {
     simulatedBadQuotePct?: number;
     policy?: Partial<GuardPolicy>;
   }): Promise<TradePriceSanityReport> {
-    const policy: GuardPolicy = { ...DEFAULT_SOLANA_GUARD_POLICY, ...(params.policy || {}) };
+    const policy: GuardPolicy = sanitizeGuardPolicy(params.policy);
     if (!Number.isFinite(params.amountIn) || params.amountIn <= 0) {
       throw new Error('amountIn must be a positive number.');
     }
@@ -515,47 +578,78 @@ export class SolanaGuardService {
         : null;
 
     let quotedOutputAmount: number | null =
-      typeof params.quotedOutputAmount === 'number' && Number.isFinite(params.quotedOutputAmount)
+      typeof params.quotedOutputAmount === 'number' &&
+      Number.isFinite(params.quotedOutputAmount) &&
+      params.quotedOutputAmount > 0
         ? params.quotedOutputAmount
         : null;
     let quoteSource: 'jupiter-live' | 'caller-quote' | 'coingecko-reference' = 'caller-quote';
 
-    // If caller didn't pass a quote, attempt live Jupiter quote for real-world price comparison
+    // If caller didn't pass a positive external quote, attempt live Jupiter quote for real-world price comparison
     if (quotedOutputAmount === null) {
       const inKnown = this.coingecko.resolveKnownSolanaToken(inputResolved.mint);
       const outKnown = this.coingecko.resolveKnownSolanaToken(outputDD.token.mint);
-      const inDecimals = inKnown?.decimals ?? 9;
-      const outDecimals = outKnown?.decimals ?? 6;
-      const rawIn = Math.max(1, Math.round(params.amountIn * 10 ** inDecimals));
+      let inDecimals: number | null = inKnown?.decimals ?? null;
+      let outDecimals: number | null = outKnown?.decimals ?? outputDD.token.decimals ?? null;
 
-      try {
-        const jupUrl = `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
-          inputResolved.mint
-        )}&outputMint=${encodeURIComponent(outputDD.token.mint)}&amount=${rawIn}&slippageBps=50`;
-        const jupRes = await fetch(jupUrl, {
-          headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (jupRes.ok) {
-          const jupJson = (await jupRes.json()) as { outAmount?: string };
-          if (jupJson?.outAmount) {
-            quotedOutputAmount = Number(jupJson.outAmount) / 10 ** outDecimals;
-            quoteSource = 'jupiter-live';
+      // Dynamically read SPL mint decimals from Solana Mainnet RPC for long-tail tokens so
+      // Jupiter quotes are 100% decimal-exact across all 51M+ SPL tokens (never 1000x off).
+      if (inDecimals === null || outDecimals === null) {
+        try {
+          const mainnetRpc = new Connection(
+            process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com',
+            'confirmed'
+          );
+          if (inDecimals === null) {
+            const info = await mainnetRpc.getParsedAccountInfo(new PublicKey(inputResolved.mint));
+            const dec = Number((info.value?.data as any)?.parsed?.info?.decimals);
+            if (Number.isInteger(dec) && dec >= 0 && dec <= 18) inDecimals = dec;
           }
+          if (outDecimals === null) {
+            const info = await mainnetRpc.getParsedAccountInfo(new PublicKey(outputDD.token.mint));
+            const dec = Number((info.value?.data as any)?.parsed?.info?.decimals);
+            if (Number.isInteger(dec) && dec >= 0 && dec <= 18) outDecimals = dec;
+          }
+        } catch {
+          // Graceful fallback below if RPC unavailable
         }
-      } catch {
-        // Graceful fallback below
+      }
+
+      if (inDecimals !== null && outDecimals !== null) {
+        const rawIn = Math.max(1, Math.round(params.amountIn * 10 ** inDecimals));
+        try {
+          const jupUrl = `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
+            inputResolved.mint
+          )}&outputMint=${encodeURIComponent(outputDD.token.mint)}&amount=${rawIn}&slippageBps=50`;
+          const jupRes = await fetch(jupUrl, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (jupRes.ok) {
+            const jupJson = (await jupRes.json()) as { outAmount?: string };
+            if (jupJson?.outAmount) {
+              const parsedOut = Number(jupJson.outAmount) / 10 ** outDecimals;
+              if (Number.isFinite(parsedOut) && parsedOut > 0) {
+                quotedOutputAmount = parsedOut;
+                quoteSource = 'jupiter-live';
+              }
+            }
+          }
+        } catch {
+          // Graceful fallback below
+        }
       }
     }
 
     // Optional explicit stress-test simulation (e.g. demoing a toxic -8% bad quote for judges)
-    if (
+    const clampedSimBadPct =
       typeof params.simulatedBadQuotePct === 'number' &&
       Number.isFinite(params.simulatedBadQuotePct) &&
-      params.simulatedBadQuotePct > 0 &&
-      expectedOutput !== null
-    ) {
-      quotedOutputAmount = expectedOutput * (1 - params.simulatedBadQuotePct / 100);
+      params.simulatedBadQuotePct > 0
+        ? Math.min(99, params.simulatedBadQuotePct)
+        : null;
+    if (clampedSimBadPct !== null && expectedOutput !== null) {
+      quotedOutputAmount = expectedOutput * (1 - clampedSimBadPct / 100);
       quoteSource = 'caller-quote';
     } else if (quotedOutputAmount === null && expectedOutput !== null) {
       quotedOutputAmount = expectedOutput;
@@ -745,9 +839,22 @@ export class SolanaGuardService {
     minTx24h?: number;
     onlyNew?: boolean;
   } = {}): Promise<PoolScoutReport> {
-    const minReserveUsd = opts.minReserveUsd ?? 25_000;
-    const minVolume24hUsd = opts.minVolume24hUsd ?? 10_000;
-    const minTx24h = opts.minTx24h ?? 40;
+    const minReserveUsd =
+      typeof opts.minReserveUsd === 'number' &&
+      Number.isFinite(opts.minReserveUsd) &&
+      opts.minReserveUsd > 0
+        ? opts.minReserveUsd
+        : 25_000;
+    const minVolume24hUsd =
+      typeof opts.minVolume24hUsd === 'number' &&
+      Number.isFinite(opts.minVolume24hUsd) &&
+      opts.minVolume24hUsd > 0
+        ? opts.minVolume24hUsd
+        : 10_000;
+    const minTx24h =
+      typeof opts.minTx24h === 'number' && Number.isFinite(opts.minTx24h) && opts.minTx24h > 0
+        ? Math.round(opts.minTx24h)
+        : 40;
 
     const screenRes = await this.coingecko.screenSolanaPoolsMegafilter({
       minReserveUsd,
@@ -797,15 +904,76 @@ export class SolanaGuardService {
         });
         continue;
       }
+      if (pool.reserveUsd >= 1_000_000_000 && volumeToReserveRatio < 0.01) {
+        rejectedSamples.push({
+          name: pool.name,
+          poolAddress: pool.poolAddress,
+          reason: `Spoofed or anomalous reserve depth ($${pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} reserve with ${volumeToReserveRatio}x 24h turnover)`,
+        });
+        continue;
+      }
+      if (pool.buys24h >= 40 && buySellRatio !== null && buySellRatio >= 10) {
+        rejectedSamples.push({
+          name: pool.name,
+          poolAddress: pool.poolAddress,
+          reason: `Extreme one-sided buy/sell skew (${pool.buys24h} buys / ${pool.sells24h} sells = ${buySellRatio}x, possible sell restriction)`,
+        });
+        continue;
+      }
 
-      const scoutNote = `Reserve $${pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}, 24h vol $${pool.volume24hUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} (${volumeToReserveRatio}x turnover), ${pool.buys24h} buys / ${pool.sells24h} sells on ${pool.dex}.`;
+      const poolUrl = `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(pool.poolAddress)}`;
+      const scoutNote = `Reserve $${pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}, 24h vol $${pool.volume24hUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} (${volumeToReserveRatio}x turnover), ${pool.buys24h} buys / ${pool.sells24h} sells (${buySellRatio !== null ? `${buySellRatio}x` : 'n/a'} buy/sell) on ${pool.dex}.`;
       passedPools.push({
         ...pool,
+        poolUrl,
         buySellRatio,
         volumeToReserveRatio,
         scoutNote,
       });
     }
+
+    // Deterministically pick the healthiest two-way turnover pool so downstream summaries
+    // never miscompute turnover or pick thin-activity pools.
+    const balancedCandidates = passedPools.filter(
+      (p) =>
+        p.buys24h + p.sells24h >= 100 &&
+        p.buySellRatio !== null &&
+        p.buySellRatio >= 0.65 &&
+        p.buySellRatio <= 2.5 &&
+        p.volumeToReserveRatio > 0
+    );
+    const rankingPool = balancedCandidates.length > 0 ? balancedCandidates : passedPools;
+    const bestPool =
+      rankingPool.length > 0
+        ? [...rankingPool].sort((a, b) => {
+            const score = (p: (typeof rankingPool)[number]) => {
+              const txCount = Math.max(1, p.buys24h + p.sells24h);
+              const ratio = p.buySellRatio ?? 5;
+              // Ideal organic two-way buy/sell ratio centers around ~1.0-1.6 (healthy participation without sell-lock)
+              const balanceWeight = 1 / (1 + Math.abs(Math.log(Math.max(0.2, ratio / 1.35))));
+              const turnoverWeight = Math.log1p(Math.min(p.volumeToReserveRatio, 200));
+              const activityWeight = Math.log1p(txCount);
+              return balanceWeight * turnoverWeight * activityWeight;
+            };
+            return score(b) - score(a);
+          })[0]
+        : null;
+
+    const healthiestTurnoverPool = bestPool
+      ? {
+          name: bestPool.name,
+          dex: bestPool.dex,
+          poolAddress: bestPool.poolAddress,
+          poolUrl: bestPool.poolUrl,
+          reserveUsd: Math.round(bestPool.reserveUsd),
+          volume24hUsd: Math.round(bestPool.volume24hUsd),
+          buys24h: bestPool.buys24h,
+          sells24h: bestPool.sells24h,
+          buySellRatio: bestPool.buySellRatio,
+          volumeToReserveRatio: bestPool.volumeToReserveRatio,
+          reason: `${bestPool.buys24h.toLocaleString()} buys vs ${bestPool.sells24h.toLocaleString()} sells (${bestPool.buySellRatio ?? 'n/a'}x balanced buy/sell ratio) with ${bestPool.volumeToReserveRatio}x 24h turnover ($${Math.round(bestPool.volume24hUsd).toLocaleString()} vol on $${Math.round(bestPool.reserveUsd).toLocaleString()} reserve).`,
+        }
+      : null;
 
     return {
       ok: true,
@@ -816,6 +984,7 @@ export class SolanaGuardService {
       passedCount: passedPools.length,
       rejectedCount: rejectedSamples.length,
       passedPools: passedPools.slice(0, 12),
+      healthiestTurnoverPool,
       rejectedSamples: rejectedSamples.slice(0, 6),
       citations: [screenRes.citation],
       attribution: 'Solana pool screening powered by CoinGecko API (https://www.coingecko.com/en/api)',

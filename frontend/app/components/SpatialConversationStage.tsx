@@ -133,6 +133,7 @@ export function cleanSpatialProse(raw: string): string {
     .replace(/([^\n])[ \t]+#{1,6}[ \t]+/g, '$1\n\n')
     .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[.,!?:;)\s]|$)/g, '$1$2')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^[ \t]*[-*]\s+/gm, '• ')
     .replace(/\n{3,}/g, '\n\n')

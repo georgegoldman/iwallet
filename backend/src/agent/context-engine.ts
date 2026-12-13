@@ -608,7 +608,15 @@ export function selectSolanaSubIntentTools(
   if (SOLANA_POOL_SCOUT_RE.test(clean)) {
     picked.add('solana_coingecko_pool_scout');
   }
-  if (SOLANA_TOKEN_AUDIT_RE.test(clean) && !wantsWalletOrVault) {
+  const hasExplicitTokenAuditCue =
+    /\b(?:due\s*diligence|rug\s*(?:risk|shield|check)?|audit\b|holders?|holder\s+concentration|mint\s*authority|freeze\s*authority|gt\s*score|security\s*flags?|comparables?|same[- ]?category|price\s+history|token\s+info|memo\b)\b/i.test(
+      clean
+    );
+  if (
+    SOLANA_TOKEN_AUDIT_RE.test(clean) &&
+    !wantsWalletOrVault &&
+    (!picked.has('solana_coingecko_pool_scout') || hasExplicitTokenAuditCue)
+  ) {
     picked.add('solana_coingecko_due_diligence');
   }
 
@@ -838,7 +846,7 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       `You are ${name}${pronNote}, iWallet Solana & CoinGecko intelligence assistant.`,
       ...(input.voicePersona.customPersona ? [`Style note: "${input.voicePersona.customPersona}"`] : []),
       'RULES:',
-      '- Call ONLY the mounted Solana/CoinGecko tool; cite exact metrics, enforce BLOCK verdicts, and credit CoinGecko API.',
+      '- Call every mounted Solana/CoinGecko tool needed for all parts of the request (call multiple in parallel for compound asks); cite exact metrics, enforce BLOCK verdicts, and credit CoinGecko API.',
       '- Never pass 0x Sui addresses to Solana tools.',
       '- Reply concisely in English; omit raw JSON, and preserve markdown [figure](url) links when a due-diligence memo is returned.',
       ...(solContextLines.length > 0 ? ['<context>', ...solContextLines, '</context>'] : []),
@@ -2108,18 +2116,34 @@ export function shapeToolObservationForLlm(
   if (toolName === 'solana_coingecko_pool_scout') {
     return JSON.stringify({
       usedMegafilter: parsed.usedMegafilter,
+      minReserveUsd: parsed.minReserveUsd,
+      minVolume24hUsd: parsed.minVolume24hUsd,
       totalScanned: parsed.totalScanned,
       passedCount: parsed.passedCount,
       rejectedCount: parsed.rejectedCount,
+      healthiestTurnoverPool: parsed.healthiestTurnoverPool || null,
       topPools: Array.isArray(parsed.passedPools)
-        ? parsed.passedPools.slice(0, 5).map((p: any) => ({
+        ? parsed.passedPools.slice(0, 6).map((p: any) => ({
             name: p.name,
             dex: p.dex,
+            poolIdShort:
+              typeof p.poolAddress === 'string' && p.poolAddress.length > 10
+                ? `${p.poolAddress.slice(0, 4)}...${p.poolAddress.slice(-4)}`
+                : p.poolAddress,
+            poolUrl: p.poolUrl,
             priceUsd: p.priceUsd,
             reserveUsd: Math.round(p.reserveUsd || 0),
             volume24hUsd: Math.round(p.volume24hUsd || 0),
             buys24h: p.buys24h,
             sells24h: p.sells24h,
+            buySellRatio: p.buySellRatio,
+            volumeToReserveRatio: p.volumeToReserveRatio,
+          }))
+        : [],
+      rejectedSamples: Array.isArray(parsed.rejectedSamples)
+        ? parsed.rejectedSamples.slice(0, 4).map((r: any) => ({
+            name: r.name,
+            reason: r.reason,
           }))
         : [],
       attribution: parsed.attribution,
@@ -2691,6 +2715,32 @@ export function tryDeterministicToolReply(
     !/\b(?:compare|versus|vs\.?|against)\b/i.test(cleanInput)
   ) {
     return parsed.memo.trim();
+  }
+
+  if (step.tool === 'solana_coingecko_price_guard' && parsed.verdict && parsed.inputSymbol && parsed.outputSymbol) {
+    const exp =
+      typeof parsed.expectedOutputAtCoingecko === 'number'
+        ? parsed.expectedOutputAtCoingecko.toLocaleString('en-US', { maximumFractionDigits: 4 })
+        : 'N/A';
+    const quoted =
+      typeof parsed.quotedOutputAmount === 'number'
+        ? parsed.quotedOutputAmount.toLocaleString('en-US', { maximumFractionDigits: 4 })
+        : 'N/A';
+    const devBps = typeof parsed.deviationBps === 'number' ? parsed.deviationBps : null;
+    const maxBps = typeof parsed.maxAllowedDeviationBps === 'number' ? parsed.maxAllowedDeviationBps : 200;
+    const lines: string[] = [
+      `Solana Price-Sanity Check (${parsed.amountInHuman} ${parsed.inputSymbol} to ${parsed.outputSymbol}): Verdict ${parsed.verdict}.`,
+      `CoinGecko Benchmark: ${exp} ${parsed.outputSymbol}, Quoted (${parsed.quoteSource || 'quote'}): ${quoted} ${parsed.outputSymbol}, Deviation: ${
+        devBps !== null ? `${devBps} bps (${(devBps / 100).toFixed(2)}%)` : 'N/A'
+      } vs max allowed ${maxBps} bps (${(maxBps / 100).toFixed(2)}%).`,
+    ];
+    if (Array.isArray(parsed.blockedReasons) && parsed.blockedReasons.length > 0) {
+      lines.push(`Blocked: ${parsed.blockedReasons.join(' ')}`);
+    } else if (Array.isArray(parsed.warnings) && parsed.warnings.length > 0) {
+      lines.push(`Warnings: ${parsed.warnings.slice(0, 2).join(' ')}`);
+    }
+    lines.push('Price sanity benchmark powered by [CoinGecko API](https://www.coingecko.com/en/api).');
+    return lines.join('\n');
   }
 
   if (step.tool === 'send_asset' || step.tool === 'transfer_coin') {

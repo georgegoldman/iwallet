@@ -19,6 +19,18 @@ import {
   deriveSolanaVaultPdas,
 } from './solana-vault.service.js';
 
+function assertValidSolanaAddress(value: string | undefined, fieldName: string): string {
+  const clean = String(value || '').trim();
+  if (!clean || clean.startsWith('0x') || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean)) {
+    throw new BadRequestException(`${fieldName} must be a valid base58 Solana address (not a 0x address)`);
+  }
+  try {
+    return new PublicKey(clean).toBase58();
+  } catch {
+    throw new BadRequestException(`${fieldName} is not a valid Solana public key`);
+  }
+}
+
 @Public()
 @Controller('api/solana')
 export class SolanaController {
@@ -36,8 +48,8 @@ export class SolanaController {
 
   @Get('vault/:owner')
   async getVault(@Param('owner') owner: string) {
-    if (!owner) throw new BadRequestException('owner is required');
-    return this.vault.getVaultByOwner(owner);
+    const cleanOwner = assertValidSolanaAddress(owner, 'owner');
+    return this.vault.getVaultByOwner(cleanOwner);
   }
 
   @Post('vault/build-init')
@@ -182,8 +194,13 @@ export class SolanaController {
 
   @Post('coingecko/due-diligence')
   async dueDiligence(@Body() body: { token: string; policy?: Partial<GuardPolicy> }) {
-    if (!body?.token) throw new BadRequestException('token symbol or Solana mint is required');
-    return this.guard.runTokenDueDiligence(body.token, body.policy);
+    const token = String(body?.token || '').trim();
+    if (!token) throw new BadRequestException('token symbol or Solana mint is required');
+    try {
+      return await this.guard.runTokenDueDiligence(token, body.policy);
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || `Could not audit Solana token "${token}"`);
+    }
   }
 
   @Post('coingecko/price-check')
@@ -198,16 +215,33 @@ export class SolanaController {
       policy?: Partial<GuardPolicy>;
     }
   ) {
-    if (!body?.inputToken || !body?.outputToken || !body?.amountIn) {
-      throw new BadRequestException('inputToken, outputToken, and amountIn are required');
+    const inputToken = String(body?.inputToken || '').trim();
+    const outputToken = String(body?.outputToken || '').trim();
+    const amountIn = Number(body?.amountIn);
+    if (!inputToken || !outputToken || !Number.isFinite(amountIn) || amountIn <= 0) {
+      throw new BadRequestException('inputToken, outputToken, and positive amountIn are required');
     }
-    return this.guard.checkAgentTradePriceSanity(body);
+    try {
+      return await this.guard.checkAgentTradePriceSanity({
+        ...body,
+        inputToken,
+        outputToken,
+        amountIn,
+      });
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || 'Price-sanity check failed');
+    }
   }
 
   @Post('coingecko/why-moved')
   async whyMoved(@Body() body: { token: string }) {
-    if (!body?.token) throw new BadRequestException('token is required');
-    return this.guard.explainTokenMove(body.token);
+    const token = String(body?.token || '').trim();
+    if (!token) throw new BadRequestException('token is required');
+    try {
+      return await this.guard.explainTokenMove(token);
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || `Could not explain move for "${token}"`);
+    }
   }
 
   @Get('coingecko/pool-scout')
@@ -228,10 +262,10 @@ export class SolanaController {
     @Param('address') address: string,
     @Query('cluster') cluster?: string
   ) {
-    if (!address) throw new BadRequestException('address is required');
+    const cleanAddr = assertValidSolanaAddress(address, 'address');
     const resolvedCluster =
       cluster === 'mainnet-beta' ? 'mainnet-beta' : this.vault.getCluster();
-    return this.guard.auditSolanaTreasury(address, resolvedCluster);
+    return this.guard.auditSolanaTreasury(cleanAddr, resolvedCluster);
   }
 
   @Post('agent/chat')
@@ -267,9 +301,10 @@ export class SolanaController {
       .getSimplePrices(['solana'], ['usd'])
       .then((r) => Number(r.data?.solana?.usd ?? 0))
       .catch(() => 0);
+    const validOwner = owner ? assertValidSolanaAddress(owner, 'owner') : null;
     const treasuryAddr =
-      programId && owner
-        ? deriveSolanaVaultPdas(programId, new PublicKey(owner)).treasuryPda.toBase58()
+      programId && validOwner
+        ? deriveSolanaVaultPdas(programId, new PublicKey(validOwner)).treasuryPda.toBase58()
         : null;
 
     return {

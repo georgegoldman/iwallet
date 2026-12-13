@@ -57,6 +57,7 @@ export interface SolanaTokenDueDiligenceData {
   mint: string;
   name: string;
   symbol: string;
+  decimals?: number | null;
   imageUrl?: string | null;
   coingeckoCoinId?: string | null;
   priceUsd: number | null;
@@ -132,6 +133,12 @@ const KNOWN_SOLANA_MINTS: Record<string, { mint: string; coingeckoId: string; sy
     decimals: 9,
   },
   USDC: {
+    mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    coingeckoId: 'usd-coin',
+    symbol: 'USDC',
+    decimals: 6,
+  },
+  USD: {
     mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
     coingeckoId: 'usd-coin',
     symbol: 'USDC',
@@ -699,10 +706,17 @@ export class CoinGeckoAnalystService {
         ? Number(topPools.reduce((sum, p) => sum + p.reserveUsd, 0).toFixed(2))
         : null);
 
+    const decimals =
+      toNum(overviewAttr.decimals) ??
+      toNum(infoAttr.decimals) ??
+      this.resolveKnownSolanaToken(mint)?.decimals ??
+      null;
+
     return {
       mint,
       name: String(infoAttr.name || overviewAttr.name || resolved.name || mint),
       symbol,
+      decimals,
       imageUrl: infoAttr.image_url || overviewAttr.image_url || null,
       coingeckoCoinId: coinId,
       priceUsd,
