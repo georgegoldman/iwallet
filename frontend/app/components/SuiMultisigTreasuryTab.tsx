@@ -4,15 +4,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { useStudioTheme } from '../providers';
 import { ShimmerBar, ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
+import SuiLogo from './SuiLogo';
 
 export interface SuiMultisigTreasuryTabProps {
+  activeNetwork?: 'devnet' | 'testnet' | 'mainnet';
   onAskAiInChat?: (prompt: string) => void;
   isMobile?: boolean;
 }
 
 interface SuiMultisigPolicyView {
   targetAddress: string;
-  network: 'mainnet' | 'testnet';
+  network: 'devnet' | 'testnet' | 'mainnet';
   threshold: number;
   signers: Array<{ label: string; weight: number; scheme?: string }>;
   minStablecoinPct: number;
@@ -32,7 +34,7 @@ interface SuiMultisigMetaView {
   threshold: number;
   totalWeight: number;
   signersCount: number;
-  network: 'mainnet' | 'testnet';
+  network: 'devnet' | 'testnet' | 'mainnet';
   explorerUrl: string;
 }
 
@@ -110,32 +112,8 @@ function shortAddr(addr?: string | null): string {
   return `${s.slice(0, 8)}…${s.slice(-6)}`;
 }
 
-function SuiDropletEmblem({ size = 20 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 2.5C12 2.5 5.5 9.6 5.5 14.3C5.5 17.95 8.41 21 12 21C15.59 21 18.5 17.95 18.5 14.3C18.5 9.6 12 2.5 12 2.5Z"
-        stroke="url(#suiGrad)"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M8.8 14.6C8.8 12.9 10.5 11.7 12 10.7C13.5 11.7 15.2 12.9 15.2 14.6C15.2 16.4 13.8 17.8 12 17.8C10.2 17.8 8.8 16.4 8.8 14.6Z"
-        fill="url(#suiGrad)"
-        fillOpacity="0.9"
-      />
-      <defs>
-        <linearGradient id="suiGrad" x1="6" y1="3" x2="18" y2="21" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#60a5fa" />
-          <stop offset="1" stopColor="#38bdf8" />
-        </linearGradient>
-      </defs>
-    </svg>
-  );
-}
-
 export default function SuiMultisigTreasuryTab({
+  activeNetwork,
   onAskAiInChat,
   isMobile = false,
 }: SuiMultisigTreasuryTabProps) {
@@ -151,7 +129,7 @@ export default function SuiMultisigTreasuryTab({
 
   // Editable policy fields (neatly tucked inside the Vault Details drawer)
   const [targetAddress, setTargetAddress] = useState('');
-  const [network, setNetwork] = useState<'mainnet' | 'testnet'>('mainnet');
+  const [network, setNetwork] = useState<'devnet' | 'testnet' | 'mainnet'>(activeNetwork || 'testnet');
   const [threshold, setThreshold] = useState('2');
   const [minStablecoinPct, setMinStablecoinPct] = useState('25');
   const [maxSingleTokenPct, setMaxSingleTokenPct] = useState('65');
@@ -167,7 +145,7 @@ export default function SuiMultisigTreasuryTab({
       setStatus(json);
       if (json?.policy) {
         setTargetAddress(json.policy.targetAddress || '');
-        setNetwork(json.policy.network || 'mainnet');
+        setNetwork(json.policy.network || 'testnet');
         setThreshold(String(json.policy.threshold ?? 2));
         setMinStablecoinPct(String(json.policy.minStablecoinPct ?? 25));
         setMaxSingleTokenPct(String(json.policy.maxSingleTokenPct ?? 65));
@@ -185,6 +163,20 @@ export default function SuiMultisigTreasuryTab({
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  useEffect(() => {
+    if (!activeNetwork) return;
+    setNetwork(activeNetwork);
+    if (status?.policy && status.policy.network !== activeNetwork) {
+      void fetch(`${getBackendBaseUrl()}/api/sui/guard/treasury/policy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ network: activeNetwork }),
+      })
+        .then(() => loadStatus())
+        .catch(() => {});
+    }
+  }, [activeNetwork, status?.policy?.network, loadStatus]);
 
   const handleToggleWatcher = async () => {
     if (!status?.policy) return;
@@ -402,7 +394,7 @@ export default function SuiMultisigTreasuryTab({
                 flexShrink: 0,
               }}
             >
-              <SuiDropletEmblem size={22} />
+              <SuiLogo size={22} variant="brand" />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <span
@@ -871,11 +863,12 @@ export default function SuiMultisigTreasuryTab({
                   <span style={{ fontSize: 10.5, fontWeight: 600 }}>Network</span>
                   <select
                     value={network}
-                    onChange={(e) => setNetwork(e.target.value as 'mainnet' | 'testnet')}
+                    onChange={(e) => setNetwork(e.target.value as 'devnet' | 'testnet' | 'mainnet')}
                     style={inputStyle}
                   >
-                    <option value="mainnet">Sui Mainnet</option>
+                    <option value="devnet">Sui Devnet</option>
                     <option value="testnet">Sui Testnet</option>
+                    <option value="mainnet">Sui Mainnet</option>
                   </select>
                 </label>
               </div>

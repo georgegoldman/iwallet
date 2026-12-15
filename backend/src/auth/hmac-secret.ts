@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { sb, nowIso } from '../supabase.js';
+import { getSessionSecret } from '../utils/constants.js';
 
 const BACKEND_JWT_SECRET_KEY = 'backend_jwt_session_secret';
 let cachedHmacSecretString: Promise<string> | null = null;
@@ -10,7 +11,7 @@ let cachedHmacSecretString: Promise<string> | null = null;
  * subprocesses for session JWTs, ZK intent/bundle tokens, and Passkey tx tickets.
  */
 export async function getBackendHmacSecretString(): Promise<string> {
-  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  const envSecret = getSessionSecret();
   if (envSecret.length >= 32) {
     return envSecret;
   }

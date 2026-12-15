@@ -16,10 +16,27 @@ import {
 import { CoinGeckoAnalystService } from './coingecko-analyst.service.js';
 import { SolanaGuardService, type GuardPolicy } from './solana-guard.service.js';
 import {
-  DEFAULT_SOLANA_PTB_ROUTER_PROGRAM_ID,
+  JUPITER_V6_PROGRAM_ID,
   SPL_MEMO_PROGRAM_ID,
   SPL_TOKEN_2022_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
+  getSolanaCluster,
+  getSolanaClusterEnvSuffix,
+  getSolanaExplorerClusterQuery,
+  getSolanaFeeTreasuryPublicKey,
+  getSolanaPtbTicketSecret,
+  getSolanaRelayerPrivateKeyRaw,
+  getSolanaRpcUrl,
+  normalizeSolanaCluster,
+  requireSolanaPtbRouterProgramId,
+  type SolanaClusterId,
+} from '../utils/constants.js';
+import {
+  buildPlatformFeeReceipt,
+  buildSolanaPlatformFeeTransferIx,
+  type PlatformFeeReceipt,
+} from '../fees/platform-fee.js';
+import {
   buildInitPolicyInstruction,
   buildUpdatePolicyInstruction,
   decodePolicyConfig,
@@ -34,9 +51,7 @@ import {
   type SolanaPtbRpcLike,
 } from './solana-ptb-builder.js';
 
-export const JUPITER_V6_PROGRAM_ID = new PublicKey(
-  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'
-);
+export { JUPITER_V6_PROGRAM_ID };
 
 export const DEFAULT_WHITELISTED_PTB_PROGRAMS: readonly string[] = [
   SystemProgram.programId.toBase58(),
@@ -91,7 +106,7 @@ export type SolanaPtbLegInput =
 export interface BuildAndSimulateSolanaPtbRequest {
   authority: string;
   payer?: string;
-  cluster?: 'devnet' | 'mainnet-beta';
+  cluster?: SolanaClusterId;
   routerProgramId?: string;
   preferV1?: boolean;
   clusterSupportsV1?: boolean;
@@ -130,19 +145,8 @@ function jupiterIxToWeb3(ix: JupiterInstructionJson): TransactionInstruction {
   });
 }
 
-function resolveSolanaRpcUrl(cluster: 'devnet' | 'mainnet-beta'): string {
-  if (cluster === 'mainnet-beta') {
-    return (
-      process.env.SOLANA_MAINNET_RPC_URL?.trim() ||
-      process.env.HELIUS_SOLANA_MAINNET_RPC_URL?.trim() ||
-      'https://api.mainnet-beta.solana.com'
-    );
-  }
-  return (
-    process.env.SOLANA_DEVNET_RPC_URL?.trim() ||
-    process.env.SOLANA_RPC_URL?.trim() ||
-    'https://api.devnet.solana.com'
-  );
+function resolveSolanaRpcUrl(cluster: SolanaClusterId): string {
+  return getSolanaRpcUrl(cluster);
 }
 
 /**
@@ -156,7 +160,7 @@ function resolveSolanaRpcUrl(cluster: 'devnet' | 'mainnet-beta'): string {
 export interface PendingSolanaPtbPolicyPayload {
   policyTicket: string;
   action: 'init' | 'update';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   authority: string;
   feePayer: string;
   sponsored: boolean;
@@ -174,7 +178,7 @@ export interface PendingSolanaPtbPolicyPayload {
 interface SignedPolicyTicketClaims {
   nonce: string;
   action: 'init' | 'update';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   authority: string;
   feePayer: string;
   sponsored: boolean;
@@ -190,13 +194,7 @@ const POLICY_TICKET_TTL_MS = 5 * 60_000;
 const FALLBACK_TICKET_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getPolicyTicketHmacSecret(): string {
-  return (
-    process.env.SOLANA_PTB_TICKET_SECRET?.trim() ||
-    process.env.SESSION_SECRET?.trim() ||
-    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-    process.env.SOLANA_RELAYER_PRIVATE_KEY?.trim() ||
-    FALLBACK_TICKET_SECRET
-  );
+  return getSolanaPtbTicketSecret(FALLBACK_TICKET_SECRET);
 }
 
 function signPolicyTicket(claims: SignedPolicyTicketClaims): string {
@@ -236,7 +234,7 @@ function verifyPolicyTicket(ticket: string): SignedPolicyTicketClaims | null {
 @Injectable()
 export class SolanaPtbService {
   private readonly consumedTicketNonces = new Map<string, number>();
-  private cachedRelayer: Keypair | null | undefined = undefined;
+  private readonly cachedRelayerByCluster = new Map<SolanaClusterId, Keypair | null>();
 
   constructor(
     private readonly coingecko: CoinGeckoAnalystService,
@@ -253,71 +251,80 @@ export class SolanaPtbService {
   }
 
   /**
-   * Loads the Solana Gas Station Relayer keypair for 0-SOL Passkey-approved policy sponsorship.
+   * Loads the Solana Gas Station Relayer keypair for 0-SOL Passkey-approved policy sponsorship
+   * scoped to the target Solana cluster.
    */
-  getRelayerKeypair(): Keypair | null {
-    if (this.cachedRelayer !== undefined) return this.cachedRelayer;
-    const raw = (process.env.SOLANA_RELAYER_PRIVATE_KEY || '').trim();
+  getRelayerKeypair(clusterOverride?: SolanaClusterId): Keypair | null {
+    const cluster = normalizeSolanaCluster(clusterOverride, getSolanaCluster());
+    if (this.cachedRelayerByCluster.has(cluster)) {
+      return this.cachedRelayerByCluster.get(cluster) ?? null;
+    }
+    const raw = getSolanaRelayerPrivateKeyRaw(cluster);
     if (raw) {
       try {
         const arr = JSON.parse(raw) as number[];
         if (Array.isArray(arr) && arr.length === 64) {
-          this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(arr));
-          return this.cachedRelayer;
+          const kp = Keypair.fromSecretKey(Uint8Array.from(arr));
+          this.cachedRelayerByCluster.set(cluster, kp);
+          return kp;
         }
       } catch {
         try {
           const decoded = Buffer.from(raw, 'base64');
           if (decoded.length === 64) {
-            this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(decoded));
-            return this.cachedRelayer;
+            const kp = Keypair.fromSecretKey(Uint8Array.from(decoded));
+            this.cachedRelayerByCluster.set(cluster, kp);
+            return kp;
           }
         } catch {
           // ignore
         }
       }
     }
-    const defaultCliPath = path.join(process.env.HOME || '', '.config/solana/id.json');
-    if (defaultCliPath && fs.existsSync(defaultCliPath)) {
-      try {
-        const arr = JSON.parse(fs.readFileSync(defaultCliPath, 'utf8')) as number[];
-        if (Array.isArray(arr) && arr.length === 64) {
-          this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(arr));
-          return this.cachedRelayer;
+    if (cluster !== 'mainnet-beta' || getSolanaCluster() === 'mainnet-beta') {
+      const defaultCliPath = path.join(process.env.HOME || '', '.config/solana/id.json');
+      if (defaultCliPath && fs.existsSync(defaultCliPath)) {
+        try {
+          const arr = JSON.parse(fs.readFileSync(defaultCliPath, 'utf8')) as number[];
+          if (Array.isArray(arr) && arr.length === 64) {
+            const kp = Keypair.fromSecretKey(Uint8Array.from(arr));
+            this.cachedRelayerByCluster.set(cluster, kp);
+            return kp;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
     }
-    this.cachedRelayer = null;
+    this.cachedRelayerByCluster.set(cluster, null);
     return null;
   }
 
-  getConnection(cluster: 'devnet' | 'mainnet-beta' = 'devnet'): Connection {
+  getConnection(cluster: SolanaClusterId = getSolanaCluster()): Connection {
     return new Connection(resolveSolanaRpcUrl(cluster), 'confirmed');
   }
 
-  getRouterProgramId(override?: string): PublicKey {
-    return override ? new PublicKey(override) : DEFAULT_SOLANA_PTB_ROUTER_PROGRAM_ID;
+  getRouterProgramId(override?: string, cluster: SolanaClusterId = getSolanaCluster()): PublicKey {
+    return requireSolanaPtbRouterProgramId(override, cluster);
   }
 
   /**
-   * Inspects the on-chain `PolicyConfig` PDA for an authority.
+   * Inspects the on-chain `PolicyConfig` PDA for an authority on the requested cluster.
    */
   async inspectPolicy(params: {
     authority: string;
-    cluster?: 'devnet' | 'mainnet-beta';
+    cluster?: SolanaClusterId;
     routerProgramId?: string;
   }): Promise<{
     exists: boolean;
-    cluster: 'devnet' | 'mainnet-beta';
+    cluster: SolanaClusterId;
     routerProgramId: string;
     policyPda: string;
     bump: number;
     policy: (Omit<DecodedPolicyConfig, 'maxSpendCap'> & { maxSpendCap: string }) | null;
   }> {
-    const cluster = params.cluster ?? 'devnet';
-    const routerProgramId = this.getRouterProgramId(params.routerProgramId);
+    const cluster = normalizeSolanaCluster(params.cluster, getSolanaCluster());
+    const routerProgramId = this.getRouterProgramId(params.routerProgramId, cluster);
     const authority = new PublicKey(params.authority);
     const [policyPda, bump] = derivePtbPolicyPda(authority, routerProgramId);
     const conn = this.getConnection(cluster);
@@ -359,12 +366,12 @@ export class SolanaPtbService {
     maxSpendCap: string | number | bigint;
     paused?: boolean;
     whitelistedPrograms?: string[];
-    cluster?: 'devnet' | 'mainnet-beta';
+    cluster?: SolanaClusterId;
     routerProgramId?: string;
     sponsored?: boolean;
   }) {
-    const cluster = params.cluster ?? 'devnet';
-    const routerProgramId = this.getRouterProgramId(params.routerProgramId);
+    const cluster = normalizeSolanaCluster(params.cluster, getSolanaCluster());
+    const routerProgramId = this.getRouterProgramId(params.routerProgramId, cluster);
     const authority = new PublicKey(params.authority);
     const [policyPda] = derivePtbPolicyPda(authority, routerProgramId);
     const whitelist =
@@ -385,7 +392,7 @@ export class SolanaPtbService {
       }
     }
 
-    const relayer = params.sponsored === false ? null : this.getRelayerKeypair();
+    const relayer = params.sponsored === false ? null : this.getRelayerKeypair(cluster);
     const sponsored = Boolean(relayer && !relayer.publicKey.equals(authority));
     const feePayer = sponsored && relayer ? relayer.publicKey : authority;
     const isPaused = effectiveAction === 'update' ? Boolean(params.paused) : false;
@@ -540,9 +547,11 @@ export class SolanaPtbService {
 
     // If gas-sponsored, co-sign with the iWallet Solana Gas Station Relayer AFTER Passkey + authority checks.
     if (claims.sponsored) {
-      const relayer = this.getRelayerKeypair();
+      const relayer = this.getRelayerKeypair(claims.cluster);
       if (!relayer || relayer.publicKey.toBase58() !== claims.feePayer) {
-        throw new Error('Solana Gas Station relayer keypair unavailable to sponsor policy transaction.');
+        throw new Error(
+          `Solana Gas Station relayer keypair unavailable to sponsor policy transaction on ${claims.cluster}.`
+        );
       }
       decodedTx.sign([relayer]);
     }
@@ -557,7 +566,7 @@ export class SolanaPtbService {
       await conn.confirmTransaction(signature, 'confirmed').catch(() => undefined);
       this.consumedTicketNonces.set(claims.nonce, claims.expiresAtMs);
 
-      const clusterParam = claims.cluster === 'mainnet-beta' ? '' : '?cluster=devnet';
+      const clusterParam = getSolanaExplorerClusterQuery(claims.cluster);
       return {
         ok: true,
         committedOnChain: true,
@@ -611,10 +620,10 @@ export class SolanaPtbService {
       throw new Error('At least one PTB leg is required');
     }
 
-    const cluster = req.cluster ?? 'devnet';
+    const cluster = normalizeSolanaCluster(req.cluster, getSolanaCluster());
     const authority = new PublicKey(req.authority);
     const payer = req.payer ? new PublicKey(req.payer) : authority;
-    const routerProgramId = this.getRouterProgramId(req.routerProgramId);
+    const routerProgramId = this.getRouterProgramId(req.routerProgramId, cluster);
     const connection = req.connectionOverride ?? this.getConnection(cluster);
 
     const builder = new SolanaPtbBuilder({
@@ -627,6 +636,9 @@ export class SolanaPtbService {
     const lookupTableAddresses = new Set<string>();
     const legSummaries: Array<Record<string, unknown>> = [];
     const priceGuardChecks: Array<Record<string, unknown>> = [];
+    const platformFees: PlatformFeeReceipt[] = [];
+    const relayerFallbackPubkey = this.getRelayerKeypair(cluster)?.publicKey ?? null;
+    const solanaFeeTreasury = getSolanaFeeTreasuryPublicKey(cluster, relayerFallbackPubkey);
 
     for (let i = 0; i < req.legs.length; i++) {
       const leg = req.legs[i];
@@ -636,10 +648,24 @@ export class SolanaPtbService {
         if (lamports <= 0n) {
           throw new Error(`Leg ${i} sol_transfer amountSol must be > 0`);
         }
+        const fromPk = leg.from ? new PublicKey(leg.from) : authority;
+        const feeTransfer = buildSolanaPlatformFeeTransferIx({
+          fromPubkey: fromPk,
+          grossLamports: lamports,
+          treasuryPubkey: solanaFeeTreasury,
+          skipIfRecipientMatches: leg.to,
+          cluster,
+          service: 'solana_ptb',
+          reference: `sol_transfer:${leg.to}`,
+        });
+        if (feeTransfer.instruction && !req.connectionOverride) {
+          postInstructions.push(feeTransfer.instruction);
+        }
+        platformFees.push(feeTransfer.receipt);
         builder.addSolTransferStep({
           from: leg.from ?? authority,
           to: leg.to,
-          lamports,
+          lamports: feeTransfer.instruction && !req.connectionOverride ? feeTransfer.netLamports : lamports,
         });
         legSummaries.push({
           stepIndex: builder.lastStepIndex,
@@ -647,6 +673,8 @@ export class SolanaPtbService {
           to: leg.to,
           amountSol: leg.amountSol,
           lamports: lamports.toString(),
+          platformFeeLamports: feeTransfer.receipt.feeRaw,
+          platformFeeRatePct: feeTransfer.receipt.ratePct,
         });
         continue;
       }
@@ -819,6 +847,33 @@ export class SolanaPtbService {
           lookupTableAddresses.add(altAddr);
         }
 
+        const swapFeeReceipt = buildPlatformFeeReceipt({
+          chain: 'solana',
+          environment: cluster,
+          service: 'solana_ptb',
+          asset: guardRes.inputSymbol,
+          decimals,
+          grossAmount: leg.amountIn,
+          treasuryAddress: solanaFeeTreasury ? solanaFeeTreasury.toBase58() : null,
+          collectedOnChain: false,
+          reference: `jupiter_swap:${guardRes.inputSymbol}_${guardRes.outputSymbol}`,
+        });
+        if (guardRes.inputSymbol === 'SOL' && solanaFeeTreasury && !req.connectionOverride) {
+          const solFeeIx = buildSolanaPlatformFeeTransferIx({
+            fromPubkey: authority,
+            grossLamports: BigInt(rawAmountIn),
+            treasuryPubkey: solanaFeeTreasury,
+            cluster,
+            service: 'solana_ptb',
+            reference: `jupiter_swap:${guardRes.inputSymbol}_${guardRes.outputSymbol}`,
+          });
+          if (solFeeIx.instruction) {
+            postInstructions.push(solFeeIx.instruction);
+            swapFeeReceipt.collectedOnChain = true;
+          }
+        }
+        platformFees.push(swapFeeReceipt);
+
         legSummaries.push({
           stepIndex: builder.lastStepIndex,
           kind: 'jupiter_swap',
@@ -829,6 +884,7 @@ export class SolanaPtbService {
           priceGuardVerdict: guardRes.verdict,
           deviationBps: guardRes.deviationBps,
           lookupTablesFetched: (swapIxJson.addressLookupTableAddresses || []).length,
+          platformFee: swapFeeReceipt,
         });
       }
     }
@@ -873,6 +929,7 @@ export class SolanaPtbService {
 
         if (isUndeployedRouter) {
           const compiled = builder.compileRouterInstruction();
+          const suffix = getSolanaClusterEnvSuffix(cluster);
           return {
             ok: true,
             status: 'compiled_router_not_deployed_on_cluster',
@@ -886,9 +943,8 @@ export class SolanaPtbService {
             legs: legSummaries,
             priceGuardChecks,
             simulationError: err.message,
-            deploymentHint:
-              'Deploy the Pinocchio router with `./solana-ptb-protocol/deploy-devnet.sh` and set `SOLANA_PTB_ROUTER_PROGRAM_ID` to enable live cluster simulation.',
-            guidedReply: `Compiled your ${compiled.encodedSteps.length}-step atomic Solana PTB cleanly (${compiled.encodedSteps.filter((s) => s.pipeConfig !== null).length} dynamically piped step(s)), but the router program (${routerProgramId.toBase58()}) is not yet deployed on ${cluster}. Run ./solana-ptb-protocol/deploy-devnet.sh and set SOLANA_PTB_ROUTER_PROGRAM_ID for live cluster simulation.`,
+            deploymentHint: `Deploy the Pinocchio router on ${cluster} and set SOLANA_PTB_ROUTER_PROGRAM_ID_${suffix} in backend/.env to enable live cluster simulation.`,
+            guidedReply: `Compiled your ${compiled.encodedSteps.length}-step atomic Solana PTB cleanly (${compiled.encodedSteps.filter((s) => s.pipeConfig !== null).length} dynamically piped step(s)), but the router program (${routerProgramId.toBase58()}) is not yet deployed on ${cluster}. Deploy the router to ${cluster} and set SOLANA_PTB_ROUTER_PROGRAM_ID_${suffix} for live cluster simulation.`,
           };
         }
 
@@ -929,6 +985,8 @@ export class SolanaPtbService {
       unsignedTransactionBase64: built.serializedBase64,
       legs: legSummaries,
       priceGuardChecks,
+      platformFee: platformFees[0] ?? null,
+      platformFees,
       guidedReply: [
         `Simulated and optimized your ${built.stepCount}-step atomic Solana PTB (${built.pipedStepCount} dynamically piped):`,
         `• Wire format: Solana ${built.version.toUpperCase()} (${built.wireByteLength}/${built.maxWireBytes} bytes${built.lookupTablesUsed > 0 ? `, ${built.lookupTablesUsed} ALT(s)` : ''})`,

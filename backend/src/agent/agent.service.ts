@@ -82,6 +82,8 @@ import { normalizePublicProjectUrl } from '../nft/nft-template-compiler.js';
 import type { A2UIActionEnvelope, A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import {
   buildAutopilotCockpitA2UISurface,
+  buildPredictionMarketBoardA2UISurface,
+  buildPerpsTradeBoardA2UISurface,
   buildNftCollectionChooserA2UISurface,
   buildNftDropCardA2UISurface,
   buildNftMarketplaceBrowserA2UISurface,
@@ -1699,6 +1701,19 @@ export class AgentService {
         ) {
           charts.push(parsed as EChartsVisualizationSpec);
         }
+        const embeddedOddsChart =
+          parsed?.oddsChart?.kind === 'echarts_visualization'
+            ? parsed.oddsChart
+            : parsed?.data?.oddsChart?.kind === 'echarts_visualization'
+              ? parsed.data.oddsChart
+              : null;
+        if (
+          embeddedOddsChart &&
+          embeddedOddsChart.echartsOption &&
+          typeof embeddedOddsChart.echartsOption === 'object'
+        ) {
+          charts.push(embeddedOddsChart as EChartsVisualizationSpec);
+        }
         if (
           s.tool === 'predict_market_outlook' &&
           parsed?.forecastChart?.kind === 'echarts_line_chart' &&
@@ -1953,9 +1968,38 @@ export class AgentService {
     let attachedDropCard = false;
     let attachedTradePlan = false;
     let attachedAutopilot = false;
+    let attachedPredictionBoard = false;
+    let attachedPerpsBoard = false;
     for (let i = steps.length - 1; i >= 0; i -= 1) {
       const s = steps[i]!;
       if (
+        !attachedPredictionBoard &&
+        (s.tool === 'list_prediction_markets' || s.tool === 'analyze_prediction_market')
+      ) {
+        try {
+          const parsed = JSON.parse(s.result);
+          const payload = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+          const board = payload?.predictionBoard;
+          if (board && Array.isArray(board.markets) && board.markets.length > 0) {
+            a2uiSurfaces.push(buildPredictionMarketBoardA2UISurface(board));
+            attachedPredictionBoard = true;
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      } else if (!attachedPerpsBoard && s.tool === 'get_funding_rates') {
+        try {
+          const parsed = JSON.parse(s.result);
+          const payload = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+          const board = payload?.perpsBoard;
+          if (board && (Array.isArray(board.markets) || Array.isArray(board.rates))) {
+            a2uiSurfaces.push(buildPerpsTradeBoardA2UISurface(board));
+            attachedPerpsBoard = true;
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      } else if (
         !attachedAutopilot &&
         (s.tool === 'get_autopilot_status' ||
           s.tool === 'start_autopilot_session' ||
@@ -2027,7 +2071,16 @@ export class AgentService {
           // ignore non-JSON
         }
       }
-      if (attachedMarket && attachedDropCard && attachedTradePlan && attachedAutopilot) break;
+      if (
+        attachedMarket &&
+        attachedDropCard &&
+        attachedTradePlan &&
+        attachedAutopilot &&
+        attachedPredictionBoard &&
+        attachedPerpsBoard
+      ) {
+        break;
+      }
     }
 
     return {

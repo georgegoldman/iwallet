@@ -1,4 +1,11 @@
 import { sb, must, ciEq, likeEscape, nowIso } from './supabase.js';
+import {
+  CETUS_GLOBAL_CONFIG_ID_ENV,
+  CETUS_POOLS_ID_ENV,
+  LAUNCHPAD_PACKAGE_ID_ENV,
+  NFT_PROTOCOL_PACKAGE_ID_ENV,
+  NFT_TRANSFER_POLICY_ID_ENV,
+} from './utils/constants.js';
 
 // =========================================================
 // Supabase (Postgres) data layer.
@@ -26,59 +33,68 @@ async function upsertKeepExisting(
   must(await sb.from(table).upsert(merged, { onConflict: conflictColumn }), `${table} upsert`);
 }
 
-// Seed default Sui Testnet protocol object IDs if not already saved
+// Seed configured Sui protocol object IDs from `.env` (via `utils/constants.ts`) if not already saved
 const DEFAULT_PROTOCOL_OBJECTS: Array<{ key: string; object_id: string; description: string }> = [
-  {
-    key: 'launchpad_package_id',
-    object_id:
-      process.env.LAUNCHPAD_PACKAGE_ID ||
-      '0xda37b7d5ea23bc412c0035c0a794b1edce7ba7f3ff3cbdabe83f162a0172e160',
-    description: 'Published memcoin_protocol Move Package ID (agent_policy, agent_tunnel, cetus_graduation) on Sui Testnet',
-  },
-  {
-    key: 'cetus_global_config_id',
-    object_id:
-      process.env.CETUS_GLOBAL_CONFIG_ID ||
-      '0x9774e359588ead122af1c7e7f64e14ade261cfeecdb5d0eb4a5b3b4c8ab8bd3e',
-    description: 'Cetus CLMM GlobalConfig Shared Object ID on Sui Testnet',
-  },
-  {
-    key: 'cetus_pools_id',
-    object_id:
-      process.env.CETUS_POOLS_ID ||
-      '0x50eb61dd5928cec5ea04711a2e9b72e5237e79e9fbcd2ce3d5469dc8708e0ee2',
-    description: 'Cetus CLMM Pools Factory Shared Object ID on Sui Testnet',
-  },
-  ...(process.env.NFT_PROTOCOL_PACKAGE_ID
+  ...(LAUNCHPAD_PACKAGE_ID_ENV
     ? [
         {
-          key: 'nft_protocol_package_id',
-          object_id: process.env.NFT_PROTOCOL_PACKAGE_ID.trim(),
+          key: 'launchpad_package_id',
+          object_id: LAUNCHPAD_PACKAGE_ID_ENV,
           description:
-            'Published nft_protocol Move Package ID (collection, royalty_rule, kiosk_lock_rule) on Sui Testnet',
+            'Published memcoin_protocol Move Package ID (agent_policy, agent_tunnel, cetus_graduation)',
         },
       ]
     : []),
-  ...(process.env.NFT_TRANSFER_POLICY_ID
+  ...(CETUS_GLOBAL_CONFIG_ID_ENV
+    ? [
+        {
+          key: 'cetus_global_config_id',
+          object_id: CETUS_GLOBAL_CONFIG_ID_ENV,
+          description: 'Cetus CLMM GlobalConfig Shared Object ID',
+        },
+      ]
+    : []),
+  ...(CETUS_POOLS_ID_ENV
+    ? [
+        {
+          key: 'cetus_pools_id',
+          object_id: CETUS_POOLS_ID_ENV,
+          description: 'Cetus CLMM Pools Factory Shared Object ID',
+        },
+      ]
+    : []),
+  ...(NFT_PROTOCOL_PACKAGE_ID_ENV
+    ? [
+        {
+          key: 'nft_protocol_package_id',
+          object_id: NFT_PROTOCOL_PACKAGE_ID_ENV,
+          description:
+            'Published nft_protocol Move Package ID (collection, royalty_rule, kiosk_lock_rule)',
+        },
+      ]
+    : []),
+  ...(NFT_TRANSFER_POLICY_ID_ENV
     ? [
         {
           key: 'nft_transfer_policy_id',
-          object_id: process.env.NFT_TRANSFER_POLICY_ID.trim(),
-          description: 'Shared TransferPolicy<IWalletNft> on Sui Testnet',
+          object_id: NFT_TRANSFER_POLICY_ID_ENV,
+          description: 'Shared TransferPolicy<IWalletNft>',
         },
       ]
     : []),
 ];
 
-try {
-  must(
-    await sb
-      .from('protocol_objects')
-      .upsert(DEFAULT_PROTOCOL_OBJECTS, { onConflict: 'key', ignoreDuplicates: true }),
-    'seed protocol_objects'
-  );
-} catch (err) {
-  console.warn('[db] Could not seed default protocol objects:', err instanceof Error ? err.message : err);
+if (DEFAULT_PROTOCOL_OBJECTS.length > 0) {
+  try {
+    must(
+      await sb
+        .from('protocol_objects')
+        .upsert(DEFAULT_PROTOCOL_OBJECTS, { onConflict: 'key', ignoreDuplicates: true }),
+      'seed protocol_objects'
+    );
+  } catch (err) {
+    console.warn('[db] Could not seed default protocol objects:', err instanceof Error ? err.message : err);
+  }
 }
 
 // =========================================================

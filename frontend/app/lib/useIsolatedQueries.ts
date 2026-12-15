@@ -92,12 +92,19 @@ export function useIsolatedVoicePersonaQuery(userId: string | null, sessionId: s
   return useQuery({
     queryKey: isolatedQueryKeys.voicePersona(userId, sessionId),
     enabled: Boolean(userId && sessionId),
-    staleTime: 30_000,
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: async () => {
-      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`);
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`, {
+        cache: 'no-store',
+      });
       if (!res.ok) return null;
       const data = await res.json();
-      return data?.ok && data?.persona ? data.persona : null;
+      if (!data?.ok) return null;
+      return {
+        persona: data.persona || null,
+        voiceSettings: data.voiceSettings || null,
+      };
     },
   });
 }

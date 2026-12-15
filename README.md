@@ -10,9 +10,22 @@ IWallet is a trustless, zero-knowledge authorization layer built on the Sui netw
 ---
 
 ## Architecture Flow
-![IWallet End-to-End Architecture](./Untitled-2026-05-20-2024.png)
 
-*(Note: The diagram above outlines the cryptographic genesis and autonomous intent execution flow between the Next.js client, the TEE agent, and the Sui Move smart contract.)*
+```mermaid
+flowchart LR
+  User["Browser Studio (Next.js + WebAuthn Passkey)"]
+  Api["NestJS Backend + 5-Domain Federated MCP Bus"]
+  Cg["CoinGecko Guard & Official MCP"]
+  Sui["Sui Rail: Move ZK Vault, Sponsored PTBs, Guard & MultiSig"]
+  Sol["Solana Rail: Groth16 ZK Vault, Pinocchio PTB Router & Squads V4"]
+
+  User <-->|"JWT / Passkey / WS"| Api
+  Api <-->|"Spot, Pools, Risk & Price Guard"| Cg
+  Api -->|"0-Gas Sponsored PTBs + Groth16 Proofs"| Sui
+  Api -->|"0-Gas Relayer + Atomic PTB V1/V0+ALT"| Sol
+```
+
+*(Dual-chain non-custodial architecture: client-side WebAuthn Passkey & BN254 Groth16 genesis, isolated per-user MCP execution, deterministic CoinGecko risk/price guardrails, and live Sui Move + Solana Pinocchio PTB execution rails.)*
 
 ---
 

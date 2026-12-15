@@ -1574,7 +1574,17 @@ export interface PreparedTrustedRecipientUpdate {
   txBytesBase64: string;
 }
 
-export async function fetchAccountHoldings(): Promise<{
+export async function fetchAccountHoldings(network?: 'devnet' | 'testnet' | 'mainnet'): Promise<{
+  network?: 'devnet' | 'testnet' | 'mainnet';
+  serverDefaultNetwork?: 'devnet' | 'testnet' | 'mainnet';
+  rpcUrl?: string;
+  explorerBaseUrl?: string;
+  packageId?: string | null;
+  structPackageId?: string | null;
+  packageConfigured?: boolean;
+  usdcCoinType?: string;
+  missingEnvKeys?: string[];
+  vaultDeployedOnNetwork?: boolean;
   identityId: string;
   passkeyAddress: string;
   iwalletSuinsName: string | null;
@@ -1585,10 +1595,13 @@ export async function fetchAccountHoldings(): Promise<{
   coinPolicies?: CoinPolicySummary[];
   trustedRecipients?: TrustedRecipientSummary[];
 }> {
-  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/holdings`, { cache: 'no-store' });
+  const qs = network ? `?network=${encodeURIComponent(network)}` : '';
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/holdings${qs}`, {
+    cache: 'no-store',
+  });
   const data = await parseApiJsonResponse(res, 'vault holdings');
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Failed to inspect live Agent vault holdings on Sui Testnet');
+    throw new Error(data.error || `Failed to inspect live Agent vault holdings on Sui ${network || 'testnet'}`);
   }
   return data;
 }

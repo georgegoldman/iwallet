@@ -14,6 +14,11 @@ import {
   evaluateTreasuryPolicyBreaches,
 } from '../shared/treasury-policy.engine.js';
 import {
+  SUI_NETWORK,
+  getSuiMultisigTreasuryAddress,
+  type SuiNetworkId,
+} from '../utils/constants.js';
+import {
   SuiAlertBriefService,
   suiAlertBriefServiceSingleton,
 } from './sui-alert-brief.service.js';
@@ -35,7 +40,7 @@ export interface SuiMultisigSignerConfig {
 export interface SuiMultisigTreasuryPolicy {
   /** Sui 0x MultiSig address or DAO/team treasury address to monitor */
   targetAddress: string;
-  network: 'mainnet' | 'testnet';
+  network: SuiNetworkId;
   /** k-of-n weight threshold for Sui MultiSigPublicKey */
   threshold: number;
   signers: SuiMultisigSignerConfig[];
@@ -56,7 +61,7 @@ export interface SuiMultisigMetadata {
   threshold: number;
   totalWeight: number;
   signersCount: number;
-  network: 'mainnet' | 'testnet';
+  network: SuiNetworkId;
   explorerUrl: string;
 }
 
@@ -92,7 +97,7 @@ export interface SuiMultisigProposalDraft {
   chain: 'sui';
   createdAt: string;
   source: 'sui_bg_cron' | 'sui_ai_agent' | 'sui_manual';
-  network: 'mainnet' | 'testnet';
+  network: SuiNetworkId;
   multisig: SuiMultisigMetadata;
   unsignedPtbBase64: string;
   ptbKind: 'sui_multisig_rebalance_ptb';
@@ -156,8 +161,8 @@ export class SuiMultisigTreasuryService implements OnModuleInit, OnModuleDestroy
 
   private defaultPolicy(): SuiMultisigTreasuryPolicy {
     return {
-      targetAddress: String(process.env.SUI_MULTISIG_TREASURY_ADDRESS || '').trim(),
-      network: process.env.SUI_NETWORK === 'mainnet' ? 'mainnet' : 'testnet',
+      targetAddress: getSuiMultisigTreasuryAddress(),
+      network: SUI_NETWORK,
       threshold: 2,
       signers: [
         { label: 'Founder Key', weight: 1, scheme: 'ED25519' },
@@ -224,6 +229,7 @@ export class SuiMultisigTreasuryService implements OnModuleInit, OnModuleDestroy
       this.watcherTimer = setInterval(() => {
         void this.checkTreasuryNow('sui_bg_cron').catch(() => {});
       }, ms);
+      this.watcherTimer.unref?.();
     }
   }
 
@@ -279,7 +285,7 @@ export class SuiMultisigTreasuryService implements OnModuleInit, OnModuleDestroy
     if (typeof patch.targetAddress === 'string') {
       this.policy.targetAddress = patch.targetAddress.trim();
     }
-    if (patch.network === 'mainnet' || patch.network === 'testnet') {
+    if (patch.network === 'mainnet' || patch.network === 'testnet' || patch.network === 'devnet') {
       this.policy.network = patch.network;
     }
     if (typeof patch.threshold === 'number' && Number.isFinite(patch.threshold)) {

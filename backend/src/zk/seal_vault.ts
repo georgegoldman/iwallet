@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { SealClient, SessionKey } from '@mysten/seal';
 import { Transaction } from '@mysten/sui/transactions';
 import { client, agentKeypair, agentAddress } from '../index.js';
+import { getSealEnvConfig } from '../utils/constants.js';
 
 /**
  * Seal-based encryption for iWallet Groth16 ZK credentials (zk_secret, salt, w).
@@ -34,19 +35,15 @@ export interface ZkCredentials {
 }
 
 export function getSealConfig() {
-  const packageId = (process.env.SEAL_POLICY_PACKAGE_ID || '').trim();
-  const policyObjectId = (process.env.SEAL_POLICY_OBJECT_ID || '').trim();
-  const servers = (process.env.SEAL_KEY_SERVER_IDS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const threshold = Math.max(1, Number(process.env.SEAL_THRESHOLD || 1));
+  const envCfg = getSealEnvConfig();
   return {
-    enabled: Boolean(packageId && policyObjectId),
-    packageId,
-    policyObjectId,
-    keyServerIds: servers.length ? servers : DEFAULT_TESTNET_KEY_SERVERS,
-    threshold,
+    enabled: envCfg.enabled,
+    packageId: envCfg.packageId,
+    policyObjectId: envCfg.policyObjectId,
+    keyServerIds: envCfg.keyServerIds.length
+      ? envCfg.keyServerIds
+      : DEFAULT_TESTNET_KEY_SERVERS,
+    threshold: envCfg.threshold,
   };
 }
 

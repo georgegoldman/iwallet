@@ -1,4 +1,22 @@
-import { Body, Controller, Get, Header, HttpCode, HttpException, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Headers,
+  HttpCode,
+  HttpException,
+  Post,
+  Query,
+} from '@nestjs/common';
+import { SuiJsonRpcClient } from '@mysten/sui/jsonRpc';
+import {
+  SUI_NETWORK,
+  getSuiEnvironmentConfig,
+  getSuiExplorerBaseUrl,
+  getSuiRpcUrl,
+  normalizeSuiNetwork,
+} from '../utils/constants.js';
 import {
   client as suiClient,
   fetchOnChainIWalletForAddress,
@@ -557,14 +575,90 @@ export class AccountController {
   }
 
   /**
-   * Inspects live Sui Testnet holdings inside the caller's Passkey-owned `IIdentityV2` vault.
+   * Inspects live Sui holdings inside the caller's Passkey-owned `IIdentityV2` vault (or live
+   * address balances on Devnet/Testnet/Mainnet when switching networks like Slush Wallet).
    */
   @Get('account/holdings')
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
   @Header('Pragma', 'no-cache')
-  async getAccountHoldings() {
+  async getAccountHoldings(
+    @Query('network') rawNetwork?: string,
+    @Headers('x-sui-network') headerNetwork?: string
+  ) {
     try {
+      const requestedNetwork = normalizeSuiNetwork(rawNetwork || headerNetwork, SUI_NETWORK);
+      const envCfg = getSuiEnvironmentConfig(requestedNetwork);
+      const explorerBaseUrl = envCfg.explorerBaseUrl || getSuiExplorerBaseUrl(requestedNetwork);
       const ctx = await requireVerifiedOwnedAccount();
+
+      if (requestedNetwork !== SUI_NETWORK) {
+        const rpcClient = new SuiJsonRpcClient({
+          url: envCfg.rpcUrl || getSuiRpcUrl(requestedNetwork),
+          network: requestedNetwork,
+        });
+        const [ownerBalances, vaultBalances] = await Promise.all([
+          ctx.passkeyOwner
+            ? rpcClient.getAllBalances({ owner: ctx.passkeyOwner }).catch(() => [])
+            : Promise.resolve([]),
+          ctx.identityId
+            ? rpcClient.getAllBalances({ owner: ctx.identityId }).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        const totalsByCoin = new Map<string, bigint>();
+        for (const row of [...ownerBalances, ...vaultBalances]) {
+          const ct = String(row.coinType || '').trim();
+          const amt = BigInt(row.totalBalance || '0');
+          if (!ct || amt <= 0n) continue;
+          totalsByCoin.set(ct, (totalsByCoin.get(ct) ?? 0n) + amt);
+        }
+        const holdings = Array.from(totalsByCoin.entries()).map(([coinType, rawMist]) => {
+          const symbol = shortCoinSymbol(coinType);
+          const decimals = coinType === '0x2::sui::SUI' ? 9 : symbol === 'USDC' || symbol === 'USDT' ? 6 : 9;
+          const balance = Number(rawMist) / 10 ** decimals;
+          const numStr = balance.toFixed(Math.min(6, decimals)).replace(/\.?0+$/, '') || '0';
+          return {
+            coinType,
+            symbol,
+            name:
+              coinType === '0x2::sui::SUI'
+                ? `Sui Native (${requestedNetwork})`
+                : symbol === 'USDC'
+                  ? `USD Coin (${requestedNetwork})`
+                  : symbol,
+            decimals,
+            stagedRaw: '0',
+            receivingRaw: rawMist.toString(),
+            totalRaw: rawMist.toString(),
+            rawBalance: rawMist.toString(),
+            balance,
+            formattedBalance: `${numStr} ${symbol}`,
+            storageLocation: 'address' as const,
+          };
+        });
+        return {
+          ok: true,
+          network: requestedNetwork,
+          serverDefaultNetwork: SUI_NETWORK,
+          rpcUrl: envCfg.rpcUrl,
+          explorerBaseUrl,
+          packageId: envCfg.iwalletPackageId,
+          structPackageId: envCfg.iwalletStructPackageId,
+          packageConfigured: envCfg.configured,
+          usdcCoinType: envCfg.usdcCoinType,
+          missingEnvKeys: envCfg.missingEnvKeys,
+          vaultDeployedOnNetwork: false,
+          identityId: ctx.identityId,
+          passkeyAddress: ctx.passkeyOwner,
+          iwalletSuinsName: ctx.currentSuins,
+          gasStationAddress,
+          hasAssets: holdings.length > 0,
+          holdings,
+          activePolicy: null,
+          coinPolicies: [],
+          trustedRecipients: [],
+        };
+      }
+
       const [holdings, coinPolicies, trustedRecipients] = await Promise.all([
         getLiveVaultNonZeroHoldings(
           ctx.identityId,
@@ -576,6 +670,16 @@ export class AccountController {
       ]);
       return {
         ok: true,
+        network: requestedNetwork,
+        serverDefaultNetwork: SUI_NETWORK,
+        rpcUrl: envCfg.rpcUrl,
+        explorerBaseUrl,
+        packageId: envCfg.iwalletPackageId,
+        structPackageId: envCfg.iwalletStructPackageId,
+        packageConfigured: envCfg.configured,
+        usdcCoinType: envCfg.usdcCoinType,
+        missingEnvKeys: envCfg.missingEnvKeys,
+        vaultDeployedOnNetwork: true,
         identityId: ctx.identityId,
         passkeyAddress: ctx.passkeyOwner,
         iwalletSuinsName: ctx.currentSuins,

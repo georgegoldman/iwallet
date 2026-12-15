@@ -40,6 +40,8 @@ export const A2UI_ALLOWED_COMPONENTS = [
   'iwallet:DataVisualization',
   'iwallet:TradePlanCard',
   'iwallet:AutopilotCockpit',
+  'iwallet:PredictionMarketBoard',
+  'iwallet:PerpsTradeBoard',
 ] as const;
 
 export type A2UIComponentName = (typeof A2UI_ALLOWED_COMPONENTS)[number];
@@ -63,6 +65,9 @@ export const A2UI_ALLOWED_ACTIONS = [
   'autopilot.pause_to_yield',
   'autopilot.resume',
   'autopilot.recall',
+  'prediction.place_bet',
+  'perps.open_position',
+  'market.ask_ai',
   'surface.dismiss',
 ] as const;
 

@@ -26,6 +26,22 @@ import SquadsTreasuryTab from './SquadsTreasuryTab';
 import SuiMultisigTreasuryTab from './SuiMultisigTreasuryTab';
 import SystemAlertNotificationFrame from './SystemAlertNotificationFrame';
 import WatchersSettingsTab from './WatchersSettingsTab';
+import MarketNewsMarquee from './MarketNewsMarquee';
+import type { LiveWireWatcherFocus } from './LiveWireWatcherView';
+import OnboardingFlowModal, { type OnboardingStep } from './OnboardingFlowModal';
+import PortfolioOverviewModal, {
+  formatUsdBalance,
+  useLiveTokenUsdPrices,
+  type PortfolioAssetRowClient,
+} from './PortfolioOverviewModal';
+import SolanaLogo from './SolanaLogo';
+import SuiLogo from './SuiLogo';
+import ChainNetworkSwitcherCard, {
+  CompactChainNetworkPill,
+  formatSolanaClusterLabel,
+  formatSuiNetworkLabel,
+  type ChainDeploymentsMetadata,
+} from './ChainNetworkSwitcherCard';
 import { ShimmerListRows } from './ShimmerSkeleton';
 import ThemeBootScreen from './ThemeBootScreen';
 import SpatialConversationStage, {
@@ -140,6 +156,9 @@ import {
   saveSettingsWorkspace,
   saveStudioWorkspace,
   syncSettingsTabToUrl,
+  type ChainNetworksState,
+  type SolanaClusterId,
+  type SuiNetworkId,
 } from '../lib/workspaceState';
 import {
   ActivePolicySummary,
@@ -2386,6 +2405,25 @@ export default function TransactStudio({
   const hydratedWorkspaceKeyRef = useRef<string>('');
   const [savingVoicePersona, setSavingVoicePersona] = useState(false);
   const [voicePersonaStatus, setVoicePersonaStatus] = useState<string | null>(null);
+  const voiceDbHydratedRef = useRef<boolean>(false);
+  const voiceSaveSeqRef = useRef<number>(0);
+  const chainNetworksDbHydratedRef = useRef<boolean>(false);
+  const [chainNetworks, setChainNetworks] = useState<ChainNetworksState>(() => ({
+    sui: initialSettingsSnap?.chainNetworks?.sui || 'testnet',
+    solana: initialSettingsSnap?.chainNetworks?.solana || 'devnet',
+  }));
+  const chainNetworksRef = useRef<ChainNetworksState>(chainNetworks);
+  chainNetworksRef.current = chainNetworks;
+  const [savingChainNetwork, setSavingChainNetwork] = useState<'sui' | 'solana' | null>(null);
+  const [chainNetworkStatus, setChainNetworkStatus] = useState<string | null>(null);
+  const [chainDeployments, setChainDeployments] = useState<ChainDeploymentsMetadata | null>(null);
+  const [suiServerDefaultNetwork, setSuiServerDefaultNetwork] = useState<SuiNetworkId>('testnet');
+  const [suiHoldingsNetworkMeta, setSuiHoldingsNetworkMeta] = useState<{
+    network: SuiNetworkId;
+    vaultDeployedOnNetwork: boolean;
+    packageConfigured: boolean;
+    usdcCoinType?: string;
+  } | null>(null);
   const reconnectPersonaRef = useRef<((previewPrompt?: string) => Promise<boolean>) | null>(null);
   const sendTextTurnToLiveRef = useRef<((text: string) => boolean) | null>(null);
   const syncTextTurnToLiveRef = useRef<((userText: string, agentReply: string) => void) | null>(null);
@@ -2593,6 +2631,10 @@ export default function TransactStudio({
   }, [initialView]);
 
   const navigateView = (target: 'hub' | 'voice' | 'chat' | 'settings', tabOverride?: SettingsTabId) => {
+    const resolvedTab = tabOverride || settingsTab;
+    if (tabOverride) {
+      setSettingsTab(tabOverride);
+    }
     setStudioView(target);
     const route =
       target === 'hub'
@@ -2600,10 +2642,48 @@ export default function TransactStudio({
         : target === 'voice'
           ? '/voice'
           : target === 'settings'
-            ? `/settings?tab=${encodeURIComponent(tabOverride || settingsTab)}`
+            ? `/settings?tab=${encodeURIComponent(resolvedTab)}`
             : '/chat';
-    router.push(route);
+    if (typeof window !== 'undefined') {
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== route) {
+        try {
+          window.history.pushState(
+            { studioView: target, settingsTab: resolvedTab },
+            '',
+            route
+          );
+        } catch {
+          router.push(route);
+        }
+      }
+    } else {
+      router.push(route);
+    }
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const path = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (path === '/settings') {
+        const params = new URLSearchParams(window.location.search);
+        const tab = params.get('tab');
+        if (tab && isValidSettingsTab(tab)) {
+          setSettingsTab(tab);
+        }
+        setStudioView('settings');
+      } else if (path === '/chat') {
+        setStudioView('chat');
+      } else if (path === '/voice') {
+        setStudioView('voice');
+      } else if (path === '/') {
+        setStudioView('hub');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const openSettings = (tab: SettingsTabId = 'profile', directToDetail = false) => {
     setSettingsTab(tab);
@@ -2967,6 +3047,20 @@ export default function TransactStudio({
   const [keepScreenAwake, setKeepScreenAwake] = useState<boolean>(
     () => initialSettingsSnap?.keepScreenAwake !== false
   );
+  const marketPrefsDbHydratedRef = useRef<boolean>(false);
+  const [marketTickerEnabled, setMarketTickerEnabled] = useState<boolean>(
+    () => initialSettingsSnap?.marketTickerEnabled !== false
+  );
+  const [marketAlertsEnabled, setMarketAlertsEnabled] = useState<boolean>(
+    () => initialSettingsSnap?.marketAlertsEnabled !== false
+  );
+  const onboardingDbHydratedRef = useRef<boolean>(false);
+  const [onboardingFlowOpen, setOnboardingFlowOpen] = useState<boolean>(false);
+  const [portfolioModalOpen, setPortfolioModalOpen] = useState<boolean>(false);
+  const [onboardingInitialStep, setOnboardingInitialStep] = useState<OnboardingStep>('terms');
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(true);
+  const [marketUpdateEmailsOptIn, setMarketUpdateEmailsOptIn] = useState<boolean>(true);
+  const [cashOnrampWaitlist, setCashOnrampWaitlist] = useState<boolean>(false);
   const [audioPermission, setAudioPermission] = useState<
     'checking' | 'granted' | 'prompt' | 'denied'
   >('checking');
@@ -3598,6 +3692,7 @@ export default function TransactStudio({
       verifiedIdentityId,
     ],
     passkeyPublicKey: authSession?.passkeyPublicKey || null,
+    cluster: chainNetworks.solana,
     enabled: Boolean(authSession),
   });
 
@@ -3665,22 +3760,55 @@ export default function TransactStudio({
   }, [isolatedPoliciesQuery.data]);
 
   useEffect(() => {
-    const p = isolatedPersonaQuery.data;
+    const raw = isolatedPersonaQuery.data as
+      | {
+          persona?: Record<string, any> | null;
+          voiceSettings?: Record<string, any> | null;
+          voiceName?: string;
+          gender?: string;
+          dictionStyle?: string;
+          diction?: string;
+          accentLocale?: string;
+          customPersona?: string;
+        }
+      | null
+      | undefined;
+    if (!raw || voiceSaveSeqRef.current > 0) return;
+    const p = raw.persona ?? (raw.voiceName ? raw : null);
     if (p && p.voiceName) {
+      voiceDbHydratedRef.current = true;
+      const resolvedDiction = (p.dictionStyle || p.diction || 'conversational') as DictionStyleChoice;
+      const resolvedAccent = (p.accentLocale || 'en-US') as AccentLocaleChoice;
+      const resolvedCustom = String(p.customPersona || '');
+      const resolvedGender = p.gender === 'masculine' ? 'masculine' : 'feminine';
       setVoicePersona((prev) =>
         prev.voiceName === p.voiceName &&
-        prev.diction === p.diction &&
-        prev.accentLocale === p.accentLocale &&
-        prev.customPersona === String(p.customPersona || '')
+        prev.gender === resolvedGender &&
+        prev.diction === resolvedDiction &&
+        prev.accentLocale === resolvedAccent &&
+        prev.customPersona === resolvedCustom
           ? prev
           : {
-              gender: p.gender === 'masculine' ? 'masculine' : 'feminine',
+              gender: resolvedGender,
               voiceName: p.voiceName as UserVoicePersonaClient['voiceName'],
-              diction: (p.diction as DictionStyleChoice) || 'conversational',
-              accentLocale: (p.accentLocale as AccentLocaleChoice) || 'en-US',
-              customPersona: String(p.customPersona || ''),
+              diction: resolvedDiction,
+              accentLocale: resolvedAccent,
+              customPersona: resolvedCustom,
             }
       );
+    }
+    const vs = raw.voiceSettings;
+    if (vs && typeof vs === 'object') {
+      voiceDbHydratedRef.current = true;
+      if (typeof vs.echoProtectionEnabled === 'boolean') {
+        setEchoProtectionEnabled(vs.echoProtectionEnabled);
+      }
+      if (typeof vs.bargeInEnabled === 'boolean') {
+        setBargeInEnabled(vs.bargeInEnabled);
+      }
+      if (typeof vs.keepScreenAwake === 'boolean') {
+        setKeepScreenAwake(vs.keepScreenAwake);
+      }
     }
   }, [isolatedPersonaQuery.data]);
 
@@ -3819,6 +3947,7 @@ export default function TransactStudio({
     saveSettingsWorkspace(workspaceUserKey, {
       settingsTab,
       voicePersona,
+      chainNetworks,
       selectedPolicyCoinType,
       budgetDraftSui,
       lumaVolume,
@@ -3826,6 +3955,8 @@ export default function TransactStudio({
       echoProtectionEnabled,
       bargeInEnabled,
       keepScreenAwake,
+      marketTickerEnabled,
+      marketAlertsEnabled,
       autoProveInBrowser: true,
       scrollTop: settingsMainRef.current?.scrollTop ?? 0,
       cachedCoinPolicies: coinPolicies as unknown as Array<Record<string, any>>,
@@ -3852,6 +3983,7 @@ export default function TransactStudio({
     pendingConfirmation,
     settingsTab,
     voicePersona,
+    chainNetworks,
     selectedPolicyCoinType,
     budgetDraftSui,
     lumaVolume,
@@ -3859,6 +3991,8 @@ export default function TransactStudio({
     echoProtectionEnabled,
     bargeInEnabled,
     keepScreenAwake,
+    marketTickerEnabled,
+    marketAlertsEnabled,
     coinPolicies,
   ]);
 
@@ -3878,7 +4012,7 @@ export default function TransactStudio({
       } else if (savedSettings.settingsTab && isValidSettingsTab(savedSettings.settingsTab)) {
         setSettingsTab(savedSettings.settingsTab);
       }
-      if (savedSettings.voicePersona?.voiceName) {
+      if (!voiceDbHydratedRef.current && savedSettings.voicePersona?.voiceName) {
         setVoicePersona({
           gender: savedSettings.voicePersona.gender === 'masculine' ? 'masculine' : 'feminine',
           voiceName:
@@ -3886,6 +4020,12 @@ export default function TransactStudio({
           diction: (savedSettings.voicePersona.diction as DictionStyleChoice) || 'conversational',
           accentLocale: (savedSettings.voicePersona.accentLocale as AccentLocaleChoice) || 'en-US',
           customPersona: savedSettings.voicePersona.customPersona || '',
+        });
+      }
+      if (!chainNetworksDbHydratedRef.current && savedSettings.chainNetworks) {
+        setChainNetworks({
+          sui: savedSettings.chainNetworks.sui || 'testnet',
+          solana: savedSettings.chainNetworks.solana || 'devnet',
         });
       }
       if (savedSettings.selectedPolicyCoinType) {
@@ -3901,14 +4041,35 @@ export default function TransactStudio({
       }
       if (typeof savedSettings.lumaVolume === 'number') setLumaVolume(savedSettings.lumaVolume);
       if (typeof savedSettings.ttsEnabled === 'boolean') setTtsEnabled(savedSettings.ttsEnabled);
-      if (typeof savedSettings.echoProtectionEnabled === 'boolean') {
+      if (!voiceDbHydratedRef.current && typeof savedSettings.echoProtectionEnabled === 'boolean') {
         setEchoProtectionEnabled(savedSettings.echoProtectionEnabled);
       }
-      if (typeof savedSettings.bargeInEnabled === 'boolean') {
+      if (!voiceDbHydratedRef.current && typeof savedSettings.bargeInEnabled === 'boolean') {
         setBargeInEnabled(savedSettings.bargeInEnabled);
       }
-      if (typeof savedSettings.keepScreenAwake === 'boolean') {
+      if (!voiceDbHydratedRef.current && typeof savedSettings.keepScreenAwake === 'boolean') {
         setKeepScreenAwake(savedSettings.keepScreenAwake);
+      }
+      if (!marketPrefsDbHydratedRef.current && typeof savedSettings.marketTickerEnabled === 'boolean') {
+        const railMigratedKey = workspaceUserKey
+          ? `iwallet:live_wire_rail_v1:${workspaceUserKey}`
+          : 'iwallet:live_wire_rail_v1';
+        const migrated =
+          typeof window !== 'undefined' && window.localStorage.getItem(railMigratedKey) === '1';
+        if (!savedSettings.marketTickerEnabled && !migrated) {
+          setMarketTickerEnabled(true);
+          if (workspaceUserKey) {
+            saveSettingsWorkspace(workspaceUserKey, { marketTickerEnabled: true });
+          }
+          if (!authSession && typeof window !== 'undefined') {
+            window.localStorage.setItem(railMigratedKey, '1');
+          }
+        } else {
+          setMarketTickerEnabled(savedSettings.marketTickerEnabled);
+        }
+      }
+      if (!marketPrefsDbHydratedRef.current && typeof savedSettings.marketAlertsEnabled === 'boolean') {
+        setMarketAlertsEnabled(savedSettings.marketAlertsEnabled);
       }
       if (
         Array.isArray(savedSettings.cachedCoinPolicies) &&
@@ -4062,6 +4223,8 @@ export default function TransactStudio({
       echoProtectionEnabled,
       bargeInEnabled,
       keepScreenAwake,
+      marketTickerEnabled,
+      marketAlertsEnabled,
       autoProveInBrowser: true,
     });
     if (sessionStorageHydratedRef.current) return;
@@ -5692,6 +5855,103 @@ export default function TransactStudio({
           });
         }
 
+        // Reconcile Voice & Style + Chain Networks directly from Supabase `user_records.preferences_json`
+        const dbPersona = data.voicePersona || data.preferences?.voicePersona;
+        if (dbPersona && typeof dbPersona === 'object' && dbPersona.voiceName) {
+          voiceDbHydratedRef.current = true;
+          setVoicePersona({
+            gender: dbPersona.gender === 'masculine' ? 'masculine' : 'feminine',
+            voiceName: dbPersona.voiceName as UserVoicePersonaClient['voiceName'],
+            diction: (dbPersona.dictionStyle || dbPersona.diction || 'conversational') as DictionStyleChoice,
+            accentLocale: (dbPersona.accentLocale || 'en-US') as AccentLocaleChoice,
+            customPersona: String(dbPersona.customPersona || ''),
+          });
+        }
+        const dbVoiceSettings = data.voiceSettings || data.preferences?.voiceSettings;
+        if (dbVoiceSettings && typeof dbVoiceSettings === 'object') {
+          voiceDbHydratedRef.current = true;
+          if (typeof dbVoiceSettings.echoProtectionEnabled === 'boolean') {
+            setEchoProtectionEnabled(dbVoiceSettings.echoProtectionEnabled);
+          }
+          if (typeof dbVoiceSettings.bargeInEnabled === 'boolean') {
+            setBargeInEnabled(dbVoiceSettings.bargeInEnabled);
+          }
+          if (typeof dbVoiceSettings.keepScreenAwake === 'boolean') {
+            setKeepScreenAwake(dbVoiceSettings.keepScreenAwake);
+          }
+        }
+        const dbChainNetworks = data.chainNetworks || data.preferences?.chainNetworks;
+        if (dbChainNetworks && typeof dbChainNetworks === 'object') {
+          chainNetworksDbHydratedRef.current = true;
+          setChainNetworks({
+            sui:
+              dbChainNetworks.sui === 'mainnet' || dbChainNetworks.sui === 'devnet'
+                ? dbChainNetworks.sui
+                : 'testnet',
+            solana:
+              dbChainNetworks.solana === 'mainnet-beta' || dbChainNetworks.solana === 'testnet'
+                ? dbChainNetworks.solana
+                : 'devnet',
+          });
+        }
+        if (data.preferences && typeof data.preferences === 'object') {
+          const railMigratedKey = workspaceUserKey
+            ? `iwallet:live_wire_rail_v1:${workspaceUserKey}`
+            : 'iwallet:live_wire_rail_v1';
+          const alreadyMigratedRail = Boolean(data.preferences.liveWireRailRestoredV1);
+          if (typeof data.preferences.marketTickerEnabled === 'boolean') {
+            marketPrefsDbHydratedRef.current = true;
+            // Users who closed the legacy top bar before the permanent desktop Live Wire rail shipped
+            // get a one-time restore so the left rail isn't silently stuck hidden.
+            if (!data.preferences.marketTickerEnabled && !alreadyMigratedRail) {
+              if (typeof window !== 'undefined') {
+                window.localStorage.setItem(railMigratedKey, '1');
+              }
+              setMarketTickerEnabled(true);
+              if (workspaceUserKey) {
+                saveSettingsWorkspace(workspaceUserKey, { marketTickerEnabled: true });
+              }
+              void backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  preferences: {
+                    marketTickerEnabled: true,
+                    liveWireRailRestoredV1: true,
+                  },
+                }),
+              }).catch(() => {});
+            } else {
+              setMarketTickerEnabled(data.preferences.marketTickerEnabled);
+            }
+          }
+          if (typeof data.preferences.marketAlertsEnabled === 'boolean') {
+            marketPrefsDbHydratedRef.current = true;
+            setMarketAlertsEnabled(data.preferences.marketAlertsEnabled);
+          }
+          onboardingDbHydratedRef.current = true;
+          if (typeof data.preferences.marketUpdateEmailsOptIn === 'boolean') {
+            setMarketUpdateEmailsOptIn(data.preferences.marketUpdateEmailsOptIn);
+          }
+          if (typeof data.preferences.cashOnrampWaitlist === 'boolean') {
+            setCashOnrampWaitlist(data.preferences.cashOnrampWaitlist);
+          }
+          const localDoneKey = workspaceUserKey ? `iwallet:onboarding:v1:${workspaceUserKey}` : null;
+          const localDone =
+            typeof window !== 'undefined' && localDoneKey
+              ? window.localStorage.getItem(localDoneKey) === '1'
+              : false;
+          const dbDone = Boolean(
+            data.preferences.onboardingCompleted || data.preferences.termsAcceptedAt
+          );
+          const done = dbDone || localDone;
+          setOnboardingCompleted(done);
+          if (!done) {
+            setOnboardingInitialStep('terms');
+            setOnboardingFlowOpen(true);
+          }
+        }
+
         // Merge cross-device titled conversation directory from Supabase `user_records.preferences_json`
         if (
           data.preferences &&
@@ -6721,27 +6981,54 @@ export default function TransactStudio({
     setBudgetDraftSui(nextScale.initialDraft);
   }
 
-  async function refreshProfileVaultData() {
+  async function refreshProfileVaultData(suiNetworkOverride?: SuiNetworkId) {
     if (!authSession?.iwalletIdentityId && !verifiedIdentityId) return;
     const idTarget = verifiedIdentityId || authSession?.iwalletIdentityId || '';
+    const targetSuiNetwork = suiNetworkOverride || chainNetworksRef.current.sui;
+    const isTargetDefaultNetwork = targetSuiNetwork === suiServerDefaultNetwork;
+    if (suiHoldingsNetworkMeta && suiHoldingsNetworkMeta.network !== targetSuiNetwork) {
+      setProfileHoldings([]);
+    }
     setProfileHoldingsLoading(true);
     try {
       const [holdingsRes] = await Promise.all([
-        fetchAccountHoldings().catch(() => null),
-        fetchAgentPortfolio(undefined, false),
-        idTarget ? verifyIIdentityOnChain(idTarget, { force: true }).then((c) => c && c.onChainVerified && setOnChainIWallet(c)) : Promise.resolve(),
+        fetchAccountHoldings(targetSuiNetwork).catch(() => null),
+        isTargetDefaultNetwork ? fetchAgentPortfolio(undefined, false) : Promise.resolve(),
+        isTargetDefaultNetwork && idTarget
+          ? verifyIIdentityOnChain(idTarget, { force: true }).then((c) => c && c.onChainVerified && setOnChainIWallet(c))
+          : Promise.resolve(),
       ]);
-      if (holdingsRes?.holdings) {
-        setProfileHoldings(holdingsRes.holdings);
+      // Ignore stale responses if the user switched Sui networks while this request was in flight
+      if (chainNetworksRef.current.sui !== targetSuiNetwork) {
+        return;
       }
-      if (Array.isArray(holdingsRes?.coinPolicies)) {
-        setCoinPolicies(holdingsRes.coinPolicies);
-      }
-      if (Array.isArray(holdingsRes?.trustedRecipients)) {
-        setTrustedRecipients(holdingsRes.trustedRecipients);
-      }
-      if (holdingsRes?.gasStationAddress) {
-        setPlatformGasStationAddr(holdingsRes.gasStationAddress);
+      if (holdingsRes) {
+        if (
+          holdingsRes.serverDefaultNetwork === 'devnet' ||
+          holdingsRes.serverDefaultNetwork === 'testnet' ||
+          holdingsRes.serverDefaultNetwork === 'mainnet'
+        ) {
+          setSuiServerDefaultNetwork(holdingsRes.serverDefaultNetwork);
+        }
+        setSuiHoldingsNetworkMeta({
+          network: targetSuiNetwork,
+          vaultDeployedOnNetwork:
+            typeof holdingsRes.vaultDeployedOnNetwork === 'boolean'
+              ? holdingsRes.vaultDeployedOnNetwork
+              : targetSuiNetwork === (holdingsRes.serverDefaultNetwork || suiServerDefaultNetwork),
+          packageConfigured: holdingsRes.packageConfigured !== false,
+          usdcCoinType: holdingsRes.usdcCoinType,
+        });
+        setProfileHoldings(Array.isArray(holdingsRes.holdings) ? holdingsRes.holdings : []);
+        if (Array.isArray(holdingsRes.coinPolicies)) {
+          setCoinPolicies(holdingsRes.coinPolicies);
+        }
+        if (Array.isArray(holdingsRes.trustedRecipients)) {
+          setTrustedRecipients(holdingsRes.trustedRecipients);
+        }
+        if (holdingsRes.gasStationAddress) {
+          setPlatformGasStationAddr(holdingsRes.gasStationAddress);
+        }
       }
     } finally {
       setProfileHoldingsLoading(false);
@@ -6750,10 +7037,13 @@ export default function TransactStudio({
 
   const fetchUserVoicePersona = useCallback(async () => {
     try {
-      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`);
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`, {
+        cache: 'no-store',
+      });
       if (!res.ok) return;
       const data = await res.json();
       if (data?.ok && data?.persona) {
+        voiceDbHydratedRef.current = true;
         setVoicePersona({
           gender: data.persona.gender === 'masculine' ? 'masculine' : 'feminine',
           voiceName:
@@ -6764,6 +7054,57 @@ export default function TransactStudio({
           customPersona: String(data.persona.customPersona || ''),
         });
       }
+      if (data?.ok && data?.voiceSettings && typeof data.voiceSettings === 'object') {
+        voiceDbHydratedRef.current = true;
+        if (typeof data.voiceSettings.echoProtectionEnabled === 'boolean') {
+          setEchoProtectionEnabled(data.voiceSettings.echoProtectionEnabled);
+        }
+        if (typeof data.voiceSettings.bargeInEnabled === 'boolean') {
+          setBargeInEnabled(data.voiceSettings.bargeInEnabled);
+        }
+        if (typeof data.voiceSettings.keepScreenAwake === 'boolean') {
+          setKeepScreenAwake(data.voiceSettings.keepScreenAwake);
+        }
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  const fetchUserChainNetworks = useCallback(async () => {
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/chain-networks`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && data?.serverDefaults?.sui) {
+        const defSui = data.serverDefaults.sui;
+        if (defSui === 'devnet' || defSui === 'testnet' || defSui === 'mainnet') {
+          setSuiServerDefaultNetwork(defSui);
+        }
+      }
+      if (data?.ok && data?.deployments) {
+        setChainDeployments(data.deployments as ChainDeploymentsMetadata);
+      }
+      if (data?.ok && data?.chainNetworks) {
+        chainNetworksDbHydratedRef.current = true;
+        const hydratedSui: SuiNetworkId =
+          data.chainNetworks.sui === 'mainnet' || data.chainNetworks.sui === 'devnet'
+            ? data.chainNetworks.sui
+            : 'testnet';
+        setChainNetworks({
+          sui: hydratedSui,
+          solana:
+            data.chainNetworks.solana === 'mainnet-beta' || data.chainNetworks.solana === 'testnet'
+              ? data.chainNetworks.solana
+              : 'devnet',
+        });
+        if (hydratedSui !== chainNetworksRef.current.sui) {
+          chainNetworksRef.current = { ...chainNetworksRef.current, sui: hydratedSui };
+          void refreshProfileVaultData(hydratedSui);
+        }
+      }
     } catch {
       // ignore offline
     }
@@ -6772,7 +7113,8 @@ export default function TransactStudio({
   useEffect(() => {
     if (!authChecked || !authSession) return;
     void fetchUserVoicePersona();
-  }, [authChecked, authSession, fetchUserVoicePersona]);
+    void fetchUserChainNetworks();
+  }, [authChecked, authSession, fetchUserVoicePersona, fetchUserChainNetworks]);
 
   useEffect(() => {
     if (!isSettingsView) {
@@ -6793,6 +7135,7 @@ export default function TransactStudio({
     }
     void refreshProfileVaultData();
     void fetchUserVoicePersona();
+    void fetchUserChainNetworks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSettingsView]);
 
@@ -8251,6 +8594,7 @@ export default function TransactStudio({
 
   const [liveSystemAlerts, setLiveSystemAlerts] = useState<SystemAlertSocketPayload[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [liveWireWatcherFocus, setLiveWireWatcherFocus] = useState<LiveWireWatcherFocus | null>(null);
   const [treasuryRail, setTreasuryRail] = useState<'sui' | 'solana'>('sui');
   const [notificationInbox, setNotificationInbox] = useState<NotificationInboxItem[]>([]);
   const unreadNotificationCount = notificationInbox.reduce(
@@ -8394,7 +8738,7 @@ export default function TransactStudio({
           [newVaultItem, ...prev.filter((n) => n.id !== noticeId)].slice(0, 40)
         );
 
-        fetchAccountHoldings()
+        fetchAccountHoldings(chainNetworksRef.current.sui)
           .then((res) => {
             if (res?.holdings) setProfileHoldings(res.holdings);
             if (evt.kind === 'POLICY_UPDATED' && Array.isArray(res?.coinPolicies)) {
@@ -9162,7 +9506,10 @@ export default function TransactStudio({
             voiceName:
               data.updatedVoicePersona.voiceName ||
               (data.updatedVoicePersona.gender === 'masculine' ? 'Charon' : 'Aoede'),
-            diction: data.updatedVoicePersona.diction || 'conversational',
+            diction:
+              data.updatedVoicePersona.dictionStyle ||
+              data.updatedVoicePersona.diction ||
+              'conversational',
             accentLocale: data.updatedVoicePersona.accentLocale || 'en-US',
             customPersona: String(data.updatedVoicePersona.customPersona || ''),
           });
@@ -9215,9 +9562,101 @@ export default function TransactStudio({
     }
   }
 
+  async function handleSaveOnboardingPreferences(patch: {
+    termsAcceptedAt?: string;
+    termsVersion?: string;
+    marketUpdateEmailsOptIn?: boolean;
+    cashOnrampWaitlist?: boolean;
+    onboardingCompleted?: boolean;
+  }) {
+    if (typeof patch.marketUpdateEmailsOptIn === 'boolean') {
+      setMarketUpdateEmailsOptIn(patch.marketUpdateEmailsOptIn);
+    }
+    if (typeof patch.cashOnrampWaitlist === 'boolean') {
+      setCashOnrampWaitlist(patch.cashOnrampWaitlist);
+    }
+    if (patch.onboardingCompleted || patch.termsAcceptedAt) {
+      if (patch.onboardingCompleted) {
+        setOnboardingCompleted(true);
+      }
+      if (typeof window !== 'undefined' && workspaceUserKey && patch.onboardingCompleted) {
+        try {
+          window.localStorage.setItem(`iwallet:onboarding:v1:${workspaceUserKey}`, '1');
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (authSession) {
+      try {
+        await backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            preferences: patch,
+          }),
+        });
+      } catch {
+        // Non-fatal — local storage persists completion
+      }
+    }
+  }
+
+  async function handleToggleMarketPref(
+    key: 'marketTickerEnabled' | 'marketAlertsEnabled',
+    nextValue: boolean
+  ) {
+    marketPrefsDbHydratedRef.current = true;
+    if (key === 'marketTickerEnabled') {
+      setMarketTickerEnabled(nextValue);
+    } else {
+      setMarketAlertsEnabled(nextValue);
+      if (!nextValue) {
+        setLiveSystemAlerts([]);
+      }
+    }
+    if (workspaceUserKey) {
+      saveSettingsWorkspace(workspaceUserKey, { [key]: nextValue });
+    }
+    if (authSession) {
+      const railMigratedKey = workspaceUserKey
+        ? `iwallet:live_wire_rail_v1:${workspaceUserKey}`
+        : 'iwallet:live_wire_rail_v1';
+      if (key === 'marketTickerEnabled' && typeof window !== 'undefined') {
+        window.localStorage.setItem(railMigratedKey, '1');
+      }
+      try {
+        await backendFetch(`${getBackendBaseUrl()}/api/user-records`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            preferences: {
+              [key]: nextValue,
+              ...(key === 'marketTickerEnabled' ? { liveWireRailRestoredV1: true } : {}),
+            },
+          }),
+        });
+      } catch {
+        // Local storage already persisted; next sync will reconcile
+      }
+    }
+  }
+
   async function handleA2UIAction(
     envelope: A2UIActionEnvelopeClient
   ): Promise<A2UIActionDispatchResult> {
+    if (
+      envelope.actionName === 'market.ask_ai' ||
+      envelope.actionName === 'prediction.place_bet' ||
+      envelope.actionName === 'perps.open_position'
+    ) {
+      const prompt = String(envelope.context?.prompt || '').trim();
+      if (prompt) {
+        navigateView('chat');
+        void sendVoiceOrChatPrompt(prompt);
+        return { ok: true };
+      }
+    }
     const originConvId = activeConversationIdRef.current;
     const originRoomKey = localChatRoomKeyRef.current;
     const restoredIdleOrLiveState = () =>
@@ -10095,7 +10534,10 @@ export default function TransactStudio({
           voiceName:
             payload.updatedVoicePersona.voiceName ||
             (payload.updatedVoicePersona.gender === 'masculine' ? 'Charon' : 'Aoede'),
-          diction: payload.updatedVoicePersona.diction || 'conversational',
+          diction:
+            payload.updatedVoicePersona.dictionStyle ||
+            payload.updatedVoicePersona.diction ||
+            'conversational',
           accentLocale: payload.updatedVoicePersona.accentLocale || 'en-US',
           customPersona: String(payload.updatedVoicePersona.customPersona || ''),
         });
@@ -10142,45 +10584,251 @@ export default function TransactStudio({
     active: shouldHoldScreenWakeLock,
   });
 
-  async function handleSaveVoicePersona(previewLiveAfterSave = true) {
-    setSavingVoicePersona(true);
-    setVoicePersonaStatus(null);
+  async function handleToggleVoiceSetting(
+    field: 'echoProtectionEnabled' | 'bargeInEnabled' | 'keepScreenAwake'
+  ) {
+    const seq = ++voiceSaveSeqRef.current;
+    const nextSettings = {
+      echoProtectionEnabled:
+        field === 'echoProtectionEnabled' ? !echoProtectionEnabled : echoProtectionEnabled,
+      bargeInEnabled: field === 'bargeInEnabled' ? !bargeInEnabled : bargeInEnabled,
+      keepScreenAwake: field === 'keepScreenAwake' ? !keepScreenAwake : keepScreenAwake,
+    };
+    setEchoProtectionEnabled(nextSettings.echoProtectionEnabled);
+    setBargeInEnabled(nextSettings.bargeInEnabled);
+    setKeepScreenAwake(nextSettings.keepScreenAwake);
+    voiceDbHydratedRef.current = true;
+    if (workspaceUserKey) {
+      saveSettingsWorkspace(workspaceUserKey, nextSettings);
+    }
     try {
       const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(voicePersona),
+        cache: 'no-store',
+        body: JSON.stringify({ voiceSettings: nextSettings }),
       });
       const data = await res.json().catch(() => null);
+      if (seq !== voiceSaveSeqRef.current) return;
+      if (res.ok && data?.ok && data.voiceSettings) {
+        const savedSettings = {
+          echoProtectionEnabled: Boolean(data.voiceSettings.echoProtectionEnabled),
+          bargeInEnabled: Boolean(data.voiceSettings.bargeInEnabled),
+          keepScreenAwake: Boolean(data.voiceSettings.keepScreenAwake),
+        };
+        setEchoProtectionEnabled(savedSettings.echoProtectionEnabled);
+        setBargeInEnabled(savedSettings.bargeInEnabled);
+        setKeepScreenAwake(savedSettings.keepScreenAwake);
+        if (workspaceUserKey) {
+          saveSettingsWorkspace(workspaceUserKey, savedSettings);
+        }
+        void isolatedPersonaQuery.refetch();
+        setVoicePersonaStatus('✓ Preference saved to your account');
+      } else {
+        setVoicePersonaStatus(data?.error || 'Could not sync voice preference to server.');
+      }
+    } catch {
+      if (seq === voiceSaveSeqRef.current) {
+        setVoicePersonaStatus('Network error while syncing voice preference.');
+      }
+    }
+  }
+
+  async function handleSwitchChainNetwork(
+    chain: 'sui' | 'solana',
+    nextValue: SuiNetworkId | SolanaClusterId
+  ) {
+    const prev = chainNetworksRef.current;
+    // Block switching to any network that is not yet live/supported — show a clean user-facing message
+    const targetDeploy =
+      chain === 'sui'
+        ? chainDeployments?.sui?.[nextValue as SuiNetworkId]
+        : chainDeployments?.solana?.[nextValue as SolanaClusterId];
+    if (targetDeploy && !targetDeploy.configured) {
+      const chainName = chain === 'sui' ? 'Sui' : 'Solana';
+      const targetLabel =
+        chain === 'sui'
+          ? formatSuiNetworkLabel(nextValue as SuiNetworkId)
+          : formatSolanaClusterLabel(nextValue as SolanaClusterId);
+      const currentLabel =
+        chain === 'sui'
+          ? formatSuiNetworkLabel(prev.sui)
+          : formatSolanaClusterLabel(prev.solana);
+      setChainNetworkStatus(
+        `${chainName} ${targetLabel} is not available yet. You're currently on ${chainName} ${currentLabel} — ${targetLabel} will unlock automatically once live.`
+      );
+      return;
+    }
+
+    const optimistic: ChainNetworksState =
+      chain === 'sui'
+        ? { ...prev, sui: nextValue as SuiNetworkId }
+        : { ...prev, solana: nextValue as SolanaClusterId };
+    chainNetworksRef.current = optimistic;
+    setChainNetworks(optimistic);
+    chainNetworksDbHydratedRef.current = true;
+    setSavingChainNetwork(chain);
+    setChainNetworkStatus(null);
+    if (chain === 'sui') {
+      setProfileHoldings([]);
+      void refreshProfileVaultData(nextValue as SuiNetworkId);
+    }
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/chain-networks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(chain === 'sui' ? { sui: nextValue } : { solana: nextValue }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.chainNetworks) {
+        setChainNetworks(prev);
+        setChainNetworkStatus(data?.error || 'Could not switch network right now.');
+        return;
+      }
+      const saved: ChainNetworksState = {
+        sui:
+          data.chainNetworks.sui === 'mainnet' || data.chainNetworks.sui === 'devnet'
+            ? data.chainNetworks.sui
+            : 'testnet',
+        solana:
+          data.chainNetworks.solana === 'mainnet-beta' || data.chainNetworks.solana === 'testnet'
+            ? data.chainNetworks.solana
+            : 'devnet',
+      };
+      if (data?.deployments) {
+        setChainDeployments(data.deployments as ChainDeploymentsMetadata);
+      }
+      setChainNetworks(saved);
+      if (chain === 'sui') {
+        void refreshProfileVaultData(saved.sui);
+        setChainNetworkStatus(`✓ Switched to Sui ${formatSuiNetworkLabel(saved.sui)}`);
+      } else {
+        setChainNetworkStatus(`✓ Switched to Solana ${formatSolanaClusterLabel(saved.solana)}`);
+      }
+    } catch {
+      setChainNetworks(prev);
+      setChainNetworkStatus('Unable to update network right now. Please try again.');
+    } finally {
+      setSavingChainNetwork(null);
+    }
+  }
+
+  async function handleSaveVoicePersona(
+    previewLiveAfterSave = true,
+    overridePersona?: UserVoicePersonaClient
+  ) {
+    const targetPersona = overridePersona || voicePersona;
+    const seq = ++voiceSaveSeqRef.current;
+    setSavingVoicePersona(true);
+    setVoicePersonaStatus(null);
+    if (workspaceUserKey) {
+      saveSettingsWorkspace(workspaceUserKey, {
+        voicePersona: targetPersona,
+        echoProtectionEnabled,
+        bargeInEnabled,
+        keepScreenAwake,
+      });
+    }
+    try {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/live-voice/persona`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          ...targetPersona,
+          dictionStyle: targetPersona.diction,
+          voiceSettings: {
+            echoProtectionEnabled,
+            bargeInEnabled,
+            keepScreenAwake,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (seq !== voiceSaveSeqRef.current) return;
       if (!res.ok || !data?.ok) {
         setVoicePersonaStatus(
           data?.error || 'Could not save voice & diction profile. Make sure you are signed in.'
         );
         return;
       }
-      if (data.persona) {
-        setVoicePersona({
-          gender: data.persona.gender === 'masculine' ? 'masculine' : 'feminine',
-          voiceName: data.persona.voiceName || voicePersona.voiceName,
-          diction: data.persona.dictionStyle || data.persona.diction || voicePersona.diction,
-          accentLocale: data.persona.accentLocale || voicePersona.accentLocale,
-          customPersona: String(data.persona.customPersona || ''),
+      voiceDbHydratedRef.current = true;
+      const savedPersona: UserVoicePersonaClient = data.persona
+        ? {
+            gender: data.persona.gender === 'masculine' ? 'masculine' : 'feminine',
+            voiceName: data.persona.voiceName || targetPersona.voiceName,
+            diction:
+              (data.persona.dictionStyle || data.persona.diction || targetPersona.diction) as DictionStyleChoice,
+            accentLocale: (data.persona.accentLocale || targetPersona.accentLocale) as AccentLocaleChoice,
+            customPersona: String(data.persona.customPersona ?? targetPersona.customPersona ?? ''),
+          }
+        : targetPersona;
+      setVoicePersona(savedPersona);
+      if (data.voiceSettings && typeof data.voiceSettings === 'object') {
+        setEchoProtectionEnabled(Boolean(data.voiceSettings.echoProtectionEnabled));
+        setBargeInEnabled(Boolean(data.voiceSettings.bargeInEnabled));
+        setKeepScreenAwake(Boolean(data.voiceSettings.keepScreenAwake));
+      }
+      if (workspaceUserKey) {
+        saveSettingsWorkspace(workspaceUserKey, {
+          voicePersona: savedPersona,
+          echoProtectionEnabled:
+            typeof data.voiceSettings?.echoProtectionEnabled === 'boolean'
+              ? data.voiceSettings.echoProtectionEnabled
+              : echoProtectionEnabled,
+          bargeInEnabled:
+            typeof data.voiceSettings?.bargeInEnabled === 'boolean'
+              ? data.voiceSettings.bargeInEnabled
+              : bargeInEnabled,
+          keepScreenAwake:
+            typeof data.voiceSettings?.keepScreenAwake === 'boolean'
+              ? data.voiceSettings.keepScreenAwake
+              : keepScreenAwake,
         });
       }
-      const savedName = data?.persona?.voiceName || voicePersona.voiceName;
-      setVoicePersonaStatus(`✓ Saved ${savedName} (${voicePersona.gender}) & diction`);
+      void isolatedPersonaQuery.refetch();
+      const savedName = savedPersona.voiceName;
+      const savedGender = savedPersona.gender;
+      const previewHandle =
+        authSession?.agentCallName ||
+        (authSession?.iwalletSuinsName
+          ? authSession.iwalletSuinsName.split('.')[0]
+          : null) ||
+        authSession?.googleName?.split(' ')[0] ||
+        'iWallet';
+      setVoicePersonaStatus(
+        previewLiveAfterSave
+          ? `✓ Saved ${savedName} (${savedGender}) — playing sample: "Hello, my name is ${previewHandle}"`
+          : `✓ Saved ${savedName} (${savedGender}), diction & voice preferences`
+      );
       if (previewLiveAfterSave) {
-        if (isSettingsView) {
-          navigateView('hub');
-        }
+        // Stay right here in Settings — play a crisp live voice sample without navigating away
+        const sampleLine = `Hello, my name is ${previewHandle}.`;
         void reconnectWithUpdatedPersona(
-          "[You have just switched to the user's newly saved voice timbre and diction profile. Greet them warmly in one short sentence so they hear your new voice and diction right away.]"
-        );
+          `[VOICE SAMPLE PREVIEW ONLY: Speak ONLY this exact short greeting naturally in your newly saved voice, accent, and diction — do NOT add any extra words or ask any follow-up questions: "${sampleLine}"]`
+        ).then((started) => {
+          if (!started && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            try {
+              window.speechSynthesis.cancel();
+              const utter = new SpeechSynthesisUtterance(sampleLine);
+              utter.lang = savedPersona.accentLocale || 'en-US';
+              utter.rate = 0.98;
+              window.speechSynthesis.speak(utter);
+            } catch {
+              // ignore browser speech fallback error
+            }
+          }
+        });
       }
     } catch {
-      setVoicePersonaStatus('Network error while saving voice & diction profile.');
+      if (seq === voiceSaveSeqRef.current) {
+        setVoicePersonaStatus('Network error while saving voice & diction profile.');
+      }
     } finally {
-      setSavingVoicePersona(false);
+      if (seq === voiceSaveSeqRef.current) {
+        setSavingVoicePersona(false);
+      }
     }
   }
 
@@ -11955,16 +12603,134 @@ export default function TransactStudio({
     (serverStatus?.agentFormattedSui ? `${serverStatus.agentFormattedSui} SUI` : null) ||
     '0.00 SUI';
 
-  const allProfileBalances = React.useMemo(
-    () =>
-      aggregateProfileBalances({
-        agentPortfolio,
-        onChainIWallet,
-        profileHoldings,
-        activeAgentSui: fallbackAgentSui,
-      }),
-    [agentPortfolio, fallbackAgentSui, onChainIWallet, profileHoldings]
-  );
+  const isSuiNonDefaultNetwork =
+    chainNetworks.sui !== suiServerDefaultNetwork ||
+    (suiHoldingsNetworkMeta?.network === chainNetworks.sui &&
+      suiHoldingsNetworkMeta.vaultDeployedOnNetwork === false);
+
+  const allProfileBalances = React.useMemo(() => {
+    if (isSuiNonDefaultNetwork) {
+      const netLabel = formatSuiNetworkLabel(chainNetworks.sui);
+      const envUsdcCoinType =
+        suiHoldingsNetworkMeta?.usdcCoinType ||
+        (chainNetworks.sui === 'mainnet'
+          ? '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC'
+          : '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC');
+      const byKey = new Map<string, ReturnType<typeof aggregateProfileBalances>[number]>();
+      byKey.set(normalizeCoinTypeKey('0x2::sui::SUI'), {
+        symbol: 'SUI',
+        name: `Sui Native (${netLabel})`,
+        coinType: '0x2::sui::SUI',
+        decimals: 9,
+        stagedRaw: '0',
+        receivingRaw: '0',
+        totalRaw: '0',
+        numericBalance: 0,
+        formattedBalance: '0.00 SUI',
+        bagKeyCount: 0,
+      });
+      byKey.set(normalizeCoinTypeKey(envUsdcCoinType), {
+        symbol: 'USDC',
+        name: `USD Coin (${netLabel})`,
+        coinType: envUsdcCoinType,
+        decimals: 6,
+        stagedRaw: '0',
+        receivingRaw: '0',
+        totalRaw: '0',
+        numericBalance: 0,
+        formattedBalance: '0.00 USDC',
+        bagKeyCount: 0,
+      });
+      for (const h of sumVaultHoldingsByCoinType(profileHoldings)) {
+        const k = normalizeCoinTypeKey(h.coinType);
+        if (!k) continue;
+        byKey.set(k, h);
+      }
+      return Array.from(byKey.values());
+    }
+    return aggregateProfileBalances({
+      agentPortfolio,
+      onChainIWallet,
+      profileHoldings,
+      activeAgentSui: fallbackAgentSui,
+    });
+  }, [
+    agentPortfolio,
+    chainNetworks.sui,
+    fallbackAgentSui,
+    isSuiNonDefaultNetwork,
+    onChainIWallet,
+    profileHoldings,
+    suiHoldingsNetworkMeta?.usdcCoinType,
+  ]);
+
+  const liveTokenUsdPrices = useLiveTokenUsdPrices(Boolean(authSession));
+
+  const portfolioSummary = React.useMemo(() => {
+    const suiNetLabel = formatSuiNetworkLabel(chainNetworks.sui);
+    const solClusterLabel = formatSolanaClusterLabel(chainNetworks.solana);
+    const assets: PortfolioAssetRowClient[] = [];
+    let suiTotalUsd = 0;
+    let solanaTotalUsd = 0;
+
+    for (const h of allProfileBalances) {
+      const sym = String(h.symbol || '').toUpperCase();
+      const balNum = Number(h.numericBalance || 0);
+      const price = liveTokenUsdPrices[sym] ?? null;
+      const usdValue = price !== null ? Number((balNum * price).toFixed(2)) : null;
+      if (usdValue !== null && usdValue > 0) suiTotalUsd += usdValue;
+      assets.push({
+        id: `sui:${h.coinType}`,
+        chain: 'sui',
+        networkLabel: `Sui ${suiNetLabel}`,
+        symbol: sym || 'TOKEN',
+        name: h.name || sym || 'Sui Asset',
+        balanceNum: balNum,
+        formattedBalance: h.formattedBalance,
+        usdPrice: price,
+        usdValue,
+      });
+    }
+
+    for (const tok of solanaVault.tokens) {
+      const sym = String(tok.symbol || '').toUpperCase();
+      const balNum = Number(tok.amount || 0);
+      const price = liveTokenUsdPrices[sym] ?? null;
+      const usdValue =
+        typeof tok.valueUsd === 'number' && Number.isFinite(tok.valueUsd)
+          ? Number(tok.valueUsd.toFixed(2))
+          : price !== null
+            ? Number((balNum * price).toFixed(2))
+            : null;
+      if (usdValue !== null && usdValue > 0) solanaTotalUsd += usdValue;
+      assets.push({
+        id: `solana:${tok.mint}`,
+        chain: 'solana',
+        networkLabel: `Solana ${solClusterLabel}`,
+        symbol: sym || 'SPL',
+        name: tok.name || sym || 'Solana Asset',
+        balanceNum: balNum,
+        formattedBalance: tok.formattedBalance,
+        usdPrice: price,
+        usdValue,
+      });
+    }
+
+    const totalUsd = Number((suiTotalUsd + solanaTotalUsd).toFixed(2));
+    return {
+      assets,
+      suiTotalUsd: Number(suiTotalUsd.toFixed(2)),
+      solanaTotalUsd: Number(solanaTotalUsd.toFixed(2)),
+      totalUsd,
+      totalBalanceLabel: formatUsdBalance(totalUsd),
+    };
+  }, [
+    allProfileBalances,
+    chainNetworks.sui,
+    chainNetworks.solana,
+    liveTokenUsdPrices,
+    solanaVault.tokens,
+  ]);
 
   const activeAgentSui =
     allProfileBalances.find((b) => b.symbol === 'SUI')?.formattedBalance || fallbackAgentSui;
@@ -12654,11 +13420,40 @@ export default function TransactStudio({
             (authSession.gmail ? authSession.gmail.split('@')[0] : undefined)
           }
           userAvatarUrl={authSession.googlePicture || null}
+          totalBalanceLabel={portfolioSummary.totalBalanceLabel}
+          totalBalanceLoading={profileHoldingsLoading && allProfileBalances.length === 0}
           onSelect={handleSelectConversation}
           onCreateNew={handleCreateNewConversation}
+          onOpenSearch={() => {
+            if (chatSearchOpen) {
+              handleCloseChatSearch();
+            } else {
+              handleOpenChatSearch();
+            }
+          }}
           onRename={handleRenameConversation}
           onTogglePin={handleTogglePinConversation}
           onDelete={handleDeleteConversation}
+          onOpenPortfolio={() => setPortfolioModalOpen(true)}
+          onOpenDeposit={() => {
+            setOnboardingInitialStep('deposit');
+            setOnboardingFlowOpen(true);
+          }}
+          onOpenLiveWireWatchers={() => {
+            setLiveWireWatcherFocus({ kind: 'watchers_hub' });
+          }}
+          onOpenBets={() => {
+            navigateView('chat');
+            void sendVoiceOrChatPrompt(
+              'Show top quantitatively graded on-chain prediction markets with risk, chances, and Kelly sizing'
+            );
+          }}
+          onOpenPerps={() => {
+            navigateView('chat');
+            void sendVoiceOrChatPrompt(
+              'Show live Sui and Solana perpetual markets, funding rates, and RiskGuard leverage tiers'
+            );
+          }}
           onOpenSettings={(tab) => openSettings(tab || 'profile', Boolean(tab))}
           onClose={() => setSidebarOpen(false)}
         />
@@ -12715,18 +13510,18 @@ export default function TransactStudio({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            gap: 12,
+            gap: isMobile ? 6 : 12,
             minWidth: 0,
           }}
         >
-        {/* Left: Sidebar Toggle & New Chat (Studio) OR Minimal Back + Settings Breadcrumb (Settings) */}
+        {/* Left: Sidebar Drawer Toggle & New Chat (Desktop) OR Clean Drawer Trigger (Mobile) */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: isSettingsView ? 10 : 8,
             minWidth: 0,
-            flex: '1 1 0',
+            flex: isMobile && !isSettingsView ? '0 0 auto' : '1 1 0',
           }}
         >
           {authSession && !isSettingsView && (!sidebarOpen || isMobile) && (
@@ -12734,11 +13529,11 @@ export default function TransactStudio({
               <button
                 type="button"
                 onClick={() => setSidebarOpen((v) => !v)}
-                title={sidebarOpen ? 'Collapse sidebar (⌘B)' : 'Open sidebar (⌘B)'}
-                aria-label={sidebarOpen ? 'Collapse sidebar' : 'Open sidebar'}
+                title={sidebarOpen ? 'Collapse sidebar (⌘B)' : 'Open menu (⌘B)'}
+                aria-label={sidebarOpen ? 'Collapse sidebar' : 'Open menu'}
                 style={{
-                  width: isMobile ? 38 : 34,
-                  height: isMobile ? 38 : 34,
+                  width: isMobile ? 36 : 34,
+                  height: isMobile ? 36 : 34,
                   borderRadius: 10,
                   background: 'transparent',
                   border: isMobile ? 'none' : `1px solid ${studioTheme.composerBorder}`,
@@ -12750,36 +13545,46 @@ export default function TransactStudio({
                   flexShrink: 0,
                 }}
               >
-                <svg width={isMobile ? '19' : '16'} height={isMobile ? '19' : '16'} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="3" />
-                  <line x1="9" y1="3" x2="9" y2="21" />
-                </svg>
+                {isMobile ? (
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="4" y1="7" x2="20" y2="7" />
+                    <line x1="4" y1="12" x2="15" y2="12" />
+                    <line x1="4" y1="17" x2="20" y2="17" />
+                  </svg>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="3" />
+                    <line x1="9" y1="3" x2="9" y2="21" />
+                  </svg>
+                )}
               </button>
-              <button
-                type="button"
-                onClick={handleCreateNewConversation}
-                title="New chat (⌘⇧O)"
-                aria-label="New chat"
-                style={{
-                  width: isMobile ? 38 : 34,
-                  height: isMobile ? 38 : 34,
-                  borderRadius: 10,
-                  background: 'transparent',
-                  border: isMobile ? 'none' : `1px solid ${studioTheme.composerBorder}`,
-                  color: studioTheme.textPrimary,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <svg width={isMobile ? '18' : '15'} height={isMobile ? '18' : '15'} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="9" />
-                  <line x1="12" y1="8" x2="12" y2="16" />
-                  <line x1="8" y1="12" x2="16" y2="12" />
-                </svg>
-              </button>
+              {!isMobile && (
+                <button
+                  type="button"
+                  onClick={handleCreateNewConversation}
+                  title="New chat (⌘⇧O)"
+                  aria-label="New chat"
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 10,
+                    background: 'transparent',
+                    border: `1px solid ${studioTheme.composerBorder}`,
+                    color: studioTheme.textPrimary,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="9" />
+                    <line x1="12" y1="8" x2="12" y2="16" />
+                    <line x1="8" y1="12" x2="16" y2="12" />
+                  </svg>
+                </button>
+              )}
             </div>
           )}
           {isSettingsView && (() => {
@@ -12866,27 +13671,38 @@ export default function TransactStudio({
           })()}
         </div>
 
-        {/* Center: Clean Editable Title on Active Chat (GPU translate3d glide in lockstep with expanding search) */}
-        {authSession && !isSettingsView && !showKimiHero && !(isMobile && chatSearchOpen) && (
+        {/* Center: Clean Flexible Title (never jumps when portaled Command Search opens) */}
+        {authSession && !isSettingsView && (
           <div
             ref={headerTitleRef}
-            className={`iw-header-title-slot${!isMobile && chatSearchOpen ? ' is-yielding' : ''}`}
+            className="iw-header-title-slot"
             style={{
-              display: 'flex',
+              display: !isMobile && showKimiHero ? 'none' : 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              flex: '0 1 auto',
+              justifyContent: isMobile ? 'flex-start' : 'center',
+              flex: isMobile ? '1 1 auto' : '0 1 auto',
               minWidth: 0,
-              maxWidth: headerTitleMaxWidthPx ?? undefined,
+              maxWidth: isMobile ? '100%' : 360,
               overflow: 'hidden',
-              transform:
-                !isMobile && headerTitleShiftPx > 0
-                  ? `translate3d(-${headerTitleShiftPx}px, 0, 0)`
-                  : 'translate3d(0, 0, 0)',
-              opacity: !isMobile && chatSearchOpen ? 0.88 : 1,
             }}
           >
-            {headerRenamingTitle ? (
+            {isMobile && showKimiHero ? (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  paddingLeft: 2,
+                  color: studioTheme.textPrimary,
+                  fontSize: 14,
+                  fontWeight: 700,
+                  letterSpacing: '-0.025em',
+                }}
+              >
+                <IWalletLogo variant="mark" size={16} title="iWallet" />
+                <span>iWallet</span>
+              </span>
+            ) : headerRenamingTitle ? (
               <input
                 type="text"
                 autoFocus
@@ -12913,8 +13729,9 @@ export default function TransactStudio({
                 maxLength={60}
                 aria-label="Rename active conversation"
                 style={{
-                  maxWidth: isMobile ? 160 : 320,
-                  padding: '5px 12px',
+                  width: isMobile ? '100%' : undefined,
+                  maxWidth: isMobile ? '100%' : 320,
+                  padding: '5px 10px',
                   borderRadius: 10,
                   background: studioTheme.composerBg,
                   border: `1px solid ${studioTheme.composerFocusBorder}`,
@@ -12922,7 +13739,7 @@ export default function TransactStudio({
                   fontSize: 13,
                   fontWeight: 550,
                   outline: 'none',
-                  textAlign: 'center',
+                  textAlign: isMobile ? 'left' : 'center',
                 }}
               />
             ) : (
@@ -12937,19 +13754,20 @@ export default function TransactStudio({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  maxWidth: isMobile ? 160 : 340,
-                  padding: '5px 12px',
+                  maxWidth: isMobile ? '100%' : 340,
+                  padding: isMobile ? '5px 4px' : '5px 12px',
                   borderRadius: 10,
                   background: 'transparent',
                   border: '1px solid transparent',
-                  color: studioTheme.textSecondary,
-                  fontSize: 13,
-                  fontWeight: 550,
+                  color: studioTheme.textPrimary,
+                  fontSize: isMobile ? 13.5 : 13,
+                  fontWeight: 600,
                   cursor: 'pointer',
                   minWidth: 0,
                   overflow: 'hidden',
                   whiteSpace: 'nowrap',
                   textOverflow: 'ellipsis',
+                  textAlign: isMobile ? 'left' : 'center',
                 }}
               >
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -12960,16 +13778,16 @@ export default function TransactStudio({
           </div>
         )}
 
-        {/* Right: Quiet Search + Theme Switch (when sidebar closed) + Compact Profile Pill (when sidebar closed/settings) */}
+        {/* Right: Deposit & Bell (Desktop) OR Compact Icons (Mobile — Search/Deposit/Watchers/Profile live in Drawer) */}
         <div
           className="luma-header-actions"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: isMobile ? 6 : 8,
+            gap: isMobile ? 4 : 8,
             justifyContent: 'flex-end',
             minWidth: 0,
-            flex: '1 1 0',
+            flex: isMobile && !isSettingsView ? '0 0 auto' : '1 1 0',
           }}
         >
           {authSession && !isSettingsView && (
@@ -12978,7 +13796,14 @@ export default function TransactStudio({
               isOpen={chatSearchOpen}
               isMobile={isMobile}
               sidebarOpen={sidebarOpen}
+              hideCollapsedTrigger={true}
               themeMode={themeMode}
+              conversations={conversations}
+              activeConversationId={activeConversationId}
+              onSelectConversation={(convId) => {
+                handleSelectConversation(convId);
+                handleCloseChatSearch();
+              }}
               agentDisplayName={
                 authSession.agentCallName ||
                 (authSession.iwalletSuinsName
@@ -13041,7 +13866,98 @@ export default function TransactStudio({
               Done
             </button>
           )}
-          {authSession && !chatSearchOpen && (
+          {!marketTickerEnabled && !isMobile && !isSettingsView && (
+            <button
+              type="button"
+              onClick={() => void handleToggleMarketPref('marketTickerEnabled', true)}
+              title="Show Live Wire (News, Graded Bets & Perps)"
+              aria-label="Show Live Wire"
+              style={{
+                height: 32,
+                padding: '0 11px',
+                borderRadius: 999,
+                border: `1px solid ${studioTheme.composerBorder}`,
+                background: studioTheme.composerBg,
+                color: studioTheme.textPrimary,
+                fontSize: 11.5,
+                fontWeight: 600,
+                letterSpacing: '-0.01em',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                flexShrink: 0,
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#fb3401',
+                  flexShrink: 0,
+                }}
+              />
+              <span>Live Wire</span>
+            </button>
+          )}
+          {authSession && !isMobile && !isSettingsView && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardingInitialStep('deposit');
+                setOnboardingFlowOpen(true);
+              }}
+              aria-label="Deposit funds"
+              style={{
+                height: 32,
+                padding: '0 13px',
+                borderRadius: 999,
+                border: 'none',
+                background: studioTheme.isDark ? '#f4f4f5' : '#0f172a',
+                color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
+                fontSize: 12,
+                fontWeight: 650,
+                letterSpacing: '-0.01em',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                flexShrink: 0,
+              }}
+            >
+              <span>Deposit</span>
+            </button>
+          )}
+          {authSession && isMobile && !isSettingsView && (
+            <button
+              type="button"
+              onClick={handleCreateNewConversation}
+              aria-label="New chat"
+              title="New chat"
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                border: 'none',
+                background: 'transparent',
+                color: studioTheme.textPrimary,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <line x1="12" y1="8" x2="12" y2="16" />
+                <line x1="8" y1="12" x2="16" y2="12" />
+              </svg>
+            </button>
+          )}
+          {authSession && (
             <button
               type="button"
               onClick={() => setNotificationsOpen((prev) => !prev)}
@@ -13119,7 +14035,7 @@ export default function TransactStudio({
               )}
             </button>
           )}
-          {!isSettingsView && (!sidebarOpen || isMobile) && (
+          {!isSettingsView && (!isMobile ? !sidebarOpen : !authSession) && (
           <button
             ref={headerProfileRef}
             type="button"
@@ -13249,6 +14165,27 @@ export default function TransactStudio({
         </div>
       </header>
 
+      {/* Mobile Compact TV-News Top Marquee (Desktop renders as permanent right-side Live Wire rail) */}
+      {isMobile && !isSettingsView && (
+        <MarketNewsMarquee
+          enabled={marketTickerEnabled}
+          layout="bar"
+          isMobile={true}
+          watcherFocus={liveWireWatcherFocus}
+          recentWatcherAlerts={notificationInbox}
+          marketAlertsEnabled={marketAlertsEnabled}
+          onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
+          onChangeWatcherFocus={setLiveWireWatcherFocus}
+          onOpenTreasury={() => openSettings('treasury', true)}
+          onOpenFullWatchersSettings={() => openSettings('watchers', true)}
+          onSelectPrompt={(prompt) => {
+            navigateView('chat');
+            void sendVoiceOrChatPrompt(prompt);
+          }}
+          onDisable={() => void handleToggleMarketPref('marketTickerEnabled', false)}
+        />
+      )}
+
       {/* Safe Update Modal (user chooses Update or Cancel; preserves chat box text, conversation & ongoing activity) */}
       <AppUpdateFlashBanner
         onBeforeRefresh={flushAllWorkspaceState}
@@ -13277,20 +14214,34 @@ export default function TransactStudio({
         isMobile={isMobile}
       />
 
-      {/* Live WebSocket System Alert Notification Frame (auto-dismissing toast; archived in header Bell Notifications popover) */}
+      {/* Live WebSocket System Alert Notification Frame (auto-dismissing toast; clicking engages inside Live Wire) */}
       <SystemAlertNotificationFrame
-        alerts={liveSystemAlerts}
+        alerts={marketAlertsEnabled ? liveSystemAlerts : []}
         onDismiss={(id) => setLiveSystemAlerts((prev) => prev.filter((a) => a.id !== id))}
         onDismissAll={() => setLiveSystemAlerts([])}
         onOpenNotifications={() => setNotificationsOpen(true)}
+        onSelectAlert={(alert) => {
+          if (!marketTickerEnabled) {
+            void handleToggleMarketPref('marketTickerEnabled', true);
+          }
+          setNotificationsOpen(false);
+          setLiveWireWatcherFocus({ kind: 'watcher_alert', alert });
+        }}
         onInspectInChat={(prompt) => {
           setComposerDraftInjection({ text: prompt, nonce: Date.now() });
           navigateView('chat');
         }}
         isMobile={isMobile}
+        rightOffsetPx={
+          !isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus)
+            ? liveWireWatcherFocus
+              ? 332
+              : 284
+            : 18
+        }
       />
 
-      {/* Header Bell Notifications Popover (standard-app inbox, accessible everywhere without entering Settings) */}
+      {/* Header Bell Notifications Popover (standard-app inbox; engaging watchers opens directly inside Live Wire) */}
       <NotificationsPopover
         open={notificationsOpen}
         onClose={() => setNotificationsOpen(false)}
@@ -13314,7 +14265,32 @@ export default function TransactStudio({
         }}
         onOpenTreasury={() => openSettings('treasury', true)}
         onOpenWatchersSettings={() => openSettings('watchers', true)}
+        onEngageWatcherAlert={(item) => {
+          if (!marketTickerEnabled) {
+            void handleToggleMarketPref('marketTickerEnabled', true);
+          }
+          if (isSettingsView) {
+            navigateView('chat');
+          }
+          setLiveWireWatcherFocus({ kind: 'watcher_alert', alert: item });
+        }}
+        onOpenWatchersInLiveWire={() => {
+          if (!marketTickerEnabled) {
+            void handleToggleMarketPref('marketTickerEnabled', true);
+          }
+          if (isSettingsView) {
+            navigateView('chat');
+          }
+          setLiveWireWatcherFocus({ kind: 'watchers_hub' });
+        }}
         isMobile={isMobile}
+        rightOffsetPx={
+          !isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus)
+            ? liveWireWatcherFocus
+              ? 332
+              : 284
+            : 20
+        }
       />
 
       {authSession && reauthRequired && (
@@ -14838,6 +15814,16 @@ export default function TransactStudio({
                       })}
                     </div>
                   </section>
+
+                  <ChainNetworkSwitcherCard
+                    chainNetworks={chainNetworks}
+                    deployments={chainDeployments}
+                    savingChain={savingChainNetwork}
+                    statusMessage={chainNetworkStatus}
+                    isMobile={isMobile}
+                    onSelectSuiNetwork={(next) => void handleSwitchChainNetwork('sui', next)}
+                    onSelectSolanaCluster={(next) => void handleSwitchChainNetwork('solana', next)}
+                  />
                   </>
                 )}
 
@@ -14914,19 +15900,22 @@ export default function TransactStudio({
                             key={g}
                             type="button"
                             onClick={() => {
-                              setVoicePersona((prev) => {
-                                const currentEntry = VOICE_OPTIONS_CATALOG.find(
-                                  (v) => v.voiceName === prev.voiceName
-                                );
-                                const nextVoice =
-                                  currentEntry && currentEntry.gender === g
-                                    ? prev.voiceName
-                                    : g === 'masculine'
-                                      ? 'Charon'
-                                      : 'Aoede';
-                                return { ...prev, gender: g, voiceName: nextVoice };
-                              });
-                              setVoicePersonaStatus(null);
+                              const currentEntry = VOICE_OPTIONS_CATALOG.find(
+                                (v) => v.voiceName === voicePersona.voiceName
+                              );
+                              const nextVoice: UserVoicePersonaClient['voiceName'] =
+                                currentEntry && currentEntry.gender === g
+                                  ? voicePersona.voiceName
+                                  : g === 'masculine'
+                                    ? 'Charon'
+                                    : 'Aoede';
+                              const nextPersona: UserVoicePersonaClient = {
+                                ...voicePersona,
+                                gender: g,
+                                voiceName: nextVoice,
+                              };
+                              setVoicePersona(nextPersona);
+                              void handleSaveVoicePersona(false, nextPersona);
                             }}
                             style={{
                               padding: '9px 12px',
@@ -14965,12 +15954,13 @@ export default function TransactStudio({
                             key={opt.voiceName}
                             type="button"
                             onClick={() => {
-                              setVoicePersona((prev) => ({
-                                ...prev,
+                              const nextPersona: UserVoicePersonaClient = {
+                                ...voicePersona,
                                 gender: opt.gender,
                                 voiceName: opt.voiceName,
-                              }));
-                              setVoicePersonaStatus(null);
+                              };
+                              setVoicePersona(nextPersona);
+                              void handleSaveVoicePersona(false, nextPersona);
                             }}
                             style={{
                               textAlign: 'left',
@@ -15039,11 +16029,12 @@ export default function TransactStudio({
                         <select
                           value={voicePersona.diction}
                           onChange={(e) => {
-                            setVoicePersona((prev) => ({
-                              ...prev,
+                            const nextPersona: UserVoicePersonaClient = {
+                              ...voicePersona,
                               diction: e.target.value as DictionStyleChoice,
-                            }));
-                            setVoicePersonaStatus(null);
+                            };
+                            setVoicePersona(nextPersona);
+                            void handleSaveVoicePersona(false, nextPersona);
                           }}
                           style={{
                             width: '100%',
@@ -15078,11 +16069,12 @@ export default function TransactStudio({
                         <select
                           value={voicePersona.accentLocale}
                           onChange={(e) => {
-                            setVoicePersona((prev) => ({
-                              ...prev,
+                            const nextPersona: UserVoicePersonaClient = {
+                              ...voicePersona,
                               accentLocale: e.target.value as AccentLocaleChoice,
-                            }));
-                            setVoicePersonaStatus(null);
+                            };
+                            setVoicePersona(nextPersona);
+                            void handleSaveVoicePersona(false, nextPersona);
                           }}
                           style={{
                             width: '100%',
@@ -15123,6 +16115,9 @@ export default function TransactStudio({
                           setVoicePersona((prev) => ({ ...prev, customPersona: e.target.value }));
                           setVoicePersonaStatus(null);
                         }}
+                        onBlur={() => {
+                          void handleSaveVoicePersona(false);
+                        }}
                         placeholder="e.g. Address me as Chief, speak with crisp private-banker diction"
                         style={{
                           width: '100%',
@@ -15143,7 +16138,7 @@ export default function TransactStudio({
                           label: 'Speaker Echo Shield',
                           desc: 'Pauses microphone upload while the AI speaks so speaker audio never echoes back into the voice field. Turn off only if wearing headphones for voice barge-in.',
                           checked: echoProtectionEnabled,
-                          onToggle: () => setEchoProtectionEnabled((prev) => !prev),
+                          onToggle: () => void handleToggleVoiceSetting('echoProtectionEnabled'),
                           title: echoProtectionEnabled
                             ? 'Speaker Echo Shield is ON (recommended for speakers)'
                             : 'Speaker Echo Shield is OFF (full-duplex headphones mode)',
@@ -15152,7 +16147,7 @@ export default function TransactStudio({
                           label: 'Voice Interruption (Barge-In)',
                           desc: 'Speak over the AI at any time to stop playback, cancel an action, or change your mind—even while Speaker Echo Shield is on.',
                           checked: bargeInEnabled,
-                          onToggle: () => setBargeInEnabled((prev) => !prev),
+                          onToggle: () => void handleToggleVoiceSetting('bargeInEnabled'),
                           title: bargeInEnabled
                             ? 'Voice interruption is ON — speak anytime to interrupt or cancel'
                             : 'Voice interruption is OFF — wait for AI speech to finish before speaking',
@@ -15161,7 +16156,7 @@ export default function TransactStudio({
                           label: 'Keep Screen Awake During Voice & Agent Tasks',
                           desc: 'Uses Screen Wake Lock to prevent mobile OS sleep from killing active two-way voice sessions or ongoing tasks. Auto-releases when idle.',
                           checked: keepScreenAwake,
-                          onToggle: () => setKeepScreenAwake((prev) => !prev),
+                          onToggle: () => void handleToggleVoiceSetting('keepScreenAwake'),
                           title: keepScreenAwake
                             ? 'Screen Wake Lock enabled during active voice and agent tasks'
                             : 'Screen Wake Lock disabled',
@@ -15202,7 +16197,7 @@ export default function TransactStudio({
                             padding: 2,
                             border: 'none',
                             background: toggleRow.checked
-                              ? '#10b981'
+                              ? '#fb3401'
                               : studioTheme.isDark
                                 ? '#32323c'
                                 : '#d1d5db',
@@ -15336,14 +16331,11 @@ export default function TransactStudio({
                                 cursor: 'pointer',
                               }}
                             >
-                              <span
-                                style={{
-                                  width: 6,
-                                  height: 6,
-                                  borderRadius: '50%',
-                                  background: active ? '#fb3401' : '#64748b',
-                                }}
-                              />
+                              {chain.id === 'sui' ? (
+                                <SuiLogo size={14} variant="brand" />
+                              ) : (
+                                <SolanaLogo width={13} variant="gradient" />
+                              )}
                               <span>{chain.label}</span>
                               <span
                                 style={{
@@ -15376,10 +16368,34 @@ export default function TransactStudio({
                           <span style={{ fontSize: 10, opacity: 0.75 }}>Soon</span>
                         </span>
                       </div>
-                      <span style={{ fontSize: 11, color: '#94a3b8', paddingRight: 6 }}>
-                        {vaultChainTab === 'sui' ? 'Sui Testnet' : 'Solana Devnet · 0 Gas'}
-                      </span>
+                      <CompactChainNetworkPill
+                        chain={vaultChainTab}
+                        suiNetwork={chainNetworks.sui}
+                        solanaCluster={chainNetworks.solana}
+                        deployments={chainDeployments}
+                        saving={savingChainNetwork === vaultChainTab}
+                        onSelectSuiNetwork={(next) => void handleSwitchChainNetwork('sui', next)}
+                        onSelectSolanaCluster={(next) => void handleSwitchChainNetwork('solana', next)}
+                      />
                     </div>
+                    {chainNetworkStatus && (
+                      <div
+                        role="status"
+                        style={{
+                          fontSize: 12,
+                          lineHeight: 1.45,
+                          color: studioTheme.isDark ? '#cbd5e1' : '#334155',
+                          background: studioTheme.isDark
+                            ? 'rgba(255, 255, 255, 0.04)'
+                            : '#f8fafc',
+                          border: `1px solid ${studioTheme.isDark ? 'rgba(255, 255, 255, 0.1)' : '#e2e8f0'}`,
+                          borderRadius: 11,
+                          padding: '9px 12px',
+                        }}
+                      >
+                        {chainNetworkStatus}
+                      </div>
+                    )}
 
                     {vaultChainTab === 'solana' ? (
                       <>
@@ -15417,6 +16433,24 @@ export default function TransactStudio({
                               {solanaVault.loading ? 'Refreshing...' : '↻ Refresh'}
                             </button>
                           </div>
+
+                          {!solanaVault.programConfigured && (
+                            <div
+                              role="status"
+                              style={{
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                                color: '#94a3b8',
+                                background: 'rgba(255, 255, 255, 0.04)',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                borderRadius: 10,
+                                padding: '9px 12px',
+                              }}
+                            >
+                              Solana {formatSolanaClusterLabel(chainNetworks.solana)} is not available yet.
+                              Switch back to an active network to manage your Solana vault.
+                            </div>
+                          )}
 
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                             {solanaVault.tokens.map((tok) => {
@@ -15995,8 +17029,28 @@ export default function TransactStudio({
                           {profileHoldingsLoading ? 'Refreshing...' : '↻ Refresh'}
                         </button>
                       </div>
+                      {chainDeployments?.sui?.[chainNetworks.sui] &&
+                        !chainDeployments.sui[chainNetworks.sui].configured && (
+                          <div
+                            role="status"
+                            style={{
+                              fontSize: 12,
+                              lineHeight: 1.45,
+                              color: studioTheme.isDark ? '#94a3b8' : '#475569',
+                              background: studioTheme.isDark
+                                ? 'rgba(255, 255, 255, 0.04)'
+                                : '#f8fafc',
+                              border: `1px solid ${studioTheme.isDark ? 'rgba(255, 255, 255, 0.1)' : '#e2e8f0'}`,
+                              borderRadius: 10,
+                              padding: '9px 12px',
+                            }}
+                          >
+                            Sui {formatSuiNetworkLabel(chainNetworks.sui)} is not available yet. Switch back to
+                            an active network to manage your Sui vault.
+                          </div>
+                        )}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {profileHoldingsLoading && profileHoldings.length === 0 && !onChainIWallet ? (
+                        {profileHoldingsLoading && (profileHoldings.length === 0 || isSuiNonDefaultNetwork) ? (
                           <div
                             role="status"
                             aria-label="Loading vault balances"
@@ -16037,7 +17091,9 @@ export default function TransactStudio({
                           const isRowSelected =
                             k === normalizeCoinTypeKey(selectedPolicyCoin?.coinType);
                           const rowCoinPolicy = isRowSui ? null : coinPolicyByKey.get(k);
-                          const rowCapText = isRowSui
+                          const rowCapText = isSuiNonDefaultNetwork
+                            ? `${formatSuiNetworkLabel(chainNetworks.sui)} · Read-only`
+                            : isRowSui
                             ? `Limit: ${formatBudgetCoinNum(Number(activePolicyInfo?.budgetCapSui ?? 0.5))} SUI`
                             : rowCoinPolicy
                             ? `Limit: ${formatBudgetCoinNum(rowCoinPolicy.budgetCapHuman)} ${bal.symbol}`
@@ -16131,6 +17187,64 @@ export default function TransactStudio({
                     </div>
 
                     {/* Sui Spending Budget Calibration (Passkey Signed) */}
+                    {isSuiNonDefaultNetwork ? (
+                      <div
+                        style={{
+                          background: 'rgba(14, 14, 14, 0.9)',
+                          border: '1px solid rgba(255, 255, 255, 0.1)',
+                          borderRadius: 20,
+                          padding: isMobile ? 18 : 22,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                            Spending Limit ({formatSuiNetworkLabel(chainNetworks.sui)})
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                              padding: '3px 10px',
+                              borderRadius: 999,
+                              background: 'rgba(245, 158, 11, 0.14)',
+                              border: '1px solid rgba(245, 158, 11, 0.35)',
+                              color: '#fbbf24',
+                            }}
+                          >
+                            No Vault on {formatSuiNetworkLabel(chainNetworks.sui)}
+                          </span>
+                        </div>
+                        <p style={{ fontSize: 12.5, color: '#94a3b8', margin: 0, lineHeight: 1.5 }}>
+                          Your Passkey-governed iWallet Vault is currently deployed on{' '}
+                          <strong style={{ color: '#e2e8f0' }}>
+                            Sui {formatSuiNetworkLabel(suiServerDefaultNetwork)}
+                          </strong>
+                          . Balances above reflect your live {formatSuiNetworkLabel(chainNetworks.sui)} address
+                          strictly isolated from {formatSuiNetworkLabel(suiServerDefaultNetwork)}.
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => void handleSwitchChainNetwork('sui', suiServerDefaultNetwork)}
+                            style={{
+                              padding: '7px 14px',
+                              borderRadius: 10,
+                              border: '1px solid rgba(251, 52, 1, 0.45)',
+                              background: 'rgba(251, 52, 1, 0.14)',
+                              color: '#ffb9a1',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Switch back to Sui {formatSuiNetworkLabel(suiServerDefaultNetwork)}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
                     <div
                       style={{
                         background: 'rgba(14, 14, 14, 0.9)',
@@ -16370,9 +17484,10 @@ export default function TransactStudio({
                           : `Slide the bar up to raise your ${selectedPolicyCoin?.symbol || 'SUI'} limit`}
                       </button>
                     </div>
+                    )}
 
                     {/* V8 On-Chain Trusted Allowlist (No Passkey Required for Future Sends) */}
-                    {authSession.iwalletIdentityId && (
+                    {!isSuiNonDefaultNetwork && authSession.iwalletIdentityId && (
                       <div
                         style={{
                           background: 'rgba(14, 14, 14, 0.9)',
@@ -16752,6 +17867,14 @@ export default function TransactStudio({
                       if (chain) setTreasuryRail(chain);
                       setSettingsTab('treasury');
                     }}
+                    marketTickerEnabled={marketTickerEnabled}
+                    marketAlertsEnabled={marketAlertsEnabled}
+                    onToggleMarketTicker={(next) =>
+                      void handleToggleMarketPref('marketTickerEnabled', next)
+                    }
+                    onToggleMarketAlerts={(next) =>
+                      void handleToggleMarketPref('marketAlertsEnabled', next)
+                    }
                     isMobile={isMobile}
                   />
                 )}
@@ -16784,6 +17907,9 @@ export default function TransactStudio({
                             aria-selected={active}
                             onClick={() => setTreasuryRail(id)}
                             style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
                               padding: '6px 14px',
                               borderRadius: 8,
                               border: 'none',
@@ -16799,13 +17925,19 @@ export default function TransactStudio({
                                 : 'none',
                             }}
                           >
-                            {label}
+                            {id === 'sui' ? (
+                              <SuiLogo size={13} variant="brand" />
+                            ) : (
+                              <SolanaLogo width={13} variant="gradient" />
+                            )}
+                            <span>{label}</span>
                           </button>
                         );
                       })}
                     </div>
                     {treasuryRail === 'sui' ? (
                       <SuiMultisigTreasuryTab
+                        activeNetwork={chainNetworks.sui}
                         onAskAiInChat={(prompt) => {
                           setComposerDraftInjection({ text: prompt, nonce: Date.now() });
                           navigateView('chat');
@@ -16814,6 +17946,7 @@ export default function TransactStudio({
                       />
                     ) : (
                       <SquadsTreasuryTab
+                        activeCluster={chainNetworks.solana}
                         onAskAiInChat={(prompt) => {
                           setComposerDraftInjection({ text: prompt, nonce: Date.now() });
                           navigateView('chat');
@@ -19806,6 +20939,80 @@ export default function TransactStudio({
         </div>
       )}
 
+      {/* Post-Google-Signup Onboarding (Terms + Market Updates Email) & Polymarket-Style Deposit Funds Modal */}
+      {authSession &&
+        hasVerifiedPasskey &&
+        authSession.iwalletIdentityId &&
+        authSession.iwalletSuinsName &&
+        authSession.agentCallName &&
+        !editingAgentVoiceModal && (
+          <OnboardingFlowModal
+            open={onboardingFlowOpen || !onboardingCompleted}
+            initialStep={onboardingInitialStep}
+            userEmail={authSession.gmail || null}
+            userDisplayName={
+              authSession.agentCallName ||
+              authSession.googleName?.split(' ')[0] ||
+              authSession.iwalletSuinsName?.split('.')[0] ||
+              null
+            }
+            balanceLabel={portfolioSummary.totalBalanceLabel}
+            suiDepositAddress={authSession.iwalletIdentityId || null}
+            suiNetworkLabel={`Sui ${formatSuiNetworkLabel(chainNetworks.sui)}`}
+            solanaDepositAddress={
+              solanaVault.vaultData?.treasuryPda || solanaVault.ownerAddress || null
+            }
+            solanaClusterLabel={`Solana ${formatSolanaClusterLabel(chainNetworks.solana)}`}
+            initialMarketEmailsOptIn={marketUpdateEmailsOptIn}
+            initialCashWaitlist={cashOnrampWaitlist}
+            isMobile={isMobile}
+            onSavePreferences={handleSaveOnboardingPreferences}
+            onClose={() => setOnboardingFlowOpen(false)}
+          />
+        )}
+
+      {/* Multi-Chain Portfolio Overview Modal (opened from sidebar balance card; Settings gear opens Settings exclusively) */}
+      {authSession && (
+        <PortfolioOverviewModal
+          open={portfolioModalOpen}
+          userDisplayName={
+            authSession.googleName ||
+            authSession.agentCallName ||
+            authSession.iwalletSuinsName?.split('.')[0] ||
+            'Account'
+          }
+          userHandle={
+            authSession.iwalletSuinsName ||
+            (authSession.gmail ? authSession.gmail.split('@')[0] : undefined)
+          }
+          userAvatarUrl={authSession.googlePicture || null}
+          totalUsd={portfolioSummary.totalUsd}
+          suiTotalUsd={portfolioSummary.suiTotalUsd}
+          solanaTotalUsd={portfolioSummary.solanaTotalUsd}
+          suiNetworkLabel={formatSuiNetworkLabel(chainNetworks.sui)}
+          solanaClusterLabel={formatSolanaClusterLabel(chainNetworks.solana)}
+          assets={portfolioSummary.assets}
+          loading={profileHoldingsLoading && allProfileBalances.length === 0}
+          isMobile={isMobile}
+          onRefresh={() => {
+            void refreshProfileVaultData(chainNetworks.sui);
+            void solanaVault.refreshSolVault();
+          }}
+          onOpenDeposit={() => {
+            setOnboardingInitialStep('deposit');
+            setOnboardingFlowOpen(true);
+          }}
+          onOpenVaultSettings={() => openSettings('vault', true)}
+          onAskAiPortfolio={() => {
+            navigateView('chat');
+            void sendVoiceOrChatPrompt(
+              'Show my multi-chain portfolio breakdown across Sui and Solana with visual charts and risk allocation'
+            );
+          }}
+          onClose={() => setPortfolioModalOpen(false)}
+        />
+      )}
+
       {/* SIGN-UP ONBOARDING MODAL: PASSKEY PROFILE (OWNER) + IIDENTITYV2 + .IWALLET.SUI + VOICE NAME */}
       {authSession &&
         (!hasVerifiedPasskey ||
@@ -20594,6 +21801,26 @@ export default function TransactStudio({
         </div>
       )}
       </div>
+
+      {/* Desktop Non-Foldable Right-Side Live Intelligence Rail (Breaking News, Watchers, Graded Bets & Multi-Chain Perps) */}
+      {!isMobile && !isSettingsView && (
+        <MarketNewsMarquee
+          enabled={marketTickerEnabled}
+          layout="sidebar"
+          isMobile={false}
+          watcherFocus={liveWireWatcherFocus}
+          recentWatcherAlerts={notificationInbox}
+          marketAlertsEnabled={marketAlertsEnabled}
+          onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
+          onChangeWatcherFocus={setLiveWireWatcherFocus}
+          onOpenTreasury={() => openSettings('treasury', true)}
+          onOpenFullWatchersSettings={() => openSettings('watchers', true)}
+          onSelectPrompt={(prompt) => {
+            navigateView('chat');
+            void sendVoiceOrChatPrompt(prompt);
+          }}
+        />
+      )}
     </div>
   );
 }

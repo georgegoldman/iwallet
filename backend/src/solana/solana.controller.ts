@@ -4,12 +4,18 @@ import {
   Controller,
   Get,
   Header,
+  Headers,
   Param,
   Post,
   Query,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
+import {
+  getSolanaCluster,
+  normalizeSolanaCluster,
+  type SolanaClusterId,
+} from '../utils/constants.js';
 import { Public } from '../auth/auth.guard.js';
 import { CoinGeckoAnalystService } from './coingecko-analyst.service.js';
 import { SolanaAgentService } from './solana-agent.service.js';
@@ -60,15 +66,22 @@ export class SolanaController {
   ) {}
 
   @Get('status')
-  async getStatus() {
-    return this.vault.getRailStatus();
+  async getStatus(
+    @Query('cluster') cluster?: string,
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
+    return this.vault.getRailStatus(cluster || clusterHeader);
   }
 
   @Get('vault/:owner')
-  async getVault(@Param('owner') owner: string) {
+  async getVault(
+    @Param('owner') owner: string,
+    @Query('cluster') cluster?: string,
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
     const cleanOwner = assertValidSolanaAddress(owner, 'owner');
     try {
-      return await this.vault.getVaultByOwner(cleanOwner);
+      return await this.vault.getVaultByOwner(cleanOwner, cluster || clusterHeader);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('SOLANA_VAULT_PROGRAM_ID')) {
@@ -90,7 +103,9 @@ export class SolanaController {
       dailyCapSol: number;
       initialDepositSol?: number;
       sponsored?: boolean;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     if (!body?.ownerAddress || !body?.identityHashHex) {
       throw new BadRequestException('ownerAddress and identityHashHex are required');
@@ -102,6 +117,7 @@ export class SolanaController {
       dailyCapSol: Number(body.dailyCapSol || 0.1),
       initialDepositSol: body.initialDepositSol !== undefined ? Number(body.initialDepositSol) : undefined,
       sponsored: body.sponsored !== false,
+      cluster: body.cluster || clusterHeader,
     });
   }
 
@@ -114,7 +130,9 @@ export class SolanaController {
       dailyCapSol: number;
       paused: boolean;
       sponsored?: boolean;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     if (!body?.ownerAddress) throw new BadRequestException('ownerAddress is required');
     return this.vault.buildUpdatePolicyTransaction({
@@ -123,6 +141,7 @@ export class SolanaController {
       dailyCapSol: Number(body.dailyCapSol),
       paused: Boolean(body.paused),
       sponsored: body.sponsored !== false,
+      cluster: body.cluster || clusterHeader,
     });
   }
 
@@ -134,7 +153,9 @@ export class SolanaController {
       recipientAddress: string;
       amountSol: number;
       sponsored?: boolean;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     if (!body?.ownerAddress || !body?.recipientAddress) {
       throw new BadRequestException('ownerAddress and recipientAddress are required');
@@ -144,6 +165,7 @@ export class SolanaController {
       recipientAddress: body.recipientAddress,
       amountSol: Number(body.amountSol),
       sponsored: body.sponsored !== false,
+      cluster: body.cluster || clusterHeader,
     });
   }
 
@@ -160,11 +182,17 @@ export class SolanaController {
   }
 
   @Post('vault/relay-sponsored')
-  async relaySponsoredOwnerTx(@Body() body: { transactionBase64: string }) {
+  async relaySponsoredOwnerTx(
+    @Body() body: { transactionBase64: string; cluster?: string },
+    @Headers('x-solana-cluster') clusterHeader?: string
+  ) {
     if (!body?.transactionBase64) {
       throw new BadRequestException('transactionBase64 is required');
     }
-    return this.vault.relaySponsoredOwnerTransaction(body.transactionBase64);
+    return this.vault.relaySponsoredOwnerTransaction(
+      body.transactionBase64,
+      body.cluster || clusterHeader
+    );
   }
 
   @Post('vault/execute-zk-withdraw')
@@ -179,7 +207,9 @@ export class SolanaController {
       proofBHex: string;
       proofCHex: string;
       targetTokenGuard?: string;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     if (
       !body?.ownerAddress ||
@@ -217,6 +247,7 @@ export class SolanaController {
       proofAHex: body.proofAHex,
       proofBHex: body.proofBHex,
       proofCHex: body.proofCHex,
+      cluster: body.cluster || clusterHeader,
     });
   }
 
@@ -231,7 +262,9 @@ export class SolanaController {
       decimals?: number;
       paused?: boolean;
       sponsored?: boolean;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const ownerAddress = assertValidSolanaAddress(body?.ownerAddress, 'ownerAddress');
     const mintAddress = assertValidSolanaAddress(body?.mintAddress, 'mintAddress');
@@ -249,6 +282,7 @@ export class SolanaController {
         decimals: typeof body?.decimals === 'number' ? body.decimals : undefined,
         paused: Boolean(body?.paused),
         sponsored: body?.sponsored !== false,
+        cluster: body?.cluster || clusterHeader,
       });
     } catch (err: any) {
       throw new BadRequestException(err?.message || 'Failed to build Solana SPL policy update');
@@ -265,7 +299,9 @@ export class SolanaController {
       amountUi: number;
       decimals?: number;
       sponsored?: boolean;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const ownerAddress = assertValidSolanaAddress(body?.ownerAddress, 'ownerAddress');
     const mintAddress = assertValidSolanaAddress(body?.mintAddress, 'mintAddress');
@@ -282,6 +318,7 @@ export class SolanaController {
         amountUi,
         decimals: typeof body?.decimals === 'number' ? body.decimals : undefined,
         sponsored: body?.sponsored !== false,
+        cluster: body?.cluster || clusterHeader,
       });
     } catch (err: any) {
       throw new BadRequestException(err?.message || 'Failed to build owner SPL withdrawal');
@@ -302,7 +339,9 @@ export class SolanaController {
       proofBHex: string;
       proofCHex: string;
       targetTokenGuard?: string;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const ownerAddress = assertValidSolanaAddress(body?.ownerAddress, 'ownerAddress');
     const mintAddress = assertValidSolanaAddress(body?.mintAddress, 'mintAddress');
@@ -353,6 +392,7 @@ export class SolanaController {
         proofAHex: body.proofAHex,
         proofBHex: body.proofBHex,
         proofCHex: body.proofCHex,
+        cluster: body.cluster || clusterHeader,
       });
     } catch (err: any) {
       throw new BadRequestException(err?.message || 'Zero-fee Solana SPL ZK withdrawal failed');
@@ -449,7 +489,9 @@ export class SolanaController {
       maxDeviationPct?: number;
       policy?: Partial<GuardPolicy>;
       execute?: boolean;
-    }
+      cluster?: string;
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const inputToken = String(body?.inputToken || '').trim();
     const outputToken = String(body?.outputToken || '').trim();
@@ -458,7 +500,8 @@ export class SolanaController {
       throw new BadRequestException('inputToken, outputToken, and positive amountIn are required');
     }
     try {
-      const relayer = this.vault.getRelayerKeypair();
+      const cluster = this.vault.getCluster(body?.cluster || clusterHeader);
+      const relayer = this.vault.getRelayerKeypair(cluster);
       const policyPatch: Partial<GuardPolicy> = {
         ...(body.policy || {}),
         ...(typeof body.maxDeviationPct === 'number' && body.maxDeviationPct > 0
@@ -473,9 +516,9 @@ export class SolanaController {
         quotedOutputAmount: body.quotedOutputAmount,
         simulatedBadQuotePct: body.simulatedBadQuotePct,
         policy: Object.keys(policyPatch).length > 0 ? policyPatch : undefined,
-        cluster: this.vault.getCluster(),
+        cluster,
         execute: body.execute !== false,
-        connection: this.vault.getConnection(),
+        connection: this.vault.getConnection(cluster),
         signerKeypair: relayer,
       });
     } catch (err: any) {
@@ -751,7 +794,7 @@ export class SolanaController {
     @Body()
     body?: {
       targetAddress?: string;
-      cluster?: 'devnet' | 'mainnet-beta';
+      cluster?: SolanaClusterId;
       vaultIndex?: number;
       creatorAddress?: string;
       rebalanceUsd?: number;
@@ -785,11 +828,14 @@ export class SolanaController {
   @Get('treasury/:address')
   async auditTreasury(
     @Param('address') address: string,
-    @Query('cluster') cluster?: string
+    @Query('cluster') cluster?: string,
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const cleanAddr = assertValidSolanaAddress(address, 'address');
-    const resolvedCluster =
-      cluster === 'mainnet-beta' ? 'mainnet-beta' : this.vault.getCluster();
+    const resolvedCluster = normalizeSolanaCluster(
+      cluster || clusterHeader,
+      this.vault.getCluster()
+    );
     return this.guard.auditSolanaTreasury(cleanAddr, resolvedCluster);
   }
 
@@ -820,8 +866,12 @@ export class SolanaController {
   @Get('actions/fund-vault')
   @Header('X-Action-Version', '2.1.3')
   @Header('X-Blockchain-Ids', 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1')
-  async getFundVaultBlink(@Query('owner') owner?: string) {
-    const programId = this.vault.getProgramId();
+  async getFundVaultBlink(
+    @Query('owner') owner?: string,
+    @Query('cluster') cluster?: string
+  ) {
+    const resolvedCluster = this.vault.getCluster(cluster);
+    const programId = this.vault.getProgramId(resolvedCluster);
     const solPrice = await this.coingecko
       .getSimplePrices(['solana'], ['usd'])
       .then((r) => Number(r.data?.solana?.usd ?? 0))
@@ -836,7 +886,7 @@ export class SolanaController {
       type: 'action',
       icon: 'https://iwalletfi.vercel.app/favicon.ico',
       title: 'Fund iWallet Solana ZK Vault',
-      description: `Deposit Devnet SOL into a non-custodial BN254 Groth16 spend-policy Treasury PDA${
+      description: `Deposit ${resolvedCluster} SOL into a non-custodial BN254 Groth16 spend-policy Treasury PDA${
         treasuryAddr ? ` (${treasuryAddr.slice(0, 8)}...)` : ''
       }. Live SOL price via CoinGecko API: $${solPrice ? solPrice.toFixed(2) : 'N/A'}.`,
       label: 'Deposit 0.1 SOL',
@@ -844,11 +894,11 @@ export class SolanaController {
         actions: [
           {
             label: `Deposit 0.1 SOL (~$${(0.1 * solPrice).toFixed(2)})`,
-            href: `/api/solana/actions/fund-vault?owner=${encodeURIComponent(owner || '')}&amount=0.1`,
+            href: `/api/solana/actions/fund-vault?owner=${encodeURIComponent(owner || '')}&cluster=${encodeURIComponent(resolvedCluster)}&amount=0.1`,
           },
           {
             label: `Deposit 0.25 SOL (~$${(0.25 * solPrice).toFixed(2)})`,
-            href: `/api/solana/actions/fund-vault?owner=${encodeURIComponent(owner || '')}&amount=0.25`,
+            href: `/api/solana/actions/fund-vault?owner=${encodeURIComponent(owner || '')}&cluster=${encodeURIComponent(resolvedCluster)}&amount=0.25`,
           },
         ],
       },
@@ -861,10 +911,16 @@ export class SolanaController {
   async postFundVaultBlink(
     @Query('owner') owner: string,
     @Query('amount') amountStr: string,
+    @Query('cluster') cluster: string | undefined,
     @Body() body: { account: string }
   ) {
-    const programId = this.vault.getProgramId();
-    if (!programId) throw new BadRequestException('SOLANA_VAULT_PROGRAM_ID not configured');
+    const resolvedCluster = this.vault.getCluster(cluster);
+    const programId = this.vault.getProgramId(resolvedCluster);
+    if (!programId) {
+      throw new BadRequestException(
+        `SOLANA_VAULT_PROGRAM_ID is not configured for Solana ${resolvedCluster}`
+      );
+    }
     if (!owner || !body?.account) {
       throw new BadRequestException('owner query param and body.account are required');
     }
@@ -872,7 +928,7 @@ export class SolanaController {
     const payer = new PublicKey(body.account);
     const { treasuryPda } = deriveSolanaVaultPdas(programId, new PublicKey(owner));
 
-    const connection = this.vault.getConnection();
+    const connection = this.vault.getConnection(resolvedCluster);
     const { blockhash } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(
       SystemProgram.transfer({
@@ -896,16 +952,21 @@ export class SolanaController {
   @Get('ptb/policy/:authority')
   async inspectPtbPolicy(
     @Param('authority') authority: string,
-    @Query('cluster') cluster?: 'devnet' | 'mainnet-beta',
-    @Query('routerProgramId') routerProgramId?: string
+    @Query('cluster') cluster?: string,
+    @Query('routerProgramId') routerProgramId?: string,
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const cleanAuthority = assertValidSolanaAddress(authority, 'authority');
     const cleanRouter = routerProgramId
       ? assertValidSolanaAddress(routerProgramId, 'routerProgramId')
       : undefined;
+    const resolvedCluster = normalizeSolanaCluster(
+      cluster || clusterHeader,
+      getSolanaCluster()
+    );
     return this.ptb.inspectPolicy({
       authority: cleanAuthority,
-      cluster: cluster === 'mainnet-beta' ? 'mainnet-beta' : 'devnet',
+      cluster: resolvedCluster,
       routerProgramId: cleanRouter,
     });
   }
@@ -922,9 +983,10 @@ export class SolanaController {
       maxSpendCap: string | number;
       paused?: boolean;
       whitelistedPrograms?: string[];
-      cluster?: 'devnet' | 'mainnet-beta';
+      cluster?: string;
       routerProgramId?: string;
-    }
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const cleanAuthority = assertValidSolanaAddress(body?.authority, 'authority');
     if (body?.action !== 'init' && body?.action !== 'update') {
@@ -938,13 +1000,17 @@ export class SolanaController {
           assertValidSolanaAddress(p, `whitelistedPrograms[${i}]`)
         )
       : undefined;
+    const resolvedCluster = normalizeSolanaCluster(
+      body.cluster || clusterHeader,
+      getSolanaCluster()
+    );
     return this.ptb.buildPolicyTransaction({
       action: body.action,
       authority: cleanAuthority,
       maxSpendCap: body.maxSpendCap,
       paused: Boolean(body.paused),
       whitelistedPrograms: cleanWhitelist,
-      cluster: body.cluster === 'mainnet-beta' ? 'mainnet-beta' : 'devnet',
+      cluster: resolvedCluster,
       routerProgramId: body.routerProgramId
         ? assertValidSolanaAddress(body.routerProgramId, 'routerProgramId')
         : undefined,
@@ -989,25 +1055,30 @@ export class SolanaController {
     body: {
       authority: string;
       payer?: string;
-      cluster?: 'devnet' | 'mainnet-beta';
+      cluster?: string;
       routerProgramId?: string;
       preferV1?: boolean;
       cuBufferMultiplier?: number;
       priorityFeePercentile?: number;
       legs: SolanaPtbLegInput[];
       guardPolicy?: Partial<GuardPolicy>;
-    }
+    },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const cleanAuthority = assertValidSolanaAddress(body?.authority, 'authority');
     const cleanPayer = body?.payer ? assertValidSolanaAddress(body.payer, 'payer') : undefined;
     if (!Array.isArray(body?.legs) || body.legs.length === 0) {
       throw new BadRequestException('legs must be a non-empty array of Solana PTB steps');
     }
+    const resolvedCluster = normalizeSolanaCluster(
+      body.cluster || clusterHeader,
+      getSolanaCluster()
+    );
     try {
       return await this.ptb.buildAndSimulatePtb({
         authority: cleanAuthority,
         payer: cleanPayer,
-        cluster: body.cluster === 'mainnet-beta' ? 'mainnet-beta' : 'devnet',
+        cluster: resolvedCluster,
         routerProgramId: body.routerProgramId
           ? assertValidSolanaAddress(body.routerProgramId, 'routerProgramId')
           : undefined,

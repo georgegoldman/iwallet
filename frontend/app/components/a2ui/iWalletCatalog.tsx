@@ -2,6 +2,12 @@
 
 import React, { useEffect, useState } from 'react';
 import NftArtStudioCard from '../NftArtStudioCard';
+import PredictionMarketBoardCard, {
+  type PredictionMarketBoardData,
+} from '../PredictionMarketBoardCard';
+import PerpsTradeBoardCard, {
+  type PerpsTradeBoardData,
+} from '../PerpsTradeBoardCard';
 import {
   ChatChartRenderer,
   isValidChatChartSpec,
@@ -753,6 +759,30 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
         initialCockpit={cockpit}
         isMobile={ctx.isMobile}
         busyAction={ctx.busyAction}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
+  },
+
+  'iwallet:PredictionMarketBoard': (props, _children, ctx) => {
+    const board = props.board as PredictionMarketBoardData | undefined;
+    if (!board || !Array.isArray(board.markets)) return null;
+    return (
+      <PredictionMarketBoardCard
+        board={board}
+        isMobile={ctx.isMobile}
+        onDispatchAction={ctx.onDispatchAction}
+      />
+    );
+  },
+
+  'iwallet:PerpsTradeBoard': (props, _children, ctx) => {
+    const board = props.board as PerpsTradeBoardData | undefined;
+    if (!board) return null;
+    return (
+      <PerpsTradeBoardCard
+        board={board}
+        isMobile={ctx.isMobile}
         onDispatchAction={ctx.onDispatchAction}
       />
     );

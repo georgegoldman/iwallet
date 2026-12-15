@@ -1,4 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import {
+  SPL_TOKEN_2022_PROGRAM_ID,
+  SPL_TOKEN_PROGRAM_ID,
+  getCoinGeckoApiBaseUrl,
+  getCoinGeckoApiKey,
+  getCoinGeckoProApiKey,
+  getSolanaRpcUrl,
+} from '../utils/constants.js';
 
 export interface CoinGeckoCitation {
   provider: 'CoinGecko API';
@@ -274,8 +282,8 @@ const PREFERRED_COMPARABLE_CATEGORY_RE =
 
 const COINGECKO_ATTRIBUTION_URL = 'https://www.coingecko.com/en/api';
 const REQUEST_TIMEOUT_MS = 12_000;
-const SPL_TOKEN_PROGRAM_ID_STR = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-const TOKEN_2022_PROGRAM_ID_STR = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const SPL_TOKEN_PROGRAM_ID_STR = SPL_TOKEN_PROGRAM_ID.toBase58();
+const TOKEN_2022_PROGRAM_ID_STR = SPL_TOKEN_2022_PROGRAM_ID.toBase58();
 
 function toNum(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null;
@@ -495,9 +503,7 @@ export class CoinGeckoAnalystService {
       return cached.value;
     }
 
-    const rpcUrl = (
-      process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com'
-    ).trim();
+    const rpcUrl = getSolanaRpcUrl('mainnet-beta');
     const maxAttempts = 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
@@ -568,9 +574,7 @@ export class CoinGeckoAnalystService {
     }
     if (missing.length === 0) return out;
 
-    const rpcUrl = (
-      process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com'
-    ).trim();
+    const rpcUrl = getSolanaRpcUrl('mainnet-beta');
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const res = await fetch(rpcUrl, {
@@ -618,11 +622,9 @@ export class CoinGeckoAnalystService {
   }
 
   getPlanStatus() {
-    const proKey = (process.env.COINGECKO_PRO_API_KEY || '').trim();
-    const demoKey = (process.env.COINGECKO_API_KEY || '').trim();
-    const baseUrl = proKey
-      ? (process.env.COINGECKO_API_BASE_URL || 'https://pro-api.coingecko.com/api/v3').replace(/\/+$/, '')
-      : 'https://api.coingecko.com/api/v3';
+    const proKey = getCoinGeckoProApiKey();
+    const demoKey = getCoinGeckoApiKey();
+    const baseUrl = getCoinGeckoApiBaseUrl();
     return {
       plan: proKey ? ('analyst-pro' as const) : ('demo-public' as const),
       hasProKey: Boolean(proKey),
@@ -649,12 +651,10 @@ export class CoinGeckoAnalystService {
     ttlMs = 20_000,
     note?: string
   ): Promise<CoinGeckoResponse<T>> {
-    const proKey = (process.env.COINGECKO_PRO_API_KEY || '').trim();
-    const demoKey = (process.env.COINGECKO_API_KEY || '').trim();
+    const proKey = getCoinGeckoProApiKey();
+    const demoKey = getCoinGeckoApiKey();
     const plan: 'analyst-pro' | 'demo-public' = proKey ? 'analyst-pro' : 'demo-public';
-    const baseUrl = proKey
-      ? (process.env.COINGECKO_API_BASE_URL || 'https://pro-api.coingecko.com/api/v3').replace(/\/+$/, '')
-      : 'https://api.coingecko.com/api/v3';
+    const baseUrl = getCoinGeckoApiBaseUrl();
 
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) {

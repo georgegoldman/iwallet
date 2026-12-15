@@ -17,6 +17,12 @@ import {
 import { currentUser } from '../auth/user-context.js';
 import { recordVaultTransaction } from '../db.js';
 import {
+  appendSuiPlatformFeeSplit,
+  buildPlatformFeeReceipt,
+  recordPlatformFeeEvent,
+  type PlatformFeeReceipt,
+} from '../fees/platform-fee.js';
+import {
   IWALLET_PACKAGE_ID,
   appendReturnCoinToVaultAddress,
   assembleIWalletZkWithdrawalWithClientProof,
@@ -166,6 +172,7 @@ export interface SpotSwapExecutionResult {
   poolKey?: string;
   poolAddress?: string;
   balanceManagerId?: string | null;
+  platformFee?: PlatformFeeReceipt;
   pendingZkIntent?: Record<string, any>;
   raw?: unknown;
 }
@@ -970,8 +977,24 @@ export class SpotProtocolRouterService {
     withdrawnCoin: TransactionObjectArgument;
     walletAddress: string;
     slippageBps: number;
-  }): Promise<{ tx: Transaction; outputCoin: TransactionObjectArgument }> {
+    grossInputBase?: bigint;
+    inputSymbol?: string;
+    inputDecimals?: number;
+  }): Promise<{ tx: Transaction; outputCoin: TransactionObjectArgument; platformFee?: PlatformFeeReceipt }> {
     const appendVenue = this.deps.appendVenueSwapFn || appendAggregatorVenueSwapToTx;
+
+    let feeResult: ReturnType<typeof appendSuiPlatformFeeSplit> | null = null;
+    if (params.grossInputBase && params.grossInputBase > 0n) {
+      feeResult = appendSuiPlatformFeeSplit(params.tx, {
+        coin: params.withdrawnCoin,
+        grossRaw: params.grossInputBase,
+        fallbackTreasuryAddress: gasStationAddress,
+        assetSymbol: params.inputSymbol || params.route.fromAsset,
+        decimals: params.inputDecimals ?? 9,
+        service: 'spot_swap',
+        reference: `${params.route.fromAsset}_${params.route.toAsset}:${params.route.protocol}`,
+      });
+    }
 
     if (params.route.protocol === 'blended' && params.route.blendedLegs?.length) {
       const legs = [...params.route.blendedLegs];
@@ -980,13 +1003,14 @@ export class SpotProtocolRouterService {
         if (!only?.sdkPayload) {
           throw new Error('Blended split leg is missing SDK execution payload.');
         }
-        return appendVenue({
+        const singleRes = await appendVenue({
           tx: params.tx,
           inputCoin: params.withdrawnCoin,
           sdkPayload: only.sdkPayload,
           slippageBps: params.slippageBps,
           walletAddress: params.walletAddress,
         });
+        return { ...singleRes, ...(feeResult ? { platformFee: feeResult.receipt } : {}) };
       }
 
       // Order Aftermath leg(s) FIRST so Aftermath's immutable `tx` return preserves earlier
@@ -997,9 +1021,16 @@ export class SpotProtocolRouterService {
         return aAf - bAf;
       });
 
-      const splitAmounts = legs
-        .slice(0, -1)
-        .map((l) => params.tx.pure.u64(BigInt(l.inputAmountBase)));
+      const netGrossBase = feeResult ? feeResult.netRaw : params.grossInputBase;
+      const origGrossBase = params.grossInputBase;
+      const splitAmounts = legs.slice(0, -1).map((l) => {
+        const rawLeg = BigInt(l.inputAmountBase);
+        const scaledLeg =
+          feeResult && feeResult.collectedOnChain && origGrossBase && origGrossBase > 0n && netGrossBase
+            ? (rawLeg * netGrossBase) / origGrossBase
+            : rawLeg;
+        return params.tx.pure.u64(scaledLeg > 0n ? scaledLeg : 1n);
+      });
       const splitHandles = params.tx.splitCoins(params.withdrawnCoin, splitAmounts);
 
       const legInputCoins: TransactionObjectArgument[] = [];
@@ -1030,7 +1061,11 @@ export class SpotProtocolRouterService {
       if (outputCoins.length > 1) {
         currentTx.mergeCoins(outputCoins[0]!, outputCoins.slice(1));
       }
-      return { tx: currentTx, outputCoin: outputCoins[0]! };
+      return {
+        tx: currentTx,
+        outputCoin: outputCoins[0]!,
+        ...(feeResult ? { platformFee: feeResult.receipt } : {}),
+      };
     }
 
     if (!params.route.sdkPayload) {
@@ -1039,13 +1074,14 @@ export class SpotProtocolRouterService {
       );
     }
 
-    return appendVenue({
+    const built = await appendVenue({
       tx: params.tx,
       inputCoin: params.withdrawnCoin,
       sdkPayload: params.route.sdkPayload,
       slippageBps: params.slippageBps,
       walletAddress: params.walletAddress,
     });
+    return { ...built, ...(feeResult ? { platformFee: feeResult.receipt } : {}) };
   }
 
   /**
@@ -1131,6 +1167,21 @@ export class SpotProtocolRouterService {
         };
       }
 
+      const deepBookFee = recordPlatformFeeEvent(
+        buildPlatformFeeReceipt({
+          chain: 'sui',
+          environment: quoted.network,
+          service: 'spot_swap',
+          asset: quoted.fromToken.symbol,
+          decimals: quoted.fromToken.decimals,
+          grossAmount: Number(dbResult?.inputAmount ?? quoted.inputAmount),
+          treasuryAddress: gasStationAddress,
+          collectedOnChain: Boolean(dbResult?.platformFee?.collectedOnChain ?? true),
+          txDigest: dbResult?.digest ? String(dbResult.digest) : null,
+          reference: `deepbook_v3:${quoted.fromToken.symbol}_${quoted.toToken.symbol}`,
+        })
+      );
+
       return {
         status: 'CONFIRMED',
         digest: dbResult?.digest ? String(dbResult.digest) : undefined,
@@ -1148,6 +1199,7 @@ export class SpotProtocolRouterService {
         fromCoinType: quoted.fromToken.coinType,
         toCoinType: quoted.toToken.coinType,
         inputAmount: dbResult?.inputAmount ?? quoted.inputAmount,
+        platformFee: deepBookFee,
         estimatedOutput: dbResult?.estimatedOutput ?? targetRoute.estimatedOutput,
         minOutput: dbResult?.minOutput ?? targetRoute.minOutput,
         effectivePrice: dbResult?.effectivePrice ?? targetRoute.effectivePrice,
@@ -1266,6 +1318,7 @@ export class SpotProtocolRouterService {
       let lastBuildError: Error | null = null;
       let chosenRoute: SpotRouteQuote | null = null;
       let builtTx: Transaction | null = null;
+      let swapPlatformFee: PlatformFeeReceipt | undefined;
       let zkIdentityId = '';
       let zkAgentName = agent.name;
       let zkOwnerAddress = agent.owner_address || null;
@@ -1294,7 +1347,11 @@ export class SpotProtocolRouterService {
             withdrawnCoin: zkRes.withdrawnCoin,
             walletAddress: gasStationAddress,
             slippageBps: quoted.slippageBps,
+            grossInputBase: amountBaseUnits,
+            inputSymbol: quoted.fromToken.symbol,
+            inputDecimals: quoted.fromToken.decimals,
           });
+          swapPlatformFee = swapped.platformFee;
 
           const finalTx = swapped.tx;
           appendReturnCoinToVaultAddress(
@@ -1399,6 +1456,23 @@ export class SpotProtocolRouterService {
         },
       });
 
+      const finalizedSwapFee = swapPlatformFee
+        ? recordPlatformFeeEvent(swapPlatformFee, { txDigest: digest })
+        : recordPlatformFeeEvent(
+            buildPlatformFeeReceipt({
+              chain: 'sui',
+              environment: quoted.network,
+              service: 'spot_swap',
+              asset: quoted.fromToken.symbol,
+              decimals: quoted.fromToken.decimals,
+              grossAmount: quoted.inputAmount,
+              treasuryAddress: gasStationAddress,
+              collectedOnChain: false,
+              txDigest: digest,
+              reference: `${chosenRoute.protocol}:${quoted.fromToken.symbol}_${quoted.toToken.symbol}`,
+            })
+          );
+
       return {
         status: 'CONFIRMED',
         digest,
@@ -1426,6 +1500,7 @@ export class SpotProtocolRouterService {
         quotedBestProtocol: quoted.bestRoute.protocol,
         identityId: zkIdentityId,
         agentName: zkAgentName,
+        platformFee: finalizedSwapFee,
       };
     });
   }

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeChatMessagesJson, mergePreferencesJson, withUserRecordWriteLock } from './user_data.js';
+import {
+  mergeChatMessagesJson,
+  mergePreferencesJson,
+  normalizeUserChainNetworks,
+  withUserRecordWriteLock,
+} from './user_data.js';
+import {
+  normalizeUserVoicePersona,
+  normalizeUserVoiceSettings,
+} from './live-voice/voice-persona.js';
 
 describe('user_data chat persistence hardening', () => {
   it('coalesces client and server UUIDs for identical turns within 2 minutes while keeping repeated prompts hours apart', () => {
@@ -256,5 +265,57 @@ describe('user_data chat persistence hardening', () => {
       merged.map((m: any) => m.id),
       ['t1:u', 't1:a', 't2:u', 't2:a']
     );
+  });
+
+  it('deep-merges voicePersona, voiceSettings, and chainNetworks without clobbering across partial saves', () => {
+    const existing = JSON.stringify({
+      passkeyAddress: '0x123',
+      voicePersona: {
+        gender: 'masculine',
+        voiceName: 'Charon',
+        dictionStyle: 'conversational',
+        accentLocale: 'en-US',
+        customPersona: '',
+      },
+      voiceSettings: {
+        echoProtectionEnabled: true,
+        bargeInEnabled: true,
+        keepScreenAwake: true,
+      },
+      chainNetworks: {
+        sui: 'testnet',
+        solana: 'devnet',
+      },
+    });
+
+    // Partial update toggling one voice setting + switching Solana to mainnet-beta
+    const incoming = JSON.stringify({
+      voiceSettings: { echoProtectionEnabled: false },
+      chainNetworks: { solana: 'mainnet-beta' },
+    });
+
+    const merged = JSON.parse(mergePreferencesJson(existing, incoming) || '{}');
+    assert.equal(merged.passkeyAddress, '0x123');
+    assert.equal(merged.voicePersona.voiceName, 'Charon');
+    assert.deepEqual(normalizeUserVoiceSettings(merged.voiceSettings), {
+      echoProtectionEnabled: false,
+      bargeInEnabled: true,
+      keepScreenAwake: true,
+    });
+    assert.deepEqual(normalizeUserChainNetworks(merged.chainNetworks), {
+      sui: 'testnet',
+      solana: 'mainnet-beta',
+    });
+
+    // Updating diction field overrides prior dictionStyle cleanly
+    const updatedPersona = normalizeUserVoicePersona({
+      ...merged.voicePersona,
+      dictionStyle: 'articulate_executive',
+      accentLocale: 'en-GB',
+      customPersona: 'Address me as Chief',
+    });
+    assert.equal(updatedPersona.dictionStyle, 'articulate_executive');
+    assert.equal(updatedPersona.accentLocale, 'en-GB');
+    assert.equal(updatedPersona.customPersona, 'Address me as Chief');
   });
 });

@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 import { useStudioTheme } from '../providers';
 import { ShimmerBar } from './ShimmerSkeleton';
+import SolanaLogo from './SolanaLogo';
+import SuiLogo from './SuiLogo';
 
 export interface NotificationInboxItem extends SystemAlertSocketPayload {
   read?: boolean;
@@ -22,64 +25,20 @@ export interface NotificationsPopoverProps {
   onInspectInChat?: (prompt: string) => void;
   onOpenTreasury?: () => void;
   onOpenWatchersSettings?: () => void;
+  onEngageWatcherAlert?: (item: NotificationInboxItem) => void;
+  onOpenWatchersInLiveWire?: () => void;
   isMobile?: boolean;
-}
-
-const MD_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-
-function renderSafeMarkdownLine(line: string, linkColor: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  const re = new RegExp(MD_LINK_RE.source, 'g');
-  let keyIdx = 0;
-
-  while ((match = re.exec(line)) !== null) {
-    if (match.index > lastIdx) {
-      nodes.push(line.slice(lastIdx, match.index));
-    }
-    const label = match[1];
-    const href = match[2];
-    nodes.push(
-      <a
-        key={`lnk-${keyIdx++}`}
-        href={href}
-        target="_blank"
-        rel="noreferrer"
-        style={{
-          color: linkColor,
-          textDecoration: 'underline',
-          fontWeight: 600,
-        }}
-      >
-        {label}
-      </a>
-    );
-    lastIdx = match.index + match[0].length;
-  }
-
-  if (lastIdx < line.length) {
-    nodes.push(line.slice(lastIdx));
-  }
-  return nodes;
-}
-
-function humanizeRejectReason(code: string, fallbackReason: string): string {
-  const upper = String(code || '').toUpperCase();
-  if (upper.includes('MINT_AUTHORITY')) return 'Mint authority still live';
-  if (upper.includes('FREEZE_AUTHORITY')) return 'Freeze authority still active';
-  if (upper.includes('TOKEN_2022') || upper.includes('DELEGATE')) {
-    return 'Risky token extension permissions';
-  }
-  if (upper.includes('ONE_SIDED_SELL_LOCK')) return 'One-sided buys (possible sell lock)';
-  if (upper.includes('SPOOFED_RESERVE')) return 'Unusual reserve depth vs trading volume';
-  if (upper.includes('WASH_TRADING')) return 'Too few unique traders in recent activity';
-  if (upper.includes('LOW_LIQUIDITY')) return 'Thin pool liquidity';
-  if (upper.includes('LOW_VOLUME')) return 'Low 24h trading volume';
-  return fallbackReason || 'Filtered out by your safety rules';
+  rightOffsetPx?: number;
 }
 
 type InboxFilter = 'all' | 'spike_alert' | 'daily_brief' | 'treasury_alert' | 'system_notice';
+
+function formatCompactHeadline(title: string): string {
+  const cleaned = String(title || '')
+    .replace(/^iWallet\s+(?:Solana|Sui)\s+(?:Spike Alert|Breaking Headline):\s*/i, '')
+    .trim();
+  return cleaned || title;
+}
 
 export default function NotificationsPopover({
   open,
@@ -90,14 +49,15 @@ export default function NotificationsPopover({
   onMarkAllRead,
   onDismissItem,
   onClearAll,
-  onInspectInChat,
-  onOpenTreasury,
   onOpenWatchersSettings,
+  onEngageWatcherAlert,
+  onOpenWatchersInLiveWire,
   isMobile = false,
+  rightOffsetPx = 20,
 }: NotificationsPopoverProps) {
   const { theme } = useStudioTheme();
   const [filter, setFilter] = useState<InboxFilter>('all');
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [watchersAnyActive, setWatchersAnyActive] = useState<boolean>(true);
   const [watchersLoading, setWatchersLoading] = useState<boolean>(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -107,8 +67,12 @@ export default function NotificationsPopover({
     let cancelled = false;
     setWatchersLoading(true);
     void Promise.allSettled([
-      fetch(`${getBackendBaseUrl()}/api/sui/guard/watchers/status`).then((r) => (r.ok ? r.json() : null)),
-      fetch(`${getBackendBaseUrl()}/api/solana/watchers/status`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`${getBackendBaseUrl()}/api/sui/guard/watchers/status`).then((r) =>
+        r.ok ? r.json() : null
+      ),
+      fetch(`${getBackendBaseUrl()}/api/solana/watchers/status`).then((r) =>
+        r.ok ? r.json() : null
+      ),
     ])
       .then((results) => {
         if (cancelled) return;
@@ -148,24 +112,20 @@ export default function NotificationsPopover({
     [items]
   );
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  const panelBg = theme.isDark ? 'rgba(15, 16, 20, 0.98)' : 'rgba(255, 255, 255, 0.99)';
-  const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 17, 23, 0.09)';
-  const subtleBg = theme.isDark ? '#181a20' : '#f8f9fb';
-  const subtleBorder = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : '#eceef2';
-  const emeraldBg = theme.isDark ? 'rgba(16, 185, 129, 0.12)' : '#ecfdf5';
-  const emeraldText = theme.isDark ? '#6ee7b7' : '#059669';
-  const vermilionBg = theme.isDark ? 'rgba(251, 52, 1, 0.14)' : '#fff1ec';
-  const vermilionBorder = theme.isDark ? 'rgba(251, 52, 1, 0.32)' : 'rgba(251, 52, 1, 0.24)';
+  const panelBg = theme.isDark ? '#121318' : '#ffffff';
+  const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.10)' : '#e6e4dc';
+  const rowDivider = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : '#f0eee8';
+  const rowHoverBg = theme.isDark ? 'rgba(255, 255, 255, 0.045)' : '#f7f6f2';
+  const rowUnreadBg = theme.isDark ? 'rgba(251, 52, 1, 0.055)' : '#fffaf7';
   const vermilionText = theme.isDark ? '#ff8d69' : '#d42b00';
-  const linkColor = theme.isDark ? '#ff8d69' : '#c2410c';
 
   const filterPillStyle = (active: boolean): React.CSSProperties => ({
-    padding: '4px 10px',
+    padding: '3px 9px',
     borderRadius: 999,
-    fontSize: 11,
-    fontWeight: active ? 650 : 500,
+    fontSize: 10.5,
+    fontWeight: 600,
     cursor: 'pointer',
     border: active
       ? `1px solid ${theme.isDark ? 'rgba(255,255,255,0.20)' : '#0f1117'}`
@@ -181,15 +141,18 @@ export default function NotificationsPopover({
     counts.treasury_alert > 0 ||
     counts.system_notice > 0;
 
-  return (
+  const popoverNode = (
     <>
       <div
         onClick={onClose}
         aria-hidden="true"
         style={{
           position: 'fixed',
-          inset: 0,
-          zIndex: 94,
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          zIndex: 99984,
           background: isMobile ? 'rgba(0, 0, 0, 0.34)' : 'transparent',
         }}
       />
@@ -200,29 +163,28 @@ export default function NotificationsPopover({
         aria-label="Notifications"
         style={{
           position: 'fixed',
-          top: isMobile ? 58 : 64,
-          right: isMobile ? 10 : 20,
+          top: isMobile ? 58 : 62,
+          right: isMobile ? 10 : rightOffsetPx,
           left: isMobile ? 10 : 'auto',
-          width: isMobile ? 'auto' : 408,
-          maxWidth: isMobile ? '100%' : 'calc(100vw - 32px)',
-          maxHeight: isMobile ? 'calc(100vh - 76px)' : 'min(76vh, 620px)',
-          zIndex: 95,
+          width: isMobile ? 'auto' : 344,
+          maxWidth: isMobile ? '100%' : `calc(100vw - ${rightOffsetPx + 24}px)`,
+          maxHeight: isMobile ? 'calc(100dvh - 76px)' : 'min(76dvh, 580px)',
+          zIndex: 99985,
           background: panelBg,
           border: `1px solid ${cardBorder}`,
-          borderRadius: 18,
+          borderRadius: 16,
           boxShadow: theme.isDark
-            ? '0 22px 56px rgba(0, 0, 0, 0.62)'
-            : '0 20px 50px rgba(15, 17, 23, 0.12), 0 4px 14px rgba(15, 17, 23, 0.05)',
-          backdropFilter: 'blur(16px)',
+            ? '0 22px 56px rgba(0, 0, 0, 0.68)'
+            : '0 20px 50px rgba(15, 17, 23, 0.14), 0 4px 14px rgba(15, 17, 23, 0.05)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
         }}
       >
-        {/* Minimalist Header */}
+        {/* Slim Header */}
         <div
           style={{
-            padding: '13px 14px 11px 16px',
+            padding: '11px 12px 10px 14px',
             borderBottom: `1px solid ${cardBorder}`,
             display: 'flex',
             alignItems: 'center',
@@ -231,10 +193,10 @@ export default function NotificationsPopover({
             flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <span
               style={{
-                fontSize: 14,
+                fontSize: 13.5,
                 fontWeight: 700,
                 color: theme.textPrimary,
                 letterSpacing: '-0.015em',
@@ -245,12 +207,13 @@ export default function NotificationsPopover({
             {unreadCount > 0 && (
               <span
                 style={{
-                  padding: '1px 7px',
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '1px 6px',
                   borderRadius: 999,
                   background: '#fb3401',
                   color: '#ffffff',
-                  fontSize: 10,
-                  fontWeight: 700,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                 }}
               >
                 {unreadCount}
@@ -258,15 +221,15 @@ export default function NotificationsPopover({
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
             {unreadCount > 0 && (
               <button
                 type="button"
                 onClick={onMarkAllRead}
                 style={{
-                  padding: '4px 8px',
-                  borderRadius: 8,
-                  fontSize: 11,
+                  padding: '3px 7px',
+                  borderRadius: 7,
+                  fontSize: 10.5,
                   fontWeight: 600,
                   cursor: 'pointer',
                   background: 'transparent',
@@ -274,7 +237,7 @@ export default function NotificationsPopover({
                   color: theme.textSecondary,
                 }}
               >
-                Mark read
+                Read all
               </button>
             )}
             {items.length > 0 && (
@@ -282,9 +245,9 @@ export default function NotificationsPopover({
                 type="button"
                 onClick={onClearAll}
                 style={{
-                  padding: '4px 8px',
-                  borderRadius: 8,
-                  fontSize: 11,
+                  padding: '3px 7px',
+                  borderRadius: 7,
+                  fontSize: 10.5,
                   fontWeight: 550,
                   cursor: 'pointer',
                   background: 'transparent',
@@ -295,19 +258,23 @@ export default function NotificationsPopover({
                 Clear
               </button>
             )}
-            {onOpenWatchersSettings && (
+            {(onOpenWatchersInLiveWire || onOpenWatchersSettings) && (
               <button
                 type="button"
                 onClick={() => {
-                  onOpenWatchersSettings();
+                  if (onOpenWatchersInLiveWire) {
+                    onOpenWatchersInLiveWire();
+                  } else {
+                    onOpenWatchersSettings?.();
+                  }
                   onClose();
                 }}
-                aria-label="Watcher settings"
-                title="Manage watchers in Settings"
+                aria-label="Open Watchers in Live Wire"
+                title="Open Watchers in Live Wire"
                 style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 8,
+                  width: 26,
+                  height: 26,
+                  borderRadius: 7,
                   border: 'none',
                   background: 'transparent',
                   color: theme.textSecondary,
@@ -318,8 +285,8 @@ export default function NotificationsPopover({
                 }}
               >
                 <svg
-                  width="14"
-                  height="14"
+                  width="13"
+                  height="13"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -345,9 +312,9 @@ export default function NotificationsPopover({
               onClick={onClose}
               aria-label="Close notifications"
               style={{
-                width: 28,
-                height: 28,
-                borderRadius: 8,
+                width: 26,
+                height: 26,
+                borderRadius: 7,
                 border: 'none',
                 background: 'transparent',
                 color: theme.textMuted,
@@ -358,12 +325,12 @@ export default function NotificationsPopover({
               }}
             >
               <svg
-                width="14"
-                height="14"
+                width="13"
+                height="13"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2.1"
+                strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
@@ -375,12 +342,12 @@ export default function NotificationsPopover({
           </div>
         </div>
 
-        {/* Filter Pills (compact, shown only when there are items) */}
-        {hasMultipleFilters && (
+        {/* Compact Filter Bar */}
+        {items.length > 0 && hasMultipleFilters && (
           <div
             style={{
-              padding: '7px 12px',
-              borderBottom: `1px solid ${cardBorder}`,
+              padding: '6px 12px',
+              borderBottom: `1px solid ${rowDivider}`,
               display: 'flex',
               alignItems: 'center',
               gap: 4,
@@ -401,7 +368,7 @@ export default function NotificationsPopover({
                 onClick={() => setFilter('spike_alert')}
                 style={filterPillStyle(filter === 'spike_alert')}
               >
-                Price Moves ({counts.spike_alert})
+                Moves ({counts.spike_alert})
               </button>
             )}
             {counts.daily_brief > 0 && (
@@ -434,32 +401,32 @@ export default function NotificationsPopover({
           </div>
         )}
 
-        {/* Scrollable Notification Feed */}
+        {/* Slim Scannable Headline List (click any item to view full details in Live Wire) */}
         <div
+          className="luma-center-scroll"
           style={{
             flex: 1,
+            minHeight: 0,
             overflowY: 'auto',
-            padding: '10px 12px',
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
           }}
         >
           {filteredItems.length === 0 ? (
             <div
               style={{
-                padding: '32px 18px',
+                padding: '28px 18px',
                 textAlign: 'center',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                gap: 6,
+                gap: 5,
               }}
             >
-              <div style={{ fontSize: 13.5, fontWeight: 650, color: theme.textPrimary }}>
+              <div style={{ fontSize: 13, fontWeight: 650, color: theme.textPrimary }}>
                 All caught up
               </div>
-              <div style={{ fontSize: 12, color: theme.textMuted, lineHeight: 1.45, maxWidth: 260 }}>
+              <div style={{ fontSize: 11.5, color: theme.textMuted, lineHeight: 1.45, maxWidth: 240 }}>
                 Price moves, screened pool briefs, and vault updates appear here automatically.
               </div>
             </div>
@@ -469,92 +436,108 @@ export default function NotificationsPopover({
               const isSpike = item.kind === 'spike_alert';
               const isTreasury = item.kind === 'treasury_alert';
               const isVault = item.kind === 'system_notice';
-              const isExpanded = Boolean(expandedIds[item.id]);
-
-              const badgeBg =
-                isSpike || isTreasury
-                  ? vermilionBg
-                  : isVault
-                    ? theme.isDark
-                      ? 'rgba(59, 130, 246, 0.16)'
-                      : '#eff6ff'
-                    : emeraldBg;
-              const badgeColor =
-                isSpike || isTreasury
-                  ? vermilionText
-                  : isVault
-                    ? theme.isDark
-                      ? '#93c5fd'
-                      : '#1d4ed8'
-                    : emeraldText;
+              const isHovered = hoveredId === item.id;
               const itemChain: 'sui' | 'solana' =
-                item.chain || (String(item.source || '').startsWith('sui_') || isVault ? 'sui' : 'solana');
-              const badgeLabel = isSpike
-                ? `${itemChain.toUpperCase()} · PRICE MOVE`
+                item.chain ||
+                (String(item.source || '').startsWith('sui_') || isVault ? 'sui' : 'solana');
+              const kindLabel = isSpike
+                ? 'PRICE MOVE'
                 : isTreasury
-                  ? `${itemChain.toUpperCase()} · TREASURY`
+                  ? 'TREASURY'
                   : isVault
-                    ? 'SUI · VAULT'
-                    : `${itemChain.toUpperCase()} · POOL SCOUT`;
+                    ? 'VAULT'
+                    : 'POOL SCOUT';
+              const timeStr = new Date(item.createdAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              });
 
               return (
                 <div
                   key={item.id}
+                  role="button"
+                  tabIndex={0}
+                  onMouseEnter={() => setHoveredId(item.id)}
+                  onMouseLeave={() => setHoveredId(null)}
                   onClick={() => {
                     if (isUnread) onMarkRead(item.id);
+                    if (onEngageWatcherAlert) {
+                      onEngageWatcherAlert(item);
+                      onClose();
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (isUnread) onMarkRead(item.id);
+                      if (onEngageWatcherAlert) {
+                        onEngageWatcherAlert(item);
+                        onClose();
+                      }
+                    }
                   }}
                   style={{
-                    background: isUnread
-                      ? theme.isDark
-                        ? 'rgba(251, 52, 1, 0.06)'
-                        : '#fffaf8'
-                      : subtleBg,
-                    border: `1px solid ${isUnread ? vermilionBorder : subtleBorder}`,
-                    borderRadius: 13,
-                    padding: '10px 12px',
+                    cursor: 'pointer',
+                    padding: '8px 12px 8px 14px',
+                    borderBottom: `1px solid ${rowDivider}`,
+                    background: isHovered
+                      ? rowHoverBg
+                      : isUnread
+                        ? rowUnreadBg
+                        : 'transparent',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 5,
+                    gap: 3,
+                    transition: 'background 120ms ease',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {/* Micro meta line */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                       {isUnread && (
                         <span
+                          aria-hidden="true"
                           style={{
-                            width: 6,
-                            height: 6,
+                            width: 5,
+                            height: 5,
                             borderRadius: '50%',
                             background: '#fb3401',
                             flexShrink: 0,
                           }}
                         />
                       )}
+                      {itemChain === 'sui' ? (
+                        <SuiLogo size={10} variant="brand" />
+                      ) : (
+                        <SolanaLogo width={10} variant="gradient" />
+                      )}
                       <span
                         style={{
-                          padding: '2px 7px',
-                          borderRadius: 999,
-                          background: badgeBg,
-                          color: badgeColor,
-                          fontSize: 9.5,
+                          fontSize: 9.2,
                           fontWeight: 700,
+                          letterSpacing: '0.05em',
+                          color: isSpike || isTreasury ? vermilionText : theme.textMuted,
                           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                          letterSpacing: '0.04em',
                         }}
                       >
-                        {badgeLabel}
+                        {kindLabel}
                       </span>
+                      <span style={{ fontSize: 9.5, color: theme.textMuted }}>·</span>
                       <span
                         style={{
-                          fontSize: 10.5,
+                          fontSize: 9.5,
                           color: theme.textMuted,
                           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                         }}
                       >
-                        {new Date(item.createdAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {timeStr}
                       </span>
                     </div>
 
@@ -564,11 +547,11 @@ export default function NotificationsPopover({
                         e.stopPropagation();
                         onDismissItem(item.id);
                       }}
-                      aria-label="Remove notification"
+                      aria-label="Dismiss notification"
                       style={{
-                        width: 22,
-                        height: 22,
-                        borderRadius: 6,
+                        width: 18,
+                        height: 18,
+                        borderRadius: 5,
                         border: 'none',
                         background: 'transparent',
                         color: theme.textMuted,
@@ -576,188 +559,50 @@ export default function NotificationsPopover({
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
+                        fontSize: 12,
+                        lineHeight: 1,
+                        opacity: isHovered ? 0.9 : 0.45,
+                        flexShrink: 0,
                       }}
                     >
                       ×
                     </button>
                   </div>
 
-                  <div style={{ fontSize: 12.6, fontWeight: 650, color: theme.textPrimary, lineHeight: 1.35 }}>
-                    {item.title}
-                  </div>
-                  <div style={{ fontSize: 11.6, color: theme.textSecondary, lineHeight: 1.45 }}>
-                    {item.summary}
-                  </div>
-
-                  {isExpanded && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
-                      {item.body && (
-                        <div
-                          style={{
-                            padding: '8px 10px',
-                            borderRadius: 10,
-                            background: theme.isDark ? 'rgba(0,0,0,0.34)' : '#ffffff',
-                            border: `1px solid ${cardBorder}`,
-                            fontSize: 11.2,
-                            color: theme.textPrimary,
-                            lineHeight: 1.5,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 4,
-                          }}
-                        >
-                          {item.body
-                            .split('\n')
-                            .map((l) => l.trim())
-                            .filter(Boolean)
-                            .map((line, i) => (
-                              <div key={i}>{renderSafeMarkdownLine(line, linkColor)}</div>
-                            ))}
-                        </div>
-                      )}
-
-                      {Array.isArray(item.rejectedReasons) && item.rejectedReasons.length > 0 && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <div
-                            style={{
-                              fontSize: 10,
-                              fontWeight: 650,
-                              letterSpacing: '0.05em',
-                              textTransform: 'uppercase',
-                              color: theme.textMuted,
-                            }}
-                          >
-                            Filtered out ({item.rejectedCount ?? item.rejectedReasons.length})
-                          </div>
-                          {item.rejectedReasons.map((r, idx) => (
-                            <div
-                              key={`${r.poolUrl}-${r.code}-${idx}`}
-                              style={{
-                                background: theme.isDark ? 'rgba(255,255,255,0.03)' : '#ffffff',
-                                border: `1px solid ${subtleBorder}`,
-                                borderRadius: 9,
-                                padding: '6px 9px',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: 8,
-                              }}
-                            >
-                              <div style={{ minWidth: 0 }}>
-                                <a
-                                  href={r.poolUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  style={{
-                                    fontSize: 11.2,
-                                    color: theme.textMuted,
-                                    fontWeight: 600,
-                                    textDecoration: 'line-through',
-                                  }}
-                                >
-                                  {r.name}
-                                </a>
-                                <div style={{ fontSize: 10.5, color: theme.textSecondary }}>
-                                  {humanizeRejectReason(r.code, r.reason)}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                  {/* Single-line main headline + subtle chevron */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: 12.2,
+                        fontWeight: isUnread ? 650 : 520,
+                        color: theme.textPrimary,
+                        lineHeight: 1.32,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        minWidth: 0,
+                      }}
+                    >
+                      {formatCompactHeadline(item.title)}
                     </div>
-                  )}
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
-                    {item.body && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isUnread) onMarkRead(item.id);
-                          setExpandedIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
-                        }}
-                        style={{
-                          padding: '3px 9px',
-                          borderRadius: 999,
-                          fontSize: 11,
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          background: theme.isDark ? 'rgba(255,255,255,0.06)' : '#ffffff',
-                          border: `1px solid ${cardBorder}`,
-                          color: theme.textPrimary,
-                        }}
-                      >
-                        {isExpanded ? 'Hide' : 'Details'}
-                      </button>
-                    )}
-                    {isTreasury && onOpenTreasury && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isUnread) onMarkRead(item.id);
-                          onOpenTreasury();
-                          onClose();
-                        }}
-                        style={{
-                          padding: '3px 9px',
-                          borderRadius: 999,
-                          fontSize: 11,
-                          fontWeight: 650,
-                          cursor: 'pointer',
-                          background: '#0f1117',
-                          border: '1px solid #0f1117',
-                          color: '#ffffff',
-                        }}
-                      >
-                        Review Proposal
-                      </button>
-                    )}
-                    {isSpike && item.symbol && onInspectInChat && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isUnread) onMarkRead(item.id);
-                          onInspectInChat(
-                            itemChain === 'sui'
-                              ? `Why did ${item.symbol} move on Sui? Include sector moves, DEX order flow, and new Sui pool activity.`
-                              : `Why did ${item.symbol} move on Solana? Include AI coin insights, category moves, and new pool activity.`
-                          );
-                          onClose();
-                        }}
-                        style={{
-                          padding: '3px 9px',
-                          borderRadius: 999,
-                          fontSize: 11,
-                          fontWeight: 650,
-                          cursor: 'pointer',
-                          background: '#fb3401',
-                          border: '1px solid #fb3401',
-                          color: '#ffffff',
-                        }}
-                      >
-                        Why did it move?
-                      </button>
-                    )}
-                    {item.primaryUrl && (
-                      <a
-                        href={item.primaryUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        style={{
-                          fontSize: 11,
-                          fontWeight: 600,
-                          color: linkColor,
-                          textDecoration: 'underline',
-                        }}
-                      >
-                        Source ↗
-                      </a>
-                    )}
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        fontSize: 12,
+                        color: isHovered ? vermilionText : theme.textMuted,
+                        flexShrink: 0,
+                        transition: 'color 120ms ease',
+                      }}
+                    >
+                      ›
+                    </span>
                   </div>
                 </div>
               );
@@ -765,12 +610,12 @@ export default function NotificationsPopover({
           )}
         </div>
 
-        {/* Quiet 1-Line Minimalist Footer */}
+        {/* Quiet 1-Line Footer */}
         <div
           style={{
-            padding: '9px 14px',
+            padding: '8px 13px',
             borderTop: `1px solid ${cardBorder}`,
-            fontSize: 11,
+            fontSize: 10.8,
             color: theme.textMuted,
             display: 'flex',
             justifyContent: 'space-between',
@@ -780,42 +625,48 @@ export default function NotificationsPopover({
           }}
         >
           {watchersLoading ? (
-            <ShimmerBar width={132} height={11} radius={999} />
+            <ShimmerBar width={118} height={10} radius={999} />
           ) : (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <span
                 style={{
-                  width: 6,
-                  height: 6,
+                  width: 5.5,
+                  height: 5.5,
                   borderRadius: '50%',
-                  background: watchersAnyActive ? '#10b981' : theme.textMuted,
+                  background: watchersAnyActive ? '#fb3401' : theme.textMuted,
                 }}
               />
-              <span>{watchersAnyActive ? 'Watching in background' : 'Watchers paused'}</span>
+              <span>{watchersAnyActive ? 'Watching 24/7' : 'Watchers paused'}</span>
             </span>
           )}
-          {onOpenWatchersSettings && (
+          {(onOpenWatchersInLiveWire || onOpenWatchersSettings) && (
             <button
               type="button"
               onClick={() => {
-                onOpenWatchersSettings();
+                if (onOpenWatchersInLiveWire) {
+                  onOpenWatchersInLiveWire();
+                } else {
+                  onOpenWatchersSettings?.();
+                }
                 onClose();
               }}
               style={{
                 border: 'none',
                 background: 'transparent',
                 padding: 0,
-                fontSize: 11,
+                fontSize: 10.8,
                 fontWeight: 600,
                 color: theme.textSecondary,
                 cursor: 'pointer',
               }}
             >
-              Manage in Settings →
+              {onOpenWatchersInLiveWire ? 'Watchers →' : 'Manage →'}
             </button>
           )}
         </div>
       </div>
     </>
   );
+
+  return createPortal(popoverNode, document.body);
 }

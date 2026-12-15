@@ -2,12 +2,18 @@
 
 import React, { useEffect, useState } from 'react';
 import DocLandingView from './doc/DocLandingView';
+import ThemeBootScreen from './components/ThemeBootScreen';
 import TransactStudioClientLoader from './components/TransactStudioClientLoader';
 import { getStoredGoogleSession } from './lib/googleAuth';
 
 export default function RootPage() {
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>(
-    'checking'
+    () => {
+      if (typeof window === 'undefined') return 'checking';
+      const hasHashToken = window.location.hash.includes('id_token=');
+      const stored = getStoredGoogleSession();
+      return stored || hasHashToken ? 'authenticated' : 'unauthenticated';
+    }
   );
 
   useEffect(() => {
@@ -31,6 +37,10 @@ export default function RootPage() {
       window.removeEventListener('storage', syncAuth);
     };
   }, []);
+
+  if (authState === 'checking') {
+    return <ThemeBootScreen variant="studio" />;
+  }
 
   // Authenticated users render the Studio directly at `/`
   if (authState === 'authenticated') {

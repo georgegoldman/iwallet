@@ -48,6 +48,7 @@ import {
   verifySignedZkBundleToken,
   verifySignedZkIntentToken,
 } from './zk-intent.js';
+import { LAUNCHPAD_PACKAGE_ID_ENV } from '../utils/constants.js';
 import {
   prepareOrExecuteAtomicPtbBundle,
   type AtomicPtbDeps,
@@ -61,12 +62,10 @@ export interface ClientProofSubmission {
   publicInputsBytesHex: string;
 }
 
-const DEFAULT_MEMCOIN_PACKAGE_ID = '0xda37b7d5ea23bc412c0035c0a794b1edce7ba7f3ff3cbdabe83f162a0172e160';
-
 async function resolveLaunchpadPackageId(objectId?: string | null): Promise<string> {
   const activePkg =
-    (process.env.LAUNCHPAD_PACKAGE_ID || '').trim() ||
-    (await getProtocolObjectId('launchpad_package_id', DEFAULT_MEMCOIN_PACKAGE_ID));
+    LAUNCHPAD_PACKAGE_ID_ENV ||
+    (await getProtocolObjectId('launchpad_package_id', ''));
   return objectId ? resolveMemcoinPackageForObject(objectId, activePkg) : activePkg;
 }
 

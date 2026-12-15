@@ -11,9 +11,11 @@ import {
   type DeviceSolanaOwner,
 } from './solanaZkClient';
 
-const BACKEND_URL = (
-  process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001'
-).replace(/\/+$/, '');
+import {
+  BACKEND_URL,
+  getSolanaUsdcMintClient,
+  type SolanaClusterId,
+} from '../utils/constants';
 
 export interface SolanaSplPolicyClient {
   exists: boolean;
@@ -45,6 +47,11 @@ export interface SolanaVaultTokenClient {
 
 export interface SolanaVaultStateClient {
   exists: boolean;
+  cluster?: SolanaClusterId;
+  programConfigured?: boolean;
+  programId?: string | null;
+  missingEnvKey?: string | null;
+  rpcWarning?: string;
   vaultPda: string;
   treasuryPda: string;
   tokens?: SolanaVaultTokenClient[];
@@ -70,6 +77,7 @@ export interface UseSolanaVaultRailParams {
   userKey: string;
   userKeys: ReadonlyArray<string | null | undefined>;
   passkeyPublicKey?: string | null;
+  cluster?: 'devnet' | 'testnet' | 'mainnet-beta';
   enabled?: boolean;
 }
 
@@ -82,6 +90,7 @@ export function useSolanaVaultRail({
   userKey,
   userKeys,
   passkeyPublicKey = null,
+  cluster = 'devnet',
   enabled = true,
 }: UseSolanaVaultRailParams) {
   const [deviceOwner, setDeviceOwner] = useState<DeviceSolanaOwner | null>(null);
@@ -100,24 +109,31 @@ export function useSolanaVaultRail({
     .filter(Boolean)
     .join('|');
 
-  const fetchVault = useCallback(async (ownerAddress: string): Promise<SolanaVaultStateClient | null> => {
-    if (!ownerAddress) return null;
-    setLoading(true);
-    try {
-      const res = await fetch(`${BACKEND_URL}/api/solana/vault/${encodeURIComponent(ownerAddress)}`);
-      if (!res.ok) return null;
-      const json = (await res.json()) as SolanaVaultStateClient;
-      setVaultData(json);
-      return json;
-    } catch {
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchVault = useCallback(
+    async (ownerAddress: string): Promise<SolanaVaultStateClient | null> => {
+      if (!ownerAddress) return null;
+      setLoading(true);
+      try {
+        const res = await fetch(
+          `${BACKEND_URL}/api/solana/vault/${encodeURIComponent(ownerAddress)}?cluster=${encodeURIComponent(cluster)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return null;
+        const json = (await res.json()) as SolanaVaultStateClient;
+        setVaultData(json);
+        return json;
+      } catch {
+        return null;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [cluster]
+  );
 
   const silentAutoProvision = useCallback(
     async (owner: DeviceSolanaOwner) => {
+      if (cluster !== 'devnet') return;
       setProvisioning(true);
       try {
         const localId = await getOrCreateLocalSolanaZkIdentity(owner.ownerAddress);
@@ -131,6 +147,7 @@ export function useSolanaVaultRail({
             dailyCapSol: 0.1,
             initialDepositSol: 0.05,
             sponsored: true,
+            cluster,
           }),
         });
         if (!buildRes.ok) return;
@@ -140,7 +157,7 @@ export function useSolanaVaultRail({
         const relayRes = await fetch(`${BACKEND_URL}/api/solana/vault/relay-sponsored`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ transactionBase64: signedTxBase64 }),
+          body: JSON.stringify({ transactionBase64: signedTxBase64, cluster }),
         });
         if (relayRes.ok) {
           await fetchVault(owner.ownerAddress);
@@ -151,13 +168,17 @@ export function useSolanaVaultRail({
         setProvisioning(false);
       }
     },
-    [fetchVault]
+    [cluster, fetchVault]
   );
 
   useEffect(() => {
     if (!enabled || !userKey) return;
     const owner = getOrCreateDeviceSolanaOwner(userKey);
     setDeviceOwner(owner);
+    // Clear previous cluster's snapshot immediately so switching Devnet/Testnet/Mainnet never shows stale balances
+    setVaultData(null);
+    setError(null);
+    setSuccess(null);
 
     // Bind owner address so Chat & Voice ("What is my Solana balance?") resolve automatically
     const cleanKeys = userKeysKey ? userKeysKey.split('|') : [userKey];
@@ -171,18 +192,25 @@ export function useSolanaVaultRail({
     }).catch(() => {});
 
     void fetchVault(owner.ownerAddress).then((data) => {
-      if (data && !data.exists && autoProvisionedRef.current !== owner.ownerAddress) {
-        autoProvisionedRef.current = owner.ownerAddress;
+      const provKey = `${cluster}:${owner.ownerAddress}`;
+      if (
+        cluster === 'devnet' &&
+        data &&
+        data.programConfigured !== false &&
+        !data.exists &&
+        autoProvisionedRef.current !== provKey
+      ) {
+        autoProvisionedRef.current = provKey;
         void silentAutoProvision(owner);
       }
     });
-  }, [enabled, userKey, userKeysKey, fetchVault, silentAutoProvision]);
+  }, [enabled, userKey, userKeysKey, cluster, fetchVault, silentAutoProvision]);
 
   const refreshSolVault = useCallback(async () => {
     if (!deviceOwner) return;
     setError(null);
     const data = await fetchVault(deviceOwner.ownerAddress);
-    if (data && !data.exists) {
+    if (data && data.programConfigured !== false && !data.exists) {
       await silentAutoProvision(deviceOwner);
     }
   }, [deviceOwner, fetchVault, silentAutoProvision]);
@@ -226,6 +254,7 @@ export function useSolanaVaultRail({
             dailyCapSol: nextDaily,
             paused: nextPaused,
             sponsored: true,
+            cluster,
           }),
         });
         const built = await buildRes.json();
@@ -237,7 +266,7 @@ export function useSolanaVaultRail({
         const relayRes = await fetch(`${BACKEND_URL}/api/solana/vault/relay-sponsored`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ transactionBase64: signedTxBase64 }),
+          body: JSON.stringify({ transactionBase64: signedTxBase64, cluster }),
         });
         const relayJson = await relayRes.json();
         if (!relayRes.ok) {
@@ -246,12 +275,14 @@ export function useSolanaVaultRail({
 
         await fetchVault(deviceOwner.ownerAddress);
         setLastTxUrl(relayJson?.explorerUrl || null);
+        const clusterLabel =
+          cluster === 'mainnet-beta' ? 'Mainnet' : cluster === 'testnet' ? 'Testnet' : 'Devnet';
         setSuccess(
           params.paused !== undefined && params.dailyCapSol === undefined && params.maxTxSol === undefined
             ? nextPaused
               ? 'Solana vault paused on-chain (0 gas).'
               : 'Solana vault resumed on-chain (0 gas).'
-            : `Updated SOL limits (daily ${nextDaily.toFixed(2)} SOL, per-tx ${nextMaxTx.toFixed(2)} SOL) on Solana Devnet (0 gas).`
+            : `Updated SOL limits (daily ${nextDaily.toFixed(2)} SOL, per-tx ${nextMaxTx.toFixed(2)} SOL) on Solana ${clusterLabel} (0 gas).`
         );
       } catch (err: any) {
         setError(err?.message || 'Could not update SOL spending limit.');
@@ -259,7 +290,7 @@ export function useSolanaVaultRail({
         setUpdatingPolicy(false);
       }
     },
-    [deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
+    [cluster, deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
   );
 
   const executeZkWithdraw = useCallback(
@@ -301,6 +332,7 @@ export function useSolanaVaultRail({
             proofAHex: proof.proofAHex,
             proofBHex: proof.proofBHex,
             proofCHex: proof.proofCHex,
+            cluster,
           }),
         });
         const json = await res.json();
@@ -316,7 +348,7 @@ export function useSolanaVaultRail({
         setSendingZk(false);
       }
     },
-    [deviceOwner, vaultData, silentAutoProvision, fetchVault]
+    [cluster, deviceOwner, vaultData, silentAutoProvision, fetchVault]
   );
 
   const updateSplPolicy = useCallback(
@@ -361,6 +393,7 @@ export function useSolanaVaultRail({
             dailyCapUi: nextDaily,
             paused: nextPaused,
             sponsored: true,
+            cluster,
           }),
         });
         const built = await buildRes.json();
@@ -372,7 +405,7 @@ export function useSolanaVaultRail({
         const relayRes = await fetch(`${BACKEND_URL}/api/solana/vault/relay-sponsored`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ transactionBase64: signedTxBase64 }),
+          body: JSON.stringify({ transactionBase64: signedTxBase64, cluster }),
         });
         const relayJson = await relayRes.json();
         if (!relayRes.ok) {
@@ -381,8 +414,10 @@ export function useSolanaVaultRail({
 
         await fetchVault(deviceOwner.ownerAddress);
         setLastTxUrl(relayJson?.explorerUrl || null);
+        const clusterLabel =
+          cluster === 'mainnet-beta' ? 'Mainnet' : cluster === 'testnet' ? 'Testnet' : 'Devnet';
         setSuccess(
-          `Updated ${params.symbol} SPL limits (daily ${nextDaily.toFixed(2)} ${params.symbol}, per-tx ${nextMaxTx.toFixed(2)} ${params.symbol}) on Solana Devnet (0 gas).`
+          `Updated ${params.symbol} SPL limits (daily ${nextDaily.toFixed(2)} ${params.symbol}, per-tx ${nextMaxTx.toFixed(2)} ${params.symbol}) on Solana ${clusterLabel} (0 gas).`
         );
       } catch (err: any) {
         setError(err?.message || `Could not update ${params.symbol} spending limit.`);
@@ -390,7 +425,7 @@ export function useSolanaVaultRail({
         setUpdatingPolicy(false);
       }
     },
-    [deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
+    [cluster, deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
   );
 
   const executeZkWithdrawSpl = useCallback(
@@ -453,6 +488,7 @@ export function useSolanaVaultRail({
             proofAHex: proof.proofAHex,
             proofBHex: proof.proofBHex,
             proofCHex: proof.proofCHex,
+            cluster,
           }),
         });
         const json = await res.json();
@@ -470,7 +506,7 @@ export function useSolanaVaultRail({
         setSendingZk(false);
       }
     },
-    [deviceOwner, vaultData, silentAutoProvision, fetchVault]
+    [cluster, deviceOwner, vaultData, silentAutoProvision, fetchVault]
   );
 
   const fallbackBalanceSol = Number(vaultData?.vault?.treasuryBalanceSol ?? 0);
@@ -489,7 +525,7 @@ export function useSolanaVaultRail({
             isNative: true,
           },
           {
-            mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
+            mint: getSolanaUsdcMintClient(cluster),
             symbol: 'USDC',
             name: 'USD Coin (SPL)',
             decimals: 6,
@@ -504,6 +540,10 @@ export function useSolanaVaultRail({
     ownerAddress: deviceOwner?.ownerAddress || null,
     vaultData,
     exists: Boolean(vaultData?.exists),
+    programConfigured: vaultData?.programConfigured !== false,
+    programId: vaultData?.programId || null,
+    missingEnvKey: vaultData?.missingEnvKey || null,
+    rpcWarning: vaultData?.rpcWarning || null,
     treasuryPda: vaultData?.treasuryPda || null,
     tokens,
     balanceSol: fallbackBalanceSol,

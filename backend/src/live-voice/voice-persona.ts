@@ -49,6 +49,25 @@ export interface UserVoicePersona {
   customPersona: string;
 }
 
+export interface UserVoiceSettings {
+  echoProtectionEnabled: boolean;
+  bargeInEnabled: boolean;
+  keepScreenAwake: boolean;
+}
+
+export function normalizeUserVoiceSettings(
+  raw?: Partial<Record<string, any>> | null
+): UserVoiceSettings {
+  return {
+    echoProtectionEnabled:
+      typeof raw?.echoProtectionEnabled === 'boolean' ? raw.echoProtectionEnabled : true,
+    bargeInEnabled:
+      typeof raw?.bargeInEnabled === 'boolean' ? raw.bargeInEnabled : true,
+    keepScreenAwake:
+      typeof raw?.keepScreenAwake === 'boolean' ? raw.keepScreenAwake : true,
+  };
+}
+
 export const GEMINI_VOICE_CATALOG: readonly GeminiVoiceOption[] = [
   { id: 'Aoede', gender: 'feminine', label: 'Aoede', tagline: 'Warm & Expressive' },
   { id: 'Kore', gender: 'feminine', label: 'Kore', tagline: 'Poised & Articulate' },

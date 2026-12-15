@@ -1,3 +1,4 @@
+import { type SuiNetworkId } from '../utils/constants.js';
 import { Injectable } from '@nestjs/common';
 import { SuiJsonRpcClient, getJsonRpcFullnodeUrl } from '@mysten/sui/jsonRpc';
 import {
@@ -350,7 +351,7 @@ export interface SuiPoolScoutReport {
 export interface SuiTreasuryAuditReport {
   ok: true;
   chain: 'sui';
-  network: 'mainnet' | 'testnet';
+  network: SuiNetworkId;
   address: string;
   totalValueUsd: number;
   suiBalance: number;
@@ -1074,7 +1075,7 @@ export class SuiGuardService {
    */
   async auditSuiTreasury(
     address: string,
-    network: 'mainnet' | 'testnet' = 'mainnet'
+    network: SuiNetworkId = 'mainnet'
   ): Promise<SuiTreasuryAuditReport> {
     const cleanAddr = String(address || '').trim();
     const rpc = network === 'testnet' ? this.testnetRpc : this.mainnetRpc;

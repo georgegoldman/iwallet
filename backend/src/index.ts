@@ -106,12 +106,16 @@ export {
     GasStationService,
 };
 
-const DEFAULT_MEMCOIN_PACKAGE_ID = '0xda37b7d5ea23bc412c0035c0a794b1edce7ba7f3ff3cbdabe83f162a0172e160';
+import {
+  CETUS_GLOBAL_CONFIG_ID_ENV,
+  CETUS_POOLS_ID_ENV,
+  LAUNCHPAD_PACKAGE_ID_ENV,
+} from './utils/constants.js';
 
-// Pulled dynamically from env or Supabase protocol_objects table (with fallback default)
+// Pulled dynamically from .env (via utils/constants.ts) or Supabase protocol_objects table
 export const LAUNCHPAD_PACKAGE_ID =
-    (process.env.LAUNCHPAD_PACKAGE_ID || '').trim() ||
-    (await getProtocolObjectId('launchpad_package_id', DEFAULT_MEMCOIN_PACKAGE_ID));
+    LAUNCHPAD_PACKAGE_ID_ENV ||
+    (await getProtocolObjectId('launchpad_package_id', ''));
 
 export async function resolveMemcoinPackageForObject(
     objectId?: string | null,
@@ -130,14 +134,12 @@ export async function resolveMemcoinPackageForObject(
     }
     return fallbackPackageId;
 }
-export const CETUS_GLOBAL_CONFIG_ID = await getProtocolObjectId(
-    'cetus_global_config_id',
-    '0x9774e359588ead122af1c7e7f64e14ade261cfeecdb5d0eb4a5b3b4c8ab8bd3e'
-);
-export const CETUS_POOLS_ID = await getProtocolObjectId(
-    'cetus_pools_id',
-    '0x50eb61dd5928cec5ea04711a2e9b72e5237e79e9fbcd2ce3d5469dc8708e0ee2'
-);
+export const CETUS_GLOBAL_CONFIG_ID =
+    CETUS_GLOBAL_CONFIG_ID_ENV ||
+    (await getProtocolObjectId('cetus_global_config_id', ''));
+export const CETUS_POOLS_ID =
+    CETUS_POOLS_ID_ENV ||
+    (await getProtocolObjectId('cetus_pools_id', ''));
 
 // Re-export the Sui gRPC Client & Gas Station signer from gas-station.service.ts
 export const client = gasStationClient;

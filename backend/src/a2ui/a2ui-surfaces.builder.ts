@@ -1202,3 +1202,81 @@ export function buildAutopilotCockpitA2UISurface(
     },
   };
 }
+
+/**
+ * Deterministic inline A2UI v1.0 Intelligent Prediction Market Board (`iwallet:PredictionMarketBoard`).
+ * Displays quantitatively graded on-chain markets (Polymarket + Sui native) with 6-factor scores,
+ * risk/chances breakdown, Half-Kelly sizing, live search/sort, and multi-chain bet routing.
+ */
+export function buildPredictionMarketBoardA2UISurface(
+  board: Record<string, any>
+): A2UISurfaceEnvelope {
+  const surfaceId = `a2ui-predict-board-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'prediction-board',
+      component: 'iwallet:PredictionMarketBoard',
+      props: {
+        board,
+      },
+    },
+  ];
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title: String(board.title || 'Intelligent On-Chain Prediction Markets'),
+    subtitle: String(
+      board.subtitle || 'Quantitatively graded on liquidity, momentum, asymmetry, urgency & risk'
+    ),
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'prediction-board',
+    components,
+    dataModel: {
+      search: String(board.search || ''),
+      category: String(board.category || 'all'),
+      sortBy: String(board.sortBy || 'grade'),
+    },
+  };
+}
+
+/**
+ * Deterministic inline A2UI v1.0 Multi-Chain Perps Desk (`iwallet:PerpsTradeBoard`).
+ * Displays live Sui (Bluefin/Aftermath) & Solana (Drift/Jupiter) perpetual markets with real-time
+ * mark prices, funding rates, trader grades, and an inline RiskGuard liquidation calculator.
+ */
+export function buildPerpsTradeBoardA2UISurface(
+  board: Record<string, any>
+): A2UISurfaceEnvelope {
+  const surfaceId = `a2ui-perps-board-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'perps-board',
+      component: 'iwallet:PerpsTradeBoard',
+      props: {
+        board,
+      },
+    },
+  ];
+
+  return {
+    version: A2UI_PROTOCOL_VERSION,
+    kind: 'a2ui_surface',
+    surfaceId,
+    catalogId: A2UI_CATALOG_ID,
+    title: String(board.title || 'Live Multi-Chain Perps & Funding'),
+    subtitle: String(
+      board.subtitle || 'Live mark prices, 8h/APR funding carry & deterministic RiskGuard protection'
+    ),
+    presentation: 'inline',
+    deterministic: true,
+    rootId: 'perps-board',
+    components,
+    dataModel: {
+      chain: String(board.chain || 'all'),
+    },
+  };
+}

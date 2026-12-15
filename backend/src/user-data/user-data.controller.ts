@@ -32,13 +32,34 @@ import {
 } from './message-timestamps.js';
 import {
   getUserAgentVoiceIdentity,
+  getUserChainNetworksFromDb,
   getUserRecordByAddressOrEmail,
   isAgentCallNameAvailable,
   isSupabaseChatMessagesWriteEnabled,
+  normalizeUserChainNetworks,
   saveUserAgentVoiceIdentity,
+  saveUserChainNetworksToDb,
   saveUserRecordToDb,
   verifyUserSuinsOnChain,
 } from '../user_data.js';
+import {
+  normalizeUserVoicePersona,
+  normalizeUserVoiceSettings,
+} from '../live-voice/voice-persona.js';
+import {
+  SUI_NETWORK,
+  getAllSolanaEnvironmentConfigs,
+  getAllSuiEnvironmentConfigs,
+  getSolanaCluster,
+  getSolanaEnvironmentConfig,
+  getSolanaExplorerClusterQuery,
+  getSolanaRpcUrl,
+  getSuiEnvironmentConfig,
+  getSuiExplorerBaseUrl,
+  getSuiRpcUrl,
+  type SolanaClusterId,
+  type SuiNetworkId,
+} from '../utils/constants.js';
 import { isSupabaseChatDagEnabled } from '../chat-dag/chat-dag.controller.js';
 import { PLATFORM_SUINS_PARENT_DOMAIN, isVerifiedPasskeyBinding } from '../iwallet_zk.js';
 import { listOnChainPlatformUsers } from '../suins_match.js';
@@ -137,6 +158,8 @@ export class UserDataController implements OnModuleInit {
   }
 
   @Get('user-records')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async getUserRecords(@Query() _query: Record<string, string | undefined>) {
     // Always the authenticated caller's own records (query params are ignored)
     const user = requireUser();
@@ -214,6 +237,7 @@ export class UserDataController implements OnModuleInit {
       vaultId: record?.iwallet_identity_id || user.agentId,
     });
 
+    const parsedPreferences = parseJson(record?.preferences_json, {}) as Record<string, any>;
     return {
       ok: true,
       userAddress: lookupAddr,
@@ -226,8 +250,143 @@ export class UserDataController implements OnModuleInit {
       recentTransfers: await getRecentAssetTransfers(10, lookupAddr),
       messages,
       latestReceipt: parseJson(record?.latest_receipt_json, null),
-      preferences: parseJson(record?.preferences_json, {}),
+      preferences: parsedPreferences,
+      voicePersona: normalizeUserVoicePersona(parsedPreferences?.voicePersona || null),
+      voiceSettings: normalizeUserVoiceSettings(parsedPreferences?.voiceSettings || null),
+      chainNetworks: normalizeUserChainNetworks(parsedPreferences?.chainNetworks || null),
     };
+  }
+
+  @Get('chain-networks')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
+  async getChainNetworks() {
+    const user = requireUser();
+    const rawNetworks = await getUserChainNetworksFromDb(
+      user.address,
+      user.gmail,
+      user.agentId
+    );
+    const suiEnvs = getAllSuiEnvironmentConfigs();
+    const solanaEnvs = getAllSolanaEnvironmentConfigs();
+    const chainNetworks = {
+      sui: suiEnvs[rawNetworks.sui]?.configured ? rawNetworks.sui : SUI_NETWORK,
+      solana: solanaEnvs[rawNetworks.solana]?.configured ? rawNetworks.solana : getSolanaCluster(),
+    };
+    return {
+      ok: true,
+      chainNetworks,
+      serverDefaults: {
+        sui: SUI_NETWORK,
+        solana: getSolanaCluster(),
+      },
+      deployments: {
+        sui: suiEnvs,
+        solana: solanaEnvs,
+      },
+      endpoints: {
+        sui: {
+          devnet: { rpcUrl: getSuiRpcUrl('devnet'), explorerUrl: getSuiExplorerBaseUrl('devnet') },
+          testnet: { rpcUrl: getSuiRpcUrl('testnet'), explorerUrl: getSuiExplorerBaseUrl('testnet') },
+          mainnet: { rpcUrl: getSuiRpcUrl('mainnet'), explorerUrl: getSuiExplorerBaseUrl('mainnet') },
+        },
+        solana: {
+          devnet: {
+            rpcUrl: getSolanaRpcUrl('devnet'),
+            explorerUrl: `https://explorer.solana.com${getSolanaExplorerClusterQuery('devnet')}`,
+          },
+          testnet: {
+            rpcUrl: getSolanaRpcUrl('testnet'),
+            explorerUrl: `https://explorer.solana.com${getSolanaExplorerClusterQuery('testnet')}`,
+          },
+          'mainnet-beta': {
+            rpcUrl: getSolanaRpcUrl('mainnet-beta'),
+            explorerUrl: 'https://explorer.solana.com',
+          },
+        },
+      },
+    };
+  }
+
+  @Post('chain-networks')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
+  async saveChainNetworks(
+    @Body() body: { sui?: SuiNetworkId; solana?: SolanaClusterId }
+  ) {
+    try {
+      const user = requireUser();
+      if (body?.sui) {
+        const targetSui = getSuiEnvironmentConfig(body.sui);
+        if (!targetSui.configured) {
+          const label =
+            body.sui === 'mainnet' ? 'Mainnet' : body.sui === 'devnet' ? 'Devnet' : 'Testnet';
+          return {
+            ok: false,
+            unavailable: true,
+            error: `Sui ${label} is not available yet. Stay tuned — we'll notify you as soon as Sui ${label} launches.`,
+          };
+        }
+      }
+      if (body?.solana) {
+        const targetSol = getSolanaEnvironmentConfig(body.solana);
+        if (!targetSol.configured) {
+          const label =
+            body.solana === 'mainnet-beta'
+              ? 'Mainnet'
+              : body.solana === 'testnet'
+                ? 'Testnet'
+                : 'Devnet';
+          return {
+            ok: false,
+            unavailable: true,
+            error: `Solana ${label} is not available yet. Stay tuned — we'll notify you as soon as Solana ${label} launches.`,
+          };
+        }
+      }
+      const chainNetworks = await saveUserChainNetworksToDb(
+        user.address,
+        user.gmail,
+        body || {},
+        user.agentId
+      );
+      const activeSuiEnv = getSuiEnvironmentConfig(chainNetworks.sui);
+      const activeSolanaEnv = getSolanaEnvironmentConfig(chainNetworks.solana);
+      return {
+        ok: true,
+        chainNetworks,
+        deployments: {
+          sui: getAllSuiEnvironmentConfigs(),
+          solana: getAllSolanaEnvironmentConfigs(),
+        },
+        activeEndpoints: {
+          sui: {
+            network: chainNetworks.sui,
+            rpcUrl: activeSuiEnv.rpcUrl,
+            explorerUrl: activeSuiEnv.explorerBaseUrl,
+            packageId: activeSuiEnv.iwalletPackageId,
+            configured: activeSuiEnv.configured,
+            missingEnvKeys: activeSuiEnv.missingEnvKeys,
+          },
+          solana: {
+            cluster: chainNetworks.solana,
+            rpcUrl: activeSolanaEnv.rpcUrl,
+            explorerUrl: activeSolanaEnv.explorerBaseUrl,
+            vaultProgramId: activeSolanaEnv.vaultProgramId,
+            ptbRouterProgramId: activeSolanaEnv.ptbRouterProgramId,
+            configured: activeSolanaEnv.configured,
+            missingEnvKeys: activeSolanaEnv.missingEnvKeys,
+          },
+        },
+      };
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new HttpException(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400
+      );
+    }
   }
 
   @Post('user-records')

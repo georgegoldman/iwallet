@@ -57,6 +57,8 @@ publish.json
 .aider*
 .aider.chat.history.md
 .aider.tags.cache.v4/
+*.drawio.bkp
+.$*.bkp
 
 # =========================
 # 6. BACKEND, FRONTEND & BUILD ARTIFACTS

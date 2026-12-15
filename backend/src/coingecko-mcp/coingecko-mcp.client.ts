@@ -2,10 +2,24 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  COINGECKO_MCP_DOCS_URL,
+  DEFAULT_COINGECKO_PRO_MCP_URL,
+  DEFAULT_COINGECKO_PUBLIC_MCP_URL,
+  getCoinGeckoApiKey,
+  getCoinGeckoMcpBearerToken,
+  getCoinGeckoMcpEnabled,
+  getCoinGeckoMcpHeadersRaw,
+  getCoinGeckoMcpMode,
+  getCoinGeckoMcpUrl,
+  getCoinGeckoProApiKey,
+} from '../utils/constants.js';
 
-export const DEFAULT_COINGECKO_PUBLIC_MCP_URL = 'https://mcp.api.coingecko.com/mcp';
-export const DEFAULT_COINGECKO_PRO_MCP_URL = 'https://mcp.pro-api.coingecko.com/mcp';
-export const COINGECKO_MCP_DOCS_URL = 'https://docs.coingecko.com/ai-integration/mcp-server';
+export {
+  DEFAULT_COINGECKO_PUBLIC_MCP_URL,
+  DEFAULT_COINGECKO_PRO_MCP_URL,
+  COINGECKO_MCP_DOCS_URL,
+};
 
 export type CoinGeckoMcpMode = 'remote' | 'local';
 
@@ -54,25 +68,9 @@ export interface CoinGeckoMcpClientOptions {
   }>;
 }
 
-function isEnabledFromEnv(): boolean {
-  const raw = (process.env.COINGECKO_MCP_ENABLED || 'true').trim().toLowerCase();
-  return raw !== 'false' && raw !== '0' && raw !== 'off';
-}
-
-function resolveModeFromEnv(): CoinGeckoMcpMode {
-  const raw = (process.env.COINGECKO_MCP_MODE || 'remote').trim().toLowerCase();
-  return raw === 'local' ? 'local' : 'remote';
-}
-
-function resolveRemoteUrlFromEnv(bearerToken: string): string {
-  const explicit = (process.env.COINGECKO_MCP_URL || '').trim();
-  if (explicit) return explicit;
-  return bearerToken ? DEFAULT_COINGECKO_PRO_MCP_URL : DEFAULT_COINGECKO_PUBLIC_MCP_URL;
-}
-
 function parseRemoteHeadersFromEnv(bearerToken: string): Record<string, string> {
   const headers: Record<string, string> = {};
-  const extraRaw = (process.env.COINGECKO_MCP_HEADERS || '').trim();
+  const extraRaw = getCoinGeckoMcpHeadersRaw();
   if (extraRaw) {
     try {
       const parsed = JSON.parse(extraRaw);
@@ -141,12 +139,12 @@ export class CoinGeckoMcpClientService {
   private lastError: string | null = null;
 
   constructor(opts: CoinGeckoMcpClientOptions = {}) {
-    this.enabled = opts.enabled ?? isEnabledFromEnv();
-    this.mode = opts.mode ?? resolveModeFromEnv();
-    this.bearerToken = (opts.bearerToken ?? process.env.COINGECKO_MCP_BEARER_TOKEN ?? '').trim();
-    this.proApiKey = (opts.proApiKey ?? process.env.COINGECKO_PRO_API_KEY ?? '').trim();
-    this.demoApiKey = (opts.demoApiKey ?? process.env.COINGECKO_API_KEY ?? '').trim();
-    this.remoteUrl = (opts.url ?? resolveRemoteUrlFromEnv(this.bearerToken)).trim();
+    this.enabled = opts.enabled ?? getCoinGeckoMcpEnabled();
+    this.mode = opts.mode ?? getCoinGeckoMcpMode();
+    this.bearerToken = (opts.bearerToken ?? getCoinGeckoMcpBearerToken()).trim();
+    this.proApiKey = (opts.proApiKey ?? getCoinGeckoProApiKey()).trim();
+    this.demoApiKey = (opts.demoApiKey ?? getCoinGeckoApiKey()).trim();
+    this.remoteUrl = (opts.url ?? getCoinGeckoMcpUrl(this.bearerToken)).trim();
     this.timeoutMs = Math.max(5_000, Number(opts.timeoutMs ?? 25_000));
     this.connectOverride = opts.connectOverride;
     this.activeEndpoint =

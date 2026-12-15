@@ -1,6 +1,11 @@
 'use client';
 
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  isEmptyDraftConversation,
+  type ChatConversationMeta,
+} from '../lib/chatConversations';
 import {
   shortDigest,
   splitTextWithHighlights,
@@ -18,8 +23,12 @@ export interface ChatSearchOverlayProps {
   isOpen: boolean;
   isMobile: boolean;
   sidebarOpen?: boolean;
+  hideCollapsedTrigger?: boolean;
   themeMode?: StudioThemeMode;
   agentDisplayName: string;
+  conversations?: ChatConversationMeta[];
+  activeConversationId?: string;
+  onSelectConversation?: (conversationId: string) => void;
   query: string;
   filter: ChatSearchFilter;
   results: ChatSearchResult[];
@@ -102,8 +111,9 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
           <mark
             key={i}
             style={{
-              background: 'rgba(251, 52, 1, 0.34)',
-              color: '#fff1ec',
+              background: 'rgba(251, 52, 1, 0.20)',
+              color: 'inherit',
+              fontWeight: 650,
               borderRadius: 4,
               padding: '0 2px',
             }}
@@ -124,8 +134,12 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
       isOpen,
       isMobile,
       sidebarOpen = false,
+      hideCollapsedTrigger = false,
       themeMode = 'light',
       agentDisplayName,
+      conversations = [],
+      activeConversationId,
+      onSelectConversation,
       query,
       filter,
       results,
@@ -184,9 +198,9 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
       }
     }, [isOpen]);
 
-    // Click outside shrinks an empty search bar cleanly back into its compact pill
+    // Click outside shrinks an empty inline search bar (disabled in portaled palette mode where backdrop closes cleanly)
     useEffect(() => {
-      if (!isOpen) return;
+      if (!isOpen || hideCollapsedTrigger) return;
       const onPointerDown = (e: MouseEvent | TouchEvent) => {
         const target = e.target as Node | null;
         if (rootRef.current && target && !rootRef.current.contains(target)) {
@@ -203,7 +217,20 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
         document.removeEventListener('mousedown', onPointerDown);
         document.removeEventListener('touchstart', onPointerDown);
       };
-    }, [isOpen, query, filter, onClose]);
+    }, [isOpen, hideCollapsedTrigger, query, filter, onClose]);
+
+    const matchingConversations = useMemo(() => {
+      const nonEmpty = conversations.filter((c) => !isEmptyDraftConversation(c));
+      const q = query.trim().toLowerCase();
+      if (!q) return nonEmpty.slice(0, 5);
+      return nonEmpty
+        .filter(
+          (c) =>
+            c.title.toLowerCase().includes(q) ||
+            c.lastMessagePreview.toLowerCase().includes(q)
+        )
+        .slice(0, 5);
+    }, [conversations, query]);
 
     useEffect(() => {
       return () => {
@@ -222,10 +249,10 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
 
     const hasQueryOrFilter = Boolean(query.trim()) || filter !== 'all';
     const showResultsList = isOpen && trayOpen && hasQueryOrFilter;
-    // Keep the stretched search pill clean and unobstructed on open: only unfold the flush
-    // panel when the user types, selects a filter, views an archive window, or clicks the filter icon.
+    // In Command Palette mode (`hideCollapsedTrigger`), always show the unified Chats + Results drawer cleanly
     const showDrawer =
-      isOpen && (showResultsList || filtersOpen || viewingHistoricalWindow);
+      isOpen &&
+      (hideCollapsedTrigger || showResultsList || filtersOpen || viewingHistoricalWindow);
     const cleanAgentLabel = (agentDisplayName || 'iWallet AI').replace(/^@+/, '').toUpperCase();
 
     const allChips: Array<{ id: ChatSearchFilter; label: string; count: number; alwaysShow?: boolean }> =
@@ -239,22 +266,29 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
       ];
     const chips = allChips.filter((c) => c.alwaysShow || c.count > 0 || filter === c.id);
 
-    const collapsedWidth = isMobile ? '36px' : '74px';
-    const expandedWidth = isMobile
-      ? 'calc(100vw - 92px)'
-      : sidebarOpen
-        ? 'clamp(240px, calc(100vw - 480px), 440px)'
-        : 'clamp(260px, calc(100vw - 380px), 440px)';
+    if (hideCollapsedTrigger && !isOpen) {
+      return null;
+    }
 
-    return (
+    const collapsedWidth = isMobile ? '36px' : '74px';
+    const expandedWidth = hideCollapsedTrigger
+      ? '100%'
+      : isMobile
+        ? 'calc(100vw - 88px)'
+        : sidebarOpen
+          ? 'clamp(220px, calc(100vw - 740px), 400px)'
+          : 'clamp(260px, calc(100vw - 560px), 420px)';
+
+    const searchShell = (
       <div
         ref={rootRef}
         className="luma-chat-search"
         role="search"
-        aria-label="Search chat room"
+        aria-label="Search chats and transactions"
         style={{
           position: 'relative',
-          zIndex: 42,
+          width: hideCollapsedTrigger ? '100%' : undefined,
+          zIndex: hideCollapsedTrigger ? 99986 : 42,
           display: 'flex',
           alignItems: 'center',
           flexShrink: 0,
@@ -764,7 +798,90 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             visibility: showDrawer ? 'visible' : 'hidden',
           }}
         >
-          {/* Quiet Monochrome Category Filter Strip */}
+            {/* Unified Matching Conversations List (Command Palette Mode) */}
+            {hideCollapsedTrigger && onSelectConversation && matchingConversations.length > 0 && (
+              <div
+                style={{
+                  borderBottom: `1px solid ${theme.dividerLine}`,
+                  padding: '6px 6px 6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 650,
+                    letterSpacing: '0.06em',
+                    textTransform: 'uppercase',
+                    color: theme.textMuted,
+                    padding: '3px 8px 4px',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  }}
+                >
+                  {query.trim() ? `Matching Chats (${matchingConversations.length})` : 'Recent Chats'}
+                </div>
+                {matchingConversations.map((conv) => {
+                  const isCurrent = conv.id === activeConversationId;
+                  return (
+                    <button
+                      key={conv.id}
+                      type="button"
+                      className="iw-search-result-row"
+                      onClick={() => onSelectConversation(conv.id)}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '7px 10px',
+                        borderRadius: 9,
+                        border: 'none',
+                        background: isCurrent ? theme.sidebarActiveBg : 'transparent',
+                        color: theme.textPrimary,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: isCurrent ? 650 : 550,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {query.trim() ? (
+                            <HighlightedText text={conv.title} query={query} />
+                          ) : (
+                            conv.title
+                          )}
+                        </div>
+                      </div>
+                      {isCurrent && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            color: '#fb3401',
+                            fontWeight: 650,
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                            flexShrink: 0,
+                          }}
+                        >
+                          ACTIVE
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Quiet Monochrome Category Filter Strip */}
           <div
             className="luma-chat-search-chips"
             style={{
@@ -1191,6 +1308,43 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
         </div>
       </div>
     );
+
+    if (hideCollapsedTrigger) {
+      if (typeof document === 'undefined') return null;
+      return createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search chats and transactions"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          style={{
+            position: 'fixed',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            width: '100vw',
+            height: '100dvh',
+            zIndex: 99985,
+            background: theme.isDark ? 'rgba(6, 7, 10, 0.56)' : 'rgba(15, 23, 42, 0.22)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+            padding: isMobile ? '64px 12px 16px' : '82px 24px 24px',
+            boxSizing: 'border-box',
+          }}
+        >
+          <div style={{ width: '100%', maxWidth: 540 }}>{searchShell}</div>
+        </div>,
+        document.body
+      );
+    }
+
+    return searchShell;
   }
 );
 

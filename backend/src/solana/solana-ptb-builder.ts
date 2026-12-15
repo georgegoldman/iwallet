@@ -12,7 +12,6 @@ import {
   type SimulatedTransactionResponse,
 } from '@solana/web3.js';
 import {
-  DEFAULT_SOLANA_PTB_ROUTER_PROGRAM_ID,
   SOLANA_PTB_MAX_STEPS,
   SPL_MEMO_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
@@ -20,6 +19,7 @@ import {
   derivePtbPolicyPda,
   encodeExecutePtbInstructionData,
   extractCustomErrorCodeFromTxErr,
+  requireSolanaPtbRouterProgramId,
   type EncodedPtbStep,
   type PipeConfig,
 } from './solana-ptb-codec.js';
@@ -433,9 +433,7 @@ export class SolanaPtbBuilder {
     routerProgramId?: PublicKey | string;
   }) {
     this.authority = toPubkey(params.authority);
-    this.routerProgramId = toPubkey(
-      params.routerProgramId ?? DEFAULT_SOLANA_PTB_ROUTER_PROGRAM_ID
-    );
+    this.routerProgramId = requireSolanaPtbRouterProgramId(params.routerProgramId);
     const [policyPda] = derivePtbPolicyPda(this.authority, this.routerProgramId);
     this.policyPda = policyPda;
   }

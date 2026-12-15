@@ -22,6 +22,9 @@ import {
   encodeExecutePtbInstructionData,
   encodeInitPolicyInstructionData,
   encodeUpdatePolicyInstructionData,
+  getSolanaPtbRouterProgramId,
+  parseOptionalSolanaPublicKey,
+  requireSolanaPtbRouterProgramId,
 } from './solana-ptb-codec.js';
 import {
   MAX_SOLANA_V0_TX_BYTES,
@@ -35,6 +38,13 @@ import {
   type SolanaPtbRpcLike,
 } from './solana-ptb-builder.js';
 import { SolanaPtbService } from './solana-ptb.service.js';
+import {
+  getAllSolanaEnvironmentConfigs,
+  getAllSuiEnvironmentConfigs,
+  getSolanaEnvironmentConfig,
+  getSolanaVaultProgramId,
+  getSuiEnvironmentConfig,
+} from '../utils/constants.js';
 import { autoSynthesizeVisualizationsFromSteps } from '../visualization/auto-visualizer.service.js';
 
 const TEST_BLOCKHASH = '11111111111111111111111111111111';
@@ -509,8 +519,10 @@ test('SolanaPtbService enforces CoinGecko Price Guard on swap legs and auto-visu
     },
   };
 
+  const testRouterId = Keypair.generate().publicKey.toBase58();
   const built = await ptbService.buildAndSimulatePtb({
     authority: authority.toBase58(),
+    routerProgramId: testRouterId,
     connectionOverride: mockRpc,
     legs: [
       { kind: 'sol_transfer', to: recipient.toBase58(), amountSol: 0.05 },
@@ -541,12 +553,14 @@ test('SolanaPtbService enforces CoinGecko Price Guard on swap legs and auto-visu
 
 test('Solana PTB spend-cap / policy adjustments strictly require Passkey approval before committing', async () => {
   const authorityKp = Keypair.generate();
+  const testRouterId = Keypair.generate().publicKey.toBase58();
   const ptbService = new SolanaPtbService({} as any, {} as any);
 
   // 1. buildPolicyTransaction MUST NOT execute — must return Passkey approval gate + single-use HMAC ticket
   const prepared = await ptbService.buildPolicyTransaction({
     action: 'init',
     authority: authorityKp.publicKey.toBase58(),
+    routerProgramId: testRouterId,
     maxSpendCap: '2000000',
     cluster: 'devnet',
     sponsored: false,
@@ -562,6 +576,7 @@ test('Solana PTB spend-cap / policy adjustments strictly require Passkey approva
   const sponsoredInitIx = buildInitPolicyInstruction({
     authority: authorityKp.publicKey,
     payer: sponsorPk,
+    routerProgramId: testRouterId,
     maxSpendCap: 2_000_000n,
     whitelistedPrograms: [SPL_TOKEN_PROGRAM_ID],
   });
@@ -632,4 +647,149 @@ test('Solana PTB spend-cap / policy adjustments strictly require Passkey approva
     },
     /PASSKEY_TICKET_EXPIRED/
   );
+});
+
+test('Centralized utils/constants Solana PTB router ID parser strips quotes and never throws on invalid env', () => {
+  const custom = Keypair.generate().publicKey.toBase58();
+  const savedKeys = [
+    'SOLANA_CLUSTER',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID_DEVNET',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID_TESTNET',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID_MAINNET',
+  ] as const;
+  const prev = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+  try {
+    process.env.SOLANA_CLUSTER = 'devnet';
+    delete process.env.SOLANA_PTB_ROUTER_PROGRAM_ID_DEVNET;
+    delete process.env.SOLANA_PTB_ROUTER_PROGRAM_ID_TESTNET;
+    delete process.env.SOLANA_PTB_ROUTER_PROGRAM_ID_MAINNET;
+
+    assert.equal(parseOptionalSolanaPublicKey(custom)?.toBase58(), custom);
+    assert.equal(parseOptionalSolanaPublicKey(`"${custom}"`)?.toBase58(), custom);
+    assert.equal(parseOptionalSolanaPublicKey(`' ${custom} '`)?.toBase58(), custom);
+    assert.equal(parseOptionalSolanaPublicKey('not-a-valid-base58-0OIl-id!'), null);
+    assert.equal(parseOptionalSolanaPublicKey(''), null);
+    assert.equal(parseOptionalSolanaPublicKey(undefined), null);
+
+    // Malformed env value safely resolves to null (never crashes module load), and require throws cleanly on demand
+    process.env.SOLANA_PTB_ROUTER_PROGRAM_ID = '"not-a-valid-base58-0OIl-id!"';
+    assert.equal(getSolanaPtbRouterProgramId(), null);
+    assert.throws(() => requireSolanaPtbRouterProgramId(), /SOLANA_PTB_ROUTER_PROGRAM_ID_DEVNET/);
+
+    // Quoted valid env value resolves cleanly
+    process.env.SOLANA_PTB_ROUTER_PROGRAM_ID = `"${custom}"`;
+    assert.equal(getSolanaPtbRouterProgramId()?.toBase58(), custom);
+    assert.equal(requireSolanaPtbRouterProgramId().toBase58(), custom);
+  } finally {
+    for (const k of savedKeys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+  }
+});
+
+test('Per-environment Package IDs and Program IDs stay strictly isolated across Devnet, Testnet, and Mainnet', () => {
+  const solVaultDev = Keypair.generate().publicKey.toBase58();
+  const solVaultMain = Keypair.generate().publicKey.toBase58();
+  const solPtbDev = Keypair.generate().publicKey.toBase58();
+  const solPtbTest = Keypair.generate().publicKey.toBase58();
+  const suiPkgTest = '0x' + '11'.repeat(32);
+  const suiPkgMain = '0x' + '22'.repeat(32);
+  const suiSealPkgMain = '0x' + '33'.repeat(32);
+  const suiSealObjMain = '0x' + '44'.repeat(32);
+
+  const savedKeys = [
+    'SOLANA_CLUSTER',
+    'SOLANA_VAULT_PROGRAM_ID',
+    'SOLANA_VAULT_PROGRAM_ID_DEVNET',
+    'SOLANA_VAULT_PROGRAM_ID_TESTNET',
+    'SOLANA_VAULT_PROGRAM_ID_MAINNET',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID_DEVNET',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID_TESTNET',
+    'SOLANA_PTB_ROUTER_PROGRAM_ID_MAINNET',
+    'SUI_NETWORK',
+    'IWALLET_PACKAGE_ID',
+    'IWALLET_PACKAGE_ID_DEVNET',
+    'IWALLET_PACKAGE_ID_TESTNET',
+    'IWALLET_PACKAGE_ID_MAINNET',
+    'IWALLET_STRUCT_PACKAGE_ID',
+    'IWALLET_STRUCT_PACKAGE_ID_DEVNET',
+    'IWALLET_STRUCT_PACKAGE_ID_TESTNET',
+    'IWALLET_STRUCT_PACKAGE_ID_MAINNET',
+    'SEAL_POLICY_PACKAGE_ID',
+    'SEAL_POLICY_OBJECT_ID',
+    'SEAL_POLICY_PACKAGE_ID_MAINNET',
+    'SEAL_POLICY_OBJECT_ID_MAINNET',
+  ] as const;
+  const prev = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+
+  try {
+    for (const k of savedKeys) delete process.env[k];
+
+    // Solana default cluster = devnet using legacy unscoped IDs -> must NOT leak onto testnet or mainnet-beta!
+    process.env.SOLANA_CLUSTER = 'devnet';
+    process.env.SOLANA_VAULT_PROGRAM_ID = solVaultDev;
+    process.env.SOLANA_PTB_ROUTER_PROGRAM_ID = solPtbDev;
+
+    assert.equal(getSolanaVaultProgramId('devnet')?.toBase58(), solVaultDev);
+    assert.equal(getSolanaVaultProgramId('testnet'), null);
+    assert.equal(getSolanaVaultProgramId('mainnet-beta'), null);
+    assert.equal(getSolanaPtbRouterProgramId(null, 'devnet')?.toBase58(), solPtbDev);
+    assert.equal(getSolanaPtbRouterProgramId(null, 'testnet'), null);
+    assert.equal(getSolanaPtbRouterProgramId(null, 'mainnet-beta'), null);
+    assert.throws(
+      () => requireSolanaPtbRouterProgramId(null, 'mainnet-beta'),
+      /SOLANA_PTB_ROUTER_PROGRAM_ID_MAINNET/
+    );
+
+    // Explicit per-cluster IDs resolve cleanly without cross-contaminating other clusters
+    process.env.SOLANA_VAULT_PROGRAM_ID_MAINNET = solVaultMain;
+    process.env.SOLANA_PTB_ROUTER_PROGRAM_ID_TESTNET = solPtbTest;
+    const solAll = getAllSolanaEnvironmentConfigs();
+    assert.equal(solAll.devnet.vaultProgramId, solVaultDev);
+    assert.equal(solAll.devnet.ptbRouterProgramId, solPtbDev);
+    assert.equal(solAll.devnet.configured, true);
+    assert.equal(solAll.testnet.vaultProgramId, null);
+    assert.equal(solAll.testnet.ptbRouterProgramId, solPtbTest);
+    assert.equal(solAll.testnet.vaultConfigured, false);
+    assert.equal(solAll.testnet.ptbRouterConfigured, true);
+    assert.equal(solAll['mainnet-beta'].vaultProgramId, solVaultMain);
+    assert.equal(solAll['mainnet-beta'].ptbRouterProgramId, null);
+    assert.equal(solAll['mainnet-beta'].vaultConfigured, true);
+    assert.equal(solAll['mainnet-beta'].ptbRouterConfigured, false);
+    assert.notEqual(
+      getSolanaEnvironmentConfig('devnet').usdcMint,
+      getSolanaEnvironmentConfig('mainnet-beta').usdcMint
+    );
+
+    // Sui default network = testnet using legacy unscoped ID -> must NOT leak onto devnet or mainnet!
+    process.env.SUI_NETWORK = 'testnet';
+    process.env.IWALLET_PACKAGE_ID = suiPkgTest;
+    assert.equal(getSuiEnvironmentConfig('testnet').iwalletPackageId, suiPkgTest);
+    assert.equal(getSuiEnvironmentConfig('testnet').configured, true);
+    assert.equal(getSuiEnvironmentConfig('devnet').iwalletPackageId, null);
+    assert.equal(getSuiEnvironmentConfig('devnet').configured, false);
+    assert.equal(getSuiEnvironmentConfig('mainnet').iwalletPackageId, null);
+    assert.equal(getSuiEnvironmentConfig('mainnet').configured, false);
+
+    // Adding Mainnet Sui package + Seal IDs configures mainnet cleanly while keeping devnet unconfigured
+    process.env.IWALLET_PACKAGE_ID_MAINNET = suiPkgMain;
+    process.env.SEAL_POLICY_PACKAGE_ID_MAINNET = suiSealPkgMain;
+    process.env.SEAL_POLICY_OBJECT_ID_MAINNET = suiSealObjMain;
+    const suiAll = getAllSuiEnvironmentConfigs();
+    assert.equal(suiAll.testnet.iwalletPackageId, suiPkgTest);
+    assert.equal(suiAll.testnet.sealConfigured, false);
+    assert.equal(suiAll.mainnet.iwalletPackageId, suiPkgMain);
+    assert.equal(suiAll.mainnet.iwalletStructPackageId, suiPkgMain);
+    assert.equal(suiAll.mainnet.sealConfigured, true);
+    assert.equal(suiAll.devnet.configured, false);
+    assert.notEqual(suiAll.testnet.usdcCoinType, suiAll.mainnet.usdcCoinType);
+  } finally {
+    for (const k of savedKeys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+  }
 });

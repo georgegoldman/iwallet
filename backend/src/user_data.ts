@@ -236,6 +236,28 @@ export function mergePreferencesJson(
       ...incomingObj.voicePersona,
     };
   }
+  if (
+    existingObj.voiceSettings &&
+    typeof existingObj.voiceSettings === 'object' &&
+    incomingObj.voiceSettings &&
+    typeof incomingObj.voiceSettings === 'object'
+  ) {
+    merged.voiceSettings = {
+      ...existingObj.voiceSettings,
+      ...incomingObj.voiceSettings,
+    };
+  }
+  if (
+    existingObj.chainNetworks &&
+    typeof existingObj.chainNetworks === 'object' &&
+    incomingObj.chainNetworks &&
+    typeof incomingObj.chainNetworks === 'object'
+  ) {
+    merged.chainNetworks = {
+      ...existingObj.chainNetworks,
+      ...incomingObj.chainNetworks,
+    };
+  }
   const mergedConvPrefs = mergeChatConversationPreferences(existingObj, incomingObj);
   if (mergedConvPrefs.chatConversations !== undefined) {
     merged.chatConversations = mergedConvPrefs.chatConversations;
@@ -1842,87 +1864,223 @@ export function matchAgentWakeCall(
 
 import {
   normalizeUserVoicePersona,
+  normalizeUserVoiceSettings,
   type UserVoicePersona,
+  type UserVoiceSettings,
 } from './live-voice/voice-persona.js';
+import {
+  SUI_NETWORK,
+  getSolanaCluster,
+  normalizeSolanaCluster,
+  normalizeSuiNetwork,
+  type SolanaClusterId,
+  type SuiNetworkId,
+} from './utils/constants.js';
+
+export interface UserChainNetworks {
+  sui: SuiNetworkId;
+  solana: SolanaClusterId;
+}
+
+export function normalizeUserChainNetworks(
+  raw?: Partial<Record<string, any>> | null
+): UserChainNetworks {
+  return {
+    sui: normalizeSuiNetwork(raw?.sui, SUI_NETWORK),
+    solana: normalizeSolanaCluster(raw?.solana, getSolanaCluster()),
+  };
+}
+
+async function resolveUserRecordForPrefs(
+  userAddress?: string | null,
+  gmail?: string | null,
+  agentId?: string | null
+): Promise<UserRecord | null> {
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const agId = agentId?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  return (
+    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
+    (agId && agId !== addr ? await getUserRecordByAddressOrEmail(agId).catch(() => null) : null) ||
+    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null)
+  );
+}
+
+function parsePrefsObject(raw?: string | null): Record<string, any> {
+  if (!raw) return {};
+  try {
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === 'object' ? (obj as Record<string, any>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function getUserVoiceProfileFromDb(
+  userAddress?: string | null,
+  gmail?: string | null,
+  agentId?: string | null
+): Promise<{ persona: UserVoicePersona; voiceSettings: UserVoiceSettings }> {
+  const rec = await resolveUserRecordForPrefs(userAddress, gmail, agentId);
+  const parsedPrefs = parsePrefsObject(rec?.preferences_json);
+  return {
+    persona: normalizeUserVoicePersona(parsedPrefs.voicePersona || null),
+    voiceSettings: normalizeUserVoiceSettings(parsedPrefs.voiceSettings || null),
+  };
+}
 
 export async function getUserVoicePersonaFromDb(
   userAddress?: string | null,
-  gmail?: string | null
+  gmail?: string | null,
+  agentId?: string | null
 ): Promise<UserVoicePersona> {
-  const addr = userAddress?.trim().toLowerCase() || '';
-  const mail = gmail?.trim().toLowerCase() || '';
-  const rec =
-    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
-    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
-
-  let parsedPrefs: Record<string, any> = {};
-  if (rec?.preferences_json) {
-    try {
-      const obj = JSON.parse(rec.preferences_json);
-      if (obj && typeof obj === 'object') parsedPrefs = obj;
-    } catch {
-      // ignore malformed JSON
-    }
-  }
-
-  return normalizeUserVoicePersona(parsedPrefs.voicePersona || null);
+  const { persona } = await getUserVoiceProfileFromDb(userAddress, gmail, agentId);
+  return persona;
 }
 
-export async function saveUserVoicePersonaToDb(
+export async function saveUserVoiceProfileToDb(
   userAddress?: string | null,
   gmail?: string | null,
-  update?: Partial<Record<string, any>> | null
-): Promise<UserVoicePersona> {
+  update?: Partial<Record<string, any>> | null,
+  agentId?: string | null
+): Promise<{ persona: UserVoicePersona; voiceSettings: UserVoiceSettings }> {
   const addr = userAddress?.trim().toLowerCase() || '';
+  const agId = agentId?.trim().toLowerCase() || '';
   const mail = gmail?.trim().toLowerCase() || '';
-  const rec =
-    (addr ? await getUserRecordByAddressOrEmail(addr).catch(() => null) : null) ||
-    (mail ? await getUserRecordByAddressOrEmail(mail).catch(() => null) : null);
-
-  let existingPrefs: Record<string, any> = {};
-  if (rec?.preferences_json) {
-    try {
-      const obj = JSON.parse(rec.preferences_json);
-      if (obj && typeof obj === 'object') existingPrefs = obj;
-    } catch {
-      // ignore
-    }
-  }
+  const rec = await resolveUserRecordForPrefs(addr, mail, agId);
+  const existingPrefs = parsePrefsObject(rec?.preferences_json);
 
   const prevVoice =
     existingPrefs.voicePersona && typeof existingPrefs.voicePersona === 'object'
       ? existingPrefs.voicePersona
       : {};
+  const prevVoiceSettings =
+    existingPrefs.voiceSettings && typeof existingPrefs.voiceSettings === 'object'
+      ? existingPrefs.voiceSettings
+      : {};
 
-  // If user specifies gender ('masculine' / 'feminine') without explicit voiceName, clear old voiceName
-  // when gender switches so normalizeUserVoicePersona selects the matching timbre cleanly
-  const mergedCandidate: Record<string, any> = {
-    ...prevVoice,
-    ...(update || {}),
-  };
-  if (
-    update &&
-    update.gender &&
-    !update.voiceName &&
-    String(update.gender).toLowerCase() !== String(prevVoice.gender || '').toLowerCase()
-  ) {
-    delete mergedCandidate.voiceName;
+  const incomingObj = update && typeof update === 'object' ? update : {};
+  const hasPersonaFields =
+    'voiceName' in incomingObj ||
+    'gender' in incomingObj ||
+    'dictionStyle' in incomingObj ||
+    'diction' in incomingObj ||
+    'accentLocale' in incomingObj ||
+    'customPersona' in incomingObj;
+
+  let nextPersona: UserVoicePersona;
+  if (hasPersonaFields) {
+    // Normalize `diction` -> `dictionStyle` so incoming `diction` overrides any prior `dictionStyle`!
+    const normalizedPatch: Record<string, any> = { ...incomingObj };
+    if (incomingObj.diction !== undefined && incomingObj.dictionStyle === undefined) {
+      normalizedPatch.dictionStyle = incomingObj.diction;
+    }
+    delete normalizedPatch.voiceSettings;
+    delete normalizedPatch.echoProtectionEnabled;
+    delete normalizedPatch.bargeInEnabled;
+    delete normalizedPatch.keepScreenAwake;
+
+    const mergedCandidate: Record<string, any> = {
+      ...prevVoice,
+      ...normalizedPatch,
+    };
+    if (
+      normalizedPatch.gender &&
+      !normalizedPatch.voiceName &&
+      String(normalizedPatch.gender).toLowerCase() !== String(prevVoice.gender || '').toLowerCase()
+    ) {
+      delete mergedCandidate.voiceName;
+    }
+    nextPersona = normalizeUserVoicePersona(mergedCandidate);
+  } else {
+    nextPersona = normalizeUserVoicePersona(prevVoice);
   }
 
-  const nextPersona = normalizeUserVoicePersona(mergedCandidate);
-  const nextPrefs = {
-    ...existingPrefs,
-    voicePersona: nextPersona,
+  const incomingSettingsPatch: Record<string, any> = {
+    ...(incomingObj.voiceSettings && typeof incomingObj.voiceSettings === 'object'
+      ? incomingObj.voiceSettings
+      : {}),
+  };
+  if (typeof incomingObj.echoProtectionEnabled === 'boolean') {
+    incomingSettingsPatch.echoProtectionEnabled = incomingObj.echoProtectionEnabled;
+  }
+  if (typeof incomingObj.bargeInEnabled === 'boolean') {
+    incomingSettingsPatch.bargeInEnabled = incomingObj.bargeInEnabled;
+  }
+  if (typeof incomingObj.keepScreenAwake === 'boolean') {
+    incomingSettingsPatch.keepScreenAwake = incomingObj.keepScreenAwake;
+  }
+  const hasSettingsPatch = Object.keys(incomingSettingsPatch).length > 0;
+  const nextVoiceSettings = normalizeUserVoiceSettings({
+    ...prevVoiceSettings,
+    ...incomingSettingsPatch,
+  });
+
+  const targetUserAddress = rec?.user_address || addr || agId || (mail ? `gmail:${mail}` : '');
+  if (targetUserAddress && (hasPersonaFields || hasSettingsPatch)) {
+    const prefsDelta: Record<string, any> = {};
+    if (hasPersonaFields) prefsDelta.voicePersona = nextPersona;
+    if (hasSettingsPatch) prefsDelta.voiceSettings = nextVoiceSettings;
+    await saveUserRecordToDb({
+      userAddress: targetUserAddress,
+      gmailEmail: mail || rec?.gmail_email || null,
+      preferencesJson: JSON.stringify(prefsDelta),
+    });
+  }
+
+  return { persona: nextPersona, voiceSettings: nextVoiceSettings };
+}
+
+export async function saveUserVoicePersonaToDb(
+  userAddress?: string | null,
+  gmail?: string | null,
+  update?: Partial<Record<string, any>> | null,
+  agentId?: string | null
+): Promise<UserVoicePersona> {
+  const { persona } = await saveUserVoiceProfileToDb(userAddress, gmail, update, agentId);
+  return persona;
+}
+
+export async function getUserChainNetworksFromDb(
+  userAddress?: string | null,
+  gmail?: string | null,
+  agentId?: string | null
+): Promise<UserChainNetworks> {
+  const rec = await resolveUserRecordForPrefs(userAddress, gmail, agentId);
+  const parsedPrefs = parsePrefsObject(rec?.preferences_json);
+  return normalizeUserChainNetworks(parsedPrefs.chainNetworks || null);
+}
+
+export async function saveUserChainNetworksToDb(
+  userAddress?: string | null,
+  gmail?: string | null,
+  update?: Partial<Record<string, any>> | null,
+  agentId?: string | null
+): Promise<UserChainNetworks> {
+  const addr = userAddress?.trim().toLowerCase() || '';
+  const agId = agentId?.trim().toLowerCase() || '';
+  const mail = gmail?.trim().toLowerCase() || '';
+  const rec = await resolveUserRecordForPrefs(addr, mail, agId);
+  const existingPrefs = parsePrefsObject(rec?.preferences_json);
+  const prevNetworks = normalizeUserChainNetworks(existingPrefs.chainNetworks || null);
+  const nextNetworks: UserChainNetworks = {
+    sui:
+      update && typeof update.sui === 'string'
+        ? normalizeSuiNetwork(update.sui, prevNetworks.sui)
+        : prevNetworks.sui,
+    solana:
+      update && typeof update.solana === 'string'
+        ? normalizeSolanaCluster(update.solana, prevNetworks.solana)
+        : prevNetworks.solana,
   };
 
-  const targetUserAddress = rec?.user_address || addr || (mail ? `gmail:${mail}` : '');
+  const targetUserAddress = rec?.user_address || addr || agId || (mail ? `gmail:${mail}` : '');
   if (targetUserAddress) {
     await saveUserRecordToDb({
       userAddress: targetUserAddress,
       gmailEmail: mail || rec?.gmail_email || null,
-      preferencesJson: JSON.stringify(nextPrefs),
+      preferencesJson: JSON.stringify({ chainNetworks: nextNetworks }),
     });
   }
-
-  return nextPersona;
+  return nextNetworks;
 }

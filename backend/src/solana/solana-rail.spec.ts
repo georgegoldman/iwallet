@@ -1877,3 +1877,55 @@ test('SolanaVaultService.getVaultByOwner fails over on transient TypeError: fetc
     else process.env.SOLANA_CLUSTER = prevCluster;
   }
 });
+
+test('SolanaVaultService.getVaultByOwner returns unconfigured cluster snapshot without leaking Devnet program ID onto Mainnet', async () => {
+  const prevCluster = process.env.SOLANA_CLUSTER;
+  const prevVault = process.env.SOLANA_VAULT_PROGRAM_ID;
+  const prevVaultMain = process.env.SOLANA_VAULT_PROGRAM_ID_MAINNET;
+  try {
+    process.env.SOLANA_CLUSTER = 'devnet';
+    process.env.SOLANA_VAULT_PROGRAM_ID = 'DQjPrzkoJbRr1PWsyRNVHkiGZ7VJYfUnaRNpCt2HLmSP';
+    delete process.env.SOLANA_VAULT_PROGRAM_ID_MAINNET;
+
+    const mockCg = {
+      getSimplePrices: async () => ({ data: { solana: { usd: 190 } } }),
+      resolveKnownSolanaToken: () => null,
+    } as unknown as CoinGeckoAnalystService;
+
+    const svc = new SolanaVaultService(mockCg);
+    (svc as any).getConnection = () =>
+      ({
+        getBalance: async () => 500_000_000,
+      }) as unknown as Connection;
+
+    const ownerAddr = 'EhLj2nFG3jFU5AwTCs66RzUE5hT9gQ8ghADPQYL72xtj';
+    const mainnetSnap = await svc.getVaultByOwner(ownerAddr, 'mainnet-beta');
+    assert.equal(mainnetSnap.exists, false);
+    assert.equal(mainnetSnap.cluster, 'mainnet-beta');
+    assert.equal(mainnetSnap.programConfigured, false);
+    assert.equal(mainnetSnap.programId, null);
+    assert.equal(mainnetSnap.missingEnvKey, 'SOLANA_VAULT_PROGRAM_ID_MAINNET');
+    assert.equal(mainnetSnap.tokens[0]?.amount, 0.5);
+    assert.equal(mainnetSnap.tokens[1]?.mint, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
+    assert.match(mainnetSnap.rpcWarning || '', /SOLANA_VAULT_PROGRAM_ID_MAINNET/);
+
+    await assert.rejects(
+      () =>
+        svc.buildUpdatePolicyTransaction({
+          ownerAddress: ownerAddr,
+          maxTxSol: 0.1,
+          dailyCapSol: 0.5,
+          paused: false,
+          cluster: 'mainnet-beta',
+        }),
+      /SOLANA_VAULT_PROGRAM_ID_MAINNET/
+    );
+  } finally {
+    if (prevCluster === undefined) delete process.env.SOLANA_CLUSTER;
+    else process.env.SOLANA_CLUSTER = prevCluster;
+    if (prevVault === undefined) delete process.env.SOLANA_VAULT_PROGRAM_ID;
+    else process.env.SOLANA_VAULT_PROGRAM_ID = prevVault;
+    if (prevVaultMain === undefined) delete process.env.SOLANA_VAULT_PROGRAM_ID_MAINNET;
+    else process.env.SOLANA_VAULT_PROGRAM_ID_MAINNET = prevVaultMain;
+  }
+});

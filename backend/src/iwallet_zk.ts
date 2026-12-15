@@ -23,6 +23,11 @@ import {
 import { currentUser, requireUser, type AuthUser } from './auth/user-context.js';
 import { withIdentityTxQueue } from './iwallet/identity-tx-queue.js';
 import {
+  appendSuiPlatformFeeSplit,
+  recordPlatformFeeEvent,
+  type PlatformFeeReceipt,
+} from './fees/platform-fee.js';
+import {
   BN254_R,
   CIRCUIT_DIR,
   CIRCUIT_VK_PATH,
@@ -60,6 +65,13 @@ import {
   getIWalletAgentByNameOrId,
   type IWalletUserAgentRecord,
 } from './db.js';
+import {
+  IWALLET_PACKAGE_ID_ENV,
+  IWALLET_STRUCT_PACKAGE_ID_ENV,
+  SUINS_PARENT_NFT_ID,
+  SUI_USDC_MAINNET_TYPE,
+  SUI_USDC_TESTNET_TYPE,
+} from './utils/constants.js';
 import {
   getUserRecordByAddressOrEmail,
   isAgentCallNameAvailable,
@@ -112,18 +124,14 @@ export const PLATFORM_SUINS_PARENT_DOMAIN = (
 )
   .trim()
   .toLowerCase();
-export const DEFAULT_IWALLET_SUINS_PARENT_NFT_ID = (
-  process.env.SUINS_PARENT_NFT_ID ||
-  process.env.SUINS_ADDRESS ||
-  ''
-).trim();
+export const DEFAULT_IWALLET_SUINS_PARENT_NFT_ID = SUINS_PARENT_NFT_ID;
 
 // ============================================================================
-// IWALLET-SITE CONSTANTS & CONTRACT ADDRESSES
+// IWALLET-SITE CONSTANTS & CONTRACT ADDRESSES (from backend/.env via utils/constants.ts)
 // ============================================================================
 
 export const IWALLET_PACKAGE_ID = (() => {
-  const id = (process.env.IWALLET_PACKAGE_ID || '').trim();
+  const id = IWALLET_PACKAGE_ID_ENV;
   if (!id) {
     throw new Error('IWALLET_PACKAGE_ID is missing from backend/.env');
   }
@@ -131,9 +139,8 @@ export const IWALLET_PACKAGE_ID = (() => {
 })();
 
 // Original package ID defining the runtime struct type `<ORIG_PKG>::prototype::IIdentityV2` for compatible upgrades
-export const IWALLET_STRUCT_PACKAGE_ID = (
-  process.env.IWALLET_STRUCT_PACKAGE_ID || IWALLET_PACKAGE_ID
-).trim();
+export const IWALLET_STRUCT_PACKAGE_ID =
+  IWALLET_STRUCT_PACKAGE_ID_ENV || IWALLET_PACKAGE_ID;
 
 const LEGACY_PRE_V4_PACKAGE_IDS = new Set([
   '0x534f3baa38daa6ea4865d5f0ae33cd36d6a3a23cebb7e4b604c633112f2acd0d', // v1 original-id
@@ -376,10 +383,8 @@ export function attachIWalletTraceLink(
 }
 
 export const SUI_COIN_TYPE = '0x2::sui::SUI';
-export const USDC_TESTNET_TYPE =
-  '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
-export const USDC_MAINNET_TYPE =
-  '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
+export const USDC_TESTNET_TYPE = SUI_USDC_TESTNET_TYPE;
+export const USDC_MAINNET_TYPE = SUI_USDC_MAINNET_TYPE;
 export const DEEP_TESTNET_TYPE =
   '0x36dbef866a1d62bf7328989a10fb2f07d769f4ee587c0de4a0a256e57e0a58a8::deep::DEEP';
 export const DBUSDC_TESTNET_TYPE =
@@ -5233,9 +5238,21 @@ export async function withdrawWithIWalletZkProof(params: {
     const isSuiAsset = /^0x0*2::sui::SUI$/i.test(resolvedAsset.coinType);
     const isGasStationSuiTopUp =
       recipient.toLowerCase() === agentAddress.toLowerCase() && isSuiAsset;
+    let platformFeeReceipt: PlatformFeeReceipt | null = null;
     if (isGasStationSuiTopUp) {
       appendGasStationSuiFunding(tx, withdrawnCoin);
     } else {
+      const feeSplit = appendSuiPlatformFeeSplit(tx, {
+        coin: withdrawnCoin,
+        grossRaw: amountBase,
+        fallbackTreasuryAddress: agentAddress,
+        skipIfRecipientMatches: recipient,
+        assetSymbol: resolvedAsset.symbol,
+        decimals: resolvedAsset.decimals,
+        service: 'transfer',
+        reference: resolvedSuinsRecipient || recipient,
+      });
+      platformFeeReceipt = feeSplit.receipt;
       appendTransferFragment(tx, { withdrawnCoin, recipientAddress: recipient });
     }
 
@@ -5307,6 +5324,10 @@ export async function withdrawWithIWalletZkProof(params: {
       },
     });
 
+    if (platformFeeReceipt) {
+      platformFeeReceipt = recordPlatformFeeEvent(platformFeeReceipt, { txDigest: digest });
+    }
+
     return {
       status: 'success' as const,
       action: 'withdraw_with_proof_v2',
@@ -5330,6 +5351,7 @@ export async function withdrawWithIWalletZkProof(params: {
       recipientSuinsName: resolvedSuinsRecipient,
       recipient,
       policyObjectId: identityId,
+      ...(platformFeeReceipt ? { platformFee: platformFeeReceipt } : {}),
     };
   });
 }

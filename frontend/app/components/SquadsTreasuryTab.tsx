@@ -8,7 +8,7 @@ import SolanaLogo from './SolanaLogo';
 
 interface SquadsPolicyView {
   targetAddress: string;
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: 'devnet' | 'testnet' | 'mainnet-beta';
   vaultIndex: number;
   minStablecoinPct: number;
   maxSingleTokenPct: number;
@@ -135,9 +135,11 @@ function humanizeAlertTitle(code: string): string {
 }
 
 export default function SquadsTreasuryTab({
+  activeCluster,
   onAskAiInChat,
   isMobile = false,
 }: {
+  activeCluster?: 'devnet' | 'testnet' | 'mainnet-beta';
   onAskAiInChat?: (prompt: string) => void;
   isMobile?: boolean;
 }) {
@@ -158,6 +160,19 @@ export default function SquadsTreasuryTab({
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    if (!activeCluster) return;
+    if (status?.policy && status.policy.cluster !== activeCluster) {
+      void fetch(`${getBackendBaseUrl()}/api/solana/squads/policy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cluster: activeCluster }),
+      })
+        .then(() => loadStatus())
+        .catch(() => {});
+    }
+  }, [activeCluster, status?.policy?.cluster, loadStatus]);
 
   useEffect(() => {
     loadStatus();

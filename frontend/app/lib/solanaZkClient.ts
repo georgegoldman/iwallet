@@ -11,11 +11,15 @@ import {
   hexToBytes,
 } from './zkClient';
 
+import {
+  SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID,
+  SOLANA_SPL_TOKEN_PROGRAM_ID,
+} from '../utils/constants';
+
 export const SOLANA_CHAIN_DOMAIN = 2n; // 1 = Sui, 2 = Solana, 3 = Stellar
 const INTENT_DOMAIN_TAG = new TextEncoder().encode('IWALLET_SOLANA_V1');
 const SPL_INTENT_DOMAIN_TAG = new TextEncoder().encode('IWALLET_SOLANA_SPL_V1');
-export const SOLANA_SPL_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-export const SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+export { SOLANA_SPL_TOKEN_PROGRAM_ID, SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID };
 const LOCAL_SOL_KEY_PREFIX = 'iwallet:solana:zk_witness:v1:';
 const LOCAL_SOL_OWNER_PREFIX = 'iwallet:solana:device_owner:v1:';
 

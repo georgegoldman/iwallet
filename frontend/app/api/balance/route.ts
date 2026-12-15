@@ -2,6 +2,12 @@ import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');
 import { NextResponse } from 'next/server';
 import { normalizeBackendOrigin } from '../../lib/backendUrl';
+import {
+  NEXT_PUBLIC_SUI_NETWORK,
+  getSuiFrontendEnvironmentConfig,
+  normalizeSuiNetworkClient,
+  type SuiNetworkId,
+} from '../../utils/constants';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -11,32 +17,24 @@ const NO_STORE_HEADERS = {
   Pragma: 'no-cache',
 };
 
-const SUI_TESTNET_GRAPHQL = 'https://graphql.testnet.sui.io/graphql';
 const BACKEND_URL =
   normalizeBackendOrigin(process.env.INTERNAL_BACKEND_URL) ||
   normalizeBackendOrigin(process.env.NEXT_PUBLIC_BACKEND_URL) ||
   'http://localhost:3001';
-const IWALLET_PACKAGE_ID = (
-  process.env.NEXT_PUBLIC_IWALLET_PACKAGE_ID ||
-  process.env.IWALLET_PACKAGE_ID ||
-  ''
-).toLowerCase();
-const IWALLET_STRUCT_PACKAGE_ID = (
-  process.env.NEXT_PUBLIC_IWALLET_STRUCT_PACKAGE_ID ||
-  process.env.IWALLET_STRUCT_PACKAGE_ID ||
-  IWALLET_PACKAGE_ID
-).toLowerCase();
 
-function isVerifiedIIdentityV2Type(objectType?: string | null): boolean {
+function isVerifiedIIdentityV2Type(
+  objectType: string | null | undefined,
+  packageId: string,
+  structPackageId: string
+): boolean {
   if (!objectType) return false;
   const lower = objectType.toLowerCase();
-  if (IWALLET_PACKAGE_ID && lower === `${IWALLET_PACKAGE_ID}::prototype::iidentityv2`) {
+  const pkg = packageId.toLowerCase();
+  const structPkg = structPackageId.toLowerCase();
+  if (pkg && lower === `${pkg}::prototype::iidentityv2`) {
     return true;
   }
-  if (
-    IWALLET_STRUCT_PACKAGE_ID &&
-    lower === `${IWALLET_STRUCT_PACKAGE_ID}::prototype::iidentityv2`
-  ) {
+  if (structPkg && lower === `${structPkg}::prototype::iidentityv2`) {
     return true;
   }
   return lower.endsWith('::prototype::iidentityv2');
@@ -56,12 +54,17 @@ interface ParsedActivePolicy {
 const GRAPHQL_TIMEOUT_MS = 5_500;
 const inFlightBalanceByAddress = new Map<string, Promise<Record<string, unknown>>>();
 
-async function resolveOnChainBalancePayload(address: string): Promise<Record<string, unknown>> {
+async function resolveOnChainBalancePayload(
+  address: string,
+  network: SuiNetworkId
+): Promise<Record<string, unknown>> {
+  const suiEnv = getSuiFrontendEnvironmentConfig(network);
+  const graphqlUrl = suiEnv.graphqlUrl;
   let moveObj: any = null;
   let gqlJson: any = null;
 
   try {
-    const gqlRes = await fetch(SUI_TESTNET_GRAPHQL, {
+    const gqlRes = await fetch(graphqlUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -100,7 +103,11 @@ async function resolveOnChainBalancePayload(address: string): Promise<Record<str
   const objectType: string | null = moveObj?.asMoveObject?.contents?.type?.repr || null;
   const version: number | null =
     typeof moveObj?.version === 'number' ? moveObj.version : null;
-  let onChainVerified = isVerifiedIIdentityV2Type(objectType);
+  let onChainVerified = isVerifiedIIdentityV2Type(
+    objectType,
+    suiEnv.iwalletPackageId,
+    suiEnv.iwalletStructPackageId
+  );
   const contentsJson = (moveObj?.asMoveObject?.contents?.json || {}) as Record<string, any>;
 
   let agentName: string | null = null;
@@ -156,7 +163,7 @@ async function resolveOnChainBalancePayload(address: string): Promise<Record<str
 
   if (onChainVerified && stagedBagId && stagedBagSize > 0) {
     try {
-      const bagRes = await fetch(SUI_TESTNET_GRAPHQL, {
+      const bagRes = await fetch(graphqlUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -257,6 +264,10 @@ async function resolveOnChainBalancePayload(address: string): Promise<Record<str
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const address = searchParams.get('address')?.trim();
+  const network = normalizeSuiNetworkClient(
+    searchParams.get('network'),
+    NEXT_PUBLIC_SUI_NETWORK
+  );
   const force = searchParams.get('force') === '1';
 
   if (!address) {
@@ -266,7 +277,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const normalizedKey = address.toLowerCase();
+  const normalizedKey = `${network}:${address.toLowerCase()}`;
 
   // Zero balance caching: every request reads live Sui chain state (only coalescing simultaneous in-flight requests unless force=1)
   if (!force) {
@@ -282,7 +293,7 @@ export async function GET(request: Request) {
     }
   }
 
-  const workPromise = resolveOnChainBalancePayload(address);
+  const workPromise = resolveOnChainBalancePayload(address, network);
   inFlightBalanceByAddress.set(normalizedKey, workPromise);
 
   try {

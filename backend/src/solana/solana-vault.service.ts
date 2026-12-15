@@ -22,6 +22,30 @@ import {
 } from '../zk/prover.js';
 import { CoinGeckoAnalystService } from './coingecko-analyst.service.js';
 import { coinGeckoMcpClientSingleton } from '../coingecko-mcp/coingecko-mcp.client.js';
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  SOLANA_DEVNET_USDC_MINT,
+  SOLANA_MAINNET_USDC_MINT,
+  SPL_TOKEN_2022_PROGRAM_ID,
+  SPL_TOKEN_PROGRAM_ID,
+  getSolanaCluster,
+  getSolanaClusterEnvSuffix,
+  getSolanaEnvironmentConfig,
+  getSolanaExplorerClusterQuery,
+  getSolanaFallbackRpcUrls,
+  getSolanaRelayerPrivateKeyRaw,
+  getSolanaRpcUrl,
+  getSolanaUsdcMint,
+  getSolanaVaultProgramId,
+  getSolanaFeeTreasuryPublicKey,
+  normalizeSolanaCluster,
+  type SolanaClusterId,
+} from '../utils/constants.js';
+import {
+  buildPlatformFeeReceipt,
+  computePlatformFeeBigInt,
+  recordPlatformFeeEvent,
+} from '../fees/platform-fee.js';
 
 const VAULT_MAGIC = Buffer.from('IWSOLV01', 'ascii');
 const SPL_POLICY_MAGIC = Buffer.from('IWSPLP01', 'ascii');
@@ -126,15 +150,11 @@ export interface SolanaVaultTokenBalance {
   splPolicy?: DecodedSplPolicyState | null;
 }
 
-export const SPL_TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
-export const SPL_TOKEN_2022_PROGRAM_ID = new PublicKey(
-  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
-);
-export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
-  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
-);
-const SOLANA_MAINNET_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-const SOLANA_DEVNET_USDC_MINT = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+export {
+  SPL_TOKEN_PROGRAM_ID,
+  SPL_TOKEN_2022_PROGRAM_ID,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+};
 
 export interface DecodedSolanaVaultState {
   vaultPda: string;
@@ -514,7 +534,7 @@ export function decodeVaultStateAccount(
   treasuryPda: PublicKey,
   treasuryLamports: number,
   solPriceUsd: number | null,
-  cluster: 'devnet' | 'mainnet-beta'
+  cluster: SolanaClusterId
 ): DecodedSolanaVaultState {
   const buf = Buffer.from(data);
   if (buf.length < VAULT_STATE_LEN) {
@@ -542,7 +562,7 @@ export function decodeVaultStateAccount(
   const remainingDaily =
     dailyCapLamports > effectiveSpentToday ? dailyCapLamports - effectiveSpentToday : 0n;
   const treasuryBalanceSol = treasuryLamports / LAMPORTS_PER_SOL;
-  const clusterParam = cluster === 'devnet' ? '?cluster=devnet' : '';
+  const clusterParam = getSolanaExplorerClusterQuery(cluster);
 
   return {
     vaultPda: vaultPda.toBase58(),
@@ -575,6 +595,10 @@ export function decodeVaultStateAccount(
 const DEFAULT_DEVNET_FALLBACK_RPCS = [
   'https://api.devnet.solana.com',
   'https://solana-devnet.drpc.org',
+] as const;
+
+const DEFAULT_TESTNET_FALLBACK_RPCS = [
+  'https://api.testnet.solana.com',
 ] as const;
 
 const DEFAULT_MAINNET_FALLBACK_RPCS = [
@@ -634,6 +658,10 @@ function createTimedSolanaFetch(timeoutMs = SOLANA_RPC_TIMEOUT_MS): typeof fetch
 
 export interface SolanaVaultByOwnerResult {
   exists: boolean;
+  cluster?: SolanaClusterId;
+  programConfigured?: boolean;
+  programId?: string | null;
+  missingEnvKey?: string | null;
   vaultPda: string;
   treasuryPda: string;
   vault: DecodedSolanaVaultState | null;
@@ -645,7 +673,7 @@ export interface SolanaVaultByOwnerResult {
 
 @Injectable()
 export class SolanaVaultService {
-  private cachedRelayer: Keypair | null = null;
+  private readonly cachedRelayerByCluster = new Map<SolanaClusterId, Keypair | null>();
   private readonly connectionsByUrl = new Map<string, Connection>();
   private readonly vaultSnapshotCache = new Map<
     string,
@@ -654,30 +682,20 @@ export class SolanaVaultService {
 
   constructor(private readonly coingecko: CoinGeckoAnalystService) {}
 
-  getCluster(): 'devnet' | 'mainnet-beta' {
-    return (process.env.SOLANA_CLUSTER || 'devnet').trim() === 'mainnet-beta'
-      ? 'mainnet-beta'
-      : 'devnet';
+  getCluster(override?: string | null): SolanaClusterId {
+    return override ? normalizeSolanaCluster(override, getSolanaCluster()) : getSolanaCluster();
   }
 
-  getRpcUrls(): string[] {
-    const cluster = this.getCluster();
-    const primary =
-      cluster === 'mainnet-beta'
-        ? (process.env.SOLANA_MAINNET_RPC_URL || '').trim()
-        : (process.env.SOLANA_DEVNET_RPC_URL || '').trim();
-    const extraRaw =
-      cluster === 'mainnet-beta'
-        ? (process.env.SOLANA_MAINNET_RPC_URLS || process.env.SOLANA_MAINNET_FALLBACK_RPC_URLS || '').trim()
-        : (process.env.SOLANA_DEVNET_RPC_URLS || process.env.SOLANA_DEVNET_FALLBACK_RPC_URLS || '').trim();
-    const extras = extraRaw
-      ? extraRaw
-          .split(',')
-          .map((u) => u.trim())
-          .filter((u) => /^https?:\/\//i.test(u))
-      : [];
+  getRpcUrls(clusterOverride?: SolanaClusterId): string[] {
+    const cluster = this.getCluster(clusterOverride);
+    const primary = getSolanaRpcUrl(cluster);
+    const extras = getSolanaFallbackRpcUrls(cluster).filter((u) => /^https?:\/\//i.test(u));
     const defaults =
-      cluster === 'mainnet-beta' ? DEFAULT_MAINNET_FALLBACK_RPCS : DEFAULT_DEVNET_FALLBACK_RPCS;
+      cluster === 'mainnet-beta'
+        ? DEFAULT_MAINNET_FALLBACK_RPCS
+        : cluster === 'testnet'
+          ? DEFAULT_TESTNET_FALLBACK_RPCS
+          : DEFAULT_DEVNET_FALLBACK_RPCS;
 
     const seen = new Set<string>();
     const out: string[] = [];
@@ -689,12 +707,20 @@ export class SolanaVaultService {
     return out;
   }
 
-  getRpcUrl(): string {
-    return this.getRpcUrls()[0]!;
+  getRpcUrl(clusterOverride?: SolanaClusterId): string {
+    return this.getRpcUrls(clusterOverride)[0]!;
   }
 
-  getConnection(rpcUrl?: string): Connection {
-    const url = (rpcUrl || this.getRpcUrl()).trim();
+  getConnection(rpcUrlOrCluster?: string): Connection {
+    const isCluster =
+      rpcUrlOrCluster === 'devnet' ||
+      rpcUrlOrCluster === 'testnet' ||
+      rpcUrlOrCluster === 'mainnet-beta';
+    const url = (
+      isCluster
+        ? this.getRpcUrl(rpcUrlOrCluster as SolanaClusterId)
+        : rpcUrlOrCluster || this.getRpcUrl()
+    ).trim();
     const existing = this.connectionsByUrl.get(url);
     if (existing) return existing;
     const conn = new Connection(url, {
@@ -713,9 +739,9 @@ export class SolanaVaultService {
   async runWithRpcFailover<T>(
     opLabel: string,
     fn: (connection: Connection, rpcUrl: string) => Promise<T>,
-    opts?: { maxRetriesPerEndpoint?: number; baseBackoffMs?: number }
+    opts?: { maxRetriesPerEndpoint?: number; baseBackoffMs?: number; cluster?: SolanaClusterId }
   ): Promise<{ value: T; connection: Connection; rpcUrl: string }> {
-    const urls = this.getRpcUrls();
+    const urls = this.getRpcUrls(opts?.cluster);
     const retriesPerEndpoint = Math.max(1, opts?.maxRetriesPerEndpoint ?? 2);
     const baseBackoffMs = Math.max(0, opts?.baseBackoffMs ?? 200);
     let lastError: unknown = null;
@@ -765,30 +791,41 @@ export class SolanaVaultService {
     return entry.snapshot;
   }
 
-  getProgramId(): PublicKey | null {
-    const raw = (process.env.SOLANA_VAULT_PROGRAM_ID || '').trim();
-    if (!raw) return null;
-    try {
-      return new PublicKey(raw);
-    } catch {
-      return null;
-    }
+  getProgramId(clusterOverride?: string | null): PublicKey | null {
+    const cluster = this.getCluster(clusterOverride);
+    return getSolanaVaultProgramId(cluster);
   }
 
-  getRelayerKeypair(): Keypair | null {
-    if (this.cachedRelayer) return this.cachedRelayer;
-    const raw = (process.env.SOLANA_RELAYER_PRIVATE_KEY || '').trim();
+  private requireProgramIdForCluster(cluster: SolanaClusterId): PublicKey {
+    const programId = this.getProgramId(cluster);
+    if (!programId) {
+      const suffix = getSolanaClusterEnvSuffix(cluster);
+      throw new Error(
+        `SOLANA_VAULT_PROGRAM_ID_${suffix} is not configured for Solana ${cluster}. Set SOLANA_VAULT_PROGRAM_ID_${suffix} in backend/.env.`
+      );
+    }
+    return programId;
+  }
+
+  getRelayerKeypair(clusterOverride?: string | null): Keypair | null {
+    const cluster = this.getCluster(clusterOverride);
+    if (this.cachedRelayerByCluster.has(cluster)) {
+      return this.cachedRelayerByCluster.get(cluster) ?? null;
+    }
+    const raw = getSolanaRelayerPrivateKeyRaw(cluster);
     if (raw) {
       try {
         const arr = JSON.parse(raw) as number[];
-        this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(arr));
-        return this.cachedRelayer;
+        const kp = Keypair.fromSecretKey(Uint8Array.from(arr));
+        this.cachedRelayerByCluster.set(cluster, kp);
+        return kp;
       } catch {
         try {
           const decoded = Buffer.from(raw, 'base64');
           if (decoded.length === 64) {
-            this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(decoded));
-            return this.cachedRelayer;
+            const kp = Keypair.fromSecretKey(Uint8Array.from(decoded));
+            this.cachedRelayerByCluster.set(cluster, kp);
+            return kp;
           }
         } catch {
           // ignore
@@ -796,28 +833,33 @@ export class SolanaVaultService {
       }
     }
 
-    // Fallback to local Solana CLI devnet keypair if present (never committed)
-    const defaultCliPath = path.join(
-      process.env.HOME || '',
-      '.config/solana/id.json'
-    );
-    if (defaultCliPath && fs.existsSync(defaultCliPath)) {
-      try {
-        const arr = JSON.parse(fs.readFileSync(defaultCliPath, 'utf8')) as number[];
-        this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(arr));
-        return this.cachedRelayer;
-      } catch {
-        // ignore
+    // Fallback to local Solana CLI keypair only for non-mainnet clusters or the configured default cluster (never committed)
+    if (cluster !== 'mainnet-beta' || getSolanaCluster() === 'mainnet-beta') {
+      const defaultCliPath = path.join(
+        process.env.HOME || '',
+        '.config/solana/id.json'
+      );
+      if (defaultCliPath && fs.existsSync(defaultCliPath)) {
+        try {
+          const arr = JSON.parse(fs.readFileSync(defaultCliPath, 'utf8')) as number[];
+          const kp = Keypair.fromSecretKey(Uint8Array.from(arr));
+          this.cachedRelayerByCluster.set(cluster, kp);
+          return kp;
+        } catch {
+          // ignore
+        }
       }
     }
+    this.cachedRelayerByCluster.set(cluster, null);
     return null;
   }
 
-  async getRailStatus() {
-    const cluster = this.getCluster();
-    const programId = this.getProgramId();
-    const relayer = this.getRelayerKeypair();
-    const connection = this.getConnection();
+  async getRailStatus(clusterOverride?: string) {
+    const cluster = this.getCluster(clusterOverride);
+    const envCfg = getSolanaEnvironmentConfig(cluster);
+    const programId = this.getProgramId(cluster);
+    const relayer = this.getRelayerKeypair(cluster);
+    const connection = this.getConnection(cluster);
 
     let relayerBalanceSol: number | null = null;
     let programDeployed = false;
@@ -839,14 +881,19 @@ export class SolanaVaultService {
       }
     }
 
-    const clusterParam = cluster === 'devnet' ? '?cluster=devnet' : '';
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
     return {
       ok: true,
       rail: 'solana',
       cluster,
-      rpcUrl: this.getRpcUrl(),
+      rpcUrl: this.getRpcUrl(cluster),
       programId: programId?.toBase58() || null,
+      programConfigured: Boolean(programId),
       programDeployed,
+      ptbRouterProgramId: envCfg.ptbRouterProgramId,
+      ptbRouterConfigured: envCfg.ptbRouterConfigured,
+      usdcMint: envCfg.usdcMint,
+      missingEnvKeys: envCfg.missingEnvKeys,
       programExplorerUrl: programId
         ? `https://explorer.solana.com/address/${programId.toBase58()}${clusterParam}`
         : null,
@@ -1000,14 +1047,16 @@ export class SolanaVaultService {
 
   private async resolveOnChainMintMeta(
     mintPk: PublicKey,
-    fallbackDecimals?: number
+    fallbackDecimals?: number,
+    clusterOverride?: string
   ): Promise<{ tokenProgramId: PublicKey; decimals: number }> {
-    const connection = this.getConnection();
+    const cluster = this.getCluster(clusterOverride);
+    const connection = this.getConnection(cluster);
     const info = await connection.getParsedAccountInfo(mintPk, 'confirmed');
     const owner = info.value?.owner;
     if (!owner || (!owner.equals(SPL_TOKEN_PROGRAM_ID) && !owner.equals(SPL_TOKEN_2022_PROGRAM_ID))) {
       throw new Error(
-        `Mint ${mintPk.toBase58()} is not an active SPL Token or Token-2022 mint on Solana ${this.getCluster()}.`
+        `Mint ${mintPk.toBase58()} is not an active SPL Token or Token-2022 mint on Solana ${cluster}.`
       );
     }
     const parsedDecimals = Number((info.value?.data as any)?.parsed?.info?.decimals);
@@ -1019,16 +1068,71 @@ export class SolanaVaultService {
     return { tokenProgramId: owner, decimals };
   }
 
-  async getVaultByOwner(ownerAddress: string): Promise<SolanaVaultByOwnerResult> {
-    const programId = this.getProgramId();
-    if (!programId) {
-      throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured in backend/.env');
-    }
+  async getVaultByOwner(
+    ownerAddress: string,
+    clusterOverride?: string
+  ): Promise<SolanaVaultByOwnerResult> {
+    const cluster = this.getCluster(clusterOverride);
+    const programId = this.getProgramId(cluster);
+    const usdcMint = getSolanaUsdcMint(cluster);
     const owner = new PublicKey(ownerAddress);
+
+    if (!programId) {
+      const suffix = getSolanaClusterEnvSuffix(cluster);
+      const missingEnvKey = `SOLANA_VAULT_PROGRAM_ID_${suffix}`;
+      const [ownerLamports, solPriceUsd] = await Promise.all([
+        this.runWithRpcFailover(
+          'getOwnerBalanceUnconfigured',
+          (conn) => conn.getBalance(owner, 'confirmed'),
+          { cluster, maxRetriesPerEndpoint: 1 }
+        )
+          .then((r) => r.value)
+          .catch(() => 0),
+        this.coingecko
+          .getSimplePrices(['solana'], ['usd'])
+          .then((r) => Number(r.data?.solana?.usd ?? NaN))
+          .catch(() => NaN),
+      ]);
+      const solBalance = ownerLamports / LAMPORTS_PER_SOL;
+      const validSolPrice = Number.isFinite(solPriceUsd) ? solPriceUsd : null;
+      return {
+        exists: false,
+        cluster,
+        programConfigured: false,
+        programId: null,
+        missingEnvKey,
+        vaultPda: '',
+        treasuryPda: '',
+        vault: null,
+        tokens: [
+          {
+            mint: 'So11111111111111111111111111111111111111112',
+            symbol: 'SOL',
+            name: 'Solana Native',
+            decimals: 9,
+            amount: Number(solBalance.toFixed(6)),
+            formattedBalance: `${solBalance.toFixed(4)} SOL`,
+            valueUsd: validSolPrice !== null ? Number((solBalance * validSolPrice).toFixed(2)) : null,
+            isNative: true,
+          },
+          {
+            mint: usdcMint,
+            symbol: 'USDC',
+            name: 'USD Coin (SPL)',
+            decimals: 6,
+            amount: 0,
+            formattedBalance: '0.00 USDC',
+            valueUsd: 0,
+            tokenProgramId: SPL_TOKEN_PROGRAM_ID.toBase58(),
+            splPolicy: null,
+          },
+        ],
+        rpcWarning: `Solana Vault program is not configured for ${cluster} yet. Deploy solana-protocol on ${cluster} and set ${missingEnvKey} in backend/.env.`,
+      };
+    }
+
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
-    const cluster = this.getCluster();
-    const usdcMint = cluster === 'mainnet-beta' ? SOLANA_MAINNET_USDC_MINT : SOLANA_DEVNET_USDC_MINT;
-    const cacheKey = `${cluster}:${owner.toBase58()}`;
+    const cacheKey = `${cluster}:${programId.toBase58()}:${owner.toBase58()}`;
 
     const solPricePromise = this.coingecko
       .getSimplePrices(['solana'], ['usd'])
@@ -1040,23 +1144,27 @@ export class SolanaVaultService {
     let activeConnection: Connection;
 
     try {
-      const core = await this.runWithRpcFailover('getVaultByOwner', async (conn) => {
-        if (typeof conn.getMultipleAccountsInfo === 'function') {
-          const [vAcc, tAcc] = await conn.getMultipleAccountsInfo(
-            [vaultPda, treasuryPda],
-            'confirmed'
-          );
-          return {
-            vaultAcc: vAcc ?? null,
-            treasuryLamports: Number(tAcc?.lamports ?? 0),
-          };
-        }
-        const [vAcc, lamports] = await Promise.all([
-          conn.getAccountInfo(vaultPda, 'confirmed'),
-          conn.getBalance(treasuryPda, 'confirmed'),
-        ]);
-        return { vaultAcc: vAcc, treasuryLamports: lamports };
-      });
+      const core = await this.runWithRpcFailover(
+        'getVaultByOwner',
+        async (conn) => {
+          if (typeof conn.getMultipleAccountsInfo === 'function') {
+            const [vAcc, tAcc] = await conn.getMultipleAccountsInfo(
+              [vaultPda, treasuryPda],
+              'confirmed'
+            );
+            return {
+              vaultAcc: vAcc ?? null,
+              treasuryLamports: Number(tAcc?.lamports ?? 0),
+            };
+          }
+          const [vAcc, lamports] = await Promise.all([
+            conn.getAccountInfo(vaultPda, 'confirmed'),
+            conn.getBalance(treasuryPda, 'confirmed'),
+          ]);
+          return { vaultAcc: vAcc, treasuryLamports: lamports };
+        },
+        { cluster }
+      );
       vaultAcc = core.value.vaultAcc;
       treasuryLamports = core.value.treasuryLamports;
       activeConnection = core.connection;
@@ -1080,6 +1188,9 @@ export class SolanaVaultService {
       }
       return {
         exists: false,
+        cluster,
+        programConfigured: true,
+        programId: programId.toBase58(),
         vaultPda: vaultPda.toBase58(),
         treasuryPda: treasuryPda.toBase58(),
         vault: null,
@@ -1149,8 +1260,9 @@ export class SolanaVaultService {
 
     const usdcHeld =
       splByMint.get(usdcMint)?.amount ??
-      splByMint.get(SOLANA_MAINNET_USDC_MINT)?.amount ??
-      splByMint.get(SOLANA_DEVNET_USDC_MINT)?.amount ??
+      (cluster === 'mainnet-beta'
+        ? splByMint.get(SOLANA_MAINNET_USDC_MINT)?.amount
+        : splByMint.get(SOLANA_DEVNET_USDC_MINT)?.amount) ??
       0;
 
     const tokens: SolanaVaultTokenBalance[] = [
@@ -1249,6 +1361,9 @@ export class SolanaVaultService {
     if (!vaultAcc?.data || vaultAcc.data.length < VAULT_STATE_LEN) {
       const result: SolanaVaultByOwnerResult = {
         exists: false,
+        cluster,
+        programConfigured: true,
+        programId: programId.toBase58(),
         vaultPda: vaultPda.toBase58(),
         treasuryPda: treasuryPda.toBase58(),
         vault: null,
@@ -1268,6 +1383,9 @@ export class SolanaVaultService {
     );
     const result: SolanaVaultByOwnerResult = {
       exists: true,
+      cluster,
+      programConfigured: true,
+      programId: programId.toBase58(),
       vaultPda: vaultPda.toBase58(),
       treasuryPda: treasuryPda.toBase58(),
       vault: decoded,
@@ -1284,13 +1402,14 @@ export class SolanaVaultService {
     dailyCapSol: number;
     initialDepositSol?: number;
     sponsored?: boolean;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
 
     const owner = new PublicKey(params.ownerAddress);
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
-    const relayer = this.getRelayerKeypair();
+    const relayer = this.getRelayerKeypair(cluster);
     const useSponsor = Boolean(params.sponsored && relayer);
     const payer = useSponsor && relayer ? relayer.publicKey : owner;
 
@@ -1318,7 +1437,7 @@ export class SolanaVaultService {
     // zero friction and zero faucet hunting while protecting the sponsor wallet from abuse.
     const requestedDeposit = Number(params.initialDepositSol || 0);
     const effectiveDepositSol =
-      useSponsor && this.getCluster() === 'devnet'
+      useSponsor && cluster === 'devnet'
         ? Math.min(Math.max(requestedDeposit, 0), 0.05)
         : useSponsor
           ? 0
@@ -1333,13 +1452,15 @@ export class SolanaVaultService {
       );
     }
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     tx.recentBlockhash = blockhash;
     tx.feePayer = payer;
 
     return {
       ok: true,
+      cluster,
+      programId: programId.toBase58(),
       sponsored: useSponsor,
       feePayer: payer.toBase58(),
       starterDepositSol: effectiveDepositSol,
@@ -1357,12 +1478,13 @@ export class SolanaVaultService {
     dailyCapSol: number;
     paused: boolean;
     sponsored?: boolean;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
 
     const owner = new PublicKey(params.ownerAddress);
-    const relayer = this.getRelayerKeypair();
+    const relayer = this.getRelayerKeypair(cluster);
     const useSponsor = Boolean(params.sponsored && relayer);
     const feePayer = useSponsor && relayer ? relayer.publicKey : owner;
     const { vaultPda } = deriveSolanaVaultPdas(programId, owner);
@@ -1378,7 +1500,7 @@ export class SolanaVaultService {
       data: encodeUpdatePolicyIxData({ maxTxLamports, dailyCapLamports, paused: params.paused }),
     });
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(ix);
     tx.recentBlockhash = blockhash;
@@ -1386,6 +1508,8 @@ export class SolanaVaultService {
 
     return {
       ok: true,
+      cluster,
+      programId: programId.toBase58(),
       sponsored: useSponsor,
       feePayer: feePayer.toBase58(),
       vaultPda: vaultPda.toBase58(),
@@ -1400,17 +1524,28 @@ export class SolanaVaultService {
     recipientAddress: string;
     amountSol: number;
     sponsored?: boolean;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
 
     const owner = new PublicKey(params.ownerAddress);
-    const relayer = this.getRelayerKeypair();
+    const relayer = this.getRelayerKeypair(cluster);
     const useSponsor = Boolean(params.sponsored && relayer);
     const feePayer = useSponsor && relayer ? relayer.publicKey : owner;
     const recipient = new PublicKey(params.recipientAddress);
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
     const amountLamports = BigInt(Math.max(1, Math.round(params.amountSol * LAMPORTS_PER_SOL)));
+    const feeCalc = computePlatformFeeBigInt(amountLamports);
+    const feeTreasury = getSolanaFeeTreasuryPublicKey(cluster, relayer?.publicKey ?? null);
+    const collectFeeOnChain = Boolean(
+      feeCalc.enabled &&
+        feeCalc.feeRaw > 0n &&
+        feeTreasury &&
+        !feeTreasury.equals(recipient) &&
+        !feeTreasury.equals(treasuryPda)
+    );
+    const recipientLamports = collectFeeOnChain ? feeCalc.netRaw : amountLamports;
 
     const ix = new TransactionInstruction({
       programId,
@@ -1421,21 +1556,51 @@ export class SolanaVaultService {
         { pubkey: recipient, isSigner: false, isWritable: true },
         { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       ],
-      data: encodeOwnerWithdrawIxData(amountLamports),
+      data: encodeOwnerWithdrawIxData(recipientLamports),
     });
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(ix);
+    if (collectFeeOnChain && feeTreasury) {
+      tx.add(
+        new TransactionInstruction({
+          programId,
+          keys: [
+            { pubkey: owner, isSigner: true, isWritable: false },
+            { pubkey: vaultPda, isSigner: false, isWritable: false },
+            { pubkey: treasuryPda, isSigner: false, isWritable: true },
+            { pubkey: feeTreasury, isSigner: false, isWritable: true },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+          ],
+          data: encodeOwnerWithdrawIxData(feeCalc.feeRaw),
+        })
+      );
+    }
     tx.recentBlockhash = blockhash;
     tx.feePayer = feePayer;
 
+    const platformFee = buildPlatformFeeReceipt({
+      chain: 'solana',
+      environment: cluster,
+      service: 'solana_vault',
+      asset: 'SOL',
+      decimals: 9,
+      grossAmount: Number(amountLamports) / LAMPORTS_PER_SOL,
+      treasuryAddress: feeTreasury ? feeTreasury.toBase58() : null,
+      collectedOnChain: collectFeeOnChain,
+      reference: recipient.toBase58(),
+    });
+
     return {
       ok: true,
+      cluster,
+      programId: programId.toBase58(),
       sponsored: useSponsor,
       feePayer: feePayer.toBase58(),
       vaultPda: vaultPda.toBase58(),
       treasuryPda: treasuryPda.toBase58(),
+      platformFee,
       blockhash,
       lastValidBlockHeight,
       transactionBase64: tx.serialize({ requireAllSignatures: false }).toString('base64'),
@@ -1450,14 +1615,15 @@ export class SolanaVaultService {
     decimals?: number;
     paused: boolean;
     sponsored?: boolean;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
 
     const owner = new PublicKey(params.ownerAddress);
     const mint = new PublicKey(params.mintAddress);
-    const { decimals } = await this.resolveOnChainMintMeta(mint, params.decimals);
-    const relayer = this.getRelayerKeypair();
+    const { decimals } = await this.resolveOnChainMintMeta(mint, params.decimals, cluster);
+    const relayer = this.getRelayerKeypair(cluster);
     const useSponsor = Boolean(params.sponsored && relayer);
     const payer = useSponsor && relayer ? relayer.publicKey : owner;
     const { vaultPda } = deriveSolanaVaultPdas(programId, owner);
@@ -1480,7 +1646,7 @@ export class SolanaVaultService {
       data: encodeSetSplPolicyIxData({ maxTxAmount, dailyCapAmount, paused: params.paused }),
     });
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(ix);
     tx.recentBlockhash = blockhash;
@@ -1488,6 +1654,8 @@ export class SolanaVaultService {
 
     return {
       ok: true,
+      cluster,
+      programId: programId.toBase58(),
       sponsored: useSponsor,
       feePayer: payer.toBase58(),
       vaultPda: vaultPda.toBase58(),
@@ -1507,15 +1675,20 @@ export class SolanaVaultService {
     amountUi: number;
     decimals?: number;
     sponsored?: boolean;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
 
     const owner = new PublicKey(params.ownerAddress);
     const mint = new PublicKey(params.mintAddress);
     const recipient = new PublicKey(params.recipientAddress);
-    const { tokenProgramId, decimals } = await this.resolveOnChainMintMeta(mint, params.decimals);
-    const relayer = this.getRelayerKeypair();
+    const { tokenProgramId, decimals } = await this.resolveOnChainMintMeta(
+      mint,
+      params.decimals,
+      cluster
+    );
+    const relayer = this.getRelayerKeypair(cluster);
     const useSponsor = Boolean(params.sponsored && relayer);
     const feePayer = useSponsor && relayer ? relayer.publicKey : owner;
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
@@ -1547,7 +1720,7 @@ export class SolanaVaultService {
       data: encodeOwnerWithdrawSplIxData({ amount, decimals }),
     });
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(createAtaIx, withdrawIx);
     tx.recentBlockhash = blockhash;
@@ -1555,6 +1728,8 @@ export class SolanaVaultService {
 
     return {
       ok: true,
+      cluster,
+      programId: programId.toBase58(),
       sponsored: useSponsor,
       feePayer: feePayer.toBase58(),
       vaultPda: vaultPda.toBase58(),
@@ -1575,12 +1750,12 @@ export class SolanaVaultService {
    * `UpdatePolicy`, `OwnerWithdraw`, `SetSplPolicy`, `OwnerWithdrawSpl`) signed locally on the
    * user's device with zero wallet extension and zero on-chain gas fee to the user.
    */
-  async relaySponsoredOwnerTransaction(signedTxBase64: string) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
-    const relayer = this.getRelayerKeypair();
+  async relaySponsoredOwnerTransaction(signedTxBase64: string, clusterOverride?: string) {
+    const cluster = this.getCluster(clusterOverride);
+    const programId = this.requireProgramIdForCluster(cluster);
+    const relayer = this.getRelayerKeypair(cluster);
     if (!relayer) {
-      throw new Error('Solana Gas Station relayer keypair not configured');
+      throw new Error(`Solana Gas Station relayer keypair not configured for ${cluster}`);
     }
 
     const tx = Transaction.from(Buffer.from(signedTxBase64, 'base64'));
@@ -1591,7 +1766,7 @@ export class SolanaVaultService {
       throw new Error('Invalid sponsored transaction instruction count.');
     }
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     let initOwner: PublicKey | null = null;
     let expectedInitTreasury: PublicKey | null = null;
     const hasOwnerWithdrawSpl = tx.instructions.some(
@@ -1627,7 +1802,7 @@ export class SolanaVaultService {
 
       // Allow at most a capped 0.05 SOL Devnet starter deposit paired with a fresh InitVault
       if (
-        this.getCluster() === 'devnet' &&
+        cluster === 'devnet' &&
         ix.programId.equals(SystemProgram.programId) &&
         initOwner &&
         expectedInitTreasury &&
@@ -1658,11 +1833,11 @@ export class SolanaVaultService {
       'confirmed'
     );
 
-    const cluster = this.getCluster();
-    const clusterParam = cluster === 'devnet' ? '?cluster=devnet' : '';
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
     return {
       ok: true,
       cluster,
+      programId: programId.toBase58(),
       signature: sig,
       feePayer: relayer.publicKey.toBase58(),
       explorerUrl: `https://explorer.solana.com/tx/${sig}${clusterParam}`,
@@ -1683,13 +1858,15 @@ export class SolanaVaultService {
     proofAHex: string;
     proofBHex: string;
     proofCHex: string;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
-    const relayer = this.getRelayerKeypair();
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
+    const relayer = this.getRelayerKeypair(cluster);
     if (!relayer) {
+      const suffix = getSolanaClusterEnvSuffix(cluster);
       throw new Error(
-        'Solana Gas Station relayer keypair not configured (set SOLANA_RELAYER_PRIVATE_KEY or ~/.config/solana/id.json)'
+        `Solana Gas Station relayer keypair not configured for ${cluster} (set SOLANA_RELAYER_PRIVATE_KEY_${suffix} or SOLANA_RELAYER_PRIVATE_KEY)`
       );
     }
 
@@ -1722,7 +1899,7 @@ export class SolanaVaultService {
       }),
     });
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(ix);
     tx.recentBlockhash = blockhash;
@@ -1738,18 +1915,33 @@ export class SolanaVaultService {
       'confirmed'
     );
 
-    const cluster = this.getCluster();
-    const clusterParam = cluster === 'devnet' ? '?cluster=devnet' : '';
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
     const intentHashHex =
       '0x' +
       Buffer.from(computeSolanaIntentHash(vaultPda, nonce, params.amountLamports, recipient)).toString(
         'hex'
       );
 
+    const solWithdrawFee = recordPlatformFeeEvent(
+      buildPlatformFeeReceipt({
+        chain: 'solana',
+        environment: cluster,
+        service: 'solana_vault',
+        asset: 'SOL',
+        decimals: 9,
+        grossAmount: Number(params.amountLamports) / LAMPORTS_PER_SOL,
+        treasuryAddress: getSolanaFeeTreasuryPublicKey(cluster, relayer.publicKey)?.toBase58() ?? null,
+        collectedOnChain: false,
+        txDigest: signature,
+        reference: recipient.toBase58(),
+      })
+    );
+
     return {
       ok: true,
       signature,
       explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterParam}`,
+      programId: programId.toBase58(),
       vaultPda: vaultPda.toBase58(),
       treasuryPda: treasuryPda.toBase58(),
       noncePda: noncePda.toBase58(),
@@ -1759,6 +1951,7 @@ export class SolanaVaultService {
       intentHashHex,
       relayerFeePayer: relayer.publicKey.toBase58(),
       cluster,
+      platformFee: solWithdrawFee,
     };
   }
 
@@ -1780,20 +1973,26 @@ export class SolanaVaultService {
     proofAHex: string;
     proofBHex: string;
     proofCHex: string;
+    cluster?: string;
   }) {
-    const programId = this.getProgramId();
-    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
-    const relayer = this.getRelayerKeypair();
+    const cluster = this.getCluster(params.cluster);
+    const programId = this.requireProgramIdForCluster(cluster);
+    const relayer = this.getRelayerKeypair(cluster);
     if (!relayer) {
+      const suffix = getSolanaClusterEnvSuffix(cluster);
       throw new Error(
-        'Solana Gas Station relayer keypair not configured (set SOLANA_RELAYER_PRIVATE_KEY or ~/.config/solana/id.json)'
+        `Solana Gas Station relayer keypair not configured for ${cluster} (set SOLANA_RELAYER_PRIVATE_KEY_${suffix} or SOLANA_RELAYER_PRIVATE_KEY)`
       );
     }
 
     const owner = new PublicKey(params.ownerAddress);
     const mint = new PublicKey(params.mintAddress);
     const recipient = new PublicKey(params.recipientAddress);
-    const { tokenProgramId, decimals } = await this.resolveOnChainMintMeta(mint, params.decimals);
+    const { tokenProgramId, decimals } = await this.resolveOnChainMintMeta(
+      mint,
+      params.decimals,
+      cluster
+    );
 
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
     const { policyPda } = deriveSolanaSplPolicyPda(programId, vaultPda, mint);
@@ -1838,7 +2037,7 @@ export class SolanaVaultService {
       }),
     });
 
-    const connection = this.getConnection();
+    const connection = this.getConnection(cluster);
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
     const tx = new Transaction().add(createAtaIx, withdrawSplIx);
     tx.recentBlockhash = blockhash;
@@ -1854,8 +2053,7 @@ export class SolanaVaultService {
       'confirmed'
     );
 
-    const cluster = this.getCluster();
-    const clusterParam = cluster === 'devnet' ? '?cluster=devnet' : '';
+    const clusterParam = getSolanaExplorerClusterQuery(cluster);
     const intentHashHex =
       '0x' +
       Buffer.from(
@@ -1863,10 +2061,26 @@ export class SolanaVaultService {
       ).toString('hex');
     const scale = 10 ** Math.max(0, Math.min(12, decimals));
 
+    const splWithdrawFee = recordPlatformFeeEvent(
+      buildPlatformFeeReceipt({
+        chain: 'solana',
+        environment: cluster,
+        service: 'solana_vault',
+        asset: mint.toBase58(),
+        decimals,
+        grossAmount: Number(params.amountBaseUnits) / scale,
+        treasuryAddress: getSolanaFeeTreasuryPublicKey(cluster, relayer.publicKey)?.toBase58() ?? null,
+        collectedOnChain: false,
+        txDigest: signature,
+        reference: recipient.toBase58(),
+      })
+    );
+
     return {
       ok: true,
       signature,
       explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterParam}`,
+      programId: programId.toBase58(),
       vaultPda: vaultPda.toBase58(),
       treasuryPda: treasuryPda.toBase58(),
       splPolicyPda: policyPda.toBase58(),
@@ -1881,6 +2095,7 @@ export class SolanaVaultService {
       intentHashHex,
       relayerFeePayer: relayer.publicKey.toBase58(),
       cluster,
+      platformFee: splWithdrawFee,
     };
   }
 }

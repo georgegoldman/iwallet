@@ -189,8 +189,8 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     kind: 'venue',
     name: 'Perps & Leverage Worker',
     summary:
-      'Dedicated Sui perpetual futures worker routing Bluefin Perps & Aftermath Perps with deterministic leverage caps (max 5x default / 10x hard) and liquidation margin-health checks.',
-    specialization: 'Bluefin & Aftermath perpetual futures, funding rates, margin management',
+      'Dedicated multi-chain perpetual futures worker routing Sui (Bluefin & Aftermath Perps) and Solana (Drift & Jupiter Perps) with live funding/mark telemetry, deterministic leverage caps (max 5x default / 10x hard), and liquidation margin-health checks.',
+    specialization: 'Multi-chain perpetual futures (Sui & Solana), live funding rates, leverage & margin management',
     capabilities: [
       'get_funding_rates',
       'get_perp_positions',
@@ -225,10 +225,11 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     kind: 'core',
     name: 'Prediction Markets Worker (A2A Sub-Agent)',
     summary:
-      'Specialized A2A prediction agent analyzing implied odds, liquidity depth, and risk bounds on Sui Move prediction-protocol markets; buys outcome shares atomically from IIdentityV2 via ZK proof and redeems winnings into Bag.',
-    specialization: 'On-chain Sui prediction markets, odds analysis, outcome shares, winnings redemption',
+      'Specialized multi-chain A2A prediction agent scanning live Polymarket & Sui Move on-chain markets, grading opportunities (S/A/B/C/D) on liquidity, momentum, payout asymmetry, urgency, spread, risk & Half-Kelly sizing, and executing outcome share bets.',
+    specialization: 'Multi-chain prediction markets (Polymarket + Sui), 6-factor bet grading, risk/chances analysis, outcome shares',
     capabilities: [
       'list_prediction_markets',
+      'analyze_prediction_market',
       'get_market_odds',
       'get_my_prediction_positions',
       'create_prediction_market',
@@ -901,12 +902,15 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       'coingecko_mcp_execute',
       'coingecko_mcp_search_docs',
     ]),
-    market_forecast: pick('market', [
-      'predict_market_outlook',
-      'analyze_sui_market',
-      'monitor_sui_market',
-      'get_sui_price',
-    ]),
+    market_forecast: [
+      ...pick('market', [
+        'predict_market_outlook',
+        'analyze_sui_market',
+        'monitor_sui_market',
+        'get_sui_price',
+      ]),
+      ...canonical('prediction'),
+    ],
     chart_viz: pick('market', ['render_data_visualization', 'render_onchain_line_chart']),
     transfer: [
       ...pick('wallet', ['send_asset', 'prepare_passkey_direct_send', 'resolve_transfer_recipient']),
@@ -925,6 +929,7 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...canonical('aftermath'),
       ...canonical('sevenk'),
       ...canonical('bluefin'),
+      ...canonical('perps'),
     ],
     yield_autopilot: [
       ...canonical('yield'),

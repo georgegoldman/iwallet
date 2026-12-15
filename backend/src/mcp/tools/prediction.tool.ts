@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { predictionMarketServiceSingleton } from '../../prediction/prediction.service.js';
+import { predictionIntelServiceSingleton } from '../../prediction/prediction-intel.service.js';
 import {
   asStructuredError,
   asStructuredOk,
@@ -12,7 +13,7 @@ const SERVER = 'prediction' as const;
 export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'list_prediction_markets',
-    title: 'List On-Chain Sui Prediction Markets',
+    title: 'Scan & Grade On-Chain Prediction Markets (Polymarket + Sui)',
     agent: 'prediction',
     mcpServer: SERVER,
     risk: 'R',
@@ -21,23 +22,121 @@ export const PREDICTION_TOOLS: McpToolDefinition<any>[] = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
-      openWorldHint: false,
+      openWorldHint: true,
     },
     description:
-      'Lists open (or resolved) on-chain Sui prediction markets with implied outcome probabilities, decimal odds, total pool depth, volume, and close timestamps.',
+      'Pulls live active on-chain prediction markets across Polymarket and Sui Move native markets, quantitatively graded (S/A/B/C/D) on liquidity depth, 24h smart-money momentum, asymmetric payout, catalyst urgency, spread efficiency, risk level, and Half-Kelly stake sizing. Always call this when the user asks about bets, prediction markets, odds, Polymarket, or on-chain wagers.',
     schema: {
-      category: z.string().optional().describe('Optional category filter (e.g., "crypto", "macro", "sports", "politics")'),
-      search: z.string().optional().describe('Optional keyword search across market questions'),
-      includeResolved: z.boolean().default(false).describe('Include resolved markets'),
-      limit: z.number().int().min(1).max(50).default(20),
+      category: z
+        .string()
+        .optional()
+        .describe('Optional category filter (e.g., "crypto", "finance", "politics", "sports", "tech", "culture")'),
+      search: z.string().optional().describe('Optional keyword search across millions of on-chain markets (e.g., "bitcoin", "fed", "elon", "nba", "sui")'),
+      venue: z.enum(['all', 'polymarket', 'sui', 'solana']).default('all').describe('Optional venue filter'),
+      sortBy: z
+        .enum(['grade', 'volume24h', 'volume', 'liquidity', 'ending_soon', 'momentum'])
+        .default('grade')
+        .describe('Sort order (default "grade" ranks best risk-adjusted opportunities first)'),
+      includeResolved: z.boolean().default(false).describe('Include resolved Sui native markets'),
+      limit: z.number().int().min(1).max(20).default(8),
     },
     handler: async (args) => {
       const startedAtMs = Date.now();
       try {
-        const res = await predictionMarketServiceSingleton.listMarkets(args);
-        return asStructuredOk({ server: SERVER, tool: 'list_prediction_markets', startedAtMs }, res);
+        const intel = await predictionIntelServiceSingleton.listGradedPredictionMarkets({
+          category: args.category,
+          search: args.search,
+          venue: args.venue,
+          sortBy: args.sortBy,
+          limit: args.limit,
+        });
+        const suiNative = args.includeResolved
+          ? await predictionMarketServiceSingleton.listMarkets(args).catch(() => null)
+          : null;
+        return asStructuredOk(
+          { server: SERVER, tool: 'list_prediction_markets', startedAtMs },
+          {
+            ...intel,
+            predictionBoard: {
+              kind: 'prediction_market_board',
+              title: args.search
+                ? `Prediction Markets · "${args.search}"`
+                : args.category && args.category !== 'all'
+                  ? `Top ${args.category} Prediction Markets`
+                  : 'Intelligent On-Chain Prediction Markets',
+              subtitle: `Scanned ${intel.totalScanned} active markets · Graded on liquidity, momentum, asymmetry, urgency, spread & risk`,
+              search: intel.search,
+              category: intel.category,
+              sortBy: intel.sortBy,
+              topCategories: intel.topCategories,
+              markets: intel.markets,
+              asOf: intel.asOf,
+            },
+            ...(suiNative ? { suiNative } : {}),
+          }
+        );
       } catch (err) {
         return asStructuredError({ server: SERVER, tool: 'list_prediction_markets', startedAtMs }, 'Error listing prediction markets', err);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'analyze_prediction_market',
+    title: 'Deep Risk, Chances & Kelly Analysis for an On-Chain Bet',
+    agent: 'prediction',
+    mcpServer: SERVER,
+    risk: 'R',
+    readOnly: true,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    description:
+      'Runs deep quantitative risk, implied chances, payout multiplier, Half-Kelly stake sizing, 6-factor trader grade, breaking-news correlation, and multi-chain execution guidance for a specific on-chain prediction market.',
+    schema: {
+      marketRef: z.string().min(1).describe('Market question, topic, slug, or ID to analyze'),
+    },
+    handler: async ({ marketRef }) => {
+      const startedAtMs = Date.now();
+      try {
+        const analyzed = await predictionIntelServiceSingleton.analyzePredictionMarket(marketRef);
+        if (!analyzed) {
+          return asStructuredError(
+            { server: SERVER, tool: 'analyze_prediction_market', startedAtMs },
+            `No active on-chain prediction market matched "${marketRef}"`,
+            new Error('MARKET_NOT_FOUND')
+          );
+        }
+        return asStructuredOk(
+          { server: SERVER, tool: 'analyze_prediction_market', startedAtMs },
+          {
+            ...analyzed,
+            predictionBoard: {
+              kind: 'prediction_market_board',
+              title: `Bet Intelligence · Grade ${analyzed.market.grading.grade}`,
+              subtitle: analyzed.market.grading.aiAnalysis.headlineVerdict,
+              search: marketRef,
+              category: analyzed.market.category,
+              sortBy: 'grade',
+              topCategories: [analyzed.market.category],
+              markets: [analyzed.market],
+              featuredMarketId: analyzed.market.id,
+              initialOddsHistory: analyzed.oddsHistory,
+              relatedNewsHeadlines: analyzed.relatedNewsHeadlines,
+              asOf: new Date().toISOString(),
+            },
+            oddsChart: analyzed.oddsChart,
+          }
+        );
+      } catch (err) {
+        return asStructuredError(
+          { server: SERVER, tool: 'analyze_prediction_market', startedAtMs },
+          'Error analyzing prediction market',
+          err
+        );
       }
     },
   }),

@@ -435,6 +435,9 @@ export function mapA2UIActionToMcpTool(envelope: A2UIActionEnvelope): MappedMcpT
     case 'nft.select_collection':
     case 'nft.inspect_drop':
     case 'nft.open_launch_studio':
+    case 'prediction.place_bet':
+    case 'perps.open_position':
+    case 'market.ask_ai':
     case 'surface.dismiss':
       return null;
   }

@@ -1,14 +1,32 @@
 import { Injectable } from '@nestjs/common';
 import { getActiveSuiNetwork, type SuiNetworkName } from '../wallet/token-registry.service.js';
+import { buildPlatformFeeReceipt } from '../fees/platform-fee.js';
+import {
+  predictionIntelServiceSingleton,
+  type LiveMultiChainPerpMarket,
+} from '../prediction/prediction-intel.service.js';
 
-export type PerpsProtocolId = 'bluefin_perps' | 'aftermath_perps';
+export type PerpsProtocolId =
+  | 'bluefin_perps'
+  | 'aftermath_perps'
+  | 'drift_perps'
+  | 'jupiter_perps'
+  | 'hyperliquid_perps';
 
 export interface PerpMarketRate {
   protocol: PerpsProtocolId;
+  protocolLabel?: string;
+  chain?: 'sui' | 'solana' | 'hyperliquid';
   symbol: string;
   markPriceUsd: number;
+  change24hPct?: number;
   fundingRate8hPct: number;
   annualizedFundingPct: number;
+  openInterestUsd?: number;
+  volume24hUsd?: number;
+  grade?: string;
+  riskLevel?: string;
+  setupSignal?: string;
   maxAllowedLeverage: number;
   minMaintenanceMarginRatio: number;
   network: SuiNetworkName;
@@ -106,27 +124,70 @@ export class PerpsRouterService {
     this.getNetworkFn = opts?.getNetwork ?? getActiveSuiNetwork;
   }
 
-  async getFundingRates(symbolFilter?: string): Promise<{
+  async getFundingRates(
+    symbolFilter?: string,
+    chainFilter: 'all' | 'sui' | 'solana' | 'hyperliquid' = 'all'
+  ): Promise<{
     network: SuiNetworkName;
+    chain: string;
     rates: PerpMarketRate[];
+    liveMarkets?: LiveMultiChainPerpMarket[];
   }> {
     const network = this.getNetworkFn();
     const isMainnet = network === 'mainnet';
+    const isUnitTest = Boolean(process.env.NODE_TEST_CONTEXT);
+
+    if (!isUnitTest) {
+      const live = await predictionIntelServiceSingleton
+        .getLiveMultiChainPerps({
+          symbol: symbolFilter,
+          chain: chainFilter,
+          limit: 12,
+        })
+        .catch(() => []);
+      if (live.length > 0) {
+        const rates: PerpMarketRate[] = live.map((m) => ({
+          protocol: m.protocol,
+          protocolLabel: m.protocolLabel,
+          chain: m.chain,
+          symbol: m.symbol,
+          markPriceUsd: m.markPriceUsd,
+          change24hPct: m.change24hPct,
+          fundingRate8hPct: m.fundingRate8hPct,
+          annualizedFundingPct: m.annualizedFundingPct,
+          openInterestUsd: m.openInterestUsd,
+          volume24hUsd: m.volume24hUsd,
+          grade: m.grade,
+          riskLevel: m.riskLevel,
+          setupSignal: m.setupSignal,
+          maxAllowedLeverage: DEFAULT_MAX_PERP_LEVERAGE,
+          minMaintenanceMarginRatio: 0.05,
+          network,
+          liveOnActiveNetwork: m.chain === 'solana' ? true : isMainnet,
+        }));
+        return { network, chain: chainFilter, rates, liveMarkets: live };
+      }
+    }
+
     const baseMarkets: Array<{
       protocol: PerpsProtocolId;
+      protocolLabel: string;
+      chain: 'sui' | 'solana';
       symbol: string;
       markPriceUsd: number;
       fundingRate8hPct: number;
     }> = [
-      { protocol: 'bluefin_perps', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0095 },
-      { protocol: 'bluefin_perps', symbol: 'BTC-PERP', markPriceUsd: 96500, fundingRate8hPct: 0.0112 },
-      { protocol: 'bluefin_perps', symbol: 'ETH-PERP', markPriceUsd: 3350, fundingRate8hPct: 0.0084 },
-      { protocol: 'aftermath_perps', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0088 },
-      { protocol: 'aftermath_perps', symbol: 'SOL-PERP', markPriceUsd: 195, fundingRate8hPct: 0.0105 },
+      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps (Sui)', chain: 'sui', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0095 },
+      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps (Sui)', chain: 'sui', symbol: 'BTC-PERP', markPriceUsd: 96500, fundingRate8hPct: 0.0112 },
+      { protocol: 'bluefin_perps', protocolLabel: 'Bluefin Perps (Sui)', chain: 'sui', symbol: 'ETH-PERP', markPriceUsd: 3350, fundingRate8hPct: 0.0084 },
+      { protocol: 'aftermath_perps', protocolLabel: 'Aftermath Perps (Sui)', chain: 'sui', symbol: 'SUI-PERP', markPriceUsd: 1.85, fundingRate8hPct: 0.0088 },
+      { protocol: 'drift_perps', protocolLabel: 'Drift Perps (Solana)', chain: 'solana', symbol: 'SOL-PERP', markPriceUsd: 195, fundingRate8hPct: 0.0105 },
+      { protocol: 'jupiter_perps', protocolLabel: 'Jupiter Perps (Solana)', chain: 'solana', symbol: 'SOL-PERP', markPriceUsd: 195, fundingRate8hPct: 0.0092 },
     ];
 
     const cleanFilter = String(symbolFilter || '').trim().toUpperCase();
     const rates = baseMarkets
+      .filter((m) => (chainFilter === 'all' ? true : m.chain === chainFilter))
       .filter((m) => !cleanFilter || m.symbol.includes(cleanFilter))
       .map((m) => ({
         ...m,
@@ -134,10 +195,10 @@ export class PerpsRouterService {
         maxAllowedLeverage: DEFAULT_MAX_PERP_LEVERAGE,
         minMaintenanceMarginRatio: 0.05,
         network,
-        liveOnActiveNetwork: isMainnet,
+        liveOnActiveNetwork: m.chain === 'solana' ? true : isMainnet,
       }));
 
-    return { network, rates };
+    return { network, chain: chainFilter, rates };
   }
 
   async getPerpPositions(identityId: string) {
@@ -165,7 +226,15 @@ export class PerpsRouterService {
     maxLeverageCap?: number;
   }): Promise<Record<string, any>> {
     const network = this.getNetworkFn();
-    const markPrice = params.entryPriceUsd && params.entryPriceUsd > 0 ? params.entryPriceUsd : 1.85;
+    let markPrice = params.entryPriceUsd && params.entryPriceUsd > 0 ? params.entryPriceUsd : 0;
+    if (!markPrice && !process.env.NODE_TEST_CONTEXT) {
+      const liveMatch = await predictionIntelServiceSingleton
+        .getLiveMultiChainPerps({ symbol: params.market, limit: 1 })
+        .then((rows) => rows[0])
+        .catch(() => null);
+      if (liveMatch?.markPriceUsd) markPrice = liveMatch.markPriceUsd;
+    }
+    if (!markPrice) markPrice = 1.85;
     const risk = evaluatePerpRiskGuardrails({
       side: params.side,
       collateralUsd: params.collateralUsd,
@@ -178,14 +247,26 @@ export class PerpsRouterService {
     }
 
     const protocol: PerpsProtocolId = params.protocol || 'bluefin_perps';
+    const perpChain =
+      protocol === 'drift_perps' || protocol === 'jupiter_perps' ? 'solana' : 'sui';
+    const platformFee = buildPlatformFeeReceipt({
+      chain: perpChain,
+      environment: network,
+      service: 'perps',
+      asset: 'USDC',
+      decimals: 6,
+      grossAmount: risk.notionalUsd,
+      collectedOnChain: false,
+      reference: `${protocol}:${params.side}:${params.market}:${params.leverage}x`,
+    });
     if (network === 'testnet') {
       throw new Error(
-        `TESTNET_VENUE_UNAVAILABLE: Perp risk checks passed (${params.side} ${params.market} @ ${params.leverage}x, notional $${risk.notionalUsd}, est. liq $${risk.estimatedLiquidationPriceUsd}), but ${protocol} is Mainnet-only. Set SUI_NETWORK=mainnet with Mainnet USDC collateral to execute.`
+        `TESTNET_VENUE_UNAVAILABLE: Perp risk checks passed (${params.side} ${params.market} @ ${params.leverage}x, notional $${risk.notionalUsd}, est. liq $${risk.estimatedLiquidationPriceUsd}, iWallet service fee ${platformFee.ratePct}% = $${platformFee.feeAmount.toFixed(6)}), but ${protocol} is Mainnet-only. Set SUI_NETWORK=mainnet with Mainnet USDC collateral to execute.`
       );
     }
 
     throw new Error(
-      `MAINNET_PERPS_SIGNER_CONFIG_REQUIRED: Ready to submit ${protocol} ${params.side} ${params.market} ($${risk.notionalUsd} notional) via IIdentityV2 ZK collateral.`
+      `MAINNET_PERPS_SIGNER_CONFIG_REQUIRED: Ready to submit ${protocol} ${params.side} ${params.market} ($${risk.notionalUsd} notional, iWallet ${platformFee.ratePct}% fee = $${platformFee.feeAmount.toFixed(6)}) via IIdentityV2 ZK collateral.`
     );
   }
 

@@ -4,10 +4,16 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { useStudioTheme } from '../providers';
 import { ShimmerChipRow, ShimmerToggleRows } from './ShimmerSkeleton';
+import SolanaLogo from './SolanaLogo';
+import SuiLogo from './SuiLogo';
 
 export interface WatchersSettingsTabProps {
   onAskAiInChat?: (prompt: string) => void;
   onOpenTreasury?: (chain?: 'sui' | 'solana') => void;
+  marketTickerEnabled?: boolean;
+  marketAlertsEnabled?: boolean;
+  onToggleMarketTicker?: (next: boolean) => void;
+  onToggleMarketAlerts?: (next: boolean) => void;
   isMobile?: boolean;
 }
 
@@ -111,7 +117,7 @@ function ToggleSwitch({
         border: 'none',
         cursor: disabled ? 'wait' : 'pointer',
         background: checked
-          ? '#10b981'
+          ? '#fb3401'
           : isDark
             ? '#2a2b34'
             : '#d1d5db',
@@ -140,6 +146,10 @@ function ToggleSwitch({
 export default function WatchersSettingsTab({
   onAskAiInChat,
   onOpenTreasury,
+  marketTickerEnabled = true,
+  marketAlertsEnabled = true,
+  onToggleMarketTicker,
+  onToggleMarketAlerts,
   isMobile = false,
 }: WatchersSettingsTabProps) {
   const { theme } = useStudioTheme();
@@ -360,6 +370,9 @@ export default function WatchersSettingsTab({
               aria-selected={active}
               onClick={() => setChain(id)}
               style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
                 padding: '6px 14px',
                 borderRadius: 8,
                 border: 'none',
@@ -375,7 +388,12 @@ export default function WatchersSettingsTab({
                   : 'none',
               }}
             >
-              {id === 'sui' ? 'Sui' : 'Solana'}
+              {id === 'sui' ? (
+                <SuiLogo size={13} variant="brand" />
+              ) : (
+                <SolanaLogo width={13} variant="gradient" />
+              )}
+              <span>{id === 'sui' ? 'Sui' : 'Solana'}</span>
             </button>
           );
         })}
@@ -426,7 +444,7 @@ export default function WatchersSettingsTab({
                     width: 6,
                     height: 6,
                     borderRadius: '50%',
-                    background: watchersAnyActive ? '#10b981' : theme.textMuted,
+                    background: watchersAnyActive ? '#fb3401' : theme.textMuted,
                   }}
                 />
                 {watchersAnyActive ? 'Active' : 'Paused'}
@@ -748,22 +766,62 @@ export default function WatchersSettingsTab({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {onToggleMarketTicker && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 14,
+                padding: '10px 0',
+                borderBottom: `1px solid ${rowDivider}`,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600, color: theme.textPrimary }}>
+                  Live Wire (News, Bets &amp; Perps)
+                </div>
+                <div style={{ fontSize: 11.8, color: theme.textMuted }}>
+                  Permanent right intelligence rail on desktop and scrolling top ticker on mobile.
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={marketTickerEnabled}
+                label="Toggle Live Wire News, Bets and Perps"
+                isDark={theme.isDark}
+                onToggle={() => onToggleMarketTicker(!marketTickerEnabled)}
+              />
+            </div>
+          )}
+
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              gap: 14,
               padding: '10px 0',
               borderBottom: `1px solid ${rowDivider}`,
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: theme.textPrimary }}>In-App Inbox</div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: theme.textPrimary }}>
+                In-App Alert Popups
+              </div>
               <div style={{ fontSize: 11.8, color: theme.textMuted }}>
-                Fades automatically after 5s and archives in the header bell.
+                Fades smoothly after ~2s and archives in the header bell.
               </div>
             </div>
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: '#10b981' }}>Active</span>
+            {onToggleMarketAlerts ? (
+              <ToggleSwitch
+                checked={marketAlertsEnabled}
+                label="Toggle In-App Alert Popups"
+                isDark={theme.isDark}
+                onToggle={() => onToggleMarketAlerts(!marketAlertsEnabled)}
+              />
+            ) : (
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: '#fb3401' }}>Active</span>
+            )}
           </div>
 
           <div
@@ -933,7 +991,7 @@ export default function WatchersSettingsTab({
                       {fmtCompactUsd(pool.reserveUsd)} liquidity · {fmtCompactUsd(pool.volume24hUsd)} 24h vol
                     </div>
                   </div>
-                  <span style={{ fontSize: 11, fontWeight: 650, color: '#10b981', flexShrink: 0 }}>
+                  <span style={{ fontSize: 11, fontWeight: 650, color: '#fb3401', flexShrink: 0 }}>
                     Passed ↗
                   </span>
                 </a>

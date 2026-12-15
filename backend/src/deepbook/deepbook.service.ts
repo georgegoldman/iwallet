@@ -31,6 +31,7 @@ import {
   withVaultMutationLock,
 } from '../iwallet_zk.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
+import { appendSuiPlatformFeeSplit } from '../fees/platform-fee.js';
 
 export const DEEPBOOK_TESTNET_PACKAGE_ID = testnetPackageIds.DEEPBOOK_PACKAGE_ID;
 
@@ -860,6 +861,26 @@ export function appendDeepBookSwapFragment(
 
   if (quote.executionMode === 'DIRECT_SWAP') {
     const dbExec = createDeepBookClient();
+    const inputMeta = route.direction === 'BASE_TO_QUOTE' ? route.baseMeta : route.quoteMeta;
+    const grossRaw = BigInt(Math.max(0, Math.round(quote.inputAmount * inputMeta.scalar)));
+    const dbFeeSplit = appendSuiPlatformFeeSplit(tx, {
+      coin: withdrawnCoin,
+      grossRaw,
+      fallbackTreasuryAddress: gasStationAddress,
+      assetSymbol: inputMeta.symbol,
+      decimals: Math.round(Math.log10(inputMeta.scalar || 1e9)),
+      service: 'spot_swap',
+      reference: `deepbook:${route.poolKey}`,
+    });
+    const effectiveInputAmount =
+      dbFeeSplit.collectedOnChain && grossRaw > 0n
+        ? Number(dbFeeSplit.netRaw) / inputMeta.scalar
+        : quote.inputAmount;
+    const effectiveMinOut =
+      dbFeeSplit.collectedOnChain
+        ? Number((quote.minOutput * (1 - dbFeeSplit.receipt.ratePct / 100)).toFixed(9))
+        : quote.minOutput;
+
     const [zeroDeep] = tx.moveCall({
       target: '0x2::coin::zero',
       typeArguments: [DEEPBOOK_TESTNET_COINS.DEEP.type],
@@ -869,17 +890,17 @@ export function appendDeepBookSwapFragment(
       route.direction === 'BASE_TO_QUOTE'
         ? dbExec.deepBook.swapExactBaseForQuote({
             poolKey: route.poolKey,
-            amount: quote.inputAmount,
+            amount: effectiveInputAmount,
             deepAmount: 0,
-            minOut: quote.minOutput,
+            minOut: effectiveMinOut,
             baseCoin: withdrawnCoin,
             deepCoin: zeroDeep,
           })(tx)
         : dbExec.deepBook.swapExactQuoteForBase({
             poolKey: route.poolKey,
-            amount: quote.inputAmount,
+            amount: effectiveInputAmount,
             deepAmount: 0,
-            minOut: quote.minOutput,
+            minOut: effectiveMinOut,
             quoteCoin: withdrawnCoin,
             deepCoin: zeroDeep,
           })(tx);

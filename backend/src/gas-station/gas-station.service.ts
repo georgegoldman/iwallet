@@ -5,6 +5,13 @@ import { Injectable } from '@nestjs/common';
 import { SuiGrpcClient } from '@mysten/sui/grpc';
 import { Transaction } from '@mysten/sui/transactions';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
+import {
+  SUI_NETWORK,
+  SUI_PRIVATE_KEY,
+  getSuiRpcUrl,
+  readEnv,
+  type SuiNetworkId,
+} from '../utils/constants.js';
 
 export const SUI_GAS_COIN_TYPE = '0x2::sui::SUI';
 export const DEFAULT_GAS_BUDGET_MIST = 50_000_000n; // 50,000,000 MIST (0.05 SUI)
@@ -167,17 +174,10 @@ export function appendGasStationSuiFunding(
   });
 }
 
-const activeGasStationNetwork: 'mainnet' | 'testnet' =
-  String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() === 'mainnet'
-    ? 'mainnet'
-    : 'testnet';
+const activeGasStationNetwork: SuiNetworkId = SUI_NETWORK;
 
 export const gasStationClient = new SuiGrpcClient({
-  baseUrl:
-    process.env.SUI_RPC_URL ||
-    (activeGasStationNetwork === 'mainnet'
-      ? 'https://fullnode.mainnet.sui.io:443'
-      : 'https://fullnode.testnet.sui.io:443'),
+  baseUrl: getSuiRpcUrl(activeGasStationNetwork),
   network: activeGasStationNetwork,
 });
 
@@ -203,11 +203,8 @@ export function parseGasStationPrivateKey(rawKey: string): Ed25519Keypair {
   return Ed25519Keypair.fromSecretKey(clean);
 }
 
-const configuredSecret = (
-  process.env.SUI_PRIVATE_KEY ||
-  process.env.GAS_STATION_PRIVATE_KEY ||
-  ''
-).trim();
+const configuredSecret =
+  SUI_PRIVATE_KEY || readEnv('GAS_STATION_PRIVATE_KEY');
 
 if (!configuredSecret) {
   throw new Error(

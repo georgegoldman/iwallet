@@ -16,6 +16,8 @@ export class LiveVoiceController {
   }
 
   @Get('persona')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async getPersona() {
     const user = requireUser();
     return this.liveVoice.getUserPersona(user);
@@ -23,6 +25,8 @@ export class LiveVoiceController {
 
   @Post('persona')
   @HttpCode(200)
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  @Header('Pragma', 'no-cache')
   async savePersona(@Body() body: Record<string, any>) {
     const user = requireUser();
     return this.liveVoice.saveUserPersona(user, body || {});

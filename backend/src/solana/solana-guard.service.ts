@@ -10,6 +10,12 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import {
+  SPL_MEMO_PROGRAM_ID,
+  SPL_TOKEN_PROGRAM_ID,
+  getSolanaRpcUrl,
+  type SolanaClusterId,
+} from '../utils/constants.js';
+import {
   CoinGeckoAnalystService,
   type CategoryMoveItem,
   type CoinGeckoCitation,
@@ -19,7 +25,6 @@ import {
 } from './coingecko-analyst.service.js';
 
 const GUARD_POLICY_FILE_PATH = '/tmp/iwallet-solana-price-guard.json';
-const SPL_MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
 function isGuardTestProcess(): boolean {
   return (
@@ -78,8 +83,6 @@ const EXEMPT_AUTHORITY_MINTS = new Set([
   'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn', // JitoSOL (SPL Stake Pool LST)
 ]);
 
-const SPL_TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
-
 export interface TokenDueDiligenceReport {
   ok: true;
   verdict: GuardVerdict;
@@ -106,7 +109,7 @@ export interface GuardedSwapExecutionResult {
     | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
     | 'JUPITER_TX_READY_TO_SIGN'
     | 'GUARD_PASSED_QUOTE_ONLY';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   userPublicKey: string | null;
   guard: TradePriceSanityReport;
   swapTransactionBase64: string | null;
@@ -341,7 +344,7 @@ export interface GuardedSwapExecutionResult {
     | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
     | 'JUPITER_TX_READY_TO_SIGN'
     | 'GUARD_PASSED_QUOTE_ONLY';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   userPublicKey: string | null;
   guard: TradePriceSanityReport;
   swapTransactionBase64: string | null;
@@ -400,7 +403,7 @@ export interface GuardedSwapExecutionResult {
     | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
     | 'JUPITER_TX_READY_TO_SIGN'
     | 'GUARD_PASSED_QUOTE_ONLY';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   userPublicKey: string | null;
   guard: TradePriceSanityReport;
   swapTransactionBase64: string | null;
@@ -496,7 +499,7 @@ export interface GuardedSwapExecutionResult {
     | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
     | 'JUPITER_TX_READY_TO_SIGN'
     | 'GUARD_PASSED_QUOTE_ONLY';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   userPublicKey: string | null;
   guard: TradePriceSanityReport;
   swapTransactionBase64: string | null;
@@ -510,7 +513,7 @@ export interface GuardedSwapExecutionResult {
 export interface TreasuryAuditReport {
   ok: true;
   address: string;
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   totalValueUsd: number;
   solBalance: number;
   solValueUsd: number;
@@ -547,7 +550,7 @@ export interface GuardedSwapExecutionResult {
     | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
     | 'JUPITER_TX_READY_TO_SIGN'
     | 'GUARD_PASSED_QUOTE_ONLY';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   userPublicKey: string | null;
   guard: TradePriceSanityReport;
   swapTransactionBase64: string | null;
@@ -1114,7 +1117,7 @@ export class SolanaGuardService {
     quotedOutputAmount?: number;
     simulatedBadQuotePct?: number;
     policy?: Partial<GuardPolicy>;
-    cluster?: 'devnet' | 'mainnet-beta';
+    cluster?: SolanaClusterId;
     execute?: boolean;
     connection?: Connection;
     signerKeypair?: Keypair | null;
@@ -2027,14 +2030,11 @@ export class SolanaGuardService {
 
   async auditSolanaTreasury(
     address: string,
-    cluster: 'devnet' | 'mainnet-beta' = 'devnet',
+    cluster: SolanaClusterId = 'devnet',
     opts: { maxSingleAssetPct?: number; minStablecoinPct?: number } = {}
   ): Promise<TreasuryAuditReport> {
     const pubkey = new PublicKey(address);
-    const rpcUrl =
-      cluster === 'mainnet-beta'
-        ? process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com'
-        : process.env.SOLANA_DEVNET_RPC_URL || 'https://api.devnet.solana.com';
+    const rpcUrl = getSolanaRpcUrl(cluster);
     const connection = new Connection(rpcUrl, 'confirmed');
 
     const [lamports, splAccounts] = await Promise.all([

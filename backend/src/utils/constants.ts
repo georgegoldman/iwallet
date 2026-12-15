@@ -1,0 +1,881 @@
+import '../bootstrap-env.js';
+import { PublicKey } from '@solana/web3.js';
+
+/**
+ * Centralized Environment & Protocol Constants (`backend/src/utils/constants.ts`).
+ *
+ * All sensitive secrets, deployment-specific program/package IDs, RPC endpoints,
+ * webhooks, and protocol addresses live in `.env` and are loaded, sanitized,
+ * and exported from this single module so no service file hardcodes deployment
+ * credentials or duplicates addresses across the codebase.
+ */
+
+// ---------------------------------------------------------------------------
+// Generic Environment Readers (strip accidental quotes & whitespace safely)
+// ---------------------------------------------------------------------------
+
+export function stripSurroundingQuotes(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .trim();
+}
+
+export function readEnv(key: string, fallback = ''): string {
+  const value = stripSurroundingQuotes(process.env[key]);
+  return value || fallback;
+}
+
+export function readEnvNumber(key: string, fallback: number): number {
+  const raw = readEnv(key);
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function readEnvBool(key: string, fallback: boolean): boolean {
+  const raw = readEnv(key).toLowerCase();
+  if (!raw) return fallback;
+  if (raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on') return true;
+  if (raw === 'false' || raw === '0' || raw === 'no' || raw === 'off') return false;
+  return fallback;
+}
+
+export function readEnvList(key: string, fallback: readonly string[] = []): string[] {
+  const raw = readEnv(key);
+  if (!raw) return [...fallback];
+  return raw
+    .split(',')
+    .map((entry) => stripSurroundingQuotes(entry))
+    .filter(Boolean);
+}
+
+export type EnvironmentEnvSuffix = 'DEVNET' | 'TESTNET' | 'MAINNET';
+
+/**
+ * Reads an environment-scoped variable (`${baseKey}_${envSuffix}`), such as
+ * `IWALLET_PACKAGE_ID_MAINNET` or `SOLANA_VAULT_PROGRAM_ID_TESTNET`.
+ *
+ * Crucially, an unscoped legacy env var (`baseKey`, e.g. `IWALLET_PACKAGE_ID` or
+ * `SOLANA_VAULT_PROGRAM_ID`) is ONLY used as a fallback when `allowUnscopedFallback`
+ * is true (i.e. when the requested environment matches the server's configured default).
+ * This guarantees Devnet/Testnet package or program IDs NEVER cross-leak onto Mainnet.
+ */
+export function readEnvForEnvironment(
+  baseKey: string,
+  envSuffix: EnvironmentEnvSuffix,
+  allowUnscopedFallback: boolean,
+  fallback = ''
+): string {
+  const scoped = readEnv(`${baseKey}_${envSuffix}`);
+  if (scoped) return scoped;
+  if (allowUnscopedFallback) {
+    const unscoped = readEnv(baseKey);
+    if (unscoped) return unscoped;
+  }
+  return fallback;
+}
+
+export function readEnvListForEnvironment(
+  baseKey: string,
+  envSuffix: EnvironmentEnvSuffix,
+  allowUnscopedFallback: boolean,
+  fallback: readonly string[] = []
+): string[] {
+  const scoped = readEnvList(`${baseKey}_${envSuffix}`);
+  if (scoped.length > 0) return scoped;
+  if (allowUnscopedFallback) {
+    const unscoped = readEnvList(baseKey);
+    if (unscoped.length > 0) return unscoped;
+  }
+  return [...fallback];
+}
+
+export function readEnvNumberForEnvironment(
+  baseKey: string,
+  envSuffix: EnvironmentEnvSuffix,
+  allowUnscopedFallback: boolean,
+  fallback: number
+): number {
+  const raw = readEnvForEnvironment(baseKey, envSuffix, allowUnscopedFallback);
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * Parses an optional Base58 Solana `PublicKey` from env/input without ever throwing
+ * at module import time. Logs a warning when a non-empty value is malformed.
+ */
+export function parseOptionalSolanaPublicKey(
+  raw: string | PublicKey | undefined | null,
+  label = 'SOLANA_PUBLIC_KEY'
+): PublicKey | null {
+  if (raw instanceof PublicKey) return raw;
+  const cleaned = stripSurroundingQuotes(raw);
+  if (!cleaned) return null;
+  try {
+    return new PublicKey(cleaned);
+  } catch {
+    console.warn(
+      `[Constants] Ignoring invalid ${label} "${cleaned.slice(0, 64)}" (non-base58).`
+    );
+    return null;
+  }
+}
+
+/**
+ * Parses a Solana `PublicKey` with an explicit fallback (used strictly for canonical
+ * network-level Solana runtime program IDs like SPL Token / Token-2022 / Memo / ATA).
+ */
+export function parseSolanaPublicKeyWithFallback(
+  raw: string | undefined | null,
+  fallback: string,
+  label = 'SOLANA_PROGRAM_ID'
+): PublicKey {
+  const parsed = parseOptionalSolanaPublicKey(raw, label);
+  return parsed ?? new PublicKey(fallback);
+}
+
+// ---------------------------------------------------------------------------
+// Server, HTTP & CORS Configuration
+// ---------------------------------------------------------------------------
+
+export const PORT = readEnvNumber('PORT', 3001);
+export const NODE_ENV = readEnv('NODE_ENV', 'development');
+export const CORS_ORIGINS = readEnvList('CORS_ORIGINS', [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]).map((origin) => origin.replace(/\/$/, ''));
+export const CORS_ORIGIN_SUFFIXES = readEnvList('CORS_ORIGIN_SUFFIXES').map((s) =>
+  s.toLowerCase()
+);
+
+// ---------------------------------------------------------------------------
+// Database, Auth & Secrets (strictly from .env — never hardcoded)
+// ---------------------------------------------------------------------------
+
+export const SUPABASE_URL = readEnv('SUPABASE_URL');
+export const SUPABASE_SECRET_KEY = readEnv('SUPABASE_SECRET_KEY');
+export const SUPABASE_PUBLISHABLE_KEY = readEnv('SUPABASE_PUBLISHABLE_KEY');
+export const SUPABASE_JWKS_URL = readEnv('SUPABASE_JWKS_URL');
+
+export const GOOGLE_CLIENT_ID = readEnv('GOOGLE_CLIENT_ID');
+export const GOOGLE_CLIENT_SECRET = readEnv('GOOGLE_CLIENT_SECRET');
+export const SESSION_SECRET = readEnv('SESSION_SECRET');
+
+export const OPENROUTER_API_KEY = readEnv('OPENROUTER_API_KEY');
+export const OPENAI_API_KEY = readEnv('OPENAI_API_KEY');
+export const GEMINI_API_KEY = readEnv('GEMINI_API_KEY');
+export const GEMINI_LIVE_MODEL = readEnv('GEMINI_LIVE_MODEL');
+export const GEMINI_LIVE_VOICE = readEnv('GEMINI_LIVE_VOICE', 'Aoede');
+
+export function getSessionSecret(): string {
+  return readEnv('SESSION_SECRET');
+}
+
+// ---------------------------------------------------------------------------
+// CoinGecko API & Official Remote/Local MCP Configuration
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_COINGECKO_PUBLIC_API_URL = 'https://api.coingecko.com/api/v3';
+export const DEFAULT_COINGECKO_PRO_API_URL = 'https://pro-api.coingecko.com/api/v3';
+export const DEFAULT_COINGECKO_PUBLIC_MCP_URL = 'https://mcp.api.coingecko.com/mcp';
+export const DEFAULT_COINGECKO_PRO_MCP_URL = 'https://mcp.pro-api.coingecko.com/mcp';
+export const COINGECKO_MCP_DOCS_URL = 'https://docs.coingecko.com/ai-integration/mcp-server';
+
+export function getCoinGeckoApiKey(): string {
+  return readEnv('COINGECKO_API_KEY');
+}
+
+export function getCoinGeckoProApiKey(): string {
+  return readEnv('COINGECKO_PRO_API_KEY');
+}
+
+export function getCoinGeckoApiBaseUrl(): string {
+  const proKey = getCoinGeckoProApiKey();
+  if (proKey) {
+    return readEnv('COINGECKO_API_BASE_URL', DEFAULT_COINGECKO_PRO_API_URL).replace(/\/+$/, '');
+  }
+  return DEFAULT_COINGECKO_PUBLIC_API_URL;
+}
+
+export function getCoinGeckoMcpEnabled(): boolean {
+  return readEnvBool('COINGECKO_MCP_ENABLED', true);
+}
+
+export function getCoinGeckoMcpMode(): 'remote' | 'local' {
+  return readEnv('COINGECKO_MCP_MODE', 'remote').toLowerCase() === 'local' ? 'local' : 'remote';
+}
+
+export function getCoinGeckoMcpBearerToken(): string {
+  return readEnv('COINGECKO_MCP_BEARER_TOKEN');
+}
+
+export function getCoinGeckoMcpUrl(bearerToken = getCoinGeckoMcpBearerToken()): string {
+  const explicit = readEnv('COINGECKO_MCP_URL');
+  if (explicit) return explicit;
+  return bearerToken ? DEFAULT_COINGECKO_PRO_MCP_URL : DEFAULT_COINGECKO_PUBLIC_MCP_URL;
+}
+
+export function getCoinGeckoMcpHeadersRaw(): string {
+  return readEnv('COINGECKO_MCP_HEADERS');
+}
+
+// ---------------------------------------------------------------------------
+// Solana Rail — Standard Network Program IDs & Mint Constants (env-overridable)
+// ---------------------------------------------------------------------------
+
+export const SPL_TOKEN_PROGRAM_ID = parseSolanaPublicKeyWithFallback(
+  process.env.SOLANA_SPL_TOKEN_PROGRAM_ID,
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  'SOLANA_SPL_TOKEN_PROGRAM_ID'
+);
+
+export const SPL_TOKEN_2022_PROGRAM_ID = parseSolanaPublicKeyWithFallback(
+  process.env.SOLANA_SPL_TOKEN_2022_PROGRAM_ID,
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+  'SOLANA_SPL_TOKEN_2022_PROGRAM_ID'
+);
+
+export const SPL_MEMO_PROGRAM_ID = parseSolanaPublicKeyWithFallback(
+  process.env.SOLANA_SPL_MEMO_PROGRAM_ID,
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'SOLANA_SPL_MEMO_PROGRAM_ID'
+);
+
+export const ASSOCIATED_TOKEN_PROGRAM_ID = parseSolanaPublicKeyWithFallback(
+  process.env.SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID,
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  'SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID'
+);
+
+export const JUPITER_V6_PROGRAM_ID = parseSolanaPublicKeyWithFallback(
+  process.env.SOLANA_JUPITER_V6_PROGRAM_ID,
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4',
+  'SOLANA_JUPITER_V6_PROGRAM_ID'
+);
+
+export const SOLANA_MAINNET_USDC_MINT =
+  readEnv('SOLANA_USDC_MINT_MAINNET') ||
+  readEnv('SOLANA_MAINNET_USDC_MINT', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
+
+export const SOLANA_TESTNET_USDC_MINT =
+  readEnv('SOLANA_USDC_MINT_TESTNET') ||
+  readEnv('SOLANA_TESTNET_USDC_MINT', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU');
+
+export const SOLANA_DEVNET_USDC_MINT =
+  readEnv('SOLANA_USDC_MINT_DEVNET') ||
+  readEnv('SOLANA_DEVNET_USDC_MINT', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU');
+
+// ---------------------------------------------------------------------------
+// Solana Rail — Per-Environment Program IDs, Keys, Secrets & RPCs (strictly .env)
+// ---------------------------------------------------------------------------
+
+export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
+export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
+
+export function getSolanaClusterEnvSuffix(cluster: SolanaClusterId): EnvironmentEnvSuffix {
+  if (cluster === 'mainnet-beta') return 'MAINNET';
+  if (cluster === 'testnet') return 'TESTNET';
+  return 'DEVNET';
+}
+
+export function getSuiNetworkEnvSuffix(network: SuiNetworkId): EnvironmentEnvSuffix {
+  if (network === 'mainnet') return 'MAINNET';
+  if (network === 'devnet') return 'DEVNET';
+  return 'TESTNET';
+}
+
+export function normalizeSolanaCluster(
+  raw: string | undefined | null,
+  fallback: SolanaClusterId = 'devnet'
+): SolanaClusterId {
+  const clean = stripSurroundingQuotes(raw).toLowerCase();
+  if (clean === 'mainnet' || clean === 'mainnet-beta') return 'mainnet-beta';
+  if (clean === 'testnet') return 'testnet';
+  if (clean === 'devnet') return 'devnet';
+  return fallback;
+}
+
+export function normalizeSuiNetwork(
+  raw: string | undefined | null,
+  fallback: SuiNetworkId = 'testnet'
+): SuiNetworkId {
+  const clean = stripSurroundingQuotes(raw).toLowerCase();
+  if (clean === 'mainnet') return 'mainnet';
+  if (clean === 'devnet') return 'devnet';
+  if (clean === 'testnet') return 'testnet';
+  return fallback;
+}
+
+export function getSolanaCluster(): SolanaClusterId {
+  return normalizeSolanaCluster(readEnv('SOLANA_CLUSTER', 'devnet'), 'devnet');
+}
+
+export function getSolanaExplorerClusterQuery(cluster: SolanaClusterId): string {
+  if (cluster === 'mainnet-beta') return '';
+  return `?cluster=${cluster}`;
+}
+
+export function getSolanaUsdcMint(cluster: SolanaClusterId = getSolanaCluster()): string {
+  if (cluster === 'mainnet-beta') {
+    return (
+      readEnv('SOLANA_USDC_MINT_MAINNET') ||
+      readEnv('SOLANA_MAINNET_USDC_MINT') ||
+      'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+    );
+  }
+  if (cluster === 'testnet') {
+    return (
+      readEnv('SOLANA_USDC_MINT_TESTNET') ||
+      readEnv('SOLANA_TESTNET_USDC_MINT') ||
+      '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU'
+    );
+  }
+  return (
+    readEnv('SOLANA_USDC_MINT_DEVNET') ||
+    readEnv('SOLANA_DEVNET_USDC_MINT') ||
+    '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU'
+  );
+}
+
+/**
+ * Resolves the Solana ZK Vault Program ID strictly for the requested cluster:
+ * checks `SOLANA_VAULT_PROGRAM_ID_{DEVNET,TESTNET,MAINNET}` first, and ONLY falls back
+ * to unscoped `SOLANA_VAULT_PROGRAM_ID` when `cluster` equals the server's default cluster.
+ */
+export function getSolanaVaultProgramId(
+  cluster: SolanaClusterId = getSolanaCluster()
+): PublicKey | null {
+  const suffix = getSolanaClusterEnvSuffix(cluster);
+  const allowUnscoped = cluster === getSolanaCluster();
+  const raw = readEnvForEnvironment('SOLANA_VAULT_PROGRAM_ID', suffix, allowUnscoped);
+  if (!raw) return null;
+  const label = readEnv(`SOLANA_VAULT_PROGRAM_ID_${suffix}`)
+    ? `SOLANA_VAULT_PROGRAM_ID_${suffix}`
+    : 'SOLANA_VAULT_PROGRAM_ID';
+  return parseOptionalSolanaPublicKey(raw, label);
+}
+
+/**
+ * Resolves the Pinocchio Solana PTB Router Program ID strictly for the requested cluster:
+ * checks explicit `override`, then `SOLANA_PTB_ROUTER_PROGRAM_ID_{DEVNET,TESTNET,MAINNET}`,
+ * and ONLY falls back to unscoped `SOLANA_PTB_ROUTER_PROGRAM_ID` on the server's default cluster.
+ */
+export function getSolanaPtbRouterProgramId(
+  override?: PublicKey | string | null,
+  cluster: SolanaClusterId = getSolanaCluster()
+): PublicKey | null {
+  if (override instanceof PublicKey) return override;
+  const overrideKey = parseOptionalSolanaPublicKey(override, 'routerProgramId');
+  if (overrideKey) return overrideKey;
+  const suffix = getSolanaClusterEnvSuffix(cluster);
+  const allowUnscoped = cluster === getSolanaCluster();
+  const raw = readEnvForEnvironment('SOLANA_PTB_ROUTER_PROGRAM_ID', suffix, allowUnscoped);
+  if (!raw) return null;
+  const label = readEnv(`SOLANA_PTB_ROUTER_PROGRAM_ID_${suffix}`)
+    ? `SOLANA_PTB_ROUTER_PROGRAM_ID_${suffix}`
+    : 'SOLANA_PTB_ROUTER_PROGRAM_ID';
+  return parseOptionalSolanaPublicKey(raw, label);
+}
+
+export function requireSolanaPtbRouterProgramId(
+  override?: PublicKey | string | null,
+  cluster: SolanaClusterId = getSolanaCluster()
+): PublicKey {
+  const key = getSolanaPtbRouterProgramId(override, cluster);
+  if (!key) {
+    const suffix = getSolanaClusterEnvSuffix(cluster);
+    throw new Error(
+      `SOLANA_PTB_ROUTER_PROGRAM_ID_${suffix} is not configured (or invalid base58) for Solana ${cluster}. Set SOLANA_PTB_ROUTER_PROGRAM_ID_${suffix} in backend/.env.`
+    );
+  }
+  return key;
+}
+
+export const SOLANA_VAULT_PROGRAM_ID: PublicKey | null = getSolanaVaultProgramId();
+export const SOLANA_PTB_ROUTER_PROGRAM_ID: PublicKey | null = getSolanaPtbRouterProgramId();
+
+export function getSolanaRpcUrl(cluster: SolanaClusterId = getSolanaCluster()): string {
+  const defaultCluster = getSolanaCluster();
+  if (cluster === 'mainnet-beta') {
+    return (
+      readEnv('SOLANA_MAINNET_RPC_URL') ||
+      readEnv('HELIUS_SOLANA_MAINNET_RPC_URL') ||
+      (defaultCluster === 'mainnet-beta' ? readEnv('SOLANA_RPC_URL') : '') ||
+      'https://api.mainnet-beta.solana.com'
+    );
+  }
+  if (cluster === 'testnet') {
+    return (
+      readEnv('SOLANA_TESTNET_RPC_URL') ||
+      (defaultCluster === 'testnet' ? readEnv('SOLANA_RPC_URL') : '') ||
+      'https://api.testnet.solana.com'
+    );
+  }
+  return (
+    readEnv('SOLANA_DEVNET_RPC_URL') ||
+    (defaultCluster === 'devnet' ? readEnv('SOLANA_RPC_URL') : '') ||
+    'https://api.devnet.solana.com'
+  );
+}
+
+export function getSolanaFallbackRpcUrls(cluster: SolanaClusterId): string[] {
+  const raw =
+    cluster === 'mainnet-beta'
+      ? readEnv('SOLANA_MAINNET_RPC_URLS') || readEnv('SOLANA_MAINNET_FALLBACK_RPC_URLS')
+      : cluster === 'testnet'
+        ? readEnv('SOLANA_TESTNET_RPC_URLS') || readEnv('SOLANA_TESTNET_FALLBACK_RPC_URLS')
+        : readEnv('SOLANA_DEVNET_RPC_URLS') || readEnv('SOLANA_DEVNET_FALLBACK_RPC_URLS');
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((u) => stripSurroundingQuotes(u))
+    .filter(Boolean);
+}
+
+export function getSolanaRelayerPrivateKeyRaw(
+  cluster: SolanaClusterId = getSolanaCluster()
+): string {
+  const suffix = getSolanaClusterEnvSuffix(cluster);
+  return readEnvForEnvironment(
+    'SOLANA_RELAYER_PRIVATE_KEY',
+    suffix,
+    cluster === getSolanaCluster()
+  );
+}
+
+export function getSolanaPtbTicketSecret(ephemeralFallback: string): string {
+  return (
+    readEnv('SOLANA_PTB_TICKET_SECRET') ||
+    readEnv('SESSION_SECRET') ||
+    readEnv('GOOGLE_CLIENT_SECRET') ||
+    readEnv('SOLANA_RELAYER_PRIVATE_KEY') ||
+    ephemeralFallback
+  );
+}
+
+export function getSolanaSquadsMultisigPda(
+  cluster: SolanaClusterId = getSolanaCluster()
+): string {
+  const suffix = getSolanaClusterEnvSuffix(cluster);
+  return readEnvForEnvironment(
+    'SOLANA_SQUADS_MULTISIG_PDA',
+    suffix,
+    cluster === getSolanaCluster()
+  );
+}
+
+export interface SolanaEnvironmentConfig {
+  cluster: SolanaClusterId;
+  envSuffix: EnvironmentEnvSuffix;
+  rpcUrl: string;
+  fallbackRpcUrls: string[];
+  explorerBaseUrl: string;
+  explorerClusterQuery: string;
+  vaultProgramId: string | null;
+  ptbRouterProgramId: string | null;
+  usdcMint: string;
+  squadsMultisigPda: string | null;
+  vaultConfigured: boolean;
+  ptbRouterConfigured: boolean;
+  configured: boolean;
+  missingEnvKeys: string[];
+}
+
+export function getSolanaEnvironmentConfig(
+  cluster: SolanaClusterId = getSolanaCluster()
+): SolanaEnvironmentConfig {
+  const envSuffix = getSolanaClusterEnvSuffix(cluster);
+  const vaultPk = getSolanaVaultProgramId(cluster);
+  const ptbPk = getSolanaPtbRouterProgramId(null, cluster);
+  const explorerClusterQuery = getSolanaExplorerClusterQuery(cluster);
+  const squadsMultisigPda = getSolanaSquadsMultisigPda(cluster) || null;
+  const missingEnvKeys: string[] = [];
+  if (!vaultPk) missingEnvKeys.push(`SOLANA_VAULT_PROGRAM_ID_${envSuffix}`);
+  if (!ptbPk) missingEnvKeys.push(`SOLANA_PTB_ROUTER_PROGRAM_ID_${envSuffix}`);
+
+  return {
+    cluster,
+    envSuffix,
+    rpcUrl: getSolanaRpcUrl(cluster),
+    fallbackRpcUrls: getSolanaFallbackRpcUrls(cluster),
+    explorerBaseUrl: `https://explorer.solana.com${explorerClusterQuery}`,
+    explorerClusterQuery,
+    vaultProgramId: vaultPk?.toBase58() || null,
+    ptbRouterProgramId: ptbPk?.toBase58() || null,
+    usdcMint: getSolanaUsdcMint(cluster),
+    squadsMultisigPda,
+    vaultConfigured: Boolean(vaultPk),
+    ptbRouterConfigured: Boolean(ptbPk),
+    configured: Boolean(vaultPk),
+    missingEnvKeys,
+  };
+}
+
+export function getAllSolanaEnvironmentConfigs(): Record<SolanaClusterId, SolanaEnvironmentConfig> {
+  return {
+    devnet: getSolanaEnvironmentConfig('devnet'),
+    testnet: getSolanaEnvironmentConfig('testnet'),
+    'mainnet-beta': getSolanaEnvironmentConfig('mainnet-beta'),
+  };
+}
+
+export function getSolanaWatcherDefaults() {
+  return {
+    dailyBriefEnabled: readEnvBool('SOLANA_DAILY_BRIEF_ENABLED', true),
+    dailyBriefIntervalMinutes: Math.max(
+      15,
+      readEnvNumber('SOLANA_DAILY_BRIEF_INTERVAL_MIN', 1440)
+    ),
+    spikeMonitorEnabled: readEnvBool('SOLANA_SPIKE_MONITOR_ENABLED', true),
+    spikeCheckIntervalMinutes: Math.max(
+      5,
+      readEnvNumber('SOLANA_SPIKE_CHECK_INTERVAL_MIN', 30)
+    ),
+    discordWebhookUrl: readEnv('SOLANA_DISCORD_WEBHOOK_URL'),
+    telegramBotToken: readEnv('SOLANA_TELEGRAM_BOT_TOKEN'),
+    telegramChatId: readEnv('SOLANA_TELEGRAM_CHAT_ID'),
+    treasuryWatcherEnabled: readEnvBool('SOLANA_TREASURY_WATCHER_ENABLED', true),
+    treasuryWatcherIntervalMinutes: Math.max(
+      5,
+      readEnvNumber('SOLANA_TREASURY_WATCHER_INTERVAL_MIN', 30)
+    ),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Sui Rail — Per-Environment Package IDs, Shared Objects, Seal & Watchers (.env)
+// ---------------------------------------------------------------------------
+
+export function getSuiNetwork(): SuiNetworkId {
+  return normalizeSuiNetwork(readEnv('SUI_NETWORK', 'testnet'), 'testnet');
+}
+
+export const SUI_NETWORK: SuiNetworkId = getSuiNetwork();
+
+export const SUI_USDC_TESTNET_TYPE = readEnv(
+  'SUI_USDC_COIN_TYPE_TESTNET',
+  '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC'
+);
+export const SUI_USDC_MAINNET_TYPE = readEnv(
+  'SUI_USDC_COIN_TYPE_MAINNET',
+  '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC'
+);
+export const SUI_USDC_DEVNET_TYPE = readEnv(
+  'SUI_USDC_COIN_TYPE_DEVNET',
+  SUI_USDC_TESTNET_TYPE
+);
+
+export function getSuiUsdcCoinType(network: SuiNetworkId = getSuiNetwork()): string {
+  if (network === 'mainnet') {
+    return (
+      readEnv('SUI_USDC_COIN_TYPE_MAINNET') ||
+      '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC'
+    );
+  }
+  if (network === 'devnet') {
+    return readEnv('SUI_USDC_COIN_TYPE_DEVNET') || SUI_USDC_TESTNET_TYPE;
+  }
+  return (
+    readEnv('SUI_USDC_COIN_TYPE_TESTNET') ||
+    '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC'
+  );
+}
+
+export function getSuiRpcUrl(network: SuiNetworkId = getSuiNetwork()): string {
+  const defaultNetwork = getSuiNetwork();
+  if (network === 'mainnet') {
+    return (
+      readEnv('SUI_MAINNET_RPC_URL') ||
+      (defaultNetwork === 'mainnet' ? readEnv('SUI_RPC_URL') : '') ||
+      'https://fullnode.mainnet.sui.io:443'
+    );
+  }
+  if (network === 'devnet') {
+    return (
+      readEnv('SUI_DEVNET_RPC_URL') ||
+      (defaultNetwork === 'devnet' ? readEnv('SUI_RPC_URL') : '') ||
+      'https://fullnode.devnet.sui.io:443'
+    );
+  }
+  return (
+    readEnv('SUI_TESTNET_RPC_URL') ||
+    (defaultNetwork === 'testnet' ? readEnv('SUI_RPC_URL') : '') ||
+    'https://fullnode.testnet.sui.io:443'
+  );
+}
+
+export function getSuiExplorerBaseUrl(network: SuiNetworkId = getSuiNetwork()): string {
+  return `https://suiscan.xyz/${network}`;
+}
+
+export function getSuiPrivateKey(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  return readEnvForEnvironment('SUI_PRIVATE_KEY', suffix, network === getSuiNetwork());
+}
+
+export function getSuiIWalletPackageId(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  return readEnvForEnvironment('IWALLET_PACKAGE_ID', suffix, network === getSuiNetwork());
+}
+
+export function getSuiIWalletStructPackageId(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  return (
+    readEnvForEnvironment('IWALLET_STRUCT_PACKAGE_ID', suffix, network === getSuiNetwork()) ||
+    getSuiIWalletPackageId(network)
+  );
+}
+
+export function getSuiLaunchpadPackageId(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  return readEnvForEnvironment('LAUNCHPAD_PACKAGE_ID', suffix, network === getSuiNetwork());
+}
+
+export function getSuiCetusConfigIds(network: SuiNetworkId = getSuiNetwork()): {
+  globalConfigId: string;
+  poolsId: string;
+} {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const isDefault = network === getSuiNetwork();
+  return {
+    globalConfigId: readEnvForEnvironment('CETUS_GLOBAL_CONFIG_ID', suffix, isDefault),
+    poolsId: readEnvForEnvironment('CETUS_POOLS_ID', suffix, isDefault),
+  };
+}
+
+export function getSuiNftProtocolConfig(network: SuiNetworkId = getSuiNetwork()): {
+  packageId: string;
+  transferPolicyId: string;
+  transferPolicyCapId: string;
+} {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const isDefault = network === getSuiNetwork();
+  return {
+    packageId: readEnvForEnvironment('NFT_PROTOCOL_PACKAGE_ID', suffix, isDefault),
+    transferPolicyId: readEnvForEnvironment('NFT_TRANSFER_POLICY_ID', suffix, isDefault),
+    transferPolicyCapId: readEnvForEnvironment('NFT_TRANSFER_POLICY_CAP_ID', suffix, isDefault),
+  };
+}
+
+export function getSuiSuinsConfig(network: SuiNetworkId = getSuiNetwork()): {
+  parentDomain: string;
+  parentNftId: string;
+} {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const isDefault = network === getSuiNetwork();
+  return {
+    parentDomain:
+      readEnvForEnvironment('SUINS_PARENT_DOMAIN', suffix, isDefault) ||
+      readEnv('SUINS_PARENT_DOMAIN', 'iwallet.sui'),
+    parentNftId:
+      readEnvForEnvironment('SUINS_PARENT_NFT_ID', suffix, isDefault) ||
+      (isDefault ? readEnv('SUINS_ADDRESS') : ''),
+  };
+}
+
+export function getSuiMemwalServerUrl(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const fallback =
+    network === 'mainnet'
+      ? 'https://relayer.memory.walrus.xyz'
+      : 'https://relayer-testnet.memory.walrus.xyz';
+  return readEnvForEnvironment('MEMWAL_SERVER_URL', suffix, network === getSuiNetwork(), fallback);
+}
+
+export function getSealEnvConfig(network: SuiNetworkId = getSuiNetwork()) {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const isDefault = network === getSuiNetwork();
+  const packageId = readEnvForEnvironment('SEAL_POLICY_PACKAGE_ID', suffix, isDefault);
+  const policyObjectId = readEnvForEnvironment('SEAL_POLICY_OBJECT_ID', suffix, isDefault);
+  const keyServerIds = readEnvListForEnvironment('SEAL_KEY_SERVER_IDS', suffix, isDefault);
+  const threshold = Math.max(
+    1,
+    readEnvNumberForEnvironment('SEAL_THRESHOLD', suffix, isDefault, 1)
+  );
+  return {
+    enabled: Boolean(packageId && policyObjectId),
+    packageId,
+    policyObjectId,
+    keyServerIds,
+    threshold,
+  };
+}
+
+export function getSuiMultisigTreasuryAddress(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  return readEnvForEnvironment(
+    'SUI_MULTISIG_TREASURY_ADDRESS',
+    suffix,
+    network === getSuiNetwork()
+  );
+}
+
+export interface SuiEnvironmentConfig {
+  network: SuiNetworkId;
+  envSuffix: EnvironmentEnvSuffix;
+  rpcUrl: string;
+  explorerBaseUrl: string;
+  iwalletPackageId: string | null;
+  iwalletStructPackageId: string | null;
+  launchpadPackageId: string | null;
+  cetusGlobalConfigId: string | null;
+  cetusPoolsId: string | null;
+  nftProtocolPackageId: string | null;
+  nftTransferPolicyId: string | null;
+  suinsParentDomain: string;
+  suinsParentNftId: string | null;
+  sealPolicyPackageId: string | null;
+  sealPolicyObjectId: string | null;
+  sealConfigured: boolean;
+  usdcCoinType: string;
+  memwalServerUrl: string;
+  multisigTreasuryAddress: string | null;
+  configured: boolean;
+  missingEnvKeys: string[];
+}
+
+export function getSuiEnvironmentConfig(
+  network: SuiNetworkId = getSuiNetwork()
+): SuiEnvironmentConfig {
+  const envSuffix = getSuiNetworkEnvSuffix(network);
+  const iwalletPackageId = getSuiIWalletPackageId(network) || null;
+  const iwalletStructPackageId = getSuiIWalletStructPackageId(network) || null;
+  const launchpadPackageId = getSuiLaunchpadPackageId(network) || null;
+  const cetus = getSuiCetusConfigIds(network);
+  const nft = getSuiNftProtocolConfig(network);
+  const suins = getSuiSuinsConfig(network);
+  const seal = getSealEnvConfig(network);
+  const multisigTreasuryAddress = getSuiMultisigTreasuryAddress(network) || null;
+
+  const missingEnvKeys: string[] = [];
+  if (!iwalletPackageId) missingEnvKeys.push(`IWALLET_PACKAGE_ID_${envSuffix}`);
+
+  return {
+    network,
+    envSuffix,
+    rpcUrl: getSuiRpcUrl(network),
+    explorerBaseUrl: getSuiExplorerBaseUrl(network),
+    iwalletPackageId,
+    iwalletStructPackageId,
+    launchpadPackageId,
+    cetusGlobalConfigId: cetus.globalConfigId || null,
+    cetusPoolsId: cetus.poolsId || null,
+    nftProtocolPackageId: nft.packageId || null,
+    nftTransferPolicyId: nft.transferPolicyId || null,
+    suinsParentDomain: suins.parentDomain,
+    suinsParentNftId: suins.parentNftId || null,
+    sealPolicyPackageId: seal.packageId || null,
+    sealPolicyObjectId: seal.policyObjectId || null,
+    sealConfigured: seal.enabled,
+    usdcCoinType: getSuiUsdcCoinType(network),
+    memwalServerUrl: getSuiMemwalServerUrl(network),
+    multisigTreasuryAddress,
+    configured: Boolean(iwalletPackageId),
+    missingEnvKeys,
+  };
+}
+
+export function getAllSuiEnvironmentConfigs(): Record<SuiNetworkId, SuiEnvironmentConfig> {
+  return {
+    devnet: getSuiEnvironmentConfig('devnet'),
+    testnet: getSuiEnvironmentConfig('testnet'),
+    mainnet: getSuiEnvironmentConfig('mainnet'),
+  };
+}
+
+// Backward-compatible default-environment constants (resolved for the server's active SUI_NETWORK)
+export const SUI_PRIVATE_KEY = getSuiPrivateKey(SUI_NETWORK);
+export const IWALLET_PACKAGE_ID_ENV = getSuiIWalletPackageId(SUI_NETWORK);
+export const IWALLET_STRUCT_PACKAGE_ID_ENV = getSuiIWalletStructPackageId(SUI_NETWORK);
+export const LAUNCHPAD_PACKAGE_ID_ENV = getSuiLaunchpadPackageId(SUI_NETWORK);
+export const CETUS_GLOBAL_CONFIG_ID_ENV = getSuiCetusConfigIds(SUI_NETWORK).globalConfigId;
+export const CETUS_POOLS_ID_ENV = getSuiCetusConfigIds(SUI_NETWORK).poolsId;
+export const NFT_PROTOCOL_PACKAGE_ID_ENV = getSuiNftProtocolConfig(SUI_NETWORK).packageId;
+export const NFT_TRANSFER_POLICY_ID_ENV = getSuiNftProtocolConfig(SUI_NETWORK).transferPolicyId;
+export const NFT_TRANSFER_POLICY_CAP_ID_ENV =
+  getSuiNftProtocolConfig(SUI_NETWORK).transferPolicyCapId;
+
+export const SUINS_PARENT_DOMAIN = getSuiSuinsConfig(SUI_NETWORK).parentDomain;
+export const SUINS_PARENT_NFT_ID = getSuiSuinsConfig(SUI_NETWORK).parentNftId;
+
+export const MEMWAL_SERVER_URL = getSuiMemwalServerUrl(SUI_NETWORK);
+export const MEMWAL_VAULT_SECRET = readEnv('MEMWAL_VAULT_SECRET');
+
+export function getSuiAlertDeliveryDefaults() {
+  return {
+    discordWebhookUrl:
+      readEnv('SUI_DISCORD_WEBHOOK_URL') || readEnv('SOLANA_DISCORD_WEBHOOK_URL'),
+    telegramBotToken:
+      readEnv('SUI_TELEGRAM_BOT_TOKEN') || readEnv('SOLANA_TELEGRAM_BOT_TOKEN'),
+    telegramChatId: readEnv('SUI_TELEGRAM_CHAT_ID') || readEnv('SOLANA_TELEGRAM_CHAT_ID'),
+  };
+}
+
+// ============================================================================
+// Platform Service / Trading Fee Revenue Configuration (All Chains)
+// ============================================================================
+
+/** Default interim platform service fee: 0.001% (0.1 bps / 10 parts per million). */
+export const DEFAULT_PLATFORM_FEE_PCT = 0.001;
+
+export interface PlatformFeeEnvConfig {
+  enabled: boolean;
+  /** Fee rate as a percentage (0.001 = 0.001% = 0.00001 decimal = 10 ppm = 0.1 bps). */
+  ratePct: number;
+  /** Fee rate in basis points (0.001% = 0.1 bps). */
+  rateBps: number;
+  /** Fee rate in integer parts-per-million for exact BigInt arithmetic (0.001% = 10 ppm). */
+  ratePpm: bigint;
+}
+
+export function getPlatformFeeConfig(): PlatformFeeEnvConfig {
+  const enabled = readEnvBool('IWALLET_PLATFORM_FEE_ENABLED', true);
+  const rawPct = readEnvNumber('IWALLET_PLATFORM_FEE_PCT', DEFAULT_PLATFORM_FEE_PCT);
+  const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(5, rawPct)) : DEFAULT_PLATFORM_FEE_PCT;
+  const ratePpm = BigInt(Math.round(clampedPct * 10_000));
+  const rateBps = Number((clampedPct * 100).toFixed(4));
+  return {
+    enabled: enabled && ratePpm > 0n,
+    ratePct: clampedPct,
+    rateBps,
+    ratePpm,
+  };
+}
+
+export function getSuiFeeTreasuryAddress(
+  network: SuiNetworkId = getSuiNetwork(),
+  fallbackAddress?: string | null
+): string | null {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const configured = readEnvForEnvironment(
+    'IWALLET_FEE_TREASURY_ADDRESS_SUI',
+    suffix,
+    network === getSuiNetwork()
+  );
+  const candidate = configured || String(fallbackAddress || '').trim();
+  return /^0x[0-9a-fA-F]{16,}$/.test(candidate) ? candidate : null;
+}
+
+export function getSolanaFeeTreasuryPublicKey(
+  cluster: SolanaClusterId = getSolanaCluster(),
+  fallbackPubkey?: PublicKey | string | null
+): PublicKey | null {
+  const suffix = getSolanaClusterEnvSuffix(cluster);
+  const configured = readEnvForEnvironment(
+    'IWALLET_FEE_TREASURY_ADDRESS_SOLANA',
+    suffix,
+    cluster === getSolanaCluster()
+  );
+  const parsed = parseOptionalSolanaPublicKey(configured);
+  if (parsed) return parsed;
+  if (fallbackPubkey instanceof PublicKey) return fallbackPubkey;
+  return parseOptionalSolanaPublicKey(fallbackPubkey ?? undefined);
+}
+
+export function getEvmFeeTreasuryAddress(): string | null {
+  const candidate = readEnv('IWALLET_FEE_TREASURY_ADDRESS_EVM');
+  return /^0x[0-9a-fA-F]{40}$/.test(candidate) ? candidate : null;
+}

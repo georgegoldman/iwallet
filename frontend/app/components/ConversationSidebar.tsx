@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import IWalletLogo from './IWalletLogo';
 import {
   groupConversationsByRecency,
@@ -22,11 +23,19 @@ export interface ConversationSidebarProps {
   userDisplayName?: string;
   userHandle?: string;
   userAvatarUrl?: string | null;
+  totalBalanceLabel?: string;
+  totalBalanceLoading?: boolean;
   onSelect: (conversationId: string) => void;
   onCreateNew: () => void;
+  onOpenSearch?: () => void;
   onRename: (conversationId: string, nextTitle: string) => void;
   onTogglePin: (conversationId: string) => void;
   onDelete: (conversationId: string) => void;
+  onOpenPortfolio?: () => void;
+  onOpenDeposit?: () => void;
+  onOpenLiveWireWatchers?: () => void;
+  onOpenBets?: () => void;
+  onOpenPerps?: () => void;
   onOpenSettings: (tab?: 'profile' | 'voice' | 'vault' | 'watchers' | 'treasury' | 'memory' | 'security') => void;
   onClose: () => void;
 }
@@ -41,17 +50,23 @@ export default function ConversationSidebar({
   userDisplayName,
   userHandle,
   userAvatarUrl,
+  totalBalanceLabel,
+  totalBalanceLoading = false,
   onSelect,
   onCreateNew,
+  onOpenSearch,
   onRename,
   onTogglePin,
   onDelete,
+  onOpenPortfolio,
+  onOpenDeposit,
+  onOpenLiveWireWatchers,
+  onOpenBets,
+  onOpenPerps,
   onOpenSettings,
   onClose,
 }: ConversationSidebarProps) {
   const theme = getStudioTheme(themeMode);
-  const [showFilterInput, setShowFilterInput] = useState(false);
-  const [filterText, setFilterText] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [hoveredNavId, setHoveredNavId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -89,17 +104,7 @@ export default function ConversationSidebar({
     [conversations]
   );
 
-  const filtered = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    if (!q) return visibleConversations;
-    return visibleConversations.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        c.lastMessagePreview.toLowerCase().includes(q)
-    );
-  }, [visibleConversations, filterText]);
-
-  const groups = useMemo(() => groupConversationsByRecency(filtered), [filtered]);
+  const groups = useMemo(() => groupConversationsByRecency(visibleConversations), [visibleConversations]);
   const showDateSubheaders = groups.length > 1 || (groups[0]?.label === 'Pinned');
 
   const startRename = (conv: ChatConversationMeta) => {
@@ -127,15 +132,16 @@ export default function ConversationSidebar({
   const panelContent = (
     <div
       style={{
-        width: isMobile ? 'min(308px, 84vw)' : 256,
+        width: isMobile ? 'min(316px, 85vw)' : 256,
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        background: theme.sidebarBg,
+        background: isMobile ? (theme.isDark ? '#101115' : '#ffffff') : theme.sidebarBg,
         borderRight: `1px solid ${theme.sidebarBorder}`,
+        borderRadius: isMobile ? '0 22px 22px 0' : 0,
         boxSizing: 'border-box',
         padding: isMobile
-          ? 'calc(14px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px))'
+          ? 'calc(14px + env(safe-area-inset-top, 0px)) 14px calc(14px + env(safe-area-inset-bottom, 0px))'
           : '12px 10px 10px',
         color: theme.textPrimary,
         overflow: 'hidden',
@@ -185,15 +191,15 @@ export default function ConversationSidebar({
         <button
           type="button"
           onClick={onClose}
-          title={isMobile ? 'Close sidebar' : 'Collapse sidebar (⌘B)'}
-          aria-label="Collapse sidebar"
+          title={isMobile ? 'Close menu' : 'Collapse sidebar (⌘B)'}
+          aria-label={isMobile ? 'Close menu' : 'Collapse sidebar'}
           onMouseEnter={() => setHoveredNavId('__collapse__')}
           onMouseLeave={() => setHoveredNavId((p) => (p === '__collapse__' ? null : p))}
           style={{
-            width: isMobile ? 38 : 30,
-            height: isMobile ? 38 : 30,
+            width: isMobile ? 34 : 30,
+            height: isMobile ? 34 : 30,
             borderRadius: 9,
-            border: 'none',
+            border: isMobile ? `1px solid ${theme.sidebarBorder}` : 'none',
             background: hoveredNavId === '__collapse__' ? theme.sidebarHoverBg : 'transparent',
             color: theme.textSecondary,
             display: 'inline-flex',
@@ -203,21 +209,167 @@ export default function ConversationSidebar({
             transition: 'background 0.14s ease, color 0.14s ease',
           }}
         >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.85"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <rect x="3" y="3" width="18" height="18" rx="3" />
-            <line x1="9" y1="3" x2="9" y2="21" />
-          </svg>
+          {isMobile ? (
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          ) : (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.85"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+          )}
         </button>
       </div>
+
+      {/* Slick Mobile Quick-Actions Dock inside Drawer (Deposit, Live Wire, Bets, Perps) */}
+      {isMobile && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 7,
+            padding: '2px 2px 12px',
+            marginBottom: 8,
+            borderBottom: `1px solid ${theme.sidebarBorder}`,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+            {onOpenDeposit && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenDeposit();
+                }}
+                style={{
+                  minHeight: 38,
+                  padding: '0 12px',
+                  borderRadius: 11,
+                  border: 'none',
+                  background: theme.isDark ? '#f4f4f5' : '#0f1117',
+                  color: theme.isDark ? '#0b0b0d' : '#ffffff',
+                  fontSize: 12.5,
+                  fontWeight: 680,
+                  letterSpacing: '-0.01em',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>+ Deposit</span>
+              </button>
+            )}
+            {onOpenLiveWireWatchers && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenLiveWireWatchers();
+                }}
+                style={{
+                  minHeight: 38,
+                  padding: '0 10px',
+                  borderRadius: 11,
+                  border: `1px solid ${theme.sidebarBorder}`,
+                  background: theme.isDark ? 'rgba(255,255,255,0.04)' : '#f7f6f2',
+                  color: theme.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: 620,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: '#fb3401',
+                    flexShrink: 0,
+                  }}
+                />
+                <span>Watchers</span>
+              </button>
+            )}
+          </div>
+
+          {(onOpenBets || onOpenPerps) && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+              {onOpenBets && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenBets();
+                  }}
+                  style={{
+                    minHeight: 34,
+                    padding: '0 10px',
+                    borderRadius: 10,
+                    border: `1px solid ${theme.sidebarBorder}`,
+                    background: 'transparent',
+                    color: theme.textSecondary,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Graded Bets
+                </button>
+              )}
+              {onOpenPerps && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPerps();
+                  }}
+                  style={{
+                    minHeight: 34,
+                    padding: '0 10px',
+                    borderRadius: 10,
+                    border: `1px solid ${theme.sidebarBorder}`,
+                    background: 'transparent',
+                    color: theme.textSecondary,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Perps Desk
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Scrollable Kimi Rail: New Chat + Tools + Chats */}
       <div
@@ -285,7 +437,63 @@ export default function ConversationSidebar({
           )}
         </button>
 
-        {/* Chats Section Header */}
+        {/* Search Chats & Transactions Row (⌘K) inside Left Chat List Section */}
+        {onOpenSearch && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseEnter={() => setHoveredNavId('__search_chats__')}
+            onMouseLeave={() => setHoveredNavId((p) => (p === '__search_chats__' ? null : p))}
+            onClick={() => {
+              if (isMobile) onClose();
+              onOpenSearch();
+            }}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 9,
+              minHeight: isMobile ? 42 : undefined,
+              padding: isMobile ? '9px 12px' : '7.5px 10px',
+              borderRadius: 10,
+              border: 'none',
+              background: hoveredNavId === '__search_chats__' ? theme.sidebarHoverBg : 'transparent',
+              color: theme.textPrimary,
+              fontSize: isMobile ? 14 : 13.5,
+              fontWeight: 520,
+              cursor: 'pointer',
+              textAlign: 'left',
+              marginBottom: isMobile ? 4 : 2,
+              transition: 'background 0.14s ease',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7.5" />
+                <line x1="20.5" y1="20.5" x2="16.4" y2="16.4" />
+              </svg>
+              <span>Search</span>
+            </span>
+            {!isMobile && (
+              <span style={{ fontSize: 10.5, color: theme.textMuted, fontWeight: 450 }}>
+                ⌘K
+              </span>
+            )}
+          </button>
+        )}
+
+        {/* Chats Section Header (single Search lives cleanly above — no duplicate magnifying glass) */}
         <div
           style={{
             display: 'flex',
@@ -303,68 +511,7 @@ export default function ConversationSidebar({
           >
             Chats
           </span>
-          {visibleConversations.length >= 3 && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowFilterInput((v) => !v);
-                if (showFilterInput) setFilterText('');
-              }}
-              title="Filter chats"
-              aria-label="Filter chats"
-              style={{
-                width: 22,
-                height: 22,
-                borderRadius: 6,
-                border: 'none',
-                background: showFilterInput ? theme.sidebarHoverBg : 'transparent',
-                color: theme.textMuted,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                padding: 0,
-              }}
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-            </button>
-          )}
         </div>
-
-        {(showFilterInput || filterText.length > 0) && (
-          <div style={{ padding: '2px 4px 6px' }}>
-            <input
-              type="text"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Filter chats…"
-              autoFocus
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                padding: isMobile ? '9px 12px' : '6px 10px',
-                borderRadius: 9,
-                background: theme.composerBg,
-                border: `1px solid ${theme.composerBorder}`,
-                color: theme.textPrimary,
-                fontSize: isMobile ? 16 : 12,
-                outline: 'none',
-              }}
-            />
-          </div>
-        )}
 
         {/* Titled Conversation Rows */}
         {groups.length === 0 ? (
@@ -376,7 +523,7 @@ export default function ConversationSidebar({
               lineHeight: 1.45,
             }}
           >
-            {filterText ? 'No matching chats.' : 'Your titled conversations appear here.'}
+            Your titled conversations appear here.
           </div>
         ) : (
           groups.map((group) => (
@@ -712,15 +859,18 @@ export default function ConversationSidebar({
           gap: 6,
         }}
       >
+        {/* Left/Main Area: User + Total Balance -> Opens Portfolio Modal */}
         <button
           type="button"
           onClick={() => {
-            onOpenSettings('profile');
+            if (onOpenPortfolio) {
+              onOpenPortfolio();
+            }
             if (isMobile) onClose();
           }}
           onMouseEnter={() => setHoveredNavId('__account__')}
           onMouseLeave={() => setHoveredNavId((prev) => (prev === '__account__' ? null : prev))}
-          title={userHandle ? `${displayAccountName} (${userHandle}) — Settings` : `${displayAccountName} — Settings`}
+          title="View portfolio balance & assets"
           style={{
             flex: 1,
             minWidth: 0,
@@ -743,8 +893,8 @@ export default function ConversationSidebar({
               alt={displayAccountName}
               className="iw-shimmer"
               style={{
-                width: isMobile ? 30 : 26,
-                height: isMobile ? 30 : 26,
+                width: isMobile ? 30 : 28,
+                height: isMobile ? 30 : 28,
                 borderRadius: '50%',
                 objectFit: 'cover',
                 flexShrink: 0,
@@ -753,8 +903,8 @@ export default function ConversationSidebar({
           ) : (
             <span
               style={{
-                width: isMobile ? 30 : 26,
-                height: isMobile ? 30 : 26,
+                width: isMobile ? 30 : 28,
+                height: isMobile ? 30 : 28,
                 borderRadius: '50%',
                 background: theme.isDark ? 'rgba(255, 255, 255, 0.14)' : '#111827',
                 color: '#ffffff',
@@ -769,19 +919,39 @@ export default function ConversationSidebar({
               {accountInitial}
             </span>
           )}
-          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 550,
-                color: theme.textPrimary,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {displayAccountName}
-            </span>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 }}>
+              <span
+                style={{
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: theme.textPrimary,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {displayAccountName}
+              </span>
+              {totalBalanceLoading && !totalBalanceLabel ? (
+                <span className="iw-shimmer" style={{ width: 42, height: 12, borderRadius: 4, flexShrink: 0 }} />
+              ) : totalBalanceLabel ? (
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    color: theme.isDark ? '#f4f4f5' : '#0f1117',
+                    background: theme.isDark ? 'rgba(255, 255, 255, 0.08)' : '#f2f0ea',
+                    padding: '1.5px 6px',
+                    borderRadius: 6,
+                    flexShrink: 0,
+                  }}
+                >
+                  {totalBalanceLabel}
+                </span>
+              ) : null}
+            </div>
             {userHandle && (
               <span
                 style={{
@@ -796,22 +966,45 @@ export default function ConversationSidebar({
               </span>
             )}
           </div>
+        </button>
+
+        {/* Exclusive Settings Gear Button -> Opens Settings */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenSettings('profile');
+            if (isMobile) onClose();
+          }}
+          onMouseEnter={() => setHoveredNavId('__settings_gear__')}
+          onMouseLeave={() => setHoveredNavId((prev) => (prev === '__settings_gear__' ? null : prev))}
+          title="Settings"
+          aria-label="Open Settings"
+          style={{
+            width: isMobile ? 38 : 32,
+            height: isMobile ? 38 : 32,
+            borderRadius: 9,
+            border: 'none',
+            background: hoveredNavId === '__settings_gear__' ? theme.sidebarHoverBg : 'transparent',
+            color: hoveredNavId === '__settings_gear__' ? theme.textPrimary : theme.textMuted,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+          }}
+        >
           <svg
-            width="14"
-            height="14"
+            width="15"
+            height="15"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.75"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
-            style={{
-              color: theme.textMuted,
-              flexShrink: 0,
-              opacity: hoveredNavId === '__account__' ? 0.95 : 0.65,
-              transition: 'opacity 0.14s ease',
-            }}
           >
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
@@ -822,16 +1015,21 @@ export default function ConversationSidebar({
   );
 
   if (isMobile) {
-    if (!isOpen) return null;
-    return (
+    if (!isOpen || typeof document === 'undefined') return null;
+    return createPortal(
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Navigation and conversations"
         style={{
           position: 'fixed',
-          inset: 0,
-          zIndex: 80,
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          width: '100vw',
+          height: '100dvh',
+          zIndex: 99980,
           display: 'flex',
         }}
       >
@@ -850,7 +1048,9 @@ export default function ConversationSidebar({
           style={{
             position: 'absolute',
             inset: 0,
-            background: theme.isDark ? 'rgba(0, 0, 0, 0.62)' : 'rgba(15, 23, 42, 0.32)',
+            background: theme.isDark ? 'rgba(4, 5, 8, 0.68)' : 'rgba(15, 23, 42, 0.36)',
+            backdropFilter: 'blur(12px)',
+            WebkitBackdropFilter: 'blur(12px)',
             animation: 'iwDrawerBackdropIn 0.2s ease both',
           }}
         />
@@ -860,14 +1060,15 @@ export default function ConversationSidebar({
             zIndex: 1,
             height: '100%',
             boxShadow: theme.isDark
-              ? '14px 0 40px rgba(0, 0, 0, 0.55)'
-              : '14px 0 40px rgba(15, 23, 42, 0.16)',
-            animation: 'iwDrawerSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both',
+              ? '18px 0 48px rgba(0, 0, 0, 0.68)'
+              : '18px 0 48px rgba(15, 23, 42, 0.18)',
+            animation: 'iwDrawerSlideIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both',
           }}
         >
           {panelContent}
         </div>
-      </div>
+      </div>,
+      document.body
     );
   }
 

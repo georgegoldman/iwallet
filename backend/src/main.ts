@@ -10,21 +10,20 @@ import { installProcessErrorTelemetry } from './common/error-telemetry.js';
 import { GlobalErrorFilter } from './common/global-error.filter.js';
 import { LiveVoiceService } from './live-voice/live-voice.service.js';
 import { VaultEventsGateway } from './vault-worker/vault-events.gateway.js';
-import { PORT } from './config.js';
+import {
+  CORS_ORIGINS,
+  CORS_ORIGIN_SUFFIXES,
+  NODE_ENV,
+  PORT,
+} from './utils/constants.js';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
 
   // CORS: only the configured web origins (CORS_ORIGINS, comma separated). Requests without an Origin
   // header (server-to-server, curl, agents) are not subject to CORS and still need a session token.
-  const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000')
-    .split(',')
-    .map((o) => o.trim().replace(/\/$/, ''))
-    .filter(Boolean);
-  const allowedOriginSuffixes = (process.env.CORS_ORIGIN_SUFFIXES || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  const allowedOrigins = CORS_ORIGINS;
+  const allowedOriginSuffixes = CORS_ORIGIN_SUFFIXES;
   const isAllowedOriginSuffix = (origin: string) => {
     if (allowedOriginSuffixes.length === 0) return false;
     try {
@@ -41,7 +40,7 @@ async function bootstrap() {
     }
   };
   const isAllowedDevTunnel = (origin: string) =>
-    process.env.NODE_ENV !== 'production' &&
+    NODE_ENV !== 'production' &&
     /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok\.io)$/i.test(
       origin
     );
@@ -113,4 +112,7 @@ async function bootstrap() {
   console.log('   Open this URL in Chrome/Edge/Brave to talk to your Sui Agent with voice!\n');
 }
 
-await bootstrap().catch(console.error);
+await bootstrap().catch((err) => {
+  console.error('[Bootstrap] Fatal startup error:', err);
+  process.exit(1);
+});

@@ -1,77 +1,46 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 import { useStudioTheme } from '../providers';
 import SolanaLogo from './SolanaLogo';
+import SuiLogo from './SuiLogo';
 
-const AUTO_FADE_DELAY_MS = 5_000;
-const FADE_DURATION_MS = 550;
-const MANUAL_FADE_MS = 240;
+const AUTO_FADE_DELAY_MS = 2_200;
+const FADE_DURATION_MS = 280;
+const MANUAL_FADE_MS = 180;
 
 export interface SystemAlertNotificationFrameProps {
   alerts: SystemAlertSocketPayload[];
   onDismiss: (id: string) => void;
   onDismissAll: () => void;
   onOpenNotifications?: () => void;
+  onSelectAlert?: (alert: SystemAlertSocketPayload) => void;
   onInspectInChat?: (prompt: string) => void;
   isMobile?: boolean;
+  rightOffsetPx?: number;
 }
 
-const MD_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-
-function renderSafeMarkdownLine(line: string, linkColor: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  const re = new RegExp(MD_LINK_RE.source, 'g');
-  let keyIdx = 0;
-
-  while ((match = re.exec(line)) !== null) {
-    if (match.index > lastIdx) {
-      nodes.push(line.slice(lastIdx, match.index));
-    }
-    const label = match[1];
-    const href = match[2];
-    nodes.push(
-      <a
-        key={`lnk-${keyIdx++}`}
-        href={href}
-        target="_blank"
-        rel="noreferrer"
-        style={{
-          color: linkColor,
-          textDecoration: 'underline',
-          fontWeight: 600,
-        }}
-      >
-        {label}
-      </a>
-    );
-    lastIdx = match.index + match[0].length;
-  }
-
-  if (lastIdx < line.length) {
-    nodes.push(line.slice(lastIdx));
-  }
-  return nodes;
-}
-
+/**
+ * Compact, ultra-minimalist, fast-fading transient notification toast (~1/3 size of legacy cards).
+ * Slides in crisply, holds ~2.2s, then animates out smoothly while archiving in the header bell inbox.
+ * Clicking the compact toast opens full details in the bell inbox; hovering pauses dismissal.
+ */
 export default function SystemAlertNotificationFrame({
   alerts,
   onDismiss,
   onDismissAll,
   onOpenNotifications,
+  onSelectAlert,
   onInspectInChat,
   isMobile = false,
+  rightOffsetPx = 18,
 }: SystemAlertNotificationFrameProps) {
   const { theme } = useStudioTheme();
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [fadingIds, setFadingIds] = useState<Record<string, boolean>>({});
   const [hovered, setHovered] = useState(false);
 
-  // Keep latest callbacks in refs so inline parent handlers in TransactStudio
-  // NEVER reset the auto-fade countdown on unrelated re-renders (e.g. typing in chat).
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
   const onDismissAllRef = useRef(onDismissAll);
@@ -80,7 +49,6 @@ export default function SystemAlertNotificationFrame({
 
   const visibleAlerts = alerts && alerts.length > 0 ? alerts.slice(0, 2) : [];
   const visibleIdsKey = visibleAlerts.map((a) => a.id).join('|');
-  const hasExpanded = visibleAlerts.some((a) => Boolean(expandedIds[a.id]));
 
   const fadeAndDismiss = useCallback((id: string, durationMs = FADE_DURATION_MS) => {
     setFadingIds((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
@@ -97,24 +65,6 @@ export default function SystemAlertNotificationFrame({
     }, durationMs);
   }, []);
 
-  const fadeAndDismissAll = useCallback(() => {
-    const ids = visibleIdsKey.split('|').filter(Boolean);
-    setFadingIds((prev) => {
-      const next = { ...prev };
-      for (const id of ids) next[id] = true;
-      return next;
-    });
-    setTimeout(() => {
-      for (const t of Object.values(removeTimersRef.current)) {
-        clearTimeout(t);
-      }
-      removeTimersRef.current = {};
-      setFadingIds({});
-      onDismissAllRef.current();
-    }, MANUAL_FADE_MS);
-  }, [visibleIdsKey]);
-
-  // Clear pending remove timers on unmount
   useEffect(() => {
     return () => {
       for (const t of Object.values(removeTimersRef.current)) {
@@ -124,14 +74,13 @@ export default function SystemAlertNotificationFrame({
     };
   }, []);
 
-  // Auto-fade each visible transient notification after 5s unless hovered or expanded
+  // Fast auto-animate out after ~2.2s unless hovered
   useEffect(() => {
-    if (!visibleIdsKey || hovered || hasExpanded) return;
+    if (!visibleIdsKey || hovered) return;
     const ids = visibleIdsKey.split('|').filter(Boolean);
     const timers: Array<ReturnType<typeof setTimeout>> = [];
-    // Stagger slightly when 2 notifications are shown so the bottom one fades first, then top
     ids.forEach((id, idx) => {
-      const delayMs = AUTO_FADE_DELAY_MS + (ids.length - 1 - idx) * 450;
+      const delayMs = AUTO_FADE_DELAY_MS + (ids.length - 1 - idx) * 280;
       const timer = setTimeout(() => {
         fadeAndDismiss(id, FADE_DURATION_MS);
       }, delayMs);
@@ -140,120 +89,69 @@ export default function SystemAlertNotificationFrame({
     return () => {
       for (const t of timers) clearTimeout(t);
     };
-  }, [visibleIdsKey, hovered, hasExpanded, fadeAndDismiss]);
+  }, [visibleIdsKey, hovered, fadeAndDismiss]);
 
-  if (!alerts || alerts.length === 0) return null;
+  if (!alerts || alerts.length === 0 || typeof document === 'undefined') return null;
 
-  const toggleExpanded = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  return (
+  const toastNode = (
     <div
       role="region"
       aria-label="Live notifications"
       style={{
         position: 'fixed',
-        top: isMobile ? 64 : 74,
-        right: isMobile ? 12 : 20,
-        left: isMobile ? 12 : 'auto',
-        width: isMobile ? 'auto' : 396,
-        maxWidth: isMobile ? '100%' : 'calc(100vw - 40px)',
-        zIndex: 85,
+        top: isMobile ? 56 : 62,
+        right: isMobile ? 12 : rightOffsetPx,
+        width: isMobile ? 'min(290px, calc(100vw - 24px))' : 276,
+        zIndex: 99988,
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        gap: 6,
         pointerEvents: 'none',
       }}
     >
-      {visibleAlerts.length > 1 && (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            pointerEvents: 'auto',
-          }}
-        >
-          <button
-            type="button"
-            onClick={fadeAndDismissAll}
-            style={{
-              padding: '4px 10px',
-              borderRadius: 999,
-              fontSize: 11,
-              fontWeight: 600,
-              cursor: 'pointer',
-              background: theme.isDark ? 'rgba(20, 20, 24, 0.92)' : 'rgba(255, 255, 255, 0.96)',
-              border: `1px solid ${theme.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,17,23,0.10)'}`,
-              color: theme.textSecondary,
-              boxShadow: theme.isDark
-                ? '0 4px 16px rgba(0,0,0,0.45)'
-                : '0 4px 14px rgba(15,23,42,0.10)',
-            }}
-          >
-            Dismiss all ({alerts.length})
-          </button>
-        </div>
-      )}
+      <style>{`
+        @keyframes iw-toast-enter {
+          0% { opacity: 0; transform: translate3d(16px, -4px, 0) scale(0.96); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        }
+        @keyframes iw-toast-progress {
+          0% { transform: scaleX(1); }
+          100% { transform: scaleX(0); }
+        }
+      `}</style>
 
       {visibleAlerts.map((alert) => {
         const isSpike = alert.kind === 'spike_alert';
         const isTreasury = alert.kind === 'treasury_alert';
         const isVault = alert.kind === 'system_notice';
-        const isExpanded = Boolean(expandedIds[alert.id]);
         const isFading = Boolean(fadingIds[alert.id]);
-        const dotColor = isSpike || isTreasury ? '#fb3401' : '#10b981';
-        const badgeBg =
-          isSpike || isTreasury
-            ? theme.isDark
-              ? 'rgba(251, 52, 1, 0.16)'
-              : '#ffefe9'
-            : theme.isDark
-              ? 'rgba(16, 185, 129, 0.16)'
-              : '#ecfdf5';
-        const badgeBorder =
-          isSpike || isTreasury
-            ? 'rgba(251, 52, 1, 0.34)'
-            : 'rgba(16, 185, 129, 0.34)';
-        const badgeText =
-          isSpike || isTreasury
-            ? theme.isDark
-              ? '#ff9b7d'
-              : '#d42b00'
-            : theme.isDark
-              ? '#6ee7b7'
-              : '#059669';
-        const linkColor = theme.isDark ? '#ff8d69' : '#c2410c';
+        const accentColor = '#fb3401';
         const alertChain: 'sui' | 'solana' =
-          alert.chain || (String(alert.source || '').startsWith('sui_') || isVault ? 'sui' : 'solana');
-        const badgeLabel = isSpike
-          ? `${alertChain.toUpperCase()} · PRICE MOVE`
-          : isTreasury
-            ? alertChain === 'sui'
-              ? 'SUI MULTISIG'
-              : 'SQUADS TREASURY'
-            : isVault
-              ? 'VAULT ACTIVITY'
-              : `${alertChain.toUpperCase()} · POOL SCOUT`;
+          alert.chain ||
+          (String(alert.source || '').startsWith('sui_') || isVault ? 'sui' : 'solana');
 
-        const timeText = (() => {
-          try {
-            return new Date(alert.createdAt).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            });
-          } catch {
-            return '';
+        const compactTitle = String(alert.title || '')
+          .replace(/^iWallet\s+(?:Solana|Sui)\s+(?:Spike Alert|Breaking Headline|Pool Scout):\s*/i, '')
+          .trim() || alert.title;
+        const compactSub = String(alert.summary || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        const handleOpen = () => {
+          fadeAndDismiss(alert.id, MANUAL_FADE_MS);
+          if (onSelectAlert) {
+            onSelectAlert(alert);
+          } else if (onOpenNotifications) {
+            onOpenNotifications();
+          } else if (isSpike && onInspectInChat) {
+            const payloadToken = (alert as { payload?: { token?: string } }).payload?.token;
+            if (payloadToken) {
+              onInspectInChat(
+                `Why did $${payloadToken} move on ${alertChain === 'sui' ? 'Sui' : 'Solana'}?`
+              );
+            }
           }
-        })();
-
-        const deliveryChannels: string[] = [];
-        if (alert.deliveries?.telegram?.attempted && alert.deliveries.telegram.ok) {
-          deliveryChannels.push('Telegram');
-        }
-        if (alert.deliveries?.discord?.attempted && alert.deliveries.discord.ok) {
-          deliveryChannels.push('Discord');
-        }
+        };
 
         return (
           <div
@@ -261,297 +159,163 @@ export default function SystemAlertNotificationFrame({
             role="status"
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
+            onClick={handleOpen}
             style={{
               pointerEvents: isFading ? 'none' : 'auto',
+              cursor: 'pointer',
+              position: 'relative',
+              overflow: 'hidden',
+              animation: isFading ? 'none' : 'iw-toast-enter 200ms cubic-bezier(0.16, 1, 0.3, 1)',
               opacity: isFading ? 0 : 1,
-              transform: isFading ? 'translateY(-10px) scale(0.98)' : 'translateY(0) scale(1)',
+              transform: isFading
+                ? 'translate3d(18px, -4px, 0) scale(0.95)'
+                : 'translate3d(0, 0, 0) scale(1)',
               transition: `opacity ${FADE_DURATION_MS}ms ease, transform ${FADE_DURATION_MS}ms ease`,
               willChange: 'opacity, transform',
-              background: theme.isDark ? 'rgba(17, 18, 23, 0.96)' : 'rgba(255, 255, 255, 0.99)',
+              background: theme.isDark
+                ? 'rgba(18, 19, 25, 0.92)'
+                : 'rgba(255, 255, 255, 0.95)',
               border: `1px solid ${
                 isSpike || isTreasury
                   ? theme.isDark
-                    ? 'rgba(251, 52, 1, 0.38)'
-                    : 'rgba(251, 52, 1, 0.28)'
+                    ? 'rgba(251, 52, 1, 0.36)'
+                    : 'rgba(251, 52, 1, 0.24)'
                   : theme.isDark
-                    ? 'rgba(16, 185, 129, 0.32)'
-                    : 'rgba(15, 17, 23, 0.10)'
+                    ? 'rgba(255, 255, 255, 0.12)'
+                    : 'rgba(15, 23, 42, 0.10)'
               }`,
-              borderRadius: 18,
-              padding: '13px 14px',
+              borderRadius: 12,
+              padding: '8px 10px',
               boxShadow: theme.isDark
-                ? '0 18px 44px rgba(0, 0, 0, 0.55)'
-                : '0 18px 44px rgba(15, 17, 23, 0.12), 0 4px 12px rgba(15, 17, 23, 0.04)',
+                ? '0 10px 28px rgba(0, 0, 0, 0.48)'
+                : '0 8px 24px rgba(15, 23, 42, 0.10)',
               backdropFilter: 'blur(14px)',
+              WebkitBackdropFilter: 'blur(14px)',
               display: 'flex',
-              flexDirection: 'column',
+              alignItems: 'center',
               gap: 8,
             }}
           >
-            {/* Header Row */}
+            {/* Tiny chain mark */}
             <div
               style={{
-                display: 'flex',
+                width: 22,
+                height: 22,
+                borderRadius: 7,
+                background: theme.isDark ? 'rgba(255,255,255,0.06)' : '#0f1117',
+                display: 'inline-flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
+                justifyContent: 'center',
+                flexShrink: 0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                <div
+              {alertChain === 'sui' ? (
+                <SuiLogo size={12} variant="brand" />
+              ) : (
+                <SolanaLogo width={11} variant="gradient" />
+              )}
+            </div>
+
+            {/* Ultra-compact 2-line body */}
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  minWidth: 0,
+                }}
+              >
+                <span
+                  aria-hidden="true"
                   style={{
-                    width: 22,
-                    height: 22,
-                    borderRadius: 7,
-                    background: '#0f1117',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
+                    width: 5,
+                    height: 5,
+                    borderRadius: '50%',
+                    background: accentColor,
                     flexShrink: 0,
                   }}
-                >
-                  <SolanaLogo width={12} variant="gradient" />
-                </div>
+                />
                 <span
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    padding: '2px 8px',
-                    borderRadius: 999,
-                    background: badgeBg,
-                    border: `1px solid ${badgeBorder}`,
-                    color: badgeText,
-                    fontSize: 9.5,
-                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontWeight: 700,
-                    letterSpacing: '0.05em',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 5,
-                      height: 5,
-                      borderRadius: '50%',
-                      background: dotColor,
-                      flexShrink: 0,
-                    }}
-                  />
-                  {badgeLabel}
-                </span>
-                {timeText && (
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      color: theme.textMuted,
-                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {timeText}
-                  </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => fadeAndDismiss(alert.id, MANUAL_FADE_MS)}
-                aria-label="Dismiss notification"
-                title="Dismiss"
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 8,
-                  border: 'none',
-                  background: 'transparent',
-                  color: theme.textMuted,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Title & Summary */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 700,
-                  color: theme.textPrimary,
-                  lineHeight: 1.35,
-                  letterSpacing: '-0.01em',
-                }}
-              >
-                {alert.title}
-              </div>
-              <div
-                style={{
-                  fontSize: 11.8,
-                  color: theme.textSecondary,
-                  lineHeight: 1.45,
-                }}
-              >
-                {alert.summary}
-              </div>
-            </div>
-
-            {/* Expandable Full Source-Linked Brief */}
-            {isExpanded && (
-              <div
-                style={{
-                  maxHeight: 210,
-                  overflowY: 'auto',
-                  padding: '9px 11px',
-                  borderRadius: 11,
-                  background: theme.isDark ? 'rgba(0,0,0,0.34)' : '#f7f6f2',
-                  border: `1px solid ${theme.isDark ? 'rgba(255,255,255,0.08)' : '#e6e4dc'}`,
-                  fontSize: 11.2,
-                  color: theme.textPrimary,
-                  lineHeight: 1.5,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 5,
-                }}
-              >
-                {alert.body
-                  .split('\n')
-                  .map((line) => line.trim())
-                  .filter(Boolean)
-                  .map((line, i) => (
-                    <div key={i}>{renderSafeMarkdownLine(line, linkColor)}</div>
-                  ))}
-              </div>
-            )}
-
-            {/* Quick Actions & Delivery Channels */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 6,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => toggleExpanded(alert.id)}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    background: theme.isDark ? 'rgba(255,255,255,0.08)' : '#f7f6f2',
-                    border: `1px solid ${theme.isDark ? 'rgba(255,255,255,0.14)' : '#e6e4dc'}`,
+                    fontSize: 11.5,
+                    fontWeight: 680,
                     color: theme.textPrimary,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    letterSpacing: '-0.01em',
                   }}
                 >
-                  {isExpanded ? 'Hide Details' : 'Details'}
-                </button>
-
-                {isSpike && alert.symbol && onInspectInChat && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onInspectInChat(
-                        alertChain === 'sui'
-                          ? `Why did ${alert.symbol} move on Sui? Show sector moves, DEX buy/sell flow, and new pool activity.`
-                          : `Why did ${alert.symbol} move on Solana? Show AI Coin Insights, 24h category moves, and new-pool activity.`
-                      );
-                      onDismiss(alert.id);
-                    }}
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: 999,
-                      fontSize: 11,
-                      fontWeight: 650,
-                      cursor: 'pointer',
-                      background: '#fb3401',
-                      border: '1px solid #fb3401',
-                      color: '#ffffff',
-                    }}
-                  >
-                    Why did it move?
-                  </button>
-                )}
-
-                {onOpenNotifications && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenNotifications();
-                      onDismiss(alert.id);
-                    }}
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: 999,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      background: 'transparent',
-                      border: `1px solid ${theme.isDark ? 'rgba(255,255,255,0.14)' : '#d1d5db'}`,
-                      color: theme.textSecondary,
-                    }}
-                  >
-                    Open Inbox
-                  </button>
-                )}
-
-                {alert.primaryUrl && (
-                  <a
-                    href={alert.primaryUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      color: linkColor,
-                      textDecoration: 'underline',
-                      padding: '2px 4px',
-                    }}
-                  >
-                    CoinGecko ↗
-                  </a>
-                )}
+                  {compactTitle}
+                </span>
               </div>
-
-              {deliveryChannels.length > 0 && (
+              {compactSub && (
                 <div
                   style={{
-                    fontSize: 10,
-                    color: theme.isDark ? '#6ee7b7' : '#059669',
-                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontWeight: 600,
+                    fontSize: 10.5,
+                    color: theme.textMuted,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    lineHeight: 1.3,
                   }}
                 >
-                  ✓ {deliveryChannels.join(' · ')}
+                  {compactSub}
                 </div>
               )}
             </div>
+
+            {/* Subtle dismiss button */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                fadeAndDismiss(alert.id, MANUAL_FADE_MS);
+              }}
+              aria-label="Dismiss notification"
+              style={{
+                width: 18,
+                height: 18,
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: theme.textMuted,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 13,
+                lineHeight: 1,
+                flexShrink: 0,
+                padding: 0,
+              }}
+            >
+              ×
+            </button>
+
+            {/* Hairline countdown bar */}
+            {!hovered && !isFading && (
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 2,
+                  background: accentColor,
+                  opacity: 0.45,
+                  transformOrigin: 'left center',
+                  animation: `iw-toast-progress ${AUTO_FADE_DELAY_MS}ms linear forwards`,
+                }}
+              />
+            )}
           </div>
         );
       })}
     </div>
   );
+
+  return createPortal(toastNode, document.body);
 }

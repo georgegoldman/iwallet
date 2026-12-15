@@ -1,9 +1,8 @@
 import './bootstrap-env.js';
 import { createClient } from '@supabase/supabase-js';
+import { SUPABASE_SECRET_KEY, SUPABASE_URL } from './utils/constants.js';
 
-const url = (process.env.SUPABASE_URL || '').trim();
-const secretKey = (process.env.SUPABASE_SECRET_KEY || '').trim();
-if (!url || !secretKey) {
+if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) {
   throw new Error('SUPABASE_URL and SUPABASE_SECRET_KEY must be set in .env');
 }
 
@@ -11,7 +10,7 @@ if (!url || !secretKey) {
  * Server-side Supabase client. Uses the SECRET key, which bypasses RLS: never expose it to the
  * frontend. Tables are defined in ../supabase/schema.sql.
  */
-export const sb = createClient(url, secretKey, {
+export const sb = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 

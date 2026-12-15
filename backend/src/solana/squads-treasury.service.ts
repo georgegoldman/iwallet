@@ -11,6 +11,15 @@ import {
 } from '@solana/web3.js';
 import * as multisig from '@sqds/multisig';
 import {
+  SPL_MEMO_PROGRAM_ID as MEMO_PROGRAM_ID,
+  getSolanaCluster,
+  getSolanaExplorerClusterQuery,
+  getSolanaRpcUrl,
+  getSolanaSquadsMultisigPda,
+  getSolanaWatcherDefaults,
+  type SolanaClusterId,
+} from '../utils/constants.js';
+import {
   VaultEventsGateway,
   type SystemAlertWsPayload,
 } from '../vault-worker/vault-events.gateway.js';
@@ -25,13 +34,11 @@ import {
 } from './solana-guard.service.js';
 
 const TREASURY_POLICY_FILE = '/tmp/iwallet-solana-treasury-policy.json';
-const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
-const DEFAULT_WATCHED_DEVNET_TREASURY = 'GGyJc29bJbVwgW3viURq5dC84rznbFZ6Ftej5AdGbqpX';
 
 export interface SquadsTreasuryPolicy {
   /** Base58 Squads V4 Multisig PDA or direct Solana treasury address to monitor */
   targetAddress: string;
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   vaultIndex: number;
   /** Minimum % of total treasury value required in stablecoins (USDC/USDT) */
   minStablecoinPct: number;
@@ -106,7 +113,7 @@ export interface SquadsRebalanceProposalDraft {
   id: string;
   createdAt: string;
   source: 'solana_bg_cron' | 'solana_ai_agent' | 'solana_manual';
-  cluster: 'devnet' | 'mainnet-beta';
+  cluster: SolanaClusterId;
   squads: SquadsMultisigMetadata;
   creatorAddress: string;
   transactionPda: string;
@@ -155,25 +162,18 @@ function fmtUsd(n: number): string {
 }
 
 function buildDefaultPolicy(): SquadsTreasuryPolicy {
-  const envTarget = String(process.env.SOLANA_SQUADS_MULTISIG_PDA || '').trim();
-  const envCluster =
-    String(process.env.SOLANA_CLUSTER || 'devnet').trim() === 'mainnet-beta'
-      ? 'mainnet-beta'
-      : 'devnet';
+  const watcher = getSolanaWatcherDefaults();
   return {
-    targetAddress: envTarget || DEFAULT_WATCHED_DEVNET_TREASURY,
-    cluster: envCluster,
+    targetAddress: getSolanaSquadsMultisigPda(),
+    cluster: getSolanaCluster(),
     vaultIndex: 0,
     minStablecoinPct: 20,
     maxSingleTokenPct: 65,
     monthlyBurnUsd: 0,
     minRunwayMonths: 6,
     maxTradeImpactBps: 50,
-    watcherEnabled: envBool('SOLANA_TREASURY_WATCHER_ENABLED', true),
-    watcherIntervalMinutes: Math.max(
-      5,
-      Number(process.env.SOLANA_TREASURY_WATCHER_INTERVAL_MIN || 30) || 30
-    ),
+    watcherEnabled: watcher.treasuryWatcherEnabled,
+    watcherIntervalMinutes: watcher.treasuryWatcherIntervalMinutes,
     autoDraftProposal: true,
   };
 }
@@ -271,7 +271,11 @@ export class SquadsTreasuryService implements OnModuleInit, OnModuleDestroy {
       this.policy.targetAddress = clean;
       this.lastAlertEmittedAtMs = 0;
     }
-    if (patch.cluster === 'devnet' || patch.cluster === 'mainnet-beta') {
+    if (
+      patch.cluster === 'devnet' ||
+      patch.cluster === 'testnet' ||
+      patch.cluster === 'mainnet-beta'
+    ) {
       this.policy.cluster = patch.cluster;
     }
     if (typeof patch.vaultIndex === 'number' && Number.isInteger(patch.vaultIndex) && patch.vaultIndex >= 0 && patch.vaultIndex <= 255) {
@@ -332,12 +336,8 @@ export class SquadsTreasuryService implements OnModuleInit, OnModuleDestroy {
     return Number((audit.stablecoinValueUsd / this.policy.monthlyBurnUsd).toFixed(1));
   }
 
-  private getConnection(cluster: 'devnet' | 'mainnet-beta'): Connection {
-    const rpcUrl =
-      cluster === 'mainnet-beta'
-        ? process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com'
-        : process.env.SOLANA_DEVNET_RPC_URL || 'https://api.devnet.solana.com';
-    return new Connection(rpcUrl, 'confirmed');
+  private getConnection(cluster: SolanaClusterId): Connection {
+    return new Connection(getSolanaRpcUrl(cluster), 'confirmed');
   }
 
   /**
@@ -349,12 +349,12 @@ export class SquadsTreasuryService implements OnModuleInit, OnModuleDestroy {
    */
   async resolveSquadsMetadata(
     inputAddress: string,
-    cluster: 'devnet' | 'mainnet-beta',
+    cluster: SolanaClusterId,
     vaultIndex = 0
   ): Promise<{ meta: SquadsMultisigMetadata; auditBalanceAddress: string }> {
     const inputPubkey = new PublicKey(inputAddress);
     const connection = this.getConnection(cluster);
-    const clusterQuery = cluster === 'devnet' ? '?cluster=devnet' : '';
+    const clusterQuery = getSolanaExplorerClusterQuery(cluster);
 
     try {
       const account = await multisig.accounts.Multisig.fromAccountAddress(
@@ -586,7 +586,7 @@ export class SquadsTreasuryService implements OnModuleInit, OnModuleDestroy {
    */
   async auditAndDraftRebalanceProposal(opts?: {
     targetAddress?: string;
-    cluster?: 'devnet' | 'mainnet-beta';
+    cluster?: SolanaClusterId;
     vaultIndex?: number;
     creatorAddress?: string;
     rebalanceUsd?: number;
@@ -605,8 +605,17 @@ export class SquadsTreasuryService implements OnModuleInit, OnModuleDestroy {
     memo: string;
     attribution: string;
   }> {
-    const address = (opts?.targetAddress || this.policy.targetAddress || DEFAULT_WATCHED_DEVNET_TREASURY).trim();
     const cluster = opts?.cluster || this.policy.cluster;
+    const address = (
+      opts?.targetAddress ||
+      getSolanaSquadsMultisigPda(cluster) ||
+      this.policy.targetAddress
+    ).trim();
+    if (!address) {
+      throw new Error(
+        `No Squads multisig or Solana treasury address configured for ${cluster}. Set SOLANA_SQUADS_MULTISIG_PDA in backend/.env or provide targetAddress.`
+      );
+    }
     const vaultIndex = typeof opts?.vaultIndex === 'number' ? opts.vaultIndex : this.policy.vaultIndex;
     const source = opts?.source || 'solana_manual';
 
@@ -649,7 +658,7 @@ export class SquadsTreasuryService implements OnModuleInit, OnModuleDestroy {
       const multisigPubkey = new PublicKey(squads.multisigPda);
       const vaultPubkey = new PublicKey(squads.vaultPda);
       const creatorPubkey = new PublicKey(
-        opts?.creatorAddress?.trim() || squads.inputAddress || DEFAULT_WATCHED_DEVNET_TREASURY
+        opts?.creatorAddress?.trim() || squads.inputAddress
       );
       const txIndex = BigInt(squads.nextTransactionIndex);
 

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { formatModuleIdentifierWords } from '../lib/releaseMetadata';
 import { useStudioTheme } from '../providers';
@@ -387,7 +388,9 @@ export default function AppUpdateFlashBanner({
   }, [pendingUpdate, queuedUntilIdle]);
 
   useEffect(() => {
-    if (!pendingUpdate) return;
+    if (!pendingUpdate || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !refreshing) {
         e.preventDefault();
@@ -395,10 +398,13 @@ export default function AppUpdateFlashBanner({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [pendingUpdate, refreshing, handleCancel]);
 
-  if (!pendingUpdate) return null;
+  if (!pendingUpdate || typeof document === 'undefined') return null;
 
   const hasSemver = /^\d/.test(pendingUpdate.toVersion);
   const formattedToVersion = hasSemver ? `v${pendingUpdate.toVersion}` : pendingUpdate.toVersion;
@@ -422,12 +428,12 @@ export default function AppUpdateFlashBanner({
     executeSafeReload();
   };
 
-  const cardBg = theme.isDark ? '#14151b' : '#ffffff';
-  const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 17, 23, 0.12)';
-  const ceramicBg = theme.isDark ? '#1a1c24' : '#f7f6f2';
-  const ceramicBorder = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : '#e6e4dc';
+  const cardBg = theme.isDark ? 'rgba(20, 21, 27, 0.76)' : 'rgba(255, 255, 255, 0.76)';
+  const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 17, 23, 0.12)';
+  const ceramicBg = theme.isDark ? 'rgba(26, 28, 36, 0.68)' : 'rgba(247, 246, 242, 0.72)';
+  const ceramicBorder = theme.isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 17, 23, 0.08)';
 
-  return (
+  const modalOverlay = (
     <div
       role="dialog"
       aria-modal="true"
@@ -440,15 +446,22 @@ export default function AppUpdateFlashBanner({
       }}
       style={{
         position: 'fixed',
-        inset: 0,
-        zIndex: 130,
-        background: theme.isDark ? 'rgba(6, 7, 10, 0.58)' : 'rgba(15, 17, 23, 0.34)',
-        backdropFilter: 'blur(6px)',
-        WebkitBackdropFilter: 'blur(6px)',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        width: '100vw',
+        height: '100dvh',
+        zIndex: 99999,
+        background: theme.isDark ? 'rgba(6, 7, 10, 0.64)' : 'rgba(241, 245, 249, 0.54)',
+        backdropFilter: 'blur(24px) saturate(150%)',
+        WebkitBackdropFilter: 'blur(24px) saturate(150%)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         padding: isMobile ? 16 : 24,
+        boxSizing: 'border-box',
+        overscrollBehavior: 'contain',
       }}
     >
       <div
@@ -456,12 +469,14 @@ export default function AppUpdateFlashBanner({
           width: '100%',
           maxWidth: 448,
           background: cardBg,
+          backdropFilter: 'blur(28px) saturate(165%)',
+          WebkitBackdropFilter: 'blur(28px) saturate(165%)',
           border: `1px solid ${cardBorder}`,
           borderRadius: 22,
           padding: isMobile ? '18px 18px 16px' : '22px 24px 20px',
           boxShadow: theme.isDark
-            ? '0 28px 72px rgba(0, 0, 0, 0.65)'
-            : '0 28px 72px rgba(15, 17, 23, 0.18), 0 6px 18px rgba(15, 17, 23, 0.06)',
+            ? '0 28px 80px rgba(0, 0, 0, 0.72)'
+            : '0 28px 80px rgba(15, 17, 23, 0.16), 0 6px 20px rgba(15, 17, 23, 0.06)',
           display: 'flex',
           flexDirection: 'column',
           gap: 14,
@@ -715,4 +730,6 @@ export default function AppUpdateFlashBanner({
       </div>
     </div>
   );
+
+  return createPortal(modalOverlay, document.body);
 }

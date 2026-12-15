@@ -48,6 +48,14 @@ export interface StudioWorkspaceSnapshot {
   updatedAt?: number;
 }
 
+export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
+export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
+
+export interface ChainNetworksState {
+  sui: SuiNetworkId;
+  solana: SolanaClusterId;
+}
+
 export interface SettingsWorkspaceSnapshot {
   settingsTab?: PersistedSettingsTab;
   voicePersona?: {
@@ -57,6 +65,7 @@ export interface SettingsWorkspaceSnapshot {
     accentLocale: string;
     customPersona: string;
   } | null;
+  chainNetworks?: ChainNetworksState;
   selectedPolicyCoinType?: string;
   budgetDraftSui?: number | null;
   lumaVolume?: number;
@@ -64,6 +73,8 @@ export interface SettingsWorkspaceSnapshot {
   echoProtectionEnabled?: boolean;
   bargeInEnabled?: boolean;
   keepScreenAwake?: boolean;
+  marketTickerEnabled?: boolean;
+  marketAlertsEnabled?: boolean;
   autoProveInBrowser?: boolean;
   scrollTop?: number;
   cachedCoinPolicies?: Array<Record<string, any>>;

@@ -13,7 +13,7 @@ const SERVER = 'spot-perps' as const;
 export const PERPS_TOOLS: McpToolDefinition<any>[] = [
   defineTool({
     name: 'get_funding_rates',
-    title: 'Get Sui Perps Funding Rates & Leverage Caps',
+    title: 'Get Multi-Chain Perps Funding Rates, Mark Prices & Risk Caps',
     agent: 'perps',
     mcpServer: SERVER,
     risk: 'R',
@@ -25,15 +25,30 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
       openWorldHint: true,
     },
     description:
-      'Fetches funding rates, mark prices, and risk-guard leverage limits across Bluefin Perps and Aftermath Perps on Sui.',
+      'Fetches live real-time perpetual futures mark prices, 24h changes, open interest, 8h & annualized funding rates, trader grades, and RiskGuard leverage/liquidation limits across Sui (Bluefin & Aftermath Perps) and Solana (Drift & Jupiter Perps).',
     schema: {
-      symbol: z.string().optional().describe('Optional perp market filter (e.g., "SUI", "BTC", "ETH", "SOL")'),
+      symbol: z.string().optional().describe('Optional perp market filter (e.g., "SUI", "BTC", "ETH", "SOL", "JUP", "WIF")'),
+      chain: z.enum(['all', 'sui', 'solana', 'hyperliquid']).default('all').describe('Optional chain filter'),
     },
-    handler: async ({ symbol }) => {
+    handler: async ({ symbol, chain }) => {
       const startedAtMs = Date.now();
       try {
-        const res = await perpsRouterServiceSingleton.getFundingRates(symbol);
-        return asStructuredOk({ server: SERVER, tool: 'get_funding_rates', startedAtMs }, res);
+        const res = await perpsRouterServiceSingleton.getFundingRates(symbol, chain);
+        return asStructuredOk(
+          { server: SERVER, tool: 'get_funding_rates', startedAtMs },
+          {
+            ...res,
+            perpsBoard: {
+              kind: 'perps_trade_board',
+              title: symbol ? `${symbol.toUpperCase()} Multi-Chain Perps Desk` : 'Live Multi-Chain Perps & Funding',
+              subtitle: 'Real-time mark price, 8h/APR funding carry, trader grade & deterministic RiskGuard liquidation shield',
+              chain: chain || 'all',
+              markets: res.liveMarkets || [],
+              rates: res.rates,
+              asOf: new Date().toISOString(),
+            },
+          }
+        );
       } catch (err) {
         return asStructuredError({ server: SERVER, tool: 'get_funding_rates', startedAtMs }, 'Error loading perp funding rates', err);
       }
@@ -84,11 +99,11 @@ export const PERPS_TOOLS: McpToolDefinition<any>[] = [
     description:
       'Opens a LONG or SHORT perpetual futures position on Bluefin or Aftermath Perps after enforcing deterministic leverage caps (default max 5x, hard ceiling 10x) and liquidation margin-health checks.',
     schema: {
-      market: z.string().min(2).describe('Perp market symbol (e.g., "SUI-PERP", "BTC-PERP", "ETH-PERP")'),
+      market: z.string().min(2).describe('Perp market symbol (e.g., "SUI-PERP", "BTC-PERP", "ETH-PERP", "SOL-PERP")'),
       side: z.enum(['LONG', 'SHORT']),
       collateralUsd: z.number().positive().describe('Collateral amount in USD / USDC'),
       leverage: z.number().positive().max(10).describe('Leverage multiplier (capped by RiskGuard)'),
-      protocol: z.enum(['bluefin_perps', 'aftermath_perps']).default('bluefin_perps'),
+      protocol: z.enum(['bluefin_perps', 'aftermath_perps', 'drift_perps', 'jupiter_perps']).default('bluefin_perps'),
       entryPriceUsd: z.number().positive().optional(),
       idempotencyKey: z.string().optional(),
     },

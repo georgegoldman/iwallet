@@ -7,6 +7,8 @@ import {
   maskDiscordWebhook,
   type SharedChannelDeliveryStatus,
 } from '../shared/alert-delivery.engine.js';
+import { getSuiAlertDeliveryDefaults } from '../utils/constants.js';
+import { gatherStructuredNewsSentiment } from '../market-research/news-sentiment.service.js';
 import { VaultEventsGateway } from '../vault-worker/vault-events.gateway.js';
 import {
   DEFAULT_SUI_SCOUT_RULES,
@@ -127,9 +129,15 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
   private latestScoutReport: SuiPoolScoutReport | null = null;
   private lastDailyBriefAt: string | null = null;
   private lastSpikeCheckAt: string | null = null;
+  private lastDailyBriefAtMs = 0;
+  private lastSpikeCheckAtMs = 0;
+  private lastHeadlineCheckAtMs = 0;
   private readonly lastSpikeAlertBySymbol = new Map<string, number>();
-  private dailyBriefTimer: NodeJS.Timeout | null = null;
-  private spikeMonitorTimer: NodeJS.Timeout | null = null;
+  private readonly seenHeadlineAlertKeys = new Map<string, number>();
+  private warmupTimer: NodeJS.Timeout | null = null;
+  private cronTimer: NodeJS.Timeout | null = null;
+  private schedulerStarted = false;
+  private busy = false;
 
   private gateway?: VaultEventsGateway;
 
@@ -147,6 +155,7 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
   }
 
   private defaultConfig(): SuiScoutAlertConfig {
+    const delivery = getSuiAlertDeliveryDefaults();
     return {
       rules: { ...DEFAULT_SUI_SCOUT_RULES },
       watchlistTokens: ['SUI', 'DEEP', 'CETUS', 'WAL', 'NAVX'],
@@ -155,9 +164,9 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
       dailyBriefIntervalMinutes: 1440,
       spikeMonitorEnabled: true,
       spikeCheckIntervalMinutes: 15,
-      discordWebhookUrl: String(process.env.SUI_DISCORD_WEBHOOK_URL || process.env.SOLANA_DISCORD_WEBHOOK_URL || '').trim(),
-      telegramBotToken: String(process.env.SUI_TELEGRAM_BOT_TOKEN || process.env.SOLANA_TELEGRAM_BOT_TOKEN || '').trim(),
-      telegramChatId: String(process.env.SUI_TELEGRAM_CHAT_ID || process.env.SOLANA_TELEGRAM_CHAT_ID || '').trim(),
+      discordWebhookUrl: delivery.discordWebhookUrl,
+      telegramBotToken: delivery.telegramBotToken,
+      telegramChatId: delivery.telegramChatId,
     };
   }
 
@@ -191,38 +200,69 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    if (isTestProcess()) return;
-    this.rescheduleTimers();
+    this.startBackgroundScheduler();
+  }
+
+  /**
+   * Idempotently starts the autonomous Sui background scheduler (16s boot warmup staggered
+   * behind Solana's 12s warmup + 60s interval tick) so Pool Scout briefs, Watchlist spikes,
+   * and breaking Sui/crypto headlines fire automatically without waiting 24 hours.
+   */
+  startBackgroundScheduler(): void {
+    if (isTestProcess() || this.schedulerStarted) return;
+    this.schedulerStarted = true;
+    this.warmupTimer = setTimeout(() => {
+      this.warmupTimer = null;
+      void this.tickScheduler();
+    }, 16_000);
+    this.warmupTimer.unref?.();
+
+    this.cronTimer = setInterval(() => {
+      void this.tickScheduler();
+    }, 60_000);
+    this.cronTimer.unref?.();
   }
 
   onModuleDestroy(): void {
-    if (this.dailyBriefTimer) clearInterval(this.dailyBriefTimer);
-    if (this.spikeMonitorTimer) clearInterval(this.spikeMonitorTimer);
-    this.dailyBriefTimer = null;
-    this.spikeMonitorTimer = null;
+    if (this.warmupTimer) clearTimeout(this.warmupTimer);
+    if (this.cronTimer) clearInterval(this.cronTimer);
+    this.warmupTimer = null;
+    this.cronTimer = null;
+    this.schedulerStarted = false;
   }
 
   private rescheduleTimers(): void {
     if (isTestProcess()) return;
-    if (this.dailyBriefTimer) {
-      clearInterval(this.dailyBriefTimer);
-      this.dailyBriefTimer = null;
+    if (!this.schedulerStarted) {
+      this.startBackgroundScheduler();
     }
-    if (this.spikeMonitorTimer) {
-      clearInterval(this.spikeMonitorTimer);
-      this.spikeMonitorTimer = null;
-    }
-    if (this.config.dailyBriefEnabled) {
-      const ms = Math.max(15, this.config.dailyBriefIntervalMinutes) * 60_000;
-      this.dailyBriefTimer = setInterval(() => {
-        void this.runDailyBriefNow('sui_bg_cron').catch(() => {});
-      }, ms);
-    }
-    if (this.config.spikeMonitorEnabled) {
-      const ms = Math.max(5, this.config.spikeCheckIntervalMinutes) * 60_000;
-      this.spikeMonitorTimer = setInterval(() => {
-        void this.checkWatchlistSpikesNow('sui_bg_cron').catch(() => {});
-      }, ms);
+  }
+
+  private async tickScheduler(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const now = Date.now();
+      if (
+        this.config.dailyBriefEnabled &&
+        now - this.lastDailyBriefAtMs >= this.config.dailyBriefIntervalMinutes * 60_000
+      ) {
+        await this.runDailyBriefNow('sui_bg_cron').catch(() => {});
+      }
+      if (
+        this.config.spikeMonitorEnabled &&
+        now - this.lastSpikeCheckAtMs >= this.config.spikeCheckIntervalMinutes * 60_000
+      ) {
+        await this.checkWatchlistSpikesNow('sui_bg_cron').catch(() => {});
+      }
+      if (
+        this.config.spikeMonitorEnabled &&
+        now - this.lastHeadlineCheckAtMs >= 10 * 60_000
+      ) {
+        await this.checkBreakingHeadlinesNow('sui_bg_cron').catch(() => {});
+      }
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -394,7 +434,8 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
   ) {
     const report = await this.guard.scoutSuiPools({ ...this.config.rules, ...(ruleOverrides || {}) });
     this.latestScoutReport = report;
-    this.lastDailyBriefAt = new Date().toISOString();
+    this.lastDailyBriefAtMs = Date.now();
+    this.lastDailyBriefAt = new Date(this.lastDailyBriefAtMs).toISOString();
 
     const title = `Sui Pool Scout: ${report.passedCount} passed · ${report.rejectedCount} filtered`;
     const summary =
@@ -429,7 +470,8 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
   async checkWatchlistSpikesNow(
     source: 'sui_bg_cron' | 'sui_ai_agent' | 'sui_manual' = 'sui_manual'
   ) {
-    this.lastSpikeCheckAt = new Date().toISOString();
+    this.lastSpikeCheckAtMs = Date.now();
+    this.lastSpikeCheckAt = new Date(this.lastSpikeCheckAtMs).toISOString();
     const threshold = this.config.spikeAlertThresholdPct;
     const triggeredAlerts: SuiAlertFeedEntry[] = [];
     const checked: Array<{ symbol: string; priceUsd: number | null; change24hPct: number | null }> = [];
@@ -478,6 +520,80 @@ export class SuiAlertBriefService implements OnModuleInit, OnModuleDestroy {
       chain: 'sui' as const,
       thresholdPct: threshold,
       checked,
+      triggeredAlerts,
+    };
+  }
+
+  /**
+   * Scans live crypto & Sui breaking news feeds (Sui Blog, CoinDesk, CoinTelegraph, Decrypt,
+   * DeFiLlama Hacks) and alerts immediately when a shock event or high-impact Sui headline hits.
+   */
+  async checkBreakingHeadlinesNow(
+    source: 'sui_bg_cron' | 'sui_ai_agent' | 'sui_manual' = 'sui_manual'
+  ): Promise<{
+    ok: true;
+    chain: 'sui';
+    shockFlag: boolean;
+    triggeredAlerts: SuiAlertFeedEntry[];
+  }> {
+    this.lastHeadlineCheckAtMs = Date.now();
+    const snap = await gatherStructuredNewsSentiment({
+      asset: 'SUI',
+      useLlmScoring: false,
+      fresh: source === 'sui_manual',
+    });
+
+    const now = Date.now();
+    for (const [k, ts] of this.seenHeadlineAlertKeys.entries()) {
+      if (now - ts > 12 * 60 * 60_000) this.seenHeadlineAlertKeys.delete(k);
+    }
+
+    const candidates = snap.headlines
+      .filter((h) => h.assetRelevant && (h.impact === 'high' || snap.shockFlag))
+      .slice(0, 2);
+
+    const triggeredAlerts: SuiAlertFeedEntry[] = [];
+    for (const headline of candidates) {
+      const dedupKey = headline.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 72);
+      if (!dedupKey) continue;
+      if (source === 'sui_bg_cron' && this.seenHeadlineAlertKeys.has(dedupKey)) {
+        continue;
+      }
+      this.seenHeadlineAlertKeys.set(dedupKey, now);
+      const isNegative = headline.polarity < -0.15 || snap.shockFlag;
+      const severity: 'info' | 'warning' | 'high' =
+        headline.eventType === 'hack_exploit' || headline.eventType === 'depeg' || snap.shockFlag
+          ? 'high'
+          : isNegative
+            ? 'warning'
+            : 'info';
+      const tag = headline.eventType.replace(/_/g, ' ');
+      const alert = await this.pushAlert({
+        id: `sui-headline-${now}-${triggeredAlerts.length}`,
+        chain: 'sui',
+        kind: 'spike_alert',
+        source,
+        severity,
+        title: `Sui Market Headline (${headline.source}): ${headline.title.slice(0, 96)}`,
+        summary: `${snap.sentimentLabel.replace(/_/g, ' ')} · ${tag} · ${headline.title}`,
+        body: [
+          `**${headline.title}**`,
+          `Source: [${headline.source}](${headline.url || 'https://blog.sui.io'}) · Signal: **${snap.sentimentLabel.replace(/_/g, ' ')}** (${tag})`,
+          snap.shockReason ? `Shock Catalyst: ${snap.shockReason}` : snap.summary,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        primaryUrl: headline.url || 'https://blog.sui.io',
+        createdAt: new Date(now).toISOString(),
+        symbol: 'SUI',
+      });
+      triggeredAlerts.push(alert);
+    }
+
+    return {
+      ok: true,
+      chain: 'sui',
+      shockFlag: snap.shockFlag,
       triggeredAlerts,
     };
   }

@@ -28,5 +28,6 @@ export class SuiGuardModule implements OnModuleInit {
 
   onModuleInit(): void {
     suiAlertBriefServiceSingleton.attachGateway(this.gateway);
+    suiAlertBriefServiceSingleton.startBackgroundScheduler();
   }
 }

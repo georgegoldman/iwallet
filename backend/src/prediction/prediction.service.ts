@@ -31,6 +31,10 @@ import {
   type PredictionMarketRecord,
 } from '../db.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
+import {
+  appendSuiPlatformFeeSplit,
+  recordPlatformFeeEvent,
+} from '../fees/platform-fee.js';
 
 const VIRTUAL_LIQUIDITY_MIST = 1_000_000_000n; // 1 SUI per outcome (matches prediction_protocol::market)
 
@@ -476,6 +480,16 @@ export class PredictionMarketService {
           stagedSuiBagKey = zkRes.resolvedBagKey;
         }
 
+        const predictionFeeSplit = appendSuiPlatformFeeSplit(tx, {
+          coin: stakeCoin,
+          grossRaw: stakeMist,
+          fallbackTreasuryAddress: gasStationAddress,
+          assetSymbol: 'SUI',
+          decimals: 9,
+          service: 'prediction',
+          reference: `${market.market_id}:${outcomeLabel}`,
+        });
+
         const [positionObj] = tx.moveCall({
           target: `${market.package_id}::market::buy_shares`,
           arguments: [
@@ -512,6 +526,10 @@ export class PredictionMarketService {
           const cur = BigInt((market.reserves_json || [])[idx] || '0');
           return (idx === outcomeIndex ? cur + quote.netStakeMist : cur).toString();
         });
+        const finalizedPredictionFee = recordPlatformFeeEvent(predictionFeeSplit.receipt, {
+          txDigest: execRes.digest,
+        });
+
         const nextVolume = (BigInt(market.total_volume_mist || '0') + stakeMist).toString();
 
         const [savedPos] = await Promise.all([
@@ -574,6 +592,7 @@ export class PredictionMarketService {
           position: savedPos,
           digest: execRes.digest,
           suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+          platformFee: finalizedPredictionFee,
         };
       },
       'prediction_buy_shares'

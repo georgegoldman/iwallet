@@ -39,6 +39,7 @@ import {
 } from '../supabase.js';
 import { saveUserRecordToDb as saveUserRecordForLifecycle } from '../user_data.js';
 import { clearLocalAgentSealedCredentials } from '../iwallet_zk.js';
+import { appendSuiPlatformFeeSplit } from '../fees/platform-fee.js';
 import {
   clearUserRecordAgentFieldsInDb,
   getUserRecordByAddressOrEmail,
@@ -1381,7 +1382,21 @@ export async function prepareIWalletOwnerDirectSend(params: {
     );
   }
 
-  tx.transferObjects(withdrawnCoins, tx.pure.address(resolved.targetAddress));
+  const primarySendCoin = withdrawnCoins[0]!;
+  if (withdrawnCoins.length > 1) {
+    tx.mergeCoins(primarySendCoin, withdrawnCoins.slice(1));
+  }
+  const directSendFee = appendSuiPlatformFeeSplit(tx, {
+    coin: primarySendCoin,
+    grossRaw: requestedRaw,
+    fallbackTreasuryAddress: gasStationAddress,
+    skipIfRecipientMatches: resolved.targetAddress,
+    assetSymbol: coinMeta.symbol,
+    decimals: coinMeta.decimals,
+    service: 'transfer',
+    reference: resolved.resolvedDomain || resolved.targetAddress,
+  });
+  tx.transferObjects([primarySendCoin], tx.pure.address(resolved.targetAddress));
 
   const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, SWEEP_GAS_BUDGET_MIST);
   const remainingRaw = totalAvailableRaw - requestedRaw;
@@ -1425,6 +1440,7 @@ export async function prepareIWalletOwnerDirectSend(params: {
     amountFormatted,
     remainingRaw: remainingRaw.toString(),
     remainingFormatted,
+    platformFee: directSendFee.receipt,
     sendTicket,
     txBytesBase64: Buffer.from(txBytes).toString('base64'),
   };
@@ -1639,10 +1655,31 @@ export async function prepareIWalletOwnerBulkSend(params: {
     for (let i = 0; i < group.items.length; i += 1) {
       const targetItem = group.items[i]!;
       const isLast = i === group.items.length - 1;
+      const itemRaw = BigInt(targetItem.amountRaw);
       if (isLast) {
+        appendSuiPlatformFeeSplit(tx, {
+          coin: primaryCoin,
+          grossRaw: itemRaw,
+          fallbackTreasuryAddress: gasStationAddress,
+          skipIfRecipientMatches: targetItem.recipientAddress,
+          assetSymbol: group.symbol,
+          decimals: group.decimals,
+          service: 'bulk_payout',
+          reference: targetItem.recipientDomain || targetItem.recipientAddress,
+        });
         tx.transferObjects([primaryCoin], tx.pure.address(targetItem.recipientAddress));
       } else {
-        const [splitCoin] = tx.splitCoins(primaryCoin, [tx.pure.u64(BigInt(targetItem.amountRaw))]);
+        const [splitCoin] = tx.splitCoins(primaryCoin, [tx.pure.u64(itemRaw)]);
+        appendSuiPlatformFeeSplit(tx, {
+          coin: splitCoin,
+          grossRaw: itemRaw,
+          fallbackTreasuryAddress: gasStationAddress,
+          skipIfRecipientMatches: targetItem.recipientAddress,
+          assetSymbol: group.symbol,
+          decimals: group.decimals,
+          service: 'bulk_payout',
+          reference: targetItem.recipientDomain || targetItem.recipientAddress,
+        });
         tx.transferObjects([splitCoin], tx.pure.address(targetItem.recipientAddress));
       }
     }

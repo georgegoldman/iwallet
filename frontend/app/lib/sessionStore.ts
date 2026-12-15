@@ -67,6 +67,8 @@ export interface SettingsSliceState {
   echoProtectionEnabled: boolean;
   bargeInEnabled: boolean;
   keepScreenAwake: boolean;
+  marketTickerEnabled: boolean;
+  marketAlertsEnabled: boolean;
   autoProveInBrowser: boolean;
   scrollTop: number;
   memoryPanel: PersistedMemoryPanelState;
@@ -102,6 +104,8 @@ const DEFAULT_SETTINGS_SLICE: SettingsSliceState = {
   echoProtectionEnabled: true,
   bargeInEnabled: true,
   keepScreenAwake: true,
+  marketTickerEnabled: true,
+  marketAlertsEnabled: true,
   autoProveInBrowser: true,
   scrollTop: 0,
   memoryPanel: {},

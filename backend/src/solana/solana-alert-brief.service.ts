@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import { Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { getSolanaWatcherDefaults } from '../utils/constants.js';
+import { gatherStructuredNewsSentiment } from '../market-research/news-sentiment.service.js';
 import {
   VaultEventsGateway,
   type SystemAlertWsPayload,
@@ -166,23 +168,18 @@ function envBool(name: string, fallback = false): boolean {
 }
 
 function buildDefaultConfig(): SolanaScoutAlertConfig {
+  const envDefaults = getSolanaWatcherDefaults();
   return {
     rules: { ...DEFAULT_SCOUT_RULES },
     watchlistTokens: ['SOL', 'JUP', 'BONK', 'WIF', 'JitoSOL'],
     spikeAlertThresholdPct: 8,
-    dailyBriefEnabled: envBool('SOLANA_DAILY_BRIEF_ENABLED', true),
-    dailyBriefIntervalMinutes: Math.max(
-      15,
-      Number(process.env.SOLANA_DAILY_BRIEF_INTERVAL_MIN || 1440) || 1440
-    ),
-    spikeMonitorEnabled: envBool('SOLANA_SPIKE_MONITOR_ENABLED', true),
-    spikeCheckIntervalMinutes: Math.max(
-      5,
-      Number(process.env.SOLANA_SPIKE_CHECK_INTERVAL_MIN || 30) || 30
-    ),
-    discordWebhookUrl: String(process.env.SOLANA_DISCORD_WEBHOOK_URL || '').trim(),
-    telegramBotToken: String(process.env.SOLANA_TELEGRAM_BOT_TOKEN || '').trim(),
-    telegramChatId: String(process.env.SOLANA_TELEGRAM_CHAT_ID || '').trim(),
+    dailyBriefEnabled: envDefaults.dailyBriefEnabled,
+    dailyBriefIntervalMinutes: envDefaults.dailyBriefIntervalMinutes,
+    spikeMonitorEnabled: envDefaults.spikeMonitorEnabled,
+    spikeCheckIntervalMinutes: envDefaults.spikeCheckIntervalMinutes,
+    discordWebhookUrl: envDefaults.discordWebhookUrl,
+    telegramBotToken: envDefaults.telegramBotToken,
+    telegramChatId: envDefaults.telegramChatId,
   };
 }
 
@@ -200,7 +197,9 @@ export class SolanaAlertBriefService implements OnModuleInit, OnModuleDestroy {
   private latestScoutReport: PoolScoutReport | null = null;
   private lastDailyBriefAtMs = 0;
   private lastSpikeCheckAtMs = 0;
+  private lastHeadlineCheckAtMs = 0;
   private readonly lastTokenSpikeAlertMs = new Map<string, number>();
+  private readonly seenHeadlineAlertKeys = new Map<string, number>();
   private cronTimer: ReturnType<typeof setInterval> | null = null;
   private warmupTimer: ReturnType<typeof setTimeout> | null = null;
   private busy = false;
@@ -906,8 +905,99 @@ export class SolanaAlertBriefService implements OnModuleInit, OnModuleDestroy {
           source: 'solana_bg_cron',
         }).catch(() => {});
       }
+      if (
+        this.config.spikeMonitorEnabled &&
+        now - this.lastHeadlineCheckAtMs >= 10 * 60_000
+      ) {
+        await this.checkBreakingHeadlines({
+          postToChannels: true,
+          source: 'solana_bg_cron',
+        }).catch(() => {});
+      }
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Scans live breaking crypto & Solana news feeds (CoinDesk, CoinTelegraph, Decrypt,
+   * DeFiLlama Hacks, CryptoPanic) and broadcasts high-impact/shock headlines immediately.
+   */
+  async checkBreakingHeadlines(opts?: {
+    postToChannels?: boolean;
+    source?: 'solana_bg_cron' | 'solana_ai_agent' | 'solana_manual';
+  }) {
+    this.lastHeadlineCheckAtMs = Date.now();
+    const source = opts?.source || 'solana_manual';
+    const snap = await gatherStructuredNewsSentiment({
+      asset: 'SOL',
+      useLlmScoring: false,
+      fresh: source === 'solana_manual',
+    });
+
+    const now = Date.now();
+    for (const [k, ts] of this.seenHeadlineAlertKeys.entries()) {
+      if (now - ts > 12 * 60 * 60_000) this.seenHeadlineAlertKeys.delete(k);
+    }
+
+    const candidates = snap.headlines
+      .filter((h) => h.assetRelevant && (h.impact === 'high' || snap.shockFlag))
+      .slice(0, 2);
+
+    const triggeredAlerts: SolanaAlertFeedEntry[] = [];
+    for (const headline of candidates) {
+      const dedupKey = headline.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 72);
+      if (!dedupKey) continue;
+      if (source === 'solana_bg_cron' && this.seenHeadlineAlertKeys.has(dedupKey)) {
+        continue;
+      }
+      this.seenHeadlineAlertKeys.set(dedupKey, now);
+      const isNegative = headline.polarity < -0.15 || snap.shockFlag;
+      const severity: 'info' | 'warning' | 'high' =
+        headline.eventType === 'hack_exploit' || headline.eventType === 'depeg' || snap.shockFlag
+          ? 'high'
+          : isNegative
+            ? 'warning'
+            : 'info';
+      const tag = headline.eventType.replace(/_/g, ' ');
+      const title = `Solana Market Headline (${headline.source}): ${headline.title.slice(0, 96)}`;
+      const body = [
+        `**${headline.title}**`,
+        `Source: [${headline.source}](${headline.url || 'https://www.coingecko.com/en/coins/solana'}) · Signal: **${snap.sentimentLabel.replace(/_/g, ' ')}** (${tag})`,
+        snap.shockReason ? `Shock Catalyst: ${snap.shockReason}` : snap.summary,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const deliveries: ChannelDeliveryStatus = opts?.postToChannels
+        ? await this.deliverToChannels(title, body)
+        : {
+            discord: { attempted: false, ok: false },
+            telegram: { attempted: false, ok: false },
+          };
+
+      const feedEntry: SolanaAlertFeedEntry = {
+        id: `solana-headline-${now}-${triggeredAlerts.length}`,
+        kind: 'spike_alert',
+        source,
+        severity,
+        title,
+        summary: `${snap.sentimentLabel.replace(/_/g, ' ')} · ${tag} · ${headline.title}`,
+        body,
+        primaryUrl: headline.url || 'https://www.coingecko.com/en/coins/solana',
+        createdAt: new Date(now).toISOString(),
+        deliveries,
+        symbol: 'SOL',
+      };
+      this.emitWsNotificationFrame(feedEntry);
+      this.pushFeedEntry(feedEntry);
+      triggeredAlerts.push(feedEntry);
+    }
+
+    return {
+      ok: true,
+      shockFlag: snap.shockFlag,
+      triggeredAlerts,
+    };
   }
 }

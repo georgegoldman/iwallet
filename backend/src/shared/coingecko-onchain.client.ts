@@ -4,6 +4,8 @@
  * guard, pool-scout, why-moved, and treasury services share one clean, cached HTTP adapter.
  */
 
+import { getCoinGeckoApiKey, getCoinGeckoProApiKey } from '../utils/constants.js';
+
 export type CoinGeckoOnChainNetwork = 'sui-network' | 'solana';
 
 export interface SharedCoinGeckoCitation {
@@ -98,11 +100,11 @@ export class SharedCoinGeckoOnChainClient {
   private readonly cache = new Map<string, CacheEntry<any>>();
 
   private getProKey(): string {
-    return String(process.env.COINGECKO_PRO_API_KEY || '').trim();
+    return getCoinGeckoProApiKey();
   }
 
   private getDemoKey(): string {
-    return String(process.env.COINGECKO_API_KEY || '').trim();
+    return getCoinGeckoApiKey();
   }
 
   private getCached<T>(key: string): T | null {
