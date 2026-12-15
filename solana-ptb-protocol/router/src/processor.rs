@@ -49,10 +49,16 @@ pub fn process_instruction(
 
 /// Initializes a deterministic `PolicyConfig` PDA at `[b"ptb_policy", authority]`.
 ///
-/// Accounts:
-/// 0. `[signer, writable]` authority (payer & policy owner)
-/// 1. `[writable]` policy_pda
-/// 2. `[]` system_program
+/// Supports both self-funded (3 accounts) and gas-sponsored (4 accounts) modes:
+/// - Self-funded (3 accounts):
+///   0. `[signer, writable]` authority (payer & policy owner)
+///   1. `[writable]` policy_pda
+///   2. `[]` system_program
+/// - Gas-sponsored (4 accounts):
+///   0. `[signer, writable]` payer (relayer funding PDA rent & tx fees)
+///   1. `[signer]` authority (policy owner; needs 0 SOL)
+///   2. `[writable]` policy_pda
+///   3. `[]` system_program
 #[inline(never)]
 fn process_init_policy(
     program_id: &Address,
@@ -60,16 +66,26 @@ fn process_init_policy(
     max_spend_cap: u64,
     whitelisted_programs: &[[u8; 32]],
 ) -> ProgramResult {
-    let [authority, policy_pda, system_program, ..] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
-    };
     if whitelisted_programs.len() > MAX_WHITELISTED_PROGRAMS {
         return Err(PtbError::TooManyWhitelistedPrograms.into());
     }
-    if !authority.is_signer() {
+
+    let (payer, authority, policy_pda, system_program) = if accounts.len() >= 4 {
+        let [p, a, pda, sys, ..] = accounts else {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        };
+        (&*p, &*a, pda, &*sys)
+    } else {
+        let [a, pda, sys, ..] = accounts else {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        };
+        (&*a, &*a, pda, &*sys)
+    };
+
+    if !payer.is_signer() || !authority.is_signer() {
         return Err(PtbError::Unauthorized.into());
     }
-    if !policy_pda.is_writable() {
+    if !payer.is_writable() || !policy_pda.is_writable() {
         return Err(ProgramError::InvalidAccountData);
     }
     if system_program.address() != &SYSTEM_PROGRAM_ID {
@@ -97,7 +113,7 @@ fn process_init_policy(
     create_ix_data[20..52].copy_from_slice(program_id.as_ref());
 
     let ix_accounts = [
-        InstructionAccount::writable_signer(authority.address()),
+        InstructionAccount::writable_signer(payer.address()),
         InstructionAccount::writable_signer(policy_pda.address()),
     ];
     let create_ix = InstructionView {
@@ -113,7 +129,7 @@ fn process_init_policy(
         Seed::from(&bump_slice),
     ];
     let signer = [Signer::from(&signer_seeds)];
-    invoke_signed_with_slice(&create_ix, &[&*authority, &*policy_pda], &signer)?;
+    invoke_signed_with_slice(&create_ix, &[payer, &*policy_pda], &signer)?;
 
     let mut authority_bytes = [0u8; 32];
     authority_bytes.copy_from_slice(authority.address().as_ref());

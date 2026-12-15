@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import {
   AddressLookupTableAccount,
   Connection,
+  Keypair,
   LAMPORTS_PER_SOL,
   PublicKey,
   SystemProgram,
@@ -155,6 +158,8 @@ export interface PendingSolanaPtbPolicyPayload {
   action: 'init' | 'update';
   cluster: 'devnet' | 'mainnet-beta';
   authority: string;
+  feePayer: string;
+  sponsored: boolean;
   routerProgramId: string;
   policyPda: string;
   maxSpendCap: string;
@@ -166,30 +171,126 @@ export interface PendingSolanaPtbPolicyPayload {
   expiresAtMs: number;
 }
 
-interface StoredPolicyTicketRecord {
-  ticket: string;
-  payload: PendingSolanaPtbPolicyPayload;
-  consumed: boolean;
+interface SignedPolicyTicketClaims {
+  nonce: string;
+  action: 'init' | 'update';
+  cluster: 'devnet' | 'mainnet-beta';
+  authority: string;
+  feePayer: string;
+  sponsored: boolean;
+  routerProgramId: string;
+  policyPda: string;
+  maxSpendCap: string;
+  paused: boolean;
+  whitelistedPrograms: string[];
+  expiresAtMs: number;
 }
 
 const POLICY_TICKET_TTL_MS = 5 * 60_000;
+const FALLBACK_TICKET_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getPolicyTicketHmacSecret(): string {
+  return (
+    process.env.SOLANA_PTB_TICKET_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
+    process.env.SOLANA_RELAYER_PRIVATE_KEY?.trim() ||
+    FALLBACK_TICKET_SECRET
+  );
+}
+
+function signPolicyTicket(claims: SignedPolicyTicketClaims): string {
+  const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPolicyTicketHmacSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return `solptb_${payloadB64}.${sig}`;
+}
+
+function verifyPolicyTicket(ticket: string): SignedPolicyTicketClaims | null {
+  if (!ticket.startsWith('solptb_')) return null;
+  const body = ticket.slice('solptb_'.length);
+  const dot = body.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const payloadB64 = body.slice(0, dot);
+  const sig = body.slice(dot + 1);
+  const expectedSig = crypto
+    .createHmac('sha256', getPolicyTicketHmacSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || !parsed.nonce || !parsed.authority) return null;
+    return parsed as SignedPolicyTicketClaims;
+  } catch {
+    return null;
+  }
+}
 
 @Injectable()
 export class SolanaPtbService {
-  private readonly pendingPolicyTickets = new Map<string, StoredPolicyTicketRecord>();
+  private readonly consumedTicketNonces = new Map<string, number>();
+  private cachedRelayer: Keypair | null | undefined = undefined;
 
   constructor(
     private readonly coingecko: CoinGeckoAnalystService,
     private readonly guard: SolanaGuardService
   ) {}
 
-  private pruneExpiredTickets(): void {
+  private pruneConsumedTickets(): void {
     const now = Date.now();
-    for (const [k, rec] of this.pendingPolicyTickets.entries()) {
-      if (rec.consumed || rec.payload.expiresAtMs <= now) {
-        this.pendingPolicyTickets.delete(k);
+    for (const [nonce, exp] of this.consumedTicketNonces.entries()) {
+      if (exp <= now) {
+        this.consumedTicketNonces.delete(nonce);
       }
     }
+  }
+
+  /**
+   * Loads the Solana Gas Station Relayer keypair for 0-SOL Passkey-approved policy sponsorship.
+   */
+  getRelayerKeypair(): Keypair | null {
+    if (this.cachedRelayer !== undefined) return this.cachedRelayer;
+    const raw = (process.env.SOLANA_RELAYER_PRIVATE_KEY || '').trim();
+    if (raw) {
+      try {
+        const arr = JSON.parse(raw) as number[];
+        if (Array.isArray(arr) && arr.length === 64) {
+          this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(arr));
+          return this.cachedRelayer;
+        }
+      } catch {
+        try {
+          const decoded = Buffer.from(raw, 'base64');
+          if (decoded.length === 64) {
+            this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(decoded));
+            return this.cachedRelayer;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const defaultCliPath = path.join(process.env.HOME || '', '.config/solana/id.json');
+    if (defaultCliPath && fs.existsSync(defaultCliPath)) {
+      try {
+        const arr = JSON.parse(fs.readFileSync(defaultCliPath, 'utf8')) as number[];
+        if (Array.isArray(arr) && arr.length === 64) {
+          this.cachedRelayer = Keypair.fromSecretKey(Uint8Array.from(arr));
+          return this.cachedRelayer;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.cachedRelayer = null;
+    return null;
   }
 
   getConnection(cluster: 'devnet' | 'mainnet-beta' = 'devnet'): Connection {
@@ -248,7 +349,9 @@ export class SolanaPtbService {
   }
 
   /**
-   * Builds an unsigned V0 `InitPolicy` or `UpdatePolicy` transaction ready for wallet signature.
+   * Builds an unsigned V0 `InitPolicy` or `UpdatePolicy` transaction gated by Passkey approval.
+   * Auto-detects if PolicyConfig already exists on-chain (`init` -> `update`) and sponsors PDA rent +
+   * tx fees via the iWallet Solana Gas Station Relayer so 0-SOL user wallets work seamlessly.
    */
   async buildPolicyTransaction(params: {
     action: 'init' | 'update';
@@ -258,6 +361,7 @@ export class SolanaPtbService {
     whitelistedPrograms?: string[];
     cluster?: 'devnet' | 'mainnet-beta';
     routerProgramId?: string;
+    sponsored?: boolean;
   }) {
     const cluster = params.cluster ?? 'devnet';
     const routerProgramId = this.getRouterProgramId(params.routerProgramId);
@@ -272,29 +376,43 @@ export class SolanaPtbService {
         ? params.maxSpendCap
         : BigInt(String(params.maxSpendCap));
 
+    const conn = this.getConnection(cluster);
+    let effectiveAction: 'init' | 'update' = params.action;
+    if (effectiveAction === 'init') {
+      const existing = await conn.getAccountInfo(policyPda, 'confirmed').catch(() => null);
+      if (existing && existing.data.length > 0 && existing.owner.equals(routerProgramId)) {
+        effectiveAction = 'update';
+      }
+    }
+
+    const relayer = params.sponsored === false ? null : this.getRelayerKeypair();
+    const sponsored = Boolean(relayer && !relayer.publicKey.equals(authority));
+    const feePayer = sponsored && relayer ? relayer.publicKey : authority;
+    const isPaused = effectiveAction === 'update' ? Boolean(params.paused) : false;
+
     const ix =
-      params.action === 'init'
+      effectiveAction === 'init'
         ? buildInitPolicyInstruction({
             authority,
+            payer: feePayer,
             maxSpendCap,
             whitelistedPrograms: whitelist,
             routerProgramId,
           })
         : buildUpdatePolicyInstruction({
             authority,
-            paused: Boolean(params.paused),
+            paused: isPaused,
             maxSpendCap,
             whitelistedPrograms: whitelist,
             routerProgramId,
           });
 
-    const conn = this.getConnection(cluster);
     const { blockhash } = await conn.getLatestBlockhash('confirmed').catch(() => ({
       blockhash: '11111111111111111111111111111111',
     }));
 
     const msg = new TransactionMessage({
-      payerKey: authority,
+      payerKey: feePayer,
       recentBlockhash: blockhash,
       instructions: [ix],
     }).compileToV0Message();
@@ -302,20 +420,35 @@ export class SolanaPtbService {
     const serialized = tx.serialize();
 
     const unsignedTransactionBase64 = Buffer.from(serialized).toString('base64');
-    const isPaused = params.action === 'update' ? Boolean(params.paused) : false;
-    const policyTicket = `solptb_${crypto.randomBytes(16).toString('hex')}`;
     const expiresAtMs = Date.now() + POLICY_TICKET_TTL_MS;
+    const nonce = crypto.randomBytes(12).toString('hex');
+    const policyTicket = signPolicyTicket({
+      nonce,
+      action: effectiveAction,
+      cluster,
+      authority: authority.toBase58(),
+      feePayer: feePayer.toBase58(),
+      sponsored,
+      routerProgramId: routerProgramId.toBase58(),
+      policyPda: policyPda.toBase58(),
+      maxSpendCap: maxSpendCap.toString(),
+      paused: isPaused,
+      whitelistedPrograms: whitelist,
+      expiresAtMs,
+    });
     const challengeMessage = `iWallet Solana PTB Policy ${
-      params.action === 'init' ? 'Initialization' : 'Update'
+      effectiveAction === 'init' ? 'Initialization' : 'Update'
     }: spendCap=${maxSpendCap.toString()}, paused=${isPaused}, whitelist=${
       whitelist.length
-    }, pda=${policyPda.toBase58()}, ticket=${policyTicket}`;
+    }, pda=${policyPda.toBase58()}, nonce=${nonce}`;
 
     const pendingSolanaPtbPolicy: PendingSolanaPtbPolicyPayload = {
       policyTicket,
-      action: params.action,
+      action: effectiveAction,
       cluster,
       authority: authority.toBase58(),
+      feePayer: feePayer.toBase58(),
+      sponsored,
       routerProgramId: routerProgramId.toBase58(),
       policyPda: policyPda.toBase58(),
       maxSpendCap: maxSpendCap.toString(),
@@ -327,20 +460,14 @@ export class SolanaPtbService {
       expiresAtMs,
     };
 
-    this.pruneExpiredTickets();
-    this.pendingPolicyTickets.set(policyTicket, {
-      ticket: policyTicket,
-      payload: pendingSolanaPtbPolicy,
-      consumed: false,
-    });
-
     return {
       ok: true,
       executed: false,
       requiresPasskeyApproval: true,
       status: 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY',
-      action: params.action === 'init' ? 'init_policy' : 'update_policy',
+      action: effectiveAction === 'init' ? 'init_policy' : 'update_policy',
       cluster,
+      sponsored,
       routerProgramId: routerProgramId.toBase58(),
       policyPda: policyPda.toBase58(),
       maxSpendCap: maxSpendCap.toString(),
@@ -356,7 +483,8 @@ export class SolanaPtbService {
 
   /**
    * Commits a Passkey-approved, authority-signed Solana PTB Policy transaction on-chain.
-   * Strictly rejects calls without a valid single-use `policyTicket` and WebAuthn `passkeySignature`.
+   * Strictly rejects calls without a valid single-use HMAC `policyTicket` and WebAuthn `passkeySignature`.
+   * Co-signs with the iWallet Solana Gas Station Relayer when gas-sponsored (0 SOL required by user).
    */
   async commitPasskeyApprovedPolicy(params: {
     policyTicket: string;
@@ -364,7 +492,7 @@ export class SolanaPtbService {
     signedTransactionBase64: string;
     connectionOverride?: Pick<Connection, 'sendRawTransaction' | 'confirmTransaction'>;
   }): Promise<Record<string, any>> {
-    this.pruneExpiredTickets();
+    this.pruneConsumedTickets();
     const ticketId = String(params.policyTicket || '').trim();
     const passkeySig = String(params.passkeySignature || '').trim();
     const signedTxB64 = String(params.signedTransactionBase64 || '').trim();
@@ -381,8 +509,12 @@ export class SolanaPtbService {
       throw new Error('Missing authority-signed transaction bytes (signedTransactionBase64).');
     }
 
-    const record = this.pendingPolicyTickets.get(ticketId);
-    if (!record || record.consumed || record.payload.expiresAtMs <= Date.now()) {
+    const claims = verifyPolicyTicket(ticketId);
+    if (
+      !claims ||
+      claims.expiresAtMs <= Date.now() ||
+      this.consumedTicketNonces.has(claims.nonce)
+    ) {
       throw new Error(
         'PASSKEY_TICKET_EXPIRED: Policy approval ticket is invalid or expired. Ask the assistant to prepare a fresh Passkey approval.'
       );
@@ -390,35 +522,56 @@ export class SolanaPtbService {
 
     const rawTx = Buffer.from(signedTxB64, 'base64');
     const decodedTx = VersionedTransaction.deserialize(rawTx);
-    const hasNonZeroSig = decodedTx.signatures.some((sig) => sig.some((b) => b !== 0));
-    if (!hasNonZeroSig) {
-      throw new Error('Transaction is unsigned; authority signature is required after Passkey approval.');
+
+    // Verify authority actually signed its signer slot on the V0 transaction.
+    const authorityPk = new PublicKey(claims.authority);
+    const numSigners = decodedTx.message.header.numRequiredSignatures;
+    const signerKeys = decodedTx.message.staticAccountKeys.slice(0, numSigners);
+    const authSignerIdx = signerKeys.findIndex((k) => k.equals(authorityPk));
+    if (authSignerIdx < 0) {
+      throw new Error('Transaction does not include the policy authority as a required signer.');
+    }
+    const authSig = decodedTx.signatures[authSignerIdx];
+    if (!authSig || !authSig.some((b) => b !== 0)) {
+      throw new Error(
+        'Transaction is unsigned; authority signature is required after Passkey approval.'
+      );
     }
 
-    const conn = params.connectionOverride ?? this.getConnection(record.payload.cluster);
+    // If gas-sponsored, co-sign with the iWallet Solana Gas Station Relayer AFTER Passkey + authority checks.
+    if (claims.sponsored) {
+      const relayer = this.getRelayerKeypair();
+      if (!relayer || relayer.publicKey.toBase58() !== claims.feePayer) {
+        throw new Error('Solana Gas Station relayer keypair unavailable to sponsor policy transaction.');
+      }
+      decodedTx.sign([relayer]);
+    }
+
+    const finalWireBytes = Buffer.from(decodedTx.serialize());
+    const conn = params.connectionOverride ?? this.getConnection(claims.cluster);
     try {
-      const signature = await conn.sendRawTransaction(rawTx, {
+      const signature = await conn.sendRawTransaction(finalWireBytes, {
         skipPreflight: false,
         preflightCommitment: 'confirmed',
       });
       await conn.confirmTransaction(signature, 'confirmed').catch(() => undefined);
-      record.consumed = true;
-      this.pendingPolicyTickets.delete(ticketId);
+      this.consumedTicketNonces.set(claims.nonce, claims.expiresAtMs);
 
-      const clusterParam = record.payload.cluster === 'mainnet-beta' ? '' : '?cluster=devnet';
+      const clusterParam = claims.cluster === 'mainnet-beta' ? '' : '?cluster=devnet';
       return {
         ok: true,
         committedOnChain: true,
         passkeyVerified: true,
-        action: record.payload.action,
-        cluster: record.payload.cluster,
+        sponsored: claims.sponsored,
+        action: claims.action,
+        cluster: claims.cluster,
         signature,
         explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterParam}`,
-        policyPda: record.payload.policyPda,
-        routerProgramId: record.payload.routerProgramId,
-        maxSpendCap: record.payload.maxSpendCap,
-        paused: record.payload.paused,
-        whitelistedPrograms: record.payload.whitelistedPrograms,
+        policyPda: claims.policyPda,
+        routerProgramId: claims.routerProgramId,
+        maxSpendCap: claims.maxSpendCap,
+        paused: claims.paused,
+        whitelistedPrograms: claims.whitelistedPrograms,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -432,18 +585,19 @@ export class SolanaPtbService {
         ok: false,
         committedOnChain: false,
         passkeyVerified: true,
+        sponsored: claims.sponsored,
         status: isUndeployed
           ? 'router_not_deployed_on_cluster'
           : isUnfunded
             ? 'authority_needs_devnet_sol'
             : 'onchain_broadcast_failed',
-        policyPda: record.payload.policyPda,
-        routerProgramId: record.payload.routerProgramId,
-        maxSpendCap: record.payload.maxSpendCap,
+        policyPda: claims.policyPda,
+        routerProgramId: claims.routerProgramId,
+        maxSpendCap: claims.maxSpendCap,
         error: isUndeployed
-          ? `Passkey verified, but the Pinocchio PTB Router (${record.payload.routerProgramId}) is not yet deployed on ${record.payload.cluster}. Run ./solana-ptb-protocol/deploy-devnet.sh first.`
+          ? `Passkey verified, but the Pinocchio PTB Router (${claims.routerProgramId}) is not yet deployed on ${claims.cluster}. Run ./solana-ptb-protocol/deploy-devnet.sh first.`
           : isUnfunded
-            ? `Passkey verified, but authority ${record.payload.authority} has insufficient ${record.payload.cluster} SOL to pay PolicyConfig PDA rent.`
+            ? `Passkey verified, but fee payer ${claims.feePayer} has insufficient ${claims.cluster} SOL to pay PolicyConfig PDA rent.`
             : `Passkey verified, but Solana RPC rejected the policy transaction: ${msg}`,
       };
     }

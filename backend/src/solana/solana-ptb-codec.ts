@@ -384,25 +384,38 @@ export function extractCustomErrorCodeFromTxErr(err: unknown): number | null {
 
 /**
  * Builds a ready-to-sign `InitPolicy` `TransactionInstruction`.
+ * When `payer` is supplied and distinct from `authority`, emits the 4-account gas-sponsored layout
+ * (`[payer(signer, writable), authority(signer), policyPda(writable), systemProgram]`) so a 0-SOL
+ * user authority can initialize its on-chain PolicyConfig PDA with relayer-sponsored rent.
  */
 export function buildInitPolicyInstruction(params: {
   authority: PublicKey | string;
+  payer?: PublicKey | string;
   maxSpendCap: bigint | number;
   whitelistedPrograms: ReadonlyArray<PublicKey | string>;
   routerProgramId?: PublicKey | string;
 }): TransactionInstruction {
   const authority = toPublicKey(params.authority);
+  const payer = params.payer ? toPublicKey(params.payer) : authority;
   const routerProgramId = toPublicKey(
     params.routerProgramId ?? DEFAULT_SOLANA_PTB_ROUTER_PROGRAM_ID
   );
   const [policyPda] = derivePtbPolicyPda(authority, routerProgramId);
+  const isSponsored = !payer.equals(authority);
   return new TransactionInstruction({
     programId: routerProgramId,
-    keys: [
-      { pubkey: authority, isSigner: true, isWritable: true },
-      { pubkey: policyPda, isSigner: false, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-    ],
+    keys: isSponsored
+      ? [
+          { pubkey: payer, isSigner: true, isWritable: true },
+          { pubkey: authority, isSigner: true, isWritable: false },
+          { pubkey: policyPda, isSigner: false, isWritable: true },
+          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+        ]
+      : [
+          { pubkey: authority, isSigner: true, isWritable: true },
+          { pubkey: policyPda, isSigner: false, isWritable: true },
+          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+        ],
     data: encodeInitPolicyInstructionData({
       maxSpendCap: params.maxSpendCap,
       whitelistedPrograms: params.whitelistedPrograms,

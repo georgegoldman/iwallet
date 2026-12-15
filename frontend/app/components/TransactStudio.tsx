@@ -2460,6 +2460,8 @@ export default function TransactStudio({
     action: 'init' | 'update';
     cluster: 'devnet' | 'mainnet-beta';
     authority: string;
+    feePayer?: string;
+    sponsored?: boolean;
     routerProgramId: string;
     policyPda: string;
     maxSpendCap: string;
@@ -10978,6 +10980,11 @@ export default function TransactStudio({
       const capFormatted = Number.isFinite(Number(pendingSolanaPtbPolicy.maxSpendCap))
         ? Number(pendingSolanaPtbPolicy.maxSpendCap).toLocaleString('en-US')
         : pendingSolanaPtbPolicy.maxSpendCap;
+      const explorerLink =
+        typeof json?.explorerUrl === 'string' && json.explorerUrl
+          ? ` ([View on Solana Explorer](${json.explorerUrl}))`
+          : '';
+      const sponsoredTag = json?.sponsored ? ' (0 gas sponsored)' : '';
       setPendingSolanaPtbPolicy(null);
       updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
@@ -10991,7 +10998,7 @@ export default function TransactStudio({
               pendingSolanaPtbPolicy.action === 'init' ? 'initialized' : 'updated'
             } on-chain with spend cap ${capFormatted}${
               pendingSolanaPtbPolicy.paused ? ' (paused)' : ''
-            }.`,
+            }${sponsoredTag}.${explorerLink}`,
             timestamp: formatTurnClockTime(new Date(msgMs)),
           },
         ];
@@ -11556,6 +11563,7 @@ export default function TransactStudio({
 
             <div style={{ fontSize: 11, color: 'rgba(237, 233, 254, 0.72)', fontFamily: 'monospace' }}>
               PDA: {pendingSolanaPtbPolicy.policyPda.slice(0, 8)}…{pendingSolanaPtbPolicy.policyPda.slice(-6)} · {pendingSolanaPtbPolicy.cluster}
+              {pendingSolanaPtbPolicy.sponsored ? ' · 0 gas sponsored' : ''}
             </div>
 
             {solanaPtbPolicyError && (

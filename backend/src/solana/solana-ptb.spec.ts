@@ -543,18 +543,35 @@ test('Solana PTB spend-cap / policy adjustments strictly require Passkey approva
   const authorityKp = Keypair.generate();
   const ptbService = new SolanaPtbService({} as any, {} as any);
 
-  // 1. buildPolicyTransaction MUST NOT execute — must return Passkey approval gate + single-use ticket
+  // 1. buildPolicyTransaction MUST NOT execute — must return Passkey approval gate + single-use HMAC ticket
   const prepared = await ptbService.buildPolicyTransaction({
     action: 'init',
     authority: authorityKp.publicKey.toBase58(),
     maxSpendCap: '2000000',
     cluster: 'devnet',
+    sponsored: false,
   });
   assert.equal(prepared.executed, false);
   assert.equal(prepared.requiresPasskeyApproval, true);
   assert.equal(prepared.status, 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY');
   assert.ok(prepared.pendingSolanaPtbPolicy.policyTicket.startsWith('solptb_'));
   assert.match(prepared.instruction, /Passkey/i);
+
+  // Also verify 4-account gas-sponsored InitPolicy instruction layout
+  const sponsorPk = Keypair.generate().publicKey;
+  const sponsoredInitIx = buildInitPolicyInstruction({
+    authority: authorityKp.publicKey,
+    payer: sponsorPk,
+    maxSpendCap: 2_000_000n,
+    whitelistedPrograms: [SPL_TOKEN_PROGRAM_ID],
+  });
+  assert.equal(sponsoredInitIx.keys.length, 4);
+  assert.equal(sponsoredInitIx.keys[0].pubkey.toBase58(), sponsorPk.toBase58());
+  assert.equal(sponsoredInitIx.keys[0].isSigner, true);
+  assert.equal(sponsoredInitIx.keys[0].isWritable, true);
+  assert.equal(sponsoredInitIx.keys[1].pubkey.toBase58(), authorityKp.publicKey.toBase58());
+  assert.equal(sponsoredInitIx.keys[1].isSigner, true);
+  assert.equal(sponsoredInitIx.keys[1].isWritable, false);
 
   // 2. Committing without a Passkey signature MUST throw PASSKEY_APPROVAL_REQUIRED
   await assert.rejects(

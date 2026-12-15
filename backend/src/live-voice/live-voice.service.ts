@@ -1523,6 +1523,9 @@ export class LiveVoiceSessionBridge {
         ...(art.pendingTrustedRecipient
           ? { pendingTrustedRecipient: art.pendingTrustedRecipient }
           : {}),
+        ...(art.pendingSolanaPtbPolicy
+          ? { pendingSolanaPtbPolicy: art.pendingSolanaPtbPolicy }
+          : {}),
         pendingZkIntents,
         updatedVoicePersona: null,
       });
@@ -3224,6 +3227,9 @@ export class LiveVoiceSessionBridge {
                 if (out.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = out.pendingTrustedRecipient;
                 }
+                if (out.pendingSolanaPtbPolicy) {
+                  batchPendingSolanaPtbPolicy = out.pendingSolanaPtbPolicy;
+                }
                 if (out.updatedVoicePersona) batchUpdatedVoicePersona = out.updatedVoicePersona;
                 if (out.historyPanel) batchHistoryPanel = out.historyPanel;
                 if (out.selectedHistoryRow !== undefined) {
@@ -3299,7 +3305,8 @@ export class LiveVoiceSessionBridge {
                   (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
                 const hasPendingPasskeyOnly =
                   (turnRes.pendingOwnerSend?.mode === 'prepared' ||
-                    Boolean(turnRes.pendingTrustedRecipient)) &&
+                    Boolean(turnRes.pendingTrustedRecipient) ||
+                    Boolean(turnRes.pendingSolanaPtbPolicy)) &&
                   (!Array.isArray(turnRes.receipts) || turnRes.receipts.length === 0);
                 this.awaitingClientZkProof = hasPendingZkOnly;
                 const fallbackSpoken =
@@ -3730,6 +3737,9 @@ export class LiveVoiceSessionBridge {
                 }
                 if (orchOutcome.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = orchOutcome.pendingTrustedRecipient;
+                }
+                if (orchOutcome.pendingSolanaPtbPolicy) {
+                  batchPendingSolanaPtbPolicy = orchOutcome.pendingSolanaPtbPolicy;
                 }
                 if (orchOutcome.updatedVoicePersona) {
                   batchUpdatedVoicePersona = orchOutcome.updatedVoicePersona;

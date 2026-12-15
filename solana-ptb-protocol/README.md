@@ -2,10 +2,13 @@
 
 Ultra-low-CU Solana equivalent of Sui's Programmable Transaction Blocks (PTBs), written with **Pinocchio 0.12** (`iwallet_sol_ptb_router.so`, ~29 KB SBF binary).
 
+- **Live Solana Devnet Program ID:** `BzgQXKS5DELZu7V4M9dgjyYRb3XftGgoBY5rQ6QUcD5u`
+- **Devnet Deploy Signature:** `522eCKHhgCfDCFDVErKGhHRqYnmGniq4KgKMzi2x5iqicr4a7fBfy4XkC1zaQgN97pntyPQgBYBH5GXgGtaHq5r2`
+
 ## Architecture
 
 - **On-Chain Router (`router/`)**:
-  - `InitPolicy` (`0`): Creates PDA `[b"ptb_policy", authority]` (`564` bytes, magic `IWPTBP01`) storing `max_spend_cap` and up to `16` whitelisted target program IDs.
+  - `InitPolicy` (`0`): Creates PDA `[b"ptb_policy", authority]` (`564` bytes, magic `IWPTBP01`) storing `max_spend_cap` and up to `16` whitelisted target program IDs. Supports both 3-account self-funded and 4-account relayer gas-sponsored initialization (0 SOL required by user authority).
   - `UpdatePolicy` (`1`): Authority-signed policy update (`paused`, `max_spend_cap`, `whitelisted_programs`).
   - `ExecutePtb` (`2`): Executes up to `16` sequential CPIs atomically with:
     - **`PipeConfig::BalanceDelta { token_account_index, data_offset }`**: Snapshots SPL Token / Token-2022 balance before step `i-1`, computes `post_balance - pre_balance` after step `i-1`, verifies `delta <= max_spend_cap`, and patches the little-endian `u64` into step `i`'s `instruction_data` at `data_offset`.

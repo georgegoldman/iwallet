@@ -50,6 +50,7 @@ export interface OrchestratorPushArtifacts {
   pendingZkIntents?: any[];
   pendingOwnerSend?: any;
   pendingTrustedRecipient?: any;
+  pendingSolanaPtbPolicy?: any;
   pendingConfirmation?: any;
 }
 
@@ -560,6 +561,7 @@ export class OrchestratorService implements OnModuleDestroy {
     let pendingConfirmation = input.pendingConfirmation ?? null;
     let pendingOwnerSend: OrchestratorRunOutcome['pendingOwnerSend'] = null;
     let pendingTrustedRecipient: OrchestratorRunOutcome['pendingTrustedRecipient'] = null;
+    let pendingSolanaPtbPolicy: OrchestratorRunOutcome['pendingSolanaPtbPolicy'] = null;
     let pendingDeposit: OrchestratorRunOutcome['pendingDeposit'] = null;
     let policyId = '';
     let updatedVoicePersona: OrchestratorRunOutcome['updatedVoicePersona'] = null;
@@ -574,6 +576,7 @@ export class OrchestratorService implements OnModuleDestroy {
       if (r.pendingConfirmation !== undefined) pendingConfirmation = r.pendingConfirmation;
       if (r.pendingOwnerSend) pendingOwnerSend = r.pendingOwnerSend;
       if (r.pendingTrustedRecipient) pendingTrustedRecipient = r.pendingTrustedRecipient;
+      if (r.pendingSolanaPtbPolicy) pendingSolanaPtbPolicy = r.pendingSolanaPtbPolicy;
       if (r.pendingDeposit) pendingDeposit = r.pendingDeposit;
       if (r.policyId) policyId = r.policyId;
       if (r.updatedVoicePersona) updatedVoicePersona = r.updatedVoicePersona;
@@ -599,7 +602,9 @@ export class OrchestratorService implements OnModuleDestroy {
               .trim() || 'Done.';
 
     const isPasskeyPending =
-      (pendingOwnerSend?.mode === 'prepared' || Boolean(pendingTrustedRecipient)) &&
+      (pendingOwnerSend?.mode === 'prepared' ||
+        Boolean(pendingTrustedRecipient) ||
+        Boolean(pendingSolanaPtbPolicy)) &&
       receipts.length === 0;
     const isDeviceZkPending =
       pendingZkIntents.length > 0 && receipts.length === 0;
@@ -642,6 +647,7 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingConfirmation,
       pendingOwnerSend,
       pendingTrustedRecipient,
+      pendingSolanaPtbPolicy,
       pendingIntentIds: pendingIntentIds.length > 0 ? pendingIntentIds : undefined,
       pendingSendTicket,
       pendingChainTasks:
@@ -720,6 +726,7 @@ export class OrchestratorService implements OnModuleDestroy {
       pendingZkIntents,
       pendingOwnerSend,
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
+      ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
       pendingDeposit,
       policyId,
       updatedVoicePersona,
@@ -1106,11 +1113,13 @@ export class OrchestratorService implements OnModuleDestroy {
       let step2NftArtStudio: any = null;
       let step2OwnerSend: any = null;
       let step2TrustedRecipient: any = null;
+      let step2SolanaPtbPolicy: any = null;
       let step2PendingConfirmation: any = null;
       for (const r of chainOut.results) {
         if (r.nftArtStudio) step2NftArtStudio = r.nftArtStudio;
         if (r.pendingOwnerSend) step2OwnerSend = r.pendingOwnerSend;
         if (r.pendingTrustedRecipient) step2TrustedRecipient = r.pendingTrustedRecipient;
+        if (r.pendingSolanaPtbPolicy) step2SolanaPtbPolicy = r.pendingSolanaPtbPolicy;
         if (r.pendingConfirmation !== undefined) step2PendingConfirmation = r.pendingConfirmation;
       }
 
@@ -1174,6 +1183,7 @@ export class OrchestratorService implements OnModuleDestroy {
         step2ZkIntents.length > 0 ||
         Boolean(step2OwnerSend) ||
         Boolean(step2TrustedRecipient) ||
+        Boolean(step2SolanaPtbPolicy) ||
         Boolean(step2PendingConfirmation) ||
         Boolean(step2NftArtStudio) ||
         step2A2uiSurfaces.length > 0 ||
@@ -1193,6 +1203,7 @@ export class OrchestratorService implements OnModuleDestroy {
             ...(step2ZkIntents.length > 0 ? { pendingZkIntents: step2ZkIntents } : {}),
             ...(step2OwnerSend ? { pendingOwnerSend: step2OwnerSend } : {}),
             ...(step2TrustedRecipient ? { pendingTrustedRecipient: step2TrustedRecipient } : {}),
+            ...(step2SolanaPtbPolicy ? { pendingSolanaPtbPolicy: step2SolanaPtbPolicy } : {}),
             ...(step2PendingConfirmation ? { pendingConfirmation: step2PendingConfirmation } : {}),
           }
         : undefined;

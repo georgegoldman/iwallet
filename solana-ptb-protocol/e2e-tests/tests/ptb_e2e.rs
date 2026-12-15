@@ -759,3 +759,54 @@ fn test_policy_pause_update_and_anti_reentrancy() {
         ))
         .expect("unpaused policy allows PTB");
 }
+
+/// Verification #7: Gas-sponsored 4-account InitPolicy allows a 0-SOL authority to initialize PolicyConfig.
+#[test]
+fn test_gas_sponsored_init_policy_zero_sol_authority() {
+    let mut svm = LiteSVM::new();
+    let router_id = Keypair::new().pubkey();
+    let target_id = Keypair::new().pubkey();
+    svm.add_program_from_file(router_id, router_so_path())
+        .expect("load router .so");
+    svm.add_program_from_file(target_id, test_target_so_path())
+        .expect("load test-target .so");
+
+    let relayer = Keypair::new();
+    let zero_sol_authority = Keypair::new(); // 0 lamports!
+    svm.airdrop(&relayer.pubkey(), 2_000_000_000)
+        .expect("airdrop relayer");
+
+    let (policy_pda, _) = Address::find_program_address(
+        &[POLICY_SEED, zero_sol_authority.pubkey().as_ref()],
+        &router_id,
+    );
+
+    let init_ix = Instruction {
+        program_id: router_id,
+        accounts: vec![
+            AccountMeta::new(relayer.pubkey(), true),
+            AccountMeta::new_readonly(zero_sol_authority.pubkey(), true),
+            AccountMeta::new(policy_pda, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+        ],
+        data: encode_init_policy(2_000_000, &[target_id]),
+    };
+
+    let tx = Transaction::new_signed_with_payer(
+        &[init_ix],
+        Some(&relayer.pubkey()),
+        &[&relayer, &zero_sol_authority],
+        svm.latest_blockhash(),
+    );
+    svm.send_transaction(tx)
+        .expect("gas-sponsored InitPolicy must succeed for 0-SOL authority");
+
+    let pda_acc = svm.get_account(&policy_pda).expect("policy PDA created");
+    assert_eq!(pda_acc.owner, router_id);
+    assert_eq!(&pda_acc.data[0..8], b"IWPTBP01");
+    assert_eq!(&pda_acc.data[12..44], zero_sol_authority.pubkey().as_ref());
+    assert_eq!(
+        u64::from_le_bytes(pda_acc.data[44..52].try_into().unwrap()),
+        2_000_000
+    );
+}

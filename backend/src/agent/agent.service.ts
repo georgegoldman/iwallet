@@ -3153,7 +3153,7 @@ export class AgentService {
         });
       }
 
-      if (this.memory) {
+      if (this.memory && !result.pendingSolanaPtbPolicy) {
         this.memory.ingestCompletedTurn({
           user: ctx.user,
           userInput,
@@ -4660,7 +4660,7 @@ export class AgentService {
         turnId: options?.turnId,
       });
 
-      if (this.memory) {
+      if (this.memory && !finalized.pendingSolanaPtbPolicy) {
         this.memory.ingestCompletedTurn({
           user: ctx.user,
           userInput,
