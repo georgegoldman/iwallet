@@ -155,6 +155,10 @@ export default function PredictionOddsChart({
   return (
     <div
       style={{
+        boxSizing: 'border-box',
+        width: '100%',
+        minWidth: 0,
+        overflow: 'hidden',
         borderRadius: 12,
         border: `1px solid ${border}`,
         background: surfaceBg,

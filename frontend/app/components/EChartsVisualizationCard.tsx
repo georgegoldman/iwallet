@@ -159,6 +159,190 @@ export function isValidChatChartSpec(raw: unknown): raw is ChatChartSpecClient {
   return false;
 }
 
+function adaptEChartsOptionForViewport(
+  rawOption: Record<string, any>,
+  isCompact: boolean,
+  containerWidth: number
+): Record<string, any> {
+  if (!rawOption || typeof rawOption !== 'object') return rawOption;
+  const opt: Record<string, any> = { ...rawOption };
+
+  // Always confine tooltips inside the canvas so touch & narrow screens never clip popups
+  const baseTooltip =
+    opt.tooltip && typeof opt.tooltip === 'object' && !Array.isArray(opt.tooltip)
+      ? opt.tooltip
+      : {};
+  opt.tooltip = {
+    ...baseTooltip,
+    confine: true,
+    extraCssText: [
+      baseTooltip.extraCssText || '',
+      `max-width:${isCompact ? Math.max(190, Math.min(250, containerWidth - 28)) : 320}px;white-space:normal;word-break:break-word;`,
+    ]
+      .filter(Boolean)
+      .join(';'),
+  };
+
+  if (!isCompact) {
+    return opt;
+  }
+
+  const veryNarrow = containerWidth > 0 && containerWidth < 380;
+
+  // Compact scrollable horizontal legend so vertical side legends never squash mobile charts
+  const hasLegend = Boolean(opt.legend && opt.legend.show !== false);
+  if (opt.legend && typeof opt.legend === 'object' && !Array.isArray(opt.legend)) {
+    opt.legend = {
+      ...opt.legend,
+      type: 'scroll',
+      orient: 'horizontal',
+      left: 'center',
+      right: undefined,
+      top: undefined,
+      bottom: 0,
+      itemWidth: 10,
+      itemHeight: 8,
+      itemGap: 8,
+      pageIconSize: 10,
+      textStyle: {
+        ...(opt.legend.textStyle || {}),
+        fontSize: veryNarrow ? 9 : 9.5,
+      },
+    };
+  }
+
+  // Tighten cartesian grids while guaranteeing axis labels never clip
+  const adaptGrid = (g: Record<string, any>) => ({
+    ...g,
+    left: typeof g.left === 'number' ? Math.min(g.left, 10) : 10,
+    right: typeof g.right === 'number' ? Math.min(g.right, 12) : 12,
+    top: typeof g.top === 'number' ? Math.min(g.top, 36) : 28,
+    bottom: hasLegend ? 38 : typeof g.bottom === 'number' ? Math.min(g.bottom, 28) : 24,
+    containLabel: true,
+  });
+  if (Array.isArray(opt.grid)) {
+    opt.grid = opt.grid.map((g: any) => (g && typeof g === 'object' ? adaptGrid(g) : g));
+  } else if (opt.grid && typeof opt.grid === 'object') {
+    opt.grid = adaptGrid(opt.grid);
+  }
+
+  // Prevent colliding / clipped xAxis & yAxis labels on narrow widths
+  const adaptAxis = (axis: any, isX: boolean) => {
+    if (!axis || typeof axis !== 'object') return axis;
+    const prevLabel = axis.axisLabel && typeof axis.axisLabel === 'object' ? axis.axisLabel : {};
+    return {
+      ...axis,
+      nameTextStyle: axis.nameTextStyle
+        ? { ...axis.nameTextStyle, fontSize: 9 }
+        : { fontSize: 9 },
+      axisLabel: {
+        ...prevLabel,
+        fontSize: veryNarrow ? 8.5 : 9.5,
+        hideOverlap: true,
+        ...(isX
+          ? {
+              interval: prevLabel.interval ?? 'auto',
+              width: veryNarrow ? 54 : 68,
+              overflow: 'truncate',
+            }
+          : {
+              width: veryNarrow ? 52 : 66,
+              overflow: 'truncate',
+            }),
+      },
+    };
+  };
+  if (Array.isArray(opt.xAxis)) {
+    opt.xAxis = opt.xAxis.map((a: any) => adaptAxis(a, true));
+  } else if (opt.xAxis) {
+    opt.xAxis = adaptAxis(opt.xAxis, true);
+  }
+  if (Array.isArray(opt.yAxis)) {
+    opt.yAxis = opt.yAxis.map((a: any) => adaptAxis(a, false));
+  } else if (opt.yAxis) {
+    opt.yAxis = adaptAxis(opt.yAxis, false);
+  }
+
+  // Compact radar radius on mobile
+  if (opt.radar && typeof opt.radar === 'object' && !Array.isArray(opt.radar)) {
+    opt.radar = {
+      ...opt.radar,
+      radius: veryNarrow ? '52%' : '58%',
+      center: ['50%', hasLegend ? '46%' : '50%'],
+      axisName: {
+        ...(opt.radar.axisName || {}),
+        fontSize: 9,
+      },
+    };
+  }
+
+  // Adapt series types prone to edge clipping on phones (pie, donut, sankey, tree, gauge, funnel)
+  if (Array.isArray(opt.series)) {
+    opt.series = opt.series.map((s: any) => {
+      if (!s || typeof s !== 'object') return s;
+      const type = String(s.type || '').toLowerCase();
+      if (type === 'pie') {
+        const isDonut = Array.isArray(s.radius);
+        return {
+          ...s,
+          center: ['50%', hasLegend ? '44%' : '50%'],
+          radius: isDonut ? (veryNarrow ? ['32%', '54%'] : ['36%', '60%']) : veryNarrow ? '56%' : '62%',
+          label: {
+            ...(s.label || {}),
+            show: veryNarrow ? false : s.label?.show !== false,
+            fontSize: 9,
+            overflow: 'truncate',
+            width: 64,
+          },
+          labelLine: {
+            ...(s.labelLine || {}),
+            length: 6,
+            length2: 6,
+          },
+        };
+      }
+      if (type === 'sankey' || type === 'tree') {
+        return {
+          ...s,
+          left: '3%',
+          right: veryNarrow ? '22%' : '18%',
+          top: '6%',
+          bottom: hasLegend ? '16%' : '8%',
+          label: {
+            ...(s.label || {}),
+            fontSize: 9,
+            overflow: 'truncate',
+            width: veryNarrow ? 64 : 84,
+          },
+        };
+      }
+      if (type === 'gauge') {
+        return {
+          ...s,
+          radius: '82%',
+          center: ['50%', '54%'],
+          detail: s.detail ? { ...s.detail, fontSize: 14 } : s.detail,
+        };
+      }
+      if (type === 'funnel') {
+        return {
+          ...s,
+          left: '8%',
+          width: '84%',
+          label: {
+            ...(s.label || {}),
+            position: 'inside',
+            fontSize: 9.5,
+          },
+        };
+      }
+      return s;
+    });
+  }
+
+  return opt;
+}
+
 function EChartsCanvasMount({
   option,
   height,
@@ -175,15 +359,27 @@ function EChartsCanvasMount({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number>(0);
+
+  const isCompactWidth = isMobile || (measuredWidth > 0 && measuredWidth < 500);
+  const responsiveOption = useMemo(
+    () => adaptEChartsOptionForViewport(option, isCompactWidth, measuredWidth),
+    [option, isCompactWidth, measuredWidth]
+  );
 
   useEffect(() => {
     if (!active) return;
     const el = containerRef.current;
     if (!el) return;
 
+    const initialW = Math.round(el.getBoundingClientRect().width || 0);
+    if (initialW > 0 && initialW !== measuredWidth) {
+      setMeasuredWidth(initialW);
+    }
+
     const dpr = Math.min(
       typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      isMobile ? 1.25 : 2
+      isMobile ? 1.5 : 2
     );
     const chart = echarts.init(el, undefined, {
       renderer: 'canvas',
@@ -194,16 +390,20 @@ function EChartsCanvasMount({
 
     try {
       setRenderError(null);
-      chart.setOption(option, true);
+      chart.setOption(responsiveOption, true);
     } catch (err) {
       setRenderError(err instanceof Error ? err.message : 'Unable to render ECharts diagram');
     }
 
     let resizeRaf: number | null = null;
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
+      const nextW = Math.round(entries[0]?.contentRect?.width || el.getBoundingClientRect().width || 0);
       if (resizeRaf !== null) return;
       resizeRaf = requestAnimationFrame(() => {
         resizeRaf = null;
+        if (nextW > 0) {
+          setMeasuredWidth((prev) => (Math.abs(prev - nextW) >= 20 ? nextW : prev));
+        }
         if (instanceRef.current === chart) {
           chart.resize();
         }
@@ -218,7 +418,7 @@ function EChartsCanvasMount({
       chart.dispose();
       instanceRef.current = null;
     };
-  }, [option, active, isMobile, onReady]);
+  }, [responsiveOption, active, isMobile, onReady, measuredWidth]);
 
   if (renderError) {
     return (
@@ -247,7 +447,7 @@ function EChartsCanvasMount({
     return <ShimmerChartSurface height={height} />;
   }
 
-  return <div ref={containerRef} style={{ width: '100%', height }} />;
+  return <div ref={containerRef} style={{ width: '100%', minWidth: 0, height, touchAction: 'pan-y' }} />;
 }
 
 export const EChartsVisualizationCard = React.memo(function EChartsVisualizationCard({
@@ -394,13 +594,15 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span
             style={{
-              fontSize: 12.5,
+              fontSize: isMobile ? 11.5 : 12.5,
               fontWeight: 700,
               letterSpacing: '0.04em',
               color: '#ffffff',
               border: '1px solid rgba(255, 255, 255, 0.28)',
               padding: '2px 7px',
               background: 'rgba(255, 255, 255, 0.04)',
+              maxWidth: '100%',
+              wordBreak: 'break-word',
             }}
           >
             {spec.title.toUpperCase()}
@@ -527,8 +729,11 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
         onClick={(e) => e.stopPropagation()}
         style={{
           position: 'relative',
+          boxSizing: 'border-box',
           width: '100%',
+          minWidth: 0,
           maxWidth: 660,
+          overflow: 'hidden',
           marginTop: 8,
           marginBottom: 10,
           background: '#050506',
@@ -595,8 +800,10 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
             fontSize: 8.5,
-            letterSpacing: '0.14em',
+            letterSpacing: '0.12em',
             color: 'rgba(148, 163, 184, 0.62)',
             textTransform: 'uppercase',
             borderTop: '1px solid rgba(255, 255, 255, 0.08)',
@@ -604,7 +811,7 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
           }}
         >
           <span>APACHE ECHARTS 6 // INTERACTIVE CANVAS</span>
-          <span>HOVER TO INSPECT{alternateViews.length > 1 ? ' • SWITCH VIEWS ABOVE' : ''}</span>
+          <span>{isMobile ? 'TAP TO INSPECT' : 'HOVER TO INSPECT'}{alternateViews.length > 1 ? ' • SWITCH VIEWS ABOVE' : ''}</span>
         </div>
       </div>
 
@@ -634,6 +841,9 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
               style={{
                 width: '100%',
                 maxWidth: 1060,
+                maxHeight: '92dvh',
+                overflowY: 'auto',
+                boxSizing: 'border-box',
                 background: '#050506',
                 border: '1px solid rgba(255, 255, 255, 0.24)',
                 borderRadius: 12,
@@ -650,7 +860,7 @@ export const EChartsVisualizationCard = React.memo(function EChartsVisualization
               {renderTelemetryStrip()}
               <EChartsCanvasMount
                 option={activeOption}
-                height={isMobile ? 420 : 540}
+                height={isMobile ? 340 : 540}
                 isMobile={isMobile}
                 active={expanded}
                 onReady={handleModalReady}

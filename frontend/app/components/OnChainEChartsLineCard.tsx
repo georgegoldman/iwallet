@@ -544,6 +544,7 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
         animationDuration: 360,
         tooltip: {
           trigger: 'axis',
+          confine: true,
           axisPointer: {
             type: 'cross',
             lineStyle: { color: 'rgba(255, 255, 255, 0.38)', width: 0.9, type: 'dashed' },
@@ -867,6 +868,7 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
         animationDuration: 360,
         tooltip: {
           trigger: 'axis',
+          confine: true,
           axisPointer: {
             type: 'cross',
             lineStyle: { color: 'rgba(255, 255, 255, 0.38)', type: 'dashed' },
@@ -881,6 +883,7 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
         },
         legend: {
           show: true,
+          type: 'scroll',
           top: 0,
           icon: 'roundRect',
           itemWidth: 10,
@@ -1074,6 +1077,7 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
       animationDuration: 360,
       tooltip: {
         trigger: 'axis',
+        confine: true,
         axisPointer: {
           type: 'cross',
           lineStyle: { color: 'rgba(255, 255, 255, 0.35)', type: 'dashed' },
@@ -1084,6 +1088,7 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
       },
       legend: {
         show: spec.series.length > 1,
+        type: 'scroll',
         top: 0,
         icon: 'roundRect',
         itemWidth: 10,
@@ -1235,8 +1240,11 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
       onClick={(e) => e.stopPropagation()}
       style={{
         position: 'relative',
+        boxSizing: 'border-box',
         width: '100%',
+        minWidth: 0,
         maxWidth: 660,
+        overflow: 'hidden',
         marginTop: 8,
         marginBottom: 10,
         background: '#050506',
@@ -1400,10 +1408,12 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(105px, auto))',
-              gap: '3px 16px',
+              gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(2, minmax(105px, auto))',
+              gap: isMobile ? '3px 10px' : '3px 16px',
               fontSize: 10,
               alignContent: 'center',
+              minWidth: 0,
+              flex: isMobile ? '1 1 100%' : undefined,
             }}
           >
             <div>
@@ -1507,13 +1517,15 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
           ref={containerRef}
           style={{
             width: '100%',
+            minWidth: 0,
+            touchAction: 'pan-y',
             height:
               isTerrainMode || isCandlestickMode
                 ? isMobile
-                  ? 300
+                  ? 280
                   : 350
                 : isMobile
-                  ? 230
+                  ? 220
                   : 270,
           }}
         />
@@ -1526,8 +1538,10 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
             fontSize: 8.5,
-            letterSpacing: '0.14em',
+            letterSpacing: '0.12em',
             color: 'rgba(148, 163, 184, 0.62)',
             textTransform: 'uppercase',
             borderTop: '1px solid rgba(255, 255, 255, 0.08)',

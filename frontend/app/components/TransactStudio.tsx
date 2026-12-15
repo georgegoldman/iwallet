@@ -850,7 +850,7 @@ const ReceiptCard = React.memo(function ReceiptCard({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  Suiscan ↗
+                  {tx.suiscanUrl.includes('solana.com') ? 'Solana Explorer ↗' : 'Suiscan ↗'}
                 </a>
               </div>
             </div>
@@ -921,7 +921,7 @@ const ReceiptCard = React.memo(function ReceiptCard({
                     {shortAddr(obj.id)}
                   </span>
                 )}
-                {obj.id && obj.id.startsWith('0x') && (
+                {obj.id && obj.id.length >= 20 && (
                   <button
                     type="button"
                     onClick={() => handleCopy(obj.id)}
@@ -3361,8 +3361,12 @@ export default function TransactStudio({
       const txOnlyReceipts = Array.isArray(m.receipts)
         ? m.receipts.filter(
             (r) =>
-              Array.isArray(r?.transactions) &&
-              r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))
+              (Array.isArray(r?.transactions) &&
+                r.transactions.some((tx: any) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
+              (Array.isArray(r?.objects) &&
+                r.objects.some((obj: any) =>
+                  Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
+                ))
           )
         : undefined;
       const validCharts = Array.isArray(m.charts)
@@ -9378,8 +9382,12 @@ export default function TransactStudio({
         const recs: ExecutionReceipt[] = Array.isArray(data.receipts)
           ? data.receipts.filter(
               (r: ExecutionReceipt) =>
-                Array.isArray(r?.transactions) &&
-                r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+                (Array.isArray(r?.transactions) &&
+                  r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
+                (Array.isArray(r?.objects) &&
+                  r.objects.some((obj) =>
+                    Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
+                  ))
             )
           : [];
         const charts: ChatChartSpecClient[] = Array.isArray(data.charts)
@@ -9725,8 +9733,12 @@ export default function TransactStudio({
       const recs: ExecutionReceipt[] = Array.isArray(data.receipts)
         ? data.receipts.filter(
             (r: ExecutionReceipt) =>
-              Array.isArray(r?.transactions) &&
-              r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+              (Array.isArray(r?.transactions) &&
+                r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
+              (Array.isArray(r?.objects) &&
+                r.objects.some((obj) =>
+                  Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
+                ))
           )
         : [];
       const nextSurfaces = filterValidA2UISurfaces(data.a2uiSurfaces);
@@ -10275,8 +10287,12 @@ export default function TransactStudio({
       const recs: ExecutionReceipt[] = Array.isArray(payload.receipts)
         ? payload.receipts.filter(
             (r: ExecutionReceipt) =>
-              Array.isArray(r?.transactions) &&
-              r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))
+              (Array.isArray(r?.transactions) &&
+                r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
+              (Array.isArray(r?.objects) &&
+                r.objects.some((obj) =>
+                  Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
+                ))
           )
         : [];
       const charts: ChatChartSpecClient[] = Array.isArray(payload.charts)
@@ -11634,6 +11650,50 @@ export default function TransactStudio({
           ? ` ([View on Solana Explorer](${json.explorerUrl}))`
           : '';
       const sponsoredTag = json?.sponsored ? ' (0 gas sponsored)' : '';
+      const clusterQuery =
+        pendingSolanaPtbPolicy.cluster === 'mainnet-beta'
+          ? ''
+          : `?cluster=${encodeURIComponent(pendingSolanaPtbPolicy.cluster || 'devnet')}`;
+      const ptbCommitReceipt: ExecutionReceipt | null =
+        typeof json?.signature === 'string' && json.signature.trim()
+          ? {
+              type: 'POLICY',
+              title: `Solana PTB Policy ${pendingSolanaPtbPolicy.action === 'init' ? 'Initialized' : 'Updated'} On-Chain`,
+              subtitle: `Pinocchio 0.12 PTB Router • WebAuthn Passkey Verified${json?.sponsored ? ' • 0 Gas Sponsored' : ''}`,
+              status: 'CONFIRMED',
+              timestamp: new Date().toISOString(),
+              summarySteps: [
+                `Max Spend Cap: ${capFormatted} lamports/base units`,
+                `Whitelisted Programs: ${pendingSolanaPtbPolicy.whitelistedPrograms.length} target programs${pendingSolanaPtbPolicy.paused ? ' (PAUSED)' : ''}`,
+              ],
+              metrics: [
+                { label: 'Action', value: pendingSolanaPtbPolicy.action === 'init' ? 'InitPolicy' : 'UpdatePolicy' },
+                { label: 'Spend Cap', value: String(capFormatted) },
+                { label: 'Cluster', value: String(pendingSolanaPtbPolicy.cluster || 'devnet') },
+              ],
+              transactions: [
+                {
+                  label: `Solana ${pendingSolanaPtbPolicy.cluster || 'devnet'} Policy Tx`,
+                  digest: json.signature.trim(),
+                  suiscanUrl:
+                    typeof json?.explorerUrl === 'string' && json.explorerUrl.trim()
+                      ? json.explorerUrl.trim()
+                      : `https://explorer.solana.com/tx/${json.signature.trim()}${clusterQuery}`,
+                },
+              ],
+              objects: [
+                ...(pendingSolanaPtbPolicy.policyPda
+                  ? [
+                      {
+                        label: 'PTB PolicyConfig PDA',
+                        id: pendingSolanaPtbPolicy.policyPda,
+                        suiscanUrl: `https://explorer.solana.com/address/${pendingSolanaPtbPolicy.policyPda}${clusterQuery}`,
+                      },
+                    ]
+                  : []),
+              ],
+            }
+          : null;
       setPendingSolanaPtbPolicy(null);
       updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
         const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
@@ -11648,6 +11708,7 @@ export default function TransactStudio({
             } on-chain with spend cap ${capFormatted}${
               pendingSolanaPtbPolicy.paused ? ' (paused)' : ''
             }${sponsoredTag}.${explorerLink}`,
+            ...(ptbCommitReceipt ? { receipts: [ptbCommitReceipt] } : {}),
             timestamp: formatTurnClockTime(new Date(msgMs)),
           },
         ];

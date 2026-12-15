@@ -93,6 +93,390 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   const now = new Date().toISOString();
   const args = step.args || {};
 
+  if (
+    step.tool === 'solana_coingecko_price_guard' &&
+    typeof parsed.signature === 'string' &&
+    parsed.signature.trim() &&
+    typeof parsed.explorerUrl === 'string' &&
+    parsed.explorerUrl.trim()
+  ) {
+    const g =
+      parsed.guard && typeof parsed.guard === 'object'
+        ? (parsed.guard as Record<string, any>)
+        : parsed;
+    const inSym = String(g.inputSymbol || args.inputToken || 'SOL');
+    const outSym = String(g.outputSymbol || args.outputToken || 'USDC');
+    const amtIn = Number(g.amountInHuman ?? args.amountIn ?? 0);
+    const quotedOut =
+      typeof g.quotedOutputAmount === 'number'
+        ? g.quotedOutputAmount.toLocaleString('en-US', { maximumFractionDigits: 4 })
+        : 'N/A';
+    const expectedOut =
+      typeof g.expectedOutputAtCoingecko === 'number'
+        ? g.expectedOutputAtCoingecko.toLocaleString('en-US', { maximumFractionDigits: 4 })
+        : 'N/A';
+    const devBps = typeof g.deviationBps === 'number' ? g.deviationBps : null;
+    const maxBps = typeof g.maxAllowedDeviationBps === 'number' ? g.maxAllowedDeviationBps : 150;
+    const isMainnet = parsed.executionStatus === 'EXECUTED_ON_SOLANA_MAINNET';
+    const ixCount =
+      typeof parsed.jupiterInstructionCount === 'number' && parsed.jupiterInstructionCount > 0
+        ? `${parsed.jupiterInstructionCount} Jupiter ix`
+        : 'Jupiter V6';
+    return {
+      type: 'SWAP',
+      title: `Guarded Solana Swap — ${amtIn} ${inSym} → ${quotedOut} ${outSym}`,
+      subtitle: isMainnet
+        ? `${ixCount} • CoinGecko Price Guard • Settled on Solana Mainnet`
+        : `${ixCount} Built • CoinGecko Price Guard ALLOW • Attested on Solana Devnet`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `CoinGecko Live Benchmark: ${expectedOut} ${outSym} vs Jupiter Live Quote: ${quotedOut} ${outSym}`,
+        `Spread Gap: ${devBps !== null ? `${(devBps / 100).toFixed(2)}% (${devBps} bps)` : 'N/A'} within max ${(maxBps / 100).toFixed(2)}% policy`,
+        isMainnet
+          ? `Executed live Jupiter swap transaction on Solana Mainnet`
+          : `Built real ${ixCount} transaction & anchored CoinGecko ALLOW attestation on Solana Devnet`,
+      ],
+      metrics: [
+        { label: 'Verdict', value: String(parsed.verdict || g.verdict || 'ALLOW') },
+        { label: 'CoinGecko Benchmark', value: `${expectedOut} ${outSym}` },
+        { label: 'Jupiter Quote', value: `${quotedOut} ${outSym}` },
+        {
+          label: 'Spread vs Policy',
+          value:
+            devBps !== null
+              ? `${(devBps / 100).toFixed(2)}% / ${(maxBps / 100).toFixed(2)}%`
+              : `≤ ${(maxBps / 100).toFixed(2)}%`,
+        },
+      ],
+      transactions: [
+        {
+          label: isMainnet ? 'Solana Mainnet Swap' : 'Solana Devnet Attestation Proof',
+          digest: parsed.signature.trim(),
+          suiscanUrl: parsed.explorerUrl.trim(),
+        },
+      ],
+      objects: [],
+    };
+  }
+
+  if (
+    step.tool === 'solana_coingecko_price_guard' &&
+    (parsed.executionStatus === 'BLOCKED_BY_COINGECKO_GUARD' || parsed.verdict === 'BLOCK')
+  ) {
+    const g =
+      parsed.guard && typeof parsed.guard === 'object'
+        ? (parsed.guard as Record<string, any>)
+        : parsed;
+    const inSym = String(g.inputSymbol || args.inputToken || 'SOL');
+    const outSym = String(g.outputSymbol || args.outputToken || 'USDC');
+    const amtIn = Number(g.amountInHuman ?? args.amountIn ?? 0);
+    const devBps = typeof g.deviationBps === 'number' ? g.deviationBps : null;
+    const maxBps = typeof g.maxAllowedDeviationBps === 'number' ? g.maxAllowedDeviationBps : 150;
+    const reasons: string[] = Array.isArray(g.blockedReasons) ? g.blockedReasons : [];
+    return {
+      type: 'VALIDATION',
+      title: `CoinGecko Price Guard Blocked — ${amtIn} ${inSym} → ${outSym}`,
+      subtitle: `Pre-Execution Circuit Breaker • Zero Transactions Signed`,
+      status: 'FAILED',
+      timestamp: now,
+      summarySteps: [
+        ...reasons.slice(0, 3),
+        'Blocked deterministically before signing or broadcasting to Solana',
+      ],
+      metrics: [
+        { label: 'Verdict', value: 'BLOCK' },
+        {
+          label: 'Spread Gap',
+          value: devBps !== null ? `${(devBps / 100).toFixed(2)}% (${devBps} bps)` : 'Exceeded',
+        },
+        { label: 'Max Policy', value: `${(maxBps / 100).toFixed(2)}% (${maxBps} bps)` },
+      ],
+      transactions: [],
+      objects: [],
+    };
+  }
+
+  if (
+    step.tool === 'solana_execute_atomic_ptb' &&
+    parsed.status !== 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY' &&
+    (parsed.routerProgramId || parsed.policyPda || parsed.signature)
+  ) {
+    const cluster = String(parsed.cluster || args.cluster || 'devnet');
+    const clusterQuery = cluster === 'mainnet-beta' ? '' : `?cluster=${encodeURIComponent(cluster)}`;
+    const isPolicyInspect = parsed.action === 'inspect_policy' || args.action === 'inspect_policy';
+    const isBlocked = parsed.status === 'blocked_by_price_guard' || parsed.status === 'simulation_reverted';
+    const sig = typeof parsed.signature === 'string' && parsed.signature.trim() ? parsed.signature.trim() : '';
+    const explorerUrl =
+      typeof parsed.explorerUrl === 'string' && parsed.explorerUrl.trim()
+        ? parsed.explorerUrl.trim()
+        : sig
+          ? `https://explorer.solana.com/tx/${sig}${clusterQuery}`
+          : '';
+    const cuConsumed =
+      parsed.unitsConsumed ?? parsed.simulation?.unitsConsumed ?? parsed.computeBudget?.unitsConsumed;
+    const cuLimit = parsed.computeUnitLimit ?? parsed.computeBudget?.computeUnitLimit;
+    const wireBytes = parsed.wireByteLength ?? parsed.serialization?.wireByteLength;
+    const txVer = parsed.transactionVersion ?? parsed.serialization?.transactionVersion;
+    const stepCount = parsed.stepCount ?? (Array.isArray(args.legs) ? args.legs.length : 1);
+    return {
+      type: isPolicyInspect ? 'POLICY' : 'SWAP',
+      title: isPolicyInspect
+        ? `Solana Pinocchio PTB Policy (${cluster})`
+        : isBlocked
+          ? `Solana Atomic PTB Blocked (${parsed.status || 'Guard'})`
+          : `Solana Atomic PTB — Pinocchio Router (${stepCount} Step${stepCount === 1 ? '' : 's'})`,
+      subtitle: `Pinocchio 0.12 PTB Router • ${txVer ? `Tx ${txVer}` : cluster} • CoinGecko Guarded`,
+      status: isBlocked || parsed.ok === false ? 'FAILED' : 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        ...(Array.isArray(parsed.priceGuardChecks)
+          ? parsed.priceGuardChecks.slice(0, 2).map((c: any) =>
+              `CoinGecko Guard (${c.pair || 'Swap Leg'}): ${c.verdict} (${typeof c.deviationBps === 'number' ? `${c.deviationBps} bps` : 'checked'})`
+            )
+          : []),
+        ...(parsed.decodedPtbError?.name
+          ? [`On-Chain Pinocchio Error: ${parsed.decodedPtbError.name} (${parsed.decodedPtbError.hex || ''})`]
+          : []),
+        ...(typeof cuConsumed === 'number'
+          ? [`Solana Devnet RPC Simulation: ${cuConsumed.toLocaleString('en-US')} CU consumed${cuLimit ? ` → ${cuLimit.toLocaleString('en-US')} CU limit` : ''}`]
+          : []),
+      ].filter(Boolean),
+      metrics: [
+        { label: 'Status', value: String(parsed.status || (parsed.ok ? 'SIMULATED' : 'CHECKED')) },
+        ...(txVer ? [{ label: 'Wire Format', value: String(txVer) }] : []),
+        ...(typeof cuConsumed === 'number'
+          ? [{ label: 'Simulated CU', value: cuConsumed.toLocaleString('en-US') }]
+          : []),
+        ...(typeof wireBytes === 'number'
+          ? [{ label: 'Tx Size', value: `${wireBytes} bytes` }]
+          : []),
+      ],
+      transactions:
+        sig && explorerUrl
+          ? [
+              {
+                label: `Solana ${cluster} PTB Tx`,
+                digest: sig,
+                suiscanUrl: explorerUrl,
+              },
+            ]
+          : [],
+      objects: [
+        ...(parsed.routerProgramId
+          ? [
+              {
+                label: 'Pinocchio PTB Program',
+                id: String(parsed.routerProgramId),
+                suiscanUrl: `https://explorer.solana.com/address/${parsed.routerProgramId}${clusterQuery}`,
+              },
+            ]
+          : []),
+        ...(parsed.policyPda
+          ? [
+              {
+                label: 'PTB PolicyConfig PDA',
+                id: String(parsed.policyPda),
+                suiscanUrl: `https://explorer.solana.com/address/${parsed.policyPda}${clusterQuery}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (
+    step.tool === 'solana_get_zk_vault' &&
+    (parsed.vaultPda || parsed.treasuryPda)
+  ) {
+    const v = (parsed.vault && typeof parsed.vault === 'object' ? parsed.vault : {}) as Record<string, any>;
+    const clusterQuery = '?cluster=devnet';
+    const balSol = typeof v.treasuryBalanceSol === 'number' ? `${v.treasuryBalanceSol.toFixed(4)} SOL` : '—';
+    const balUsd =
+      typeof v.treasuryValueUsd === 'number'
+        ? `$${v.treasuryValueUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+        : '—';
+    return {
+      type: 'POLICY',
+      title: `Solana BN254 Groth16 ZK Vault`,
+      subtitle: `On-Chain alt_bn128 Verifier • ${v.paused ? 'PAUSED' : 'ACTIVE'} • ${v.txCount ?? 0} ZK Proofs Verified`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Live Devnet Treasury Balance: ${balSol} (${balUsd} via CoinGecko API)`,
+        `On-Chain Limits: ${v.maxTxSol ?? '—'} SOL/tx • ${v.remainingDailySol ?? '—'} / ${v.dailyCapSol ?? '—'} SOL daily cap remaining`,
+      ],
+      metrics: [
+        { label: 'Treasury SOL', value: balSol },
+        { label: 'USD Value', value: balUsd },
+        { label: 'Per-Tx Cap', value: `${v.maxTxSol ?? '—'} SOL` },
+        { label: 'ZK Proofs', value: String(v.txCount ?? 0) },
+      ],
+      transactions: [],
+      objects: [
+        ...(parsed.vaultPda
+          ? [
+              {
+                label: 'Solana ZK Vault PDA',
+                id: String(parsed.vaultPda),
+                suiscanUrl:
+                  v.explorerVaultUrl ||
+                  `https://explorer.solana.com/address/${parsed.vaultPda}${clusterQuery}`,
+              },
+            ]
+          : []),
+        ...(parsed.treasuryPda
+          ? [
+              {
+                label: 'SOL Treasury PDA',
+                id: String(parsed.treasuryPda),
+                suiscanUrl:
+                  v.explorerTreasuryUrl ||
+                  `https://explorer.solana.com/address/${parsed.treasuryPda}${clusterQuery}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (
+    step.tool === 'solana_treasury_audit' &&
+    typeof parsed.address === 'string' &&
+    parsed.address.trim()
+  ) {
+    const cluster = String(parsed.cluster || 'devnet');
+    const clusterQuery = cluster === 'mainnet-beta' ? '' : `?cluster=${encodeURIComponent(cluster)}`;
+    return {
+      type: 'VALIDATION',
+      title: `Solana On-Chain Treasury Audit (${cluster})`,
+      subtitle: `Live Solana RPC Holdings • Valued via CoinGecko API`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Audited on-chain SOL & SPL accounts for ${parsed.address.slice(0, 6)}…${parsed.address.slice(-4)}`,
+        `Total Value: $${Number(parsed.totalValueUsd || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} • SOL: ${Number(parsed.solBalance || 0).toFixed(4)}`,
+      ],
+      metrics: [
+        {
+          label: 'Total Value',
+          value: `$${Number(parsed.totalValueUsd || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        },
+        { label: 'SOL Balance', value: `${Number(parsed.solBalance || 0).toFixed(4)} SOL` },
+        { label: 'Stablecoin %', value: `${Number(parsed.stablecoinPct || 0).toFixed(1)}%` },
+      ],
+      transactions: [],
+      objects: [
+        {
+          label: 'Audited Solana Address',
+          id: parsed.address.trim(),
+          suiscanUrl: `https://explorer.solana.com/address/${parsed.address.trim()}${clusterQuery}`,
+        },
+      ],
+    };
+  }
+
+  if (
+    step.tool.startsWith('solana_') &&
+    typeof parsed.signature === 'string' &&
+    parsed.signature.trim()
+  ) {
+    const cluster = String(parsed.cluster || 'devnet');
+    const clusterQuery = cluster === 'mainnet-beta' ? '' : `?cluster=${encodeURIComponent(cluster)}`;
+    const url =
+      typeof parsed.explorerUrl === 'string' && parsed.explorerUrl.trim()
+        ? parsed.explorerUrl.trim()
+        : `https://explorer.solana.com/tx/${parsed.signature.trim()}${clusterQuery}`;
+    return {
+      type: 'OTHER',
+      title: `Solana On-Chain Interaction (${step.tool.replace(/^solana_/, '').replace(/_/g, ' ')})`,
+      subtitle: `Verified on Solana ${cluster}`,
+      status: parsed.ok === false ? 'FAILED' : 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [typeof parsed.memo === 'string' ? parsed.memo.split('\n')[0] : 'Settled on Solana'],
+      metrics: [{ label: 'Cluster', value: cluster }],
+      transactions: [
+        {
+          label: `Solana ${cluster} Transaction`,
+          digest: parsed.signature.trim(),
+          suiscanUrl: url,
+        },
+      ],
+      objects: [],
+    };
+  }
+
+  if (
+    step.tool === 'solana_squads_treasury' &&
+    parsed.ok &&
+    parsed.proposalDraft &&
+    parsed.squads
+  ) {
+    const draft = parsed.proposalDraft as Record<string, any>;
+    const squads = parsed.squads as Record<string, any>;
+    const sizing = (draft.tradeSizing || parsed.tradeSizing || {}) as Record<string, any>;
+    const auditSnap = (draft.auditSnapshot || {}) as Record<string, any>;
+    const clusterQuery =
+      parsed.policy?.cluster && parsed.policy.cluster !== 'mainnet-beta'
+        ? `?cluster=${encodeURIComponent(parsed.policy.cluster)}`
+        : '?cluster=devnet';
+    return {
+      type: 'POLICY',
+      title: `Squads V4 Rebalance Proposal #${draft.transactionIndex || '1'} Drafted`,
+      subtitle: `${sizing.executionStrategy || 'POOL_SIZED'} • CoinGecko DEX Liquidity Sized • @sqds/multisig V4`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Audited live Solana treasury ($${Number(auditSnap.totalValueUsd || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} · Stablecoins ${Number(auditSnap.stablecoinPct || 0).toFixed(1)}%)`,
+        `CoinGecko Pool Sizing: ${sizing.executionStrategy || 'SINGLE_SWAP'} (${sizing.recommendedTranches || 1} tranche) · Est. AMM Impact ${sizing.estimatedPriceImpactBps ?? 0} bps`,
+        `Built real unsigned @sqds/multisig V4 transaction (vaultTransactionCreate + proposalCreate)`,
+      ],
+      metrics: [
+        { label: 'Strategy', value: String(sizing.executionStrategy || 'SINGLE_SWAP') },
+        { label: 'Est. AMM Impact', value: `${sizing.estimatedPriceImpactBps ?? 0} bps` },
+        {
+          label: 'Rebalance Size',
+          value: `$${Math.round(Number(sizing.rebalanceUsd || 0)).toLocaleString('en-US')}`,
+        },
+        { label: 'Proposal #', value: `#${draft.transactionIndex || '1'}` },
+      ],
+      transactions: [],
+      objects: [
+        ...(squads.multisigPda
+          ? [
+              {
+                label: 'Squads Multisig PDA',
+                id: String(squads.multisigPda),
+                suiscanUrl:
+                  squads.explorerMultisigUrl ||
+                  `https://explorer.solana.com/address/${squads.multisigPda}${clusterQuery}`,
+              },
+            ]
+          : []),
+        ...(squads.vaultPda
+          ? [
+              {
+                label: 'Squads Vault PDA',
+                id: String(squads.vaultPda),
+                suiscanUrl:
+                  squads.explorerVaultUrl ||
+                  `https://explorer.solana.com/address/${squads.vaultPda}${clusterQuery}`,
+              },
+            ]
+          : []),
+        ...(draft.transactionPda
+          ? [
+              {
+                label: 'Unsigned Tx PDA',
+                id: String(draft.transactionPda),
+                suiscanUrl: `https://explorer.solana.com/address/${draft.transactionPda}${clusterQuery}`,
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
   if (step.tool === 'execute_bulk_transfer' && parsed.digest) {
     const items: Array<Record<string, any>> = Array.isArray(parsed.items) ? parsed.items : [];
     const recipientCount = Number(parsed.recipientCount || items.length || 1);

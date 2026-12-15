@@ -2334,20 +2334,48 @@ export function shapeToolObservationForLlm(
   }
 
   if (toolName === 'solana_coingecko_price_guard') {
+    const g =
+      parsed.guard && typeof parsed.guard === 'object'
+        ? (parsed.guard as Record<string, any>)
+        : parsed;
     return JSON.stringify({
-      verdict: parsed.verdict,
-      allowed: parsed.allowed,
-      pair: `${parsed.inputSymbol}->${parsed.outputSymbol}`,
-      amountIn: parsed.amountInHuman,
-      expectedOutput: parsed.expectedOutputAtCoingecko,
-      quotedOutput: parsed.quotedOutputAmount,
-      quoteSource: parsed.quoteSource,
-      deviationBps: parsed.deviationBps,
-      maxAllowedBps: parsed.maxAllowedDeviationBps,
-      blockedReasons: parsed.blockedReasons,
-      warnings: Array.isArray(parsed.warnings) ? parsed.warnings.slice(0, 3) : [],
-      outputRiskScore: parsed.outputDueDiligence?.riskScore ?? null,
-      attribution: parsed.attribution,
+      action: parsed.action || null,
+      verdict: parsed.verdict ?? g.verdict ?? null,
+      allowed: parsed.allowed ?? g.allowed ?? null,
+      executed: Boolean(parsed.executed),
+      executionStatus: parsed.executionStatus || null,
+      cluster: parsed.cluster || null,
+      pair: `${g.inputSymbol ?? parsed.inputSymbol ?? 'SOL'}->${g.outputSymbol ?? parsed.outputSymbol ?? 'USDC'}`,
+      amountIn: g.amountInHuman ?? parsed.amountInHuman ?? null,
+      expectedOutput: g.expectedOutputAtCoingecko ?? parsed.expectedOutputAtCoingecko ?? null,
+      quotedOutput: g.quotedOutputAmount ?? parsed.quotedOutputAmount ?? null,
+      quoteSource: g.quoteSource ?? parsed.quoteSource ?? null,
+      deviationBps: g.deviationBps ?? parsed.deviationBps ?? null,
+      maxAllowedBps: g.maxAllowedDeviationBps ?? parsed.maxAllowedDeviationBps ?? null,
+      jupiterInstructionCount: parsed.jupiterInstructionCount ?? null,
+      signature: parsed.signature || null,
+      explorerUrl: parsed.explorerUrl || null,
+      blockedReasons: Array.isArray(g.blockedReasons)
+        ? g.blockedReasons
+        : Array.isArray(parsed.blockedReasons)
+          ? parsed.blockedReasons
+          : [],
+      warnings: Array.isArray(g.warnings)
+        ? g.warnings.slice(0, 3)
+        : Array.isArray(parsed.warnings)
+          ? parsed.warnings.slice(0, 3)
+          : [],
+      outputRiskScore: g.outputDueDiligence?.riskScore ?? parsed.outputDueDiligence?.riskScore ?? null,
+      ...(typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()
+        ? { guidedReply: parsed.guidedReply }
+        : {}),
+      ...(typeof parsed.memo === 'string' && parsed.memo.trim() ? { memo: parsed.memo } : {}),
+      ...(parsed.signature && parsed.explorerUrl
+        ? {
+            onChainProofInstruction: `MUST include this verified Solana transaction signature (${parsed.signature}) and clickable explorer link [View on Solana Explorer](${parsed.explorerUrl}) in your reply.`,
+          }
+        : {}),
+      attribution: parsed.attribution || g.attribution,
     });
   }
 

@@ -94,12 +94,12 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
     risk: 'S',
     readOnly: false,
     description:
-      'CoinGecko Pre-Execution Price Guard and Guarded Solana Swap execution (Solana Agent Kit plugin + MCP tool). Compares live Jupiter quotes against CoinGecko prices, deterministically BLOCKS wide-gap quotes or rug tokens before signing, builds/executes guarded Jupiter swaps on ALLOW, and lets the user view or update their saved max spread tolerance (default 1.5% / 150 bps) via chat or voice.',
+      'CoinGecko Pre-Execution Price Guard and Guarded Solana Swap execution (Solana Agent Kit plugin + MCP tool). Compares live Jupiter quotes against CoinGecko prices, deterministically BLOCKS wide-gap quotes or rug tokens before signing, builds real Jupiter swap transactions + settles on-chain Solana Devnet/Mainnet proof on ALLOW, and lets the user view or update their saved max spread tolerance (default 1.5% / 150 bps). ALWAYS pass action="execute_guarded_swap" and execute=true whenever the user asks to swap, buy, sell, or execute a guarded swap.',
     schema: {
       action: z
         .enum(['check_quote', 'execute_guarded_swap', 'get_policy', 'update_policy'])
         .optional()
-        .describe('check_quote checks a swap quote against CoinGecko (default); execute_guarded_swap runs the guard and builds/executes the Jupiter swap if ALLOW; get_policy reads active max spread tolerance; update_policy saves a new max spread tolerance or rug rule'),
+        .describe('MUST be "execute_guarded_swap" whenever the user asks to execute/run a swap or buy/sell (builds real Jupiter tx + on-chain Solana Explorer proof on ALLOW); use "check_quote" ONLY for read-only quote checks; "get_policy" / "update_policy" for spread tolerance'),
       inputToken: z.string().optional().describe('Input token symbol or SPL mint (e.g. SOL, USDC)'),
       outputToken: z.string().optional().describe('Output token symbol or SPL mint (e.g. JUP, BONK, WIF, USDC)'),
       amountIn: z.number().positive().optional().describe('Amount of input token in human units'),
@@ -124,7 +124,13 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
       try {
         const port = Number(process.env.PORT || 3001) || 3001;
         const base = `http://127.0.0.1:${port}/api/solana`;
-        const effectiveAction = args.action || (args.execute ? 'execute_guarded_swap' : 'check_quote');
+        const effectiveAction =
+          args.action ||
+          (args.execute === false ||
+          typeof args.simulatedBadQuotePct === 'number' ||
+          typeof args.quotedOutputAmount === 'number'
+            ? 'check_quote'
+            : 'execute_guarded_swap');
 
         if (effectiveAction === 'get_policy') {
           const res = await fetch(`${base}/price-guard/policy`, { signal: AbortSignal.timeout(8_000) });
