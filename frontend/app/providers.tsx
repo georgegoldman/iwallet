@@ -4,6 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { normalizeBackendOrigin } from './lib/backendUrl';
 import { SessionStoreProvider, useSessionStoreApi } from './lib/sessionStore';
+import PwaRegistrar from './components/PwaRegistrar';
 import {
   getStudioTheme,
   getSystemStudioThemeMode,
@@ -242,6 +243,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <StudioThemeProvider>
       <QueryClientProvider client={queryClient}>
         <ClientErrorReporter />
+        <PwaRegistrar />
         <SessionStoreProvider>{children}</SessionStoreProvider>
       </QueryClientProvider>
     </StudioThemeProvider>

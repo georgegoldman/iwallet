@@ -15,9 +15,18 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
+  applicationName: 'iWallet',
   title: 'iWallet | One Intelligent Wallet for Autonomous Finance',
   description:
-    'Speak. Send. Trade. Earn. Your everyday smart wallet — send money to @friends, split team payouts, swap at the best price, put spare funds to work 24/7, and create or collect digital art without seed phrases.',
+    'One intelligent, non-custodial multi-chain smart wallet for autonomous finance, real-time market intelligence, and voice execution.',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'iWallet',
+  },
+  formatDetection: {
+    telephone: false,
+  },
   openGraph: {
     type: 'website',
     url: SITE_URL,
