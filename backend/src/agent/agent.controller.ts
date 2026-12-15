@@ -8,6 +8,7 @@ import {
 } from '../agent/agent.service.js';
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
+import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 
 function resolveTurnPersistence(body: Record<string, any> | null | undefined): 'client-owned' | undefined {
   if (!body || typeof body !== 'object') return undefined;
@@ -74,8 +75,14 @@ export class AgentController {
   @HttpCode(200)
   async chat(@Body() body: Record<string, any>) {
     try {
-      const { message, history, pendingConfirmation, activeHistoryContext, selectedNftArtwork } =
-        body ?? {};
+      const {
+        message,
+        history,
+        pendingConfirmation,
+        activeHistoryContext,
+        selectedNftArtwork,
+        solanaOwnerAddress,
+      } = body ?? {};
       if (!message || !String(message).trim()) {
         throw new HttpException({ error: 'Message is required' }, 400);
       }
@@ -161,6 +168,15 @@ export class AgentController {
       const cleanSelectedNftArtwork = sanitizeSelectedNftArtwork(selectedNftArtwork);
       const persistence = resolveTurnPersistence(body);
       const ctx = requireExecutionContext();
+      if (
+        typeof solanaOwnerAddress === 'string' &&
+        /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(solanaOwnerAddress.trim())
+      ) {
+        bindSolanaOwnerForUser(
+          [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
+          solanaOwnerAddress.trim()
+        );
+      }
       console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);
       const result = await this.agent.runTurn(ctx, String(message), {
         useSystemTts: false,

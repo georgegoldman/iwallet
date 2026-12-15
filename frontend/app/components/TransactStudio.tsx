@@ -8998,6 +8998,7 @@ export default function TransactStudio({
           selectedNftArtwork: selectedNftArtworkRef.current || undefined,
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
+          solanaOwnerAddress: solanaVault.ownerAddress || undefined,
           conversationId: originConvId,
           persistence: 'client-owned',
         }),

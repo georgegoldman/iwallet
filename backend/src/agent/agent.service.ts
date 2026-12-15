@@ -4074,11 +4074,26 @@ export class AgentService {
 
       assertNotAborted();
       const openAiReqOpts = signal ? { signal } : undefined;
+      const forceSoleSolanaPtbTool =
+        domains.has('solana_rail') &&
+        scopedTools.length === 1 &&
+        scopedTools[0]?.type === 'function' &&
+        scopedTools[0].function.name === 'solana_execute_atomic_ptb';
       let response = await this.openai.chat.completions.create(
         {
           model: MODEL_ID,
           messages,
-          ...(scopedTools.length > 0 ? { tools: scopedTools, tool_choice: 'auto' as const } : {}),
+          ...(scopedTools.length > 0
+            ? {
+                tools: scopedTools,
+                tool_choice: forceSoleSolanaPtbTool
+                  ? ({
+                      type: 'function',
+                      function: { name: 'solana_execute_atomic_ptb' },
+                    } as const)
+                  : ('auto' as const),
+              }
+            : {}),
         },
         openAiReqOpts
       );
@@ -4121,6 +4136,29 @@ export class AgentService {
             tool_choice: {
               type: 'function',
               function: { name: 'predict_market_outlook' },
+            },
+          },
+          openAiReqOpts
+        );
+        msg = response.choices[0]?.message;
+      } else if (
+        domains.has('solana_rail') &&
+        (!msg?.tool_calls || msg.tool_calls.length === 0) &&
+        scopedTools.some(
+          (t) => t.type === 'function' && t.function.name === 'solana_execute_atomic_ptb'
+        )
+      ) {
+        // Never allow stale chat history refusals (e.g. old treasury-balance replies) to bypass
+        // `solana_execute_atomic_ptb` and its mandatory Passkey approval gate.
+        assertNotAborted();
+        response = await this.openai.chat.completions.create(
+          {
+            model: MODEL_ID,
+            messages,
+            tools: scopedTools,
+            tool_choice: {
+              type: 'function',
+              function: { name: 'solana_execute_atomic_ptb' },
             },
           },
           openAiReqOpts
