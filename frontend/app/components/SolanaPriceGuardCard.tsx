@@ -643,7 +643,7 @@ export default function SolanaPriceGuardCard({
 
       {/* Attribution Footer */}
       <div style={{ fontSize: 10.5, color: theme.textMuted }}>
-        Pre-execution price benchmark powered by{' '}
+        Data by{' '}
         <a
           href="https://www.coingecko.com/en/api"
           target="_blank"
@@ -651,8 +651,8 @@ export default function SolanaPriceGuardCard({
           style={{ color: linkColor, textDecoration: 'underline' }}
         >
           CoinGecko API
-        </a>
-        .
+        </a>{' '}
+        · Pre-execution price benchmark.
       </div>
     </div>
   );

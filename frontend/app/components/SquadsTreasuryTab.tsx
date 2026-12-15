@@ -1004,7 +1004,7 @@ export default function SquadsTreasuryTab({
         }}
       >
         <span>
-          Treasury valuations &amp; pool depth powered by{' '}
+          Data by{' '}
           <a
             href="https://www.coingecko.com/en/api"
             target="_blank"
@@ -1012,7 +1012,8 @@ export default function SquadsTreasuryTab({
             style={{ color: linkColor, textDecoration: 'underline' }}
           >
             CoinGecko API
-          </a>
+          </a>{' '}
+          · Live treasury valuations &amp; pool depth
         </span>
         {status?.lastCheckedAt && (
           <span>Last checked {new Date(status.lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>

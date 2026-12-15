@@ -1033,13 +1033,45 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
         }
 
         // action === 'audit_and_draft'
+        let resolvedTarget =
+          args.targetAddress && !args.targetAddress.startsWith('0x')
+            ? args.targetAddress.trim()
+            : '';
+        if (!resolvedTarget) {
+          // If no explicit Squads PDA is configured in policy/env, fall back to the signed-in user's
+          // real on-chain Solana Vault Treasury PDA (or live Devnet treasury account) — zero dummy data.
+          const curStatusRes = await fetch(`${base}/status`, {
+            signal: AbortSignal.timeout(6_000),
+          }).catch(() => null);
+          const curStatus = curStatusRes?.ok
+            ? ((await curStatusRes.json().catch(() => null)) as any)
+            : null;
+          const configuredAddr = String(curStatus?.policy?.targetAddress || '').trim();
+          if (!configuredAddr) {
+            const { vault } = getSolanaServices();
+            const boundOwner = resolveActiveUserSolanaOwner();
+            if (boundOwner) {
+              const v = await vault.getVaultByOwner(boundOwner).catch(() => null);
+              if (v?.exists && v.treasuryPda) {
+                resolvedTarget = v.treasuryPda;
+              } else {
+                resolvedTarget = boundOwner;
+              }
+            }
+            if (!resolvedTarget) {
+              const railStatus = await vault.getRailStatus(args.cluster).catch(() => null);
+              if (railStatus?.relayerAddress) {
+                resolvedTarget = railStatus.relayerAddress;
+              }
+            }
+          }
+        }
+
         const res = await fetch(`${base}/draft-rebalance`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ...(args.targetAddress && !args.targetAddress.startsWith('0x')
-              ? { targetAddress: args.targetAddress.trim() }
-              : {}),
+            ...(resolvedTarget ? { targetAddress: resolvedTarget } : {}),
             ...(args.cluster ? { cluster: args.cluster } : {}),
             ...(typeof args.vaultIndex === 'number' ? { vaultIndex: args.vaultIndex } : {}),
             ...(args.creatorAddress && !args.creatorAddress.startsWith('0x')

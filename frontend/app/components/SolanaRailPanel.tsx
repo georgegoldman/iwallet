@@ -1027,7 +1027,7 @@ export default function SolanaRailPanel({
               textDecoration: 'none',
             }}
           >
-            {status?.coingecko.plan === 'analyst-pro' ? 'CoinGecko Analyst Pro' : 'Powered by CoinGecko API'}
+            {status?.coingecko.plan === 'analyst-pro' ? 'Data by CoinGecko API · Analyst Pro' : 'Data by CoinGecko API'}
           </a>
         </div>
 
@@ -1076,7 +1076,7 @@ export default function SolanaRailPanel({
             textDecoration: 'none',
           }}
         >
-          {status?.coingecko.plan === 'analyst-pro' ? 'CoinGecko Analyst Pro' : 'CoinGecko API'}
+          {status?.coingecko.plan === 'analyst-pro' ? 'Data by CoinGecko API · Analyst Pro' : 'Data by CoinGecko API'}
         </a>
       </div>
 
