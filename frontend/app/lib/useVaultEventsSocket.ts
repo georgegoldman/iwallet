@@ -88,6 +88,41 @@ export interface VaultLiveSocketEvent {
   timestamp: string;
 }
 
+export interface SystemAlertSocketPayload {
+  id: string;
+  chain?: 'sui' | 'solana';
+  source:
+    | 'solana_bg_cron'
+    | 'solana_ai_agent'
+    | 'solana_manual'
+    | 'sui_bg_cron'
+    | 'sui_ai_agent'
+    | 'sui_manual'
+    | 'system_bg';
+  kind: 'daily_brief' | 'spike_alert' | 'treasury_alert' | 'system_notice';
+  severity: 'info' | 'warning' | 'high';
+  title: string;
+  summary: string;
+  body: string;
+  createdAt: string;
+  symbol?: string;
+  change24hPct?: number | null;
+  passedCount?: number;
+  rejectedCount?: number;
+  rejectedReasons?: Array<{
+    name: string;
+    poolUrl: string;
+    code: string;
+    reason: string;
+  }>;
+  primaryUrl?: string | null;
+  deliveries?: {
+    discord?: { attempted: boolean; ok: boolean; error?: string };
+    telegram?: { attempted: boolean; ok: boolean; error?: string };
+    wsClients?: number;
+  };
+}
+
 export interface UseVaultEventsSocketOptions {
   enabled: boolean;
   identityId: string | null;
@@ -99,6 +134,7 @@ export interface UseVaultEventsSocketOptions {
     source?: string;
     originSessionId?: string;
   }) => void;
+  onSystemAlert?: (alert: SystemAlertSocketPayload) => void;
 }
 
 function resolveBackendWebSocketBaseUrl(): string {
@@ -121,6 +157,7 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
   const onSnapshotRef = useRef(options.onSnapshot);
   const onVaultEventRef = useRef(options.onVaultEvent);
   const onChatUpdatedRef = useRef(options.onChatUpdated);
+  const onSystemAlertRef = useRef(options.onSystemAlert);
   const latestIdentityRef = useRef<string | null>(identityId);
   const hasConnectedOnceRef = useRef(false);
 
@@ -128,6 +165,7 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
   onSnapshotRef.current = options.onSnapshot;
   onVaultEventRef.current = options.onVaultEvent;
   onChatUpdatedRef.current = options.onChatUpdated;
+  onSystemAlertRef.current = options.onSystemAlert;
   latestIdentityRef.current = identityId;
 
   const nudgeVaultStaging = useCallback((overrideIdentityId?: string) => {
@@ -242,6 +280,16 @@ export function useVaultEventsSocket(options: UseVaultEventsSocketOptions) {
               originSessionId:
                 typeof msg.originSessionId === 'string' ? msg.originSessionId : undefined,
             });
+          } else if (msg.type === 'system_alert' && msg.alert && typeof msg.alert === 'object') {
+            const alertPayload = msg.alert as SystemAlertSocketPayload;
+            onSystemAlertRef.current?.(alertPayload);
+            try {
+              window.dispatchEvent(
+                new CustomEvent('iwallet:system-alert', { detail: alertPayload })
+              );
+            } catch {
+              // ignore CustomEvent dispatch errors
+            }
           }
         } catch {
           // ignore malformed JSON

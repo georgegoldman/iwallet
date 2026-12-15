@@ -18,6 +18,7 @@ import {
   type UploadedArtAssetClient,
 } from '../lib/dicebearCatalog';
 import NftArtStudioCard from './NftArtStudioCard';
+import { ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
 import NftAvatarDeckModal from './NftAvatarDeckModal';
 import SuiMarketIntelTerminal from './SuiMarketIntelTerminal';
 
@@ -655,6 +656,12 @@ export default function NftKioskStudioPanel({
       {/* TAB 1: MY KIOSK */}
       {subTab === 'kiosk' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
+          {loading && !portfolio && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <ShimmerStatGrid cols={3} dark />
+              <ShimmerListRows count={3} dark compact label="Loading Sui Kiosk NFTs" />
+            </div>
+          )}
           <div
             style={{
               background: 'rgba(14, 14, 14, 0.94)',

@@ -1,0 +1,23 @@
+[package]
+name = "iwallet-sol-ptb-router"
+version = "0.1.0"
+edition = "2021"
+description = "Pinocchio zero-copy Programmable Transaction Block (PTB) router for Solana with dynamic BalanceDelta/ReturnData piping and deterministic policy guardrails."
+
+[lib]
+crate-type = ["cdylib"]
+name = "iwallet_sol_ptb_router"
+
+[features]
+default = []
+no-entrypoint = []
+
+[dependencies]
+pinocchio = { version = "0.12.0", features = ["cpi", "alloc", "copy", "sha2"] }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

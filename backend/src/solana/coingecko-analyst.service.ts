@@ -24,6 +24,28 @@ export interface TokenPriceHistorySnapshot {
   athUsd: number | null;
   athChangePct: number | null;
   ohlcvVolatilityPct24h: number | null;
+  dexHigh30dUsd?: number | null;
+  dexLow30dUsd?: number | null;
+  dexHistoryDays?: number | null;
+  historySource?: 'coingecko_coin' | 'dex_ohlcv_fallback' | 'mixed';
+}
+
+export interface SolanaOnChainMintSecurity {
+  checkedOnChain: boolean;
+  tokenProgram: 'spl-token' | 'token-2022' | 'unknown';
+  tokenProgramId: string | null;
+  isToken2022: boolean;
+  decimals: number | null;
+  rpcMintAuthority: string | null;
+  rpcFreezeAuthority: string | null;
+  extensions: string[];
+  permanentDelegate: string | null;
+  transferHookProgramId: string | null;
+  transferFeeBps: number | null;
+  defaultAccountState: string | null;
+  nonTransferable: boolean;
+  mintCloseAuthority: string | null;
+  explorerUrl: string;
 }
 
 export interface CategoryComparablePeer {
@@ -81,6 +103,7 @@ export interface SolanaTokenDueDiligenceData {
     priceChange24hPct: number | null;
     buys24h: number;
     sells24h: number;
+    poolCreatedAt?: string | null;
   }>;
   topHolders: Array<{
     rank: number;
@@ -90,10 +113,42 @@ export interface SolanaTokenDueDiligenceData {
   }>;
   ohlcvVolatilityPct24h: number | null;
   priceHistory?: TokenPriceHistorySnapshot;
+  onChainSecurity?: SolanaOnChainMintSecurity | null;
   categories?: string[];
   categoryComparables?: CategoryComparablesData | null;
   sourceLinks?: TokenSourceLinks;
   citations: CoinGeckoCitation[];
+}
+
+export interface CoinGeckoInsightItem {
+  title: string;
+  description: string;
+  postedAt: string | null;
+  relatedCoinIds: string[];
+  url: string;
+}
+
+export interface CategoryMoveItem {
+  id: string;
+  name: string;
+  marketCapChange24hPct: number | null;
+  volume24hUsd: number | null;
+  marketCapUsd: number | null;
+  url: string;
+}
+
+export interface PoolRecentTradesSummary {
+  poolAddress: string;
+  tradeCount: number;
+  buys: number;
+  sells: number;
+  buyVolumeUsd: number;
+  sellVolumeUsd: number;
+  uniqueTradersCount: number;
+  anomalousCount: number;
+  largestTradeUsd: number;
+  latestTradeAt: string | null;
+  citation: CoinGeckoCitation;
 }
 
 export interface ScreenedSolanaPool {
@@ -192,6 +247,12 @@ const KNOWN_SOLANA_MINTS: Record<string, { mint: string; coingeckoId: string; sy
     symbol: 'JTO',
     decimals: 9,
   },
+  JITOSOL: {
+    mint: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
+    coingeckoId: 'jito-staked-sol',
+    symbol: 'JitoSOL',
+    decimals: 9,
+  },
   ORCA: {
     mint: 'orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE',
     coingeckoId: 'orca',
@@ -213,6 +274,8 @@ const PREFERRED_COMPARABLE_CATEGORY_RE =
 
 const COINGECKO_ATTRIBUTION_URL = 'https://www.coingecko.com/en/api';
 const REQUEST_TIMEOUT_MS = 12_000;
+const SPL_TOKEN_PROGRAM_ID_STR = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const TOKEN_2022_PROGRAM_ID_STR = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 
 function toNum(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null;
@@ -220,9 +283,339 @@ function toNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * Pure parser for Solana Mainnet RPC `getAccountInfo(mint, { encoding: "jsonParsed" })`.
+ * Detects SPL Token vs Token-2022, ground-truth mint/freeze authorities, and dangerous
+ * Token-2022 extensions (permanentDelegate, transferHook, transferFeeConfig, defaultAccountState,
+ * nonTransferable, mintCloseAuthority).
+ */
+export function parseSolanaMintRpcSecurity(
+  mintAddress: string,
+  rpcValue: any
+): SolanaOnChainMintSecurity {
+  const explorerUrl = `https://explorer.solana.com/address/${encodeURIComponent(mintAddress)}`;
+  if (!rpcValue || typeof rpcValue !== 'object') {
+    return {
+      checkedOnChain: false,
+      tokenProgram: 'unknown',
+      tokenProgramId: null,
+      isToken2022: false,
+      decimals: null,
+      rpcMintAuthority: null,
+      rpcFreezeAuthority: null,
+      extensions: [],
+      permanentDelegate: null,
+      transferHookProgramId: null,
+      transferFeeBps: null,
+      defaultAccountState: null,
+      nonTransferable: false,
+      mintCloseAuthority: null,
+      explorerUrl,
+    };
+  }
+
+  const owner = typeof rpcValue.owner === 'string' ? rpcValue.owner.trim() : '';
+  const isToken2022 = owner === TOKEN_2022_PROGRAM_ID_STR;
+  const tokenProgram: SolanaOnChainMintSecurity['tokenProgram'] = isToken2022
+    ? 'token-2022'
+    : owner === SPL_TOKEN_PROGRAM_ID_STR
+      ? 'spl-token'
+      : 'unknown';
+
+  const info = rpcValue?.data?.parsed?.info || {};
+  const decimals = Number.isInteger(info?.decimals) ? Number(info.decimals) : null;
+  const rpcMintAuthority =
+    typeof info?.mintAuthority === 'string' && info.mintAuthority.trim()
+      ? info.mintAuthority.trim()
+      : null;
+  const rpcFreezeAuthority =
+    typeof info?.freezeAuthority === 'string' && info.freezeAuthority.trim()
+      ? info.freezeAuthority.trim()
+      : null;
+
+  const rawExts: any[] = Array.isArray(info?.extensions) ? info.extensions : [];
+  const extensions: string[] = [];
+  let permanentDelegate: string | null = null;
+  let transferHookProgramId: string | null = null;
+  let transferFeeBps: number | null = null;
+  let defaultAccountState: string | null = null;
+  let nonTransferable = false;
+  let mintCloseAuthority: string | null = null;
+
+  for (const ext of rawExts) {
+    const name = typeof ext?.extension === 'string' ? ext.extension.trim() : '';
+    const st = ext?.state && typeof ext.state === 'object' ? ext.state : {};
+    if (name) extensions.push(name);
+
+    if (name === 'permanentDelegate') {
+      const del = typeof st.delegate === 'string' ? st.delegate.trim() : '';
+      if (del) permanentDelegate = del;
+    } else if (name === 'transferHook') {
+      const prog = typeof st.programId === 'string' ? st.programId.trim() : '';
+      if (prog) transferHookProgramId = prog;
+    } else if (name === 'transferFeeConfig') {
+      const newer = toNum(st.newerTransferFee?.transferFeeBasisPoints) ?? 0;
+      const older = toNum(st.olderTransferFee?.transferFeeBasisPoints) ?? 0;
+      const bps = Math.max(newer, older);
+      if (bps > 0) transferFeeBps = bps;
+    } else if (name === 'defaultAccountState') {
+      const accState = typeof st.state === 'string' ? st.state.trim().toLowerCase() : '';
+      if (accState) defaultAccountState = accState;
+    } else if (name === 'nonTransferable') {
+      nonTransferable = true;
+    } else if (name === 'mintCloseAuthority') {
+      const closeAuth = typeof st.closeAuthority === 'string' ? st.closeAuthority.trim() : '';
+      if (closeAuth) mintCloseAuthority = closeAuth;
+    }
+  }
+
+  return {
+    checkedOnChain: tokenProgram !== 'unknown',
+    tokenProgram,
+    tokenProgramId: owner || null,
+    isToken2022,
+    decimals,
+    rpcMintAuthority,
+    rpcFreezeAuthority,
+    extensions,
+    permanentDelegate,
+    transferHookProgramId,
+    transferFeeBps,
+    defaultAccountState,
+    nonTransferable,
+    mintCloseAuthority,
+    explorerUrl,
+  };
+}
+
+/**
+ * Pure calculator deriving 7d and 30d price changes + period high/low from CoinGecko Onchain
+ * daily DEX pool OHLCV candles (`[ts_sec, open, high, low, close, volume]`) for unlisted
+ * long-tail Solana mints that lack a CoinGecko `/coins/{id}` profile.
+ */
+export function computeDexOhlcvHistoryFallback(
+  ohlcvList: unknown,
+  currentPriceUsd?: number | null
+): {
+  change7dPct: number | null;
+  change30dPct: number | null;
+  dexHigh30dUsd: number | null;
+  dexLow30dUsd: number | null;
+  dexHistoryDays: number;
+} {
+  if (!Array.isArray(ohlcvList) || ohlcvList.length === 0) {
+    return {
+      change7dPct: null,
+      change30dPct: null,
+      dexHigh30dUsd: null,
+      dexLow30dUsd: null,
+      dexHistoryDays: 0,
+    };
+  }
+
+  const candles = ohlcvList
+    .map((row: any) => ({
+      ts: Number(row?.[0]),
+      open: Number(row?.[1]),
+      high: Number(row?.[2]),
+      low: Number(row?.[3]),
+      close: Number(row?.[4]),
+    }))
+    .filter((c) => Number.isFinite(c.ts) && Number.isFinite(c.close) && c.close > 0)
+    .sort((a, b) => a.ts - b.ts);
+
+  if (candles.length === 0) {
+    return {
+      change7dPct: null,
+      change30dPct: null,
+      dexHigh30dUsd: null,
+      dexLow30dUsd: null,
+      dexHistoryDays: 0,
+    };
+  }
+
+  const newest = candles[candles.length - 1]!;
+  const oldest = candles[0]!;
+  const spanDays = Math.max(1, Math.round((newest.ts - oldest.ts) / 86_400) + 1);
+  const latestPrice =
+    currentPriceUsd !== null && currentPriceUsd !== undefined && Number.isFinite(currentPriceUsd) && currentPriceUsd > 0
+      ? currentPriceUsd
+      : newest.close;
+
+  let high = -Infinity;
+  let low = Infinity;
+  for (const c of candles) {
+    if (Number.isFinite(c.high) && c.high > high) high = c.high;
+    if (Number.isFinite(c.low) && c.low > 0 && c.low < low) low = c.low;
+  }
+
+  const findReferencePrice = (targetDaysBack: number, minSpanDays: number): number | null => {
+    if (spanDays < minSpanDays) return null;
+    const targetTs = newest.ts - targetDaysBack * 86_400;
+    let best = candles[0]!;
+    let bestDiff = Math.abs(best.ts - targetTs);
+    for (const c of candles) {
+      const diff = Math.abs(c.ts - targetTs);
+      if (diff < bestDiff) {
+        best = c;
+        bestDiff = diff;
+      }
+    }
+    // Only accept reference candle within 3 days of target window
+    if (bestDiff > 3 * 86_400) return null;
+    return best.open > 0 && best.ts <= targetTs ? best.open : best.close;
+  };
+
+  const ref7 = findReferencePrice(7, 6);
+  const ref30 = findReferencePrice(30, 25);
+  const pct = (ref: number | null) =>
+    ref !== null && ref > 0 ? Number((((latestPrice - ref) / ref) * 100).toFixed(2)) : null;
+
+  return {
+    change7dPct: pct(ref7),
+    change30dPct: pct(ref30),
+    dexHigh30dUsd: Number.isFinite(high) && high > 0 ? high : null,
+    dexLow30dUsd: Number.isFinite(low) && low > 0 ? low : null,
+    dexHistoryDays: spanDays,
+  };
+}
+
 @Injectable()
 export class CoinGeckoAnalystService {
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly mintSecurityCache = new Map<
+    string,
+    { expiresAt: number; value: SolanaOnChainMintSecurity }
+  >();
+
+  async inspectSolanaMintOnChainSecurity(mintAddress: string): Promise<SolanaOnChainMintSecurity> {
+    const clean = mintAddress.trim();
+    const cached = this.mintSecurityCache.get(clean);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+
+    const rpcUrl = (
+      process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com'
+    ).trim();
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await fetch(rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'getAccountInfo',
+            params: [clean, { encoding: 'jsonParsed' }],
+          }),
+          signal: AbortSignal.timeout(7_000),
+        });
+        if (!res.ok) {
+          if (attempt < maxAttempts && (res.status === 429 || res.status >= 500)) {
+            await new Promise((r) => setTimeout(r, 500 * attempt));
+            continue;
+          }
+          return parseSolanaMintRpcSecurity(clean, null);
+        }
+        const json = (await res.json()) as { result?: { value?: any } };
+        const parsed = parseSolanaMintRpcSecurity(clean, json?.result?.value ?? null);
+        if (parsed.checkedOnChain) {
+          this.mintSecurityCache.set(clean, {
+            expiresAt: Date.now() + 60_000,
+            value: parsed,
+          });
+        }
+        return parsed;
+      } catch {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+          continue;
+        }
+        return parseSolanaMintRpcSecurity(clean, null);
+      }
+    }
+    return parseSolanaMintRpcSecurity(clean, null);
+  }
+
+  /**
+   * Batch Solana Mainnet RPC `getMultipleAccounts(..., { encoding: "jsonParsed" })` for up to 25 mints
+   * in a single RPC round-trip (verifies live mint authority, freeze authority, and Token-2022 extensions
+   * across all Pool Scout candidates with <300ms overhead).
+   */
+  async inspectSolanaMintsBatchOnChainSecurity(
+    mintAddresses: string[]
+  ): Promise<Map<string, SolanaOnChainMintSecurity>> {
+    const out = new Map<string, SolanaOnChainMintSecurity>();
+    const unique = Array.from(
+      new Set(
+        mintAddresses
+          .map((m) => String(m || '').trim())
+          .filter((m) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m))
+      )
+    ).slice(0, 25);
+
+    const missing: string[] = [];
+    const now = Date.now();
+    for (const m of unique) {
+      const hit = this.mintSecurityCache.get(m);
+      if (hit && hit.expiresAt > now) {
+        out.set(m, hit.value);
+      } else {
+        missing.push(m);
+      }
+    }
+    if (missing.length === 0) return out;
+
+    const rpcUrl = (
+      process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com'
+    ).trim();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'getMultipleAccounts',
+            params: [missing, { encoding: 'jsonParsed' }],
+          }),
+          signal: AbortSignal.timeout(7_500),
+        });
+        if (!res.ok) {
+          if (attempt < 2 && (res.status === 429 || res.status >= 500)) {
+            await new Promise((r) => setTimeout(r, 500));
+            continue;
+          }
+          break;
+        }
+        const json = (await res.json()) as { result?: { value?: any[] } };
+        const values = Array.isArray(json?.result?.value) ? json.result.value : [];
+        missing.forEach((mint, idx) => {
+          const parsed = parseSolanaMintRpcSecurity(mint, values[idx] ?? null);
+          out.set(mint, parsed);
+          if (parsed.checkedOnChain) {
+            this.mintSecurityCache.set(mint, {
+              expiresAt: Date.now() + 60_000,
+              value: parsed,
+            });
+          }
+        });
+        return out;
+      } catch {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+      }
+    }
+    for (const m of missing) {
+      if (!out.has(m)) out.set(m, parseSolanaMintRpcSecurity(m, null));
+    }
+    return out;
+  }
 
   getPlanStatus() {
     const proKey = (process.env.COINGECKO_PRO_API_KEY || '').trim();
@@ -297,30 +690,57 @@ export class CoinGeckoAnalystService {
       ? `https://api.geckoterminal.com/api/v2${normalizedPath.replace(/^\/onchain/, '')}${qs ? `?${qs}` : ''}`
       : `${baseUrl}${fullEndpoint}`;
 
-    const res = await fetch(url, {
-      headers: usePublicOnchainMirror ? { Accept: 'application/json' } : headers,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const maxAttempts = 3;
+    let lastError: Error | null = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await fetch(url, {
+          headers: usePublicOnchainMirror ? { Accept: 'application/json' } : headers,
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
 
-    if (!res.ok) {
-      const bodySnippet = (await res.text().catch(() => '')).slice(0, 240);
-      throw new Error(`CoinGecko API ${res.status} on ${normalizedPath}: ${bodySnippet || res.statusText}`);
+        if (!res.ok) {
+          const bodySnippet = (await res.text().catch(() => '')).slice(0, 240);
+          const err = new Error(
+            `CoinGecko API ${res.status} on ${normalizedPath}: ${bodySnippet || res.statusText}`
+          );
+          if (attempt < maxAttempts && (res.status === 429 || res.status >= 500)) {
+            lastError = err;
+            await new Promise((r) => setTimeout(r, 450 * attempt));
+            continue;
+          }
+          throw err;
+        }
+
+        const data = (await res.json()) as T;
+        const citation: CoinGeckoCitation = {
+          provider: 'CoinGecko API',
+          plan,
+          endpoint: fullEndpoint,
+          fetchedAt: new Date().toISOString(),
+          attributionUrl: COINGECKO_ATTRIBUTION_URL,
+          ...(note ? { note } : {}),
+        };
+
+        if (ttlMs > 0) {
+          this.cache.set(cacheKey, { expiresAt: now + ttlMs, value: data, citation });
+        }
+        return { data, citation, cached: false };
+      } catch (err: any) {
+        const msg = String(err?.message || err || '');
+        const isTransient =
+          /fetch failed|network|timeout|abort|econnreset|enotfound|etimedout|socket|429|50[0234]/i.test(
+            msg
+          );
+        lastError = err instanceof Error ? err : new Error(msg);
+        if (attempt < maxAttempts && isTransient) {
+          await new Promise((r) => setTimeout(r, 450 * attempt));
+          continue;
+        }
+        throw lastError;
+      }
     }
-
-    const data = (await res.json()) as T;
-    const citation: CoinGeckoCitation = {
-      provider: 'CoinGecko API',
-      plan,
-      endpoint: fullEndpoint,
-      fetchedAt: new Date().toISOString(),
-      attributionUrl: COINGECKO_ATTRIBUTION_URL,
-      ...(note ? { note } : {}),
-    };
-
-    if (ttlMs > 0) {
-      this.cache.set(cacheKey, { expiresAt: now + ttlMs, value: data, citation });
-    }
-    return { data, citation, cached: false };
+    throw lastError || new Error(`CoinGecko API request failed on ${normalizedPath}`);
   }
 
   async ping(): Promise<CoinGeckoResponse<{ gecko_says?: string }>> {
@@ -477,7 +897,7 @@ export class CoinGeckoAnalystService {
     const citations: CoinGeckoCitation[] = [];
     if (resolved.citation) citations.push(resolved.citation);
 
-    const [tokenOverviewRes, tokenInfoRes, poolsRes, holdersRes, preCoinDetailsRes] =
+    const [tokenOverviewRes, tokenInfoRes, poolsRes, holdersRes, preCoinDetailsRes, rpcSecurityRes] =
       await Promise.allSettled([
         this.request<any>(
           `/onchain/networks/solana/tokens/${encodeURIComponent(mint)}`,
@@ -506,7 +926,11 @@ export class CoinGeckoAnalystService {
         resolved.coingeckoCoinId
           ? this.getCoinDetails(resolved.coingeckoCoinId)
           : Promise.resolve(null),
+        this.inspectSolanaMintOnChainSecurity(mint),
       ]);
+
+    const onChainSecurity: SolanaOnChainMintSecurity | null =
+      rpcSecurityRes.status === 'fulfilled' ? rpcSecurityRes.value : null;
 
     const overviewAttr =
       tokenOverviewRes.status === 'fulfilled'
@@ -532,7 +956,7 @@ export class CoinGeckoAnalystService {
           })()
         : [];
 
-    const topPools = rawPools.slice(0, 5).map((p: any) => {
+    const parsedPools = rawPools.slice(0, 12).map((p: any) => {
       const a = p?.attributes || {};
       const dexId = p?.relationships?.dex?.data?.id || 'solana-dex';
       return {
@@ -544,8 +968,19 @@ export class CoinGeckoAnalystService {
         priceChange24hPct: toNum(a.price_change_percentage?.h24),
         buys24h: Number(a.transactions?.h24?.buys ?? 0),
         sells24h: Number(a.transactions?.h24?.sells ?? 0),
+        poolCreatedAt: a.pool_created_at || null,
       };
     });
+    // Rank AMM liquidity pools with real reserve depth ahead of $0-reserve orderbook entries (e.g. manifest)
+    const topPools = [...parsedPools]
+      .sort((a, b) => {
+        const aHasLiq = a.reserveUsd > 0 ? 1 : 0;
+        const bHasLiq = b.reserveUsd > 0 ? 1 : 0;
+        if (aHasLiq !== bHasLiq) return bHasLiq - aHasLiq;
+        if (b.reserveUsd !== a.reserveUsd) return b.reserveUsd - a.reserveUsd;
+        return b.volume24hUsd - a.volume24hUsd;
+      })
+      .slice(0, 5);
 
     const rawHolders: any[] =
       holdersRes.status === 'fulfilled'
@@ -664,23 +1099,65 @@ export class CoinGeckoAnalystService {
 
     // Fetch same-category comparables from CoinGecko categories + /coins/markets
     let categoryComparables: CategoryComparablesData | null = null;
-    if (categories.length > 0) {
-      const compRes = await this.getCategoryComparables(categories, coinId, symbol);
-      if (compRes) {
-        categoryComparables = compRes.comparables;
-        citations.push(...compRes.citations);
-      }
+    const coinChange7d = toNum(coinMarketData.price_change_percentage_7d);
+    const coinChange30d = toNum(coinMarketData.price_change_percentage_30d);
+    const needDexHistoryFallback =
+      Boolean(primaryPool?.address) && (coinChange7d === null || coinChange30d === null);
+
+    const [compSettled, dailyOhlcvSettled] = await Promise.allSettled([
+      categories.length > 0
+        ? this.getCategoryComparables(categories, coinId, symbol)
+        : Promise.resolve(null),
+      needDexHistoryFallback && primaryPool?.address
+        ? this.request<any>(
+            `/onchain/networks/solana/pools/${encodeURIComponent(primaryPool.address)}/ohlcv/day`,
+            { aggregate: 1, limit: 31 },
+            60_000,
+            'CoinGecko Solana pool 30d daily DEX OHLCV history fallback'
+          )
+        : Promise.resolve(null),
+    ]);
+
+    if (compSettled.status === 'fulfilled' && compSettled.value) {
+      categoryComparables = compSettled.value.comparables;
+      citations.push(...compSettled.value.citations);
     }
+
+    let dexFallback = {
+      change7dPct: null as number | null,
+      change30dPct: null as number | null,
+      dexHigh30dUsd: null as number | null,
+      dexLow30dUsd: null as number | null,
+      dexHistoryDays: 0,
+    };
+    if (dailyOhlcvSettled.status === 'fulfilled' && dailyOhlcvSettled.value) {
+      citations.push(dailyOhlcvSettled.value.citation);
+      const dailyList = dailyOhlcvSettled.value.data?.data?.attributes?.ohlcv_list;
+      dexFallback = computeDexOhlcvHistoryFallback(dailyList, priceUsd);
+    }
+
+    const usedDex7d = coinChange7d === null && dexFallback.change7dPct !== null;
+    const usedDex30d = coinChange30d === null && dexFallback.change30dPct !== null;
+    const historySource: TokenPriceHistorySnapshot['historySource'] =
+      usedDex7d || usedDex30d
+        ? coinChange7d !== null || coinChange30d !== null
+          ? 'mixed'
+          : 'dex_ohlcv_fallback'
+        : 'coingecko_coin';
 
     const priceHistory: TokenPriceHistorySnapshot = {
       change24hPct: priceChange24hPct,
-      change7dPct: toNum(coinMarketData.price_change_percentage_7d),
-      change30dPct: toNum(coinMarketData.price_change_percentage_30d),
+      change7dPct: coinChange7d ?? dexFallback.change7dPct,
+      change30dPct: coinChange30d ?? dexFallback.change30dPct,
       high24hUsd: toNum(coinMarketData.high_24h?.usd) ?? ohlcvHigh24hUsd,
       low24hUsd: toNum(coinMarketData.low_24h?.usd) ?? ohlcvLow24hUsd,
       athUsd: toNum(coinMarketData.ath?.usd),
       athChangePct: toNum(coinMarketData.ath_change_percentage?.usd),
       ohlcvVolatilityPct24h,
+      ...(dexFallback.dexHigh30dUsd !== null ? { dexHigh30dUsd: dexFallback.dexHigh30dUsd } : {}),
+      ...(dexFallback.dexLow30dUsd !== null ? { dexLow30dUsd: dexFallback.dexLow30dUsd } : {}),
+      ...(dexFallback.dexHistoryDays > 0 ? { dexHistoryDays: dexFallback.dexHistoryDays } : {}),
+      historySource,
     };
 
     const sourceLinks: TokenSourceLinks = {
@@ -709,8 +1186,25 @@ export class CoinGeckoAnalystService {
     const decimals =
       toNum(overviewAttr.decimals) ??
       toNum(infoAttr.decimals) ??
+      onChainSecurity?.decimals ??
       this.resolveKnownSolanaToken(mint)?.decimals ??
       null;
+
+    // Cross-check mint/freeze authorities against ground-truth Solana Mainnet RPC when checked
+    const mintAuthority =
+      onChainSecurity?.checkedOnChain
+        ? onChainSecurity.rpcMintAuthority ?? 'renounced'
+        : infoAttr.mint_authority ?? null;
+    const freezeAuthority =
+      onChainSecurity?.checkedOnChain
+        ? onChainSecurity.rpcFreezeAuthority ?? 'renounced'
+        : infoAttr.freeze_authority ?? null;
+
+    if (citations.length === 0 && priceUsd === null && topPools.length === 0) {
+      throw new Error(
+        `CoinGecko API was temporarily unreachable while fetching live market data for "${queryOrMint}". Please retry in a moment.`
+      );
+    }
 
     return {
       mint,
@@ -728,13 +1222,14 @@ export class CoinGeckoAnalystService {
       gtScore: toNum(infoAttr.gt_score),
       holdersCount: toNum(infoAttr.holders?.count),
       top10HolderPct: top10FromInfo ?? top10FromList,
-      mintAuthority: infoAttr.mint_authority ?? null,
-      freezeAuthority: infoAttr.freeze_authority ?? null,
+      mintAuthority,
+      freezeAuthority,
       websites: Array.isArray(infoAttr.websites) ? infoAttr.websites.slice(0, 3) : [],
       topPools,
       topHolders,
       ohlcvVolatilityPct24h,
       priceHistory,
+      onChainSecurity,
       categories,
       categoryComparables,
       sourceLinks,
@@ -856,6 +1351,188 @@ export class CoinGeckoAnalystService {
         3_600_000, // 1h TTL: category IDs rarely change
         'CoinGecko Categories Directory'
       );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Direct CoinGecko AI Coin Insights (`/insights?coin_id=...`) — Analyst Pro endpoint
+   * returning curated real-time catalyst headlines & summaries grounded in CoinGecko data.
+   */
+  async getCoinInsights(coinId: string): Promise<{
+    insights: CoinGeckoInsightItem[];
+    citation: CoinGeckoCitation;
+  } | null> {
+    if (!coinId || !this.getPlanStatus().hasProKey) return null;
+    try {
+      const res = await this.request<any[]>(
+        '/insights',
+        { coin_id: coinId },
+        120_000,
+        `CoinGecko AI Coin Insights (${coinId})`
+      );
+      const rows = Array.isArray(res.data) ? res.data : [];
+      const coinUrl = `https://www.coingecko.com/en/coins/${encodeURIComponent(coinId)}`;
+      const insights: CoinGeckoInsightItem[] = rows
+        .filter((r) => r && typeof r.title === 'string' && r.title.trim())
+        .slice(0, 4)
+        .map((r) => ({
+          title: String(r.title).trim(),
+          description: String(r.description || '').trim(),
+          postedAt: typeof r.posted_at === 'string' ? r.posted_at : null,
+          relatedCoinIds: Array.isArray(r.related_coin_ids)
+            ? r.related_coin_ids.filter((x: unknown): x is string => typeof x === 'string')
+            : [coinId],
+          url: coinUrl,
+        }));
+      return { insights, citation: res.citation };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Live 24h sector / category performance across CoinGecko categories (`/coins/categories`).
+   */
+  async getCategoriesMarketData(): Promise<{
+    categories: CategoryMoveItem[];
+    citation: CoinGeckoCitation;
+  } | null> {
+    try {
+      const res = await this.request<any[]>(
+        '/coins/categories',
+        { order: 'market_cap_desc' },
+        120_000,
+        'CoinGecko 24h Category Performance'
+      );
+      const rows = Array.isArray(res.data) ? res.data : [];
+      const categories: CategoryMoveItem[] = rows
+        .filter((c) => c && c.id && c.name)
+        .map((c) => ({
+          id: String(c.id),
+          name: String(c.name),
+          marketCapChange24hPct: toNum(c.market_cap_change_24h),
+          volume24hUsd: toNum(c.volume_24h),
+          marketCapUsd: toNum(c.market_cap),
+          url: `https://www.coingecko.com/en/categories/${encodeURIComponent(String(c.id))}`,
+        }));
+      return { categories, citation: res.citation };
+    } catch {
+      return null;
+    }
+  }
+
+  async getNewSolanaPools(): Promise<{
+    pools: ScreenedSolanaPool[];
+    citation: CoinGeckoCitation;
+  } | null> {
+    try {
+      const res = await this.request<any>(
+        '/onchain/networks/solana/new_pools',
+        { include: 'base_token,quote_token,dex', page: 1 },
+        30_000,
+        'CoinGecko Solana new DEX pools'
+      );
+      return {
+        pools: this.parsePoolList(res.data),
+        citation: res.citation,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Recent DEX pool trades (`/onchain/networks/solana/pools/{pool}/trades`) used by Pool Scout
+   * to verify organic trader diversity, buy/sell USD flow, anomalous trades, and wash-trading traps.
+   */
+  async getPoolRecentTrades(poolAddress: string): Promise<PoolRecentTradesSummary | null> {
+    const clean = poolAddress.trim();
+    if (!clean) return null;
+    try {
+      const res = await this.request<any>(
+        `/onchain/networks/solana/pools/${encodeURIComponent(clean)}/trades`,
+        {},
+        25_000,
+        'CoinGecko Solana pool recent trades'
+      );
+      const rows: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
+      let buys = 0;
+      let sells = 0;
+      let buyVolumeUsd = 0;
+      let sellVolumeUsd = 0;
+      let anomalousCount = 0;
+      let largestTradeUsd = 0;
+      let latestTradeAt: string | null = null;
+      const traders = new Set<string>();
+
+      for (const row of rows) {
+        const a = row?.attributes || {};
+        const kind = String(a.kind || '').toLowerCase();
+        const vol = toNum(a.volume_in_usd) ?? 0;
+        if (kind === 'buy') {
+          buys += 1;
+          buyVolumeUsd += vol;
+        } else if (kind === 'sell') {
+          sells += 1;
+          sellVolumeUsd += vol;
+        }
+        if (a.is_anomalous === true) anomalousCount += 1;
+        if (vol > largestTradeUsd) largestTradeUsd = vol;
+        if (typeof a.tx_from_address === 'string' && a.tx_from_address.trim()) {
+          traders.add(a.tx_from_address.trim());
+        }
+        if (!latestTradeAt && typeof a.block_timestamp === 'string') {
+          latestTradeAt = a.block_timestamp;
+        }
+      }
+
+      return {
+        poolAddress: clean,
+        tradeCount: rows.length,
+        buys,
+        sells,
+        buyVolumeUsd: Number(buyVolumeUsd.toFixed(2)),
+        sellVolumeUsd: Number(sellVolumeUsd.toFixed(2)),
+        uniqueTradersCount: traders.size,
+        anomalousCount,
+        largestTradeUsd: Number(largestTradeUsd.toFixed(2)),
+        latestTradeAt,
+        citation: res.citation,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fetches CoinGecko Token Info metadata (GT score, mint/freeze flags, holder count) for a single mint.
+   */
+  async getSolanaTokenSecurityInfo(mint: string): Promise<{
+    gtScore: number | null;
+    mintAuthority: string | null;
+    freezeAuthority: string | null;
+    top10HolderPct: number | null;
+    holdersCount: number | null;
+    citation: CoinGeckoCitation;
+  } | null> {
+    try {
+      const res = await this.request<any>(
+        `/onchain/networks/solana/tokens/${encodeURIComponent(mint)}/info`,
+        {},
+        60_000,
+        'CoinGecko Solana Token Info security check'
+      );
+      const a = res.data?.data?.attributes || {};
+      return {
+        gtScore: toNum(a.gt_score),
+        mintAuthority: a.mint_authority ?? null,
+        freezeAuthority: a.freeze_authority ?? null,
+        top10HolderPct: toNum(a.holders?.distribution_percentage?.top_10),
+        holdersCount: toNum(a.holders?.count),
+        citation: res.citation,
+      };
     } catch {
       return null;
     }

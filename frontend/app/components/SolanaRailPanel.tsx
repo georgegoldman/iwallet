@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import BudgetCalibrationFader from './BudgetCalibrationFader';
+import { ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
+import SolanaPriceGuardCard from './SolanaPriceGuardCard';
 import {
   getOrCreateDeviceSolanaOwner,
   getOrCreateLocalSolanaZkIdentity,
@@ -51,6 +53,9 @@ interface VaultData {
     explorerVaultUrl: string;
     explorerTreasuryUrl: string;
   } | null;
+  rpcDegraded?: boolean;
+  stale?: boolean;
+  rpcWarning?: string;
 }
 
 export interface SolanaRailPanelProps {
@@ -184,11 +189,26 @@ export default function SolanaRailPanel({
       const vaultRes = await fetch(`${BACKEND_URL}/api/solana/vault/${encodeURIComponent(owner)}`);
       if (vaultRes.ok) {
         const json = (await vaultRes.json()) as VaultData;
-        setVaultData(json);
+        setVaultData((prev) => {
+          // Preserve an already-loaded on-chain vault if a refresh hits a transient RPC outage without a cached snapshot
+          if (json.rpcDegraded && !json.vault && prev?.vault) {
+            return { ...prev, rpcDegraded: true, stale: true, rpcWarning: json.rpcWarning };
+          }
+          return json;
+        });
         if (json.vault) {
           setEditMaxTx(String(json.vault.maxTxSol));
           setEditDailyCap(String(json.vault.dailyCapSol));
         }
+        if (json.rpcDegraded && json.rpcWarning) {
+          setErrorMsg(json.rpcWarning);
+        } else {
+          setErrorMsg((prev) =>
+            prev.includes('Solana RPC is temporarily unreachable') ? '' : prev
+          );
+        }
+      } else {
+        setErrorMsg('Solana RPC is temporarily unreachable. Please retry in a moment.');
       }
     } catch (e: any) {
       setErrorMsg(e?.message || 'Failed to fetch Solana ZK Vault');
@@ -480,7 +500,22 @@ export default function SolanaRailPanel({
 
   const renderVaultBody = () => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {!vaultData?.exists ? (
+      {balanceLoading && !vaultData ? (
+        <div
+          style={{
+            padding: 14,
+            borderRadius: 14,
+            background: pal.subBg,
+            border: `1px solid ${pal.subtleBorder}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <ShimmerStatGrid cols={2} dark={isDark} isMobile={isMobile} />
+          <ShimmerListRows count={2} dark={isDark} compact label="Loading Solana vault balance" />
+        </div>
+      ) : !vaultData?.exists ? (
         <div
           style={{
             padding: 14,
@@ -1008,6 +1043,13 @@ export default function SolanaRailPanel({
         )}
 
         {renderVaultBody()}
+
+        {/* Pre-Execution CoinGecko Price Guard (Editable 1.5% Default Spread + Guarded Jupiter Swap) */}
+        <SolanaPriceGuardCard
+          userPublicKey={deviceOwner?.ownerAddress || null}
+          onAskCopilot={onAskCopilot}
+          isMobile={isMobile}
+        />
       </div>
     );
   }
@@ -1105,72 +1147,12 @@ export default function SolanaRailPanel({
       )}
 
       {subTab === 'guard' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 72px', gap: 6 }}>
-            <input value={guardIn} onChange={(e) => setGuardIn(e.target.value)} placeholder="SOL" style={inputStyle} />
-            <input value={guardOut} onChange={(e) => setGuardOut(e.target.value)} placeholder="JUP" style={inputStyle} />
-            <input value={guardAmt} onChange={(e) => setGuardAmt(e.target.value)} placeholder="1" style={inputStyle} />
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#cbd5e1' }}>
-            <input
-              type="checkbox"
-              checked={simulateBadQuote}
-              onChange={(e) => setSimulateBadQuote(e.target.checked)}
-            />
-            Simulate -8% bad quote (deterministic BLOCK demo)
-          </label>
-          <button
-            type="button"
-            disabled={guardLoading}
-            onClick={handleRunGuard}
-            style={{
-              background: '#fb3401',
-              border: 'none',
-              color: '#fff',
-              borderRadius: 9,
-              padding: '8px 12px',
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            {guardLoading ? 'Checking Jupiter vs CoinGecko...' : 'Run CoinGecko Price-Sanity Check'}
-          </button>
-
-          {guardResult && (
-            <div style={{ padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', fontSize: 11.5 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <strong>
-                  {guardResult.amountInHuman} {guardResult.inputSymbol} -&gt; {guardResult.outputSymbol}
-                </strong>
-                <span
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: 999,
-                    fontWeight: 700,
-                    fontSize: 11,
-                    background: verdictStyle(guardResult.verdict).bg,
-                    color: verdictStyle(guardResult.verdict).fg,
-                    border: `1px solid ${verdictStyle(guardResult.verdict).border}`,
-                  }}
-                >
-                  {guardResult.verdict}
-                </span>
-              </div>
-              <div>CoinGecko benchmark: {guardResult.expectedOutputAtCoingecko ?? 'N/A'} {guardResult.outputSymbol}</div>
-              <div>Quote ({guardResult.quoteSource}): {guardResult.quotedOutputAmount ?? 'N/A'} {guardResult.outputSymbol}</div>
-              <div>Deviation: {guardResult.deviationBps ?? 'N/A'} bps (limit {guardResult.maxAllowedDeviationBps} bps)</div>
-              {guardResult.blockedReasons?.map((r: string, i: number) => (
-                <div key={i} style={{ marginTop: 6, color: '#fca5a5' }}>
-                  BLOCKED: {r}
-                </div>
-              ))}
-              <div style={{ marginTop: 6, fontSize: 10.5, color: '#34d399' }}>
-                {guardResult.attribution}
-              </div>
-            </div>
-          )}
-        </div>
+        <SolanaPriceGuardCard
+          userPublicKey={deviceOwner?.ownerAddress || null}
+          onAskCopilot={onAskCopilot}
+          isMobile={isMobile}
+          compact
+        />
       )}
 
       {subTab === 'dd' && (
@@ -1201,6 +1183,9 @@ export default function SolanaRailPanel({
               {ddLoading ? 'Auditing...' : 'Audit'}
             </button>
           </div>
+          {ddLoading && !ddResult && (
+            <ShimmerListRows count={3} dark compact label="Auditing Solana token" />
+          )}
           {ddResult && (
             <div style={{ padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', fontSize: 11.5 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
@@ -1270,6 +1255,9 @@ export default function SolanaRailPanel({
           >
             {scoutLoading ? 'Scanning Solana Megafilter...' : 'Scan Solana Pools (CoinGecko Megafilter)'}
           </button>
+          {scoutLoading && !scoutResult && (
+            <ShimmerListRows count={4} dark compact label="Scanning Solana pools" />
+          )}
           {scoutResult && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11.5 }}>
               <div style={{ color: '#cbd5e1' }}>

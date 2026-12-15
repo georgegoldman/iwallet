@@ -154,6 +154,15 @@ function formatCapabilityNarration(specialist?: AgentId, capability?: string): s
   if (cap === 'render_chart' || cap === 'render_onchain_line_chart') {
     return "I'm building your interactive Sui chart now.";
   }
+  if (cap === 'render_data_visualization') {
+    return "I'm building your interactive Apache ECharts visualization now.";
+  }
+  if (cap === 'solana_execute_atomic_ptb') {
+    return "I'm composing, simulating, and optimizing your atomic multi-step Solana PTB now.";
+  }
+  if (cap === 'coingecko_mcp_execute' || cap === 'coingecko_mcp_search_docs') {
+    return "I'm querying live cross-chain crypto market data via CoinGecko MCP now.";
+  }
   if (cap === 'analyze_market' || cap === 'analyze_sui_market' || cap === 'monitor_market' || cap === 'monitor_sui_market' || cap === 'inspect_trades' || cap === 'inspect_sui_trades') {
     return "I'm analyzing live on-chain Sui market data.";
   }
@@ -386,6 +395,33 @@ export function formatToolProgressLabel(
       return "I'm scanning live Sui liquidity and building your outlook.";
     case 'render_onchain_line_chart':
       return "I'm building your interactive on-chain Sui chart now.";
+    case 'render_data_visualization': {
+      const ct =
+        typeof args?.chartType === 'string' && args.chartType !== 'auto'
+          ? args.chartType.replace(/_/g, ' ')
+          : '';
+      return ct
+        ? `I'm building your interactive ${ct} visualization now.`
+        : "I'm building your interactive data visualization now.";
+    }
+    case 'coingecko_mcp_execute':
+      return "I'm querying live cross-chain crypto market data via CoinGecko MCP now.";
+    case 'coingecko_mcp_search_docs':
+      return "I'm checking CoinGecko MCP documentation now.";
+    case 'sui_token_due_diligence':
+      return "I'm running a Sui Move contract & CoinGecko due-diligence audit now.";
+    case 'sui_price_guard':
+      return "I'm verifying your Sui swap quote against CoinGecko fair value now.";
+    case 'sui_why_moved':
+      return "I'm checking why that Sui token moved over the last 24 hours.";
+    case 'sui_pool_scout':
+      return "I'm screening live Sui DEX pools against liquidity and wash-trade rules.";
+    case 'sui_manage_alerts':
+      return "I'm updating your Sui background watchers and watchlist now.";
+    case 'sui_treasury_audit':
+      return "I'm auditing that Sui treasury's balances, buffer, and concentration now.";
+    case 'sui_multisig_treasury':
+      return "I'm reviewing your Sui MultiSig treasury policy and TWAP rebalance plan.";
     case 'monitor_sui_nfts':
     case 'analyze_sui_nft':
     case 'inspect_sui_nft_trades':

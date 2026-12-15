@@ -2,6 +2,7 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import VoiceBarcodeWave from './VoiceBarcodeWave';
+import { ShimmerListRows } from './ShimmerSkeleton';
 import {
   filterHistoryRows,
   type HistoryFilterTab,
@@ -525,15 +526,11 @@ export default function HistoryRowsPanel({
             flex: 1,
             display: 'flex',
             flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
             gap: 10,
-            color: 'rgba(255, 247, 237, 0.68)',
-            fontSize: 12.5,
-            padding: '28px 12px',
+            padding: '10px 4px',
           }}
         >
-          <span>Loading on-chain history rows from Sui Testnet…</span>
+          <ShimmerListRows count={5} dark label="Loading on-chain history rows" />
         </div>
       ) : selectedRow ? (
         /* =========================================================

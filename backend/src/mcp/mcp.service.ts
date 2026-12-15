@@ -26,6 +26,7 @@ import {
   shutdownAllSessionSubprocesses,
   touchWarmSessionIdleTimer,
 } from './worker/session-runner.js';
+import { coinGeckoMcpClientSingleton } from '../coingecko-mcp/coingecko-mcp.client.js';
 
 export interface McpToolExecutionOutput<T = any> {
   parsed: T;
@@ -123,6 +124,7 @@ export class McpService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy() {
     await shutdownAllSessionSubprocesses();
+    await coinGeckoMcpClientSingleton.close().catch(() => {});
     await Promise.allSettled(
       Array.from(this.mounted.values()).flatMap((m) => [
         m.client.close(),

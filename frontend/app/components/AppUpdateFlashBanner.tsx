@@ -7,6 +7,8 @@ import { useStudioTheme } from '../providers';
 
 interface AppUpdateFlashBannerProps {
   onBeforeRefresh?: () => void;
+  hasOngoingActivity?: boolean;
+  ongoingActivityLabel?: string;
   isMobile?: boolean;
 }
 
@@ -29,7 +31,7 @@ interface VersionSnapshot {
   highlights: string[];
 }
 
-interface PendingUpdateBannerModel {
+interface PendingUpdateModalModel {
   signature: string;
   fromVersion: string | null;
   toVersion: string;
@@ -140,6 +142,8 @@ async function fetchCurrentVersionSnapshot(): Promise<VersionSnapshot> {
 
 export default function AppUpdateFlashBanner({
   onBeforeRefresh,
+  hasOngoingActivity = false,
+  ongoingActivityLabel,
   isMobile = false,
 }: AppUpdateFlashBannerProps) {
   const { theme } = useStudioTheme();
@@ -153,9 +157,11 @@ export default function AppUpdateFlashBanner({
     releaseTitle: null,
     highlights: [],
   });
-  const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateBannerModel | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateModalModel | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [queuedUntilIdle, setQueuedUntilIdle] = useState(false);
 
   const isSignatureDismissed = useCallback((sig: string): boolean => {
     if (typeof window === 'undefined') return false;
@@ -221,13 +227,13 @@ export default function AppUpdateFlashBanner({
       for (const toolName of addedTools.slice(0, 3)) {
         const summary = latest.toolDigests[toolName]?.summary;
         const label = formatModuleIdentifierWords(toolName);
-        deltaNotes.push(summary ? `New tool — ${label}: ${summary}` : `New tool added: ${label}`);
+        deltaNotes.push(summary ? `New capability (${label}): ${summary}` : `New capability added: ${label}`);
       }
       for (const toolName of updatedTools.slice(0, 3)) {
         const summary = latest.toolDigests[toolName]?.summary;
         const label = formatModuleIdentifierWords(toolName);
         deltaNotes.push(
-          summary ? `Updated tool — ${label}: ${summary}` : `Updated tool schema: ${label}`
+          summary ? `Updated (${label}): ${summary}` : `Updated capability: ${label}`
         );
       }
 
@@ -249,18 +255,23 @@ export default function AppUpdateFlashBanner({
       } else if (latest.changedModules.length > 0) {
         headline = `Updated ${latest.changedModules.slice(0, 3).join(', ')}`;
       } else {
-        headline = 'New application build ready';
+        headline = 'A newer version of iWallet is ready';
       }
 
       const toVersion = latest.version || base.version || 'latest';
 
-      setPendingUpdate({
-        signature: nextSig,
-        fromVersion: base.version && base.version !== toVersion ? base.version : null,
-        toVersion,
-        shortBuildTag: formatShortBuildTag(latest.uiBuildId),
-        headline,
-        highlights: combinedHighlights,
+      setPendingUpdate((prev) => {
+        if (!prev && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+          previousFocusRef.current = document.activeElement;
+        }
+        return {
+          signature: nextSig,
+          fromVersion: base.version && base.version !== toVersion ? base.version : null,
+          toVersion,
+          shortBuildTag: formatShortBuildTag(latest.uiBuildId),
+          headline,
+          highlights: combinedHighlights,
+        };
       });
     }
   }, [isSignatureDismissed]);
@@ -295,16 +306,21 @@ export default function AppUpdateFlashBanner({
           event.preventDefault();
         }
         void checkForUpdate();
-        setPendingUpdate((prev) =>
-          prev || {
-            signature: `chunk-update-${Date.now()}`,
-            fromVersion: baselineRef.current.version,
-            toVersion: baselineRef.current.version || 'latest',
-            shortBuildTag: null,
-            headline: 'New application bundle deployed',
-            highlights: ['A newer frontend bundle is live — refresh to load the latest modules'],
+        setPendingUpdate((prev) => {
+          if (!prev && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+            previousFocusRef.current = document.activeElement;
           }
-        );
+          return (
+            prev || {
+              signature: `chunk-update-${Date.now()}`,
+              fromVersion: baselineRef.current.version,
+              toVersion: baselineRef.current.version || 'latest',
+              shortBuildTag: null,
+              headline: 'New application update ready',
+              highlights: ['Update when ready to load the latest improvements safely.'],
+            }
+          );
+        });
       }
     };
 
@@ -324,6 +340,64 @@ export default function AppUpdateFlashBanner({
     };
   }, [checkForUpdate]);
 
+  const executeSafeReload = useCallback(() => {
+    setRefreshing(true);
+    try {
+      onBeforeRefresh?.();
+    } catch {
+      // ignore
+    }
+    window.location.reload();
+  }, [onBeforeRefresh]);
+
+  // If the user clicked Update while a task/voice turn was ongoing, apply automatically
+  // the moment the active work finishes so nothing is ever cancelled mid-flight.
+  useEffect(() => {
+    if (!queuedUntilIdle || hasOngoingActivity || refreshing) return;
+    const timer = window.setTimeout(() => {
+      executeSafeReload();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [queuedUntilIdle, hasOngoingActivity, refreshing, executeSafeReload]);
+
+  const handleCancel = useCallback(() => {
+    if (queuedUntilIdle) {
+      setQueuedUntilIdle(false);
+    }
+    if (pendingUpdate) {
+      try {
+        window.sessionStorage.setItem(DISMISSED_SIGNATURE_KEY, pendingUpdate.signature);
+      } catch {
+        // ignore
+      }
+    }
+    setDetailsOpen(false);
+    setPendingUpdate(null);
+    const prevEl = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (prevEl && typeof prevEl.focus === 'function' && document.contains(prevEl)) {
+      window.requestAnimationFrame(() => {
+        try {
+          prevEl.focus({ preventScroll: true });
+        } catch {
+          // ignore
+        }
+      });
+    }
+  }, [pendingUpdate, queuedUntilIdle]);
+
+  useEffect(() => {
+    if (!pendingUpdate) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !refreshing) {
+        e.preventDefault();
+        handleCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingUpdate, refreshing, handleCancel]);
+
   if (!pendingUpdate) return null;
 
   const hasSemver = /^\d/.test(pendingUpdate.toVersion);
@@ -334,360 +408,310 @@ export default function AppUpdateFlashBanner({
       ? `${formattedToVersion} · #${pendingUpdate.shortBuildTag}`
       : formattedToVersion;
 
-  const handleRefreshNow = () => {
-    setRefreshing(true);
+  const handleUpdateClick = () => {
+    // Always snapshot everything immediately (including exact chat box text)
     try {
       onBeforeRefresh?.();
     } catch {
       // ignore
     }
-    window.location.reload();
+    if (hasOngoingActivity) {
+      setQueuedUntilIdle(true);
+      return;
+    }
+    executeSafeReload();
   };
 
-  const handleDismiss = () => {
-    try {
-      window.sessionStorage.setItem(DISMISSED_SIGNATURE_KEY, pendingUpdate.signature);
-    } catch {
-      // ignore
-    }
-    setDetailsOpen(false);
-    setPendingUpdate(null);
-  };
+  const cardBg = theme.isDark ? '#14151b' : '#ffffff';
+  const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 17, 23, 0.12)';
+  const ceramicBg = theme.isDark ? '#1a1c24' : '#f7f6f2';
+  const ceramicBorder = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : '#e6e4dc';
 
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="iwallet-update-modal-title"
+      aria-describedby="iwallet-update-modal-desc"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !refreshing) {
+          handleCancel();
+        }
+      }}
       style={{
-        width: '100%',
-        zIndex: 92,
-        padding: isMobile ? '8px 12px 4px' : '10px 24px 0',
-        boxSizing: 'border-box',
+        position: 'fixed',
+        inset: 0,
+        zIndex: 130,
+        background: theme.isDark ? 'rgba(6, 7, 10, 0.58)' : 'rgba(15, 17, 23, 0.34)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
         display: 'flex',
+        alignItems: 'center',
         justifyContent: 'center',
-        flexShrink: 0,
+        padding: isMobile ? 16 : 24,
       }}
     >
       <div
         style={{
           width: '100%',
-          maxWidth: 960,
-          background: theme.isDark ? '#141418' : '#ffffff',
-          border: `1px solid ${theme.isDark ? '#2a2a33' : '#e5e7eb'}`,
-          borderRadius: isMobile ? 14 : 12,
-          padding: isMobile ? '11px 12px' : '10px 14px',
+          maxWidth: 448,
+          background: cardBg,
+          border: `1px solid ${cardBorder}`,
+          borderRadius: 22,
+          padding: isMobile ? '18px 18px 16px' : '22px 24px 20px',
           boxShadow: theme.isDark
-            ? '0 8px 24px rgba(0, 0, 0, 0.42)'
-            : '0 4px 16px rgba(15, 23, 42, 0.06)',
+            ? '0 28px 72px rgba(0, 0, 0, 0.65)'
+            : '0 28px 72px rgba(15, 17, 23, 0.18), 0 6px 18px rgba(15, 17, 23, 0.06)',
           display: 'flex',
           flexDirection: 'column',
-          gap: detailsOpen ? 10 : 0,
+          gap: 14,
         }}
       >
-        {isMobile ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9, minWidth: 0 }}>
-            {/* Top row: compact version badge + quiet dismiss X */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                minWidth: 0,
-              }}
-            >
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '3px 9px',
-                  borderRadius: 999,
-                  background: theme.accentSoftBg,
-                  border: `1px solid ${theme.accentBorder}`,
-                  color: theme.accent,
-                  fontSize: 11,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  fontWeight: 650,
-                  letterSpacing: '0.01em',
-                  whiteSpace: 'nowrap',
-                  maxWidth: 'calc(100% - 36px)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                <span
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: '#fb3401',
-                    flexShrink: 0,
-                  }}
-                />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  Update · {versionBadgeLabel}
-                </span>
-              </span>
-
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={handleDismiss}
-                aria-label="Dismiss update notification"
-                title="Dismiss for this build"
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 8,
-                  border: 'none',
-                  background: 'transparent',
-                  color: theme.textMuted,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Middle row: full-width readable summary */}
-            <div
-              style={{
-                width: '100%',
-                minWidth: 0,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 2,
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 550,
-                  color: theme.textPrimary,
-                  lineHeight: 1.4,
-                  display: '-webkit-box',
-                  WebkitLineClamp: 2,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
-                }}
-              >
-                {pendingUpdate.headline}
-              </div>
-              <div style={{ fontSize: 11.5, color: theme.textMuted, lineHeight: 1.35 }}>
-                Your chats, drafts &amp; settings stay saved.
-              </div>
-            </div>
-
-            {/* Bottom row: full-width balanced touch buttons */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={handleRefreshNow}
-                style={{
-                  flex: 1,
-                  minHeight: 36,
-                  background: '#d42b00',
-                  border: 'none',
-                  color: '#ffffff',
-                  borderRadius: 10,
-                  padding: '7px 12px',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  cursor: refreshing ? 'wait' : 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {refreshing ? 'Updating…' : `Refresh (${formattedToVersion})`}
-              </button>
-              {pendingUpdate.highlights.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setDetailsOpen((prev) => !prev)}
-                  style={{
-                    minHeight: 36,
-                    background: theme.isDark ? '#1c1c23' : '#f3f4f6',
-                    border: `1px solid ${theme.isDark ? '#2c2c35' : '#e5e7eb'}`,
-                    color: theme.textPrimary,
-                    borderRadius: 10,
-                    padding: '7px 12px',
-                    fontSize: 12,
-                    fontWeight: 550,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  {detailsOpen ? 'Hide notes' : "What's new"}
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div
+        {/* Top Row: Update Pill + Close */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <span
             style={{
-              display: 'flex',
+              display: 'inline-flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              flexWrap: 'wrap',
+              gap: 6,
+              padding: '4px 10px',
+              borderRadius: 999,
+              background: theme.isDark ? 'rgba(251, 52, 1, 0.15)' : '#ffefe9',
+              border: `1px solid ${theme.isDark ? 'rgba(251, 52, 1, 0.38)' : 'rgba(251, 52, 1, 0.30)'}`,
+              color: theme.isDark ? '#ff8d69' : '#d42b00',
+              fontSize: 10.5,
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontWeight: 700,
+              letterSpacing: '0.04em',
             }}
           >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: '#fb3401',
+              }}
+            />
+            UPDATE READY · {versionBadgeLabel}
+          </span>
+
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={handleCancel}
+            aria-label="Cancel update"
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 9,
+              border: 'none',
+              background: 'transparent',
+              color: theme.textMuted,
+              cursor: refreshing ? 'default' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Title & Safe-Preservation Guarantee */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <h2
+            id="iwallet-update-modal-title"
+            style={{
+              margin: 0,
+              fontSize: 18,
+              fontWeight: 800,
+              letterSpacing: '-0.025em',
+              color: theme.textPrimary,
+              lineHeight: 1.25,
+            }}
+          >
+            Update iWallet?
+          </h2>
+          <p
+            id="iwallet-update-modal-desc"
+            style={{
+              margin: 0,
+              fontSize: 13.5,
+              color: theme.textSecondary,
+              lineHeight: 1.5,
+            }}
+          >
+            {pendingUpdate.headline}.
+          </p>
+        </div>
+
+        {/* Preservation Assurance Card */}
+        <div
+          style={{
+            padding: '11px 13px',
+            borderRadius: 14,
+            background: ceramicBg,
+            border: `1px solid ${ceramicBorder}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+            fontSize: 12,
+            color: theme.textSecondary,
+            lineHeight: 1.45,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650, color: theme.textPrimary }}>
+            <span style={{ color: theme.isDark ? '#34d399' : '#059669', fontWeight: 800 }}>✓</span>
+            <span>Nothing will be cancelled or lost</span>
+          </div>
+          <div>
+            Your conversation, any text typed in the chat box, ongoing tasks, and settings are all preserved.
+          </div>
+          {(hasOngoingActivity || queuedUntilIdle) && (
             <div
               style={{
+                marginTop: 4,
+                paddingTop: 7,
+                borderTop: `1px solid ${ceramicBorder}`,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 10,
-                minWidth: 260,
-                flex: '1 1 320px',
+                gap: 7,
+                color: theme.isDark ? '#ff9b7d' : '#d42b00',
+                fontWeight: 600,
+                fontSize: 11.5,
               }}
             >
               <span
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '3px 9px',
-                  borderRadius: 999,
-                  background: theme.accentSoftBg,
-                  border: `1px solid ${theme.accentBorder}`,
-                  color: theme.accent,
-                  fontSize: 10.5,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  fontWeight: 650,
-                  letterSpacing: '0.02em',
-                  whiteSpace: 'nowrap',
+                  width: 6,
+                  height: 6,
+                  borderRadius: 2,
+                  background: '#fb3401',
                   flexShrink: 0,
                 }}
-              >
-                <span
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: '#fb3401',
-                  }}
-                />
-                <span>NEW · {versionBadgeLabel}</span>
+              />
+              <span>
+                {queuedUntilIdle
+                  ? `Waiting for ${ongoingActivityLabel || 'your current activity'} to finish before updating…`
+                  : `${ongoingActivityLabel || 'An active task is running'} — if you choose Update, iWallet will wait for it to finish first.`}
               </span>
-
-              <div
-                style={{
-                  minWidth: 0,
-                  flex: 1,
-                  fontSize: 12.5,
-                  color: theme.textPrimary,
-                  lineHeight: 1.42,
-                }}
-              >
-                <strong style={{ color: theme.textPrimary, fontWeight: 600 }}>Build Update:</strong>{' '}
-                <span>{pendingUpdate.headline}.</span>{' '}
-                <span style={{ color: theme.textSecondary, fontSize: 12 }}>
-                  Refresh when ready — your chat, drafts &amp; settings stay saved.
-                </span>
-              </div>
             </div>
+          )}
+        </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
-              {pendingUpdate.highlights.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setDetailsOpen((prev) => !prev)}
-                  style={{
-                    background: theme.isDark ? '#1c1c23' : '#f3f4f6',
-                    border: `1px solid ${theme.isDark ? '#2c2c35' : '#e5e7eb'}`,
-                    color: theme.textPrimary,
-                    borderRadius: 9,
-                    padding: '5px 10px',
-                    fontSize: 11.5,
-                    fontWeight: 550,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {detailsOpen ? 'Hide notes ▴' : "What's new ▾"}
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={handleRefreshNow}
-                style={{
-                  background: '#d42b00',
-                  border: '1px solid #d42b00',
-                  color: '#ffffff',
-                  borderRadius: 9,
-                  padding: '5px 12px',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: refreshing ? 'wait' : 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {refreshing ? 'Saving & Updating…' : `Refresh (${formattedToVersion})`}
-              </button>
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={handleDismiss}
-                style={{
-                  background: 'transparent',
-                  border: `1px solid ${theme.isDark ? '#2c2c35' : '#e5e7eb'}`,
-                  color: theme.textSecondary,
-                  borderRadius: 9,
-                  padding: '5px 10px',
-                  fontSize: 11.5,
-                  fontWeight: 550,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-                title="Dismiss notification for this build"
-              >
-                Later
-              </button>
-            </div>
-          </div>
-        )}
-
-        {detailsOpen && pendingUpdate.highlights.length > 0 && (
-          <div
-            style={{
-              borderTop: `1px solid ${theme.isDark ? '#23232b' : '#eceef2'}`,
-              paddingTop: 8,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 5,
-              fontSize: 12,
-              color: theme.textSecondary,
-            }}
-          >
-            <div
+        {/* Optional Release Notes Toggle */}
+        {pendingUpdate.highlights.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <button
+              type="button"
+              onClick={() => setDetailsOpen((prev) => !prev)}
               style={{
-                fontSize: 10.5,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                fontWeight: 650,
-                color: theme.accent,
-                letterSpacing: '0.04em',
+                alignSelf: 'flex-start',
+                padding: '3px 0',
+                border: 'none',
+                background: 'transparent',
+                color: theme.textSecondary,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
               }}
             >
-              BUILD CHANGELOG · iWALLET {formattedToVersion}
-            </div>
-            {pendingUpdate.highlights.map((note, idx) => (
-              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, lineHeight: 1.45 }}>
-                <span style={{ color: '#d42b00', fontWeight: 700 }}>•</span>
-                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{note}</span>
+              {detailsOpen ? 'Hide release notes ▴' : "What's new ▾"}
+            </button>
+
+            {detailsOpen && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 12,
+                  background: ceramicBg,
+                  border: `1px solid ${ceramicBorder}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                  fontSize: 12,
+                  color: theme.textSecondary,
+                  maxHeight: 160,
+                  overflowY: 'auto',
+                }}
+              >
+                {pendingUpdate.highlights.map((note, idx) => (
+                  <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, lineHeight: 1.45 }}>
+                    <span style={{ color: '#fb3401', fontWeight: 700 }}>•</span>
+                    <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{note}</span>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         )}
+
+        {/* Action Buttons: Cancel vs Update */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: 9,
+            marginTop: 2,
+          }}
+        >
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={handleCancel}
+            style={{
+              flex: isMobile ? 1 : undefined,
+              minHeight: 38,
+              padding: '8px 16px',
+              borderRadius: 999,
+              background: ceramicBg,
+              border: `1px solid ${ceramicBorder}`,
+              color: theme.textPrimary,
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: refreshing ? 'default' : 'pointer',
+            }}
+          >
+            Cancel
+          </button>
+
+          <button
+            type="button"
+            disabled={refreshing || queuedUntilIdle}
+            onClick={handleUpdateClick}
+            style={{
+              flex: isMobile ? 1 : undefined,
+              minHeight: 38,
+              padding: '8px 18px',
+              borderRadius: 999,
+              background: '#fb3401',
+              border: '1px solid #fb3401',
+              color: '#ffffff',
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: refreshing || queuedUntilIdle ? 'wait' : 'pointer',
+              boxShadow: '0 8px 22px rgba(251, 52, 1, 0.28)',
+            }}
+          >
+            {refreshing
+              ? 'Updating…'
+              : queuedUntilIdle
+                ? 'Queued After Task…'
+                : 'Update'}
+          </button>
+        </div>
       </div>
     </div>
   );

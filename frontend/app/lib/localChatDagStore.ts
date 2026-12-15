@@ -338,6 +338,9 @@ export function extractLocalSearchDocument(
       chartParts.push(sym);
     }
     if (c.metricLabel) chartParts.push(String(c.metricLabel));
+    if (c.chartType) chartParts.push(String(c.chartType));
+    if (c.variant) chartParts.push(String(c.variant));
+    if (c.source) chartParts.push(String(c.source));
   }
 
   if (node.payload?.nftArtStudio && typeof node.payload.nftArtStudio === 'object') {

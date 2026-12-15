@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
 import {
   signSponsoredPasskeyTransaction,
   type PreparedOwnerDirectSend,
@@ -436,6 +437,14 @@ export default function MemWalBackupPanel({
               View on Suiscan ↗
             </a>
           )}
+        </div>
+      )}
+
+      {/* Loading Shimmer */}
+      {loading && !status && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <ShimmerStatGrid cols={3} dark isMobile={isMobile} />
+          <ShimmerListRows count={2} dark compact label="Loading backup status" />
         </div>
       )}
 

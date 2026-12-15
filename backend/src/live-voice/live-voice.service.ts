@@ -62,7 +62,7 @@ import {
   summarizeSharedMemoryLineage,
   type ImmutableSharedMemoryState,
 } from '../agent/shared-memory.js';
-import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import type { ChatChartSpec } from '../visualization/echarts-diagram.types.js';
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import {
   isFinancialAdviceRefusal,
@@ -390,12 +390,13 @@ export function normalizeVoiceAsrTranscript(raw?: string | null): string {
     .replace(/\bsou\s+ls?\b/gi, 'SOL')
     .replace(/\bso\s+ls?\b/gi, 'SOL')
     .replace(/\bju\s+p\b/gi, 'JUP')
+    .replace(/\bjito\s+sol\b/gi, 'JitoSOL')
     .replace(/\bbo\s+nk\b/gi, 'BONK')
     .replace(/\bbun\s+k\b/gi, 'BONK')
     .replace(/\bwi\s+f\b/gi, 'WIF');
 
   // Normalize "J P" / "juice" -> "JUP", "soul(s)" -> "SOL", "bunk" -> "BONK", and ASR % splits in Solana/swap context
-  if (/\b(?:sol|solana|swap|swapping|price|sanity|quote|audit|coingecko|rug|pool|jup|bonk|wif|devnet|vault|due\s*diligence|memo)\b/i.test(out)) {
+  if (/\b(?:sol|solana|swap|swapping|price|sanity|quote|audit|coingecko|rug|pool|jup|bonk|wif|jitosol|devnet|vault|due\s*diligence|memo)\b/i.test(out)) {
     out = out.replace(/\bsouls?\b/gi, 'SOL');
     out = out.replace(/\bbunk\b/gi, 'BONK');
     out = out.replace(/\bj\s+p\b/gi, 'JUP');
@@ -502,7 +503,7 @@ export function isUnverifiedBalanceVoiceTurn(
 }
 
 const EXPLICIT_LIVE_ACTION_REQUEST_RE =
-  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|solana\s+(?:vault|treasury|pools?|balance))\b|\b(?:show|render|draw|plot|graph|display|build|open)\b[^.?!]{0,45}\b(?:chart|candlesticks?|candles?|ohlcv?|graph|plot)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|jup|bonk|wif|popcat|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|tokens?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44})\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|my\s+(?:solana|sol)\s+(?:balance|vault|limit))\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|jup|bonk|wif|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona)\b)/i;
+  /(?:\b(?:mint|launch|deploy)\b[^.?!]{0,45}\b(?:nfts?|collections?|drops?|tickets?|pass(?:es)?|badges?|pfps?|coins?|tokens?|meme\s*coins?)\b|\b(?:open|reopen|show|display|pull\s+up|bring\s+up|check|browse|view|list|inspect|manage)\b[^.?!]{0,45}\b(?:my\s+)?(?:kiosk|nfts?|nft\s+(?:marketplace|collections?|studio)|collection\s+chooser|mint(?:ing)?\s+studio|art\s*studio|marketplace|launchpad|deepbook|open\s+orders?|order\s*book|yield|perps?|perp\s+positions?|prediction\s+markets?|funding\s+rates?|allowlist|whitelist|spending\s+(?:cap|limit)|policy|bulk\s+payout|payout\s+list|deposit\s+address|wallet\s+address|price\s*(?:sanity|guard|check)?|spread\s+tolerance|max\s+(?:price\s+)?deviation|solana\s+(?:vault|treasury|pools?|balance)|watch\s*list|watchers?|monitoring\s+list|alerts?)\b|\b(?:show|render|draw|plot|graph|display|build|make|create|generate|open|visuali[sz]e)\b[^.?!]{0,55}\b(?:charts?|diagrams?|visuali[sz]ations?|candlesticks?|candles?|ohlcv?|graphs?|plots?|pie\s*chart|donut|doughnut|rose\s*chart|bar\s*chart|histogram|waterfall|scatter|bubble|beeswarm|radar|spider|boxplot|box\s*plot|heatmap|heat\s*map|calendar\s*(?:heatmap|activity)|treemap|tree\s*map|sunburst|tree\s*diagram|sankey|chord|funnel|gauge|meter|pictorial|theme\s*river|streamgraph|matrix|breakdown|allocation)\b|\b(?:predict|forecast|analy[sz]e|scan|audit|scout)\b[^.?!]{0,45}\b(?:sui|solana|sol|jup|bonk|wif|popcat|jitosol|orca|raydium|coingecko|megafilter|pools?|market|deep|wal|usdc|btc|bitcoin|eth|ethereum|xrp|bnb|doge|global\s+crypto|dominance|tokens?|\$[a-z]{2,10}|[1-9A-HJ-NP-Za-km-z]{32,44})\b|\b(?:coingecko\s+mcp|btc\s+dominance|global\s+(?:crypto|market)\s*(?:cap|dominance)?|trending\s+coins?)\b|\b(?:coingecko|megafilter|rug\s*(?:risk|shield)|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread)|bad\s*quote|pool\s*scout|due\s*diligence|same[- ]?category\s+comparables?|holder\s+concentration|token[- ]?2022|my\s+(?:solana|sol)\s+(?:balance|vault|limit)|watch\s*list|watchers?|squads|rebalance\s+proposal)\b|\b(?:stop|pause|resume|disable|enable|turn\s+off|turn\s+on)\s+(?:all\s+)?(?:background\s+)?(?:watchers?|watching|monitoring)\b|\b(?:remove|delete|drop|take|unwatch|add|put)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off|to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)\b|\bwhy\s+did\s+[a-z0-9]{2,12}\s+move\b|\b(?:send|transfer|pay|tip|wire|withdraw|swap|swapping|convert|exchange|buy|sell|purchase|list|delist|reprice|burn|lock|stake|deposit|stage|consolidate|sweep|cancel|redeem|claim)\b[^.?!]{0,55}\b(?:\d+(?:\.\d+)?\s*(?:sui|sol|jup|bonk|wif|jitosol|usdc|dbusdc|deep|wal|\$[a-z]{2,10})|@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.(?:iwallet\.)?sui|0x[a-f0-9]{10,}|my\s+(?:received\s+coins?|coins?|orders?|kiosk|nft|nfts?|profits?|winnings?|rewards?)|limit\s+order|market\s+order|in\s+(?:my\s+)?kiosk|from\s+(?:my\s+)?kiosk|all\s+(?:my\s+)?(?:received|sui|usdc|orders))\b|\b(?:bulk\s*(?:pay|payout|transfer|send)|payroll|split\s+\d+(?:\.\d+)?\s*[a-z$]*\s+(?:between|among|across)|pay\s+(?:my\s+)?(?:payout\s+list|team|everyone\s+on\s+my\s+list))\b|\b(?:switch|change|set|use|tighten|loosen)\b[^.?!]{0,35}\b(?:your\s+)?(?:voice|accent|diction|persona|spread\s+tolerance|price\s*guard|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b)/i;
 
 /**
  * Returns true when `text` matches any zero-LLM deterministic screen/read fast path shared
@@ -595,7 +596,7 @@ export function isSkippedActionableLiveVoiceTurn(
 }
 
 const MUTATING_WORKER_INTENT_RE =
-  /\b(?:send|transfer|swap|buy|purchase|sell|launch|mint|burn|lock|place|list|delist|reprice|mutate|manipulate|freeze|attach|detach|deposit|withdraw|sweep|stage|cancel|place|order|limit|confirm|approve|reject|yes|no|set\s+(?:voice|budget|policy)|change\s+(?:voice|accent|persona)|delete|reset|remember|forget|save\s+(?:fact|memory))\b/i;
+  /\b(?:send|transfer|swap|buy|purchase|sell|launch|mint|burn|lock|place|list|delist|reprice|mutate|manipulate|freeze|attach|detach|deposit|withdraw|sweep|stage|cancel|place|order|limit|confirm|approve|reject|yes|no|(?:set|update|change|tighten|loosen)\b[^.?!]{0,30}\b(?:voice|accent|persona|budget|policy|max|spread|deviation|price\s*guard|rules?)|delete|remove|unwatch|add|pause|resume|stop|enable|disable|disconnect|clear|reset|remember|forget|save\s+(?:fact|memory)|watch\s*list|watchers?|guarded\s+swap)\b/i;
 
 /**
  * Computes a canonical single-flight key for delegated specialist worker runs so
@@ -2643,13 +2644,14 @@ export class LiveVoiceSessionBridge {
       let spokenReply = '';
       let steps: any[] = [];
       let receipts: any[] = [];
-      let charts: EChartsLineChartSpec[] = [];
+      let charts: ChatChartSpec[] = [];
       let nftArtStudio: NftArtStudioPayload | null = null;
       let a2uiSurfaces: any[] = [];
       let policyId = '';
       let pendingDeposit: any = null;
       let pendingOwnerSend: any = null;
       let pendingTrustedRecipient: any = null;
+      let pendingSolanaPtbPolicy: any = null;
       let pendingZkIntents: any[] = [];
       let updatedVoicePersona: any = null;
       let historyPanel: Record<string, any> | null = null;
@@ -2689,6 +2691,7 @@ export class LiveVoiceSessionBridge {
         pendingDeposit = turnRes.pendingDeposit || null;
         pendingOwnerSend = turnRes.pendingOwnerSend || null;
         pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
+        pendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
         updatedVoicePersona = turnRes.updatedVoicePersona || null;
         historyPanel = turnRes.historyPanel || null;
@@ -2758,6 +2761,7 @@ export class LiveVoiceSessionBridge {
         pendingConfirmation: this.pendingConfirmation,
         ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
         ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
+        ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
         pendingZkIntents,
         updatedVoicePersona,
         ...(historyPanel ? { historyPanel } : {}),
@@ -2855,7 +2859,7 @@ export class LiveVoiceSessionBridge {
     reply: string;
     spokenReply: string;
     steps: ToolExecutionStep[];
-    charts: EChartsLineChartSpec[];
+    charts: ChatChartSpec[];
     a2uiSurfaces: A2UISurfaceEnvelope[];
     asset: string;
     horizon: string;
@@ -3019,7 +3023,7 @@ export class LiveVoiceSessionBridge {
     const batchArtifactId = this.createArtifactId();
     const batchSteps: any[] = [];
     const batchReceipts: any[] = [];
-    const batchCharts: EChartsLineChartSpec[] = [];
+    const batchCharts: ChatChartSpec[] = [];
     const batchZkIntents: any[] = [];
     const batchUserTexts: string[] = [];
     const batchReplies: string[] = [];
@@ -3028,6 +3032,7 @@ export class LiveVoiceSessionBridge {
     let batchPendingConfirmation: PendingConfirmationState | null = this.pendingConfirmation;
     let batchPendingOwnerSend: any = null;
     let batchPendingTrustedRecipient: any = null;
+    let batchPendingSolanaPtbPolicy: any = null;
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
     let batchNftArtStudio: NftArtStudioPayload | null = null;
@@ -3280,6 +3285,9 @@ export class LiveVoiceSessionBridge {
                 if (turnRes.pendingTrustedRecipient) {
                   batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
                 }
+                if (turnRes.pendingSolanaPtbPolicy) {
+                  batchPendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy;
+                }
                 if (turnRes.updatedVoicePersona) {
                   batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
                 }
@@ -3398,7 +3406,7 @@ export class LiveVoiceSessionBridge {
         const droppedSolanaCue =
           Boolean(spokenPrefix) &&
           (droppedSolanaSubIntent ||
-            (/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana|bonk|jup|wif|popcat|orca|raydium)\b/i.test(
+            (/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana|bonk|jup|wif|popcat|jitosol|orca|raydium|token[- ]?2022)\b/i.test(
               spokenPrefix
             ) &&
               !/\b(?:bad\s*quote|rug\s*(?:risk|shield)|megafilter|pool\s*scout|due\s*diligence|comparables?|coingecko|solana)\b/i.test(
@@ -3979,6 +3987,9 @@ export class LiveVoiceSessionBridge {
             if (turnRes.pendingTrustedRecipient) {
               batchPendingTrustedRecipient = turnRes.pendingTrustedRecipient;
             }
+            if (turnRes.pendingSolanaPtbPolicy) {
+              batchPendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy;
+            }
             if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
 
             this.pushHistory('user', requestText);
@@ -4155,6 +4166,9 @@ export class LiveVoiceSessionBridge {
           ...(batchPendingOwnerSend ? { pendingOwnerSend: batchPendingOwnerSend } : {}),
           ...(batchPendingTrustedRecipient
             ? { pendingTrustedRecipient: batchPendingTrustedRecipient }
+            : {}),
+          ...(batchPendingSolanaPtbPolicy
+            ? { pendingSolanaPtbPolicy: batchPendingSolanaPtbPolicy }
             : {}),
           pendingZkIntents: batchZkIntents,
           updatedVoicePersona: batchUpdatedVoicePersona,

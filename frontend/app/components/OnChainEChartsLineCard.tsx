@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts/core';
+import { useStudioTheme } from '../providers';
+import { ShimmerChartSurface } from './ShimmerSkeleton';
 import { BarChart, CandlestickChart, LineChart, ScatterChart } from 'echarts/charts';
 import {
   AxisPointerComponent,
@@ -303,6 +305,7 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
   spec: EChartsLineChartSpecClient;
   isMobile?: boolean;
 }) {
+  const { theme } = useStudioTheme();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
@@ -1235,13 +1238,20 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
         width: '100%',
         maxWidth: 660,
         marginTop: 8,
+        marginBottom: 10,
         background: '#050506',
-        border: '1px solid rgba(255, 255, 255, 0.18)',
+        border: theme.isDark
+          ? '1px solid rgba(255, 255, 255, 0.18)'
+          : '1px solid rgba(15, 23, 42, 0.22)',
         borderRadius: 10,
         padding: isMobile ? '11px 11px 10px' : '14px 16px 12px',
-        boxShadow: isMobile
-          ? '0 10px 26px rgba(0, 0, 0, 0.65)'
-          : '0 24px 60px rgba(0, 0, 0, 0.84), inset 0 0 0 1px rgba(255, 255, 255, 0.04)',
+        boxShadow: theme.isDark
+          ? isMobile
+            ? '0 10px 26px rgba(0, 0, 0, 0.65)'
+            : '0 20px 48px rgba(0, 0, 0, 0.78), inset 0 0 0 1px rgba(255, 255, 255, 0.04)'
+          : isMobile
+            ? '0 6px 18px rgba(15, 23, 42, 0.14)'
+            : '0 10px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08)',
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
@@ -1477,20 +1487,37 @@ const OnChainEChartsLineCard = React.memo(function OnChainEChartsLineCard({
       )}
 
       {/* Apache ECharts Canvas Mount (Upper Stippled Point-Cloud Ridge + Lower Impulse Console) */}
-      <div
-        ref={containerRef}
-        style={{
-          width: '100%',
-          height:
-            isTerrainMode || isCandlestickMode
-              ? isMobile
-                ? 300
-                : 350
-              : isMobile
-                ? 230
-                : 270,
-        }}
-      />
+      <div style={{ position: 'relative', width: '100%' }}>
+        {!isNearViewport && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
+            <ShimmerChartSurface
+              height={
+                isTerrainMode || isCandlestickMode
+                  ? isMobile
+                    ? 300
+                    : 350
+                  : isMobile
+                    ? 230
+                    : 270
+              }
+            />
+          </div>
+        )}
+        <div
+          ref={containerRef}
+          style={{
+            width: '100%',
+            height:
+              isTerrainMode || isCandlestickMode
+                ? isMobile
+                  ? 300
+                  : 350
+                : isMobile
+                  ? 230
+                  : 270,
+          }}
+        />
+      </div>
 
       {/* Footer Console Micro-Caption (`NetReal Console` nod to `_ (4).jpeg`) */}
       {(isTerrainMode || isCandlestickMode) && (

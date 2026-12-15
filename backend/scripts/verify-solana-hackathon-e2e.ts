@@ -151,8 +151,8 @@ async function main() {
     return `${body.outputSymbol} (${body.quoteSource}): expected=${body.expectedOutputAtCoingecko}, quoted=${body.quotedOutputAmount}, dev=${body.deviationBps}bps`;
   });
 
-  // 7. "Why Did It Move?" grounded explainer
-  await runCheck('7. Why Did It Move? Explainer (BONK)', async () => {
+  // 7. "Why Did It Move?" grounded explainer (AI Coin Insights + 24h Category Moves + New-Pool Activity + inline links)
+  await runCheck('7. Why Did It Move? Explainer (BONK + Insights + Categories + Links)', async () => {
     const { status, body } = await fetchJson('/api/solana/coingecko/why-moved', {
       method: 'POST',
       body: JSON.stringify({ token: 'BONK' }),
@@ -160,18 +160,25 @@ async function main() {
     assert.ok(status === 200 || status === 201);
     assert.ok(Array.isArray(body.drivers) && body.drivers.length >= 2);
     assert.ok(Array.isArray(body.citations) && body.citations.length >= 1);
-    return `drivers=${body.drivers.length}, buyPressure=${body.buyPressurePct}%, citations=${body.citations.length}`;
+    assert.ok(typeof body.memo === 'string' && body.memo.includes('https://www.coingecko.com/'));
+    assert.ok(Array.isArray(body.categoryMoves) && body.categoryMoves.length >= 1);
+    assert.equal(typeof body.newPoolActivity?.detected, 'boolean');
+    return `drivers=${body.drivers.length}, insights=${body.coinInsights?.length || 0}, cats=${body.categoryMoves.length}, buyPressure=${body.buyPressurePct}%, citations=${body.citations.length}`;
   });
 
-  // 8. CoinGecko Analyst Megafilter Pool Scout (with zero-override resilience)
-  await runCheck('8. CoinGecko Analyst Megafilter Pool Scout', async () => {
+  // 8. CoinGecko Analyst Megafilter Pool Scout (RPC Mint Authority + Recent Trades + Rejected Reasons)
+  await runCheck('8. CoinGecko Megafilter Pool Scout (RPC Mint + Recent Trades + Rejects)', async () => {
     const { status, body } = await fetchJson(
       '/api/solana/coingecko/pool-scout?minReserveUsd=0&minVolume24hUsd=0'
     );
     assert.equal(status, 200);
     assert.equal(body.minReserveUsd, 25_000, 'Zero minReserveUsd must fall back to 25000');
     assert.ok(body.passedCount >= 1, 'Expected at least 1 healthy Solana pool');
-    return `megafilter=${body.usedMegafilter}, passed=${body.passedCount}/${body.totalScanned}`;
+    assert.ok(typeof body.brief === 'string' && body.brief.includes('CoinGecko API'));
+    assert.ok(Array.isArray(body.rejectedSamples));
+    const first = body.passedPools?.[0];
+    assert.ok(first?.tokenSecurity, 'Expected Solana RPC tokenSecurity metadata on passed pools');
+    return `megafilter=${body.usedMegafilter}, passed=${body.passedCount}/${body.totalScanned}, rejected=${body.rejectedCount}, firstTraders=${first?.recentTrades?.uniqueTradersCount ?? 'n/a'}`;
   });
 
   // 9. Solana RPC Treasury Audit + Vault SPL Token Balances

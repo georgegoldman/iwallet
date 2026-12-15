@@ -9,7 +9,7 @@ import type {
 import type { ImmutableSharedMemoryState } from '../agent/shared-memory.js';
 import type { AgentProgressEvent, MarketResearchReport } from '../market-research/market-research.service.js';
 import type { ExecutionReceipt, ToolExecutionStep } from '../agent/receipts.js';
-import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import type { ChatChartSpec } from '../visualization/echarts-diagram.types.js';
 import type { NftArtStudioPayload } from '../nft/dicebear-catalog.js';
 import type { A2UISurfaceEnvelope } from '../a2ui/a2ui.types.js';
 import type { RouteDecision } from '../agents/wallet/route-planner.js';
@@ -111,7 +111,7 @@ export interface TaskResult {
   spokenBrief?: string;
   steps?: ToolExecutionStep[];
   receipts?: ExecutionReceipt[];
-  charts?: EChartsLineChartSpec[];
+  charts?: ChatChartSpec[];
   nftArtStudio?: NftArtStudioPayload | null;
   a2uiSurfaces?: A2UISurfaceEnvelope[];
   pendingConfirmation?: PendingConfirmationState | null;
@@ -219,7 +219,7 @@ export interface OrchestratorRunOutcome {
   responseStatus: 'ok' | 'pending_device_zk' | 'pending_passkey_direct_send' | 'awaiting_user' | 'cancelled' | 'error';
   steps: ToolExecutionStep[];
   receipts: ExecutionReceipt[];
-  charts: EChartsLineChartSpec[];
+  charts: ChatChartSpec[];
   nftArtStudio?: NftArtStudioPayload | null;
   a2uiSurfaces?: A2UISurfaceEnvelope[];
   pendingConfirmation: PendingConfirmationState | null;

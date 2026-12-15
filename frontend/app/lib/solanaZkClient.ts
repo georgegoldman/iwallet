@@ -1,7 +1,7 @@
 'use client';
 
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { Keypair, PublicKey, Transaction } from '@solana/web3.js';
+import { Keypair, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
 import { signAccountPasskeyChallenge } from './googleAuth';
 import {
   BN254_R,
@@ -13,6 +13,9 @@ import {
 
 export const SOLANA_CHAIN_DOMAIN = 2n; // 1 = Sui, 2 = Solana, 3 = Stellar
 const INTENT_DOMAIN_TAG = new TextEncoder().encode('IWALLET_SOLANA_V1');
+const SPL_INTENT_DOMAIN_TAG = new TextEncoder().encode('IWALLET_SOLANA_SPL_V1');
+export const SOLANA_SPL_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+export const SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const LOCAL_SOL_KEY_PREFIX = 'iwallet:solana:zk_witness:v1:';
 const LOCAL_SOL_OWNER_PREFIX = 'iwallet:solana:device_owner:v1:';
 
@@ -112,6 +115,44 @@ export function signSolanaTxOnDevice(keypair: Keypair, transactionBase64: string
     bin += String.fromCharCode(serialized[i]!);
   }
   return btoa(bin);
+}
+
+/**
+ * Signs an unsigned V0 VersionedTransaction locally on-device with the user's Solana owner keypair.
+ */
+export function signSolanaVersionedTxOnDevice(
+  keypair: Keypair,
+  versionedTxBase64: string
+): string {
+  const raw = Uint8Array.from(atob(versionedTxBase64), (c) => c.charCodeAt(0));
+  const tx = VersionedTransaction.deserialize(raw);
+  tx.sign([keypair]);
+  const serialized = tx.serialize();
+  let bin = '';
+  for (let i = 0; i < serialized.length; i++) {
+    bin += String.fromCharCode(serialized[i]!);
+  }
+  return btoa(bin);
+}
+
+/**
+ * Prompts the user's enrolled WebAuthn Passkey and returns the verified Passkey signature string.
+ * Throws if WebAuthn is unavailable, Passkey public key is missing, or the user cancels.
+ */
+export async function signSolanaPasskeyApproval(params: {
+  passkeyPublicKey?: string | null;
+  challengeMessage: string;
+}): Promise<string> {
+  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+    throw new Error('Passkey authentication is not supported in this browser.');
+  }
+  const cleanPk = (params.passkeyPublicKey || '').trim();
+  if (!cleanPk) {
+    throw new Error(
+      'Passkey public key missing on this session. Recover or enroll your Passkey in Settings first.'
+    );
+  }
+  return signAccountPasskeyChallenge(params.challengeMessage, cleanPk);
 }
 
 /**
@@ -227,6 +268,56 @@ export function computeSolanaIntentHashClient(
   return digest;
 }
 
+export function deriveAssociatedTokenAddressClient(
+  ownerBase58: string,
+  mintBase58: string,
+  tokenProgramIdBase58: string = SOLANA_SPL_TOKEN_PROGRAM_ID
+): string {
+  const [ata] = PublicKey.findProgramAddressSync(
+    [
+      new PublicKey(ownerBase58).toBytes(),
+      new PublicKey(tokenProgramIdBase58).toBytes(),
+      new PublicKey(mintBase58).toBytes(),
+    ],
+    new PublicKey(SOLANA_ASSOCIATED_TOKEN_PROGRAM_ID)
+  );
+  return ata.toBase58();
+}
+
+export function computeSolanaSplIntentHashClient(
+  vaultPdaBase58: string,
+  mintBase58: string,
+  nonce: Uint8Array,
+  amountBaseUnits: bigint,
+  destinationTokenAccountBase58: string
+): Uint8Array {
+  const vaultBytes = new PublicKey(vaultPdaBase58).toBytes();
+  const mintBytes = new PublicKey(mintBase58).toBytes();
+  const destAtaBytes = new PublicKey(destinationTokenAccountBase58).toBytes();
+  const amountLe = new Uint8Array(8);
+  new DataView(amountLe.buffer).setBigUint64(0, amountBaseUnits, true);
+
+  const preimage = new Uint8Array(
+    SPL_INTENT_DOMAIN_TAG.length + 32 + 32 + 32 + 8 + 32
+  );
+  let off = 0;
+  preimage.set(SPL_INTENT_DOMAIN_TAG, off);
+  off += SPL_INTENT_DOMAIN_TAG.length;
+  preimage.set(vaultBytes, off);
+  off += 32;
+  preimage.set(mintBytes, off);
+  off += 32;
+  preimage.set(nonce, off);
+  off += 32;
+  preimage.set(amountLe, off);
+  off += 8;
+  preimage.set(destAtaBytes, off);
+
+  const digest = new Uint8Array(keccak_256(preimage));
+  digest[0] &= 0x1f;
+  return digest;
+}
+
 /**
  * Generates a real BN254 Groth16 proof in the user's browser using snarkjs WASM
  * bound strictly to `(vaultPda, nonce, amountLamports, recipient)` for `iwallet_sol_vault`.
@@ -277,6 +368,74 @@ export async function proveSolanaWithdrawOnDevice(params: {
 
   return {
     nonceHex: bytesToHex(nonce),
+    intentHashHex: '0x' + bytesToHex(intentHashBe),
+    identityHashHex: identity.identityHashHex,
+    proofAHex: bytesToHex(proofA),
+    proofBHex: bytesToHex(proofB),
+    proofCHex: bytesToHex(proofC),
+    publicSignals,
+  };
+}
+
+/**
+ * Generates a real BN254 Groth16 proof in the user's browser using snarkjs WASM
+ * bound strictly to `(vaultPda, mint, nonce, amountBaseUnits, destinationAta)` for SPL / Token-2022 withdrawals.
+ */
+export async function proveSolanaSplWithdrawOnDevice(params: {
+  ownerAddress: string;
+  vaultPda: string;
+  mintAddress: string;
+  recipientAddress: string;
+  amountBaseUnits: bigint;
+  tokenProgramId?: string;
+}) {
+  const identity = await getOrCreateLocalSolanaZkIdentity(params.ownerAddress);
+  const nonce = new Uint8Array(32);
+  crypto.getRandomValues(nonce);
+
+  const destinationAta = deriveAssociatedTokenAddressClient(
+    params.recipientAddress,
+    params.mintAddress,
+    params.tokenProgramId || SOLANA_SPL_TOKEN_PROGRAM_ID
+  );
+  const intentHashBe = computeSolanaSplIntentHashClient(
+    params.vaultPda,
+    params.mintAddress,
+    nonce,
+    params.amountBaseUnits,
+    destinationAta
+  );
+  const intentField = bytesToBigIntBE(intentHashBe);
+
+  const snarkjs = await import('snarkjs');
+  const { proof, publicSignals } = await snarkjs.groth16.fullProve(
+    {
+      w: identity.wSolana,
+      identity_hash: identity.identityHashDec,
+      intent_hash: intentField.toString(),
+    },
+    DEFAULT_CIRCUIT_WASM_URL,
+    DEFAULT_CIRCUIT_ZKEY_URL
+  );
+
+  const proofA = new Uint8Array(64);
+  proofA.set(fieldDecToBe32(proof.pi_a[0]), 0);
+  proofA.set(fieldDecToBe32(proof.pi_a[1]), 32);
+
+  // groth16-solana G2 layout: x.c1_be || x.c0_be || y.c1_be || y.c0_be
+  const proofB = new Uint8Array(128);
+  proofB.set(fieldDecToBe32(proof.pi_b[0][1]), 0);
+  proofB.set(fieldDecToBe32(proof.pi_b[0][0]), 32);
+  proofB.set(fieldDecToBe32(proof.pi_b[1][1]), 64);
+  proofB.set(fieldDecToBe32(proof.pi_b[1][0]), 96);
+
+  const proofC = new Uint8Array(64);
+  proofC.set(fieldDecToBe32(proof.pi_c[0]), 0);
+  proofC.set(fieldDecToBe32(proof.pi_c[1]), 32);
+
+  return {
+    nonceHex: bytesToHex(nonce),
+    destinationAta,
     intentHashHex: '0x' + bytesToHex(intentHashBe),
     identityHashHex: identity.identityHashHex,
     proofAHex: bytesToHex(proofA),

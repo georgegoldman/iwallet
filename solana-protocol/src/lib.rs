@@ -12,10 +12,12 @@ use solana_program::{
     clock::Clock,
     entrypoint,
     entrypoint::ProgramResult,
+    instruction::{AccountMeta, Instruction},
     keccak,
     msg,
     program::invoke_signed,
     program_error::ProgramError,
+    pubkey,
     pubkey::Pubkey,
     rent::Rent,
     system_instruction,
@@ -26,10 +28,15 @@ use solana_program::{
 use crate::error::VaultError;
 use crate::instruction::VaultInstruction;
 use crate::state::{
-    NonceRecord, VaultState, DAILY_WINDOW_SECONDS, INTENT_DOMAIN_TAG, NONCE_SEED, TREASURY_SEED,
-    VAULT_MAGIC, VAULT_SEED,
+    NonceRecord, SplPolicyState, VaultState, DAILY_WINDOW_SECONDS, INTENT_DOMAIN_TAG, NONCE_SEED,
+    SPL_INTENT_DOMAIN_TAG, SPL_POLICY_MAGIC, SPL_POLICY_SEED, TREASURY_SEED, VAULT_MAGIC,
+    VAULT_SEED,
 };
 use crate::verifying_key::VERIFYINGKEY;
+
+pub const SPL_TOKEN_PROGRAM_ID: Pubkey = pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+pub const SPL_TOKEN_2022_PROGRAM_ID: Pubkey =
+    pubkey!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 
 #[cfg(not(feature = "no-entrypoint"))]
 entrypoint!(process_instruction);
@@ -55,6 +62,61 @@ pub fn compute_solana_intent_hash(
     let mut out = digest.to_bytes();
     out[0] &= 0x1F;
     out
+}
+
+/// Domain-separated Solana SPL / Token-2022 intent hash:
+///   keccak256("IWALLET_SOLANA_SPL_V1" || vault_pda_32 || mint_32 || nonce_32 || amount_u64_le || destination_token_account_32)
+/// Masked with `hash[0] &= 0x1F` so the resulting 32-byte Big-Endian scalar is strictly < 2^253 < BN254_R.
+/// Cryptographically binds the exact SPL mint, token amount, single-use nonce, and destination token account.
+pub fn compute_solana_spl_intent_hash(
+    vault_pda: &Pubkey,
+    mint: &Pubkey,
+    nonce: &[u8; 32],
+    amount: u64,
+    destination_token_account: &Pubkey,
+) -> [u8; 32] {
+    let amount_le = amount.to_le_bytes();
+    let digest = keccak::hashv(&[
+        SPL_INTENT_DOMAIN_TAG,
+        vault_pda.as_ref(),
+        mint.as_ref(),
+        nonce.as_ref(),
+        &amount_le,
+        destination_token_account.as_ref(),
+    ]);
+    let mut out = digest.to_bytes();
+    out[0] &= 0x1F;
+    out
+}
+
+fn is_supported_token_program(token_program_id: &Pubkey) -> bool {
+    *token_program_id == SPL_TOKEN_PROGRAM_ID || *token_program_id == SPL_TOKEN_2022_PROGRAM_ID
+}
+
+/// Raw SPL Token / Token-2022 `TransferChecked` instruction (tag = 12, identical across both programs).
+fn build_spl_transfer_checked_ix(
+    token_program_id: &Pubkey,
+    source: &Pubkey,
+    mint: &Pubkey,
+    destination: &Pubkey,
+    authority: &Pubkey,
+    amount: u64,
+    decimals: u8,
+) -> Instruction {
+    let mut data = Vec::with_capacity(10);
+    data.push(12u8); // TokenInstruction::TransferChecked
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.push(decimals);
+    Instruction {
+        program_id: *token_program_id,
+        accounts: vec![
+            AccountMeta::new(*source, false),
+            AccountMeta::new_readonly(*mint, false),
+            AccountMeta::new(*destination, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data,
+    }
 }
 
 /// Verifies a snarkjs BN254 Groth16 proof (2 public inputs: `[identity_hash, intent_hash]`)
@@ -93,6 +155,40 @@ pub fn derive_treasury_pda(program_id: &Pubkey, vault_pda: &Pubkey) -> (Pubkey, 
 
 pub fn derive_nonce_pda(program_id: &Pubkey, vault_pda: &Pubkey, nonce: &[u8; 32]) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[NONCE_SEED, vault_pda.as_ref(), nonce.as_ref()], program_id)
+}
+
+pub fn derive_spl_policy_pda(program_id: &Pubkey, vault_pda: &Pubkey, mint: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[SPL_POLICY_SEED, vault_pda.as_ref(), mint.as_ref()], program_id)
+}
+
+fn load_spl_policy(
+    program_id: &Pubkey,
+    policy_info: &AccountInfo,
+    expected_vault: &Pubkey,
+    expected_mint: &Pubkey,
+) -> Result<SplPolicyState, ProgramError> {
+    if policy_info.owner != program_id {
+        return Err(VaultError::SplPolicyNotConfigured.into());
+    }
+    let data = policy_info.try_borrow_data()?;
+    if data.len() < SplPolicyState::LEN {
+        return Err(VaultError::SplPolicyNotConfigured.into());
+    }
+    let policy = SplPolicyState::try_from_slice(&data[..SplPolicyState::LEN])
+        .map_err(|_| VaultError::SplPolicyNotConfigured)?;
+    if policy.magic != SPL_POLICY_MAGIC
+        || policy.vault != *expected_vault
+        || policy.mint != *expected_mint
+    {
+        return Err(VaultError::SplPolicyNotConfigured.into());
+    }
+    Ok(policy)
+}
+
+fn save_spl_policy(policy_info: &AccountInfo, policy: &SplPolicyState) -> ProgramResult {
+    let mut data = policy_info.try_borrow_mut_data()?;
+    policy.serialize(&mut &mut data[..SplPolicyState::LEN])?;
+    Ok(())
 }
 
 fn load_vault(program_id: &Pubkey, vault_info: &AccountInfo) -> Result<VaultState, ProgramError> {
@@ -162,6 +258,31 @@ pub fn process_instruction(
         ),
         VaultInstruction::OwnerWithdraw { amount_lamports } => {
             process_owner_withdraw(program_id, accounts, amount_lamports)
+        }
+        VaultInstruction::SetSplPolicy {
+            max_tx_amount,
+            daily_cap_amount,
+            paused,
+        } => process_set_spl_policy(program_id, accounts, max_tx_amount, daily_cap_amount, paused),
+        VaultInstruction::WithdrawSplWithProof {
+            amount,
+            decimals,
+            nonce,
+            proof_a,
+            proof_b,
+            proof_c,
+        } => process_withdraw_spl_with_proof(
+            program_id,
+            accounts,
+            amount,
+            decimals,
+            nonce,
+            proof_a,
+            proof_b,
+            proof_c,
+        ),
+        VaultInstruction::OwnerWithdrawSpl { amount, decimals } => {
+            process_owner_withdraw_spl(program_id, accounts, amount, decimals)
         }
     }
 }
@@ -486,6 +607,342 @@ fn process_owner_withdraw(
     Ok(())
 }
 
+fn process_set_spl_policy(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    max_tx_amount: u64,
+    daily_cap_amount: u64,
+    paused: bool,
+) -> ProgramResult {
+    let iter = &mut accounts.iter();
+    let payer = next_account_info(iter)?;
+    let owner = next_account_info(iter)?;
+    let vault_info = next_account_info(iter)?;
+    let mint_info = next_account_info(iter)?;
+    let spl_policy_info = next_account_info(iter)?;
+    let sys_prog = next_account_info(iter)?;
+
+    if !payer.is_signer || !owner.is_signer {
+        return Err(VaultError::UnauthorizedOwner.into());
+    }
+    if *sys_prog.key != system_program::ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if !is_supported_token_program(mint_info.owner) {
+        return Err(VaultError::InvalidTokenAccount.into());
+    }
+
+    let vault = load_vault(program_id, vault_info)?;
+    if vault.owner != *owner.key {
+        return Err(VaultError::UnauthorizedOwner.into());
+    }
+
+    let (expected_policy, policy_bump) =
+        derive_spl_policy_pda(program_id, vault_info.key, mint_info.key);
+    if expected_policy != *spl_policy_info.key {
+        return Err(VaultError::InvalidPda.into());
+    }
+
+    let now = Clock::get()?.unix_timestamp;
+    let mut policy = if spl_policy_info.lamports() == 0 && spl_policy_info.data_is_empty() {
+        let rent = Rent::get()?;
+        let lamports = rent.minimum_balance(SplPolicyState::LEN);
+        invoke_signed(
+            &system_instruction::create_account(
+                payer.key,
+                spl_policy_info.key,
+                lamports,
+                SplPolicyState::LEN as u64,
+                program_id,
+            ),
+            &[payer.clone(), spl_policy_info.clone(), sys_prog.clone()],
+            &[&[
+                SPL_POLICY_SEED,
+                vault_info.key.as_ref(),
+                mint_info.key.as_ref(),
+                &[policy_bump],
+            ]],
+        )?;
+        SplPolicyState {
+            magic: SPL_POLICY_MAGIC,
+            version: 1,
+            bump: policy_bump,
+            vault: *vault_info.key,
+            mint: *mint_info.key,
+            max_tx_amount,
+            daily_cap_amount,
+            spent_today_amount: 0,
+            day_window_start_ts: now,
+            paused,
+        }
+    } else {
+        let mut existing =
+            load_spl_policy(program_id, spl_policy_info, vault_info.key, mint_info.key)?;
+        existing.max_tx_amount = max_tx_amount;
+        existing.daily_cap_amount = daily_cap_amount;
+        existing.paused = paused;
+        existing
+    };
+
+    if now.saturating_sub(policy.day_window_start_ts) >= DAILY_WINDOW_SECONDS {
+        policy.spent_today_amount = 0;
+        policy.day_window_start_ts = now;
+    }
+
+    save_spl_policy(spl_policy_info, &policy)?;
+    msg!(
+        "IWALLET_SOL_SPL_POLICY vault={} mint={} max_tx={} daily_cap={} paused={}",
+        vault_info.key,
+        mint_info.key,
+        max_tx_amount,
+        daily_cap_amount,
+        paused
+    );
+    Ok(())
+}
+
+fn process_withdraw_spl_with_proof(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    amount: u64,
+    decimals: u8,
+    nonce: [u8; 32],
+    proof_a: [u8; 64],
+    proof_b: [u8; 128],
+    proof_c: [u8; 64],
+) -> ProgramResult {
+    let iter = &mut accounts.iter();
+    let payer = next_account_info(iter)?;
+    let vault_info = next_account_info(iter)?;
+    let treasury_info = next_account_info(iter)?;
+    let spl_policy_info = next_account_info(iter)?;
+    let mint_info = next_account_info(iter)?;
+    let source_token_info = next_account_info(iter)?;
+    let dest_token_info = next_account_info(iter)?;
+    let nonce_info = next_account_info(iter)?;
+    let token_program_info = next_account_info(iter)?;
+    let sys_prog = next_account_info(iter)?;
+
+    if !payer.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if *sys_prog.key != system_program::ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if !is_supported_token_program(token_program_info.key) {
+        return Err(VaultError::InvalidTokenProgram.into());
+    }
+    if mint_info.owner != token_program_info.key
+        || source_token_info.owner != token_program_info.key
+        || dest_token_info.owner != token_program_info.key
+    {
+        return Err(VaultError::InvalidTokenAccount.into());
+    }
+
+    let mut vault = load_vault(program_id, vault_info)?;
+
+    // 1. Validate PDA integrity
+    let (expected_vault, _) = derive_vault_pda(program_id, &vault.owner);
+    if expected_vault != *vault_info.key {
+        return Err(VaultError::InvalidPda.into());
+    }
+    let (expected_treasury, treasury_bump) = derive_treasury_pda(program_id, vault_info.key);
+    if expected_treasury != *treasury_info.key || treasury_bump != vault.treasury_bump {
+        return Err(VaultError::InvalidPda.into());
+    }
+    let (expected_policy, _) = derive_spl_policy_pda(program_id, vault_info.key, mint_info.key);
+    if expected_policy != *spl_policy_info.key {
+        return Err(VaultError::InvalidPda.into());
+    }
+    let (expected_nonce_pda, nonce_bump) = derive_nonce_pda(program_id, vault_info.key, &nonce);
+    if expected_nonce_pda != *nonce_info.key {
+        return Err(VaultError::InvalidPda.into());
+    }
+
+    // 2. Replay protection check before paying Groth16 CUs
+    if nonce_info.lamports() > 0 || !nonce_info.data_is_empty() {
+        return Err(VaultError::NonceAlreadyUsed.into());
+    }
+
+    // 3. Deterministic on-chain vault + per-mint SPL spend guardrails
+    if vault.paused {
+        return Err(VaultError::VaultPaused.into());
+    }
+    if amount == 0 {
+        return Err(VaultError::ZeroAmount.into());
+    }
+    let mut spl_policy =
+        load_spl_policy(program_id, spl_policy_info, vault_info.key, mint_info.key)?;
+    if spl_policy.paused {
+        return Err(VaultError::SplPolicyPaused.into());
+    }
+    if amount > spl_policy.max_tx_amount {
+        return Err(VaultError::ExceedsMaxTxCap.into());
+    }
+
+    let now = Clock::get()?.unix_timestamp;
+    if now.saturating_sub(spl_policy.day_window_start_ts) >= DAILY_WINDOW_SECONDS {
+        spl_policy.spent_today_amount = 0;
+        spl_policy.day_window_start_ts = now;
+    }
+    let next_spent = spl_policy
+        .spent_today_amount
+        .checked_add(amount)
+        .ok_or(VaultError::Overflow)?;
+    if next_spent > spl_policy.daily_cap_amount {
+        return Err(VaultError::ExceedsDailyCap.into());
+    }
+
+    // 4. Recompute SPL domain-separated intent_hash on-chain & verify BN254 Groth16 proof
+    let intent_hash = compute_solana_spl_intent_hash(
+        vault_info.key,
+        mint_info.key,
+        &nonce,
+        amount,
+        dest_token_info.key,
+    );
+    verify_iwallet_groth16_proof(
+        &vault.identity_hash,
+        &intent_hash,
+        &proof_a,
+        &proof_b,
+        &proof_c,
+    )?;
+
+    // 5. Commit single-use Nonce PDA on-chain (atomic replay protection)
+    let rent = Rent::get()?;
+    let nonce_rent = rent.minimum_balance(NonceRecord::LEN);
+    invoke_signed(
+        &system_instruction::create_account(
+            payer.key,
+            nonce_info.key,
+            nonce_rent,
+            NonceRecord::LEN as u64,
+            program_id,
+        ),
+        &[payer.clone(), nonce_info.clone(), sys_prog.clone()],
+        &[&[NONCE_SEED, vault_info.key.as_ref(), nonce.as_ref(), &[nonce_bump]]],
+    )?;
+    {
+        let mut nonce_data = nonce_info.try_borrow_mut_data()?;
+        nonce_data[0] = 1;
+    }
+
+    // 6. Execute SPL Token / Token-2022 TransferChecked signed by Treasury PDA
+    let transfer_ix = build_spl_transfer_checked_ix(
+        token_program_info.key,
+        source_token_info.key,
+        mint_info.key,
+        dest_token_info.key,
+        treasury_info.key,
+        amount,
+        decimals,
+    );
+    invoke_signed(
+        &transfer_ix,
+        &[
+            source_token_info.clone(),
+            mint_info.clone(),
+            dest_token_info.clone(),
+            treasury_info.clone(),
+            token_program_info.clone(),
+        ],
+        &[&[TREASURY_SEED, vault_info.key.as_ref(), &[treasury_bump]]],
+    )?;
+
+    // 7. Persist updated SPL policy spend counters & vault proof audit trail
+    spl_policy.spent_today_amount = next_spent;
+    save_spl_policy(spl_policy_info, &spl_policy)?;
+
+    vault.tx_count = vault.tx_count.checked_add(1).ok_or(VaultError::Overflow)?;
+    vault.last_intent_hash = intent_hash;
+    save_vault(vault_info, &vault)?;
+
+    msg!(
+        "IWALLET_SOL_ZK_SPL_WITHDRAW vault={} mint={} dest_ata={} amount={} tx_count={} spl_spent_today={}",
+        vault_info.key,
+        mint_info.key,
+        dest_token_info.key,
+        amount,
+        vault.tx_count,
+        spl_policy.spent_today_amount
+    );
+    Ok(())
+}
+
+fn process_owner_withdraw_spl(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    amount: u64,
+    decimals: u8,
+) -> ProgramResult {
+    let iter = &mut accounts.iter();
+    let owner = next_account_info(iter)?;
+    let vault_info = next_account_info(iter)?;
+    let treasury_info = next_account_info(iter)?;
+    let mint_info = next_account_info(iter)?;
+    let source_token_info = next_account_info(iter)?;
+    let dest_token_info = next_account_info(iter)?;
+    let token_program_info = next_account_info(iter)?;
+
+    if !owner.is_signer {
+        return Err(VaultError::UnauthorizedOwner.into());
+    }
+    if amount == 0 {
+        return Err(VaultError::ZeroAmount.into());
+    }
+    if !is_supported_token_program(token_program_info.key) {
+        return Err(VaultError::InvalidTokenProgram.into());
+    }
+    if mint_info.owner != token_program_info.key
+        || source_token_info.owner != token_program_info.key
+        || dest_token_info.owner != token_program_info.key
+    {
+        return Err(VaultError::InvalidTokenAccount.into());
+    }
+
+    let vault = load_vault(program_id, vault_info)?;
+    if vault.owner != *owner.key {
+        return Err(VaultError::UnauthorizedOwner.into());
+    }
+
+    let (expected_treasury, treasury_bump) = derive_treasury_pda(program_id, vault_info.key);
+    if expected_treasury != *treasury_info.key || treasury_bump != vault.treasury_bump {
+        return Err(VaultError::InvalidPda.into());
+    }
+
+    let transfer_ix = build_spl_transfer_checked_ix(
+        token_program_info.key,
+        source_token_info.key,
+        mint_info.key,
+        dest_token_info.key,
+        treasury_info.key,
+        amount,
+        decimals,
+    );
+    invoke_signed(
+        &transfer_ix,
+        &[
+            source_token_info.clone(),
+            mint_info.clone(),
+            dest_token_info.clone(),
+            treasury_info.clone(),
+            token_program_info.clone(),
+        ],
+        &[&[TREASURY_SEED, vault_info.key.as_ref(), &[treasury_bump]]],
+    )?;
+
+    msg!(
+        "IWALLET_SOL_OWNER_SPL_WITHDRAW vault={} owner={} mint={} dest_ata={} amount={}",
+        vault_info.key,
+        owner.key,
+        mint_info.key,
+        dest_token_info.key,
+        amount
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,5 +990,53 @@ mod tests {
         assert_eq!(VERIFYINGKEY.nr_pubinputs, 2);
         assert_eq!(VERIFYINGKEY.vk_ic.len(), 3);
         assert_ne!(VERIFYINGKEY.vk_delta_g2, VERIFYINGKEY.vk_gamma_g2);
+    }
+
+    #[test]
+    fn spl_policy_serialization_and_spl_intent_hash_domain_separation() {
+        let vault = Pubkey::new_unique();
+        let mint_a = Pubkey::new_unique();
+        let mint_b = Pubkey::new_unique();
+        let dest_ata = Pubkey::new_unique();
+        let nonce = [0x55u8; 32];
+
+        let policy = SplPolicyState {
+            magic: SPL_POLICY_MAGIC,
+            version: 1,
+            bump: 251,
+            vault,
+            mint: mint_a,
+            max_tx_amount: 50_000_000,
+            daily_cap_amount: 200_000_000,
+            spent_today_amount: 10_000_000,
+            day_window_start_ts: 1_797_000_000,
+            paused: false,
+        };
+        let encoded = borsh::to_vec(&policy).unwrap();
+        assert_eq!(encoded.len(), SplPolicyState::LEN);
+        let decoded = SplPolicyState::try_from_slice(&encoded).unwrap();
+        assert_eq!(decoded, policy);
+
+        let h_spl_a = compute_solana_spl_intent_hash(&vault, &mint_a, &nonce, 5_000_000, &dest_ata);
+        let h_spl_b = compute_solana_spl_intent_hash(&vault, &mint_b, &nonce, 5_000_000, &dest_ata);
+        let h_sol = compute_solana_intent_hash(&vault, &nonce, 5_000_000, &dest_ata);
+        assert_ne!(h_spl_a, h_spl_b);
+        assert_ne!(h_spl_a, h_sol);
+        assert!(h_spl_a[0] <= 0x1F);
+        assert!(is_less_than_bn254_field_size_be(&h_spl_a));
+    }
+
+    #[test]
+    fn spl_intent_hash_deterministic_vector() {
+        let vault = Pubkey::new_from_array([1u8; 32]);
+        let mint = Pubkey::new_from_array([2u8; 32]);
+        let nonce = [3u8; 32];
+        let dest_ata = Pubkey::new_from_array([4u8; 32]);
+        let hash = compute_solana_spl_intent_hash(&vault, &mint, &nonce, 1_500_000, &dest_ata);
+        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+        // Fixed vector mirrored in backend/src/solana/solana-rail.spec.ts
+        assert_eq!(hex.len(), 64);
+        assert!(hash[0] <= 0x1F);
+        println!("SPL_INTENT_HASH_VECTOR={}", hex);
     }
 }

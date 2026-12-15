@@ -21,6 +21,7 @@ import {
 import { formatToolProgressLabel } from '../orchestrator/briefing.js';
 import {
   describePendingZkIntentConversational,
+  isSuccessfulToolJsonResult,
   sanitizeUserFacingReply,
   unwrapUserActionableToolError,
 } from './user-error-sanitizer.js';
@@ -66,6 +67,11 @@ import { McpService, type McpUserSession } from '../mcp/mcp.service.js';
 import { MemoryService } from '../memory/memory.service.js';
 import type { AgentSemanticMemory, AgentUserFact } from '../memory/memory.types.js';
 import type { EChartsLineChartSpec } from '../market/sui-echarts-line.js';
+import type {
+  ChatChartSpec,
+  EChartsVisualizationSpec,
+} from '../visualization/echarts-diagram.types.js';
+import { autoSynthesizeVisualizationsFromSteps } from '../visualization/auto-visualizer.service.js';
 import {
   buildNftArtStudioPayload,
   getDiceBearStyle,
@@ -942,7 +948,7 @@ export interface AgentTurnResult {
   reply: string;
   steps: ToolExecutionStep[];
   receipts: ExecutionReceipt[];
-  charts?: EChartsLineChartSpec[];
+  charts?: ChatChartSpec[];
   nftArtStudio?: NftArtStudioPayload | null;
   a2uiSurfaces?: A2UISurfaceEnvelope[];
   policyId: string;
@@ -955,6 +961,7 @@ export interface AgentTurnResult {
   pendingConfirmation?: PendingConfirmationState | null;
   pendingOwnerSend?: PendingOwnerSendPayload | null;
   pendingTrustedRecipient?: Record<string, any> | null;
+  pendingSolanaPtbPolicy?: Record<string, any> | null;
   pendingZkIntents?: Array<Record<string, any>>;
   updatedVoicePersona?: Record<string, any> | null;
   historyPanel?: Record<string, any> | null;
@@ -1309,7 +1316,7 @@ export class AgentService {
     agentText: string;
     steps?: ToolExecutionStep[];
     receipts?: ExecutionReceipt[];
-    charts?: EChartsLineChartSpec[];
+    charts?: ChatChartSpec[];
     nftArtStudio?: NftArtStudioPayload | null;
     a2uiSurfaces?: A2UISurfaceEnvelope[];
     pendingZkIntentId?: string;
@@ -1407,7 +1414,7 @@ export class AgentService {
     artifacts?: {
       steps?: ToolExecutionStep[];
       receipts?: ExecutionReceipt[];
-      charts?: EChartsLineChartSpec[];
+      charts?: ChatChartSpec[];
       nftArtStudio?: NftArtStudioPayload | null;
       a2uiSurfaces?: A2UISurfaceEnvelope[];
       turnId?: string;
@@ -1588,9 +1595,17 @@ export class AgentService {
     let blockedUnregisteredSubdomain = false;
     let pendingOwnerSend: PendingOwnerSendPayload | null = null;
     let pendingTrustedRecipient: Record<string, any> | null = null;
+    let pendingSolanaPtbPolicy: Record<string, any> | null = null;
+    const succeededTools = new Set<string>(
+      steps
+        .filter((st) => isSuccessfulToolJsonResult(st.result))
+        .map((st) => st.tool)
+    );
     for (const s of steps) {
       const unwrapped = unwrapUserActionableToolError(s);
       if (!unwrapped.handled) continue;
+      // If a later retry of the same tool succeeded in this turn, don't overwrite the valid answer!
+      if (unwrapped.isInternal && succeededTools.has(s.tool)) continue;
 
       if (unwrapped.blockedUnregisteredSubdomain) {
         blockedUnregisteredSubdomain = true;
@@ -1658,7 +1673,7 @@ export class AgentService {
     let historyPanel: Record<string, any> | null = null;
     let nftArtStudio: NftArtStudioPayload | null = null;
     const pendingZkIntents: Array<Record<string, any>> = [];
-    const charts: EChartsLineChartSpec[] = [];
+    const charts: ChatChartSpec[] = [];
 
     for (const s of steps) {
       try {
@@ -1676,6 +1691,13 @@ export class AgentService {
           (Array.isArray(parsed.series) || Array.isArray(parsed.ohlcData))
         ) {
           charts.push(parsed as EChartsLineChartSpec);
+        }
+        if (
+          parsed?.kind === 'echarts_visualization' &&
+          parsed?.echartsOption &&
+          typeof parsed.echartsOption === 'object'
+        ) {
+          charts.push(parsed as EChartsVisualizationSpec);
         }
         if (
           s.tool === 'predict_market_outlook' &&
@@ -1740,6 +1762,12 @@ export class AgentService {
         ) {
           pendingTrustedRecipient = { ...parsed.pendingTrustedRecipient };
         }
+        if (
+          parsed?.status === 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY' &&
+          parsed?.pendingSolanaPtbPolicy
+        ) {
+          pendingSolanaPtbPolicy = { ...parsed.pendingSolanaPtbPolicy };
+        }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
           pendingZkIntents.push(parsed.pendingZkIntent);
         }
@@ -1748,6 +1776,17 @@ export class AgentService {
         }
       } catch {
         // ignore non-JSON tool result
+      }
+    }
+
+    // Autonomous Data-Intelligence Visualization:
+    // Whenever rich structured data was returned and no explicit chart was rendered yet,
+    // automatically synthesize the ideal multi-perspective Apache ECharts 6 diagram(s)
+    // without requiring the user to ask for a specific chart type.
+    if (charts.length === 0) {
+      const autoCharts = autoSynthesizeVisualizationsFromSteps(steps, charts, params.userInput);
+      if (autoCharts.length > 0) {
+        charts.push(...autoCharts);
       }
     }
 
@@ -1791,6 +1830,24 @@ export class AgentService {
       reply = isBulkSend
         ? `I've got your bulk payout of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${bulkCount} recipients ready — tap "Authorize with Passkey" on screen to send them all in 1 atomic transaction.`
         : `I've got your transfer of ${pendingOwnerSend.amountFormatted || pendingOwnerSend.symbol} to ${destLabel} ready — tap "Authorize with Passkey" on screen to send it.`;
+    }
+
+    if (
+      pendingSolanaPtbPolicy &&
+      receipts.length === 0 &&
+      (/\b(?:successfully\s+(?:initialized|updated|created|saved|set|paused|unpaused)|has\s+been\s+(?:successfully\s+)?(?:initialized|updated|created|saved|set|paused|unpaused)|all\s+set|complete|completed)\b/i.test(
+        reply
+      ) ||
+        !/passkey/i.test(reply))
+    ) {
+      const capNum = Number(pendingSolanaPtbPolicy.maxSpendCap);
+      const capFormatted = Number.isFinite(capNum)
+        ? capNum.toLocaleString('en-US')
+        : String(pendingSolanaPtbPolicy.maxSpendCap || '');
+      const actionVerb =
+        pendingSolanaPtbPolicy.action === 'init' ? 'initialization' : 'update';
+      const pauseNote = pendingSolanaPtbPolicy.paused ? ', paused' : '';
+      reply = `Your Solana PTB policy ${actionVerb} (spend cap ${capFormatted}${pauseNote}) requires Passkey approval — tap "Authorize with Passkey" on screen to approve and sign it.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -1987,6 +2044,7 @@ export class AgentService {
       pendingConfirmation,
       ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
+      ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
       pendingZkIntents,
       updatedVoicePersona,
       ...(historyPanel ? { historyPanel } : {}),

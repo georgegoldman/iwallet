@@ -2,9 +2,11 @@
 
 import React, { useEffect, useState } from 'react';
 import NftArtStudioCard from '../NftArtStudioCard';
-import OnChainEChartsLineCard, {
-  type EChartsLineChartSpecClient,
-} from '../OnChainEChartsLineCard';
+import {
+  ChatChartRenderer,
+  isValidChatChartSpec,
+  type ChatChartSpecClient,
+} from '../EChartsVisualizationCard';
 import {
   formatProjectUrlHost,
   normalizeClientProjectUrl,
@@ -719,9 +721,15 @@ export const IWALLET_A2UI_CATALOG: Record<string, A2UICatalogComponent> = {
   },
 
   'iwallet:MarketChart': (props, _children, ctx) => {
-    const spec = props.spec as EChartsLineChartSpecClient | undefined;
-    if (!spec || spec.kind !== 'echarts_line_chart') return null;
-    return <OnChainEChartsLineCard spec={spec} isMobile={ctx.isMobile} />;
+    const spec = props.spec as ChatChartSpecClient | undefined;
+    if (!isValidChatChartSpec(spec)) return null;
+    return <ChatChartRenderer spec={spec} isMobile={ctx.isMobile} />;
+  },
+
+  'iwallet:DataVisualization': (props, _children, ctx) => {
+    const spec = props.spec as ChatChartSpecClient | undefined;
+    if (!isValidChatChartSpec(spec)) return null;
+    return <ChatChartRenderer spec={spec} isMobile={ctx.isMobile} />;
   },
 
   'iwallet:TradePlanCard': (props, _children, ctx) => {

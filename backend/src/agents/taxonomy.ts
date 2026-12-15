@@ -61,6 +61,24 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
     grantedTo: ['deepbook', 'cetus', 'aftermath', 'sevenk', 'bluefin', 'perps', 'prediction'],
     reason: 'USD quote context while evaluating spot prices, perp notional/margin, or prediction stakes',
   },
+  {
+    tool: 'render_data_visualization',
+    owner: 'market',
+    grantedTo: ['wallet', 'payroll', 'deepbook', 'perps', 'yield', 'prediction', 'launchpad', 'nft', 'policy', 'solana'],
+    reason: 'read-only Apache ECharts 6 diagram rendering so any specialist can visualize its domain data directly in the conversation',
+  },
+  {
+    tool: 'coingecko_mcp_execute',
+    owner: 'market',
+    grantedTo: ['solana'],
+    reason: 'read-only cross-chain CoinGecko Official MCP queries for global market comparisons alongside Solana analytics',
+  },
+  {
+    tool: 'coingecko_mcp_search_docs',
+    owner: 'market',
+    grantedTo: ['solana'],
+    reason: 'read-only CoinGecko Official MCP SDK documentation lookup',
+  },
 ];
 
 export interface AgentDescriptorMeta {
@@ -241,15 +259,21 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     kind: 'core',
     name: 'Market Analyst Agent',
     summary:
-      'Quantitative Sui market intelligence, live SUI pricing, DEX pool monitoring, trade inspection, line charts, and probabilistic market forecasts.',
-    specialization: 'Prices, intel, forecasts, charts',
+      'Quantitative Sui market intelligence, live SUI pricing, DEX pool monitoring, trade inspection, full Apache ECharts 6 data visualizations (all 24 diagram types), and probabilistic market forecasts.',
+    specialization: 'Prices, intel, forecasts, charts & ECharts 6 visualizations',
     capabilities: [
       'get_sui_price',
       'monitor_market',
       'analyze_market',
       'inspect_trades',
       'render_chart',
+      'render_data_visualization',
+      'coingecko_mcp_execute',
+      'coingecko_mcp_search_docs',
       'predict_market_outlook',
+      'sui_token_due_diligence',
+      'sui_why_moved',
+      'sui_pool_scout',
     ],
   },
   launchpad: {
@@ -325,15 +349,21 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
     summary:
       'Manages on-chain AgentPolicy spending caps, recipient allowlist entries, and pre-trade policy validation.',
     specialization: 'On-chain spending guardrails and allowlist',
-    capabilities: ['create_risk_policy', 'add_allowlisted_address', 'validate_agent_trade'],
+    capabilities: [
+      'create_risk_policy',
+      'add_allowlisted_address',
+      'validate_agent_trade',
+      'sui_manage_alerts',
+      'sui_multisig_treasury',
+    ],
   },
   solana: {
     id: 'solana',
     kind: 'core',
     name: 'Solana Rail & CoinGecko Guard Agent',
     summary:
-      'Isolated Solana ZK Vault PDA & CoinGecko Analyst AI specialist: audits Solana tokens for rug risks, checks Jupiter quotes against CoinGecko prices, explains why Solana tokens moved, scouts pools via CoinGecko Megafilter, audits Solana RPC treasuries, and inspects on-chain Solana Groth16 ZK vaults.',
-    specialization: 'Solana ZK Vault PDAs and CoinGecko-grounded market risk guardrails',
+      'Isolated Solana ZK Vault PDA, Pinocchio Atomic PTB Router & CoinGecko Analyst AI specialist: audits Solana tokens for rug risks, checks Jupiter quotes against CoinGecko prices, explains why Solana tokens moved, scouts pools via CoinGecko Megafilter, audits Solana RPC treasuries, inspects on-chain Solana Groth16 ZK vaults, and composes/simulates atomic multi-step Solana PTBs with dynamic BalanceDelta/ReturnData piping and cost-optimized compute budgets.',
+    specialization: 'Solana ZK Vault PDAs, Pinocchio Atomic PTBs, and CoinGecko-grounded market risk guardrails',
     capabilities: [
       'solana_coingecko_due_diligence',
       'solana_coingecko_price_guard',
@@ -341,6 +371,7 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'solana_coingecko_pool_scout',
       'solana_treasury_audit',
       'solana_get_zk_vault',
+      'solana_execute_atomic_ptb',
     ],
   },
 };
@@ -826,6 +857,7 @@ export type LegacyTurnDomain =
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona'
+  | 'sui_guard'
   | 'solana_rail';
 
 /**
@@ -865,6 +897,9 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       'analyze_sui_market',
       'inspect_sui_trades',
       'get_sui_price',
+      'render_data_visualization',
+      'coingecko_mcp_execute',
+      'coingecko_mcp_search_docs',
     ]),
     market_forecast: pick('market', [
       'predict_market_outlook',
@@ -872,7 +907,7 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       'monitor_sui_market',
       'get_sui_price',
     ]),
-    chart_viz: pick('market', ['render_onchain_line_chart']),
+    chart_viz: pick('market', ['render_data_visualization', 'render_onchain_line_chart']),
     transfer: [
       ...pick('wallet', ['send_asset', 'prepare_passkey_direct_send', 'resolve_transfer_recipient']),
       ...pick('identity', ['find_platform_names', 'resolve_suins_name']),
@@ -893,13 +928,24 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     ],
     yield_autopilot: [
       ...canonical('yield'),
-      ...pick('yield', ['get_agent_wallet_assets', 'resolve_token_metadata']),
+      ...pick('yield', ['get_agent_wallet_assets', 'resolve_token_metadata', 'render_data_visualization']),
     ],
     launchpad_curve: [...canonical('launchpad')],
     nft: [...canonical('nft')],
     memory_persona: [
       ...canonical('memory'),
       ...pick('identity', ['set_agent_call_name', 'check_agent_call_name_available']),
+    ],
+    sui_guard: [
+      ...pick('market', [
+        'sui_token_due_diligence',
+        'sui_why_moved',
+        'sui_pool_scout',
+        'render_data_visualization',
+      ]),
+      ...pick('deepbook', ['sui_price_guard']),
+      ...pick('policy', ['sui_manage_alerts', 'sui_multisig_treasury']),
+      ...pick('wallet', ['sui_treasury_audit']),
     ],
     solana_rail: [...canonical('solana')],
   };

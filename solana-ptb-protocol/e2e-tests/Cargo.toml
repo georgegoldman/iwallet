@@ -1,0 +1,20 @@
+[package]
+name = "iwallet-sol-ptb-e2e-tests"
+version = "0.1.0"
+edition = "2021"
+description = "LiteSVM end-to-end tests for the Pinocchio Solana PTB Router."
+
+[dependencies]
+
+[dev-dependencies]
+litesvm = "0.18.4"
+solana-account = "4.3.0"
+solana-address = { version = ">=2.7.0, <2.9", features = ["curve25519"] }
+solana-instruction = "~3.5.0"
+solana-keypair = "3.1.2"
+solana-program-pack = "3.1.0"
+solana-signer = "3.0.1"
+solana-system-interface = { version = "3.2.0", features = ["bincode"] }
+solana-transaction = "4.1.5"
+solana-transaction-error = "~3.4.0"
+spl-token-interface = "3.0.0"

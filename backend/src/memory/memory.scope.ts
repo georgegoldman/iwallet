@@ -19,6 +19,9 @@ const SECRET_PATTERNS: RegExp[] = [
   /\biwallet-zk-backup-v1\b/i,
   /\biwallet-zk-secret-v1\b/i,
   /\biwallet-secret-v1:/i,
+  // Discord webhook URLs and Telegram Bot API tokens must never persist in agent memory
+  /https:\/\/(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{16,}/i,
+  /\b\d{6,14}:[A-Za-z0-9_-]{25,64}\b/,
   // 12+ lowercase BIP-39-like words sequence heuristic when labeled as seed/recovery
   /\b(?:seed|mnemonic|recovery)\b[\s\S]{0,30}(?:\b[a-z]{3,10}\s+){11}[a-z]{3,10}\b/i,
 ];

@@ -1124,7 +1124,11 @@ export function getVoiceWebUiHtml(): string {
       }
       window.speechSynthesis.cancel();
       const clean = text
-        .replace(/https?:\/\/\S+/gi, 'on Suiscan')
+        .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/gi, '$1')
+        .replace(/https?:\/\/(?:suiscan\.xyz|suivision\.xyz)\S*/gi, 'on Suiscan')
+        .replace(/https?:\/\/explorer\.solana\.com\S*/gi, 'on Solana Explorer')
+        .replace(/https?:\/\/(?:www\.)?(?:coingecko\.com|geckoterminal\.com)\S*/gi, 'on CoinGecko')
+        .replace(/https?:\/\/\S+/gi, '')
         .replace(/0x[a-fA-F0-9]{8,}(?:::\w+::\w+)?/g, '')
         .replace(/\b[1-9A-HJ-NP-Za-km-z]{42,45}\b/g, '')
         .replace(/[*_\`#[\\]()]/g, '')

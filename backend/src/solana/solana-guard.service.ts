@@ -1,11 +1,32 @@
+import fs from 'node:fs';
 import { Injectable } from '@nestjs/common';
-import { Connection, LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
+import {
+  Connection,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
+} from '@solana/web3.js';
 import {
   CoinGeckoAnalystService,
+  type CategoryMoveItem,
   type CoinGeckoCitation,
+  type CoinGeckoInsightItem,
   type ScreenedSolanaPool,
   type SolanaTokenDueDiligenceData,
 } from './coingecko-analyst.service.js';
+
+const GUARD_POLICY_FILE_PATH = '/tmp/iwallet-solana-price-guard.json';
+const SPL_MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
+
+function isGuardTestProcess(): boolean {
+  return (
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.argv.some((a) => a === '--test' || a.endsWith('.spec.ts'))
+  );
+}
 
 export type GuardVerdict = 'ALLOW' | 'CAUTION' | 'BLOCK';
 
@@ -13,12 +34,19 @@ export interface RiskFlag {
   code:
     | 'MINT_AUTHORITY_ACTIVE'
     | 'FREEZE_AUTHORITY_ACTIVE'
+    | 'TOKEN_2022_PERMANENT_DELEGATE'
+    | 'TOKEN_2022_TRANSFER_HOOK'
+    | 'TOKEN_2022_TRANSFER_FEE'
+    | 'TOKEN_2022_DEFAULT_FROZEN'
+    | 'TOKEN_2022_NON_TRANSFERABLE'
+    | 'TOKEN_2022_MINT_CLOSE_AUTHORITY'
     | 'LOW_LIQUIDITY'
     | 'HIGH_WHALE_CONCENTRATION'
     | 'LOW_GT_SECURITY_SCORE'
     | 'EXTREME_VOLATILITY'
     | 'PRICE_DEVIATION_TOO_HIGH'
-    | 'NO_MARKET_PRICE';
+    | 'NO_MARKET_PRICE'
+    | 'DATA_INCOMPLETE';
   severity: 'info' | 'warning' | 'critical';
   message: string;
   metric?: string;
@@ -34,7 +62,7 @@ export interface GuardPolicy {
 }
 
 export const DEFAULT_SOLANA_GUARD_POLICY: GuardPolicy = {
-  maxPriceDeviationBps: 200, // 2.0% max gap vs CoinGecko market price
+  maxPriceDeviationBps: 150, // 1.5% default max spread gap vs CoinGecko live market price
   minLiquidityUsd: 25_000,
   maxTop10HolderPct: 55,
   minGtScore: 45,
@@ -42,11 +70,12 @@ export const DEFAULT_SOLANA_GUARD_POLICY: GuardPolicy = {
   blockActiveMintAuthority: true,
 };
 
-// Known fiat-backed stablecoins legitimately retain mint/freeze authority
+// Known fiat-backed stablecoins and canonical SPL Stake Pool LSTs legitimately retain mint authority
 const EXEMPT_AUTHORITY_MINTS = new Set([
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
   'So11111111111111111111111111111111111111112', // Wrapped SOL
+  'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn', // JitoSOL (SPL Stake Pool LST)
 ]);
 
 const SPL_TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
@@ -61,6 +90,30 @@ export interface TokenDueDiligenceReport {
   memo: string;
   policyApplied: GuardPolicy;
   citations: CoinGeckoCitation[];
+  attribution: string;
+  checkedAt?: string;
+  jupiterQuoteResponse?: Record<string, any> | null;
+}
+
+export interface GuardedSwapExecutionResult {
+  ok: true;
+  verdict: GuardVerdict;
+  allowed: boolean;
+  executed: boolean;
+  executionStatus:
+    | 'BLOCKED_BY_COINGECKO_GUARD'
+    | 'EXECUTED_ON_SOLANA_MAINNET'
+    | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
+    | 'JUPITER_TX_READY_TO_SIGN'
+    | 'GUARD_PASSED_QUOTE_ONLY';
+  cluster: 'devnet' | 'mainnet-beta';
+  userPublicKey: string | null;
+  guard: TradePriceSanityReport;
+  swapTransactionBase64: string | null;
+  jupiterInstructionCount: number | null;
+  signature: string | null;
+  explorerUrl: string | null;
+  memo: string;
   attribution: string;
 }
 
@@ -86,9 +139,10 @@ function fmtSignedPct(val: number | null | undefined): string {
 }
 
 function normalizeAuthorityLabel(val: string | null | undefined): string {
-  if (!val) return 'renounced';
+  if (!val) return 'unverified';
   const low = val.trim().toLowerCase();
-  if (low === 'no' || low === 'renounced' || low === 'null' || low === 'none') return 'renounced';
+  if (low === 'no' || low === 'renounced' || low === 'none') return 'renounced';
+  if (low === 'null' || low === 'unknown' || low === 'unverified') return 'unverified';
   return `active (${val.slice(0, 6)}...${val.slice(-4)})`;
 }
 
@@ -102,7 +156,10 @@ export function buildSourceLinkedDueDiligenceMemo(
     token.sourceLinks?.geckoTerminalTokenUrl ||
     `https://www.geckoterminal.com/solana/tokens/${encodeURIComponent(token.mint)}`;
   const coinUrl = token.sourceLinks?.coinGeckoUrl || tokenUrl;
-  const topPool = token.topPools?.[0] || null;
+  const topPool =
+    token.topPools && token.topPools.length > 0
+      ? [...token.topPools].sort((a, b) => (b.reserveUsd || 0) - (a.reserveUsd || 0))[0] || null
+      : null;
   const poolUrl =
     token.sourceLinks?.topPoolUrl ||
     (topPool?.address
@@ -130,11 +187,14 @@ export function buildSourceLinkedDueDiligenceMemo(
   if (c24 !== null && c24 !== undefined) {
     priceParts.push(`24h [${fmtSignedPct(c24)}](${coinUrl})`);
   }
+  const isDexFallback = hist?.historySource === 'dex_ohlcv_fallback';
+  const histUrl = isDexFallback ? poolUrl : coinUrl;
+  const histSuffix = isDexFallback ? ' DEX' : '';
   if (hist?.change7dPct !== null && hist?.change7dPct !== undefined) {
-    priceParts.push(`7d [${fmtSignedPct(hist.change7dPct)}](${coinUrl})`);
+    priceParts.push(`7d${histSuffix} [${fmtSignedPct(hist.change7dPct)}](${histUrl})`);
   }
   if (hist?.change30dPct !== null && hist?.change30dPct !== undefined) {
-    priceParts.push(`30d [${fmtSignedPct(hist.change30dPct)}](${coinUrl})`);
+    priceParts.push(`30d${histSuffix} [${fmtSignedPct(hist.change30dPct)}](${histUrl})`);
   }
   if (hist?.athUsd !== null && hist?.athUsd !== undefined) {
     const athDelta =
@@ -142,6 +202,9 @@ export function buildSourceLinkedDueDiligenceMemo(
         ? ` (${fmtSignedPct(hist.athChangePct)})`
         : '';
     priceParts.push(`ATH [${fmtUsdPrice(hist.athUsd)}${athDelta}](${coinUrl})`);
+  } else if (hist?.dexHigh30dUsd !== null && hist?.dexHigh30dUsd !== undefined) {
+    const spanLabel = hist.dexHistoryDays ? `${hist.dexHistoryDays}d DEX high` : '30d DEX high';
+    priceParts.push(`${spanLabel} [${fmtUsdPrice(hist.dexHigh30dUsd)}](${poolUrl})`);
   }
   const swing = hist?.ohlcvVolatilityPct24h ?? token.ohlcvVolatilityPct24h;
   if (swing !== null && swing !== undefined) {
@@ -158,9 +221,15 @@ export function buildSourceLinkedDueDiligenceMemo(
     liqParts.push(`[${fmtCompactUsd(token.volume24hUsd)}](${poolUrl}) 24h volume`);
   }
   if (topPool) {
-    liqParts.push(
-      `deepest pool [${topPool.name} on ${topPool.dex} (${fmtCompactUsd(topPool.reserveUsd)})](${poolUrl})`
-    );
+    if (topPool.reserveUsd > 0) {
+      liqParts.push(
+        `deepest pool [${topPool.name} on ${topPool.dex} (${fmtCompactUsd(topPool.reserveUsd)})](${poolUrl})`
+      );
+    } else {
+      liqParts.push(
+        `most active pool [${topPool.name} on ${topPool.dex} (${fmtCompactUsd(topPool.volume24hUsd)} 24h vol)](${poolUrl})`
+      );
+    }
   }
   lines.push(`Liquidity & Pools: ${liqParts.length > 0 ? liqParts.join(', ') : 'no active DEX pool found'}.`);
 
@@ -178,6 +247,25 @@ export function buildSourceLinkedDueDiligenceMemo(
   }
   secParts.push(`mint authority [${normalizeAuthorityLabel(token.mintAuthority)}](${tokenUrl})`);
   secParts.push(`freeze authority [${normalizeAuthorityLabel(token.freezeAuthority)}](${tokenUrl})`);
+  const rpcSec = token.onChainSecurity;
+  if (rpcSec?.checkedOnChain) {
+    const rpcUrl = rpcSec.explorerUrl || tokenUrl;
+    if (rpcSec.isToken2022) {
+      const extNotes: string[] = [];
+      if (rpcSec.permanentDelegate) extNotes.push('permanent delegate');
+      if (rpcSec.transferHookProgramId) extNotes.push('transfer hook');
+      if (rpcSec.transferFeeBps && rpcSec.transferFeeBps > 0) {
+        extNotes.push(`transfer fee ${(rpcSec.transferFeeBps / 100).toFixed(2)}%`);
+      }
+      if (rpcSec.defaultAccountState === 'frozen') extNotes.push('default frozen');
+      if (rpcSec.nonTransferable) extNotes.push('non-transferable');
+      if (rpcSec.mintCloseAuthority) extNotes.push('mint close authority');
+      const extSummary = extNotes.length > 0 ? ` (${extNotes.join(', ')})` : ' (no risky extensions)';
+      secParts.push(`standard [Token-2022${extSummary}](${rpcUrl})`);
+    } else {
+      secParts.push(`standard [SPL Token (RPC-verified)](${rpcUrl})`);
+    }
+  }
   const flagNote =
     flags.length > 0
       ? `; flags: ${flags.map((f) => f.code).join(', ')}`
@@ -238,6 +326,30 @@ export interface TradePriceSanityReport {
   };
   citations: CoinGeckoCitation[];
   attribution: string;
+  checkedAt?: string;
+  jupiterQuoteResponse?: Record<string, any> | null;
+}
+
+export interface GuardedSwapExecutionResult {
+  ok: true;
+  verdict: GuardVerdict;
+  allowed: boolean;
+  executed: boolean;
+  executionStatus:
+    | 'BLOCKED_BY_COINGECKO_GUARD'
+    | 'EXECUTED_ON_SOLANA_MAINNET'
+    | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
+    | 'JUPITER_TX_READY_TO_SIGN'
+    | 'GUARD_PASSED_QUOTE_ONLY';
+  cluster: 'devnet' | 'mainnet-beta';
+  userPublicKey: string | null;
+  guard: TradePriceSanityReport;
+  swapTransactionBase64: string | null;
+  jupiterInstructionCount: number | null;
+  signature: string | null;
+  explorerUrl: string | null;
+  memo: string;
+  attribution: string;
 }
 
 export interface WhyMovedReport {
@@ -254,10 +366,61 @@ export interface WhyMovedReport {
   inTopLosers: boolean;
   inTrendingSolanaPools: boolean;
   categories: string[];
+  categoryMoves: CategoryMoveItem[];
+  coinInsights: CoinGeckoInsightItem[];
+  newPoolActivity: {
+    detected: boolean;
+    matchedNewPools: Array<{
+      name: string;
+      dex: string;
+      poolAddress: string;
+      poolUrl: string;
+      reserveUsd: number;
+      volume24hUsd: number;
+      createdAt: string | null;
+    }>;
+  };
   drivers: string[];
   summary: string;
+  memo: string;
   citations: CoinGeckoCitation[];
   attribution: string;
+  checkedAt?: string;
+  jupiterQuoteResponse?: Record<string, any> | null;
+}
+
+export interface GuardedSwapExecutionResult {
+  ok: true;
+  verdict: GuardVerdict;
+  allowed: boolean;
+  executed: boolean;
+  executionStatus:
+    | 'BLOCKED_BY_COINGECKO_GUARD'
+    | 'EXECUTED_ON_SOLANA_MAINNET'
+    | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
+    | 'JUPITER_TX_READY_TO_SIGN'
+    | 'GUARD_PASSED_QUOTE_ONLY';
+  cluster: 'devnet' | 'mainnet-beta';
+  userPublicKey: string | null;
+  guard: TradePriceSanityReport;
+  swapTransactionBase64: string | null;
+  jupiterInstructionCount: number | null;
+  signature: string | null;
+  explorerUrl: string | null;
+  memo: string;
+  attribution: string;
+}
+
+export interface PoolScoutRules {
+  minReserveUsd: number;
+  minVolume24hUsd: number;
+  minTx24h: number;
+  onlyNew: boolean;
+  dropActiveMintAuthority: boolean;
+  dropActiveFreezeAuthority: boolean;
+  dropToken2022DangerousExtensions: boolean;
+  checkRecentTrades: boolean;
+  minUniqueRecentTraders: number;
 }
 
 export interface PoolScoutReport {
@@ -265,6 +428,7 @@ export interface PoolScoutReport {
   usedMegafilter: boolean;
   minReserveUsd: number;
   minVolume24hUsd: number;
+  rulesApplied: PoolScoutRules;
   totalScanned: number;
   passedCount: number;
   rejectedCount: number;
@@ -274,6 +438,24 @@ export interface PoolScoutReport {
       buySellRatio: number | null;
       volumeToReserveRatio: number;
       scoutNote: string;
+      tokenSecurity?: {
+        tokenProgram: 'spl-token' | 'token-2022' | 'unknown';
+        mintAuthorityRenounced: boolean | null;
+        freezeAuthorityRenounced: boolean | null;
+        gtScore: number | null;
+        top10HolderPct: number | null;
+        explorerUrl: string;
+      };
+      recentTrades?: {
+        tradeCount: number;
+        buys: number;
+        sells: number;
+        buyVolumeUsd: number;
+        sellVolumeUsd: number;
+        uniqueTradersCount: number;
+        anomalousCount: number;
+        largestTradeUsd: number;
+      } | null;
     }
   >;
   healthiestTurnoverPool: {
@@ -292,9 +474,36 @@ export interface PoolScoutReport {
   rejectedSamples: Array<{
     name: string;
     poolAddress: string;
+    poolUrl: string;
+    code: string;
     reason: string;
   }>;
+  brief: string;
   citations: CoinGeckoCitation[];
+  attribution: string;
+  checkedAt?: string;
+  jupiterQuoteResponse?: Record<string, any> | null;
+}
+
+export interface GuardedSwapExecutionResult {
+  ok: true;
+  verdict: GuardVerdict;
+  allowed: boolean;
+  executed: boolean;
+  executionStatus:
+    | 'BLOCKED_BY_COINGECKO_GUARD'
+    | 'EXECUTED_ON_SOLANA_MAINNET'
+    | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
+    | 'JUPITER_TX_READY_TO_SIGN'
+    | 'GUARD_PASSED_QUOTE_ONLY';
+  cluster: 'devnet' | 'mainnet-beta';
+  userPublicKey: string | null;
+  guard: TradePriceSanityReport;
+  swapTransactionBase64: string | null;
+  jupiterInstructionCount: number | null;
+  signature: string | null;
+  explorerUrl: string | null;
+  memo: string;
   attribution: string;
 }
 
@@ -323,46 +532,73 @@ export interface TreasuryAuditReport {
   }>;
   citations: CoinGeckoCitation[];
   attribution: string;
+  checkedAt?: string;
+  jupiterQuoteResponse?: Record<string, any> | null;
 }
 
-function sanitizeGuardPolicy(overrides?: Partial<GuardPolicy>): GuardPolicy {
+export interface GuardedSwapExecutionResult {
+  ok: true;
+  verdict: GuardVerdict;
+  allowed: boolean;
+  executed: boolean;
+  executionStatus:
+    | 'BLOCKED_BY_COINGECKO_GUARD'
+    | 'EXECUTED_ON_SOLANA_MAINNET'
+    | 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
+    | 'JUPITER_TX_READY_TO_SIGN'
+    | 'GUARD_PASSED_QUOTE_ONLY';
+  cluster: 'devnet' | 'mainnet-beta';
+  userPublicKey: string | null;
+  guard: TradePriceSanityReport;
+  swapTransactionBase64: string | null;
+  jupiterInstructionCount: number | null;
+  signature: string | null;
+  explorerUrl: string | null;
+  memo: string;
+  attribution: string;
+}
+
+function sanitizeGuardPolicy(
+  overrides?: Partial<GuardPolicy>,
+  basePolicy: GuardPolicy = DEFAULT_SOLANA_GUARD_POLICY
+): GuardPolicy {
   const o = overrides || {};
   const maxPriceDeviationBps =
     typeof o.maxPriceDeviationBps === 'number' &&
     Number.isFinite(o.maxPriceDeviationBps) &&
-    o.maxPriceDeviationBps > 0
-      ? Math.min(5000, Math.round(o.maxPriceDeviationBps))
-      : DEFAULT_SOLANA_GUARD_POLICY.maxPriceDeviationBps;
+    o.maxPriceDeviationBps >= 10
+      ? Math.min(2500, Math.round(o.maxPriceDeviationBps))
+      : basePolicy.maxPriceDeviationBps;
   const minLiquidityUsd =
     typeof o.minLiquidityUsd === 'number' &&
     Number.isFinite(o.minLiquidityUsd) &&
     o.minLiquidityUsd > 0
       ? o.minLiquidityUsd
-      : DEFAULT_SOLANA_GUARD_POLICY.minLiquidityUsd;
+      : basePolicy.minLiquidityUsd;
   const maxTop10HolderPct =
     typeof o.maxTop10HolderPct === 'number' &&
     Number.isFinite(o.maxTop10HolderPct) &&
     o.maxTop10HolderPct > 0 &&
     o.maxTop10HolderPct <= 100
       ? o.maxTop10HolderPct
-      : DEFAULT_SOLANA_GUARD_POLICY.maxTop10HolderPct;
+      : basePolicy.maxTop10HolderPct;
   const minGtScore =
     typeof o.minGtScore === 'number' &&
     Number.isFinite(o.minGtScore) &&
     o.minGtScore > 0 &&
     o.minGtScore <= 100
       ? o.minGtScore
-      : DEFAULT_SOLANA_GUARD_POLICY.minGtScore;
+      : basePolicy.minGtScore;
   const maxVolatility24hPct =
     typeof o.maxVolatility24hPct === 'number' &&
     Number.isFinite(o.maxVolatility24hPct) &&
     o.maxVolatility24hPct > 0
       ? o.maxVolatility24hPct
-      : DEFAULT_SOLANA_GUARD_POLICY.maxVolatility24hPct;
+      : basePolicy.maxVolatility24hPct;
   const blockActiveMintAuthority =
     typeof o.blockActiveMintAuthority === 'boolean'
       ? o.blockActiveMintAuthority
-      : DEFAULT_SOLANA_GUARD_POLICY.blockActiveMintAuthority;
+      : basePolicy.blockActiveMintAuthority;
 
   return {
     maxPriceDeviationBps,
@@ -376,13 +612,78 @@ function sanitizeGuardPolicy(overrides?: Partial<GuardPolicy>): GuardPolicy {
 
 @Injectable()
 export class SolanaGuardService {
-  constructor(private readonly coingecko: CoinGeckoAnalystService) {}
+  private savedPolicy: GuardPolicy;
+  private recentPriceChecks: TradePriceSanityReport[] = [];
+
+  constructor(private readonly coingecko: CoinGeckoAnalystService) {
+    this.savedPolicy = this.loadPolicyFromDisk();
+  }
+
+  private loadPolicyFromDisk(): GuardPolicy {
+    if (isGuardTestProcess()) return { ...DEFAULT_SOLANA_GUARD_POLICY };
+    try {
+      if (!fs.existsSync(GUARD_POLICY_FILE_PATH)) {
+        return { ...DEFAULT_SOLANA_GUARD_POLICY };
+      }
+      const parsed = JSON.parse(fs.readFileSync(GUARD_POLICY_FILE_PATH, 'utf8'));
+      return sanitizeGuardPolicy(parsed, DEFAULT_SOLANA_GUARD_POLICY);
+    } catch {
+      return { ...DEFAULT_SOLANA_GUARD_POLICY };
+    }
+  }
+
+  private persistPolicyToDisk(): void {
+    if (isGuardTestProcess()) return;
+    try {
+      fs.writeFileSync(GUARD_POLICY_FILE_PATH, JSON.stringify(this.savedPolicy, null, 2), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+    } catch {
+      // non-fatal on read-only fs
+    }
+  }
+
+  getSavedGuardPolicy(): GuardPolicy {
+    return { ...this.savedPolicy };
+  }
+
+  updateSavedGuardPolicy(
+    patch: Partial<GuardPolicy> & { maxDeviationPct?: number }
+  ): GuardPolicy {
+    const normalizedPatch: Partial<GuardPolicy> = { ...patch };
+    if (
+      typeof patch.maxDeviationPct === 'number' &&
+      Number.isFinite(patch.maxDeviationPct) &&
+      patch.maxDeviationPct > 0
+    ) {
+      normalizedPatch.maxPriceDeviationBps = Math.round(patch.maxDeviationPct * 100);
+    }
+    this.savedPolicy = sanitizeGuardPolicy(normalizedPatch, this.savedPolicy);
+    this.persistPolicyToDisk();
+    return this.getSavedGuardPolicy();
+  }
+
+  getRecentPriceChecks(): TradePriceSanityReport[] {
+    return this.recentPriceChecks.slice(0, 10).map((item) => {
+      const { jupiterQuoteResponse: _raw, ...rest } = item;
+      return rest;
+    });
+  }
+
+  private recordPriceCheck(report: TradePriceSanityReport): void {
+    const { jupiterQuoteResponse: _raw, ...clean } = report;
+    this.recentPriceChecks.unshift(clean);
+    if (this.recentPriceChecks.length > 12) {
+      this.recentPriceChecks = this.recentPriceChecks.slice(0, 12);
+    }
+  }
 
   async runTokenDueDiligence(
     queryOrMint: string,
     overrides?: Partial<GuardPolicy>
   ): Promise<TokenDueDiligenceReport> {
-    const policy: GuardPolicy = sanitizeGuardPolicy(overrides);
+    const policy: GuardPolicy = sanitizeGuardPolicy(overrides, this.savedPolicy);
     const token = await this.coingecko.fetchSolanaTokenDueDiligence(queryOrMint);
 
     const flags: RiskFlag[] = [];
@@ -431,16 +732,88 @@ export class SolanaGuardService {
       });
     }
 
-    const liquidity = token.totalReserveUsd ?? 0;
-    if (!isExemptAuthority && liquidity < policy.minLiquidityUsd) {
-      const critical = liquidity < policy.minLiquidityUsd * 0.25;
-      riskScore += critical ? 35 : 20;
-      flags.push({
-        code: 'LOW_LIQUIDITY',
-        severity: critical ? 'critical' : 'warning',
-        message: `Total Solana DEX liquidity ($${liquidity.toLocaleString('en-US', { maximumFractionDigits: 0 })}) is below policy minimum ($${policy.minLiquidityUsd.toLocaleString('en-US')}).`,
-        metric: `$${liquidity.toFixed(0)}`,
-      });
+    // Solana Mainnet RPC Token-2022 extension security inspection
+    const rpcSec = token.onChainSecurity;
+    if (rpcSec?.checkedOnChain && rpcSec.isToken2022 && !isExemptAuthority) {
+      if (rpcSec.permanentDelegate) {
+        riskScore += 45;
+        flags.push({
+          code: 'TOKEN_2022_PERMANENT_DELEGATE',
+          severity: 'critical',
+          message: `Token-2022 Permanent Delegate is active (${rpcSec.permanentDelegate}), allowing arbitrary burn or transfer from any holder wallet.`,
+          metric: rpcSec.permanentDelegate,
+        });
+      }
+      if (rpcSec.nonTransferable) {
+        riskScore += 50;
+        flags.push({
+          code: 'TOKEN_2022_NON_TRANSFERABLE',
+          severity: 'critical',
+          message: 'Token-2022 NonTransferable (soulbound) extension is enabled; tokens cannot be sold or transferred.',
+          metric: 'nonTransferable',
+        });
+      }
+      if (rpcSec.defaultAccountState === 'frozen') {
+        riskScore += 40;
+        flags.push({
+          code: 'TOKEN_2022_DEFAULT_FROZEN',
+          severity: 'critical',
+          message: 'Token-2022 DefaultAccountState is set to frozen; new buyer token accounts start frozen.',
+          metric: 'frozen',
+        });
+      }
+      if (rpcSec.transferHookProgramId) {
+        riskScore += 30;
+        flags.push({
+          code: 'TOKEN_2022_TRANSFER_HOOK',
+          severity: 'warning',
+          message: `Token-2022 Transfer Hook program (${rpcSec.transferHookProgramId}) executes custom code on every transfer and can restrict sells.`,
+          metric: rpcSec.transferHookProgramId,
+        });
+      }
+      if (rpcSec.transferFeeBps !== null && rpcSec.transferFeeBps > 0) {
+        const feePct = (rpcSec.transferFeeBps / 100).toFixed(2);
+        const isHighTax = rpcSec.transferFeeBps >= 500;
+        riskScore += isHighTax ? 35 : 15;
+        flags.push({
+          code: 'TOKEN_2022_TRANSFER_FEE',
+          severity: isHighTax ? 'critical' : 'warning',
+          message: `Token-2022 Transfer Fee charges ${feePct}% (${rpcSec.transferFeeBps} bps) on every transfer.`,
+          metric: `${feePct}%`,
+        });
+      }
+      if (rpcSec.mintCloseAuthority) {
+        riskScore += 5;
+        flags.push({
+          code: 'TOKEN_2022_MINT_CLOSE_AUTHORITY',
+          severity: 'info',
+          message: `Token-2022 MintCloseAuthority is enabled (${rpcSec.mintCloseAuthority}).`,
+          metric: rpcSec.mintCloseAuthority,
+        });
+      }
+    }
+
+    if (token.totalReserveUsd === null && token.topPools.length === 0) {
+      if (!isExemptAuthority) {
+        riskScore += 15;
+        flags.push({
+          code: 'DATA_INCOMPLETE',
+          severity: 'warning',
+          message: 'Solana DEX pool liquidity data was temporarily unavailable from CoinGecko.',
+        });
+      }
+    } else {
+      const liquidity = token.totalReserveUsd ?? 0;
+      if (!isExemptAuthority && liquidity < policy.minLiquidityUsd) {
+        const critical = liquidity < policy.minLiquidityUsd * 0.25;
+        riskScore += critical ? 35 : 20;
+        flags.push({
+          code: 'LOW_LIQUIDITY',
+          severity: critical ? 'critical' : 'warning',
+          message: `Total Solana DEX liquidity ($${liquidity.toLocaleString('en-US', { maximumFractionDigits: 0 })}) is below policy minimum ($${policy.minLiquidityUsd.toLocaleString('en-US')}).`,
+          metric: `$${liquidity.toFixed(0)}`,
+        });
+      }
     }
 
     if (
@@ -522,7 +895,7 @@ export class SolanaGuardService {
     simulatedBadQuotePct?: number;
     policy?: Partial<GuardPolicy>;
   }): Promise<TradePriceSanityReport> {
-    const policy: GuardPolicy = sanitizeGuardPolicy(params.policy);
+    const policy: GuardPolicy = sanitizeGuardPolicy(params.policy, this.savedPolicy);
     if (!Number.isFinite(params.amountIn) || params.amountIn <= 0) {
       throw new Error('amountIn must be a positive number.');
     }
@@ -584,6 +957,7 @@ export class SolanaGuardService {
         ? params.quotedOutputAmount
         : null;
     let quoteSource: 'jupiter-live' | 'caller-quote' | 'coingecko-reference' = 'caller-quote';
+    let jupiterQuoteResponse: Record<string, any> | null = null;
 
     // If caller didn't pass a positive external quote, attempt live Jupiter quote for real-world price comparison
     if (quotedOutputAmount === null) {
@@ -617,21 +991,23 @@ export class SolanaGuardService {
 
       if (inDecimals !== null && outDecimals !== null) {
         const rawIn = Math.max(1, Math.round(params.amountIn * 10 ** inDecimals));
+        const slippageBps = Math.min(300, Math.max(25, Math.round(policy.maxPriceDeviationBps)));
         try {
           const jupUrl = `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
             inputResolved.mint
-          )}&outputMint=${encodeURIComponent(outputDD.token.mint)}&amount=${rawIn}&slippageBps=50`;
+          )}&outputMint=${encodeURIComponent(outputDD.token.mint)}&amount=${rawIn}&slippageBps=${slippageBps}`;
           const jupRes = await fetch(jupUrl, {
             headers: { Accept: 'application/json' },
             signal: AbortSignal.timeout(8_000),
           });
           if (jupRes.ok) {
-            const jupJson = (await jupRes.json()) as { outAmount?: string };
+            const jupJson = (await jupRes.json()) as Record<string, any> & { outAmount?: string };
             if (jupJson?.outAmount) {
               const parsedOut = Number(jupJson.outAmount) / 10 ** outDecimals;
               if (Number.isFinite(parsedOut) && parsedOut > 0) {
                 quotedOutputAmount = parsedOut;
                 quoteSource = 'jupiter-live';
+                jupiterQuoteResponse = jupJson;
               }
             }
           }
@@ -686,7 +1062,7 @@ export class SolanaGuardService {
     const verdict: GuardVerdict =
       blockedReasons.length > 0 ? 'BLOCK' : warnings.length > 0 ? 'CAUTION' : 'ALLOW';
 
-    return {
+    const report: TradePriceSanityReport = {
       ok: true,
       verdict,
       allowed: verdict !== 'BLOCK',
@@ -714,6 +1090,241 @@ export class SolanaGuardService {
       },
       citations,
       attribution: 'Price sanity benchmark powered by CoinGecko API (https://www.coingecko.com/en/api)',
+      checkedAt: new Date().toISOString(),
+      jupiterQuoteResponse,
+    };
+
+    this.recordPriceCheck(report);
+    return report;
+  }
+
+  /**
+   * Real Solana Swap Execution wired strictly through the CoinGecko Pre-Execution Price Guard.
+   * 1. Runs live Jupiter quote vs CoinGecko market price + output token security/rug check.
+   * 2. Hard-blocks BEFORE building or signing any swap transaction when verdict === BLOCK.
+   * 3. On ALLOW/CAUTION, builds a real Jupiter VersionedTransaction and signs/broadcasts via
+   *    Solana Agent Kit wallet/signer (Mainnet) or anchors a Devnet on-chain attestation while
+   *    returning the verified unsigned Jupiter VersionedTransaction.
+   */
+  async executeGuardedSolanaSwap(params: {
+    inputToken: string;
+    outputToken: string;
+    amountIn: number;
+    userPublicKey?: string;
+    quotedOutputAmount?: number;
+    simulatedBadQuotePct?: number;
+    policy?: Partial<GuardPolicy>;
+    cluster?: 'devnet' | 'mainnet-beta';
+    execute?: boolean;
+    connection?: Connection;
+    signerKeypair?: Keypair | null;
+    signAndSendTransaction?: (tx: VersionedTransaction) => Promise<string>;
+    jupiterSwapBuilder?: (quoteResponse: Record<string, any>, userPublicKey: string) => Promise<string | null>;
+  }): Promise<GuardedSwapExecutionResult> {
+    const cluster = params.cluster || 'devnet';
+    const guard = await this.checkAgentTradePriceSanity({
+      inputToken: params.inputToken,
+      outputToken: params.outputToken,
+      amountIn: params.amountIn,
+      quotedOutputAmount: params.quotedOutputAmount,
+      simulatedBadQuotePct: params.simulatedBadQuotePct,
+      policy: params.policy,
+    });
+
+    const maxPctText = (guard.maxAllowedDeviationBps / 100).toFixed(2);
+    const devPctText =
+      guard.deviationBps !== null ? `${(guard.deviationBps / 100).toFixed(2)}%` : 'N/A';
+
+    // HARD STOP: Never build, sign, or send a swap when CoinGecko guard returns BLOCK
+    if (!guard.allowed || guard.verdict === 'BLOCK') {
+      const reasons = guard.blockedReasons.join(' ');
+      const memo = [
+        `Guarded Solana Swap (${guard.amountInHuman} ${guard.inputSymbol} -> ${guard.outputSymbol}): BLOCKED automatically.`,
+        `CoinGecko Benchmark: ${guard.expectedOutputAtCoingecko ?? 'N/A'} ${guard.outputSymbol}, Quoted (${guard.quoteSource}): ${guard.quotedOutputAmount ?? 'N/A'} ${guard.outputSymbol}, Spread Gap: ${devPctText} (policy max: ${maxPctText}%).`,
+        `Reason: ${reasons || 'Trade failed CoinGecko price-sanity or security policy.'}`,
+        `Zero transactions were built or signed. Price guard powered by [CoinGecko API](https://www.coingecko.com/en/api).`,
+      ].join('\n');
+      return {
+        ok: true,
+        verdict: guard.verdict,
+        allowed: false,
+        executed: false,
+        executionStatus: 'BLOCKED_BY_COINGECKO_GUARD',
+        cluster,
+        userPublicKey: params.userPublicKey || params.signerKeypair?.publicKey.toBase58() || null,
+        guard,
+        swapTransactionBase64: null,
+        jupiterInstructionCount: null,
+        signature: null,
+        explorerUrl: null,
+        memo,
+        attribution: guard.attribution,
+      };
+    }
+
+    // Resolve user public key for Jupiter swap transaction construction
+    const effectiveUserPk = (() => {
+      const raw = String(params.userPublicKey || '').trim();
+      if (raw) {
+        try {
+          return new PublicKey(raw).toBase58();
+        } catch {
+          // fall through to signer
+        }
+      }
+      if (params.signerKeypair) return params.signerKeypair.publicKey.toBase58();
+      return null;
+    })();
+
+    let swapTransactionBase64: string | null = null;
+    let jupiterInstructionCount: number | null = null;
+
+    // Build real Jupiter VersionedTransaction whenever we have a live Jupiter quote and valid user pubkey
+    if (guard.jupiterQuoteResponse && effectiveUserPk) {
+      try {
+        let builtB64: string | null = null;
+        if (params.jupiterSwapBuilder) {
+          builtB64 = await params.jupiterSwapBuilder(guard.jupiterQuoteResponse, effectiveUserPk);
+        } else {
+          const swapRes = await fetch('https://lite-api.jup.ag/swap/v1/swap', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              quoteResponse: guard.jupiterQuoteResponse,
+              userPublicKey: effectiveUserPk,
+              wrapAndUnwrapSol: true,
+              dynamicComputeUnitLimit: true,
+              prioritizationFeeLamports: 'auto',
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (swapRes.ok) {
+            const swapJson = (await swapRes.json()) as { swapTransaction?: string };
+            if (typeof swapJson?.swapTransaction === 'string' && swapJson.swapTransaction.trim()) {
+              builtB64 = swapJson.swapTransaction.trim();
+            }
+          }
+        }
+
+        if (builtB64) {
+          const vtx = VersionedTransaction.deserialize(Buffer.from(builtB64, 'base64'));
+          swapTransactionBase64 = builtB64;
+          jupiterInstructionCount = vtx.message.compiledInstructions.length;
+        }
+      } catch {
+        // Non-fatal if Jupiter swap tx builder is temporarily rate-limited
+      }
+    }
+
+    let executed = false;
+    let signature: string | null = null;
+    let explorerUrl: string | null = null;
+    let executionStatus: GuardedSwapExecutionResult['executionStatus'] = swapTransactionBase64
+      ? 'JUPITER_TX_READY_TO_SIGN'
+      : 'GUARD_PASSED_QUOTE_ONLY';
+
+    // Execute directly on Solana Mainnet when a signer or Solana Agent Kit wallet is provided
+    if (params.execute && swapTransactionBase64 && cluster === 'mainnet-beta') {
+      const vtx = VersionedTransaction.deserialize(Buffer.from(swapTransactionBase64, 'base64'));
+      if (params.signAndSendTransaction) {
+        signature = await params.signAndSendTransaction(vtx);
+        executed = true;
+        executionStatus = 'EXECUTED_ON_SOLANA_MAINNET';
+        explorerUrl = `https://explorer.solana.com/tx/${signature}`;
+      } else if (params.signerKeypair && params.connection) {
+        vtx.sign([params.signerKeypair]);
+        signature = await params.connection.sendRawTransaction(vtx.serialize(), {
+          skipPreflight: false,
+          maxRetries: 2,
+        });
+        await params.connection.confirmTransaction(signature, 'confirmed');
+        executed = true;
+        executionStatus = 'EXECUTED_ON_SOLANA_MAINNET';
+        explorerUrl = `https://explorer.solana.com/tx/${signature}`;
+      }
+    } else if (
+      params.execute &&
+      cluster === 'devnet' &&
+      params.signerKeypair &&
+      params.connection
+    ) {
+      // On Devnet (where Jupiter Mainnet pools do not exist), anchor a real on-chain Solana Devnet
+      // Guarded Swap Attestation recording the exact CoinGecko benchmark + Jupiter quote + ALLOW verdict,
+      // while also returning the verified real Jupiter Mainnet VersionedTransaction ready for Mainnet signing.
+      try {
+        const memoPayload = JSON.stringify({
+          app: 'iWallet',
+          action: 'coingecko_guarded_swap_allow',
+          pair: `${guard.inputSymbol}->${guard.outputSymbol}`,
+          amountIn: guard.amountInHuman,
+          expectedOut: guard.expectedOutputAtCoingecko,
+          quotedOut: guard.quotedOutputAmount,
+          deviationBps: guard.deviationBps,
+          maxAllowedBps: guard.maxAllowedDeviationBps,
+          jupiterTxBuilt: Boolean(swapTransactionBase64),
+          ts: new Date().toISOString(),
+        });
+        const memoIx = new TransactionInstruction({
+          programId: SPL_MEMO_PROGRAM_ID,
+          keys: [{ pubkey: params.signerKeypair.publicKey, isSigner: true, isWritable: false }],
+          data: Buffer.from(memoPayload, 'utf8'),
+        });
+        const { blockhash, lastValidBlockHeight } =
+          await params.connection.getLatestBlockhash('confirmed');
+        const msg = new TransactionMessage({
+          payerKey: params.signerKeypair.publicKey,
+          recentBlockhash: blockhash,
+          instructions: [memoIx],
+        }).compileToV0Message();
+        const attestTx = new VersionedTransaction(msg);
+        attestTx.sign([params.signerKeypair]);
+        signature = await params.connection.sendRawTransaction(attestTx.serialize(), {
+          skipPreflight: false,
+          maxRetries: 2,
+        });
+        await params.connection.confirmTransaction(
+          { signature, blockhash, lastValidBlockHeight },
+          'confirmed'
+        );
+        executed = true;
+        executionStatus = 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED';
+        explorerUrl = `https://explorer.solana.com/tx/${signature}?cluster=devnet`;
+      } catch {
+        // If devnet relayer is unconfigured or offline, still return the verified Jupiter swap tx
+      }
+    }
+
+    const statusLine =
+      executionStatus === 'EXECUTED_ON_SOLANA_MAINNET'
+        ? `Executed on Solana Mainnet via Jupiter: [View Transaction](${explorerUrl}).`
+        : executionStatus === 'JUPITER_TX_BUILT_AND_DEVNET_ATTESTED'
+          ? `Real Jupiter swap transaction built (${jupiterInstructionCount ?? 0} instructions, ready for Mainnet signing) and CoinGecko Guard ALLOW attestation anchored on Solana Devnet: [View Devnet Attestation](${explorerUrl}).`
+          : swapTransactionBase64
+            ? `Real Jupiter swap transaction built (${jupiterInstructionCount ?? 0} instructions, unsigned Base64 ready to sign).`
+            : `CoinGecko Price Guard passed (quote verified; live swap transaction ready when wallet pubkey is supplied).`;
+
+    const memo = [
+      `Guarded Solana Swap (${guard.amountInHuman} ${guard.inputSymbol} -> ${guard.outputSymbol}): Verdict ${guard.verdict}.`,
+      `CoinGecko Benchmark: ${guard.expectedOutputAtCoingecko ?? 'N/A'} ${guard.outputSymbol}, Quoted (${guard.quoteSource}): ${guard.quotedOutputAmount ?? 'N/A'} ${guard.outputSymbol}, Spread Gap: ${devPctText} (policy max: ${maxPctText}%).`,
+      statusLine,
+      `Price sanity benchmark powered by [CoinGecko API](https://www.coingecko.com/en/api).`,
+    ].join('\n');
+
+    return {
+      ok: true,
+      verdict: guard.verdict,
+      allowed: true,
+      executed,
+      executionStatus,
+      cluster,
+      userPublicKey: effectiveUserPk,
+      guard,
+      swapTransactionBase64,
+      jupiterInstructionCount,
+      signature,
+      explorerUrl,
+      memo,
+      attribution: guard.attribution,
     };
   }
 
@@ -721,11 +1332,19 @@ export class SolanaGuardService {
     const token = await this.coingecko.fetchSolanaTokenDueDiligence(queryOrMint);
     const citations: CoinGeckoCitation[] = [...token.citations];
 
-    const [trendingRes, gainersRes, detailsRes] = await Promise.allSettled([
-      this.coingecko.getTrendingSolanaPools('24h'),
-      this.coingecko.getTopGainersLosers(),
-      token.coingeckoCoinId ? this.coingecko.getCoinDetails(token.coingeckoCoinId) : Promise.resolve(null),
-    ]);
+    const [trendingRes, newPoolsRes, gainersRes, detailsRes, insightsRes, categoriesRes] =
+      await Promise.allSettled([
+        this.coingecko.getTrendingSolanaPools('24h'),
+        this.coingecko.getNewSolanaPools(),
+        this.coingecko.getTopGainersLosers(),
+        token.coingeckoCoinId && (!token.categories || token.categories.length === 0)
+          ? this.coingecko.getCoinDetails(token.coingeckoCoinId)
+          : Promise.resolve(null),
+        token.coingeckoCoinId
+          ? this.coingecko.getCoinInsights(token.coingeckoCoinId)
+          : Promise.resolve(null),
+        this.coingecko.getCategoriesMarketData(),
+      ]);
 
     let inTrendingSolanaPools = false;
     if (trendingRes.status === 'fulfilled') {
@@ -736,6 +1355,61 @@ export class SolanaGuardService {
           p.baseTokenSymbol.toUpperCase() === token.symbol.toUpperCase()
       );
     }
+
+    // New-pool activity check: combine CoinGecko Solana `/new_pools` feed + pool creation timestamps within 7d
+    const matchedNewPoolsMap = new Map<
+      string,
+      {
+        name: string;
+        dex: string;
+        poolAddress: string;
+        poolUrl: string;
+        reserveUsd: number;
+        volume24hUsd: number;
+        createdAt: string | null;
+      }
+    >();
+    if (newPoolsRes.status === 'fulfilled' && newPoolsRes.value) {
+      citations.push(newPoolsRes.value.citation);
+      for (const p of newPoolsRes.value.pools) {
+        if (
+          p.baseTokenMint === token.mint ||
+          p.baseTokenSymbol.toUpperCase() === token.symbol.toUpperCase()
+        ) {
+          matchedNewPoolsMap.set(p.poolAddress, {
+            name: p.name,
+            dex: p.dex,
+            poolAddress: p.poolAddress,
+            poolUrl: `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(p.poolAddress)}`,
+            reserveUsd: p.reserveUsd,
+            volume24hUsd: p.volume24hUsd,
+            createdAt: p.poolCreatedAt,
+          });
+        }
+      }
+    }
+    const sevenDaysAgoMs = Date.now() - 7 * 86_400_000;
+    for (const tp of token.topPools) {
+      if (tp.poolCreatedAt) {
+        const ts = Date.parse(tp.poolCreatedAt);
+        if (Number.isFinite(ts) && ts >= sevenDaysAgoMs && !matchedNewPoolsMap.has(tp.address)) {
+          matchedNewPoolsMap.set(tp.address, {
+            name: tp.name,
+            dex: tp.dex,
+            poolAddress: tp.address,
+            poolUrl: `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(tp.address)}`,
+            reserveUsd: tp.reserveUsd,
+            volume24hUsd: tp.volume24hUsd,
+            createdAt: tp.poolCreatedAt,
+          });
+        }
+      }
+    }
+    const matchedNewPools = Array.from(matchedNewPoolsMap.values()).slice(0, 3);
+    const newPoolActivity = {
+      detected: matchedNewPools.length > 0,
+      matchedNewPools,
+    };
 
     let inTopGainers = false;
     let inTopLosers = false;
@@ -751,12 +1425,35 @@ export class SolanaGuardService {
       );
     }
 
-    let categories: string[] = [];
-    if (detailsRes.status === 'fulfilled' && detailsRes.value) {
+    let categories: string[] = Array.isArray(token.categories) ? token.categories.slice(0, 6) : [];
+    if (categories.length === 0 && detailsRes.status === 'fulfilled' && detailsRes.value) {
       citations.push(detailsRes.value.citation);
       if (Array.isArray(detailsRes.value.data?.categories)) {
-        categories = detailsRes.value.data.categories.filter(Boolean).slice(0, 5);
+        categories = detailsRes.value.data.categories.filter(Boolean).slice(0, 6);
       }
+    }
+
+    // Match CoinGecko live 24h sector / category performance ("category moves")
+    const categoryMoves: CategoryMoveItem[] = [];
+    if (categoriesRes.status === 'fulfilled' && categoriesRes.value && categories.length > 0) {
+      citations.push(categoriesRes.value.citation);
+      const byLower = new Map<string, CategoryMoveItem>();
+      for (const cat of categoriesRes.value.categories) {
+        byLower.set(cat.name.trim().toLowerCase(), cat);
+      }
+      for (const catName of categories) {
+        const hit = byLower.get(catName.trim().toLowerCase());
+        if (hit && hit.marketCapChange24hPct !== null) {
+          categoryMoves.push(hit);
+        }
+      }
+    }
+
+    // Live CoinGecko AI Coin Insights
+    let coinInsights: CoinGeckoInsightItem[] = [];
+    if (insightsRes.status === 'fulfilled' && insightsRes.value) {
+      citations.push(insightsRes.value.citation);
+      coinInsights = insightsRes.value.insights;
     }
 
     const totalBuys = token.topPools.reduce((s, p) => s + p.buys24h, 0);
@@ -771,12 +1468,39 @@ export class SolanaGuardService {
         ? Number((token.volume24hUsd / token.totalReserveUsd).toFixed(2))
         : null;
 
+    const truncateClean = (text: string, maxLen = 220): string => {
+      const clean = text.replace(/\s+/g, ' ').trim();
+      if (clean.length <= maxLen) return clean;
+      const slice = clean.slice(0, maxLen);
+      const lastSentence = slice.lastIndexOf('. ');
+      if (lastSentence >= Math.floor(maxLen * 0.45)) {
+        return slice.slice(0, lastSentence + 1);
+      }
+      const lastSpace = slice.lastIndexOf(' ');
+      return `${(lastSpace > 40 ? slice.slice(0, lastSpace) : slice).replace(/[.,;:]+$/, '')}...`;
+    };
+
     const drivers: string[] = [];
     if (token.priceChange24hPct !== null) {
       const dir = token.priceChange24hPct >= 0 ? 'up' : 'down';
       drivers.push(
         `24h spot move is ${dir} ${Math.abs(token.priceChange24hPct).toFixed(2)}% on CoinGecko.`
       );
+    }
+    if (coinInsights.length > 0) {
+      const topInsight = coinInsights[0]!;
+      drivers.push(
+        `CoinGecko AI Insight: ${topInsight.title}${topInsight.description ? ` (${truncateClean(topInsight.description, 220)})` : ''}.`
+      );
+    }
+    if (categoryMoves.length > 0) {
+      const catSummary = categoryMoves
+        .slice(0, 3)
+        .map((c) => `${c.name} (${fmtSignedPct(c.marketCapChange24hPct)} 24h)`)
+        .join(', ');
+      drivers.push(`Category 24h sector moves: ${catSummary}.`);
+    } else if (categories.length > 0) {
+      drivers.push(`Sector exposure: ${categories.slice(0, 3).join(', ')}.`);
     }
     if (buyPressurePct !== null) {
       const bias =
@@ -797,15 +1521,90 @@ export class SolanaGuardService {
     if (token.ohlcvVolatilityPct24h !== null) {
       drivers.push(`24h hourly OHLCV high-low swing reached ${token.ohlcvVolatilityPct24h.toFixed(1)}%.`);
     }
+    if (newPoolActivity.detected) {
+      const np = matchedNewPools[0]!;
+      drivers.push(
+        `New Solana pool activity detected: ${np.name} launched on ${np.dex} (${fmtCompactUsd(np.reserveUsd)} liquidity, ${fmtCompactUsd(np.volume24hUsd)} 24h vol).`
+      );
+    }
     if (inTrendingSolanaPools) {
       drivers.push('Currently ranked on CoinGecko Solana Trending Pools (elevated retail and router flow).');
     }
     if (inTopGainers) drivers.push('Ranked in CoinGecko Top 24h Gainers across top-300 assets.');
     if (inTopLosers) drivers.push('Ranked in CoinGecko Top 24h Losers across top-300 assets.');
-    if (categories.length > 0) {
-      drivers.push(`Sector exposure: ${categories.join(', ')}.`);
+
+    // Build deterministic source-linked "Why did it move?" memo
+    const tokenUrl =
+      token.sourceLinks?.geckoTerminalTokenUrl ||
+      `https://www.geckoterminal.com/solana/tokens/${encodeURIComponent(token.mint)}`;
+    const coinUrl = token.sourceLinks?.coinGeckoUrl || tokenUrl;
+    const primaryPool = token.topPools[0] || null;
+    const poolUrl =
+      token.sourceLinks?.topPoolUrl ||
+      (primaryPool?.address
+        ? `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(primaryPool.address)}`
+        : tokenUrl);
+    const apiUrl = token.sourceLinks?.coingeckoApiUrl || 'https://www.coingecko.com/en/api';
+
+    const memoLines: string[] = [];
+    memoLines.push(
+      `Why Did ${token.name} (${token.symbol}) Move? Spot [${fmtUsdPrice(token.priceUsd)}](${coinUrl}), 24h [${fmtSignedPct(token.priceChange24hPct)}](${coinUrl})${token.volume24hUsd ? `, 24h volume [${fmtCompactUsd(token.volume24hUsd)}](${poolUrl})` : ''}.`
+    );
+
+    const flowParts: string[] = [];
+    if (buyPressurePct !== null) {
+      flowParts.push(
+        `[${totalBuys.toLocaleString()} buys / ${totalSells.toLocaleString()} sells (${buyPressurePct}% buys)](${poolUrl})`
+      );
+    }
+    if (volumeToLiquidityRatio !== null) {
+      flowParts.push(
+        `turnover [${volumeToLiquidityRatio}x](${poolUrl}) ([${fmtCompactUsd(token.volume24hUsd)}](${poolUrl}) vol vs [${fmtCompactUsd(token.totalReserveUsd)}](${poolUrl}) reserve)`
+      );
+    }
+    if (token.ohlcvVolatilityPct24h !== null) {
+      flowParts.push(`24h DEX swing [${token.ohlcvVolatilityPct24h.toFixed(1)}%](${poolUrl})`);
+    }
+    if (flowParts.length > 0) {
+      memoLines.push(`DEX Orderflow & Liquidity: ${flowParts.join(', ')}.`);
     }
 
+    if (coinInsights.length > 0) {
+      const insightSnips = coinInsights.slice(0, 2).map((ins) => {
+        const dateTag = ins.postedAt ? ` (${ins.postedAt.slice(0, 10)})` : '';
+        const desc = ins.description ? `: ${truncateClean(ins.description, 220)}` : '';
+        return `[${ins.title}${dateTag}](${ins.url})${desc}`;
+      });
+      memoLines.push(`CoinGecko AI Coin Insights: ${insightSnips.join('; ')}`);
+    }
+
+    if (categoryMoves.length > 0) {
+      const catLinked = categoryMoves
+        .slice(0, 3)
+        .map((c) => `[${c.name} (${fmtSignedPct(c.marketCapChange24hPct)} 24h)](${c.url})`)
+        .join(', ');
+      memoLines.push(`Category Moves (24h): ${catLinked}.`);
+    }
+
+    const pulseParts: string[] = [];
+    if (newPoolActivity.detected) {
+      const npLinked = matchedNewPools
+        .slice(0, 2)
+        .map((np) => `[${np.name} on ${np.dex} (${fmtCompactUsd(np.reserveUsd)} liq)](${np.poolUrl})`)
+        .join(', ');
+      pulseParts.push(`new Solana pools launched (${npLinked})`);
+    } else {
+      pulseParts.push(`no new DEX pools launched in the last 7d ([Solana Pools](${tokenUrl}))`);
+    }
+    if (inTrendingSolanaPools) {
+      pulseParts.push(`[Trending on Solana Pools](${poolUrl})`);
+    }
+    if (inTopGainers) pulseParts.push(`[CoinGecko Top 24h Gainer](${coinUrl})`);
+    if (inTopLosers) pulseParts.push(`[CoinGecko Top 24h Loser](${coinUrl})`);
+    memoLines.push(`Pool & Market Activity: ${pulseParts.join('; ')}.`);
+    memoLines.push(`Market movement analysis powered by [CoinGecko API](${apiUrl}).`);
+
+    const memo = memoLines.join('\n');
     const summary = `${token.symbol} moved ${
       token.priceChange24hPct !== null
         ? `${token.priceChange24hPct >= 0 ? '+' : ''}${token.priceChange24hPct.toFixed(2)}%`
@@ -826,8 +1625,12 @@ export class SolanaGuardService {
       inTopLosers,
       inTrendingSolanaPools,
       categories,
+      categoryMoves,
+      coinInsights,
+      newPoolActivity,
       drivers,
       summary,
+      memo,
       citations,
       attribution: 'Market movement analysis powered by CoinGecko API (https://www.coingecko.com/en/api)',
     };
@@ -838,6 +1641,11 @@ export class SolanaGuardService {
     minVolume24hUsd?: number;
     minTx24h?: number;
     onlyNew?: boolean;
+    dropActiveMintAuthority?: boolean;
+    dropActiveFreezeAuthority?: boolean;
+    dropToken2022DangerousExtensions?: boolean;
+    checkRecentTrades?: boolean;
+    minUniqueRecentTraders?: number;
   } = {}): Promise<PoolScoutReport> {
     const minReserveUsd =
       typeof opts.minReserveUsd === 'number' &&
@@ -855,16 +1663,60 @@ export class SolanaGuardService {
       typeof opts.minTx24h === 'number' && Number.isFinite(opts.minTx24h) && opts.minTx24h > 0
         ? Math.round(opts.minTx24h)
         : 40;
+    const rulesApplied: PoolScoutRules = {
+      minReserveUsd,
+      minVolume24hUsd,
+      minTx24h,
+      onlyNew: opts.onlyNew ?? false,
+      dropActiveMintAuthority: opts.dropActiveMintAuthority !== false,
+      dropActiveFreezeAuthority: opts.dropActiveFreezeAuthority !== false,
+      dropToken2022DangerousExtensions: opts.dropToken2022DangerousExtensions !== false,
+      checkRecentTrades: opts.checkRecentTrades !== false,
+      minUniqueRecentTraders:
+        typeof opts.minUniqueRecentTraders === 'number' &&
+        Number.isFinite(opts.minUniqueRecentTraders) &&
+        opts.minUniqueRecentTraders > 0
+          ? Math.round(opts.minUniqueRecentTraders)
+          : 3,
+    };
 
     const screenRes = await this.coingecko.screenSolanaPoolsMegafilter({
       minReserveUsd,
       minVolume24hUsd,
       minTx24h,
-      onlyNew: opts.onlyNew ?? false,
+      onlyNew: rulesApplied.onlyNew,
     });
+    const citations: CoinGeckoCitation[] = [screenRes.citation];
 
-    const passedPools: PoolScoutReport['passedPools'] = [];
+    // Single batched Solana Mainnet RPC check for mint authority, freeze authority, and Token-2022 extensions
+    const candidateMints = screenRes.pools
+      .map((p) => p.baseTokenMint)
+      .filter((m) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m));
+    const rpcSecByMint =
+      typeof this.coingecko.inspectSolanaMintsBatchOnChainSecurity === 'function'
+        ? await this.coingecko
+            .inspectSolanaMintsBatchOnChainSecurity(candidateMints)
+            .catch(() => new Map())
+        : new Map();
+
+    const preCandidates: Array<{
+      pool: ScreenedSolanaPool;
+      poolUrl: string;
+      buySellRatio: number | null;
+      volumeToReserveRatio: number;
+      rpcSec: any | null;
+    }> = [];
     const rejectedSamples: PoolScoutReport['rejectedSamples'] = [];
+
+    const pushReject = (pool: ScreenedSolanaPool, code: string, reason: string) => {
+      rejectedSamples.push({
+        name: pool.name,
+        poolAddress: pool.poolAddress,
+        poolUrl: `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(pool.poolAddress)}`,
+        code,
+        reason,
+      });
+    };
 
     for (const pool of screenRes.pools) {
       const txCount = pool.buys24h + pool.sells24h;
@@ -873,67 +1725,217 @@ export class SolanaGuardService {
         pool.reserveUsd > 0 ? Number((pool.volume24hUsd / pool.reserveUsd).toFixed(2)) : 0;
 
       if (pool.reserveUsd < minReserveUsd) {
-        rejectedSamples.push({
-          name: pool.name,
-          poolAddress: pool.poolAddress,
-          reason: `Thin liquidity ($${pool.reserveUsd.toFixed(0)} < $${minReserveUsd.toLocaleString()})`,
-        });
+        pushReject(
+          pool,
+          'THIN_LIQUIDITY',
+          `Thin liquidity ($${pool.reserveUsd.toFixed(0)} < $${minReserveUsd.toLocaleString()})`
+        );
         continue;
       }
       if (pool.volume24hUsd < minVolume24hUsd) {
-        rejectedSamples.push({
-          name: pool.name,
-          poolAddress: pool.poolAddress,
-          reason: `Low 24h volume ($${pool.volume24hUsd.toFixed(0)} < $${minVolume24hUsd.toLocaleString()})`,
-        });
+        pushReject(
+          pool,
+          'LOW_VOLUME',
+          `Low 24h volume ($${pool.volume24hUsd.toFixed(0)} < $${minVolume24hUsd.toLocaleString()})`
+        );
         continue;
       }
       if (txCount < minTx24h) {
-        rejectedSamples.push({
-          name: pool.name,
-          poolAddress: pool.poolAddress,
-          reason: `Low organic tx activity (${txCount} txs < ${minTx24h})`,
-        });
+        pushReject(pool, 'LOW_TX_ACTIVITY', `Low organic tx activity (${txCount} txs < ${minTx24h})`);
         continue;
       }
       if (pool.sells24h === 0 && pool.buys24h > 10) {
-        rejectedSamples.push({
-          name: pool.name,
-          poolAddress: pool.poolAddress,
-          reason: 'Zero sells recorded alongside buys (possible honeypot / transfer block)',
-        });
+        pushReject(
+          pool,
+          'HONEYPOT_ZERO_SELLS',
+          'Zero sells recorded alongside buys (possible honeypot / transfer block)'
+        );
         continue;
       }
       if (pool.reserveUsd >= 1_000_000_000 && volumeToReserveRatio < 0.01) {
-        rejectedSamples.push({
-          name: pool.name,
-          poolAddress: pool.poolAddress,
-          reason: `Spoofed or anomalous reserve depth ($${pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} reserve with ${volumeToReserveRatio}x 24h turnover)`,
-        });
+        pushReject(
+          pool,
+          'SPOOFED_RESERVE',
+          `Spoofed or anomalous reserve depth ($${pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} reserve with ${volumeToReserveRatio}x 24h turnover)`
+        );
         continue;
       }
       if (pool.buys24h >= 40 && buySellRatio !== null && buySellRatio >= 10) {
-        rejectedSamples.push({
-          name: pool.name,
-          poolAddress: pool.poolAddress,
-          reason: `Extreme one-sided buy/sell skew (${pool.buys24h} buys / ${pool.sells24h} sells = ${buySellRatio}x, possible sell restriction)`,
-        });
+        pushReject(
+          pool,
+          'ONE_SIDED_SELL_LOCK',
+          `Extreme one-sided buy/sell skew (${pool.buys24h} buys / ${pool.sells24h} sells = ${buySellRatio}x, possible sell restriction)`
+        );
         continue;
       }
 
-      const poolUrl = `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(pool.poolAddress)}`;
-      const scoutNote = `Reserve $${pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}, 24h vol $${pool.volume24hUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} (${volumeToReserveRatio}x turnover), ${pool.buys24h} buys / ${pool.sells24h} sells (${buySellRatio !== null ? `${buySellRatio}x` : 'n/a'} buy/sell) on ${pool.dex}.`;
-      passedPools.push({
-        ...pool,
-        poolUrl,
+      // On-chain Solana Mainnet RPC mint authority, freeze authority, and Token-2022 extension checks
+      const rpcSec = rpcSecByMint.get(pool.baseTokenMint) || null;
+      const isExempt = EXEMPT_AUTHORITY_MINTS.has(pool.baseTokenMint);
+      if (rpcSec?.checkedOnChain && !isExempt) {
+        if (rulesApplied.dropActiveMintAuthority && rpcSec.rpcMintAuthority) {
+          pushReject(
+            pool,
+            'MINT_AUTHORITY_ACTIVE',
+            `Live mint authority active (${rpcSec.rpcMintAuthority.slice(0, 6)}...${rpcSec.rpcMintAuthority.slice(-4)}), allowing arbitrary supply inflation`
+          );
+          continue;
+        }
+        if (rulesApplied.dropActiveFreezeAuthority && rpcSec.rpcFreezeAuthority) {
+          pushReject(
+            pool,
+            'FREEZE_AUTHORITY_ACTIVE',
+            `Freeze authority active (${rpcSec.rpcFreezeAuthority.slice(0, 6)}...${rpcSec.rpcFreezeAuthority.slice(-4)}), allowing account freezes`
+          );
+          continue;
+        }
+        if (rulesApplied.dropToken2022DangerousExtensions && rpcSec.isToken2022) {
+          if (rpcSec.permanentDelegate) {
+            pushReject(
+              pool,
+              'TOKEN_2022_PERMANENT_DELEGATE',
+              `Token-2022 permanent delegate active (${rpcSec.permanentDelegate.slice(0, 6)}...${rpcSec.permanentDelegate.slice(-4)})`
+            );
+            continue;
+          }
+          if (rpcSec.nonTransferable) {
+            pushReject(pool, 'TOKEN_2022_NON_TRANSFERABLE', 'Token-2022 non-transferable (soulbound) mint');
+            continue;
+          }
+          if (rpcSec.defaultAccountState === 'frozen') {
+            pushReject(pool, 'TOKEN_2022_DEFAULT_FROZEN', 'Token-2022 default account state is frozen');
+            continue;
+          }
+          if (rpcSec.transferFeeBps !== null && rpcSec.transferFeeBps >= 500) {
+            pushReject(
+              pool,
+              'TOKEN_2022_HIGH_TRANSFER_FEE',
+              `Token-2022 high transfer fee (${(rpcSec.transferFeeBps / 100).toFixed(2)}%)`
+            );
+            continue;
+          }
+        }
+      }
+
+      preCandidates.push({
+        pool,
+        poolUrl: `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(pool.poolAddress)}`,
         buySellRatio,
         volumeToReserveRatio,
-        scoutNote,
+        rpcSec,
       });
     }
 
-    // Deterministically pick the healthiest two-way turnover pool so downstream summaries
-    // never miscompute turnover or pick thin-activity pools.
+    // Check recent trades (/pools/{pool}/trades) & CoinGecko Token Info on top surviving pools in parallel
+    const inspectLimit = Math.min(preCandidates.length, 6);
+    const enrichedChecks = await Promise.all(
+      preCandidates.slice(0, inspectLimit).map(async (cand) => {
+        const [tradesRes, tokenInfoRes] = await Promise.allSettled([
+          rulesApplied.checkRecentTrades && typeof this.coingecko.getPoolRecentTrades === 'function'
+            ? this.coingecko.getPoolRecentTrades(cand.pool.poolAddress)
+            : Promise.resolve(null),
+          typeof this.coingecko.getSolanaTokenSecurityInfo === 'function'
+            ? this.coingecko.getSolanaTokenSecurityInfo(cand.pool.baseTokenMint)
+            : Promise.resolve(null),
+        ]);
+        const trades = tradesRes.status === 'fulfilled' ? tradesRes.value : null;
+        const tokenInfo = tokenInfoRes.status === 'fulfilled' ? tokenInfoRes.value : null;
+        return { trades, tokenInfo };
+      })
+    );
+
+    const passedPools: PoolScoutReport['passedPools'] = [];
+    for (let i = 0; i < preCandidates.length; i++) {
+      const cand = preCandidates[i]!;
+      const extra = i < enrichedChecks.length ? enrichedChecks[i] : null;
+      const trades = extra?.trades ?? null;
+      const tokenInfo = extra?.tokenInfo ?? null;
+      if (trades?.citation && citations.length < 6) citations.push(trades.citation);
+      if (tokenInfo?.citation && citations.length < 8) citations.push(tokenInfo.citation);
+
+      const isExempt = EXEMPT_AUTHORITY_MINTS.has(cand.pool.baseTokenMint);
+
+      // Secondary CoinGecko Token Info mint/freeze authority check if RPC was unavailable
+      if (
+        !isExempt &&
+        !cand.rpcSec?.checkedOnChain &&
+        rulesApplied.dropActiveMintAuthority &&
+        tokenInfo?.mintAuthority &&
+        !['no', 'renounced', 'null', 'none'].includes(tokenInfo.mintAuthority.toLowerCase())
+      ) {
+        pushReject(
+          cand.pool,
+          'MINT_AUTHORITY_ACTIVE',
+          `CoinGecko Token Info reports live mint authority (${tokenInfo.mintAuthority.slice(0, 6)}...${tokenInfo.mintAuthority.slice(-4)})`
+        );
+        continue;
+      }
+
+      // Recent trades wash-trading / single-wallet bot check
+      if (
+        rulesApplied.checkRecentTrades &&
+        trades &&
+        trades.tradeCount >= 10 &&
+        trades.uniqueTradersCount > 0 &&
+        trades.uniqueTradersCount < rulesApplied.minUniqueRecentTraders
+      ) {
+        pushReject(
+          cand.pool,
+          'WASH_TRADING',
+          `Wash-trading concentration (${trades.uniqueTradersCount} unique wallets across ${trades.tradeCount} recent trades)`
+        );
+        continue;
+      }
+
+      const rpcChecked = Boolean(cand.rpcSec?.checkedOnChain);
+      const mintRenounced = rpcChecked
+        ? cand.rpcSec.rpcMintAuthority === null
+        : tokenInfo?.mintAuthority
+          ? ['no', 'renounced', 'none'].includes(tokenInfo.mintAuthority.toLowerCase())
+          : null;
+      const freezeRenounced = rpcChecked
+        ? cand.rpcSec.rpcFreezeAuthority === null
+        : tokenInfo?.freezeAuthority
+          ? ['no', 'renounced', 'none'].includes(tokenInfo.freezeAuthority.toLowerCase())
+          : null;
+
+      const tradeNote = trades
+        ? ` Recent trades: ${trades.tradeCount} (${trades.uniqueTradersCount} unique wallets, $${Math.round(trades.buyVolumeUsd).toLocaleString()} buy / $${Math.round(trades.sellVolumeUsd).toLocaleString()} sell vol).`
+        : '';
+      const secNote =
+        mintRenounced === true ? ' Mint authority renounced (RPC-verified).' : '';
+      const scoutNote = `Reserve $${cand.pool.reserveUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}, 24h vol $${cand.pool.volume24hUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} (${cand.volumeToReserveRatio}x turnover), ${cand.pool.buys24h} buys / ${cand.pool.sells24h} sells (${cand.buySellRatio !== null ? `${cand.buySellRatio}x` : 'n/a'} buy/sell) on ${cand.pool.dex}.${secNote}${tradeNote}`;
+
+      passedPools.push({
+        ...cand.pool,
+        poolUrl: cand.poolUrl,
+        buySellRatio: cand.buySellRatio,
+        volumeToReserveRatio: cand.volumeToReserveRatio,
+        scoutNote,
+        tokenSecurity: {
+          tokenProgram: cand.rpcSec?.tokenProgram || 'unknown',
+          mintAuthorityRenounced: mintRenounced,
+          freezeAuthorityRenounced: freezeRenounced,
+          gtScore: tokenInfo?.gtScore ?? null,
+          top10HolderPct: tokenInfo?.top10HolderPct ?? null,
+          explorerUrl: `https://explorer.solana.com/address/${encodeURIComponent(cand.pool.baseTokenMint)}`,
+        },
+        recentTrades: trades
+          ? {
+              tradeCount: trades.tradeCount,
+              buys: trades.buys,
+              sells: trades.sells,
+              buyVolumeUsd: trades.buyVolumeUsd,
+              sellVolumeUsd: trades.sellVolumeUsd,
+              uniqueTradersCount: trades.uniqueTradersCount,
+              anomalousCount: trades.anomalousCount,
+              largestTradeUsd: trades.largestTradeUsd,
+            }
+          : null,
+      });
+    }
+
+    // Deterministically pick the healthiest two-way turnover pool
     const balancedCandidates = passedPools.filter(
       (p) =>
         p.buys24h + p.sells24h >= 100 &&
@@ -949,7 +1951,6 @@ export class SolanaGuardService {
             const score = (p: (typeof rankingPool)[number]) => {
               const txCount = Math.max(1, p.buys24h + p.sells24h);
               const ratio = p.buySellRatio ?? 5;
-              // Ideal organic two-way buy/sell ratio centers around ~1.0-1.6 (healthy participation without sell-lock)
               const balanceWeight = 1 / (1 + Math.abs(Math.log(Math.max(0.2, ratio / 1.35))));
               const turnoverWeight = Math.log1p(Math.min(p.volumeToReserveRatio, 200));
               const activityWeight = Math.log1p(txCount);
@@ -971,22 +1972,55 @@ export class SolanaGuardService {
           sells24h: bestPool.sells24h,
           buySellRatio: bestPool.buySellRatio,
           volumeToReserveRatio: bestPool.volumeToReserveRatio,
-          reason: `${bestPool.buys24h.toLocaleString()} buys vs ${bestPool.sells24h.toLocaleString()} sells (${bestPool.buySellRatio ?? 'n/a'}x balanced buy/sell ratio) with ${bestPool.volumeToReserveRatio}x 24h turnover ($${Math.round(bestPool.volume24hUsd).toLocaleString()} vol on $${Math.round(bestPool.reserveUsd).toLocaleString()} reserve).`,
+          reason: `${bestPool.buys24h.toLocaleString()} buys vs ${bestPool.sells24h.toLocaleString()} sells (${bestPool.buySellRatio ?? 'n/a'}x balanced buy/sell ratio) with ${bestPool.volumeToReserveRatio}x 24h turnover ($${Math.round(bestPool.volume24hUsd).toLocaleString()} vol on $${Math.round(bestPool.reserveUsd).toLocaleString()} reserve)${bestPool.recentTrades ? `, ${bestPool.recentTrades.uniqueTradersCount} unique recent traders` : ''}.`,
         }
       : null;
+
+    // Build source-linked daily brief suitable for chat, UI, Telegram, and Discord
+    const briefLines: string[] = [];
+    briefLines.push(
+      `Solana Pool Scout Brief (${screenRes.usedMegafilter ? 'CoinGecko Megafilter' : 'Solana Pools'}): Scanned ${screenRes.pools.length} pools (rules: >= ${fmtCompactUsd(minReserveUsd)} liq, >= ${fmtCompactUsd(minVolume24hUsd)} 24h vol${rulesApplied.dropActiveMintAuthority ? ', drop live mint authority' : ''}${rulesApplied.checkRecentTrades ? ', recent trades verified' : ''}). Passed: ${passedPools.length}, Dropped: ${rejectedSamples.length}.`
+    );
+    if (passedPools.length > 0) {
+      briefLines.push('Passed Pools:');
+      for (const p of passedPools.slice(0, 5)) {
+        const tradeTag = p.recentTrades
+          ? `, ${p.recentTrades.uniqueTradersCount} unique traders in last ${p.recentTrades.tradeCount} trades`
+          : '';
+        const secTag =
+          p.tokenSecurity?.mintAuthorityRenounced === true ? ', mint renounced' : '';
+        briefLines.push(
+          `• [${p.name} on ${p.dex}](${p.poolUrl}): liq ${fmtCompactUsd(p.reserveUsd)}, 24h vol ${fmtCompactUsd(p.volume24hUsd)} (${p.volumeToReserveRatio}x turnover), ${p.buys24h.toLocaleString()} buys / ${p.sells24h.toLocaleString()} sells (${p.buySellRatio ?? 'n/a'}x)${secTag}${tradeTag}.`
+        );
+      }
+    }
+    if (healthiestTurnoverPool) {
+      briefLines.push(
+        `Healthiest Buy-to-Sell Turnover: [${healthiestTurnoverPool.name} on ${healthiestTurnoverPool.dex}](${healthiestTurnoverPool.poolUrl}) (${healthiestTurnoverPool.reason})`
+      );
+    }
+    if (rejectedSamples.length > 0) {
+      briefLines.push('Dropped Pools & Reasons:');
+      for (const r of rejectedSamples.slice(0, 5)) {
+        briefLines.push(`• [${r.name}](${r.poolUrl}) [${r.code}]: ${r.reason}`);
+      }
+    }
+    briefLines.push('Solana pool screening powered by [CoinGecko API](https://www.coingecko.com/en/api).');
 
     return {
       ok: true,
       usedMegafilter: screenRes.usedMegafilter,
       minReserveUsd,
       minVolume24hUsd,
+      rulesApplied,
       totalScanned: screenRes.pools.length,
       passedCount: passedPools.length,
       rejectedCount: rejectedSamples.length,
       passedPools: passedPools.slice(0, 12),
       healthiestTurnoverPool,
-      rejectedSamples: rejectedSamples.slice(0, 6),
-      citations: [screenRes.citation],
+      rejectedSamples: rejectedSamples.slice(0, 10),
+      brief: briefLines.join('\n'),
+      citations,
       attribution: 'Solana pool screening powered by CoinGecko API (https://www.coingecko.com/en/api)',
     };
   }

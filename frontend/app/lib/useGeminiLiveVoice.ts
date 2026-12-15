@@ -166,6 +166,7 @@ export interface LiveTurnArtifactsPayload {
   pendingConfirmation?: any | null;
   pendingOwnerSend?: any | null;
   pendingTrustedRecipient?: any | null;
+  pendingSolanaPtbPolicy?: any | null;
   pendingZkIntents?: any[];
   historyPanel?: any | null;
   selectedHistoryRow?: number | null;

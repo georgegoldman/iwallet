@@ -29,6 +29,14 @@ pub enum VaultError {
     InsufficientTreasuryBalance = 11,
     #[error("Arithmetic overflow")]
     Overflow = 12,
+    #[error("Invalid SPL token program ID (expected SPL Token or Token-2022)")]
+    InvalidTokenProgram = 13,
+    #[error("SPL token spend policy is not configured for this mint")]
+    SplPolicyNotConfigured = 14,
+    #[error("SPL token spending is paused by owner policy")]
+    SplPolicyPaused = 15,
+    #[error("Invalid SPL token account or mint owner")]
+    InvalidTokenAccount = 16,
 }
 
 impl From<VaultError> for ProgramError {

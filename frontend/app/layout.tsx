@@ -165,6 +165,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             background-size: 240% 100%;
             animation: iwShimmerSweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
           }
+          .iw-shimmer-dark {
+            background: linear-gradient(
+              90deg,
+              rgba(255, 255, 255, 0.05) 20%,
+              rgba(255, 255, 255, 0.125) 50%,
+              rgba(255, 255, 255, 0.05) 80%
+            );
+            background-size: 240% 100%;
+            animation: iwShimmerSweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+          }
           @media (prefers-reduced-motion: reduce) {
             html {
               scroll-behavior: auto;
@@ -172,6 +182,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             .iw-shimmer {
               animation: none !important;
               background: var(--iw-shimmer-base) !important;
+            }
+            .iw-shimmer-dark {
+              animation: none !important;
+              background: rgba(255, 255, 255, 0.06) !important;
             }
           }
           html, body {

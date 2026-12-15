@@ -41,6 +41,7 @@ export type TurnDomain =
   | 'launchpad_curve'
   | 'nft'
   | 'memory_persona'
+  | 'sui_guard'
   | 'solana_rail';
 
 export interface GroundedAlias {
@@ -54,7 +55,7 @@ const DIRECT_BALANCE_QUERY_RE =
   /(?:\b(?:what(?:'s|\s+is|\s+are)?\s+(?:my|the)\s+(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:(?:wallet|vault|iwallet|account|token|coin|sui|usdc|dbusdc|deep|wal|[a-z]{2,8})\s+){0,2}(?:balances?|holdings?|portfolio|funds?|assets?)|(?:check|get|fetch|show(?:\s+me)?|tell\s+me)\s+(?:my\s+|the\s+)?(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:(?:wallet|vault|iwallet|account|sui|usdc|dbusdc|deep|wal|[a-z]{2,8})\s+){0,2}(?:balances?|holdings?|portfolio|assets?)|how\s+much\s+(?:[\w$]+\s+)?(?:do\s+i\s+(?:have|hold)|is\s+in\s+my\s+(?:wallet|vault|iwallet|account)|balance)|(?:my|current|live|latest|on[- ]?chain)\s+(?:(?:current|live|latest|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?)\b|what\s+(?:tokens?|coins?|assets?)\s+(?:do\s+i\s+(?:have|hold)|are\s+in\s+my\s+(?:wallet|vault|iwallet))|what(?:'s|\s+is)\s+in\s+my\s+(?:wallet|vault|iwallet)|what\s+do\s+i\s+(?:have|hold)\b))/i;
 
 const NON_BALANCE_MUTATION_OR_COMPLEX_RE =
-  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp)|solana|sol)\b/i;
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|diagram|visuali[sz]e?|pie\b|donut|doughnut|rose\s*chart|bar\s*chart|treemap|sunburst|sankey|chord|radar|gauge|heatmap|calendar|boxplot|funnel|scatter|bubble|beeswarm|matrix|breakdown|allocation|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp)|solana|sol)\b/i;
 
 /**
  * Returns true when the user is directly asking for their live wallet/vault balances or holdings
@@ -84,11 +85,11 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   market_price:
     /(?:\bsui\b.*?\b(?:price|worth|value|rate|quote|usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|cad|jpy|trading\s+at|market\s*cap)\b|\b(?:price|worth|rate|quote|realtime\s+price|real-time\s+price|live\s+price|current\s+price|crypto\s+price)\b.*?\bsui\b|\bhow\s+much\s+is\s+(?:\d+(?:\.\d+)?\s+)?sui\b|\bsui\s+to\s+[a-z]{3}\b|\bworth\s+in\s+(?:usd|dollars?|ngn|naira|eur|euros?|gbp|pounds?|fiat)\b|\$\s*\d+(?:\.\d+)?\s*(?:of|in|worth\s+of)?\s*sui\b)/i,
   market_intel:
-    /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal)\b/i,
+    /\b(?:monitor|analy[sz]e|analysis|technical|indicators?|rsi|macd|bollinger|vwap|ema|sma|atr|support|resistance|pivots?|gainers?|losers?|trending|movers?|dex|pools?|tvl|defi|slippage|liquidity|whales?|order\s*flow|trade\s*tape|recent\s+(?:trades|swaps)|look\s+at\s+trades|sui\s+(?:market|ecosystem)|cetus|deepbook|deep|turbos|bluefin|suilend|navi|navx|scallop|walrus|wal|bitcoin|btc|ethereum|eth|bnb|xrp|ripple|cardano|ada|dogecoin|doge|avax|avalanche|chainlink|arbitrum|optimism|polygon|polkadot|litecoin|toncoin|hyperliquid|global\s+(?:crypto|market)|market\s+dominance|btc\s+dominance|crypto\s+(?:market|categories|sectors|exchanges)|trending\s+(?:coins?|cryptos?|tokens?|right\s+now|on\s+coingecko)|(?:coins?|cryptos?|tokens?)\s+(?:are\s+)?trending|top\s+\d*\s*(?:coins?|cryptos?|cryptocurrencies|exchanges?|categories|sectors)|coingecko\s+mcp)\b/i,
   market_forecast:
     /\b(?:predict|prediction|predictions|forecast|forecasts|outlook|projection|projections|future\s+(?:market\s+)?movements?|market\s+movements?|price\s+targets?|scenarios?|bull\s+case|bear\s+case|where\s+is\s+.+?\s+(?:going|headed)|will\s+.+?\s+(?:go\s+up|go\s+down|rise|fall|drop|pump|dump|rally|crash|breakout)|next\s+move|conduct\s+(?:your\s+)?(?:own\s+)?research|market\s+research|deep\s+research|speculative|macro\s+outlook|fear\s*(?:&|and)\s*greed|strateg(?:y|ies)|best\s+(?:play|token|coin|move|trade|market)|what\s+should\s+i\s+(?:buy|sell|trade|hold|do)|recommend(?:ation)?|financial\s+advice|tailored\s+to\s+(?:me|you)|trade\s+setup|trade\s+(?:a\s+)?market|which\s+market\s+to\s+trade|good\s+returns?|(?:make|earn|get|generate)\s+(?:in\s+|me\s+|about\s+|around\s+)?\$?\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily|\/\s*day|every\s*day)|daily\s+(?:profit|return|income|target|goal)|market\s+trends?|look\s+at\s+the\s+market|come\s+up\s+with)\b|\$\s*\d+(?:\.\d+)?\s*(?:a\s*day|per\s*day|daily|\/\s*day)/i,
   chart_viz:
-    /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area)?\s*chart|smoothed?\s*(?:line\s*)?chart|echarts?|plot|graph|chart\b|visuali[sz]e)\b/i,
+    /\b(?:candlesticks?(?:\s*chart)?|candles?(?:\s*chart)?|ohlcv?(?:\s*chart)?|k-?lines?|(?:5m|15m|1h|4h|1d)\s+candles?|line\s*chart|area\s*chart|step\s*chart|stacked\s*(?:line|area|bar)?\s*chart|smoothed?\s*(?:line\s*)?chart|bar\s*chart|column\s*chart|histogram|waterfall(?:\s*chart)?|polar\s*bar|radial\s*bar|pictorial(?:\s*bar)?|pie\s*chart|donut(?:\s*chart)?|doughnut(?:\s*chart)?|nightingale|rose\s*chart|scatter(?:\s*plot|\s*chart)?|bubble\s*(?:chart|plot)|beeswarm|effect\s*scatter|radar(?:\s*chart)?|spider\s*(?:chart|web)|box\s*plot|boxplot|whisker|heat\s*map|heatmap|calendar\s*(?:heat\s*map|heatmap|chart|activity)|network\s*(?:graph|diagram)|force\s*graph|node\s*graph|topology\s*(?:graph|diagram)|tree\s*(?:diagram|chart)|decision\s*tree|org\s*chart|tree\s*map|treemap|sunburst|parallel\s*coordinates?|sankey(?:\s*diagram)?|flow\s*diagram|cash\s*flow\s*(?:diagram|chart)|chord(?:\s*diagram|\s*chart)?|funnel(?:\s*chart)?|gauge(?:\s*chart)?|speedometer|risk\s*meter|theme\s*river|stream\s*graph|correlation\s*matrix|matrix\s*(?:chart|grid|diagram)|combo\s*chart|dual[- ]?axis|echarts?|data\s*visuali[sz]ation|visuali[sz]ations?|visuali[sz]e|visuali[sz]ing|diagram|plot|graph|charts?\b|allocation\s*(?:chart|breakdown)|portfolio\s*breakdown|break\s*down\s+(?:my\s+)?(?:portfolio|holdings|spending|cash\s*flow|assets)|scorecard|dashboard|compare\s+.+\s+(?:vs\.?|versus|and|against)\s+)\b/i,
   transfer:
     /(?:@[a-z0-9_-]{2,}|\b[a-z0-9-]{2,}\.(?:iwallet\.)?sui\b|\b0x[a-f0-9]{10,}\b|\b(?:send|transfer|pay|tip|wire|withdraw|give|allowlist|whitelist|slush|external\s+wallet|off-?platform|out\s+of\s+platform|passkey\s+send|direct\s+send)\b)/i,
   bulk_transfer:
@@ -104,12 +105,26 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   nft: /\b(?:nfts?|collectibles?|badges?|tickets?|event\s+ticket|membership\s+pass|access\s+pass|gaming\s+asset|soulbound|certificate|poap|check\s*in|redeem\s+ticket|renew\s+pass|level\s+up|mint\s+(?:an?\s+)?nft|launch\s+(?:an?\s+)?nft|(?:want|wanna|would\s+like|need|trying)\s+to\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|let'?s\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|help\s+me\s+mint(?!\s+(?:a\s+|an\s+|new\s+|my\s+)?(?:coin|token|meme))|mint\s+(?:me\s+)?(?:one|some|another|\d{1,2})\s+(?:from|in)\b|mint\s+(?:from|in)\s+(?:my\s+|the\s+)?[a-z0-9]|nft\s+(?:collection|template|contract|art|artwork|images?|styles?)|dicebear|art\s*styles?|avatar\s*styles?|upload\s*(?:my\s+)?(?:nft|collection|artwork)|kiosk|lock\s+(?:in|into)?\s*(?:my\s+)?kiosk|place\s+in\s+kiosk|delist|reprice|list\s+(?:my\s+)?nft|buy\s+(?:this|that|the)?\s*nft|purchase\s+nft|burn\s+(?:my\s+)?nft|freeze\s+metadata|mutate\s+nft|manipulate\s+nft|traits?|attributes?|accessor(?:y|ies)|royalt(?:y|ies)|kiosk\s+profits?|floor\s*price|sweeps?|collections?|market\s*place|launchpad|for\s+sale|tradeport|suifrens|prime\s*machin|rootlets|fuddies|delorean|blind\s+reveal|mystery\s+reveal|reveal\s+(?:my\s+|the\s+)?(?:nft|collection|drop)|mint\s+phas(?:e|es)|og\s+phase|eligib(?:le|ility)|allowlist|whitelist|drop\s+(?:card|spotlight|stats|details))\b/i,
   memory_persona:
     /\b(?:remember|forget|recall|memor(?:y|ies)|facts?|know\s+about\s+me|who\s+is\s+my|brother|sister|friend|wife|husband|partner|mom|mother|dad|father|boss|colleague|alias|prefer(?:ence)?|default|rule|voice|masculine|feminine|male|female|baritone|diction|accent|british|american|australian|nigerian|persona|call\s+you|pronounce|pronunciation|charon|orus|fenrir|puck|aoede|kore|leda|zephyr)\b/i,
+  sui_guard:
+    /\b(?:due\s*diligence|rug\s*(?:shield|risk|check)?|price\s*(?:sanity|guard)|guarded\s+swap|bad\s*quote|spread\s+tolerance|pool\s*scout|scout\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|screen\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|why\s+(?:did|is|has)\s+.+\s+move|sui\s+(?:watch\s*list|watchers?|treasury|multisig|multi-sig|pool\s*scout|price\s*guard|due\s*diligence|alerts?)|(?:watch\s*list|watchers?|treasury|multisig|multi-sig).*\bsui\b|\bsui\b.*(?:watch\s*list|watchers?|treasury|multisig|multi-sig))\b/i,
   solana_rail:
-    /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|bad\s*quote|pool\s*scout|spl\s+(?:mint|token)|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard)\b)/i,
+    /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+)?deviation|bad\s*quote|pool\s*scout|daily\s+brief|spike\s+alert|watch\s*list|watchers?|monitoring\s+list|squads|multisig|rebalance\s+proposal|treasury\s+(?:policy|runway|watcher|rebalance)|(?:stop|pause|disable|turn\s+off|resume|start|enable)\s+(?:all\s+)?(?:background\s+)?watchers?|(?:stop|quit|pause|unwatch)\s+watching\b|(?:remove|delete|drop|take)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|(?:add|put|watch)\s+[a-z0-9$,\s]{1,40}\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|what(?:'s|\s+is|\s+are)\s+(?:you|the\s+watcher|being)\s+(?:watching|monitor(?:ed|ing))|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration|balance\s*delta|ptb\s+router)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard|watchlist|alerts?|ptb|atomic|batch|router)\b)/i,
 };
 
 const SUI_RAIL_EXPLICIT_RE =
-  /\b(?:sui|suins|iwallet\.sui|cetus|deepbook|aftermath|bluefin|kiosk|walrus|turbos|7k|sevenk|suilend|navi|scallop|afsui|hasui|dbusdc)\b|\b0x[a-f0-9]{16,64}\b/i;
+  /\b(?:sui|suins|iwallet\.sui|cetus|deepbook|deep|aftermath|bluefin|blue|kiosk|walrus|wal|turbos|7k|sevenk|suilend|navi|navx|scallop|sca|afsui|hasui|dbusdc|buck|lofi)\b|\b0x[a-f0-9]{16,64}\b/i;
+
+const EXPLICIT_SOLANA_ASSET_OR_PROTOCOL_RE =
+  /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|squads|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault)\b)/i;
+
+const GLOBAL_COINGECKO_MCP_RE =
+  /\b(?:coingecko\s+mcp|bitcoin|btc|ethereum|eth|bnb|xrp|ripple|cardano|ada|dogecoin|doge|avax|avalanche|chainlink|arbitrum|optimism|polygon|polkadot|litecoin|toncoin|hyperliquid|global\s+(?:crypto|market)|market\s+dominance|btc\s+dominance|crypto\s+(?:market\s+(?:cap|overview|dominance|today)|categories|sectors|exchanges)|trending\s+(?:coins?|cryptos?|tokens?|right\s+now|on\s+coingecko)|(?:coins?|cryptos?|tokens?)\s+(?:are\s+)?trending|top\s+\d*\s*(?:coins?|cryptos?|cryptocurrencies|exchanges?|categories|sectors))\b/i;
+
+const EXPLICIT_SOLANA_SPECIFIC_INTENT_RE =
+  /\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|megafilter|rug\s*(?:shield|risk|check)?|due\s*diligence|price\s*(?:sanity|guard)|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+)?deviation|bad\s*quote|pool\s*scout|daily\s+brief|spike\s+alert|watch\s*list|watchers?|monitoring\s+list|squads|multisig|rebalance\s+proposal|treasury|zk\s*vault|vault\s+pda|devnet\s+vault|spl\s+(?:mint|token)|token[- ]?2022|holder\s+concentration|same[- ]?category\s+comparables?|why\s+(?:did|is|has)\s+.+\s+move|solana\s+ptb|ptb\s+router|balance\s*delta)\b/i;
+
+const EXPLICIT_SUI_DEX_TA_RE =
+  /\b(?:rsi|macd|bollinger|vwap|ema|sma|atr|order\s*flow|trade\s*tape|slippage|cetus|deepbook|bluefin|turbos|dex\s+pool|suilend|navi|scallop|bonding\s*curve|sui\s+(?:dex|tvl|defi|ecosystem|pools?))\b/i;
 
 const SUI_ONLY_DOMAINS: readonly TurnDomain[] = [
   'deepbook_trade',
@@ -123,7 +138,7 @@ const SUI_ONLY_DOMAINS: readonly TurnDomain[] = [
   'transfer',
   'bulk_transfer',
   'history',
-  'chart_viz',
+  'sui_guard',
 ];
 
 /**
@@ -154,6 +169,8 @@ const DEFAULT_CORE_CANONICAL_TOOLS: readonly string[] = [
   'predict_market_outlook',
   'get_autopilot_status',
   'monitor_sui_market',
+  'coingecko_mcp_execute',
+  'render_data_visualization',
   'send_asset',
   'manage_bulk_payout_list',
   'execute_bulk_transfer',
@@ -186,7 +203,7 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   monitor_sui_market:
     'Monitor live Sui ecosystem pulse: SUI oracle, Sui TVL & DeFi protocols, trending DEX pools, gainers/losers/volume, and bonding curves.',
   analyze_sui_market:
-    'Run quantitative TA (RSI-14, MACD, EMA/SMA, Bollinger Bands, ATR, VWAP, Support/Resistance, order flow, slippage) on any Sui token or pool.',
+    '[Sui DEX pools ONLY] Run quantitative TA (RSI-14, MACD, EMA/SMA, Bollinger Bands, ATR, VWAP, Support/Resistance, order flow, slippage) on a Sui-native token/pool. NEVER use for BTC, ETH, SOL, or cross-chain comparisons — use coingecko_mcp_execute instead.',
   inspect_sui_trades:
     'Inspect live Sui DEX or bonding-curve executed swaps, buy/sell CVD net flow, whale prints, and top active trader wallets.',
   predict_market_outlook:
@@ -199,6 +216,26 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Inspect live Sui NFT sales, listings, delistings, and Kiosk sweeps.',
   render_onchain_line_chart:
     'Render interactive on-chain chart (default stipple_terrain; variant="candlestick"|"area"|"step" if asked) for prices, TVL, CVD, curves, NFTs, or cashflow.',
+  render_data_visualization:
+    'Render ANY of all 24 Apache ECharts 6 diagrams (pie/donut/rose, bar/waterfall/polar, line/area/combo, scatter/bubble/beeswarm, candlestick, radar, boxplot, heatmap, calendar, graph, lines, tree, treemap, sunburst, parallel, sankey, chord, funnel, gauge, pictorial_bar, theme_river, matrix) from conversation data OR 12 live on-chain presets.',
+  coingecko_mcp_execute:
+    'Query CoinGecko Official MCP for ANY cross-chain/global crypto data (BTC, ETH, SOL, SUI, global market dominance, trending coins, top coins, exchanges, categories, history, OHLCV). Prefer structured queryType (global_market|compare_prices|top_coins|trending|coin_history|coin_ohlc|categories|exchanges) + ids, or custom JS code.',
+  coingecko_mcp_search_docs:
+    'Search CoinGecko Official MCP SDK documentation for exact client method names and parameters before calling coingecko_mcp_execute.',
+  sui_token_due_diligence:
+    'Run Sui token due-diligence & rug shield (Sui RPC Move CoinMetadata/TotalSupply/Package immutability + CoinGecko sui-network pools, 24h/7d/30d/ATH & Sui ecosystem comparables).',
+  sui_price_guard:
+    'Sui Pre-Execution Price-Sanity Guard (default 1.5% editable spread cap): compare Cetus/Aftermath/7K/Bluefin/DeepBook quotes against CoinGecko fair value, hard-BLOCK bad quotes, or execute guarded Sui swaps.',
+  sui_why_moved:
+    'Explain why any Sui token (SUI, DEEP, CETUS, WAL, NAVX, SCA, BLUE) moved in 24h via CoinGecko stats, Sui sector moves, DEX buy/sell flow, turnover, and new Sui pools.',
+  sui_pool_scout:
+    'Screen Sui DEX pools (Cetus, Turbos, Bluefin, Aftermath, FlowX) via CoinGecko sui-network + wash-trade / one-sided sell-lock / spoofed-reserve filters and push in-app brief.',
+  sui_manage_alerts:
+    'Inspect or edit Sui Always-Watching monitors: add/remove Sui watchlist tokens, set spike threshold or Pool Scout rules, pause/resume Sui watchers, or run immediate checks.',
+  sui_treasury_audit:
+    'Audit any Sui 0x wallet/vault/MultiSig treasury balances, USD valuation, stablecoin buffer %, and single-asset concentration via Sui RPC + CoinGecko.',
+  sui_multisig_treasury:
+    'Native Sui k-of-n MultiSig Treasury Agent: manage policy & watcher, compute Cetus/DeepBook liquidity TWAP tranches, and draft unsigned Sui MultiSig rebalance PTBs.',
   request_deposit_to_iwallet:
     'Stage incoming coins and return the user .iwallet.sui deposit handle / vault info.',
   stage_received_assets:
@@ -374,15 +411,21 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   solana_coingecko_due_diligence:
     'CoinGecko Solana token due-diligence memo (price history 24h/7d/30d/ATH, DEX pools, top-10 holders, security flags, same-category comparables, source-linked figures).',
   solana_coingecko_price_guard:
-    'Compare Jupiter/external quote vs CoinGecko price + rug checks; deterministically BLOCKS bad quotes.',
+    'CoinGecko Pre-Execution Price Guard & Guarded Jupiter Swap (default 1.5% max spread): check quotes, execute guarded swaps (hard-BLOCKS bad quotes/rugs), or view/update saved max spread tolerance.',
   solana_coingecko_why_moved:
-    'Explain Solana token 24h move via CoinGecko spot change, DEX buys/sells, turnover, volatility, and gainers.',
+    'Explain Solana token 24h move via CoinGecko AI Coin Insights, 24h category sector moves, new-pool activity, DEX buys/sells, turnover, and gainers with inline source links.',
   solana_coingecko_pool_scout:
-    'Screen Solana DEX pools via CoinGecko Analyst Megafilter and drop thin or honeypot pools.',
+    'Screen Solana DEX pools via CoinGecko Megafilter, Solana RPC mint/freeze/Token-2022 checks, and recent trades wash-trading checks; pushes live WS Notification & returns passed/dropped reasons.',
+  solana_manage_alerts:
+    'Inspect, add to, or remove from the Solana watcher list (add_watched_items/remove_watched_items for tokens, Pool Scout, Spike Monitor, Squads Watcher, Discord/Telegram), update rules, stop/resume all watchers, or check spikes now.',
   solana_treasury_audit:
     'ONLY for explicit Solana wallet/treasury balance audits with a base58 Solana address (NEVER pass 0x Sui addresses or call for token audits).',
+  solana_squads_treasury:
+    'Squads V4 (@sqds/multisig) Treasury Agent: inspect/update saved treasury policy & continuous watcher, size rebalance trades against CoinGecko DEX pool reserves, and draft real unsigned Squads V4 rebalance proposals.',
   solana_get_zk_vault:
     'ONLY when explicitly asked about a Solana ZK Vault PDA with a base58 owner address (NEVER pass 0x Sui addresses).',
+  solana_execute_atomic_ptb:
+    'Compose, CoinGecko-guard, simulate, optimize (ceil(CU*1.1) + dynamic writable-account priority fee), and build atomic multi-step Solana PTBs via Pinocchio router with BalanceDelta/ReturnData piping and PolicyConfig guardrails (V1 4KB or V0+ALT).',
 };
 
 function shortHex(val?: string | null): string {
@@ -467,10 +510,41 @@ export function classifyTurnDomains(
     scanText(tail);
   }
 
-  // Context-engineering isolation: when a turn targets the Solana + CoinGecko rail
-  // without naming Sui assets/protocols, prune Sui-only domains so the LLM receives
-  // only the 6 compact Solana+CoinGecko tools (~80% fewer schema tokens, zero cross-chain confusion).
-  if (domains.has('solana_rail') && !SUI_RAIL_EXPLICIT_RE.test(text)) {
+  // Context-engineering isolation:
+  // (a0) When a guard/watcher/treasury prompt explicitly targets Sui (SUI, DEEP, CETUS, WAL, NAVX, 0x...)
+  //      without naming a Solana asset/protocol/base58 address, route cleanly to `sui_guard` and drop `solana_rail`.
+  const hasExplicitSuiCue = SUI_RAIL_EXPLICIT_RE.test(text);
+  const hasExplicitSolanaCue =
+    EXPLICIT_SOLANA_ASSET_OR_PROTOCOL_RE.test(text) || SOLANA_STRICT_BASE58_RE.test(text);
+  if (domains.has('sui_guard') && !hasExplicitSuiCue && hasExplicitSolanaCue) {
+    domains.delete('sui_guard');
+  } else if (domains.has('sui_guard') && hasExplicitSuiCue && !hasExplicitSolanaCue) {
+    domains.delete('solana_rail');
+  }
+
+  // (a) Global / cross-chain CoinGecko MCP queries (BTC, ETH, global dominance, trending coins on CoinGecko,
+  //     top coins, exchanges, cross-L1 comparisons) route cleanly to `market_intel` (coingecko_mcp_execute),
+  //     and drop `solana_rail` unless the user ALSO asked for a Solana-specific audit/swap/scout/vault/treasury tool.
+  const isGlobalCoinGeckoQuery = GLOBAL_COINGECKO_MCP_RE.test(text);
+  if (isGlobalCoinGeckoQuery) {
+    domains.add('market_intel');
+    if (
+      domains.has('solana_rail') &&
+      !SOLANA_STRICT_BASE58_RE.test(text) &&
+      !EXPLICIT_SOLANA_SPECIFIC_INTENT_RE.test(text)
+    ) {
+      domains.delete('solana_rail');
+    }
+  }
+
+  // (b) When a turn targets the Solana + CoinGecko rail without naming Sui assets/protocols
+  // or cross-chain/global CoinGecko MCP queries, prune Sui-only domains so the LLM receives
+  // only compact Solana+CoinGecko tools.
+  if (
+    domains.has('solana_rail') &&
+    !SUI_RAIL_EXPLICIT_RE.test(text) &&
+    !isGlobalCoinGeckoQuery
+  ) {
     for (const suiDomain of SUI_ONLY_DOMAINS) {
       domains.delete(suiDomain);
     }
@@ -510,13 +584,15 @@ const SOLANA_BASE58_ADDR_RE = /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/;
 const SOLANA_WALLET_OR_VAULT_RE =
   /\b(?:treasury|squads|runway|zk\s*vault|solana\s+(?:vault|balance|holdings?|limit|cap|wallet)|sol\s+(?:vault|balance|holdings?|limit|cap)|my\s+(?:solana|sol)\b|vault\s+pda|wallet\s+audit|audit\s+(?:this\s+|my\s+)?wallet|devnet\s+vault|pda)\b/i;
 const SOLANA_PRICE_GUARD_RE =
-  /\b(?:price\s*sanity|bad\s*quote|slippage|swap(?:ping)?|quote|jupiter\s+(?:quote|swap|route|price)|price\s*guard|check\s+price)\b/i;
+  /\b(?:price\s*sanity|bad\s*quote|slippage|swap(?:ping)?|guarded\s+swap|quote|jupiter\s+(?:quote|swap|route|price)|price\s*guard|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread)|check\s+price)\b/i;
 const SOLANA_WHY_MOVED_RE =
   /\b(?:why\s+(?:did|is|has)|moved?|pump(?:ed|ing)?|dump(?:ed|ing)?|drop(?:ped|ping)?|spike[ds]?|surg(?:ed|ing)|rally|crash(?:ed|ing)?|gainers?|losers?)\b/i;
 const SOLANA_POOL_SCOUT_RE =
   /\b(?:megafilter|pool\s*scout|scout\b|new\s+(?:solana\s+)?pools?|dex\s+pools?|screen\s+(?:new\s+)?pools?|honeypot)\b/i;
 const SOLANA_TOKEN_AUDIT_RE =
   /\b(?:due\s*diligence|rug\s*(?:risk|shield|check)?|audit\b|holders?|holder\s+concentration|mint\s*authority|freeze\s*authority|gt\s*score|liquidity|security\s*flags?|comparables?|same[- ]?category|categor(?:y|ies)|price\s+history|token\s+info|memo\b)\b/i;
+const SOLANA_ATOMIC_PTB_RE =
+  /\b(?:ptb\b|programmable\s+transaction|atomic\s+(?:workflow|batch|bundle|chain|swap\s+and\s+(?:send|transfer|stake)|multi[- ]?step|ptb|tx|transaction)|balance\s*delta|pipe\s+(?:the\s+)?(?:balance|output|proceeds|return\s*data|result|amount)|return\s*data\s+pip(?:e|ing)|multi[- ]?step\s+(?:solana|workflow|batch|transaction)|ptb\s+(?:router|policy)|chain\s+(?:two|multiple|\d+)?\s*(?:solana\s+)?(?:steps?|instructions?|swaps?)|swap\s+.+\s+and\s+(?:then\s+)?(?:send|transfer|forward|pipe|deposit)\s+(?:the\s+|all\s+)?(?:output|proceeds|tokens?|result|it))\b/i;
 
 /**
  * Deterministic sub-intent tool selector for the Solana + CoinGecko rail.
@@ -572,13 +648,37 @@ export function selectSolanaSubIntentTools(
   }
 
   const picked = new Set<string>();
-  const isTokenMintIntent =
-    /\b(?:mint|token|coin|swap|quote|rug|due\s*diligence|memo|comparables?|same[- ]?category|liquidity|holders?|security\s*flags?|price\s*history|gt\s*score|why\s+(?:did|is))\b/i.test(
+  const isAtomicPtbIntent = SOLANA_ATOMIC_PTB_RE.test(clean);
+  if (isAtomicPtbIntent) {
+    picked.add('solana_execute_atomic_ptb');
+  }
+  const isSquadsProposalOrPolicyIntent =
+    /\b(?:squads|multisig|rebalance|proposal|tranche|twap|treasury\s+(?:policy|watcher|settings?|rules?|burn|runway\s+policy)|monthly\s+burn|price\s+impact\s+(?:cap|limit))\b/i.test(
       clean
     );
+  const isManageAlertsIntent =
+    /\b(?:watch\s*list|watchers?|monitoring\s+list|spike\s+alerts?|alert\s+me|notify\s+me|daily\s+brief|cron|schedul(?:e|ed|ing)|auto(?:nomous)?\s+(?:scout|monitor|brief)|(?:stop|pause|disable|turn\s+off|resume|start|enable)\s+(?:all\s+)?(?:background\s+)?(?:watchers?|watching|monitoring)|unwatch\b|(?:remove|delete|drop|take)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|(?:add|put|include|start\s+watching|watch)\s+[a-z0-9$,\s]{1,40}\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|what(?:'s|\s+is|\s+are)\s+(?:you|the\s+watcher|being)\s+(?:watching|monitor(?:ed|ing))|scout\s+rules|alert\s+rules|monitoring\s+(?:rules|settings)|pool\s+scout\s+(?:rules|settings)|telegram|discord)\b/i.test(
+      clean
+    );
+  const hasExplicitVaultOrBalanceKeyword =
+    /\b(?:zk\s*vault|vault\s+pda|balance|holdings?|spending\s+limit|daily\s+cap|per[- ]?tx|treasury|runway|squads|wallet\s+audit)\b/i.test(
+      clean
+    );
+  const isTokenMintIntent =
+    /\b(?:mint|token|coin|swap|quote|rug|due\s*diligence|memo|comparables?|same[- ]?category|liquidity|holders?|security\s*flags?|price\s+history|gt\s*score|why\s+(?:did|is))\b/i.test(
+      clean
+    );
+  const isPriceGuardIntent = SOLANA_PRICE_GUARD_RE.test(clean);
   const wantsWalletOrVault =
-    SOLANA_WALLET_OR_VAULT_RE.test(clean) ||
-    (SOLANA_BASE58_ADDR_RE.test(clean) && !isTokenMintIntent);
+    !isAtomicPtbIntent &&
+    ((SOLANA_WALLET_OR_VAULT_RE.test(clean) &&
+      !isSquadsProposalOrPolicyIntent &&
+      ((!isManageAlertsIntent && !isPriceGuardIntent) || hasExplicitVaultOrBalanceKeyword)) ||
+      (SOLANA_BASE58_ADDR_RE.test(clean) && !isTokenMintIntent && !isSquadsProposalOrPolicyIntent));
+
+  if (isSquadsProposalOrPolicyIntent) {
+    picked.add('solana_squads_treasury');
+  }
 
   if (wantsWalletOrVault) {
     const hasExplicitBase58 = SOLANA_BASE58_ADDR_RE.test(clean);
@@ -599,25 +699,70 @@ export function selectSolanaSubIntentTools(
       picked.add('solana_treasury_audit');
     }
   }
-  if (SOLANA_PRICE_GUARD_RE.test(clean)) {
-    picked.add('solana_coingecko_price_guard');
-  }
-  if (SOLANA_WHY_MOVED_RE.test(clean)) {
-    picked.add('solana_coingecko_why_moved');
-  }
-  if (SOLANA_POOL_SCOUT_RE.test(clean)) {
-    picked.add('solana_coingecko_pool_scout');
-  }
-  const hasExplicitTokenAuditCue =
-    /\b(?:due\s*diligence|rug\s*(?:risk|shield|check)?|audit\b|holders?|holder\s+concentration|mint\s*authority|freeze\s*authority|gt\s*score|security\s*flags?|comparables?|same[- ]?category|price\s+history|token\s+info|memo\b)\b/i.test(
+  const isExplicitPoolScoutAction =
+    /\b(?:megafilter|pool\s*scout|scout\b|screen\s+(?:new\s+)?pools?|honeypot|find\s+new\s+(?:solana\s+)?pools?)\b/i.test(
       clean
     );
+  const isWhyMovedWithoutDropVerb =
+    /\b(?:why\s+(?:did|is|has)|moved?|pump(?:ed|ing)?|dump(?:ed|ing)?|spike[ds]?|surg(?:ed|ing)|rally|crash(?:ed|ing)?|gainers?|losers?|ai\s+coin\s+insights?|category\s+moves?)\b/i.test(
+      clean
+    );
+  const isNewPoolActivityPhraseOnly =
+    /\bnew[- ]?pool\s+activity\b/i.test(clean) && !isExplicitPoolScoutAction;
+
+  if (
+    SOLANA_PRICE_GUARD_RE.test(clean) &&
+    (!isAtomicPtbIntent ||
+      /\b(?:price\s*sanity|bad\s*quote|spread\s+tolerance|price\s*guard|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b/i.test(
+        clean
+      ))
+  ) {
+    picked.add('solana_coingecko_price_guard');
+  }
+  if (isManageAlertsIntent) {
+    picked.add('solana_manage_alerts');
+  }
+  if (
+    (isWhyMovedWithoutDropVerb ||
+      (SOLANA_WHY_MOVED_RE.test(clean) && !isExplicitPoolScoutAction)) &&
+    !(isManageAlertsIntent && !/\b(?:why\s+(?:did|is|has)|moved?)\b/i.test(clean))
+  ) {
+    picked.add('solana_coingecko_why_moved');
+  }
+  if (
+    SOLANA_POOL_SCOUT_RE.test(clean) &&
+    !isNewPoolActivityPhraseOnly &&
+    !(isManageAlertsIntent && /\b(?:rules|settings|cron|schedule|every\s+\d+|interval|enable|disable|pause|stop|remove|delete|turn\s+off|turn\s+on|adjust|configure|setup|set\s+up|watch\s*list|watchers?)\b/i.test(clean))
+  ) {
+    picked.add('solana_coingecko_pool_scout');
+  }
+  const hasExplicitTokenAuditCue = picked.has('solana_squads_treasury')
+    ? /\b(?:due\s*diligence|rug\s*(?:risk|shield|check)?|holder\s+concentration|gt\s*score|comparables?|same[- ]?category|token\s+info)\b/i.test(
+        clean
+      )
+    : /\b(?:due\s*diligence|rug\s*(?:risk|shield|check)?|audit\b|holders?|holder\s+concentration|gt\s*score|comparables?|same[- ]?category|price\s+history|token\s+info|memo\b)\b/i.test(
+        clean
+      );
+  const hasAnyPoolOrMoveTool =
+    picked.has('solana_coingecko_pool_scout') ||
+    picked.has('solana_coingecko_why_moved') ||
+    picked.has('solana_manage_alerts') ||
+    picked.has('solana_squads_treasury') ||
+    picked.has('solana_execute_atomic_ptb');
   if (
     SOLANA_TOKEN_AUDIT_RE.test(clean) &&
     !wantsWalletOrVault &&
-    (!picked.has('solana_coingecko_pool_scout') || hasExplicitTokenAuditCue)
+    (!hasAnyPoolOrMoveTool || hasExplicitTokenAuditCue)
   ) {
     picked.add('solana_coingecko_due_diligence');
+  }
+
+  if (DOMAIN_PATTERNS.chart_viz.test(clean)) {
+    picked.add('render_data_visualization');
+  }
+  if (/\bcoingecko\s+mcp\b/i.test(clean)) {
+    picked.add('coingecko_mcp_execute');
+    picked.add('coingecko_mcp_search_docs');
   }
 
   if (picked.size === 0) {
@@ -626,6 +771,55 @@ export function selectSolanaSubIntentTools(
       'solana_coingecko_price_guard',
       'solana_coingecko_why_moved',
       'solana_coingecko_pool_scout',
+    ];
+  }
+  return Array.from(picked);
+}
+
+export function selectSuiGuardSubIntentTools(userInput?: string): readonly string[] {
+  const clean = String(userInput || '').trim();
+  if (!clean) {
+    return [
+      'sui_token_due_diligence',
+      'sui_price_guard',
+      'sui_why_moved',
+      'sui_pool_scout',
+      'sui_manage_alerts',
+      'sui_treasury_audit',
+      'sui_multisig_treasury',
+    ];
+  }
+  const picked = new Set<string>();
+  if (/\b(?:multisig|multi-sig|rebalance|proposal|tranche|twap|treasury\s+(?:policy|watcher|burn|runway))\b/i.test(clean)) {
+    picked.add('sui_multisig_treasury');
+  }
+  if (/\b(?:treasury|wallet\s+audit|audit\s+(?:this\s+|my\s+|sui\s+)?(?:wallet|treasury))\b/i.test(clean) || (/\b0x[a-f0-9]{16,64}\b/i.test(clean) && !/\b::\b/.test(clean) && /\b(?:audit|treasury|runway|buffer)\b/i.test(clean))) {
+    picked.add('sui_treasury_audit');
+  }
+  if (/\b(?:watch\s*list|watchers?|alert\s+rules|spike\s+alert|stop\s+(?:all\s+)?(?:sui\s+)?watchers?|pause\s+(?:all\s+)?(?:sui\s+)?watchers?|resume\s+(?:all\s+)?(?:sui\s+)?watchers?|add\s+.+\s+to\s+.*watch|remove\s+.+\s+from\s+.*watch)\b/i.test(clean)) {
+    picked.add('sui_manage_alerts');
+  }
+  if (/\b(?:price\s*(?:sanity|guard)|guarded\s+swap|bad\s*quote|spread\s+tolerance|max\s+(?:price\s+|swap\s+)?(?:deviation|spread))\b/i.test(clean)) {
+    picked.add('sui_price_guard');
+  }
+  if (/\b(?:why\s+(?:did|is|has)\s+.+\s+move|moved?|pump(?:ed|ing)?|dump(?:ed|ing)?|spike[ds]?)\b/i.test(clean) && !picked.has('sui_manage_alerts')) {
+    picked.add('sui_why_moved');
+  }
+  if (/\b(?:pool\s*scout|scout\b|screen\s+(?:new\s+)?(?:sui\s+)?pools?|new\s+sui\s+pools?|wash[- ]?trad)\b/i.test(clean)) {
+    picked.add('sui_pool_scout');
+  }
+  if (/\b(?:due\s*diligence|rug\s*(?:shield|risk|check)?|audit\b|security\s*flags?|holder\s+concentration|gt\s*score|comparables?)\b/i.test(clean) && !picked.has('sui_treasury_audit')) {
+    picked.add('sui_token_due_diligence');
+  }
+  if (picked.size === 0) {
+    return [
+      'sui_token_due_diligence',
+      'sui_price_guard',
+      'sui_why_moved',
+      'sui_pool_scout',
+      'sui_manage_alerts',
+      'sui_treasury_audit',
+      'sui_multisig_treasury',
     ];
   }
   return Array.from(picked);
@@ -646,7 +840,9 @@ export function selectScopedToolsForTurn(
     return [];
   }
 
-  const isPureSolana = domains.size === 1 && domains.has('solana_rail');
+  const isSolanaOnlyTurn =
+    domains.has('solana_rail') &&
+    [...domains].every((d) => d === 'solana_rail' || d === 'chart_viz');
   const desiredNames = new Set<string>();
   if (domains.size === 0) {
     for (const name of DEFAULT_CORE_CANONICAL_TOOLS) desiredNames.add(name);
@@ -656,17 +852,39 @@ export function selectScopedToolsForTurn(
         for (const name of selectSolanaSubIntentTools(userInput, recentHistory)) {
           desiredNames.add(name);
         }
+      } else if (d === 'sui_guard' && userInput) {
+        for (const name of selectSuiGuardSubIntentTools(userInput)) {
+          desiredNames.add(name);
+        }
+      } else if (d === 'chart_viz' && isSolanaOnlyTurn) {
+        // Solana chart turns get universal Apache ECharts 6 renderer (never Sui-only line chart)
+        desiredNames.add('render_data_visualization');
       } else {
         for (const name of DOMAIN_CANONICAL_TOOLS[d]) {
           desiredNames.add(name);
         }
       }
     }
+    // For cross-chain / global CoinGecko MCP queries (BTC, ETH, global dominance, trending on CoinGecko,
+    // cross-L1 comparisons), strip Sui-DEX-only TA tools unless the user explicitly asked for Sui DEX TA/TVL
+    // so the LLM never misroutes BTC/ETH/SOL onto tiny wrapped Sui DEX pools.
+    if (
+      userInput &&
+      GLOBAL_COINGECKO_MCP_RE.test(userInput) &&
+      !EXPLICIT_SUI_DEX_TA_RE.test(userInput)
+    ) {
+      desiredNames.delete('analyze_sui_market');
+      desiredNames.delete('inspect_sui_trades');
+      desiredNames.delete('monitor_sui_market');
+      desiredNames.add('coingecko_mcp_execute');
+      desiredNames.add('coingecko_mcp_search_docs');
+      desiredNames.add('render_data_visualization');
+    }
     // Mount `remember_user_fact` on Sui/mixed turns or when the user explicitly signals memory
     const wantsMemoryWrite = Boolean(
       userInput && /\b(?:remember|save\s+(?:this|that|my)|prefer|favorite|favourite|alias|my\s+(?:wallet|brother|sister|friend|boss))\b/i.test(userInput)
     );
-    if (!isPureSolana || wantsMemoryWrite) {
+    if (!isSolanaOnlyTurn || wantsMemoryWrite) {
       desiredNames.add('remember_user_fact');
     }
   }
@@ -832,7 +1050,9 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
     (input.agentCallName ? `${input.agentCallName.toLowerCase()}.${input.parentDomain}` : null);
   const dictionDirective = buildVoiceDictionPromptDirective(input.voicePersona);
 
-  const isPureSolanaTurn = input.domains.size === 1 && input.domains.has('solana_rail');
+  const isPureSolanaTurn =
+    input.domains.has('solana_rail') &&
+    [...input.domains].every((d) => d === 'solana_rail' || d === 'chart_viz');
   if (isPureSolanaTurn) {
     const solContextLines: string[] = [];
     if (input.sessionDigest) {
@@ -847,6 +1067,11 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
       ...(input.voicePersona.customPersona ? [`Style note: "${input.voicePersona.customPersona}"`] : []),
       'RULES:',
       '- Call every mounted Solana/CoinGecko tool needed for all parts of the request (call multiple in parallel for compound asks); cite exact metrics, enforce BLOCK verdicts, and credit CoinGecko API.',
+      ...(input.domains.has('chart_viz')
+        ? [
+            '- Visualize fetched Solana/CoinGecko metrics with render_data_visualization using the best Apache ECharts 6 diagram (gauge=risk/score, radar=multi-factor audit, pie/treemap=allocation, bar/scatter=comparables, sankey/chord=flows, line/candlestick=price history).',
+          ]
+        : []),
       '- Never pass 0x Sui addresses to Solana tools.',
       '- Reply concisely in English; omit raw JSON, and preserve markdown [figure](url) links when a due-diligence memo is returned.',
       ...(solContextLines.length > 0 ? ['<context>', ...solContextLines, '</context>'] : []),
@@ -1028,9 +1253,27 @@ export function assembleAgentContextPacket(input: AgentContextPacketInput): stri
         ]
       : []),
     '- Save facts/aliases via remember_user_fact (with semanticContext).',
+    ...(input.domains.has('sui_guard')
+      ? [
+          '- Sui Guard & MultiSig Treasury: Use mounted sui_* guard/watcher/treasury tools for Sui token due diligence, pre-execution price-sanity guard (enforce BLOCK verdicts), why-moved, Sui pool scout, Sui watchlist, and Sui MultiSig treasury. Cite exact metrics and credit CoinGecko API & Sui RPC.',
+        ]
+      : []),
     ...(input.domains.has('solana_rail')
       ? [
           '- Solana/CoinGecko: Use mounted Solana tool only; cite exact metrics, enforce BLOCK, credit CoinGecko API, never pass 0x Sui addresses.',
+        ]
+      : []),
+    ...(input.domains.has('market_intel')
+      ? [
+          '- Global/Cross-Chain Crypto: For BTC, ETH, SOL, SUI comparisons, global market dominance, trending coins, top coins, categories, exchanges, or CoinGecko asks, ALWAYS call coingecko_mcp_execute using structured queryType (global_market|compare_prices|top_coins|trending|coin_history|coin_ohlc|categories|exchanges) + ids. NEVER use analyze_sui_market for BTC, ETH, SOL, or global market stats (it only reads Sui DEX pools).',
+        ]
+      : []),
+    ...(input.domains.size === 0 ||
+    input.domains.has('chart_viz') ||
+    input.domains.has('market_intel') ||
+    input.domains.has('yield_autopilot')
+      ? [
+          '- Visual Intelligence (Apache ECharts 6): Proactively call render_data_visualization whenever comparisons, allocations, flows, hierarchies, distributions, correlations, or risk/KPI scores are clearer visually — NEVER wait for the user to name a chart type; pick the ideal diagram (or chartType="auto") from the data itself (pie/treemap/sunburst=shares, bar/waterfall/polar=rankings/PnL, sankey/chord/graph=flows/networks, radar/parallel=multi-factor, scatter/bubble/beeswarm/boxplot=correlations/spreads, heatmap/calendar/matrix=grids/activity, funnel=depth, gauge=risk/KPI, tree=hierarchies, theme_river=streams, combo=dual-axis). Use render_onchain_line_chart for live Sui OHLCV/price/TVL/CVD/curve time-series.',
         ]
       : []),
     ...(input.domains.has('market_forecast')
@@ -2051,9 +2294,16 @@ export function shapeToolObservationForLlm(
       top10HolderPct: t.top10HolderPct,
       mintAuthority: t.mintAuthority,
       freezeAuthority: t.freezeAuthority,
+      ...(t.onChainSecurity?.checkedOnChain
+        ? {
+            tokenProgram: t.onChainSecurity.tokenProgram,
+            isToken2022: t.onChainSecurity.isToken2022,
+            token2022Extensions: t.onChainSecurity.extensions,
+          }
+        : {}),
       ohlcvVolatilityPct24h: t.ohlcvVolatilityPct24h,
       flags: Array.isArray(parsed.flags)
-        ? parsed.flags.slice(0, 5).map((f: any) => `${f.code}: ${f.message}`)
+        ? parsed.flags.slice(0, 8).map((f: any) => `${f.code}: ${f.message}`)
         : [],
       topPool: t.topPools?.[0]
         ? `${t.topPools[0].name} (${t.topPools[0].dex}, $${Math.round(t.topPools[0].reserveUsd || 0).toLocaleString()} liq)`
@@ -2107,8 +2357,24 @@ export function shapeToolObservationForLlm(
       buyPressurePct: parsed.buyPressurePct,
       volumeToLiquidityRatio: parsed.volumeToLiquidityRatio,
       ohlcvVolatilityPct24h: parsed.ohlcvVolatilityPct24h,
-      drivers: Array.isArray(parsed.drivers) ? parsed.drivers.slice(0, 4) : [],
-      categories: Array.isArray(parsed.categories) ? parsed.categories.slice(0, 3) : [],
+      coinInsights: Array.isArray(parsed.coinInsights)
+        ? parsed.coinInsights.slice(0, 2).map((i: any) => ({
+            title: i.title,
+            description: i.description,
+            postedAt: i.postedAt,
+            url: i.url,
+          }))
+        : [],
+      categoryMoves: Array.isArray(parsed.categoryMoves)
+        ? parsed.categoryMoves.slice(0, 3).map((c: any) => ({
+            name: c.name,
+            change24hPct: c.marketCapChange24hPct,
+            url: c.url,
+          }))
+        : [],
+      newPoolActivity: parsed.newPoolActivity || null,
+      drivers: Array.isArray(parsed.drivers) ? parsed.drivers.slice(0, 5) : [],
+      ...(typeof parsed.memo === 'string' && parsed.memo.trim() ? { memo: parsed.memo } : {}),
       attribution: parsed.attribution,
     });
   }
@@ -2118,6 +2384,7 @@ export function shapeToolObservationForLlm(
       usedMegafilter: parsed.usedMegafilter,
       minReserveUsd: parsed.minReserveUsd,
       minVolume24hUsd: parsed.minVolume24hUsd,
+      rulesApplied: parsed.rulesApplied || null,
       totalScanned: parsed.totalScanned,
       passedCount: parsed.passedCount,
       rejectedCount: parsed.rejectedCount,
@@ -2138,14 +2405,64 @@ export function shapeToolObservationForLlm(
             sells24h: p.sells24h,
             buySellRatio: p.buySellRatio,
             volumeToReserveRatio: p.volumeToReserveRatio,
+            mintAuthorityRenounced: p.tokenSecurity?.mintAuthorityRenounced ?? null,
+            recentTrades: p.recentTrades
+              ? {
+                  tradeCount: p.recentTrades.tradeCount,
+                  uniqueTradersCount: p.recentTrades.uniqueTradersCount,
+                  buyVolumeUsd: p.recentTrades.buyVolumeUsd,
+                  sellVolumeUsd: p.recentTrades.sellVolumeUsd,
+                }
+              : null,
           }))
         : [],
       rejectedSamples: Array.isArray(parsed.rejectedSamples)
-        ? parsed.rejectedSamples.slice(0, 4).map((r: any) => ({
+        ? parsed.rejectedSamples.slice(0, 6).map((r: any) => ({
             name: r.name,
+            code: r.code,
             reason: r.reason,
           }))
         : [],
+      ...(typeof parsed.brief === 'string' && parsed.brief.trim() ? { brief: parsed.brief } : {}),
+      attribution: parsed.attribution,
+    });
+  }
+
+  if (toolName === 'solana_manage_alerts') {
+    return JSON.stringify({
+      action: parsed.action,
+      ok: parsed.ok,
+      needsClarification: parsed.needsClarification || false,
+      ...(typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()
+        ? { guidedReply: parsed.guidedReply }
+        : {}),
+      ...(parsed.watchlistSnapshot ? { watchlistSnapshot: parsed.watchlistSnapshot } : {}),
+      ...(Array.isArray(parsed.triggeredAlerts)
+        ? {
+            triggeredAlerts: parsed.triggeredAlerts.map((a: any) => ({
+              symbol: a.symbol,
+              change24hPct: a.change24hPct,
+              memo: a.report?.memo || a.feedEntry?.body,
+            })),
+          }
+        : {}),
+    });
+  }
+
+  if (toolName === 'solana_squads_treasury') {
+    return JSON.stringify({
+      action: parsed.action,
+      ok: parsed.ok,
+      needsClarification: parsed.needsClarification || false,
+      ...(typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()
+        ? { guidedReply: parsed.guidedReply }
+        : {}),
+      ...(typeof parsed.memo === 'string' && parsed.memo.trim() ? { memo: parsed.memo } : {}),
+      squads: parsed.squads || null,
+      breaches: Array.isArray(parsed.breaches) ? parsed.breaches : [],
+      tradeSizing: parsed.tradeSizing || null,
+      proposalPda: parsed.proposalDraft?.proposalPda || null,
+      transactionPda: parsed.proposalDraft?.transactionPda || null,
       attribution: parsed.attribution,
     });
   }
@@ -2182,6 +2499,108 @@ export function shapeToolObservationForLlm(
           }
         : {}),
     });
+  }
+
+  if (toolName === 'solana_execute_atomic_ptb') {
+    if (parsed.status === 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY') {
+      return JSON.stringify({
+        status: 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY',
+        executed: false,
+        requiresPasskeyApproval: true,
+        action: parsed.action,
+        maxSpendCap: parsed.maxSpendCap ?? parsed.pendingSolanaPtbPolicy?.maxSpendCap,
+        paused: parsed.paused ?? parsed.pendingSolanaPtbPolicy?.paused,
+        policyPda: parsed.policyPda ?? parsed.pendingSolanaPtbPolicy?.policyPda,
+        whitelistedCount: Array.isArray(parsed.whitelistedPrograms)
+          ? parsed.whitelistedPrograms.length
+          : parsed.pendingSolanaPtbPolicy?.whitelistedPrograms?.length,
+        instruction:
+          'CRITICAL: The Solana PTB policy / spend cap has NOT been initialized or updated yet. NEVER claim it is initialized, updated, or complete. Tell the user in 1 concise sentence that modifying the Solana PTB spend cap or policy requires their Passkey approval and ask them to tap "Authorize with Passkey" on screen.',
+      });
+    }
+    return JSON.stringify({
+      ok: parsed.ok,
+      status: parsed.status,
+      action: parsed.action,
+      cluster: parsed.cluster,
+      transactionVersion: parsed.transactionVersion,
+      v1FallbackReason: parsed.v1FallbackReason,
+      wireByteLength: parsed.wireByteLength,
+      maxWireBytes: parsed.maxWireBytes,
+      lookupTablesUsed: parsed.lookupTablesUsed,
+      routerProgramId: parsed.routerProgramId,
+      policyPda: parsed.policyPda,
+      stepCount: parsed.stepCount,
+      pipedStepCount: parsed.pipedStepCount,
+      simulation: parsed.simulation
+        ? {
+            unitsConsumed: parsed.simulation.unitsConsumed,
+            computeUnitLimit: parsed.simulation.computeUnitLimit,
+            priorityFeeMicroLamports: parsed.simulation.priorityFeeMicroLamports,
+            estimatedPriorityFeeLamports: parsed.simulation.estimatedPriorityFeeLamports,
+            writableAccountsQueried: parsed.simulation.writableAccountsQueried,
+          }
+        : undefined,
+      priceGuardChecks: parsed.priceGuardChecks,
+      decodedPtbError: parsed.decodedPtbError,
+      error: parsed.error,
+      deploymentHint: parsed.deploymentHint,
+      guidedReply: parsed.guidedReply,
+    });
+  }
+
+  if (toolName === 'coingecko_mcp_execute' || toolName === 'coingecko_mcp_search_docs') {
+    if (parsed.status === 'recoverable_syntax_error') {
+      return JSON.stringify({
+        status: 'recoverable_syntax_error',
+        retryable: true,
+        diagnostics: parsed.diagnostics,
+        hint: parsed.hint,
+        verifiedSdkMethods: parsed.verifiedSdkMethods,
+      });
+    }
+    const rawResult =
+      parsed.parsed !== undefined ? JSON.stringify(parsed.parsed) : String(parsed.rawText || '');
+    const clipped = rawResult.length > 2600 ? `${rawResult.slice(0, 2600)}…[truncated]` : rawResult;
+    return JSON.stringify({
+      ok: parsed.ok !== false,
+      toolName: parsed.toolName || toolName,
+      queryType: parsed.queryType || undefined,
+      endpoint: parsed.endpoint,
+      mode: parsed.mode,
+      data: clipped,
+      attribution:
+        parsed.attribution ||
+        'Data powered by CoinGecko Official MCP Server (https://docs.coingecko.com/ai-integration/mcp-server)',
+    });
+  }
+
+  if (toolName === 'render_data_visualization') {
+    const spec =
+      parsed.kind === 'echarts_visualization'
+        ? parsed
+        : parsed.chartSpec?.kind === 'echarts_visualization'
+          ? parsed.chartSpec
+          : null;
+    if (spec) {
+      return JSON.stringify({
+        kind: 'echarts_visualization',
+        uiChartRendered: true,
+        chartId: spec.chartId,
+        chartType: spec.chartType,
+        variant: spec.variant,
+        title: spec.title,
+        subtitle: spec.subtitle,
+        unit: spec.unit,
+        source: spec.source,
+        preset: spec.preset,
+        summaryStats: Array.isArray(spec.summaryStats) ? spec.summaryStats.slice(0, 4) : undefined,
+        alternateViewLabels: Array.isArray(spec.alternateViews)
+          ? spec.alternateViews.map((v: any) => v.label)
+          : undefined,
+        instruction: `Interactive Apache ECharts 6 ${String(spec.chartType || '').replace(/_/g, ' ')} visualization is now rendered on screen. Summarize the key takeaway in 1-2 crisp sentences without repeating raw data arrays.`,
+      });
+    }
   }
 
   if (toolName === 'render_onchain_line_chart') {
@@ -2240,7 +2659,7 @@ const COMPOUND_FASTPATH_BLOCK_RE =
   /\b(?:and\s+then|then\b|after\s+that|also\b|remember\b|forget\b|if\b|when\b)\b|(?:\band\b.*\b(?:send|transfer|swap|buy|sell|launch|mint|deposit|withdraw|check|show|remember|forget|plot|chart|predict|forecast)\b)/i;
 
 const PRICE_FASTPATH_DISQUALIFIER_RE =
-  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|txs?|predict|prediction|forecast|outlook|projection|scenario|chart|graph|plot|candle|candlestick|ohlc|analyze|analysis|technical|rsi|macd|ema|sma|bollinger|tvl|defi|pools?|order\s*book|deepbook|nft|kiosk|floor\s*price|deep|wal|walrus|usdc|dbusdc|usdt|dbusdt|btc|dbtc|eth|sol|pepe|goldman|cetus|navi|navx|turbos|suilend|bluefin|scallop)\b|\$[a-z]{2,10}\b/i;
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|txs?|predict|prediction|forecast|outlook|projection|scenario|chart|graph|plot|diagram|visuali[sz]e?|pie\b|donut|treemap|sunburst|sankey|chord|radar|gauge|heatmap|boxplot|funnel|scatter|bubble|matrix|candle|candlestick|ohlc|analyze|analysis|technical|rsi|macd|ema|sma|bollinger|tvl|defi|pools?|order\s*book|deepbook|nft|kiosk|floor\s*price|deep|wal|walrus|usdc|dbusdc|usdt|dbusdt|btc|dbtc|eth|sol|pepe|goldman|cetus|navi|navx|turbos|suilend|bluefin|scallop)\b|\$[a-z]{2,10}\b/i;
 
 const FIAT_CURRENCY_PATTERNS: Array<{ code: string; re: RegExp }> = [
   { code: 'NGN', re: /(?:₦|\b(?:ngn|naira)\b)/i },
@@ -2351,7 +2770,7 @@ export interface PureHistoryFastPathParams {
 }
 
 const HISTORY_FASTPATH_DISQUALIFIER_RE =
-  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|launch|mint|deposit|cancel|limit|order\s*book|deepbook|chart|graph|plot|predict|forecast|analyze|analysis|row\s*#?\d+|#\d+|number\s+\d+|first|second|third|fourth|fifth|last\s+(?:one|tx|transaction|transfer|swap|trade)|tell\s+me\s+about|explain|summarize|inspect|details?\s+(?:of|for|on|about)|how\s+much\s+did\s+i)\b/i;
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|buy|sell|launch|mint|deposit|cancel|limit|order\s*book|deepbook|chart|graph|plot|diagram|visuali[sz]e?|sankey|chord|calendar|heatmap|treemap|pie\b|donut|bar\s*chart|predict|forecast|analyze|analysis|row\s*#?\d+|#\d+|number\s+\d+|first|second|third|fourth|fifth|last\s+(?:one|tx|transaction|transfer|swap|trade)|tell\s+me\s+about|explain|summarize|inspect|details?\s+(?:of|for|on|about)|how\s+much\s+did\s+i)\b/i;
 
 const DIRECT_HISTORY_QUERY_RE =
   /\b(?:(?:show|pull\s+up|open|get|fetch|check|view|display|list|see)\s+(?:me\s+)?(?:(?:my|the|our|recent|latest|past|on[- ]?chain|transaction|iwallet|vault|account)\s+)*(?:history|transactions?|txs?|activity|activities|receipts?|ledger)|(?:my|recent|latest|on[- ]?chain)\s+(?:transaction\s+|on[- ]?chain\s+|iwallet\s+|vault\s+)?(?:history|transactions?|txs?|activity|activities)|(?:@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.iwallet\.sui)(?:'s|’s)?\s+(?:recent\s+|on[- ]?chain\s+|transaction\s+)?(?:history|transactions?|txs?|activity|activities)|(?:history|transactions?|txs?|activity)\s+(?:for|of)\s+(?:@[a-z0-9_-]{2,}|[a-z0-9-]{2,}\.iwallet\.sui))\b/i;
@@ -2407,7 +2826,7 @@ export type PureDeepBookReadFastPath =
   | { tool: 'get_deepbook_orders'; args: { poolKey?: string } };
 
 const DEEPBOOK_READ_DISQUALIFIER_RE =
-  /\b(?:place|submit|execute|buy|sell|cancel|withdraw|send|transfer|launch|mint|deposit|chart|graph|plot|predict|forecast|analyze|analysis|rsi|macd|remember|forget)\b/i;
+  /\b(?:place|submit|execute|buy|sell|cancel|withdraw|send|transfer|launch|mint|deposit|chart|graph|plot|diagram|visuali[sz]e?|funnel|heatmap|sankey|bar\s*chart|predict|forecast|analyze|analysis|rsi|macd|remember|forget)\b/i;
 
 const DEEPBOOK_ASSET_TOKEN = '(?:SUI|DEEP|DBUSDC|USDC|DBUSDT|USDT|WAL|DBTC|BTC)';
 const SPOT_QUOTE_ASSET_TOKEN =
@@ -2694,6 +3113,41 @@ export function tryDeterministicToolReply(
   steps: ReadonlyArray<ToolExecutionStep>,
   userInput = ''
 ): string | null {
+  if (steps.length === 0) return null;
+  const cleanInput = String(userInput || '').trim();
+
+  // Multi-token pure due-diligence turns (e.g. "Audit JitoSOL or PYUSD") return every exact
+  // source-linked memo joined cleanly so 100% of figures keep clickable links with zero "---" noise.
+  if (
+    steps.length > 1 &&
+    steps.every((s) => s.tool === 'solana_coingecko_due_diligence') &&
+    !/\b(?:compare|versus|vs\.?|against)\b/i.test(cleanInput)
+  ) {
+    const memos: string[] = [];
+    let footer = '';
+    for (const s of steps) {
+      try {
+        const p = JSON.parse(s.result);
+        if (p && !p.error && typeof p.memo === 'string' && p.memo.trim()) {
+          const lines = p.memo.trim().split('\n');
+          const last = lines[lines.length - 1] || '';
+          if (/^Data powered by \[CoinGecko API\]/i.test(last)) {
+            footer = last;
+            memos.push(lines.slice(0, -1).join('\n').trim());
+          } else {
+            memos.push(p.memo.trim());
+          }
+        }
+      } catch {
+        return null;
+      }
+    }
+    if (memos.length === steps.length) {
+      return footer ? `${memos.join('\n\n')}\n\n${footer}` : memos.join('\n\n');
+    }
+    return null;
+  }
+
   if (steps.length !== 1) return null;
   const step = steps[0]!;
   let parsed: any = null;
@@ -2704,8 +3158,6 @@ export function tryDeterministicToolReply(
   }
   if (!parsed || typeof parsed !== 'object' || parsed.error) return null;
 
-  const cleanInput = String(userInput || '').trim();
-
   // Return the exact deterministic source-linked CoinGecko due-diligence memo on single-tool
   // audits so 100% of figures preserve clickable CoinGecko/GeckoTerminal links and skip a redundant LLM call.
   if (
@@ -2715,6 +3167,60 @@ export function tryDeterministicToolReply(
     !/\b(?:compare|versus|vs\.?|against)\b/i.test(cleanInput)
   ) {
     return parsed.memo.trim();
+  }
+
+  // Return exact source-linked "Why did it move?" brief (CoinGecko AI Coin Insights + 24h Category Moves + New-Pool Activity)
+  if (
+    step.tool === 'solana_coingecko_why_moved' &&
+    typeof parsed.memo === 'string' &&
+    parsed.memo.trim() &&
+    !/\b(?:compare|versus|vs\.?|against)\b/i.test(cleanInput)
+  ) {
+    return parsed.memo.trim();
+  }
+
+  // Return exact source-linked Pool Scout brief (Passed Pools + Recent Trades + RPC Mint-Authority + Dropped Pool Reasons)
+  if (
+    step.tool === 'solana_coingecko_pool_scout' &&
+    typeof parsed.brief === 'string' &&
+    parsed.brief.trim()
+  ) {
+    return parsed.brief.trim();
+  }
+
+  // Return plain-English guided settings & interactive parameter questions for Solana alerts/rules
+  if (
+    step.tool === 'solana_manage_alerts' &&
+    typeof parsed.guidedReply === 'string' &&
+    parsed.guidedReply.trim() &&
+    (parsed.action === 'get_status' ||
+      parsed.action === 'add_watched_items' ||
+      parsed.action === 'remove_watched_items' ||
+      parsed.action === 'update_rules' ||
+      parsed.action === 'stop_all_watchers' ||
+      parsed.action === 'resume_all_watchers' ||
+      parsed.needsClarification)
+  ) {
+    return parsed.guidedReply.trim();
+  }
+
+  // Return deterministic source-linked Squads V4 Treasury memo or guided policy prompt
+  if (step.tool === 'solana_squads_treasury') {
+    if (typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+      return parsed.guidedReply.trim();
+    }
+    if (typeof parsed.memo === 'string' && parsed.memo.trim()) {
+      return parsed.memo.trim();
+    }
+  }
+
+  if (step.tool === 'solana_coingecko_price_guard') {
+    if (typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+      return parsed.guidedReply.trim();
+    }
+    if (typeof parsed.memo === 'string' && parsed.memo.trim()) {
+      return parsed.memo.trim();
+    }
   }
 
   if (step.tool === 'solana_coingecko_price_guard' && parsed.verdict && parsed.inputSymbol && parsed.outputSymbol) {

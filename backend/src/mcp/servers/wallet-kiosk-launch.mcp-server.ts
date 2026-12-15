@@ -16,6 +16,11 @@ import {
 import { buildNftArtStudioPayload } from '../../nft/dicebear-catalog.js';
 import { nftKioskServiceSingleton } from '../../nft/nft-kiosk.service.js';
 import { tokenRegistryServiceSingleton } from '../../wallet/token-registry.service.js';
+import {
+  ECHARTS_DIAGRAM_TYPES,
+  ONCHAIN_VISUALIZATION_PRESETS,
+} from '../../visualization/echarts-diagram.types.js';
+import { coinGeckoMcpClientSingleton } from '../../coingecko-mcp/coingecko-mcp.client.js';
 import { MCP_TOOLS, resolveMcpServerDomain } from '../tools/index.js';
 import {
   createDomainMcpServer,
@@ -241,6 +246,78 @@ export function createWalletKioskLaunchMcpServer(boundUser?: AuthUser): McpServe
               uri: 'nft://art/dicebear-styles',
               mimeType: 'application/json',
               text: JSON.stringify(buildNftArtStudioPayload(), null, 2),
+            },
+          ],
+        })
+      );
+
+      // Resource 7: Apache ECharts 6 Data Visualization Gallery & Conversation Mapping
+      server.registerResource(
+        'echarts-visualization-gallery',
+        'charts://gallery',
+        {
+          title: 'Apache ECharts 6 Data Visualization Gallery & Conversation Playbook',
+          description:
+            'All 24 Apache ECharts 6 diagram types and 12 live on-chain presets supported by render_data_visualization.',
+          mimeType: 'application/json',
+        },
+        async () => ({
+          contents: [
+            {
+              uri: 'charts://gallery',
+              mimeType: 'application/json',
+              text: JSON.stringify(
+                {
+                  library: 'Apache ECharts 6',
+                  referenceUrl: 'https://echarts.apache.org/en/index.html',
+                  tool: 'render_data_visualization',
+                  diagramTypes: ECHARTS_DIAGRAM_TYPES,
+                  onChainPresets: ONCHAIN_VISUALIZATION_PRESETS,
+                  conversationMapping: {
+                    portfolio_allocation: ['pie (donut/rose)', 'treemap', 'sunburst'],
+                    rankings_and_comparisons: ['bar (vertical/horizontal/grouped/stacked/waterfall/polar)', 'pictorial_bar'],
+                    trends_and_prices: ['line', 'area', 'candlestick', 'combo'],
+                    cashflow_and_routing: ['sankey', 'chord', 'lines'],
+                    multi_factor_scoring: ['radar', 'parallel'],
+                    correlations_and_outliers: ['scatter (scatter/bubble/effect/beeswarm)', 'boxplot'],
+                    activity_and_matrices: ['heatmap', 'calendar', 'matrix'],
+                    hierarchies_and_networks: ['tree (orthogonal/radial)', 'treemap', 'sunburst', 'graph (force/circular)'],
+                    funnels_and_depth: ['funnel'],
+                    kpis_and_risk_meters: ['gauge (speedometer/ring/grade)'],
+                    shifting_composition: ['theme_river'],
+                  },
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        })
+      );
+
+      // Resource 8: CoinGecko Official MCP Server Bridge Status & Usage
+      server.registerResource(
+        'coingecko-official-mcp',
+        'coingecko://mcp-server',
+        {
+          title: 'CoinGecko Official Remote MCP Server Bridge',
+          description:
+            'Live connection metadata and tools for CoinGecko Official MCP Server (https://docs.coingecko.com/ai-integration/mcp-server).',
+          mimeType: 'application/json',
+        },
+        async () => ({
+          contents: [
+            {
+              uri: 'coingecko://mcp-server',
+              mimeType: 'application/json',
+              text: JSON.stringify(
+                {
+                  ...coinGeckoMcpClientSingleton.getStatus(),
+                  bridgeTools: ['coingecko_mcp_search_docs', 'coingecko_mcp_execute'],
+                },
+                null,
+                2
+              ),
             },
           ],
         })

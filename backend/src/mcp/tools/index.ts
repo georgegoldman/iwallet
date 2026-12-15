@@ -18,6 +18,9 @@ import { PRICE_TOOLS } from './price.tool.js';
 import { MARKET_INTEL_TOOLS } from './market-intel.tool.js';
 import { MARKET_RESEARCH_TOOLS } from './market-research.tool.js';
 import { SOLANA_TOOLS } from './solana.tool.js';
+import { VISUALIZATION_TOOLS } from './visualization.tool.js';
+import { COINGECKO_MCP_TOOLS } from './coingecko-mcp.tool.js';
+import { SUI_GUARD_TOOLS } from './sui-guard.tool.js';
 import type { McpToolDefinition } from './types.js';
 
 export * from './types.js';
@@ -43,6 +46,9 @@ export {
   MARKET_INTEL_TOOLS,
   MARKET_RESEARCH_TOOLS,
   SOLANA_TOOLS,
+  VISUALIZATION_TOOLS,
+  COINGECKO_MCP_TOOLS,
+  SUI_GUARD_TOOLS,
 };
 
 /**
@@ -73,6 +79,9 @@ export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...MARKET_INTEL_TOOLS,
   ...MARKET_RESEARCH_TOOLS,
   ...SOLANA_TOOLS,
+  ...VISUALIZATION_TOOLS,
+  ...COINGECKO_MCP_TOOLS,
+  ...SUI_GUARD_TOOLS,
 ];
 
 export const MCP_TOOLS_BY_NAME = new Map<string, McpToolDefinition<any>>(

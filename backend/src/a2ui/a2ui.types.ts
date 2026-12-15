@@ -37,6 +37,7 @@ export const A2UI_ALLOWED_COMPONENTS = [
   'iwallet:NftMarketplaceBrowser',
   'iwallet:NftDropCard',
   'iwallet:MarketChart',
+  'iwallet:DataVisualization',
   'iwallet:TradePlanCard',
   'iwallet:AutopilotCockpit',
 ] as const;

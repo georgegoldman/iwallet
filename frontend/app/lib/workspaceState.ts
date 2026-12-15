@@ -1,6 +1,13 @@
 'use client';
 
-export type PersistedSettingsTab = 'profile' | 'voice' | 'vault' | 'memory' | 'security';
+export type PersistedSettingsTab =
+  | 'profile'
+  | 'voice'
+  | 'vault'
+  | 'watchers'
+  | 'treasury'
+  | 'memory'
+  | 'security';
 export type PersistedDrawerId = 'none' | 'seal' | 'launch' | 'market' | 'wallet' | 'logs';
 export type PersistedMarketView = 'tokens' | 'nfts' | 'curves' | 'solana';
 
@@ -73,6 +80,8 @@ const VALID_SETTINGS_TABS = new Set<PersistedSettingsTab>([
   'profile',
   'voice',
   'vault',
+  'watchers',
+  'treasury',
   'memory',
   'security',
 ]);

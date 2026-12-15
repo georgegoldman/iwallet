@@ -23,6 +23,41 @@ export interface VaultEventsGatewayDeps {
   readSnapshotFn?: (identityId: string) => Promise<PublicVaultBalanceSnapshot | null>;
 }
 
+export interface SystemAlertWsPayload {
+  id: string;
+  chain?: 'sui' | 'solana';
+  source:
+    | 'solana_bg_cron'
+    | 'solana_ai_agent'
+    | 'solana_manual'
+    | 'sui_bg_cron'
+    | 'sui_ai_agent'
+    | 'sui_manual'
+    | 'system_bg';
+  kind: 'daily_brief' | 'spike_alert' | 'treasury_alert' | 'system_notice';
+  severity: 'info' | 'warning' | 'high';
+  title: string;
+  summary: string;
+  body: string;
+  createdAt: string;
+  symbol?: string;
+  change24hPct?: number | null;
+  passedCount?: number;
+  rejectedCount?: number;
+  rejectedReasons?: Array<{
+    name: string;
+    poolUrl: string;
+    code: string;
+    reason: string;
+  }>;
+  primaryUrl?: string | null;
+  deliveries?: {
+    discord?: { attempted: boolean; ok: boolean; error?: string };
+    telegram?: { attempted: boolean; ok: boolean; error?: string };
+    wsClients?: number;
+  };
+}
+
 interface ConnectedVaultClient {
   ws: WebSocket;
   user: AuthUser;
@@ -410,6 +445,41 @@ export class VaultEventsGateway implements OnModuleDestroy {
         // ignore broken socket write
       }
     }
+  }
+
+  /**
+   * Broadcasts a real-time `system_alert` WebSocket frame (e.g. from background Solana Daily
+   * Pool Scout crons or Proactive Watchlist Spike Alert monitors) to all open authenticated tabs.
+   */
+  broadcastSystemAlert(alert: SystemAlertWsPayload): number {
+    const openClients = Array.from(this.clients).filter(
+      (c) => c.ws.readyState === WebSocket.OPEN
+    );
+    if (openClients.length === 0) return 0;
+
+    const payloadWithCount: SystemAlertWsPayload = {
+      ...alert,
+      deliveries: {
+        ...(alert.deliveries || {}),
+        wsClients: openClients.length,
+      },
+    };
+    const frame = JSON.stringify({
+      type: 'system_alert',
+      alert: payloadWithCount,
+      ts: Date.now(),
+    });
+
+    let delivered = 0;
+    for (const clientEntry of openClients) {
+      try {
+        clientEntry.ws.send(frame);
+        delivered++;
+      } catch {
+        // ignore broken socket write
+      }
+    }
+    return delivered;
   }
 
   private async resolveDefaultUserVaultIds(user: AuthUser): Promise<string[]> {

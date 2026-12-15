@@ -1,0 +1,23 @@
+[package]
+name = "iwallet-sol-ptb-test-target"
+version = "0.1.0"
+edition = "2021"
+description = "Pinocchio SBF mock target program for LiteSVM end-to-end verification of the iWallet Solana PTB Router."
+
+[lib]
+crate-type = ["cdylib"]
+name = "iwallet_sol_ptb_test_target"
+
+[features]
+default = []
+no-entrypoint = []
+
+[dependencies]
+pinocchio = { version = "0.12.0", features = ["cpi", "alloc", "copy"] }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

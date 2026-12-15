@@ -12,9 +12,10 @@ import type {
   LiveWorkerProgressRun,
   LiveWorkerTraceSummary,
 } from '../lib/liveVoiceDiagnostics';
-import OnChainEChartsLineCard, {
-  type EChartsLineChartSpecClient,
-} from './OnChainEChartsLineCard';
+import {
+  ChatChartRenderer,
+  type ChatChartSpecClient,
+} from './EChartsVisualizationCard';
 import NftArtStudioCard from './NftArtStudioCard';
 import A2UISurfaceRenderer from './a2ui/A2UISurfaceRenderer';
 import {
@@ -51,7 +52,7 @@ export interface SpatialTurnMessage {
   text: string;
   timestamp?: string;
   receipts?: any[];
-  charts?: EChartsLineChartSpecClient[];
+  charts?: ChatChartSpecClient[];
   nftArtStudio?: NftArtStudioPayloadClient;
   a2uiSurfaces?: A2UISurfaceEnvelopeClient[];
   workerTrace?: LiveWorkerTraceSummary;
@@ -132,6 +133,8 @@ export function cleanSpatialProse(raw: string): string {
   return safe
     .replace(/([^\n])[ \t]+#{1,6}[ \t]+/g, '$1\n\n')
     .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*-{3,}[ \t]*$/gm, '')
+    .replace(/[ \t]+-{3,}[ \t]+/g, '\n\n')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/(^|[\s(])\*([^*\n]+)\*(?=[.,!?:;)\s]|$)/g, '$1$2')
     .replace(/`([^`]+)`/g, '$1')
@@ -515,6 +518,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   const [isHovered, setIsHovered] = useState(false);
   const [isTapped, setIsTapped] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
+  const [showTraceDetails, setShowTraceDetails] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -806,7 +810,7 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
           }}
         >
           {turnCharts.map((chartSpec, cIdx) => (
-            <OnChainEChartsLineCard
+            <ChatChartRenderer
               key={chartSpec.chartId || `${turnKey}-chart-${cIdx}`}
               spec={chartSpec}
               isMobile={isMobile}
@@ -828,34 +832,81 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
       )}
 
       {!isUser && msg.workerTrace && msg.workerTrace.stages.length > 0 && (
-        <div
-          title={
-            msg.workerTrace.memoryLineage && msg.workerTrace.memoryLineage.length > 0
-              ? `Immutable Memory Stack: ${msg.workerTrace.memoryLineage.join(' → ')}`
-              : undefined
-          }
-          style={{
-            display: 'inline-flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: 6,
-            marginTop: 2,
-            padding: '4px 10px',
-            borderRadius: 999,
-            background: theme.isDark ? '#18181f' : '#f8f9fb',
-            border: `1px solid ${theme.isDark ? '#2a2a34' : '#e5e7eb'}`,
-            fontSize: 10.5,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            color: theme.textSecondary,
-            letterSpacing: '0.02em',
-          }}
-        >
-          <span style={{ color: theme.isDark ? '#34d399' : '#059669', fontWeight: 700 }}>✓</span>
-          <span>
-            {msg.workerTrace.workerLabel}
-            {msg.workerTrace.memoryVersion ? ` • ${msg.workerTrace.memoryVersion}` : ''} •{' '}
-            {msg.workerTrace.stages.length} stages • {(msg.workerTrace.elapsedMs / 1000).toFixed(1)}s
-          </span>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6, marginTop: 2 }}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowTraceDetails((prev) => !prev);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 7,
+              padding: '5px 12px',
+              borderRadius: 999,
+              background: theme.isDark ? '#18181f' : '#f8f9fb',
+              border: `1px solid ${theme.isDark ? '#2a2a34' : '#e5e7eb'}`,
+              fontSize: 11.5,
+              fontWeight: 550,
+              color: theme.textSecondary,
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ color: theme.isDark ? '#34d399' : '#059669', fontWeight: 700 }}>✓</span>
+            <span style={{ color: theme.textPrimary, fontWeight: 600 }}>
+              Done in {(msg.workerTrace.elapsedMs / 1000).toFixed(1)}s
+            </span>
+            <span style={{ opacity: 0.45 }}>·</span>
+            <span>{showTraceDetails ? 'Hide Details' : 'Details'}</span>
+          </button>
+
+          {showTraceDetails && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: 460,
+                padding: '9px 12px',
+                borderRadius: 12,
+                background: theme.isDark ? '#15161c' : '#f7f6f2',
+                border: `1px solid ${theme.isDark ? '#262730' : '#e6e4dc'}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              {msg.workerTrace.stages.map((st, sIdx) => (
+                <div
+                  key={`${turnKey}-trace-${sIdx}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 7,
+                    fontSize: 11.8,
+                    color: st.status === 'error' ? '#e11d48' : theme.textSecondary,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  <span
+                    style={{
+                      color:
+                        st.status === 'error'
+                          ? '#fb7185'
+                          : theme.isDark
+                            ? '#34d399'
+                            : '#059669',
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {st.status === 'error' ? '✕' : '✓'}
+                  </span>
+                  <span>{st.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1028,6 +1079,7 @@ const SpatialConversationStage = React.memo(
       const [stickyDivider, setStickyDivider] = useState<DayDividerDescriptor | null>(null);
       const [isScrollOverlayVisible, setIsScrollOverlayVisible] = useState(false);
       const [isLatestBtnHovered, setIsLatestBtnHovered] = useState(false);
+      const [showLiveWorkerDetails, setShowLiveWorkerDetails] = useState(false);
       const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
       const lastScrollTopRef = useRef<number | null>(null);
 
@@ -1444,6 +1496,12 @@ const SpatialConversationStage = React.memo(
   // NEVER suppress active thinking/worker telemetry when a spoken preamble exists
   const showThinkingTurn = aiState === 'thinking' || hasActiveProgress;
   const hasLiveTurn = showLiveUserTurn || showThinkingTurn || showStreamingAgentTurn;
+
+  useEffect(() => {
+    if (!showThinkingTurn) {
+      setShowLiveWorkerDetails(false);
+    }
+  }, [showThinkingTurn]);
   const lastPersistedDividerKey =
     visibleMessages.length > 0 && nowMs !== null
       ? formatDayDivider(
@@ -1885,12 +1943,24 @@ const SpatialConversationStage = React.memo(
             );
           })()}
 
-          {/* LIVE WORKER TELEMETRY / THINKING INDICATOR ON THE LEFT END */}
+          {/* LIVE WORKER PROGRESS PILL (Matches MultiStepIntentScene calm inline pill + optional Details) */}
           {showThinkingTurn && (() => {
             const thinkingKey = '__live_thinking__';
             const isTimestampVisible =
               hoveredTurnKey === thinkingKey || tappedTurnKey === thinkingKey;
-            const activeWorkerTitle = cleanAgentLabel;
+            const steps = liveProgressRun?.steps || [];
+            const activeStep =
+              [...steps].reverse().find((s) => s.status === 'running') ||
+              steps[steps.length - 1] ||
+              null;
+            const rawStepLabel = activeStep?.label || voiceStatus || 'Working on your request…';
+            const cleanStepLabel = rawStepLabel
+              .replace(/\bMCP\b/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            const isCancellable = Boolean(
+              onCancelLiveTurn && steps.some((s) => s.cancellable && s.status === 'running')
+            );
             return (
               <div
                 onPointerEnter={(e) => {
@@ -1904,100 +1974,134 @@ const SpatialConversationStage = React.memo(
                 onClick={(e) => handleTurnTapToggle(thinkingKey, e)}
                 style={{
                   alignSelf: 'flex-start',
-                  width: '100%',
                   maxWidth: isMobile ? '94%' : 560,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'flex-start',
                   textAlign: 'left',
                   gap: 6,
-                  cursor: 'pointer',
-                  animation: 'spatialTurnSlideUp 0.35s cubic-bezier(0.22, 1, 0.36, 1) both',
+                  animation: 'spatialTurnSlideUp 0.3s cubic-bezier(0.22, 1, 0.36, 1) both',
                 }}
               >
+                {/* Calm Single-Row Inline Worker Status Pill */}
                 <div
                   style={{
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 8,
                     flexWrap: 'wrap',
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.1em',
-                    color: '#ff8d69',
-                    textTransform: 'uppercase',
+                    gap: 9,
+                    padding: isMobile ? '8px 13px' : '8px 15px',
+                    borderRadius: 999,
+                    background: theme.isDark ? '#181920' : '#f5f6f8',
+                    border: `1px solid ${theme.isDark ? 'rgba(255, 255, 255, 0.12)' : '#e5e7eb'}`,
+                    boxShadow: theme.isDark
+                      ? '0 6px 20px rgba(0, 0, 0, 0.32)'
+                      : '0 4px 14px rgba(15, 23, 42, 0.04)',
                   }}
                 >
-                  <span>{activeWorkerTitle}</span>
-                  {liveProgressRun?.memoryVersion && (
-                    <span
-                      style={{
-                        padding: '1px 6px',
-                        borderRadius: 999,
-                        background: 'rgba(251, 52, 1, 0.16)',
-                        border: '1px solid rgba(251, 52, 1, 0.4)',
-                        color: '#ffddd1',
-                        fontSize: 9.5,
-                        letterSpacing: '0.06em',
-                      }}
-                    >
-                      {liveProgressRun.memoryVersion}
-                    </span>
-                  )}
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 2,
+                      background: '#fb3401',
+                      boxShadow: '0 0 8px rgba(251, 52, 1, 0.7)',
+                      animation: 'spatialPulseDot 1.05s ease-in-out infinite',
+                      flexShrink: 0,
+                    }}
+                  />
                   <span
                     style={{
-                      fontVariantNumeric: 'tabular-nums',
-                      color: '#ff5c2b',
-                      opacity: 0.95,
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      fontSize: isMobile ? 12.5 : 13,
+                      fontWeight: 500,
+                      color: theme.isDark ? '#e4e4e7' : '#374151',
+                      lineHeight: 1.35,
                     }}
                   >
-                    <LiveElapsedClock startedAtMs={liveProgressRun?.startedAtMs} />
+                    {cleanStepLabel}
                   </span>
-                  {onCancelLiveTurn &&
-                    liveProgressRun?.steps.some((s) => s.cancellable && s.status === 'running') && (
-                      <button
-                        type="button"
-                        onClick={onCancelLiveTurn}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 999,
-                          border: '1px solid rgba(251, 113, 133, 0.55)',
-                          background: 'rgba(225, 29, 72, 0.22)',
-                          color: '#ffe4e6',
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          letterSpacing: '0.04em',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        ✕ Cancel
-                      </button>
-                    )}
+                  {liveProgressRun?.startedAtMs && (
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 11,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: theme.textMuted,
+                      }}
+                    >
+                      <LiveElapsedClock startedAtMs={liveProgressRun.startedAtMs} />
+                    </span>
+                  )}
+                  {steps.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowLiveWorkerDetails((prev) => !prev);
+                      }}
+                      style={{
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        border: `1px solid ${theme.isDark ? 'rgba(255,255,255,0.14)' : '#d1d5db'}`,
+                        background: 'transparent',
+                        color: theme.textSecondary,
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {showLiveWorkerDetails ? 'Hide' : 'Details'}
+                    </button>
+                  )}
+                  {isCancellable && onCancelLiveTurn && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCancelLiveTurn();
+                      }}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(251, 52, 1, 0.36)',
+                        background: theme.isDark ? 'rgba(251, 52, 1, 0.16)' : '#ffefe9',
+                        color: theme.isDark ? '#ff9b7d' : '#d42b00',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  )}
                 </div>
-                <div
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 7,
-                    padding: '10px 13px',
-                    borderRadius: 14,
-                    background: theme.isDark ? 'rgba(20, 20, 24, 0.94)' : '#f8f9fb',
-                    border: `1px solid ${theme.isDark ? 'rgba(251, 52, 1, 0.28)' : '#e5e7eb'}`,
-                    boxShadow: theme.isDark
-                      ? '0 8px 24px rgba(0, 0, 0, 0.36)'
-                      : '0 4px 16px rgba(15, 23, 42, 0.05)',
-                  }}
-                >
-                  {liveProgressRun && liveProgressRun.steps.length > 0 ? (
-                    liveProgressRun.steps.map((step) => (
+
+                {/* Optional Expandable Step Details Drawer */}
+                {showLiveWorkerDetails && steps.length > 1 && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      width: '100%',
+                      maxWidth: 460,
+                      padding: '9px 12px',
+                      borderRadius: 13,
+                      background: theme.isDark ? '#14151b' : '#f7f6f2',
+                      border: `1px solid ${theme.isDark ? 'rgba(255,255,255,0.10)' : '#e6e4dc'}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                    }}
+                  >
+                    {steps.map((step) => (
                       <div
                         key={`${step.runId}-${step.stageId}`}
                         style={{
                           display: 'flex',
                           alignItems: 'flex-start',
                           gap: 8,
-                          fontSize: 13,
+                          fontSize: 12,
                           lineHeight: 1.4,
                           color:
                             step.status === 'done'
@@ -2008,65 +2112,27 @@ const SpatialConversationStage = React.memo(
                         }}
                       >
                         {step.status === 'done' ? (
-                          <span style={{ color: '#34d399', fontWeight: 700, flexShrink: 0 }}>✓</span>
+                          <span style={{ color: theme.isDark ? '#34d399' : '#059669', fontWeight: 700, flexShrink: 0 }}>✓</span>
                         ) : step.status === 'error' ? (
                           <span style={{ color: '#fb7185', fontWeight: 700, flexShrink: 0 }}>✕</span>
                         ) : (
                           <span
                             style={{
-                              width: 7,
-                              height: 7,
+                              width: 6,
+                              height: 6,
                               marginTop: 5,
-                              borderRadius: '50%',
+                              borderRadius: 1.5,
                               background: '#fb3401',
-                              boxShadow: '0 0 10px rgba(251, 52, 1, 0.9)',
-                              animation: 'spatialPulseDot 1.05s ease-in-out infinite',
                               flexShrink: 0,
                             }}
                           />
                         )}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                          <span>{step.label}</span>
-                          {step.detail && (
-                            <span
-                              style={{
-                                fontSize: 11.5,
-                                fontFamily: 'monospace',
-                                color: '#ffb9a1',
-                              }}
-                            >
-                              {step.detail}
-                            </span>
-                          )}
-                        </div>
+                        <span>{step.label}</span>
                       </div>
-                    ))
-                  ) : (
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 9,
-                        fontSize: 13.5,
-                        color: theme.textPrimary,
-                        lineHeight: 1.45,
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: '50%',
-                          background: '#fb3401',
-                          boxShadow: '0 0 10px rgba(251, 52, 1, 0.9)',
-                          animation: 'spatialPulseDot 1.1s ease-in-out infinite',
-                          flexShrink: 0,
-                        }}
-                      />
-                      <span>{voiceStatus || 'Processing request…'}</span>
-                    </div>
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
+
                 {liveClockLabel && (
                   <div
                     aria-hidden={!isTimestampVisible}
@@ -2074,7 +2140,7 @@ const SpatialConversationStage = React.memo(
                       fontSize: 10,
                       fontFamily: 'monospace',
                       letterSpacing: '0.08em',
-                      color: '#ff8d69',
+                      color: theme.textMuted,
                       textTransform: 'uppercase',
                       opacity: isTimestampVisible ? 1 : 0,
                       maxHeight: isTimestampVisible ? 22 : 0,

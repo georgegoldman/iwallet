@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import { ShimmerListRows, ShimmerStatGrid } from './ShimmerSkeleton';
 
 interface SuiMarketIntelTerminalProps {
   mode: 'tokens' | 'nfts';
@@ -363,11 +364,13 @@ export default function SuiMarketIntelTerminal({
             LIVE KIOSK NFT SALES & LISTINGS TAPE
           </div>
           {events.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#64748b', padding: '8px 0' }}>
-              {loadingNfts
-                ? 'Scanning Sui Mainnet Kiosk checkpoints…'
-                : 'No recent paid Kiosk prints in this checkpoint slice. Toggle "All Kiosk Events" to view 0-SUI game items.'}
-            </div>
+            loadingNfts ? (
+              <ShimmerListRows count={4} dark compact label="Loading Kiosk NFT events" />
+            ) : (
+              <div style={{ fontSize: 11, color: '#64748b', padding: '8px 0' }}>
+                No recent paid Kiosk prints in this checkpoint slice. Toggle &ldquo;All Kiosk Events&rdquo; to view 0-SUI game items.
+              </div>
+            )
           ) : (
             events.slice(0, 7).map((ev: any, idx: number) => (
               <div
@@ -574,9 +577,7 @@ export default function SuiMarketIntelTerminal({
         }}
       >
         {loadingOverview && pools.length === 0 ? (
-          <div style={{ fontSize: 11, color: '#64748b', padding: 8 }}>
-            Loading live Sui DEX pools…
-          </div>
+          <ShimmerListRows count={5} dark compact label="Loading live Sui DEX pools" />
         ) : (
           pools.slice(0, 7).map((p: any) => {
             const isSelected = selectedAsset.toUpperCase() === String(p.baseSymbol).toUpperCase();
@@ -702,7 +703,7 @@ export default function SuiMarketIntelTerminal({
         </div>
 
         {loadingDetail && !ta ? (
-          <div style={{ fontSize: 11, color: '#64748b' }}>Computing OHLCV indicators…</div>
+          <ShimmerStatGrid cols={3} dark />
         ) : ta ? (
           <>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
@@ -866,9 +867,7 @@ export default function SuiMarketIntelTerminal({
         </div>
 
         {loadingForecast && !forecastData ? (
-          <div style={{ fontSize: 11, color: '#94a3b8' }}>
-            Running EWMA volatility, BTC correlation &amp; scenario research…
-          </div>
+          <ShimmerStatGrid cols={3} dark />
         ) : forecastData?.scenarios ? (
           <>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>

@@ -21,14 +21,19 @@ import {
   snarkjs,
 } from '../zk/prover.js';
 import { CoinGeckoAnalystService } from './coingecko-analyst.service.js';
+import { coinGeckoMcpClientSingleton } from '../coingecko-mcp/coingecko-mcp.client.js';
 
 const VAULT_MAGIC = Buffer.from('IWSOLV01', 'ascii');
+const SPL_POLICY_MAGIC = Buffer.from('IWSPLP01', 'ascii');
 const VAULT_SEED = Buffer.from('iwallet_vault', 'ascii');
 const TREASURY_SEED = Buffer.from('iwallet_treasury', 'ascii');
 const NONCE_SEED = Buffer.from('iwallet_nonce', 'ascii');
+const SPL_POLICY_SEED = Buffer.from('iwallet_spl_policy', 'ascii');
 const INTENT_DOMAIN_TAG = Buffer.from('IWALLET_SOLANA_V1', 'ascii');
+const SPL_INTENT_DOMAIN_TAG = Buffer.from('IWALLET_SOLANA_SPL_V1', 'ascii');
 export const SOLANA_CHAIN_DOMAIN = 2n; // 1 = Sui, 2 = Solana, 3 = Stellar
 export const VAULT_STATE_LEN = 148;
+export const SPL_POLICY_STATE_LEN = 107;
 const SOLANA_OWNER_BINDINGS_FILE = '/tmp/iwallet-solana-owners.json';
 
 const inMemorySolanaOwnerBindings = new Map<string, string>();
@@ -93,6 +98,21 @@ export function resolveBoundSolanaOwnerForUser(
   return null;
 }
 
+export interface DecodedSplPolicyState {
+  exists: boolean;
+  policyPda: string;
+  mint: string;
+  maxTxBaseUnits: string;
+  maxTx: number;
+  dailyCapBaseUnits: string;
+  dailyCap: number;
+  spentTodayBaseUnits: string;
+  spentToday: number;
+  remainingDaily: number;
+  dayWindowStartTs: number;
+  paused: boolean;
+}
+
 export interface SolanaVaultTokenBalance {
   mint: string;
   symbol: string;
@@ -102,9 +122,17 @@ export interface SolanaVaultTokenBalance {
   formattedBalance: string;
   valueUsd: number | null;
   isNative?: boolean;
+  tokenProgramId?: string;
+  splPolicy?: DecodedSplPolicyState | null;
 }
 
-const SPL_TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+export const SPL_TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+export const SPL_TOKEN_2022_PROGRAM_ID = new PublicKey(
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+);
+export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
+);
 const SOLANA_MAINNET_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const SOLANA_DEVNET_USDC_MINT = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
 
@@ -188,6 +216,73 @@ export function computeSolanaIntentHash(
 }
 
 /**
+ * Exact byte-for-byte mirror of `solana-protocol/src/lib.rs::compute_solana_spl_intent_hash`:
+ *   keccak256("IWALLET_SOLANA_SPL_V1" || vault_pda_32 || mint_32 || nonce_32 || amount_u64_le || destination_token_account_32)
+ *   masked with `out[0] &= 0x1F` so it is strictly < 2^253 < BN254_R in Big-Endian.
+ */
+export function computeSolanaSplIntentHash(
+  vaultPda: PublicKey,
+  mint: PublicKey,
+  nonce: Uint8Array,
+  amountBaseUnits: bigint,
+  destinationTokenAccount: PublicKey
+): Uint8Array {
+  if (nonce.length !== 32) {
+    throw new Error(`Solana nonce must be 32 bytes, received ${nonce.length}`);
+  }
+  const amountLe = Buffer.alloc(8);
+  amountLe.writeBigUInt64LE(amountBaseUnits, 0);
+
+  const preimage = Buffer.concat([
+    SPL_INTENT_DOMAIN_TAG,
+    Buffer.from(vaultPda.toBytes()),
+    Buffer.from(mint.toBytes()),
+    Buffer.from(nonce),
+    amountLe,
+    Buffer.from(destinationTokenAccount.toBytes()),
+  ]);
+
+  const digest = keccak_256(preimage);
+  const out = new Uint8Array(digest);
+  out[0] &= 0x1f;
+  return out;
+}
+
+export function deriveAssociatedTokenAddress(
+  owner: PublicKey,
+  mint: PublicKey,
+  tokenProgramId: PublicKey = SPL_TOKEN_PROGRAM_ID
+): PublicKey {
+  const [ata] = PublicKey.findProgramAddressSync(
+    [owner.toBuffer(), tokenProgramId.toBuffer(), mint.toBuffer()],
+    ASSOCIATED_TOKEN_PROGRAM_ID
+  );
+  return ata;
+}
+
+export function buildCreateAssociatedTokenAccountIdempotentIx(params: {
+  payer: PublicKey;
+  associatedToken: PublicKey;
+  owner: PublicKey;
+  mint: PublicKey;
+  tokenProgramId?: PublicKey;
+}): TransactionInstruction {
+  const tokenProgramId = params.tokenProgramId ?? SPL_TOKEN_PROGRAM_ID;
+  return new TransactionInstruction({
+    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+    keys: [
+      { pubkey: params.payer, isSigner: true, isWritable: true },
+      { pubkey: params.associatedToken, isSigner: false, isWritable: true },
+      { pubkey: params.owner, isSigner: false, isWritable: false },
+      { pubkey: params.mint, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([1]), // AssociatedTokenAccountInstruction::CreateIdempotent
+  });
+}
+
+/**
  * Converts a `snarkjs` BN254 Groth16 proof JSON into the exact Big-Endian uncompressed
  * format expected by `groth16-solana 0.3.1` (`iwallet_sol_vault`).
  */
@@ -232,6 +327,18 @@ export function deriveSolanaNoncePda(programId: PublicKey, vaultPda: PublicKey, 
     programId
   );
   return { noncePda, nonceBump };
+}
+
+export function deriveSolanaSplPolicyPda(
+  programId: PublicKey,
+  vaultPda: PublicKey,
+  mint: PublicKey
+) {
+  const [policyPda, policyBump] = PublicKey.findProgramAddressSync(
+    [SPL_POLICY_SEED, vaultPda.toBuffer(), mint.toBuffer()],
+    programId
+  );
+  return { policyPda, policyBump };
 }
 
 export function encodeInitVaultIxData(params: {
@@ -304,6 +411,103 @@ export function encodeOwnerWithdrawIxData(amountLamports: bigint): Buffer {
   return buf;
 }
 
+export function encodeSetSplPolicyIxData(params: {
+  maxTxAmount: bigint;
+  dailyCapAmount: bigint;
+  paused: boolean;
+}): Buffer {
+  const buf = Buffer.alloc(1 + 8 + 8 + 1);
+  buf.writeUInt8(5, 0);
+  buf.writeBigUInt64LE(params.maxTxAmount, 1);
+  buf.writeBigUInt64LE(params.dailyCapAmount, 9);
+  buf.writeUInt8(params.paused ? 1 : 0, 17);
+  return buf;
+}
+
+export function encodeWithdrawSplWithProofIxData(params: {
+  amount: bigint;
+  decimals: number;
+  nonce: Uint8Array;
+  proofA: Uint8Array;
+  proofB: Uint8Array;
+  proofC: Uint8Array;
+}): Buffer {
+  if (params.nonce.length !== 32) throw new Error('nonce must be 32 bytes');
+  if (params.proofA.length !== 64) throw new Error('proofA must be 64 bytes');
+  if (params.proofB.length !== 128) throw new Error('proofB must be 128 bytes');
+  if (params.proofC.length !== 64) throw new Error('proofC must be 64 bytes');
+
+  const buf = Buffer.alloc(1 + 8 + 1 + 32 + 64 + 128 + 64);
+  let off = 0;
+  buf.writeUInt8(6, off);
+  off += 1;
+  buf.writeBigUInt64LE(params.amount, off);
+  off += 8;
+  buf.writeUInt8(params.decimals & 0xff, off);
+  off += 1;
+  Buffer.from(params.nonce).copy(buf, off);
+  off += 32;
+  Buffer.from(params.proofA).copy(buf, off);
+  off += 64;
+  Buffer.from(params.proofB).copy(buf, off);
+  off += 128;
+  Buffer.from(params.proofC).copy(buf, off);
+  return buf;
+}
+
+export function encodeOwnerWithdrawSplIxData(params: {
+  amount: bigint;
+  decimals: number;
+}): Buffer {
+  const buf = Buffer.alloc(1 + 8 + 1);
+  buf.writeUInt8(7, 0);
+  buf.writeBigUInt64LE(params.amount, 1);
+  buf.writeUInt8(params.decimals & 0xff, 9);
+  return buf;
+}
+
+export function decodeSplPolicyStateAccount(
+  data: Uint8Array,
+  policyPda: PublicKey,
+  decimals: number
+): DecodedSplPolicyState {
+  const buf = Buffer.from(data);
+  if (buf.length < SPL_POLICY_STATE_LEN) {
+    throw new Error(`SPL policy account data too small (${buf.length} < ${SPL_POLICY_STATE_LEN})`);
+  }
+  if (!buf.subarray(0, 8).equals(SPL_POLICY_MAGIC)) {
+    throw new Error('Invalid iWallet SPL policy account discriminator');
+  }
+  const mint = new PublicKey(buf.subarray(42, 74)).toBase58();
+  const maxTxBaseUnits = buf.readBigUInt64LE(74);
+  const dailyCapBaseUnits = buf.readBigUInt64LE(82);
+  const spentTodayBaseUnits = buf.readBigUInt64LE(90);
+  const dayWindowStartTs = Number(buf.readBigInt64LE(98));
+  const paused = buf.readUInt8(106) !== 0;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const effectiveSpentToday =
+    nowSec - dayWindowStartTs >= 86_400 ? 0n : spentTodayBaseUnits;
+  const remainingDaily =
+    dailyCapBaseUnits > effectiveSpentToday ? dailyCapBaseUnits - effectiveSpentToday : 0n;
+  const scale = 10 ** Math.max(0, Math.min(12, decimals));
+
+  return {
+    exists: true,
+    policyPda: policyPda.toBase58(),
+    mint,
+    maxTxBaseUnits: maxTxBaseUnits.toString(),
+    maxTx: Number(maxTxBaseUnits) / scale,
+    dailyCapBaseUnits: dailyCapBaseUnits.toString(),
+    dailyCap: Number(dailyCapBaseUnits) / scale,
+    spentTodayBaseUnits: effectiveSpentToday.toString(),
+    spentToday: Number(effectiveSpentToday) / scale,
+    remainingDaily: Number(remainingDaily) / scale,
+    dayWindowStartTs,
+    paused,
+  };
+}
+
 export function decodeVaultStateAccount(
   data: Uint8Array,
   vaultPda: PublicKey,
@@ -368,9 +572,85 @@ export function decodeVaultStateAccount(
   };
 }
 
+const DEFAULT_DEVNET_FALLBACK_RPCS = [
+  'https://api.devnet.solana.com',
+  'https://solana-devnet.drpc.org',
+] as const;
+
+const DEFAULT_MAINNET_FALLBACK_RPCS = [
+  'https://api.mainnet-beta.solana.com',
+  'https://solana.drpc.org',
+] as const;
+
+const SOLANA_RPC_TIMEOUT_MS = 8_000;
+const VAULT_SNAPSHOT_CACHE_TTL_MS = 15 * 60_000;
+const VAULT_SNAPSHOT_CACHE_MAX_ENTRIES = 500;
+
+export function isTransientSolanaRpcError(err: unknown): boolean {
+  const msg = String(
+    err instanceof Error
+      ? `${err.message} ${(err as any)?.cause?.message || ''} ${(err as any)?.code || ''} ${(err as any)?.cause?.code || ''}`
+      : err || ''
+  ).toLowerCase();
+  return (
+    msg.includes('fetch failed') ||
+    msg.includes('econnreset') ||
+    msg.includes('econnrefused') ||
+    msg.includes('etimedout') ||
+    msg.includes('enotfound') ||
+    msg.includes('eai_again') ||
+    msg.includes('socket hang up') ||
+    msg.includes('und_err') ||
+    msg.includes('aborted') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('network') ||
+    msg.includes('429') ||
+    msg.includes('too many requests') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('bad gateway') ||
+    msg.includes('service unavailable') ||
+    msg.includes('failed to get info about account') ||
+    msg.includes('failed to get balance') ||
+    msg.includes('failed to get recent blockhash')
+  );
+}
+
+function createTimedSolanaFetch(timeoutMs = SOLANA_RPC_TIMEOUT_MS): typeof fetch {
+  return async (input, init) => {
+    const timeoutSignal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+    const signal =
+      init?.signal && timeoutSignal && typeof (AbortSignal as any).any === 'function'
+        ? (AbortSignal as any).any([init.signal, timeoutSignal])
+        : init?.signal ?? timeoutSignal;
+    return fetch(input, { ...init, ...(signal ? { signal } : {}) });
+  };
+}
+
+export interface SolanaVaultByOwnerResult {
+  exists: boolean;
+  vaultPda: string;
+  treasuryPda: string;
+  vault: DecodedSolanaVaultState | null;
+  tokens: SolanaVaultTokenBalance[];
+  rpcDegraded?: boolean;
+  stale?: boolean;
+  rpcWarning?: string;
+}
+
 @Injectable()
 export class SolanaVaultService {
   private cachedRelayer: Keypair | null = null;
+  private readonly connectionsByUrl = new Map<string, Connection>();
+  private readonly vaultSnapshotCache = new Map<
+    string,
+    { cachedAtMs: number; snapshot: SolanaVaultByOwnerResult }
+  >();
 
   constructor(private readonly coingecko: CoinGeckoAnalystService) {}
 
@@ -380,16 +660,109 @@ export class SolanaVaultService {
       : 'devnet';
   }
 
-  getRpcUrl(): string {
+  getRpcUrls(): string[] {
     const cluster = this.getCluster();
-    if (cluster === 'mainnet-beta') {
-      return (process.env.SOLANA_MAINNET_RPC_URL || 'https://api.mainnet-beta.solana.com').trim();
+    const primary =
+      cluster === 'mainnet-beta'
+        ? (process.env.SOLANA_MAINNET_RPC_URL || '').trim()
+        : (process.env.SOLANA_DEVNET_RPC_URL || '').trim();
+    const extraRaw =
+      cluster === 'mainnet-beta'
+        ? (process.env.SOLANA_MAINNET_RPC_URLS || process.env.SOLANA_MAINNET_FALLBACK_RPC_URLS || '').trim()
+        : (process.env.SOLANA_DEVNET_RPC_URLS || process.env.SOLANA_DEVNET_FALLBACK_RPC_URLS || '').trim();
+    const extras = extraRaw
+      ? extraRaw
+          .split(',')
+          .map((u) => u.trim())
+          .filter((u) => /^https?:\/\//i.test(u))
+      : [];
+    const defaults =
+      cluster === 'mainnet-beta' ? DEFAULT_MAINNET_FALLBACK_RPCS : DEFAULT_DEVNET_FALLBACK_RPCS;
+
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const url of [primary, ...extras, ...defaults]) {
+      if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      out.push(url);
     }
-    return (process.env.SOLANA_DEVNET_RPC_URL || 'https://api.devnet.solana.com').trim();
+    return out;
   }
 
-  getConnection(): Connection {
-    return new Connection(this.getRpcUrl(), 'confirmed');
+  getRpcUrl(): string {
+    return this.getRpcUrls()[0]!;
+  }
+
+  getConnection(rpcUrl?: string): Connection {
+    const url = (rpcUrl || this.getRpcUrl()).trim();
+    const existing = this.connectionsByUrl.get(url);
+    if (existing) return existing;
+    const conn = new Connection(url, {
+      commitment: 'confirmed',
+      disableRetryOnRateLimit: false,
+      fetch: createTimedSolanaFetch(SOLANA_RPC_TIMEOUT_MS),
+    });
+    this.connectionsByUrl.set(url, conn);
+    return conn;
+  }
+
+  /**
+   * Executes a Solana RPC operation with transient-error retries and automatic failover
+   * across configured + fallback RPC endpoints so public RPC socket drops never cause HTTP 500s.
+   */
+  async runWithRpcFailover<T>(
+    opLabel: string,
+    fn: (connection: Connection, rpcUrl: string) => Promise<T>,
+    opts?: { maxRetriesPerEndpoint?: number; baseBackoffMs?: number }
+  ): Promise<{ value: T; connection: Connection; rpcUrl: string }> {
+    const urls = this.getRpcUrls();
+    const retriesPerEndpoint = Math.max(1, opts?.maxRetriesPerEndpoint ?? 2);
+    const baseBackoffMs = Math.max(0, opts?.baseBackoffMs ?? 200);
+    let lastError: unknown = null;
+
+    for (let uIdx = 0; uIdx < urls.length; uIdx++) {
+      const url = urls[uIdx]!;
+      const conn = this.getConnection(url);
+      for (let attempt = 0; attempt < retriesPerEndpoint; attempt++) {
+        try {
+          const value = await fn(conn, url);
+          return { value, connection: conn, rpcUrl: url };
+        } catch (err) {
+          lastError = err;
+          if (!isTransientSolanaRpcError(err)) {
+            throw err;
+          }
+          const isLastAttemptOverall =
+            uIdx === urls.length - 1 && attempt === retriesPerEndpoint - 1;
+          if (!isLastAttemptOverall && baseBackoffMs > 0) {
+            await new Promise((r) => setTimeout(r, baseBackoffMs * (attempt + 1)));
+          }
+        }
+      }
+    }
+
+    const msg = lastError instanceof Error ? lastError.message : String(lastError || 'Unknown RPC error');
+    const wrapped = new Error(`Solana RPC failover exhausted during ${opLabel}: ${msg}`);
+    (wrapped as any).cause = lastError;
+    throw wrapped;
+  }
+
+  private setCachedVaultSnapshot(cacheKey: string, snapshot: SolanaVaultByOwnerResult): void {
+    if (this.vaultSnapshotCache.size >= VAULT_SNAPSHOT_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.vaultSnapshotCache.keys().next().value;
+      if (oldestKey) this.vaultSnapshotCache.delete(oldestKey);
+    }
+    this.vaultSnapshotCache.set(cacheKey, { cachedAtMs: Date.now(), snapshot });
+  }
+
+  private getFreshCachedVaultSnapshot(cacheKey: string): SolanaVaultByOwnerResult | null {
+    const entry = this.vaultSnapshotCache.get(cacheKey);
+    if (!entry) return null;
+    if (Date.now() - entry.cachedAtMs > VAULT_SNAPSHOT_CACHE_TTL_MS) {
+      this.vaultSnapshotCache.delete(cacheKey);
+      return null;
+    }
+    return entry.snapshot;
   }
 
   getProgramId(): PublicKey | null {
@@ -488,6 +861,7 @@ export class SolanaVaultService {
         publicInputs: ['identity_hash', 'intent_hash'],
       },
       coingecko: this.coingecko.getPlanStatus(),
+      coingeckoMcp: coinGeckoMcpClientSingleton.getStatus(),
     };
   }
 
@@ -561,52 +935,217 @@ export class SolanaVaultService {
     };
   }
 
-  async getVaultByOwner(ownerAddress: string): Promise<{
-    exists: boolean;
+  async generateProofForSolanaSplIntent(params: {
+    wSolana: string | bigint;
     vaultPda: string;
-    treasuryPda: string;
-    vault: DecodedSolanaVaultState | null;
-    tokens: SolanaVaultTokenBalance[];
-  }> {
+    mint: string;
+    destinationTokenAccount: string;
+    amountBaseUnits: bigint;
+    nonceHex?: string;
+  }) {
+    const poseidon = await getPoseidon();
+    const wBig = BigInt(params.wSolana);
+    const identityHashField = poseidon.F.toObject(poseidon([wBig])) as bigint;
+    const identityHashBe = fieldDecToBe32(identityHashField.toString());
+
+    const nonce = params.nonceHex
+      ? Uint8Array.from(Buffer.from(params.nonceHex.replace(/^0x/i, ''), 'hex'))
+      : Uint8Array.from(crypto.randomBytes(32));
+
+    const vaultPk = new PublicKey(params.vaultPda);
+    const mintPk = new PublicKey(params.mint);
+    const destAtaPk = new PublicKey(params.destinationTokenAccount);
+    const intentHashBe = computeSolanaSplIntentHash(
+      vaultPk,
+      mintPk,
+      nonce,
+      params.amountBaseUnits,
+      destAtaPk
+    );
+    const intentField = bytesToBigIntBE(intentHashBe);
+
+    const { proof, publicSignals } = await snarkjs.groth16.fullProve(
+      {
+        w: wBig.toString(),
+        identity_hash: identityHashField.toString(),
+        intent_hash: intentField.toString(),
+      },
+      CIRCUIT_WASM_PATH,
+      CIRCUIT_ZKEY_PATH
+    );
+
+    const vk = JSON.parse(fs.readFileSync(CIRCUIT_VK_PATH, 'utf8'));
+    const valid = await snarkjs.groth16.verify(vk, publicSignals, proof);
+    if (!valid) {
+      throw new Error('Generated Solana SPL Groth16 proof failed local verification.');
+    }
+
+    const serialized = serializeSnarkjsProofForSolana(proof);
+    return {
+      nonceHex: Buffer.from(nonce).toString('hex'),
+      nonce,
+      identityHashBe,
+      identityHashHex: '0x' + Buffer.from(identityHashBe).toString('hex'),
+      intentHashBe,
+      intentHashHex: '0x' + Buffer.from(intentHashBe).toString('hex'),
+      proofA: serialized.proofA,
+      proofB: serialized.proofB,
+      proofC: serialized.proofC,
+      proofAHex: Buffer.from(serialized.proofA).toString('hex'),
+      proofBHex: Buffer.from(serialized.proofB).toString('hex'),
+      proofCHex: Buffer.from(serialized.proofC).toString('hex'),
+      publicSignals,
+    };
+  }
+
+  private async resolveOnChainMintMeta(
+    mintPk: PublicKey,
+    fallbackDecimals?: number
+  ): Promise<{ tokenProgramId: PublicKey; decimals: number }> {
+    const connection = this.getConnection();
+    const info = await connection.getParsedAccountInfo(mintPk, 'confirmed');
+    const owner = info.value?.owner;
+    if (!owner || (!owner.equals(SPL_TOKEN_PROGRAM_ID) && !owner.equals(SPL_TOKEN_2022_PROGRAM_ID))) {
+      throw new Error(
+        `Mint ${mintPk.toBase58()} is not an active SPL Token or Token-2022 mint on Solana ${this.getCluster()}.`
+      );
+    }
+    const parsedDecimals = Number((info.value?.data as any)?.parsed?.info?.decimals);
+    const decimals = Number.isInteger(parsedDecimals)
+      ? parsedDecimals
+      : Number.isInteger(fallbackDecimals)
+        ? Number(fallbackDecimals)
+        : 6;
+    return { tokenProgramId: owner, decimals };
+  }
+
+  async getVaultByOwner(ownerAddress: string): Promise<SolanaVaultByOwnerResult> {
     const programId = this.getProgramId();
     if (!programId) {
       throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured in backend/.env');
     }
     const owner = new PublicKey(ownerAddress);
     const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
-    const connection = this.getConnection();
     const cluster = this.getCluster();
+    const usdcMint = cluster === 'mainnet-beta' ? SOLANA_MAINNET_USDC_MINT : SOLANA_DEVNET_USDC_MINT;
+    const cacheKey = `${cluster}:${owner.toBase58()}`;
 
-    const [vaultAcc, treasuryLamports, solPriceUsd, splAccounts] = await Promise.all([
-      connection.getAccountInfo(vaultPda, 'confirmed'),
-      connection.getBalance(treasuryPda, 'confirmed'),
-      this.coingecko
-        .getSimplePrices(['solana'], ['usd'])
-        .then((r) => Number(r.data?.solana?.usd ?? NaN))
-        .catch(() => NaN),
-      connection
+    const solPricePromise = this.coingecko
+      .getSimplePrices(['solana'], ['usd'])
+      .then((r) => Number(r.data?.solana?.usd ?? NaN))
+      .catch(() => NaN);
+
+    let vaultAcc: Awaited<ReturnType<Connection['getAccountInfo']>> = null;
+    let treasuryLamports = 0;
+    let activeConnection: Connection;
+
+    try {
+      const core = await this.runWithRpcFailover('getVaultByOwner', async (conn) => {
+        if (typeof conn.getMultipleAccountsInfo === 'function') {
+          const [vAcc, tAcc] = await conn.getMultipleAccountsInfo(
+            [vaultPda, treasuryPda],
+            'confirmed'
+          );
+          return {
+            vaultAcc: vAcc ?? null,
+            treasuryLamports: Number(tAcc?.lamports ?? 0),
+          };
+        }
+        const [vAcc, lamports] = await Promise.all([
+          conn.getAccountInfo(vaultPda, 'confirmed'),
+          conn.getBalance(treasuryPda, 'confirmed'),
+        ]);
+        return { vaultAcc: vAcc, treasuryLamports: lamports };
+      });
+      vaultAcc = core.value.vaultAcc;
+      treasuryLamports = core.value.treasuryLamports;
+      activeConnection = core.connection;
+    } catch (err) {
+      if (!isTransientSolanaRpcError(err)) {
+        throw err;
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[SolanaVaultService] Transient Solana RPC outage on getVaultByOwner(${owner.toBase58()} / ${vaultPda.toBase58()}): ${errMsg}`
+      );
+      const cached = this.getFreshCachedVaultSnapshot(cacheKey);
+      if (cached) {
+        return {
+          ...cached,
+          rpcDegraded: true,
+          stale: true,
+          rpcWarning:
+            'Solana RPC is temporarily unreachable; showing your last synced vault snapshot.',
+        };
+      }
+      return {
+        exists: false,
+        vaultPda: vaultPda.toBase58(),
+        treasuryPda: treasuryPda.toBase58(),
+        vault: null,
+        tokens: [
+          {
+            mint: 'So11111111111111111111111111111111111111112',
+            symbol: 'SOL',
+            name: 'Solana Native',
+            decimals: 9,
+            amount: 0,
+            formattedBalance: '0.0000 SOL',
+            valueUsd: null,
+            isNative: true,
+          },
+          {
+            mint: usdcMint,
+            symbol: 'USDC',
+            name: 'USD Coin (SPL)',
+            decimals: 6,
+            amount: 0,
+            formattedBalance: '0.00 USDC',
+            valueUsd: 0,
+            tokenProgramId: SPL_TOKEN_PROGRAM_ID.toBase58(),
+            splPolicy: null,
+          },
+        ],
+        rpcDegraded: true,
+        rpcWarning: 'Solana RPC is temporarily unreachable. Please retry in a moment.',
+      };
+    }
+
+    const [solPriceUsd, splAccounts, spl2022Accounts] = await Promise.all([
+      solPricePromise,
+      activeConnection
         .getParsedTokenAccountsByOwner(treasuryPda, { programId: SPL_TOKEN_PROGRAM_ID })
+        .catch(() => ({ value: [] as any[] })),
+      activeConnection
+        .getParsedTokenAccountsByOwner(treasuryPda, { programId: SPL_TOKEN_2022_PROGRAM_ID })
         .catch(() => ({ value: [] as any[] })),
     ]);
 
     const solBalance = treasuryLamports / LAMPORTS_PER_SOL;
     const validSolPrice = Number.isFinite(solPriceUsd) ? solPriceUsd : null;
-    const usdcMint = cluster === 'mainnet-beta' ? SOLANA_MAINNET_USDC_MINT : SOLANA_DEVNET_USDC_MINT;
 
-    const splByMint = new Map<string, { amount: number; decimals: number }>();
-    for (const acc of splAccounts.value) {
-      const info = acc?.account?.data?.parsed?.info;
-      const mint = String(info?.mint || '').trim();
-      const uiAmount = Number(info?.tokenAmount?.uiAmount ?? 0);
-      const decimals = Number(info?.tokenAmount?.decimals ?? 6);
-      if (mint && Number.isFinite(uiAmount)) {
-        const prev = splByMint.get(mint);
-        splByMint.set(mint, {
-          amount: (prev?.amount ?? 0) + uiAmount,
-          decimals,
-        });
+    const splByMint = new Map<
+      string,
+      { amount: number; decimals: number; tokenProgramId: string }
+    >();
+    const ingestTokenAccounts = (rows: any[], progId: string) => {
+      for (const acc of rows) {
+        const info = acc?.account?.data?.parsed?.info;
+        const mint = String(info?.mint || '').trim();
+        const uiAmount = Number(info?.tokenAmount?.uiAmount ?? 0);
+        const decimals = Number(info?.tokenAmount?.decimals ?? 6);
+        if (mint && Number.isFinite(uiAmount)) {
+          const prev = splByMint.get(mint);
+          splByMint.set(mint, {
+            amount: (prev?.amount ?? 0) + uiAmount,
+            decimals,
+            tokenProgramId: prev?.tokenProgramId ?? progId,
+          });
+        }
       }
-    }
+    };
+    ingestTokenAccounts(splAccounts.value, SPL_TOKEN_PROGRAM_ID.toBase58());
+    ingestTokenAccounts(spl2022Accounts.value, SPL_TOKEN_2022_PROGRAM_ID.toBase58());
 
     const usdcHeld =
       splByMint.get(usdcMint)?.amount ??
@@ -633,6 +1172,8 @@ export class SolanaVaultService {
         amount: Number(usdcHeld.toFixed(6)),
         formattedBalance: `${usdcHeld.toFixed(2)} USDC`,
         valueUsd: Number(usdcHeld.toFixed(2)),
+        tokenProgramId: SPL_TOKEN_PROGRAM_ID.toBase58(),
+        splPolicy: null,
       },
     ];
 
@@ -649,22 +1190,72 @@ export class SolanaVaultService {
       tokens.push({
         mint,
         symbol: sym,
-        name: known ? `${known.symbol} (SPL)` : 'SPL Token',
+        name:
+          row.tokenProgramId === SPL_TOKEN_2022_PROGRAM_ID.toBase58()
+            ? known
+              ? `${known.symbol} (Token-2022)`
+              : 'Token-2022'
+            : known
+              ? `${known.symbol} (SPL)`
+              : 'SPL Token',
         decimals: row.decimals,
         amount: Number(row.amount.toFixed(6)),
         formattedBalance: `${row.amount.toFixed(row.amount >= 1 ? 2 : 4)} ${sym}`,
         valueUsd: null,
+        tokenProgramId: row.tokenProgramId,
+        splPolicy: null,
       });
     }
 
+    // Batch-read on-chain SplPolicyState PDAs for every SPL token row in one RPC round-trip
+    const splTokens = tokens.filter((t) => !t.isNative);
+    if (splTokens.length > 0) {
+      try {
+        const policyPdas = splTokens.map(
+          (t) => deriveSolanaSplPolicyPda(programId, vaultPda, new PublicKey(t.mint)).policyPda
+        );
+        const policyAccounts = await activeConnection.getMultipleAccountsInfo(policyPdas, 'confirmed');
+        splTokens.forEach((tok, idx) => {
+          const acc = policyAccounts[idx];
+          const pda = policyPdas[idx]!;
+          if (acc?.data && acc.data.length >= SPL_POLICY_STATE_LEN) {
+            try {
+              tok.splPolicy = decodeSplPolicyStateAccount(acc.data, pda, tok.decimals);
+            } catch {
+              tok.splPolicy = null;
+            }
+          } else {
+            tok.splPolicy = {
+              exists: false,
+              policyPda: pda.toBase58(),
+              mint: tok.mint,
+              maxTxBaseUnits: '0',
+              maxTx: 0,
+              dailyCapBaseUnits: '0',
+              dailyCap: 0,
+              spentTodayBaseUnits: '0',
+              spentToday: 0,
+              remainingDaily: 0,
+              dayWindowStartTs: 0,
+              paused: false,
+            };
+          }
+        });
+      } catch {
+        // non-fatal RPC hiccup
+      }
+    }
+
     if (!vaultAcc?.data || vaultAcc.data.length < VAULT_STATE_LEN) {
-      return {
+      const result: SolanaVaultByOwnerResult = {
         exists: false,
         vaultPda: vaultPda.toBase58(),
         treasuryPda: treasuryPda.toBase58(),
         vault: null,
         tokens,
       };
+      this.setCachedVaultSnapshot(cacheKey, result);
+      return result;
     }
 
     const decoded = decodeVaultStateAccount(
@@ -675,13 +1266,15 @@ export class SolanaVaultService {
       validSolPrice,
       cluster
     );
-    return {
+    const result: SolanaVaultByOwnerResult = {
       exists: true,
       vaultPda: vaultPda.toBase58(),
       treasuryPda: treasuryPda.toBase58(),
       vault: decoded,
       tokens,
     };
+    this.setCachedVaultSnapshot(cacheKey, result);
+    return result;
   }
 
   async buildInitVaultTransaction(params: {
@@ -849,10 +1442,138 @@ export class SolanaVaultService {
     };
   }
 
+  async buildSetSplPolicyTransaction(params: {
+    ownerAddress: string;
+    mintAddress: string;
+    maxTxUi: number;
+    dailyCapUi: number;
+    decimals?: number;
+    paused: boolean;
+    sponsored?: boolean;
+  }) {
+    const programId = this.getProgramId();
+    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+
+    const owner = new PublicKey(params.ownerAddress);
+    const mint = new PublicKey(params.mintAddress);
+    const { decimals } = await this.resolveOnChainMintMeta(mint, params.decimals);
+    const relayer = this.getRelayerKeypair();
+    const useSponsor = Boolean(params.sponsored && relayer);
+    const payer = useSponsor && relayer ? relayer.publicKey : owner;
+    const { vaultPda } = deriveSolanaVaultPdas(programId, owner);
+    const { policyPda } = deriveSolanaSplPolicyPda(programId, vaultPda, mint);
+
+    const scale = 10 ** Math.max(0, Math.min(12, decimals));
+    const maxTxAmount = BigInt(Math.max(1, Math.round(params.maxTxUi * scale)));
+    const dailyCapAmount = BigInt(Math.max(1, Math.round(params.dailyCapUi * scale)));
+
+    const ix = new TransactionInstruction({
+      programId,
+      keys: [
+        { pubkey: payer, isSigner: true, isWritable: true },
+        { pubkey: owner, isSigner: true, isWritable: false },
+        { pubkey: vaultPda, isSigner: false, isWritable: false },
+        { pubkey: mint, isSigner: false, isWritable: false },
+        { pubkey: policyPda, isSigner: false, isWritable: true },
+        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ],
+      data: encodeSetSplPolicyIxData({ maxTxAmount, dailyCapAmount, paused: params.paused }),
+    });
+
+    const connection = this.getConnection();
+    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+    const tx = new Transaction().add(ix);
+    tx.recentBlockhash = blockhash;
+    tx.feePayer = payer;
+
+    return {
+      ok: true,
+      sponsored: useSponsor,
+      feePayer: payer.toBase58(),
+      vaultPda: vaultPda.toBase58(),
+      policyPda: policyPda.toBase58(),
+      mint: mint.toBase58(),
+      decimals,
+      blockhash,
+      lastValidBlockHeight,
+      transactionBase64: tx.serialize({ requireAllSignatures: false }).toString('base64'),
+    };
+  }
+
+  async buildOwnerWithdrawSplTransaction(params: {
+    ownerAddress: string;
+    mintAddress: string;
+    recipientAddress: string;
+    amountUi: number;
+    decimals?: number;
+    sponsored?: boolean;
+  }) {
+    const programId = this.getProgramId();
+    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+
+    const owner = new PublicKey(params.ownerAddress);
+    const mint = new PublicKey(params.mintAddress);
+    const recipient = new PublicKey(params.recipientAddress);
+    const { tokenProgramId, decimals } = await this.resolveOnChainMintMeta(mint, params.decimals);
+    const relayer = this.getRelayerKeypair();
+    const useSponsor = Boolean(params.sponsored && relayer);
+    const feePayer = useSponsor && relayer ? relayer.publicKey : owner;
+    const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
+    const sourceAta = deriveAssociatedTokenAddress(treasuryPda, mint, tokenProgramId);
+    const destAta = deriveAssociatedTokenAddress(recipient, mint, tokenProgramId);
+
+    const scale = 10 ** Math.max(0, Math.min(12, decimals));
+    const amount = BigInt(Math.max(1, Math.round(params.amountUi * scale)));
+
+    const createAtaIx = buildCreateAssociatedTokenAccountIdempotentIx({
+      payer: feePayer,
+      associatedToken: destAta,
+      owner: recipient,
+      mint,
+      tokenProgramId,
+    });
+
+    const withdrawIx = new TransactionInstruction({
+      programId,
+      keys: [
+        { pubkey: owner, isSigner: true, isWritable: false },
+        { pubkey: vaultPda, isSigner: false, isWritable: false },
+        { pubkey: treasuryPda, isSigner: false, isWritable: false },
+        { pubkey: mint, isSigner: false, isWritable: false },
+        { pubkey: sourceAta, isSigner: false, isWritable: true },
+        { pubkey: destAta, isSigner: false, isWritable: true },
+        { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+      ],
+      data: encodeOwnerWithdrawSplIxData({ amount, decimals }),
+    });
+
+    const connection = this.getConnection();
+    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+    const tx = new Transaction().add(createAtaIx, withdrawIx);
+    tx.recentBlockhash = blockhash;
+    tx.feePayer = feePayer;
+
+    return {
+      ok: true,
+      sponsored: useSponsor,
+      feePayer: feePayer.toBase58(),
+      vaultPda: vaultPda.toBase58(),
+      treasuryPda: treasuryPda.toBase58(),
+      sourceAta: sourceAta.toBase58(),
+      destinationAta: destAta.toBase58(),
+      mint: mint.toBase58(),
+      decimals,
+      tokenProgramId: tokenProgramId.toBase58(),
+      blockhash,
+      lastValidBlockHeight,
+      transactionBase64: tx.serialize({ requireAllSignatures: false }).toString('base64'),
+    };
+  }
+
   /**
    * Gas-sponsored relay for owner-signed Solana Vault lifecycle transactions (`InitVault`,
-   * `UpdatePolicy`, `OwnerWithdraw`) signed locally on the user's device with zero wallet extension
-   * and zero on-chain gas fee to the user. Strictly validates every instruction before co-signing.
+   * `UpdatePolicy`, `OwnerWithdraw`, `SetSplPolicy`, `OwnerWithdrawSpl`) signed locally on the
+   * user's device with zero wallet extension and zero on-chain gas fee to the user.
    */
   async relaySponsoredOwnerTransaction(signedTxBase64: string) {
     const programId = this.getProgramId();
@@ -873,6 +1594,9 @@ export class SolanaVaultService {
     const connection = this.getConnection();
     let initOwner: PublicKey | null = null;
     let expectedInitTreasury: PublicKey | null = null;
+    const hasOwnerWithdrawSpl = tx.instructions.some(
+      (ix) => ix.programId.equals(programId) && ix.data.length > 0 && ix.data[0] === 7
+    );
 
     for (const ix of tx.instructions) {
       if (ix.programId.equals(programId)) {
@@ -886,6 +1610,18 @@ export class SolanaVaultService {
             throw new Error('Solana ZK Vault already initialized for this owner.');
           }
         }
+        continue;
+      }
+
+      // Allow idempotent recipient ATA creation paired with OwnerWithdrawSpl (tag 7)
+      if (
+        hasOwnerWithdrawSpl &&
+        ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID) &&
+        ix.keys.length >= 6 &&
+        ix.keys[0]!.pubkey.equals(relayer.publicKey) &&
+        ix.data.length === 1 &&
+        ix.data[0] === 1
+      ) {
         continue;
       }
 
@@ -1020,6 +1756,128 @@ export class SolanaVaultService {
       recipient: recipient.toBase58(),
       amountLamports: params.amountLamports.toString(),
       amountSol: Number(params.amountLamports) / LAMPORTS_PER_SOL,
+      intentHashHex,
+      relayerFeePayer: relayer.publicKey.toBase58(),
+      cluster,
+    };
+  }
+
+  /**
+   * Gas-sponsored non-custodial Groth16 SPL / Token-2022 withdrawal relay:
+   * The user's device generated the BN254 Groth16 proof bound to
+   * `(vaultPda, mint, nonce, amountBaseUnits, recipientAta)`.
+   * Automatically creates the recipient's ATA idempotently (paid by relayer, 0 gas to user),
+   * verifies the proof on-chain via Solana `alt_bn128`, enforces per-mint `SplPolicyState`
+   * caps, and transfers SPL tokens from `treasuryPda` via `TransferChecked`.
+   */
+  async relayWithdrawSplWithProof(params: {
+    ownerAddress: string;
+    mintAddress: string;
+    recipientAddress: string;
+    amountBaseUnits: bigint;
+    decimals?: number;
+    nonceHex: string;
+    proofAHex: string;
+    proofBHex: string;
+    proofCHex: string;
+  }) {
+    const programId = this.getProgramId();
+    if (!programId) throw new Error('SOLANA_VAULT_PROGRAM_ID is not configured');
+    const relayer = this.getRelayerKeypair();
+    if (!relayer) {
+      throw new Error(
+        'Solana Gas Station relayer keypair not configured (set SOLANA_RELAYER_PRIVATE_KEY or ~/.config/solana/id.json)'
+      );
+    }
+
+    const owner = new PublicKey(params.ownerAddress);
+    const mint = new PublicKey(params.mintAddress);
+    const recipient = new PublicKey(params.recipientAddress);
+    const { tokenProgramId, decimals } = await this.resolveOnChainMintMeta(mint, params.decimals);
+
+    const { vaultPda, treasuryPda } = deriveSolanaVaultPdas(programId, owner);
+    const { policyPda } = deriveSolanaSplPolicyPda(programId, vaultPda, mint);
+    const sourceAta = deriveAssociatedTokenAddress(treasuryPda, mint, tokenProgramId);
+    const destAta = deriveAssociatedTokenAddress(recipient, mint, tokenProgramId);
+
+    const nonce = Uint8Array.from(Buffer.from(params.nonceHex.replace(/^0x/i, ''), 'hex'));
+    const proofA = Uint8Array.from(Buffer.from(params.proofAHex.replace(/^0x/i, ''), 'hex'));
+    const proofB = Uint8Array.from(Buffer.from(params.proofBHex.replace(/^0x/i, ''), 'hex'));
+    const proofC = Uint8Array.from(Buffer.from(params.proofCHex.replace(/^0x/i, ''), 'hex'));
+    const { noncePda } = deriveSolanaNoncePda(programId, vaultPda, nonce);
+
+    const createAtaIx = buildCreateAssociatedTokenAccountIdempotentIx({
+      payer: relayer.publicKey,
+      associatedToken: destAta,
+      owner: recipient,
+      mint,
+      tokenProgramId,
+    });
+
+    const withdrawSplIx = new TransactionInstruction({
+      programId,
+      keys: [
+        { pubkey: relayer.publicKey, isSigner: true, isWritable: true },
+        { pubkey: vaultPda, isSigner: false, isWritable: true },
+        { pubkey: treasuryPda, isSigner: false, isWritable: false },
+        { pubkey: policyPda, isSigner: false, isWritable: true },
+        { pubkey: mint, isSigner: false, isWritable: false },
+        { pubkey: sourceAta, isSigner: false, isWritable: true },
+        { pubkey: destAta, isSigner: false, isWritable: true },
+        { pubkey: noncePda, isSigner: false, isWritable: true },
+        { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ],
+      data: encodeWithdrawSplWithProofIxData({
+        amount: params.amountBaseUnits,
+        decimals,
+        nonce,
+        proofA,
+        proofB,
+        proofC,
+      }),
+    });
+
+    const connection = this.getConnection();
+    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+    const tx = new Transaction().add(createAtaIx, withdrawSplIx);
+    tx.recentBlockhash = blockhash;
+    tx.feePayer = relayer.publicKey;
+    tx.sign(relayer);
+
+    const signature = await connection.sendRawTransaction(tx.serialize(), {
+      skipPreflight: false,
+      preflightCommitment: 'confirmed',
+    });
+    await connection.confirmTransaction(
+      { signature, blockhash, lastValidBlockHeight },
+      'confirmed'
+    );
+
+    const cluster = this.getCluster();
+    const clusterParam = cluster === 'devnet' ? '?cluster=devnet' : '';
+    const intentHashHex =
+      '0x' +
+      Buffer.from(
+        computeSolanaSplIntentHash(vaultPda, mint, nonce, params.amountBaseUnits, destAta)
+      ).toString('hex');
+    const scale = 10 ** Math.max(0, Math.min(12, decimals));
+
+    return {
+      ok: true,
+      signature,
+      explorerUrl: `https://explorer.solana.com/tx/${signature}${clusterParam}`,
+      vaultPda: vaultPda.toBase58(),
+      treasuryPda: treasuryPda.toBase58(),
+      splPolicyPda: policyPda.toBase58(),
+      noncePda: noncePda.toBase58(),
+      mint: mint.toBase58(),
+      tokenProgramId: tokenProgramId.toBase58(),
+      recipient: recipient.toBase58(),
+      destinationAta: destAta.toBase58(),
+      amountBaseUnits: params.amountBaseUnits.toString(),
+      amountUi: Number(params.amountBaseUnits) / scale,
+      decimals,
       intentHashHex,
       relayerFeePayer: relayer.publicKey.toBase58(),
       cluster,

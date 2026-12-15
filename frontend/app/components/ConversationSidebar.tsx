@@ -27,7 +27,7 @@ export interface ConversationSidebarProps {
   onRename: (conversationId: string, nextTitle: string) => void;
   onTogglePin: (conversationId: string) => void;
   onDelete: (conversationId: string) => void;
-  onOpenSettings: (tab?: 'profile' | 'voice' | 'vault' | 'memory' | 'security') => void;
+  onOpenSettings: (tab?: 'profile' | 'voice' | 'vault' | 'watchers' | 'treasury' | 'memory' | 'security') => void;
   onClose: () => void;
 }
 
