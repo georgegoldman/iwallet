@@ -67,6 +67,15 @@ export function StudioThemeProvider({ children }: { children: React.ReactNode })
       initialPref
     );
 
+    const syncSystemTheme = () => {
+      const nextSys = getSystemStudioThemeMode();
+      setSystemMode(nextSys);
+      const curPref = loadStudioThemePreference();
+      if (curPref === 'system') {
+        applyDocumentTheme(nextSys, 'system');
+      }
+    };
+
     const mediaQuery =
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)')
@@ -87,12 +96,15 @@ export function StudioThemeProvider({ children }: { children: React.ReactNode })
       }
     }
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncSystemTheme();
+    };
+    window.addEventListener('focus', syncSystemTheme);
+    document.addEventListener('visibilitychange', onVisibility);
+
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'iwallet:studio_theme:v1') {
-        const nextPref: StudioThemePreference =
-          e.newValue === 'dark' || e.newValue === 'light' || e.newValue === 'system'
-            ? e.newValue
-            : 'system';
+        const nextPref: StudioThemePreference = e.newValue === 'dark' ? 'dark' : 'system';
         setThemePreferenceState(nextPref);
         applyDocumentTheme(resolveStudioThemeMode(nextPref), nextPref);
       }
@@ -100,6 +112,8 @@ export function StudioThemeProvider({ children }: { children: React.ReactNode })
     window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', syncSystemTheme);
+      document.removeEventListener('visibilitychange', onVisibility);
       if (mediaQuery) {
         if (typeof mediaQuery.removeEventListener === 'function') {
           mediaQuery.removeEventListener('change', onMediaChange);
@@ -111,25 +125,26 @@ export function StudioThemeProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const setThemePreference = useCallback((preference: StudioThemePreference) => {
-    setThemePreferenceState(preference);
-    saveStudioThemePreference(preference);
-    const resolved = resolveStudioThemeMode(preference);
-    if (preference === 'system') {
+    const normalized: StudioThemePreference = preference === 'dark' ? 'dark' : 'system';
+    setThemePreferenceState(normalized);
+    saveStudioThemePreference(normalized);
+    const resolved = resolveStudioThemeMode(normalized);
+    if (normalized === 'system') {
       setSystemMode(resolved);
     }
-    applyDocumentTheme(resolved, preference);
+    applyDocumentTheme(resolved, normalized);
   }, []);
 
   const setThemeMode = useCallback(
     (mode: StudioThemeMode) => {
-      setThemePreference(mode);
+      setThemePreference(mode === 'dark' ? 'dark' : 'system');
     },
     [setThemePreference]
   );
 
   const toggleTheme = useCallback(() => {
-    setThemePreference(themeMode === 'light' ? 'dark' : 'light');
-  }, [setThemePreference, themeMode]);
+    setThemePreference(themePreference === 'dark' ? 'system' : 'dark');
+  }, [setThemePreference, themePreference]);
 
   const value = useMemo<StudioThemeContextValue>(
     () => ({

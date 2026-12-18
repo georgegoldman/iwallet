@@ -3025,7 +3025,14 @@ export default function ConversationSidebar({
                       </svg>
                       <span>Night Mode</span>
                     </span>
-                    <TelegramSwitch checked={isNightModeOn} theme={theme} />
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      {!isNightModeOn && (
+                        <span style={{ fontSize: 11, fontWeight: 520, color: theme.textMuted }}>
+                          System
+                        </span>
+                      )}
+                      <TelegramSwitch checked={isNightModeOn} theme={theme} />
+                    </span>
                   </button>
                 )}
                 {onToggleChatWallpaper && (
@@ -3188,7 +3195,14 @@ export default function ConversationSidebar({
                     </svg>
                     <span>Night Mode</span>
                   </span>
-                  <TelegramSwitch checked={isNightModeOn} theme={theme} />
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    {!isNightModeOn && (
+                      <span style={{ fontSize: 11, fontWeight: 520, color: theme.textMuted }}>
+                        System
+                      </span>
+                    )}
+                    <TelegramSwitch checked={isNightModeOn} theme={theme} />
+                  </span>
                 </button>
               )}
 

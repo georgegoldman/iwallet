@@ -13593,8 +13593,8 @@ export default function TransactStudio({
         transition: 'background-color 0.22s ease, color 0.22s ease',
       }}
     >
-      {/* Subtle film-grain backdrop only in dark mode */}
-      {studioTheme.isDark && (
+      {/* Subtle film-grain backdrop in dark mode only when Chat Wallpaper is turned off */}
+      {studioTheme.isDark && !chatWallpaperEnabled && (
         <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView} />
       )}
 

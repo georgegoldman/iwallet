@@ -303,7 +303,11 @@ export function loadStudioThemePreference(): StudioThemePreference {
   if (typeof window === 'undefined') return 'system';
   try {
     const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
+    if (raw === 'dark') return 'dark';
+    // Migrate legacy explicit 'light' values to 'system' so Night Mode OFF always tracks OS theme
+    if (raw === 'light') {
+      window.localStorage.setItem(THEME_STORAGE_KEY, 'system');
+    }
   } catch {
     // ignore
   }
@@ -313,7 +317,8 @@ export function loadStudioThemePreference(): StudioThemePreference {
 export function saveStudioThemePreference(preference: StudioThemePreference): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, preference);
+    const normalized: StudioThemePreference = preference === 'dark' ? 'dark' : 'system';
+    window.localStorage.setItem(THEME_STORAGE_KEY, normalized);
   } catch {
     // ignore
   }
@@ -349,35 +354,181 @@ export function saveChatWallpaperEnabled(enabled: boolean): void {
   }
 }
 
-const TG_LIGHT_PATTERN_SVG = encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" fill="none" stroke="#52525b" stroke-opacity="0.10" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">` +
-    `<circle cx="30" cy="30" r="12"/><path d="M25 30h10M30 25v10"/>` +
-    `<rect x="122" y="18" width="28" height="20" rx="6"/><path d="M129 28h14"/>` +
-    `<path d="M80 62l8-15 8 15-8 4-8-4z"/>` +
-    `<circle cx="168" cy="78" r="9"/><path d="M161 93c3.5-4.5 10.5-4.5 14 0"/>` +
-    `<path d="M20 112c0-11 9-17 20-17s20 6 20 17c0 6.5-4.5 12-10 14l-1 6-6.5-4.5H40c-11 0-20-5.5-20-15.5z"/>` +
-    `<path d="M104 118l14-12 9 8 17-17"/><path d="M136 97h8v8"/>` +
-    `<path d="M42 164l4.5-11 4.5 11 11 4.5-11 4.5-4.5 11-4.5-11-11-4.5 11-4.5z"/>` +
-    `<circle cx="156" cy="158" r="13"/><path d="M150 158l4 4 8-8"/>` +
-    `<path d="M92 168l6-12 6 12-12-7.5h12L92 168z"/>` +
-    `<circle cx="78" cy="20" r="3.5"/><circle cx="180" cy="26" r="3"/><circle cx="100" cy="144" r="2.8"/><circle cx="14" cy="70" r="3"/>` +
-  `</svg>`
-);
+/**
+ * Seamless 440x440 hand-drawn monochrome doodle wallpaper featuring Sui
+ * (including Mystic Yetis / Lofi the Yeti NFT, SUI droplet, Walrus, Cetus,
+ * DeepBook, Bluefin, Scallop, SuiNS), Solana (SOL, Jupiter, Bonk, dogwifhat,
+ * Pyth), and Stellar (XLM, Stellar Rocket, Soroban, USDC) ecosystem motifs.
+ */
+function buildEcosystemWallpaperSvg(strokeColor: string, strokeOpacity: string): string {
+  return encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="440" viewBox="0 0 440 440" fill="none" stroke="${strokeColor}" stroke-opacity="${strokeOpacity}" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">` +
+      /* 1. LOFI THE YETI (Sui Mystic Yetis NFT — iconic shaggy horned yeti, fur crest, chill grin) */
+      `<g transform="translate(74 74) rotate(-6)">` +
+        /* Curved Himalayan Yeti horns (curving out then inward-up) */
+        `<path d="M-15 -14c-7 -2 -12 -8 -10 -15c3 5 7 6 12 6"/>` +
+        `<path d="M15 -14c7 -2 12 -8 10 -15c-3 5 -7 6 -12 6"/>` +
+        /* Shaggy fluffy yeti head & fur tufts */
+        `<path d="M-13 -16l4 -6l5 4l5 -5l4 6c6 1 11 5 12 11l3 5l-3 5c2 5 0 11 -4 14l1 5l-6 1c-3 4 -8 6 -13 6s-10 -2 -13 -6l-6 -1l1 -5c-4 -3 -6 -9 -4 -14l-3 -5l3 -5c1 -6 6 -10 12 -11z"/>` +
+        /* Inner face opening */
+        `<path d="M-12 2c0 -7 5 -11 12 -11s12 4 12 11c0 6 -5 10 -12 10s-12 -4 -12 -10z"/>` +
+        /* Chill happy yeti eyes, cute button nose & tiny yeti fang grin */
+        `<path d="M-7 0c1.4 -2 3.6 -2 5 0"/>` +
+        `<path d="M2 0c1.4 -2 3.6 -2 5 0"/>` +
+        `<path d="M-1.5 3.5h3l-1.5 1.8z"/>` +
+        `<path d="M-5.5 7c2 2.4 9 2.4 11 0"/>` +
+        `<path d="M-3.5 7.7v2M3.5 7.7v2"/>` +
+      `</g>` +
 
-const TG_DARK_PATTERN_SVG = encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" fill="none" stroke="#a1a1aa" stroke-opacity="0.065" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">` +
-    `<circle cx="30" cy="30" r="12"/><path d="M25 30h10M30 25v10"/>` +
-    `<rect x="122" y="18" width="28" height="20" rx="6"/><path d="M129 28h14"/>` +
-    `<path d="M80 62l8-15 8 15-8 4-8-4z"/>` +
-    `<circle cx="168" cy="78" r="9"/><path d="M161 93c3.5-4.5 10.5-4.5 14 0"/>` +
-    `<path d="M20 112c0-11 9-17 20-17s20 6 20 17c0 6.5-4.5 12-10 14l-1 6-6.5-4.5H40c-11 0-20-5.5-20-15.5z"/>` +
-    `<path d="M104 118l14-12 9 8 17-17"/><path d="M136 97h8v8"/>` +
-    `<path d="M42 164l4.5-11 4.5 11 11 4.5-11 4.5-4.5 11-4.5-11-11-4.5 11-4.5z"/>` +
-    `<circle cx="156" cy="158" r="13"/><path d="M150 158l4 4 8-8"/>` +
-    `<path d="M92 168l6-12 6 12-12-7.5h12L92 168z"/>` +
-    `<circle cx="78" cy="20" r="3.5"/><circle cx="180" cy="26" r="3"/><circle cx="100" cy="144" r="2.8"/><circle cx="14" cy="70" r="3"/>` +
-  `</svg>`
-);
+      /* 2. SUI (Official Sui Water Droplet with canonical S-wave) */
+      `<g transform="translate(196 54) rotate(8)">` +
+        `<path d="M0 -21C-7.5 -12 -15 -3 -15 6C-15 14.3 -8.3 21 0 21C8.3 21 15 14.3 15 6C15 -3 7.5 -12 0 -21Z"/>` +
+        `<path d="M-8.8 1.2C-7.8 6.8 -3.4 9.5 1.4 12.1C5.2 14.2 7.5 16.5 7.4 19.4"/>` +
+        `<path d="M-2.2 -12.6C-5.2 -8.4 -5 -3.4 0.4 -0.4C5.4 2.4 9.6 6.2 10.7 12.2"/>` +
+      `</g>` +
+
+      /* 3. SOLANA (SOL — Official 3 Stacked Parallelogram Bars) */
+      `<g transform="translate(308 60) rotate(-6)">` +
+        `<path d="M-17 -14h30l6 6h-30z"/>` +
+        `<path d="M-11 -3h30l-6 6h-30z"/>` +
+        `<path d="M-17 8h30l6 6h-30z"/>` +
+      `</g>` +
+
+      /* 4. LOFI HIMALAYAN FROST CRYSTAL (Mystic Yetis frozen-to-thawed ice motif) */
+      `<g transform="translate(398 52) rotate(14)">` +
+        `<path d="M0 -16v32M-14 -8l28 16M14 -8l-28 16"/>` +
+        `<path d="M-3 -12l3 3 3-3M-3 12l3-3 3 3M-12 -3l3-1-1-3M12 3l-3 1 1 3M12 -3l-3-1 1-3M-12 3l3 1-1 3"/>` +
+        `<circle cx="0" cy="0" r="3"/>` +
+      `</g>` +
+
+      /* 5. WALRUS (WAL — Sui Storage Walrus mascot with twin tusks & whiskers) */
+      `<g transform="translate(146 158) rotate(-9)">` +
+        `<path d="M-18 4c-1-12 6-20 18-20s19 8 18 20c0 9-7 14-18 14s-18-5-18-14z"/>` +
+        `<circle cx="-6" cy="-5" r="1.6"/><circle cx="6" cy="-5" r="1.6"/>` +
+        `<path d="M-11 4c0-4 5-6 11-6s11 2 11 6c0 4-5 6-11 6s-11-2-11-6z"/>` +
+        `<path d="M-6 9l-1.5 11 3.5-3 1-7M6 9l1.5 11-3.5-3-1-7"/>` +
+        `<path d="M-16 3h-5M-15 7h-5M16 3h5M15 7h5"/>` +
+      `</g>` +
+
+      /* 6. JUPITER (JUP — Solana Jupiter swooping crescent waves) */
+      `<g transform="translate(262 148) rotate(11)">` +
+        `<path d="M-16 -9c8-8 24-8 32 0"/>` +
+        `<path d="M-20 -1c10-7 30-7 40 0"/>` +
+        `<path d="M-18 7c9-5 27-5 36 0"/>` +
+        `<path d="M-11 14c6-3 16-3 22 0"/>` +
+        `<circle cx="15" cy="-12" r="2.2"/>` +
+      `</g>` +
+
+      /* 7. STELLAR (XLM — Official Stellar Lumens planet & dual diagonal orbit slashes) */
+      `<g transform="translate(382 146) rotate(4)">` +
+        `<path d="M-12.5 -4.5a13.2 13.2 0 0 1 21 -6"/>` +
+        `<path d="M12.5 4.5a13.2 13.2 0 0 1 -21 6"/>` +
+        `<path d="M-21 5l41 -17.5"/>` +
+        `<path d="M-20 12.5l41 -17.5"/>` +
+      `</g>` +
+
+      /* 8. CETUS (Sui DEX Whale + water spout) */
+      `<g transform="translate(54 196) rotate(7)">` +
+        `<path d="M-20 4c0-11 9-16 20-15 9 1 15 6 16 14 4-3 7-7 10-6-1 5-3 8-6 10 3 2 5 5 5 8-5 0-8-2-10-5-5 4-13 5-21 4-9-1-14-5-14-10z"/>` +
+        `<circle cx="-11" cy="2" r="1.4"/>` +
+        `<path d="M-20 7c5 1 9 1 12-1"/>` +
+        `<path d="M-5 -14c0-4-3-6-5-5M-5 -14c0-4 3-6 5-5"/>` +
+      `</g>` +
+
+      /* 9. DEEPBOOK (DEEP — Sui CLOB layered orderbook) */
+      `<g transform="translate(194 246) rotate(-5)">` +
+        `<path d="M0 -18l19 10-19 10-19-10z"/>` +
+        `<path d="M-19 0l19 10 19-10"/>` +
+        `<path d="M-19 8l19 10 19-10"/>` +
+        `<path d="M-6 -8h12M-4 -4h8"/>` +
+      `</g>` +
+
+      /* 10. BONK (Solana Shiba Inu mascot) */
+      `<g transform="translate(346 232) rotate(-10)">` +
+        `<path d="M-15 -4l-3-14 11 7c4-1 10-1 14 0l11-7-3 14c4 5 4 13-1 18-4 4-9 6-14 6s-10-2-14-6c-5-5-5-13-1-18z"/>` +
+        `<circle cx="-6" cy="2" r="1.5"/><circle cx="6" cy="2" r="1.5"/>` +
+        `<path d="M-3 7l3 2.5 3-2.5z"/>` +
+        `<path d="M-5 12c2 2.5 8 2.5 10 0"/>` +
+      `</g>` +
+
+      /* 11. WIF (dogwifhat — Solana Shiba wearing ribbed knitted beanie!) */
+      `<g transform="translate(96 304) rotate(9)">` +
+        `<circle cx="0" cy="-20" r="3"/>` +
+        `<path d="M-15 -7c1-8 7-13 15-13s14 5 15 13z"/>` +
+        `<rect x="-17" y="-8" width="34" height="6" rx="3"/>` +
+        `<path d="M-9 -8v6M-3 -8v6M3 -8v6M9 -8v6"/>` +
+        /* Cute dog ears tucked under beanie rim */
+        `<path d="M-15 -2l-4 7l5 1M15 -2l4 7l-5 1"/>` +
+        `<path d="M-13 -2c-2 8 1 18 13 18s15-10 13-18"/>` +
+        `<circle cx="-5" cy="4" r="1.4"/><circle cx="5" cy="4" r="1.4"/>` +
+        `<path d="M-2.2 8.2h4.4l-2.2 2.2z"/>` +
+        `<path d="M-3.5 12c1.5 1.8 5.5 1.8 7 0"/>` +
+      `</g>` +
+
+      /* 12. STELLAR ROCKET (Classic Stellar Lumens Rocketship) */
+      `<g transform="translate(284 304) rotate(24)">` +
+        `<path d="M0 -21c7 6 10 14 9 24l-9 4-9-4c-1-10 2-18 9-24z"/>` +
+        `<circle cx="0" cy="-4" r="4"/>` +
+        `<path d="M-9 2l-7 7 6 1M9 2l7 7-6 1"/>` +
+        `<path d="M-4 11l1 7M0 12v8M4 11l-1 7"/>` +
+      `</g>` +
+
+      /* 13. PYTH (Solana/Sui Oracle Prism Shield) */
+      `<g transform="translate(394 322) rotate(-8)">` +
+        `<path d="M0 -18l15 9v18l-15 9-15-9v-18z"/>` +
+        `<path d="M0 -10l8 5v10l-8 5-8-5v-10z"/>` +
+        `<circle cx="0" cy="0" r="2.2"/>` +
+      `</g>` +
+
+      /* 14. BLUEFIN (Sui Perps Fin & Wave Crest) */
+      `<g transform="translate(48 384) rotate(-10)">` +
+        `<path d="M-18 8c5-12 14-20 26-22-4 9-2 16 4 21-10 1-19 2-30 1z"/>` +
+        `<path d="M-16 14c6-3 12-3 18 0s12 3 18 0"/>` +
+      `</g>` +
+
+      /* 15. SCALLOP (SCA — Sui DeFi Ribbed Shell) */
+      `<g transform="translate(146 396) rotate(-7)">` +
+        `<path d="M-16 4c-2-11 6-19 16-19s18 8 16 19l-8 10h-16z"/>` +
+        `<path d="M0 -15v29M-8 -13l4 27M8 -13l-4 27M-14 -6l8 20M14 -6l-8 20"/>` +
+      `</g>` +
+
+      /* 16. SUINS (@name.sui Domain Badge) */
+      `<g transform="translate(222 356) rotate(6)">` +
+        `<circle cx="0" cy="0" r="14"/>` +
+        `<circle cx="0" cy="0" r="4"/>` +
+        `<path d="M4 -4v5a2.8 2.8 0 0 0 5.6 0v-1a9.6 9.6 0 1 0-4.2 8"/>` +
+      `</g>` +
+
+      /* 17. SOROBAN / STELLAR CELESTIAL STAR */
+      `<g transform="translate(264 412) rotate(10)">` +
+        `<path d="M0 -13l3.2 9.8L13 0l-9.8 3.2L0 13l-3.2-9.8L-13 0l9.8-3.2z"/>` +
+      `</g>` +
+
+      /* 18. USDC (Multi-chain Sui / Solana / Stellar Stablecoin) */
+      `<g transform="translate(350 396) rotate(-6)">` +
+        `<circle cx="0" cy="0" r="16"/>` +
+        `<path d="M-7 -9a10.5 10.5 0 0 0 0 18M7 -9a10.5 10.5 0 0 1 0 18"/>` +
+        `<path d="M0 -8v16M3.5 -4.5c0-2-1.6-3-3.5-3s-3.5 1-3.5 2.8 1.5 2.5 3.5 3 3.5 1.3 3.5 3.2-1.6 3-3.5 3-3.5-1.1-3.5-3"/>` +
+      `</g>` +
+
+      /* Ambient Telegram-style floating micro sparkles, tiny droplets & dots */
+      `<path d="M134 42l2-5 2 5 5 2-5 2-2 5-2-5-5-2z"/>` +
+      `<path d="M242 204l1.8-4.5 1.8 4.5 4.5 1.8-4.5 1.8-1.8 4.5-1.8-4.5-4.5-1.8z"/>` +
+      `<path d="M32 282l1.8-4.5 1.8 4.5 4.5 1.8-4.5 1.8-1.8 4.5-1.8-4.5-4.5-1.8z"/>` +
+      `<path d="M412 238l1.8-4.5 1.8 4.5 4.5 1.8-4.5 1.8-1.8 4.5-1.8-4.5-4.5-1.8z"/>` +
+      `<path d="M180 318c-2 2.8-4 5-4 7a4 4 0 0 0 8 0c0-2-2-4.2-4-7z"/>` +
+      `<path d="M254 88c-2 2.8-4 5-4 7a4 4 0 0 0 8 0c0-2-2-4.2-4-7z"/>` +
+      `<circle cx="28" cy="134" r="3"/><circle cx="114" cy="236" r="2.8"/>` +
+      `<circle cx="318" cy="158" r="3"/><circle cx="352" cy="100" r="2.6"/>` +
+      `<circle cx="158" cy="102" r="2.6"/><circle cx="242" cy="288" r="2.8"/>` +
+      `<circle cx="298" cy="378" r="3"/><circle cx="416" cy="404" r="2.8"/>` +
+      `<circle cx="26" cy="28" r="2.8"/><circle cx="96" cy="364" r="2.5"/>` +
+    `</svg>`
+  );
+}
+
+const TG_LIGHT_PATTERN_SVG = buildEcosystemWallpaperSvg('#5c564f', '0.13');
+const TG_DARK_PATTERN_SVG = buildEcosystemWallpaperSvg('#e4ded8', '0.115');
 
 export function getTelegramWallpaperStyle(
   isDark: boolean,
@@ -397,15 +548,15 @@ export function getTelegramWallpaperStyle(
   if (isDark) {
     return {
       backgroundColor: '#0b0b0d',
-      backgroundImage: `url("data:image/svg+xml,${TG_DARK_PATTERN_SVG}"), radial-gradient(ellipse 72% 52% at 20% 15%, rgba(251, 52, 1, 0.08) 0%, transparent 62%), radial-gradient(ellipse 70% 55% at 84% 85%, rgba(255, 255, 255, 0.04) 0%, transparent 60%), linear-gradient(145deg, #0b0b0d 0%, #111115 52%, #08080a 100%)`,
-      backgroundSize: '200px 200px, 100% 100%, 100% 100%, 100% 100%',
+      backgroundImage: `url("data:image/svg+xml,${TG_DARK_PATTERN_SVG}"), radial-gradient(ellipse 72% 52% at 20% 15%, rgba(244, 152, 128, 0.09) 0%, transparent 62%), radial-gradient(ellipse 70% 55% at 84% 85%, rgba(255, 255, 255, 0.04) 0%, transparent 60%), linear-gradient(145deg, #0b0b0d 0%, #111115 52%, #08080a 100%)`,
+      backgroundSize: '380px 380px, 100% 100%, 100% 100%, 100% 100%',
       backgroundRepeat: 'repeat, no-repeat, no-repeat, no-repeat',
     };
   }
   return {
     backgroundColor: '#eae8e2',
-    backgroundImage: `url("data:image/svg+xml,${TG_LIGHT_PATTERN_SVG}"), radial-gradient(ellipse 75% 58% at 18% 18%, rgba(255, 239, 233, 0.65) 0%, transparent 64%), radial-gradient(ellipse 70% 60% at 82% 80%, rgba(212, 212, 216, 0.45) 0%, transparent 64%), linear-gradient(145deg, #f2f1ed 0%, #e6e4dc 52%, #efede7 100%)`,
-    backgroundSize: '200px 200px, 100% 100%, 100% 100%, 100% 100%',
+    backgroundImage: `url("data:image/svg+xml,${TG_LIGHT_PATTERN_SVG}"), radial-gradient(ellipse 75% 58% at 18% 18%, rgba(255, 232, 224, 0.72) 0%, transparent 64%), radial-gradient(ellipse 70% 60% at 82% 80%, rgba(212, 212, 216, 0.45) 0%, transparent 64%), linear-gradient(145deg, #f2f1ed 0%, #e6e4dc 52%, #efede7 100%)`,
+    backgroundSize: '380px 380px, 100% 100%, 100% 100%, 100% 100%',
     backgroundRepeat: 'repeat, no-repeat, no-repeat, no-repeat',
   };
 }
