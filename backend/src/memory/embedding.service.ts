@@ -1,7 +1,21 @@
 import crypto from 'node:crypto';
 import OpenAI from 'openai';
 
-export const EMBEDDING_DIMENSIONS = 1536;
+/** Matryoshka default: text-embedding-3-small supports `dimensions: 512` (3x the Vectorize capacity of 1536). */
+export const DEFAULT_EMBEDDING_DIMENSIONS = 512;
+/** Native size of the legacy Supabase pgvector columns (`vector(1536)`). */
+export const SUPABASE_EMBEDDING_DIMENSIONS = 1536;
+
+/** Reads `EMBEDDING_DIMENSIONS` lazily so dotenv bootstrap order never matters. */
+export function getEmbeddingDimensions(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.EMBEDDING_DIMENSIONS ?? DEFAULT_EMBEDDING_DIMENSIONS);
+  return Number.isInteger(n) && n > 0 && n <= SUPABASE_EMBEDDING_DIMENSIONS
+    ? n
+    : DEFAULT_EMBEDDING_DIMENSIONS;
+}
+
+/** Snapshot of the configured dimension at module load (tests + static consumers). */
+export const EMBEDDING_DIMENSIONS = getEmbeddingDimensions();
 const MAX_EMBEDDING_CACHE_ENTRIES = 256;
 const MAX_EMBEDDING_INPUT_CHARS = 6000;
 
@@ -106,8 +120,22 @@ export function computeHybridMemoryScore(params: {
 }
 
 /**
- * Generates a normalized 1536-dimensional embedding for `text` using `text-embedding-3-small`,
- * backed by an in-memory SHA-256 LRU cache.
+ * Validates + conditions a provider embedding for storage: vectors LONGER than `dims` (provider ignored the
+ * `dimensions` param, or a legacy 1536-dim vector) are truncated to their first `dims` floats (Matryoshka
+ * prefix) and everything is L2-normalized. Vectors SHORTER than `dims` are rejected.
+ */
+export function conditionEmbedding(rawVec: unknown, dims: number): number[] {
+  if (!Array.isArray(rawVec) || rawVec.length < dims) {
+    throw new Error(
+      `Unexpected embedding dimension (${Array.isArray(rawVec) ? rawVec.length : 0}); expected ${dims}.`
+    );
+  }
+  return normalizeVector(rawVec.length === dims ? rawVec : rawVec.slice(0, dims));
+}
+
+/**
+ * Generates a normalized `EMBEDDING_DIMENSIONS`-dimensional embedding (default 512) for `text` using
+ * `text-embedding-3-small`, backed by an in-memory SHA-256 LRU cache.
  */
 export async function embedMemoryText(text: string): Promise<number[]> {
   const cleaned = String(text || '')
@@ -118,7 +146,8 @@ export async function embedMemoryText(text: string): Promise<number[]> {
     throw new Error('Cannot generate embedding for empty text.');
   }
 
-  const cacheKey = crypto.createHash('sha256').update(cleaned, 'utf8').digest('hex');
+  const dims = getEmbeddingDimensions();
+  const cacheKey = `${dims}:${crypto.createHash('sha256').update(cleaned, 'utf8').digest('hex')}`;
   const cached = embeddingCache.get(cacheKey);
   if (cached) {
     // Refresh LRU order
@@ -131,16 +160,10 @@ export async function embedMemoryText(text: string): Promise<number[]> {
   const response = await client.embeddings.create({
     model,
     input: cleaned,
+    dimensions: dims,
   });
 
-  const rawVec = response.data?.[0]?.embedding;
-  if (!Array.isArray(rawVec) || rawVec.length !== EMBEDDING_DIMENSIONS) {
-    throw new Error(
-      `Unexpected embedding dimension (${rawVec?.length ?? 0}); expected ${EMBEDDING_DIMENSIONS}.`
-    );
-  }
-
-  const normalized = normalizeVector(rawVec);
+  const normalized = conditionEmbedding(response.data?.[0]?.embedding, dims);
   if (embeddingCache.size >= MAX_EMBEDDING_CACHE_ENTRIES) {
     const oldestKey = embeddingCache.keys().next().value;
     if (oldestKey) embeddingCache.delete(oldestKey);

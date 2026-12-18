@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "iwallet-memory-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-11-01",
+  "observability": { "enabled": true },
+
+  // Vector size for BOTH Vectorize indexes. Must match the `--dimensions` used in
+  // `wrangler vectorize create` and the backend's EMBEDDING_DIMENSIONS (512 = text-embedding-3-small
+  // Matryoshka truncation; set 1536 BEFORE provisioning to keep full-size vectors).
+  "vars": { "EMBEDDING_DIMENSIONS": "512" },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "iwallet-memory",
+      // Replace with the id printed by `wrangler d1 create iwallet-memory` (remote only; local runs ignore it).
+      "database_id": "0bc896cb-f635-4fa3-a65e-010b20639a08"
+    }
+  ],
+
+  "vectorize": [
+    { "binding": "MEMORY_VECTORS", "index_name": "iwallet-memory-vectors" },
+    { "binding": "CHAT_VECTORS", "index_name": "iwallet-chat-vectors" }
+  ]
+
+  // Secret (never in this file):  wrangler secret put MEMORY_API_TOKEN
+}

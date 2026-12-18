@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { sb } from '../supabase.js';
-import { formatPgVectorLiteral } from '../memory/embedding.service.js';
+import { getCfMemoryClient, memoryStoreBackend } from '../memory/cf-memory.client.js';
+import { SUPABASE_EMBEDDING_DIMENSIONS, formatPgVectorLiteral } from '../memory/embedding.service.js';
 import {
   buildSearchSnippet,
   resolveMatchedDetailLabel,
@@ -76,6 +77,23 @@ function mapDagNodeRow(row: Record<string, any>): ChatDagNode {
   };
 }
 
+/**
+ * `chat_search_index` (full-text + trigram + optional embeddings) lives in the Cloudflare memory-worker
+ * (D1 FTS5 + Vectorize) when `MEMORY_STORE_BACKEND=cloudflare`; DAG nodes/edges/queue stay in Supabase.
+ */
+function useCloudflareSearchIndex(): boolean {
+  return memoryStoreBackend() === 'cloudflare';
+}
+
+/** Rolling back to Supabase (vector(1536) column) requires full-size vectors. */
+function assertSupabaseVectorDims(vec: readonly number[]): void {
+  if (vec.length !== SUPABASE_EMBEDDING_DIMENSIONS) {
+    throw new Error(
+      `MEMORY_STORE_BACKEND=supabase requires ${SUPABASE_EMBEDDING_DIMENSIONS}-dim embeddings (got ${vec.length}); set EMBEDDING_DIMENSIONS=${SUPABASE_EMBEDDING_DIMENSIONS} when rolling back.`
+    );
+  }
+}
+
 @Injectable()
 export class SupabaseChatDagStore implements ChatDagStorePort {
   private schemaReadyCache: { checkedAt: number; ready: boolean; missingReason?: string } | null =
@@ -90,10 +108,18 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
       };
     }
 
+    const cfIndexCheck = useCloudflareSearchIndex()
+      ? getCfMemoryClient()
+          .post<{ schemaReady: boolean; reason?: string }>('/v1/chat/index/schema-ready')
+          .then(
+            (r) => ({ error: r.schemaReady ? null : { message: r.reason || 'chat_search_index not ready' } }),
+            (e: unknown) => ({ error: { message: e instanceof Error ? e.message : String(e) } })
+          )
+      : null;
     const [nodesCheck, queueCheck, indexCheck] = await Promise.all([
       sb.from('chat_dag_nodes').select('node_id').limit(1),
       sb.from('chat_ingest_queue').select('id').limit(1),
-      sb.from('chat_search_index').select('node_id').limit(1),
+      cfIndexCheck ?? sb.from('chat_search_index').select('node_id').limit(1),
     ]);
 
     const err = nodesCheck.error || queueCheck.error || indexCheck.error;
@@ -279,19 +305,34 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
     const cleanDigest = txDigest.trim();
     if (!cleanRoom || !cleanDigest) return [];
 
-    const { data: idxRows, error: idxErr } = await sb
-      .from('chat_search_index')
-      .select('node_id')
-      .eq('room_key', cleanRoom)
-      .contains('tx_digests', [cleanDigest])
-      .limit(5);
+    let ids: string[];
+    if (useCloudflareSearchIndex()) {
+      try {
+        const res = await getCfMemoryClient().post<{ nodeIds: string[] }>('/v1/chat/index/find-by-digest', {
+          roomKey: cleanRoom,
+          digest: cleanDigest,
+        });
+        ids = (res.nodeIds || []).map((id) => String(id || '')).filter(Boolean);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isMissingChatDagSchemaError(msg)) return [];
+        throw new Error(`findNodesByTxDigest index lookup failed: ${msg}`);
+      }
+    } else {
+      const { data: idxRows, error: idxErr } = await sb
+        .from('chat_search_index')
+        .select('node_id')
+        .eq('room_key', cleanRoom)
+        .contains('tx_digests', [cleanDigest])
+        .limit(5);
 
-    if (idxErr) {
-      if (isMissingChatDagSchemaError(idxErr.message)) return [];
-      throw new Error(`findNodesByTxDigest index lookup failed: ${idxErr.message}`);
+      if (idxErr) {
+        if (isMissingChatDagSchemaError(idxErr.message)) return [];
+        throw new Error(`findNodesByTxDigest index lookup failed: ${idxErr.message}`);
+      }
+
+      ids = (idxRows || []).map((r: any) => String(r.node_id || '')).filter(Boolean);
     }
-
-    const ids = (idxRows || []).map((r: any) => String(r.node_id || '')).filter(Boolean);
     if (ids.length === 0) return [];
 
     const { data: nodeRows } = await sb
@@ -329,6 +370,23 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
     doc: ChatSearchDocument,
     embedding?: number[] | null
   ): Promise<void> {
+    if (useCloudflareSearchIndex()) {
+      try {
+        await getCfMemoryClient().post('/v1/chat/index/upsert', {
+          doc,
+          embedding: embedding && embedding.length > 0 ? embedding : undefined,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isMissingChatDagSchemaError(msg)) {
+          warnMissingSchemaOnce();
+          return;
+        }
+        throw new Error(`upsert_chat_search_index failed: ${msg}`);
+      }
+      return;
+    }
+    if (embedding && embedding.length > 0) assertSupabaseVectorDims(embedding);
     const { error } = await sb.rpc('upsert_chat_search_index', {
       p_node_id: doc.nodeId,
       p_room_key: doc.roomKey.toLowerCase().trim(),
@@ -366,6 +424,16 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
 
   async updateSearchIndexEmbedding(nodeId: string, embedding: number[]): Promise<void> {
     if (!nodeId || !embedding || embedding.length === 0) return;
+    if (useCloudflareSearchIndex()) {
+      try {
+        await getCfMemoryClient().post('/v1/chat/index/embedding', { nodeId, embedding });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!isMissingChatDagSchemaError(msg)) throw new Error(`updateSearchIndexEmbedding failed: ${msg}`);
+      }
+      return;
+    }
+    assertSupabaseVectorDims(embedding);
     const { error } = await sb
       .from('chat_search_index')
       .update({ embedding: formatPgVectorLiteral(embedding) })
@@ -383,24 +451,50 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
     limit?: number;
     beforeClock?: number | null;
   }): Promise<ChatSearchHit[]> {
-    const { data, error } = await sb.rpc('search_chat_index', {
-      p_room_key: params.roomKey.toLowerCase().trim(),
-      p_query: params.query || '',
-      p_filter: params.filter || 'all',
-      p_query_embedding:
-        params.queryEmbedding && params.queryEmbedding.length > 0
-          ? formatPgVectorLiteral(params.queryEmbedding)
-          : null,
-      p_limit: params.limit ?? 30,
-      p_before_clock: params.beforeClock ?? null,
-    });
-
-    if (error) {
-      if (isMissingChatDagSchemaError(error.message)) {
-        warnMissingSchemaOnce();
-        return [];
+    let data: Record<string, any>[] | null;
+    if (useCloudflareSearchIndex()) {
+      try {
+        data = await getCfMemoryClient().post<Record<string, any>[]>('/v1/chat/index/search', {
+          roomKey: params.roomKey.toLowerCase().trim(),
+          query: params.query || '',
+          filter: params.filter || 'all',
+          queryEmbedding:
+            params.queryEmbedding && params.queryEmbedding.length > 0 ? params.queryEmbedding : undefined,
+          limit: params.limit ?? 30,
+          beforeClock: params.beforeClock ?? null,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isMissingChatDagSchemaError(msg)) {
+          warnMissingSchemaOnce();
+          return [];
+        }
+        throw new Error(`search_chat_index failed: ${msg}`);
       }
-      throw new Error(`search_chat_index failed: ${error.message}`);
+    } else {
+      if (params.queryEmbedding && params.queryEmbedding.length > 0) {
+        assertSupabaseVectorDims(params.queryEmbedding);
+      }
+      const res = await sb.rpc('search_chat_index', {
+        p_room_key: params.roomKey.toLowerCase().trim(),
+        p_query: params.query || '',
+        p_filter: params.filter || 'all',
+        p_query_embedding:
+          params.queryEmbedding && params.queryEmbedding.length > 0
+            ? formatPgVectorLiteral(params.queryEmbedding)
+            : null,
+        p_limit: params.limit ?? 30,
+        p_before_clock: params.beforeClock ?? null,
+      });
+
+      if (res.error) {
+        if (isMissingChatDagSchemaError(res.error.message)) {
+          warnMissingSchemaOnce();
+          return [];
+        }
+        throw new Error(`search_chat_index failed: ${res.error.message}`);
+      }
+      data = res.data as Record<string, any>[] | null;
     }
 
     return (data || []).map((row: Record<string, any>): ChatSearchHit => {
@@ -464,6 +558,19 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
       charts: 0,
     };
     if (!cleanRoom) return empty;
+
+    if (useCloudflareSearchIndex()) {
+      try {
+        const counts = await getCfMemoryClient().post<ChatSearchCategoryCounts>('/v1/chat/index/counts', {
+          roomKey: cleanRoom,
+        });
+        return { ...empty, ...counts };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isMissingChatDagSchemaError(msg)) return empty;
+        throw new Error(`getCategoryCounts failed: ${msg}`);
+      }
+    }
 
     const [allRes, txRes, transferRes, swapRes, launchRes, chartRes] = await Promise.all([
       sb
@@ -632,10 +739,17 @@ export class SupabaseChatDagStore implements ChatDagStorePort {
         .from('chat_dag_nodes')
         .select('node_id', { count: 'exact', head: true })
         .eq('room_key', cleanRoom),
-      sb
-        .from('chat_search_index')
-        .select('node_id', { count: 'exact', head: true })
-        .eq('room_key', cleanRoom),
+      useCloudflareSearchIndex()
+        ? getCfMemoryClient()
+            .post<{ indexedCount: number }>('/v1/chat/index/indexed-count', { roomKey: cleanRoom })
+            .then(
+              (r) => ({ count: Number(r.indexedCount || 0), error: null }),
+              () => ({ count: 0, error: null })
+            )
+        : sb
+            .from('chat_search_index')
+            .select('node_id', { count: 'exact', head: true })
+            .eq('room_key', cleanRoom),
     ]);
 
     if (nodesRes.error && isMissingChatDagSchemaError(nodesRes.error.message)) {

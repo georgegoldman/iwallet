@@ -1,0 +1,22 @@
+{
+  "name": "iwallet-memory-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker (D1 + Vectorize) serving iWallet agent memory and chat search.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --import tsx --test test/*.test.ts",
+    "schema:local": "wrangler d1 execute iwallet-memory --local --file=./schema.sql",
+    "deploy": "wrangler deploy",
+    "explain": "node scripts/check-explain.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251101.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.7.3",
+    "wrangler": "^4.0.0"
+  }
+}

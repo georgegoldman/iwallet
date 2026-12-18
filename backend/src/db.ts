@@ -1345,19 +1345,12 @@ export async function unlinkDeletedIWalletAgentInDb(params: {
       await sb.from('user_policies').delete().ilike('policy_object_id', likeEscape(idClean)),
       'unlinkDeletedIWalletAgentInDb user_policies by policy'
     );
-    // Strictly purge all SQL facts & pgvector semantic memories glued to this deleted Agent vault
-    await Promise.all([
-      sb
-        .from('agent_user_facts')
-        .delete()
-        .eq('agent_identity_id', idClean)
-        .then(() => {}, () => {}),
-      sb
-        .from('agent_semantic_memories')
-        .delete()
-        .eq('agent_identity_id', idClean)
-        .then(() => {}, () => {}),
-    ]);
+    // Strictly purge all SQL facts & semantic vector memories glued to this deleted Agent vault
+    // (routes to Supabase or the Cloudflare memory-worker per MEMORY_STORE_BACKEND).
+    // (dynamic import: memory.scope.ts already imports this module, so a static import would be circular)
+    await import('./memory/memory.store.js')
+      .then((m) => m.purgeAgentMemoriesInDb({ agentIdentityId: idClean }))
+      .then(() => {}, () => {});
   }
   if (params.userAddress && params.userAddress.trim()) {
     const addr = params.userAddress.trim().toLowerCase();

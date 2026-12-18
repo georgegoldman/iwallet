@@ -1,5 +1,7 @@
 import { sb, likeEscape, nowIso } from '../supabase.js';
+import { getCfMemoryClient, memoryStoreBackend } from './cf-memory.client.js';
 import {
+  SUPABASE_EMBEDDING_DIMENSIONS,
   computeHybridMemoryScore,
   cosineSimilarity,
   formatPgVectorLiteral,
@@ -51,8 +53,33 @@ function warnMissingSchemaOnce(): void {
   if (loggedMissingSchemaWarning) return;
   loggedMissingSchemaWarning = true;
   console.warn(
-    '[MemoryStore] Supabase memory tables not initialized yet. Paste backend/supabase/migrations/20261119_agent_user_memory.sql into Supabase Dashboard -> SQL Editor to enable pgvector + SQL memory.'
+    useCloudflare()
+      ? '[MemoryStore] Cloudflare memory-worker D1 schema not initialized yet. Run `wrangler d1 execute iwallet-memory --remote --file=memory-worker/schema.sql`.'
+      : '[MemoryStore] Supabase memory tables not initialized yet. Paste backend/supabase/migrations/20261119_agent_user_memory.sql into Supabase Dashboard -> SQL Editor to enable pgvector + SQL memory.'
   );
+}
+
+/** `MEMORY_STORE_BACKEND=cloudflare|supabase` (defaults to cloudflare when CF_MEMORY_WORKER_URL is set). */
+function useCloudflare(): boolean {
+  return memoryStoreBackend() === 'cloudflare';
+}
+
+function cfScope(scope: AgentMemoryScope, agentId: string, userKey: string) {
+  return {
+    agentIdentityId: agentId,
+    userKey,
+    userAddress: scope.userAddress || null,
+    userGmail: scope.userGmail || null,
+  };
+}
+
+/** Rolling back to Supabase (vector(1536) columns) requires full-size vectors. */
+function assertSupabaseVectorDims(vec: readonly number[]): void {
+  if (vec.length !== SUPABASE_EMBEDDING_DIMENSIONS) {
+    throw new Error(
+      `MEMORY_STORE_BACKEND=supabase requires ${SUPABASE_EMBEDDING_DIMENSIONS}-dim embeddings (got ${vec.length}); set EMBEDDING_DIMENSIONS=${SUPABASE_EMBEDDING_DIMENSIONS} when rolling back.`
+    );
+  }
 }
 
 function mapFactRow(row: Record<string, any>): AgentUserFact {
@@ -109,6 +136,28 @@ export async function checkMemorySchemaReady(): Promise<{
   pgvectorRpcReady: boolean;
   missingReason?: string;
 }> {
+  if (useCloudflare()) {
+    try {
+      const res = await getCfMemoryClient().post<{
+        schemaReady: boolean;
+        vectorizeReady: boolean;
+        reason?: string;
+      }>('/v1/memories/schema-ready');
+      if (!res.schemaReady) warnMissingSchemaOnce();
+      return {
+        schemaReady: Boolean(res.schemaReady),
+        pgvectorRpcReady: Boolean(res.vectorizeReady),
+        ...(res.reason ? { missingReason: res.reason } : {}),
+      };
+    } catch (err) {
+      return {
+        schemaReady: false,
+        pgvectorRpcReady: false,
+        missingReason: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   const [fCheck, sCheck] = await Promise.all([
     sb.from('agent_user_facts').select('id').limit(1),
     sb.from('agent_semantic_memories').select('id').limit(1),
@@ -177,17 +226,41 @@ export async function upsertAgentFactInDb(
     updated_at: nowIso(),
   };
 
-  const { data, error } = await sb
-    .from('agent_user_facts')
-    .upsert(payload, { onConflict: 'agent_identity_id,user_key,fact_key' })
-    .select('*')
-    .single();
+  let row: Record<string, any>;
+  if (useCloudflare()) {
+    try {
+      row = await getCfMemoryClient().post<Record<string, any>>('/v1/facts/upsert', {
+        scope: cfScope(scope, agentId, userKey),
+        fact: {
+          category,
+          factKey,
+          factValue,
+          confidence,
+          importance,
+          pinned: payload.pinned,
+          source: payload.source,
+          metadata: payload.metadata_json,
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) warnMissingSchemaOnce();
+      throw new Error(`upsertAgentFactInDb: ${msg}`);
+    }
+  } else {
+    const { data, error } = await sb
+      .from('agent_user_facts')
+      .upsert(payload, { onConflict: 'agent_identity_id,user_key,fact_key' })
+      .select('*')
+      .single();
 
-  if (error) {
-    if (isMissingMemorySchemaError(error.message)) warnMissingSchemaOnce();
-    throw new Error(`upsertAgentFactInDb: ${error.message}`);
+    if (error) {
+      if (isMissingMemorySchemaError(error.message)) warnMissingSchemaOnce();
+      throw new Error(`upsertAgentFactInDb: ${error.message}`);
+    }
+    row = data as Record<string, any>;
   }
-  const mapped = mapFactRow(data as Record<string, any>);
+  const mapped = mapFactRow(row);
   invalidateFactsCacheForScope(agentId, userKey);
   console.log(
     `💾 [Memory SQL Fact] scope=${scope.agentLabel || agentId.slice(0, 10)}(${agentId.slice(0, 10)} => ${userKey.slice(0, 12)}) | ${mapped.factKey} = ${mapped.factValue} (${mapped.source})`
@@ -231,33 +304,53 @@ export async function listAgentFactsFromDb(
     }
   }
 
-  let q = sb
-    .from('agent_user_facts')
-    .select('*')
-    .eq('agent_identity_id', agentId)
-    .eq('user_key', userKey);
-
-  if (opts.category) {
-    q = q.eq('category', normalizeFactCategory(opts.category));
-  }
-  if (opts.pinnedOnly) {
-    q = q.eq('pinned', true);
-  }
-
   const fetchLimit = isUnfiltered && isFactsCacheEnabled() ? Math.max(limit, 40) : limit;
-  const { data, error } = await q
-    .order('importance', { ascending: false })
-    .order('updated_at', { ascending: false })
-    .limit(fetchLimit);
-
-  if (error) {
-    if (isMissingMemorySchemaError(error.message)) {
-      warnMissingSchemaOnce();
-      return [];
+  let rawRows: Record<string, any>[];
+  if (useCloudflare()) {
+    try {
+      rawRows = await getCfMemoryClient().post<Record<string, any>[]>('/v1/facts/list', {
+        scope: cfScope(scope, agentId, userKey),
+        category: opts.category ? normalizeFactCategory(opts.category) : undefined,
+        pinnedOnly: opts.pinnedOnly === true,
+        limit: fetchLimit,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) {
+        warnMissingSchemaOnce();
+        return [];
+      }
+      throw new Error(`listAgentFactsFromDb: ${msg}`);
     }
-    throw new Error(`listAgentFactsFromDb: ${error.message}`);
+  } else {
+    let q = sb
+      .from('agent_user_facts')
+      .select('*')
+      .eq('agent_identity_id', agentId)
+      .eq('user_key', userKey);
+
+    if (opts.category) {
+      q = q.eq('category', normalizeFactCategory(opts.category));
+    }
+    if (opts.pinnedOnly) {
+      q = q.eq('pinned', true);
+    }
+
+    const { data, error } = await q
+      .order('importance', { ascending: false })
+      .order('updated_at', { ascending: false })
+      .limit(fetchLimit);
+
+    if (error) {
+      if (isMissingMemorySchemaError(error.message)) {
+        warnMissingSchemaOnce();
+        return [];
+      }
+      throw new Error(`listAgentFactsFromDb: ${error.message}`);
+    }
+    rawRows = (data as Record<string, any>[]) || [];
   }
-  const rows = ((data as Record<string, any>[]) || []).map(mapFactRow);
+  const rows = rawRows.map(mapFactRow);
   if (isUnfiltered && isFactsCacheEnabled()) {
     if (factsCacheByScope.size > 128) factsCacheByScope.clear();
     factsCacheByScope.set(cacheKey, {
@@ -301,6 +394,24 @@ export async function searchAgentFactsKeywordFromDb(
     }
   }
 
+  if (useCloudflare()) {
+    try {
+      const rows = await getCfMemoryClient().post<Record<string, any>[]>('/v1/facts/search', {
+        scope: cfScope(scope, agentId, userKey),
+        terms,
+        limit: Math.min(50, Math.max(1, limit)),
+      });
+      return rows.map(mapFactRow);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) {
+        warnMissingSchemaOnce();
+        return [];
+      }
+      throw new Error(`searchAgentFactsKeywordFromDb: ${msg}`);
+    }
+  }
+
   const orClauses: string[] = [];
   for (const term of terms) {
     const esc = likeEscape(term).replace(/["\\]/g, (c) => `\\${c}`);
@@ -334,6 +445,23 @@ export async function deleteAgentFactFromDb(
   target: { id?: number; factKey?: string }
 ): Promise<number> {
   const { agentId, userKey } = assertValidScope(scope);
+  if (useCloudflare()) {
+    const hasId = target.id !== undefined && Number.isFinite(target.id);
+    const hasKey = Boolean(target.factKey && target.factKey.trim());
+    if (!hasId && !hasKey) return 0;
+    try {
+      const res = await getCfMemoryClient().post<{ deleted: number }>('/v1/facts/delete', {
+        scope: cfScope(scope, agentId, userKey),
+        ...(hasId ? { id: Number(target.id) } : { factKey: target.factKey!.trim().toLowerCase() }),
+      });
+      invalidateFactsCacheForScope(agentId, userKey);
+      return Number(res.deleted || 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) return 0;
+      throw new Error(`deleteAgentFactFromDb: ${msg}`);
+    }
+  }
   let q = sb
     .from('agent_user_facts')
     .delete()
@@ -382,36 +510,61 @@ export async function insertSemanticMemoryInDb(
   const contentHash = computeSemanticContentHash(content);
   const normVec = normalizeVector(embedding);
 
-  const payload = {
-    agent_identity_id: agentId,
-    user_key: userKey,
-    user_address: scope.userAddress || null,
-    user_gmail: scope.userGmail || null,
-    memory_type: memoryType,
-    content,
-    summary,
-    tags,
-    importance,
-    embedding: formatPgVectorLiteral(normVec),
-    content_hash: contentHash,
-    metadata_json: input.metadata || {},
-  };
+  let semRow: Record<string, any>;
+  if (useCloudflare()) {
+    try {
+      semRow = await getCfMemoryClient().post<Record<string, any>>('/v1/semantic/insert', {
+        scope: cfScope(scope, agentId, userKey),
+        memory: {
+          memoryType,
+          content,
+          summary,
+          tags,
+          importance,
+          contentHash,
+          metadata: input.metadata || {},
+        },
+        embedding: normVec,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) warnMissingSchemaOnce();
+      throw new Error(`insertSemanticMemoryInDb: ${msg}`);
+    }
+  } else {
+    assertSupabaseVectorDims(normVec);
+    const payload = {
+      agent_identity_id: agentId,
+      user_key: userKey,
+      user_address: scope.userAddress || null,
+      user_gmail: scope.userGmail || null,
+      memory_type: memoryType,
+      content,
+      summary,
+      tags,
+      importance,
+      embedding: formatPgVectorLiteral(normVec),
+      content_hash: contentHash,
+      metadata_json: input.metadata || {},
+    };
 
-  const { data, error } = await sb
-    .from('agent_semantic_memories')
-    .upsert(payload, { onConflict: 'agent_identity_id,user_key,content_hash' })
-    .select(
-      'id, agent_identity_id, user_key, memory_type, content, summary, tags, importance, access_count, created_at'
-    )
-    .single();
+    const { data, error } = await sb
+      .from('agent_semantic_memories')
+      .upsert(payload, { onConflict: 'agent_identity_id,user_key,content_hash' })
+      .select(
+        'id, agent_identity_id, user_key, memory_type, content, summary, tags, importance, access_count, created_at'
+      )
+      .single();
 
-  if (error) {
-    if (isMissingMemorySchemaError(error.message)) warnMissingSchemaOnce();
-    throw new Error(`insertSemanticMemoryInDb: ${error.message}`);
+    if (error) {
+      if (isMissingMemorySchemaError(error.message)) warnMissingSchemaOnce();
+      throw new Error(`insertSemanticMemoryInDb: ${error.message}`);
+    }
+    semRow = data as Record<string, any>;
   }
-  const mapped = mapSemanticRow(data as Record<string, any>, scope);
+  const mapped = mapSemanticRow(semRow, scope);
   console.log(
-    `🧬 [Memory pgvector] scope=${scope.agentLabel || agentId.slice(0, 10)}(${agentId.slice(0, 10)} => ${userKey.slice(0, 12)}) | [${mapped.memoryType}] ${mapped.summary || mapped.content.slice(0, 90)}`
+    `🧬 [Memory ${useCloudflare() ? 'Vectorize' : 'pgvector'}] scope=${scope.agentLabel || agentId.slice(0, 10)}(${agentId.slice(0, 10)} => ${userKey.slice(0, 12)}) | [${mapped.memoryType}] ${mapped.summary || mapped.content.slice(0, 90)}`
   );
   return mapped;
 }
@@ -429,6 +582,34 @@ export async function searchSemanticMemoriesInDb(
   const topK = Math.min(20, Math.max(1, opts.topK ?? 6));
   const threshold = opts.threshold ?? 0.25;
   const normQuery = normalizeVector(queryEmbedding);
+
+  if (useCloudflare()) {
+    // Vectorize cosine top-50 -> exact hybrid re-rank (same blend as the SQL RPC) -> D1 hydration.
+    try {
+      const rows = await getCfMemoryClient().post<Record<string, any>[]>('/v1/semantic/search', {
+        scope: cfScope(scope, agentId, userKey),
+        queryEmbedding: normQuery,
+        topK,
+        threshold,
+        memoryType: opts.memoryType || null,
+      });
+      return rows.map((r) =>
+        mapSemanticRow(r, scope, {
+          similarity: Number(r.similarity ?? 0),
+          hybridScore: Number(r.hybrid_score ?? r.similarity ?? 0),
+        })
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) {
+        warnMissingSchemaOnce();
+        return [];
+      }
+      throw new Error(`searchSemanticMemoriesInDb: ${msg}`);
+    }
+  }
+
+  assertSupabaseVectorDims(normQuery);
   const vecLiteral = formatPgVectorLiteral(normQuery);
 
   // Fast Path: Postgres pgvector HNSW RPC (`match_agent_semantic_memories`)
@@ -527,6 +708,22 @@ export async function listSemanticMemoriesFromDb(
   limit = 25
 ): Promise<AgentSemanticMemory[]> {
   const { agentId, userKey } = assertValidScope(scope);
+  if (useCloudflare()) {
+    try {
+      const rows = await getCfMemoryClient().post<Record<string, any>[]>('/v1/semantic/list', {
+        scope: cfScope(scope, agentId, userKey),
+        limit: Math.min(100, Math.max(1, limit)),
+      });
+      return rows.map((r) => mapSemanticRow(r, scope));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) {
+        warnMissingSchemaOnce();
+        return [];
+      }
+      throw new Error(`listSemanticMemoriesFromDb: ${msg}`);
+    }
+  }
   const { data, error } = await sb
     .from('agent_semantic_memories')
     .select(
@@ -553,6 +750,19 @@ export async function deleteSemanticMemoryFromDb(
 ): Promise<number> {
   const { agentId, userKey } = assertValidScope(scope);
   if (!Number.isFinite(id)) return 0;
+  if (useCloudflare()) {
+    try {
+      const res = await getCfMemoryClient().post<{ deleted: number }>('/v1/semantic/delete', {
+        scope: cfScope(scope, agentId, userKey),
+        id: Number(id),
+      });
+      return Number(res.deleted || 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) return 0;
+      throw new Error(`deleteSemanticMemoryFromDb: ${msg}`);
+    }
+  }
   const { data, error } = await sb
     .from('agent_semantic_memories')
     .delete()
@@ -583,6 +793,24 @@ export async function purgeAgentMemoriesInDb(params: {
   const agentId = (params.agentIdentityId || '').trim().toLowerCase();
   if (!agentId) return { deletedFacts: 0, deletedSemantic: 0 };
   const cleanUserKey = params.userKey ? params.userKey.trim().toLowerCase() : '';
+
+  if (useCloudflare()) {
+    try {
+      const res = await getCfMemoryClient().post<{ deletedFacts: number; deletedSemantic: number }>(
+        '/v1/memories/purge',
+        { agentIdentityId: agentId, ...(cleanUserKey ? { userKey: cleanUserKey } : {}) }
+      );
+      invalidateFactsCacheForScope(agentId, cleanUserKey || undefined);
+      return {
+        deletedFacts: Number(res.deletedFacts || 0),
+        deletedSemantic: Number(res.deletedSemantic || 0),
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isMissingMemorySchemaError(msg)) return { deletedFacts: 0, deletedSemantic: 0 };
+      throw new Error(`purgeAgentMemoriesInDb: ${msg}`);
+    }
+  }
 
   let fq = sb.from('agent_user_facts').delete().eq('agent_identity_id', agentId);
   let sq = sb.from('agent_semantic_memories').delete().eq('agent_identity_id', agentId);
@@ -625,6 +853,22 @@ export async function bindUnassignedMemoriesToOnboardedAgent(params: {
     `unassigned:${ownerAddr}`,
     ...(mail ? [`unassigned:gmail:${mail}`] : []),
   ];
+
+  if (useCloudflare()) {
+    for (const oldAgent of candidateOldAgents) invalidateFactsCacheForScope(oldAgent);
+    invalidateFactsCacheForScope(agentId, ownerAddr);
+    await getCfMemoryClient()
+      .post('/v1/memories/bind-unassigned', {
+        newAgentIdentityId: agentId,
+        passkeyAddress: ownerAddr,
+        ...(mail ? { gmail: mail } : {}),
+      })
+      .then(
+        () => {},
+        () => {}
+      );
+    return;
+  }
 
   for (const oldAgent of candidateOldAgents) {
     invalidateFactsCacheForScope(oldAgent);
