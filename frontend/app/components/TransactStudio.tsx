@@ -14396,8 +14396,8 @@ export default function TransactStudio({
             </button>
           )}
 
-          {/* Telegram Chat Header More (⋮) Popover */}
-          {authSession && !isSettingsView && (
+          {/* Telegram Chat Header More (⋮) Popover (Conversation Actions Only) */}
+          {authSession && !isSettingsView && !showKimiHero && (
             <div ref={chatHeaderMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
               <button
                 type="button"
@@ -14409,6 +14409,7 @@ export default function TransactStudio({
                   height: 38,
                   borderRadius: '50%',
                   border: 'none',
+                  outline: 'none',
                   background: chatHeaderMenuOpen ? studioTheme.sidebarHoverBg : 'transparent',
                   color: studioTheme.textSecondary,
                   display: 'inline-flex',
@@ -14432,7 +14433,7 @@ export default function TransactStudio({
                     position: 'absolute',
                     top: 44,
                     right: 0,
-                    width: 210,
+                    width: 190,
                     background: studioTheme.tgMenuBg,
                     backdropFilter: 'blur(32px) saturate(190%)',
                     WebkitBackdropFilter: 'blur(32px) saturate(190%)',
@@ -14446,61 +14447,13 @@ export default function TransactStudio({
                     gap: 2,
                   }}
                 >
-                  {!showKimiHero && (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setChatHeaderMenuOpen(false);
-                          setHeaderRenameDraft(activeConversationMeta.title);
-                          setHeaderRenamingTitle(true);
-                        }}
-                        style={{
-                          width: '100%',
-                          padding: '9px 12px',
-                          borderRadius: 9,
-                          border: 'none',
-                          background: 'transparent',
-                          color: studioTheme.textPrimary,
-                          fontSize: 13.5,
-                          fontWeight: 520,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Rename Chat
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setChatHeaderMenuOpen(false);
-                          handleTogglePinConversation(activeConversationId);
-                        }}
-                        style={{
-                          width: '100%',
-                          padding: '9px 12px',
-                          borderRadius: 9,
-                          border: 'none',
-                          background: 'transparent',
-                          color: studioTheme.textPrimary,
-                          fontSize: 13.5,
-                          fontWeight: 520,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {activeConversationMeta.pinned ? 'Unpin Chat' : 'Pin Chat'}
-                      </button>
-                    </>
-                  )}
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setChatHeaderMenuOpen(false);
-                      setPortfolioModalOpen(true);
+                      setHeaderRenameDraft(activeConversationMeta.title);
+                      setHeaderRenamingTitle(true);
                     }}
                     style={{
                       width: '100%',
@@ -14515,15 +14468,14 @@ export default function TransactStudio({
                       cursor: 'pointer',
                     }}
                   >
-                    Portfolio &amp; Balances
+                    Rename Chat
                   </button>
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setChatHeaderMenuOpen(false);
-                      setSidebarPanelMode('settings');
-                      setSidebarOpen(true);
+                      handleTogglePinConversation(activeConversationId);
                     }}
                     style={{
                       width: '100%',
@@ -14538,35 +14490,31 @@ export default function TransactStudio({
                       cursor: 'pointer',
                     }}
                   >
-                    Settings
+                    {activeConversationMeta.pinned ? 'Unpin Chat' : 'Pin Chat'}
                   </button>
-                  {!showKimiHero && (
-                    <>
-                      <div style={{ height: 1, background: studioTheme.tgHeaderBorder, margin: '3px 8px' }} />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setChatHeaderMenuOpen(false);
-                          handleDeleteConversation(activeConversationId);
-                        }}
-                        style={{
-                          width: '100%',
-                          padding: '9px 12px',
-                          borderRadius: 9,
-                          border: 'none',
-                          background: 'transparent',
-                          color: '#e11d48',
-                          fontSize: 13.5,
-                          fontWeight: 540,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Delete Chat
-                      </button>
-                    </>
-                  )}
+                  <div style={{ height: 1, background: studioTheme.tgHeaderBorder, margin: '3px 8px' }} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setChatHeaderMenuOpen(false);
+                      handleDeleteConversation(activeConversationId);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: 9,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#e11d48',
+                      fontSize: 13.5,
+                      fontWeight: 540,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Delete Chat
+                  </button>
                 </div>
               )}
             </div>
