@@ -18,11 +18,18 @@ const DynamicSettingsStudio = dynamic(() => import('./TransactStudio'), {
 
 export default function TransactStudioClientLoader({
   initialView = 'hub',
+  initialConversationId = null,
 }: {
   initialView?: StudioInitialView;
+  initialConversationId?: string | null;
 }) {
   if (initialView === 'settings') {
     return <DynamicSettingsStudio initialView="settings" />;
   }
-  return <DynamicTransactStudio initialView={initialView} />;
+  return (
+    <DynamicTransactStudio
+      initialView={initialView}
+      initialConversationId={initialConversationId}
+    />
+  );
 }

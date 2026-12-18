@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import {
   MAIN_CONVERSATION_ID,
   DEFAULT_CONVERSATION_TITLE,
+  conversationPath,
   createConversationMeta,
   deriveInstantConversationTitle,
   groupConversationsByRecency,
   isEmptyDraftConversation,
   loadConversationState,
   mergeConversationStates,
+  parseConversationPath,
   pruneAbandonedEmptyDrafts,
+  resolveRouteConversation,
   resolveThreadRoomKey,
   saveConversationState,
   type ChatConversationStoreState,
@@ -258,4 +261,68 @@ test('abandoned empty New Chat drafts vanish cleanly when switching away or pers
     ['conv_real']
   );
   assert.equal(reloaded?.activeConversationId, 'conv_real');
+});
+
+test('conversationPath / parseConversationPath round-trip', () => {
+  assert.equal(conversationPath('conv_abc_123'), '/chat/conv_abc_123');
+  assert.equal(parseConversationPath('/chat/conv_abc_123'), 'conv_abc_123');
+  assert.equal(parseConversationPath('/chat/conv_abc_123/'), 'conv_abc_123');
+  assert.equal(parseConversationPath('/chat/main'), 'main');
+  assert.equal(parseConversationPath('/chat'), null);
+  assert.equal(parseConversationPath('/'), null);
+  assert.equal(parseConversationPath('/settings'), null);
+  assert.equal(parseConversationPath('/chat/%%%'), null);
+});
+
+function storeOf(
+  convs: ReturnType<typeof createConversationMeta>[],
+  extra?: Partial<ChatConversationStoreState>
+): ChatConversationStoreState {
+  return { conversations: convs, activeConversationId: convs[0]!.id, deletedIds: [], ...extra };
+}
+
+test('resolveRouteConversation opens a known conversation from its route id', () => {
+  const a = createConversationMeta({ id: 'conv_a', title: 'Alpha', messageCount: 2 });
+  const b = createConversationMeta({ id: 'conv_b', title: 'Beta', messageCount: 1 });
+  const res = resolveRouteConversation(storeOf([a, b]), { routeConversationId: 'conv_b', startNewChat: false });
+  assert.equal(res.activeConversationId, 'conv_b');
+  assert.equal(res.conversations.length, 2);
+  assert.equal(res.redirectHome, false);
+});
+
+test('resolveRouteConversation starts a fresh chat on the home route', () => {
+  const a = createConversationMeta({ id: 'conv_a', title: 'Alpha', messageCount: 2 });
+  const res = resolveRouteConversation(storeOf([a]), { startNewChat: true });
+  assert.notEqual(res.activeConversationId, 'conv_a');
+  assert.equal(res.conversations.length, 2);
+  assert.equal(isEmptyDraftConversation(res.conversations[0]), true);
+});
+
+test('resolveRouteConversation reuses an existing blank draft instead of duplicating', () => {
+  const a = createConversationMeta({ id: 'conv_a', title: 'Alpha', messageCount: 2 });
+  const blank = createConversationMeta({ id: 'conv_blank' });
+  const res = resolveRouteConversation(storeOf([a, blank]), { startNewChat: true });
+  assert.equal(res.activeConversationId, 'conv_blank');
+  assert.equal(res.conversations.length, 2);
+});
+
+test('resolveRouteConversation creates a placeholder for unknown ids and a new chat for deleted ids', () => {
+  const a = createConversationMeta({ id: 'conv_a', title: 'Alpha', messageCount: 2 });
+  const unknown = resolveRouteConversation(storeOf([a]), { routeConversationId: 'conv_zzz', startNewChat: false });
+  assert.equal(unknown.activeConversationId, 'conv_zzz');
+  assert.equal(unknown.redirectHome, false);
+  const deleted = resolveRouteConversation(storeOf([a], { deletedIds: ['conv_gone'] }), {
+    routeConversationId: 'conv_gone',
+    startNewChat: false,
+  });
+  assert.notEqual(deleted.activeConversationId, 'conv_gone');
+  assert.equal(deleted.redirectHome, true);
+});
+
+test('resolveRouteConversation keeps the stored active conversation for non-chat views', () => {
+  const a = createConversationMeta({ id: 'conv_a', title: 'Alpha', messageCount: 2 });
+  const b = createConversationMeta({ id: 'conv_b', title: 'Beta', messageCount: 1 });
+  const res = resolveRouteConversation(storeOf([a, b], { activeConversationId: 'conv_b' }), { startNewChat: false });
+  assert.equal(res.activeConversationId, 'conv_b');
+  assert.equal(res.conversations.length, 2);
 });

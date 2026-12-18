@@ -82,15 +82,19 @@ import {
   DEFAULT_CONVERSATION_TITLE,
   MAIN_CONVERSATION_ID,
   buildMessagePreview,
+  conversationPath,
   createConversationMeta,
   deriveInstantConversationTitle,
   isEmptyDraftConversation,
   loadConversationState,
   loadThreadComposerDraft,
   mergeConversationStates,
+  parseConversationPath,
   pruneAbandonedEmptyDrafts,
   requestAiConversationTitle,
+  resolveRouteConversation,
   resolveThreadRoomKey,
+  sanitizeConversationId,
   sanitizeConversationTitle,
   saveConversationState,
   saveThreadComposerDraft,
@@ -2309,12 +2313,36 @@ type SettingsTabId =
   | 'memory'
   | 'security';
 
+type StudioUrlMode = 'push' | 'replace' | 'none';
+
+/** Updates the address bar without remounting the studio (each chat room has its own `/chat/<id>` link). */
+function writeStudioUrl(path: string, mode: StudioUrlMode = 'push') {
+  if (typeof window === 'undefined' || mode === 'none') return;
+  const currentFull = `${window.location.pathname}${window.location.search}`;
+  if (currentFull === path && !window.location.hash) return;
+  try {
+    if (mode === 'push') window.history.pushState({}, '', path);
+    else window.history.replaceState({}, '', path);
+  } catch {
+    // ignore (sandboxed iframe / unsupported)
+  }
+}
+
 export default function TransactStudio({
   initialView = 'hub',
+  initialConversationId = null,
 }: {
   initialView?: 'hub' | 'voice' | 'chat' | 'settings';
+  /** Conversation id taken from the `/chat/[conversationId]` route; null for `/` (new chat room). */
+  initialConversationId?: string | null;
 }) {
   const router = useRouter();
+  const routeEntryRef = useRef({ view: initialView, conversationId: initialConversationId });
+  const [routeHydrated, setRouteHydrated] = useState(false);
+  const routeNavRef = useRef<{
+    openConversation: (id: string) => void;
+    openNewChat: () => void;
+  }>({ openConversation: () => {}, openNewChat: () => {} });
   const resetIsolationBoundary = useResetIsolationBoundary();
   const sessionStoreUserId = useSessionStore((s) => s.userId);
   const sessionStoreSessionId = useSessionStore((s) => s.sessionId);
@@ -2630,6 +2658,15 @@ export default function TransactStudio({
     setStudioView(initialView);
   }, [initialView]);
 
+  // `/chat/<id>` once the open room has content; `/` while it is still a blank new chat.
+  const currentConversationPath = (): string => {
+    const id = activeConversationIdRef.current;
+    const meta = conversationsRef.current.find((c) => c.id === id);
+    const isBlank =
+      messagesRef.current.length === 0 && (!meta || isEmptyDraftConversation(meta));
+    return isBlank ? '/' : conversationPath(id);
+  };
+
   const navigateView = (target: 'hub' | 'voice' | 'chat' | 'settings', tabOverride?: SettingsTabId) => {
     const resolvedTab = tabOverride || settingsTab;
     if (tabOverride) {
@@ -2637,13 +2674,13 @@ export default function TransactStudio({
     }
     setStudioView(target);
     const route =
-      target === 'hub'
-        ? '/'
+      target === 'hub' || target === 'chat'
+        ? currentConversationPath()
         : target === 'voice'
           ? '/voice'
           : target === 'settings'
             ? `/settings?tab=${encodeURIComponent(resolvedTab)}`
-            : '/chat';
+            : '/';
     if (typeof window !== 'undefined') {
       const currentFull = `${window.location.pathname}${window.location.search}`;
       if (currentFull !== route) {
@@ -2666,7 +2703,11 @@ export default function TransactStudio({
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       const path = window.location.pathname.replace(/\/+$/, '') || '/';
-      if (path === '/settings') {
+      const routeConversationId = parseConversationPath(path);
+      if (routeConversationId) {
+        setStudioView('chat');
+        routeNavRef.current.openConversation(routeConversationId);
+      } else if (path === '/settings') {
         const params = new URLSearchParams(window.location.search);
         const tab = params.get('tab');
         if (tab && isValidSettingsTab(tab)) {
@@ -2675,10 +2716,12 @@ export default function TransactStudio({
         setStudioView('settings');
       } else if (path === '/chat') {
         setStudioView('chat');
+        routeNavRef.current.openNewChat();
       } else if (path === '/voice') {
         setStudioView('voice');
       } else if (path === '/') {
         setStudioView('hub');
+        routeNavRef.current.openNewChat();
       }
     };
     window.addEventListener('popstate', handlePopState);
@@ -4640,10 +4683,22 @@ export default function TransactStudio({
     hydratedConversationsUserKeyRef.current = workspaceUserKey;
 
     const stored = loadConversationState(workspaceUserKey);
+    // The URL decides which chat room opens: `/chat/<id>` -> that room, `/` -> a new chat room.
+    const routeEntry = routeEntryRef.current;
+    const entryStartsNewChat = routeEntry.view === 'hub' || routeEntry.view === 'chat';
+    const applyRouteUrlFix = (redirectHome: boolean) => {
+      if (redirectHome) writeStudioUrl('/', 'replace');
+      else if (!routeEntry.conversationId && routeEntry.view === 'chat') writeStudioUrl('/', 'replace');
+    };
     if (stored && stored.conversations.length > 0) {
-      setConversations(stored.conversations);
+      const routed = resolveRouteConversation(stored, {
+        routeConversationId: routeEntry.conversationId,
+        startNewChat: entryStartsNewChat && !routeEntry.conversationId,
+      });
+      applyRouteUrlFix(routed.redirectHome);
+      setConversations(routed.conversations);
       setDeletedConversationIds(stored.deletedIds);
-      const nextActive = stored.activeConversationId || stored.conversations[0]!.id;
+      const nextActive = routed.activeConversationId;
       const changedThread = nextActive !== activeConversationIdRef.current;
       if (changedThread) {
         conversationSwitchEpochRef.current += 1;
@@ -4705,18 +4760,45 @@ export default function TransactStudio({
         title: DEFAULT_CONVERSATION_TITLE,
         titleSource: 'default',
       });
-      setConversations([initialMain]);
+      const routed = resolveRouteConversation(
+        { conversations: [initialMain], activeConversationId: MAIN_CONVERSATION_ID, deletedIds: [] },
+        {
+          routeConversationId: routeEntry.conversationId,
+          startNewChat: entryStartsNewChat && !routeEntry.conversationId,
+        }
+      );
+      applyRouteUrlFix(routed.redirectHome);
+      setConversations(routed.conversations);
       setDeletedConversationIds([]);
-      if (activeConversationIdRef.current !== MAIN_CONVERSATION_ID) {
+      const nextActive = routed.activeConversationId;
+      if (activeConversationIdRef.current !== nextActive) {
         conversationSwitchEpochRef.current += 1;
       }
-      activeConversationIdRef.current = MAIN_CONVERSATION_ID;
-      setActiveConversationId(MAIN_CONVERSATION_ID);
-      if (threadMessagesStateRef.current.conversationId !== MAIN_CONVERSATION_ID) {
-        setConversationMessagesAtomic(MAIN_CONVERSATION_ID, []);
+      activeConversationIdRef.current = nextActive;
+      setActiveConversationId(nextActive);
+      if (threadMessagesStateRef.current.conversationId !== nextActive) {
+        setConversationMessagesAtomic(nextActive, []);
       }
     }
+    setRouteHydrated(true);
   }, [authChecked, authSession, workspaceUserKey, setConversationMessagesAtomic]);
+
+  // A blank new chat lives at `/`; as soon as it has content it gets its own `/chat/<id>` link.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !routeHydrated || !authSession) return;
+    if (studioView === 'settings' || studioView === 'voice') return;
+    if (isHydratingThread) return;
+    if (
+      threadMessagesState.conversationId !== activeConversationId ||
+      threadMessagesState.messages.length === 0
+    ) {
+      return;
+    }
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (path === '/' || path === '/chat') {
+      writeStudioUrl(conversationPath(activeConversationId), 'replace');
+    }
+  }, [routeHydrated, authSession, studioView, isHydratingThread, threadMessagesState, activeConversationId]);
 
   // Persist conversation list per user in localStorage on every metadata update
   useEffect(() => {
@@ -4880,7 +4962,10 @@ export default function TransactStudio({
   const syncFromLocalDeviceAndMemWalRef = useRef<((reason?: string) => Promise<void>) | null>(null);
 
   const switchToConversationThread = useCallback(
-    async (targetId: string, opts?: { isBrandNew?: boolean; focusComposer?: boolean }) => {
+    async (
+      targetId: string,
+      opts?: { isBrandNew?: boolean; focusComposer?: boolean; urlMode?: StudioUrlMode }
+    ) => {
       const prevConvId = activeConversationIdRef.current;
       const prevRoomKey = localChatRoomKeyRef.current;
       const prevState = threadMessagesStateRef.current;
@@ -4927,6 +5012,7 @@ export default function TransactStudio({
       activeConversationIdRef.current = targetId;
       setActiveConversationId(targetId);
       setConversationMessagesAtomic(targetId, []);
+      writeStudioUrl(opts?.isBrandNew ? '/' : conversationPath(targetId), opts?.urlMode ?? 'push');
 
       // Clear per-thread transient UI state
       setHeaderRenamingTitle(false);
@@ -5026,41 +5112,80 @@ export default function TransactStudio({
 
   const handleSelectConversation = useCallback(
     (conversationId: string) => {
-      if (conversationId === activeConversationIdRef.current) return;
-      if (isSettingsView) {
-        navigateView('chat');
+      if (conversationId === activeConversationIdRef.current) {
+        if (isSettingsView) navigateView('chat');
+        return;
       }
+      // The thread switch below pushes the new `/chat/<id>` URL itself.
+      if (isSettingsView) setStudioView('chat');
       void switchToConversationThread(conversationId);
     },
     [isSettingsView, switchToConversationThread]
   );
 
-  const handleCreateNewConversation = useCallback(() => {
-    if (isSettingsView) {
-      navigateView('chat');
-    }
-    // If already sitting on an unused blank "New Chat", reuse it cleanly instead of spawning duplicates
-    const current = conversationsRef.current.find((c) => c.id === activeConversationIdRef.current);
-    if (
-      current &&
-      current.titleSource === 'default' &&
-      current.messageCount === 0 &&
-      messagesRef.current.length === 0
-    ) {
-      window.setTimeout(() => {
-        document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
-      }, 40);
-      return;
-    }
+  const startNewChat = useCallback(
+    (opts?: { urlMode?: StudioUrlMode; focusComposer?: boolean }) => {
+      const urlMode = opts?.urlMode ?? 'push';
+      // If already sitting on an unused blank "New Chat", reuse it cleanly instead of spawning duplicates
+      const current = conversationsRef.current.find((c) => c.id === activeConversationIdRef.current);
+      if (
+        current &&
+        current.titleSource === 'default' &&
+        current.messageCount === 0 &&
+        messagesRef.current.length === 0
+      ) {
+        writeStudioUrl('/', urlMode);
+        if (opts?.focusComposer !== false) {
+          window.setTimeout(() => {
+            document.querySelector<HTMLTextAreaElement>('[data-chat-composer-input="true"]')?.focus();
+          }, 40);
+        }
+        return;
+      }
 
-    const fresh = createConversationMeta({
-      title: DEFAULT_CONVERSATION_TITLE,
-      titleSource: 'default',
-      nowMs: Date.now(),
-    });
-    setConversations((prev) => [fresh, ...pruneAbandonedEmptyDrafts(prev)]);
-    void switchToConversationThread(fresh.id, { isBrandNew: true, focusComposer: true });
-  }, [isSettingsView, switchToConversationThread]);
+      const fresh = createConversationMeta({
+        title: DEFAULT_CONVERSATION_TITLE,
+        titleSource: 'default',
+        nowMs: Date.now(),
+      });
+      setConversations((prev) => [fresh, ...pruneAbandonedEmptyDrafts(prev)]);
+      void switchToConversationThread(fresh.id, {
+        isBrandNew: true,
+        focusComposer: opts?.focusComposer !== false,
+        urlMode,
+      });
+    },
+    [switchToConversationThread]
+  );
+
+  const handleCreateNewConversation = useCallback(() => {
+    if (isSettingsView) setStudioView('chat');
+    startNewChat();
+  }, [isSettingsView, startNewChat]);
+
+  const openConversationFromRoute = useCallback(
+    (rawId: string) => {
+      const id = sanitizeConversationId(rawId);
+      if (id === activeConversationIdRef.current) return;
+      if (
+        !conversationsRef.current.some((c) => c.id === id) &&
+        !deletedConversationIdsRef.current.includes(id)
+      ) {
+        setConversations((prev) =>
+          prev.some((c) => c.id === id) ? prev : [createConversationMeta({ id }), ...prev]
+        );
+      }
+      void switchToConversationThread(id, { urlMode: 'none' });
+    },
+    [switchToConversationThread]
+  );
+
+  useEffect(() => {
+    routeNavRef.current = {
+      openConversation: openConversationFromRoute,
+      openNewChat: () => startNewChat({ urlMode: 'none', focusComposer: false }),
+    };
+  }, [openConversationFromRoute, startNewChat]);
 
   const handleRenameConversation = useCallback((conversationId: string, nextTitle: string) => {
     const clean = sanitizeConversationTitle(nextTitle);
@@ -5107,13 +5232,17 @@ export default function TransactStudio({
           nowMs: Date.now(),
         });
         setConversations([replacement]);
-        void switchToConversationThread(replacement.id, { isBrandNew: true, focusComposer: true });
+        void switchToConversationThread(replacement.id, {
+          isBrandNew: true,
+          focusComposer: true,
+          urlMode: 'replace',
+        });
         return;
       }
 
       setConversations(remaining);
       if (activeConversationIdRef.current === conversationId) {
-        void switchToConversationThread(remaining[0]!.id);
+        void switchToConversationThread(remaining[0]!.id, { urlMode: 'replace' });
       }
     },
     [baseLocalChatRoomKey, workspaceUserKey, switchToConversationThread]
@@ -5408,7 +5537,9 @@ export default function TransactStudio({
                   mergedDeletedSet.has(activeConversationIdRef.current) &&
                   mergedConvs.activeConversationId !== activeConversationIdRef.current
                 ) {
-                  void switchToConversationThread(mergedConvs.activeConversationId);
+                  void switchToConversationThread(mergedConvs.activeConversationId, {
+                    urlMode: 'replace',
+                  });
                 }
               }
             }

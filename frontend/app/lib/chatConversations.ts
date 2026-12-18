@@ -308,6 +308,94 @@ export function pruneAbandonedEmptyDrafts(
   return conversations.filter((c) => c.id === keepId || !isEmptyDraftConversation(c));
 }
 
+/** Browser path for a conversation room, e.g. `/chat/conv_abc123_x9y8z7w6`. */
+export function conversationPath(conversationId: string): string {
+  return `/chat/${encodeURIComponent(sanitizeConversationId(conversationId))}`;
+}
+
+/** Extracts the conversation id from `/chat/<id>`; returns null for any other path. */
+export function parseConversationPath(pathname: string): string | null {
+  const clean = String(pathname || '').split(/[?#]/)[0]!.replace(/\/+$/, '');
+  const match = /^\/chat\/([^/]+)$/.exec(clean);
+  if (!match) return null;
+  let decoded = match[1]!;
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // keep raw segment
+  }
+  const id = sanitizeConversationId(decoded);
+  return id === MAIN_CONVERSATION_ID && decoded.trim().toLowerCase() !== MAIN_CONVERSATION_ID
+    ? null
+    : id;
+}
+
+export interface RouteConversationResolution {
+  conversations: ChatConversationMeta[];
+  activeConversationId: string;
+  /** True when the requested URL cannot be honored and the address bar should return to `/`. */
+  redirectHome: boolean;
+}
+
+/**
+ * Decides which conversation a freshly loaded route should open.
+ * - `/chat/<id>` opens that room (a placeholder is created for ids not yet known on this device,
+ *   so cross-device deep links can fill in after sync; deleted ids fall back to a new chat).
+ * - `/` and `/chat` open a new chat room (reusing an existing blank draft).
+ * - Any other view restores the previously active conversation.
+ */
+export function resolveRouteConversation(
+  state: ChatConversationStoreState,
+  opts: { routeConversationId?: string | null; startNewChat: boolean; nowMs?: number }
+): RouteConversationResolution {
+  const conversations = state.conversations;
+  const routeId = opts.routeConversationId ? sanitizeConversationId(opts.routeConversationId) : null;
+
+  const newChat = (): RouteConversationResolution => {
+    const existing = conversations.find((c) => isEmptyDraftConversation(c));
+    if (existing) {
+      return { conversations, activeConversationId: existing.id, redirectHome: true };
+    }
+    const fresh = createConversationMeta({
+      title: DEFAULT_CONVERSATION_TITLE,
+      titleSource: 'default',
+      nowMs: opts.nowMs,
+    });
+    return {
+      conversations: [fresh, ...conversations],
+      activeConversationId: fresh.id,
+      redirectHome: true,
+    };
+  };
+
+  if (routeId) {
+    if (conversations.some((c) => c.id === routeId)) {
+      return { conversations, activeConversationId: routeId, redirectHome: false };
+    }
+    if (state.deletedIds.includes(routeId)) return newChat();
+    const placeholder = createConversationMeta({
+      id: routeId,
+      title: DEFAULT_CONVERSATION_TITLE,
+      titleSource: 'default',
+      nowMs: opts.nowMs,
+    });
+    return {
+      conversations: [placeholder, ...conversations],
+      activeConversationId: routeId,
+      redirectHome: false,
+    };
+  }
+  if (opts.startNewChat) {
+    const res = newChat();
+    return res;
+  }
+  return {
+    conversations,
+    activeConversationId: state.activeConversationId || conversations[0]?.id || MAIN_CONVERSATION_ID,
+    redirectHome: false,
+  };
+}
+
 export function buildMessagePreview(text: string): string {
   return shortenHexInText(String(text || ''))
     .replace(/\s+/g, ' ')
