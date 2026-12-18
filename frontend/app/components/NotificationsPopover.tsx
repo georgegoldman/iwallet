@@ -114,11 +114,11 @@ export default function NotificationsPopover({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const panelBg = theme.isDark ? '#121318' : '#ffffff';
-  const cardBorder = theme.isDark ? 'rgba(255, 255, 255, 0.10)' : '#e6e4dc';
-  const rowDivider = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : '#f0eee8';
-  const rowHoverBg = theme.isDark ? 'rgba(255, 255, 255, 0.045)' : '#f7f6f2';
-  const rowUnreadBg = theme.isDark ? 'rgba(251, 52, 1, 0.055)' : '#fffaf7';
+  const panelBg = theme.tgMenuBg;
+  const cardBorder = theme.tgMenuBorder;
+  const rowDivider = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)';
+  const rowHoverBg = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)';
+  const rowUnreadBg = theme.isDark ? 'rgba(251, 52, 1, 0.08)' : 'rgba(251, 52, 1, 0.055)';
   const vermilionText = theme.isDark ? '#ff8d69' : '#d42b00';
 
   const filterPillStyle = (active: boolean): React.CSSProperties => ({
@@ -128,10 +128,14 @@ export default function NotificationsPopover({
     fontWeight: 600,
     cursor: 'pointer',
     border: active
-      ? `1px solid ${theme.isDark ? 'rgba(255,255,255,0.20)' : '#0f1117'}`
+      ? `1px solid ${theme.isDark ? 'rgba(244, 152, 128, 0.32)' : 'rgba(224, 109, 83, 0.24)'}`
       : '1px solid transparent',
-    background: active ? (theme.isDark ? '#262830' : '#0f1117') : 'transparent',
-    color: active ? '#ffffff' : theme.textSecondary,
+    background: active
+      ? theme.isDark
+        ? 'rgba(244, 152, 128, 0.22)'
+        : '#ffd9cc'
+      : 'transparent',
+    color: active ? (theme.isDark ? '#ffe0d6' : '#6e1e08') : theme.textSecondary,
     whiteSpace: 'nowrap',
   });
 
@@ -171,6 +175,8 @@ export default function NotificationsPopover({
           maxHeight: isMobile ? 'calc(100dvh - 76px)' : 'min(76dvh, 580px)',
           zIndex: 99985,
           background: panelBg,
+          backdropFilter: 'blur(32px) saturate(190%)',
+          WebkitBackdropFilter: 'blur(32px) saturate(190%)',
           border: `1px solid ${cardBorder}`,
           borderRadius: 16,
           boxShadow: theme.isDark

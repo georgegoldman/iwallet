@@ -162,15 +162,15 @@ export default function PortfolioOverviewModal({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const cardBg = isDark ? '#121318' : '#ffffff';
-  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.12)' : '#e6e4dc';
-  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.055)' : '#f7f6f2';
-  const rowBg = isDark ? 'rgba(255, 255, 255, 0.03)' : '#ffffff';
-  const rowBorder = isDark ? 'rgba(255, 255, 255, 0.085)' : '#eceae4';
+  const cardBg = isDark ? 'rgba(18, 19, 25, 0.74)' : 'rgba(255, 255, 255, 0.72)';
+  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.74)';
+  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.44)';
+  const rowBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.52)';
+  const rowBorder = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
   const textPrimary = isDark ? '#f4f4f5' : '#0f1117';
   const textSecondary = isDark ? '#a1a1aa' : '#52525b';
   const activeChipBorder = isDark ? 'rgba(251, 52, 1, 0.48)' : 'rgba(251, 52, 1, 0.42)';
-  const activeChipBg = isDark ? 'rgba(251, 52, 1, 0.11)' : '#fff7f4';
+  const activeChipBg = isDark ? 'rgba(251, 52, 1, 0.14)' : 'rgba(255, 239, 233, 0.72)';
 
   const handleRefreshClick = () => {
     if (!onRefresh) return;
@@ -196,9 +196,6 @@ export default function PortfolioOverviewModal({
         width: '100vw',
         height: '100dvh',
         zIndex: 99992,
-        background: isDark ? 'rgba(6, 7, 10, 0.68)' : 'rgba(15, 23, 42, 0.36)',
-        backdropFilter: 'blur(22px) saturate(150%)',
-        WebkitBackdropFilter: 'blur(22px) saturate(150%)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -211,9 +208,27 @@ export default function PortfolioOverviewModal({
           from { transform: rotate(0deg); }
           to { transform: rotate(360deg); }
         }
+        @keyframes iwGlassModalIn {
+          from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.96); }
+          to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        }
       `}</style>
+      {/* Sibling blurred scrim so the modal card itself achieves genuine liquid-glass refraction */}
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: isDark ? 'rgba(6, 7, 10, 0.50)' : 'rgba(15, 23, 42, 0.22)',
+          backdropFilter: 'blur(12px) saturate(140%)',
+          WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+        }}
+      />
       <div
         style={{
+          position: 'relative',
+          zIndex: 1,
           width: '100%',
           maxWidth: 520,
           height: isMobile ? 'min(84dvh, 580px)' : 'min(80dvh, 580px)',
@@ -221,12 +236,15 @@ export default function PortfolioOverviewModal({
           flexDirection: 'column',
           borderRadius: 24,
           background: cardBg,
+          backdropFilter: 'blur(34px) saturate(190%)',
+          WebkitBackdropFilter: 'blur(34px) saturate(190%)',
           border: `1px solid ${cardBorder}`,
           boxShadow: isDark
-            ? '0 28px 80px rgba(0, 0, 0, 0.72)'
-            : '0 28px 80px rgba(15, 23, 42, 0.16), 0 4px 16px rgba(15, 23, 42, 0.06)',
+            ? '0 28px 80px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+            : '0 28px 80px rgba(15, 23, 42, 0.16), 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75)',
           overflow: 'hidden',
           color: textPrimary,
+          animation: 'iwGlassModalIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both',
         }}
       >
         {/* Header (locked height) */}
@@ -255,8 +273,8 @@ export default function PortfolioOverviewModal({
                   width: 34,
                   height: 34,
                   borderRadius: '50%',
-                  background: isDark ? 'rgba(255,255,255,0.14)' : '#0f172a',
-                  color: '#ffffff',
+                  background: isDark ? 'rgba(244, 152, 128, 0.24)' : '#ffd9cc',
+                  color: isDark ? '#ffe0d6' : '#6e1e08',
                   fontSize: 13,
                   fontWeight: 700,
                   display: 'inline-flex',
@@ -394,12 +412,15 @@ export default function PortfolioOverviewModal({
                   style={{
                     padding: '8px 14px',
                     borderRadius: 10,
-                    border: 'none',
-                    background: isDark ? '#f4f4f5' : '#0f172a',
-                    color: isDark ? '#0b0b0d' : '#ffffff',
+                    border: `1px solid ${isDark ? 'rgba(244, 152, 128, 0.32)' : 'rgba(224, 109, 83, 0.24)'}`,
+                    background: isDark ? 'rgba(244, 152, 128, 0.22)' : '#ffd9cc',
+                    color: isDark ? '#ffe0d6' : '#6e1e08',
                     fontSize: 12.5,
                     fontWeight: 650,
                     cursor: 'pointer',
+                    boxShadow: isDark
+                      ? '0 4px 12px rgba(0, 0, 0, 0.26)'
+                      : '0 3px 10px rgba(224, 109, 83, 0.14)',
                   }}
                 >
                   + Deposit
@@ -540,7 +561,11 @@ export default function PortfolioOverviewModal({
                     borderRadius: 7.5,
                     border: 'none',
                     outline: 'none',
-                    background: active ? (isDark ? '#272731' : '#ffffff') : 'transparent',
+                    background: active
+                      ? isDark
+                        ? 'rgba(255, 255, 255, 0.14)'
+                        : 'rgba(255, 255, 255, 0.85)'
+                      : 'transparent',
                     color: active ? textPrimary : textSecondary,
                     fontSize: 11.5,
                     fontWeight: 600,
@@ -611,7 +636,7 @@ export default function PortfolioOverviewModal({
                       width: 30,
                       height: 30,
                       borderRadius: 10,
-                      background: isDark ? 'rgba(255,255,255,0.06)' : '#0f172a',
+                      background: isDark ? 'rgba(255,255,255,0.08)' : '#18181b',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'iwallet-pwa-v1';
+const CACHE_VERSION = 'iwallet-pwa-v2';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const OFFLINE_URL = '/offline.html';
 
@@ -56,6 +56,12 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // Never cache local dev bundles (Next.js dev uses unhashed /_next/static/ URLs)
+  const isLocalHost = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  if (isLocalHost && url.pathname.startsWith('/_next/')) {
+    return;
+  }
 
   // Never intercept API, Auth/OAuth, or Next.js data/streaming endpoints so
   // live wallet balances, Passkey ceremonies, and sessions are always fresh.

@@ -13,6 +13,27 @@ export default function PwaRegistrar() {
     const isLocal =
       window.location.hostname === 'localhost' ||
       window.location.hostname === '127.0.0.1';
+
+    // In local dev mode, unregister any previously installed SW & clear stale PWA caches
+    // so Next.js dev unhashed `/_next/static/` chunks are never served stale across refreshes.
+    if (process.env.NODE_ENV !== 'production' && isLocal) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+      if ('caches' in window) {
+        void caches
+          .keys()
+          .then((keys) =>
+            Promise.all(
+              keys.filter((k) => k.startsWith('iwallet-pwa-')).map((k) => caches.delete(k))
+            )
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
     if (window.location.protocol !== 'https:' && !isLocal) return;
 
     const register = () => {

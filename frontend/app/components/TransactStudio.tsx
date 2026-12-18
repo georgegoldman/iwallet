@@ -1,9 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import { useRouter } from 'next/navigation';
 import { Transaction } from '@mysten/sui/transactions';
 import AnonLiveHud from './AnonLiveHud';
@@ -56,7 +54,6 @@ import {
   type A2UISurfaceEnvelopeClient,
 } from '../lib/a2ui';
 import { describePendingZkIntentUi } from '../lib/sanitizeDisplayText';
-import ChatSearchOverlay, { type ChatSearchOverlayHandle } from './ChatSearchOverlay';
 import {
   countChatSearchCategories,
   mergeLocalAndServerSearchHits,
@@ -74,6 +71,9 @@ import {
 import ConversationSidebar from './ConversationSidebar';
 import {
   getStudioTheme,
+  getTelegramWallpaperStyle,
+  loadChatWallpaperEnabled,
+  saveChatWallpaperEnabled,
   STUDIO_SLASH_COMMANDS,
   type StudioSlashCommand,
   type StudioThemeMode,
@@ -1345,27 +1345,18 @@ const ComposerBar = React.memo(function ComposerBar({
       }}
       style={{
         width: '100%',
-        maxWidth: centeredHero ? 740 : 760,
+        maxWidth: centeredHero ? 720 : 740,
         margin: '0 auto',
         flexShrink: 0,
         zIndex: 35,
-        background: theme.composerBg,
-        border: `1px solid ${composerFocused ? theme.composerFocusBorder : theme.composerBorder}`,
-        borderRadius: isMobile ? 20 : 22,
-        padding: centeredHero
-          ? isMobile
-            ? '14px 14px 10px'
-            : '18px 18px 13px'
-          : isMobile
-            ? '11px 12px 9px'
-            : '14px 16px 11px',
-        boxShadow: theme.composerShadow,
+        background: 'transparent',
+        border: 'none',
+        padding: 0,
         display: 'flex',
         flexDirection: 'column',
-        gap: centeredHero ? (isMobile ? 10 : 14) : isMobile ? 8 : 10,
+        gap: 8,
         boxSizing: 'border-box',
         position: 'relative',
-        transition: 'border-color 0.18s ease, box-shadow 0.2s ease, background 0.2s ease',
       }}
     >
       {slashOpen && filteredSlashCommands.length > 0 && (
@@ -1738,123 +1729,6 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
       )}
 
-      <textarea
-        ref={inputRef}
-        data-chat-composer-input="true"
-        rows={centeredHero ? 2 : 1}
-        value={chatInput}
-        onFocus={() => setComposerFocused(true)}
-        onClick={(e) => {
-          updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
-        }}
-        onSelect={(e) => {
-          updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
-        }}
-        onBlur={(e) => {
-          setComposerFocused(false);
-          const next = e.relatedTarget as Node | null;
-          if (!next || !formRef.current?.contains(next)) {
-            setMentionQuery(null);
-            setMentionSpan(null);
-          }
-        }}
-        onKeyUp={(e) => {
-          updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
-        }}
-        onKeyDown={(e) => {
-          if (slashOpen && filteredSlashCommands.length > 0) {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              setChatInput('');
-              return;
-            }
-            if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
-              return;
-            }
-            if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              setSlashIndex(
-                (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
-              );
-              return;
-            }
-            if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-              const picked = filteredSlashCommands[slashIndex] || filteredSlashCommands[0];
-              if (picked) {
-                e.preventDefault();
-                applySlashCommand(picked);
-                return;
-              }
-            }
-          }
-          if (mentionOpen) {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              setMentionQuery(null);
-              setMentionSpan(null);
-              return;
-            }
-            if (filteredMentionUsers.length > 0) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
-                return;
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
-                return;
-              } else if (e.key === 'Tab' || e.key === 'Enter') {
-                const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
-                if (picked) {
-                  e.preventDefault();
-                  insertMentionUser(picked);
-                  return;
-                }
-              }
-            }
-          }
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            submitComposer();
-          }
-        }}
-        onChange={(e) => {
-          const next = e.target.value;
-          setChatInput(next);
-          updateMentionFromValue(next, e.target.selectionStart);
-          syncComposerHeight(e.currentTarget);
-        }}
-        placeholder={
-          isMobile
-            ? 'Type "/" for skills or @ to pay…'
-            : 'Type "/" to invoke skills, @ to pay, or ask iWallet anything…'
-        }
-        style={{
-          width: '100%',
-          background: 'transparent',
-          border: 'none',
-          color: theme.textPrimary,
-          fontFamily: 'inherit',
-          fontSize: isMobile ? 16 : 15,
-          lineHeight: 1.5,
-          minHeight: centeredHero ? 44 : 24,
-          padding: 0,
-          margin: 0,
-          resize: 'none',
-          overflowY: 'hidden',
-          overflowWrap: 'anywhere',
-          wordBreak: 'break-word',
-          maxHeight: isMobile ? 160 : 210,
-          outline: 'none',
-          cursor: 'text',
-          opacity: 1,
-          display: 'block',
-          boxSizing: 'border-box',
-        }}
-      />
-
       {attachedFile && (
         <div
           style={{
@@ -1866,10 +1740,11 @@ const ComposerBar = React.memo(function ComposerBar({
             maxWidth: '100%',
             padding: '5px 10px 5px 12px',
             borderRadius: 999,
-            background: theme.isDark ? 'rgba(16, 185, 129, 0.14)' : '#f0fdf4',
+            background: theme.isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(255, 255, 255, 0.94)',
             border: theme.isDark ? '1px solid rgba(52, 211, 153, 0.38)' : '1px solid #bbf7d0',
             color: theme.isDark ? '#a7f3d0' : '#166534',
             fontSize: 11.5,
+            boxShadow: theme.tgIncomingBubbleShadow,
           }}
         >
           <span
@@ -1902,328 +1777,463 @@ const ComposerBar = React.memo(function ComposerBar({
         </div>
       )}
 
+      {fileStatusMsg && (
+        <div
+          style={{
+            alignSelf: 'flex-start',
+            fontSize: 11.5,
+            fontWeight: 550,
+            padding: '5px 12px',
+            borderRadius: 999,
+            background: fileStatusMsg.startsWith('✓')
+              ? theme.isDark
+                ? 'rgba(16, 185, 129, 0.18)'
+                : 'rgba(255, 255, 255, 0.94)'
+              : theme.isDark
+                ? 'rgba(251, 52, 1, 0.2)'
+                : 'rgba(255, 245, 242, 0.96)',
+            border: fileStatusMsg.startsWith('✓')
+              ? theme.isDark
+                ? '1px solid rgba(52, 211, 153, 0.4)'
+                : '1px solid #bbf7d0'
+              : theme.isDark
+                ? '1px solid rgba(251, 52, 1, 0.45)'
+                : '1px solid #fecaca',
+            color: fileStatusMsg.startsWith('✓')
+              ? theme.isDark
+                ? '#6ee7b7'
+                : '#166534'
+              : theme.isDark
+                ? '#ffb9a1'
+                : '#991b1b',
+            boxShadow: theme.tgIncomingBubbleShadow,
+          }}
+        >
+          {fileStatusMsg}
+        </div>
+      )}
+
+      {/* Slim Two-Row Elevated Composer Card in Translucent Frosted Glass (Base Design System) */}
       <div
         style={{
+          width: '100%',
+          background: theme.tgGlassBgStrong,
+          backdropFilter: 'blur(24px) saturate(165%)',
+          WebkitBackdropFilter: 'blur(24px) saturate(165%)',
+          border: `1px solid ${composerFocused ? theme.composerFocusBorder : theme.tgGlassBorder}`,
+          borderRadius: isMobile ? 18 : 20,
+          padding: isMobile ? '8px 11px 6px' : '8px 13px 6px',
+          boxShadow: theme.tgGlassShadow,
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
+          flexDirection: 'column',
+          gap: 3,
+          boxSizing: 'border-box',
+          transition: 'border-color 0.18s ease, box-shadow 0.2s ease, background-color 0.2s ease',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, position: 'relative' }}>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".txt,.md,.markdown,.csv,.json,.tsv"
-            style={{ display: 'none' }}
-            onChange={handleFileSelected}
-          />
-          <button
-            type="button"
-            disabled={ingestingFile}
-            onClick={() => {
-              if (!isAuthenticated) {
-                flashFileNotice('Sign in first to attach files.');
+        <textarea
+          ref={inputRef}
+          data-chat-composer-input="true"
+          rows={1}
+          value={chatInput}
+          onFocus={() => setComposerFocused(true)}
+          onClick={(e) => {
+            updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+          }}
+          onSelect={(e) => {
+            updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+          }}
+          onBlur={(e) => {
+            setComposerFocused(false);
+            const next = e.relatedTarget as Node | null;
+            if (!next || !formRef.current?.contains(next)) {
+              setMentionQuery(null);
+              setMentionSpan(null);
+            }
+          }}
+          onKeyUp={(e) => {
+            updateMentionFromValue(e.currentTarget.value, e.currentTarget.selectionStart);
+          }}
+          onKeyDown={(e) => {
+            if (slashOpen && filteredSlashCommands.length > 0) {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setChatInput('');
                 return;
               }
-              fileInputRef.current?.click();
-            }}
-            className="luma-composer-icon-btn"
-            style={{
-              width: isMobile ? 38 : 34,
-              height: isMobile ? 38 : 34,
-              borderRadius: '50%',
-              background: attachedFile ? theme.accentSoftBg : 'transparent',
-              border: attachedFile ? `1px solid ${theme.accentBorder}` : '1px solid transparent',
-              color: attachedFile ? theme.accent : theme.iconBtnText,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: ingestingFile ? 'wait' : 'pointer',
-              flexShrink: 0,
-              overflow: 'hidden',
-              transition: 'background 0.15s ease, color 0.15s ease',
-            }}
-            title="Attach a file or note to memory"
-          >
-            {ingestingFile ? (
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                style={{ opacity: 0.72 }}
-              >
-                <path d="M5 22h14" />
-                <path d="M5 2h14" />
-                <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" />
-                <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
-              </svg>
-            ) : (
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            )}
-          </button>
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSlashIndex(
+                  (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
+                );
+                return;
+              }
+              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                const picked = filteredSlashCommands[slashIndex] || filteredSlashCommands[0];
+                if (picked) {
+                  e.preventDefault();
+                  applySlashCommand(picked);
+                  return;
+                }
+              }
+            }
+            if (mentionOpen) {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setMentionQuery(null);
+                setMentionSpan(null);
+                return;
+              }
+              if (filteredMentionUsers.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % filteredMentionUsers.length);
+                  return;
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i - 1 + filteredMentionUsers.length) % filteredMentionUsers.length);
+                  return;
+                } else if (e.key === 'Tab' || e.key === 'Enter') {
+                  const picked = filteredMentionUsers[mentionIndex] || filteredMentionUsers[0];
+                  if (picked) {
+                    e.preventDefault();
+                    insertMentionUser(picked);
+                    return;
+                  }
+                }
+              }
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submitComposer();
+            }
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setChatInput(next);
+            updateMentionFromValue(next, e.target.selectionStart);
+            syncComposerHeight(e.currentTarget);
+          }}
+          placeholder={
+            isMobile
+              ? 'Type "/" for skills or @ to pay…'
+              : 'Type "/" to invoke skills, @ to pay, or ask iWallet anything…'
+          }
+          style={{
+            width: '100%',
+            background: 'transparent',
+            border: 'none',
+            color: theme.textPrimary,
+            fontFamily: 'inherit',
+            fontSize: isMobile ? 16 : 14.5,
+            lineHeight: 1.38,
+            minHeight: 21,
+            padding: 0,
+            margin: 0,
+            resize: 'none',
+            overflowY: 'hidden',
+            overflowWrap: 'anywhere',
+            wordBreak: 'break-word',
+            maxHeight: isMobile ? 160 : 210,
+            outline: 'none',
+            cursor: 'text',
+            opacity: 1,
+            display: 'block',
+            boxSizing: 'border-box',
+          }}
+        />
 
-          {fileStatusMsg && (
-            <span
-              style={{
-                fontSize: 11.5,
-                fontWeight: 500,
-                padding: '5px 11px',
-                borderRadius: 999,
-                background: fileStatusMsg.startsWith('✓')
-                  ? theme.isDark
-                    ? 'rgba(16, 185, 129, 0.16)'
-                    : '#f0fdf4'
-                  : theme.isDark
-                    ? 'rgba(251, 52, 1, 0.18)'
-                    : '#fff5f2',
-                border: fileStatusMsg.startsWith('✓')
-                  ? theme.isDark
-                    ? '1px solid rgba(52, 211, 153, 0.4)'
-                    : '1px solid #bbf7d0'
-                  : theme.isDark
-                    ? '1px solid rgba(251, 52, 1, 0.45)'
-                    : '1px solid #fecaca',
-                color: fileStatusMsg.startsWith('✓')
-                  ? theme.isDark
-                    ? '#6ee7b7'
-                    : '#166534'
-                  : theme.isDark
-                    ? '#ffb9a1'
-                    : '#991b1b',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                maxWidth: isMobile ? 168 : 320,
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, position: 'relative' }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.md,.markdown,.csv,.json,.tsv"
+              style={{ display: 'none' }}
+              onChange={handleFileSelected}
+            />
+            <button
+              type="button"
+              disabled={ingestingFile}
+              onClick={() => {
+                if (!isAuthenticated) {
+                  flashFileNotice('Sign in first to attach files.');
+                  return;
+                }
+                fileInputRef.current?.click();
               }}
+              className="luma-composer-icon-btn"
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: attachedFile ? theme.accentSoftBg : 'transparent',
+                border: attachedFile ? `1px solid ${theme.accentBorder}` : '1px solid transparent',
+                color: attachedFile ? theme.accent : theme.iconBtnText,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: ingestingFile ? 'wait' : 'pointer',
+                flexShrink: 0,
+                overflow: 'hidden',
+                transition: 'background 0.15s ease, color 0.15s ease',
+              }}
+              title="Attach a file or note to memory"
+              aria-label="Attach file"
             >
-              {fileStatusMsg}
-            </span>
-          )}
-        </div>
+              {ingestingFile ? (
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  style={{ opacity: 0.72 }}
+                >
+                  <path d="M5 22h14" />
+                  <path d="M5 2h14" />
+                  <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" />
+                  <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              )}
+            </button>
+          </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0 }}>
-          {(() => {
-            const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
-            const showDuplexHud = Boolean(isLiveActive || isStartingMic);
-            const canTapInterrupt = Boolean(showDuplexHud && aiState === 'speaking' && onInterruptSpeaking);
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {(() => {
+              const prewarming = Boolean(isLiveConnecting && !isLiveActive && !isStartingMic);
+              const showDuplexHud = Boolean(isLiveActive || isStartingMic);
+              const canTapInterrupt = Boolean(showDuplexHud && aiState === 'speaking' && onInterruptSpeaking);
 
-            return (
-              <>
-                {showDuplexHud ? (
-                  <AnonLiveHud
-                    aiState={isStartingMic ? 'thinking' : aiState}
-                    isStartingMic={Boolean(isStartingMic)}
-                    isLiveMuted={Boolean(isLiveMuted)}
-                    audioLevel={interactionLevel}
-                    audioLevelRef={interactionLevelRef}
-                    paused={orbPaused}
-                    isMobile={isMobile}
-                    theme={theme}
-                    canTapInterrupt={canTapInterrupt}
-                    onInterruptSpeaking={onInterruptSpeaking}
-                    onToggleMute={onToggleMute}
-                    onStartVoice={onStartVoice}
-                    onEndVoice={onEndVoice}
-                  />
-                ) : (
-                  <>
-                    {needsTapToResume && onResumeVoice ? (
+              return (
+                <>
+                  {showDuplexHud ? (
+                    <AnonLiveHud
+                      aiState={isStartingMic ? 'thinking' : aiState}
+                      isStartingMic={Boolean(isStartingMic)}
+                      isLiveMuted={Boolean(isLiveMuted)}
+                      audioLevel={interactionLevel}
+                      audioLevelRef={interactionLevelRef}
+                      paused={orbPaused}
+                      isMobile={isMobile}
+                      theme={theme}
+                      canTapInterrupt={canTapInterrupt}
+                      onInterruptSpeaking={onInterruptSpeaking}
+                      onToggleMute={onToggleMute}
+                      onStartVoice={onStartVoice}
+                      onEndVoice={onEndVoice}
+                    />
+                  ) : (
+                    <>
+                      {needsTapToResume && onResumeVoice ? (
+                        <button
+                          type="button"
+                          onClick={onResumeVoice}
+                          title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            height: 32,
+                            padding: isMobile ? '0 10px' : '0 12px',
+                            borderRadius: 9,
+                            background: theme.tgGlassPillBg,
+                            border: `1px solid ${theme.tgGlassBorder}`,
+                            color: theme.textPrimary,
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            letterSpacing: '0.08em',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 5,
+                              height: 5,
+                              borderRadius: 1,
+                              background: '#fb3401',
+                              animation: 'spatialPulseDot 1.2s ease-in-out infinite',
+                            }}
+                          />
+                          <span>{isMobile ? 'RESUME' : 'PAUSED · RESUME'}</span>
+                        </button>
+                      ) : isLiveRecovering ? (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            height: 32,
+                            padding: isMobile ? '0 9px' : '0 11px',
+                            borderRadius: 9,
+                            background: theme.tgGlassPillBg,
+                            border: `1px solid ${theme.tgGlassBorder}`,
+                            color: theme.textSecondary,
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                            fontSize: 10,
+                            fontWeight: 600,
+                            letterSpacing: '0.08em',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 5,
+                              height: 5,
+                              borderRadius: 1,
+                              background: theme.textSecondary,
+                              animation: 'spatialPulseDot 1.2s ease-in-out infinite',
+                            }}
+                          />
+                          <span>RECONNECTING</span>
+                        </span>
+                      ) : null}
+
+                      {!isMobile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatInput('/');
+                            window.requestAnimationFrame(() => {
+                              inputRef.current?.focus();
+                            });
+                          }}
+                          title="Skills and actions (/)"
+                          aria-label="Open skills menu"
+                          style={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: 8,
+                            border: 'none',
+                            background: 'transparent',
+                            color: theme.textMuted,
+                            fontSize: 13,
+                            fontFamily: 'monospace',
+                            fontWeight: 600,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          /
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={onResumeVoice}
-                        title="Phone unlocked or audio interrupted — tap once to reconnect live voice"
+                        aria-pressed={false}
+                        aria-label="Start Gemini Live voice"
+                        onClick={onStartVoice}
+                        className="luma-composer-mic-btn"
                         style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 7,
-                          height: 32,
-                          padding: isMobile ? '0 10px' : '0 12px',
-                          borderRadius: 9,
-                          background: theme.isDark ? '#141418' : '#f7f8fa',
-                          border: `1px solid ${theme.isDark ? 'rgba(255, 255, 255, 0.18)' : '#d1d5db'}`,
-                          color: theme.textPrimary,
-                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                          fontSize: 10.5,
-                          fontWeight: 600,
-                          letterSpacing: '0.08em',
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            width: 5,
-                            height: 5,
-                            borderRadius: 1,
-                            background: '#fb3401',
-                            animation: 'spatialPulseDot 1.2s ease-in-out infinite',
-                          }}
-                        />
-                        <span>{isMobile ? 'RESUME' : 'PAUSED · RESUME'}</span>
-                      </button>
-                    ) : isLiveRecovering ? (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          height: 32,
-                          padding: isMobile ? '0 9px' : '0 11px',
-                          borderRadius: 9,
-                          background: theme.isDark ? '#141418' : '#f7f8fa',
-                          border: `1px solid ${theme.isDark ? 'rgba(255, 255, 255, 0.12)' : '#e5e7eb'}`,
-                          color: theme.textSecondary,
-                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                          fontSize: 10,
-                          fontWeight: 600,
-                          letterSpacing: '0.08em',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            width: 5,
-                            height: 5,
-                            borderRadius: 1,
-                            background: theme.textSecondary,
-                            animation: 'spatialPulseDot 1.2s ease-in-out infinite',
-                          }}
-                        />
-                        <span>RECONNECTING</span>
-                      </span>
-                    ) : null}
-
-                    {!isMobile && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChatInput('/');
-                          window.requestAnimationFrame(() => {
-                            inputRef.current?.focus();
-                          });
-                        }}
-                        title="Skills and actions (/)"
-                        aria-label="Open skills menu"
-                        style={{
-                          width: 30,
-                          height: 30,
-                          borderRadius: 8,
-                          border: 'none',
+                          width: 28,
+                          height: 28,
+                          padding: 0,
+                          borderRadius: 10,
                           background: 'transparent',
-                          color: theme.textMuted,
-                          fontSize: 13.5,
-                          fontFamily: 'monospace',
-                          fontWeight: 600,
-                          display: 'inline-flex',
+                          border: '1px solid transparent',
+                          color: theme.textPrimary,
+                          boxShadow: 'none',
+                          opacity: 1,
+                          display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           cursor: 'pointer',
+                          pointerEvents: 'auto',
+                          flexShrink: 0,
+                          position: 'relative',
+                          transition: 'background 0.16s ease, color 0.16s ease',
                         }}
+                        title={
+                          prewarming
+                            ? 'Preparing live voice… Click to start now'
+                            : isSessionReady
+                              ? 'Live Voice Ready — Click to Speak'
+                              : isStandbyWake
+                                ? 'Standby — Click Mic to Speak'
+                                : liveError
+                                  ? `Start Live Voice (${liveError})`
+                                  : 'Start Live Voice'
+                        }
                       >
-                        /
+                        <svg
+                          width="15.5"
+                          height="15.5"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                          <line x1="12" y1="19" x2="12" y2="22" />
+                        </svg>
                       </button>
-                    )}
+                    </>
+                  )}
+                </>
+              );
+            })()}
 
-                    <button
-                      type="button"
-                      aria-pressed={false}
-                      aria-label="Start Gemini Live voice"
-                      onClick={onStartVoice}
-                      className="luma-composer-mic-btn"
-                      style={{
-                        width: 34,
-                        height: 34,
-                        padding: 0,
-                        borderRadius: 10,
-                        background: 'transparent',
-                        border: '1px solid transparent',
-                        color: theme.textPrimary,
-                        boxShadow: 'none',
-                        opacity: 1,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        pointerEvents: 'auto',
-                        flexShrink: 0,
-                        position: 'relative',
-                        transition: 'background 0.16s ease, color 0.16s ease',
-                      }}
-                      title={
-                        prewarming
-                          ? 'Preparing live voice… Click to start now'
-                          : isSessionReady
-                            ? 'Live Voice Ready — Click to Speak'
-                            : isStandbyWake
-                              ? 'Standby — Click Mic to Speak'
-                              : liveError
-                                ? `Start Live Voice (${liveError})`
-                                : 'Start Live Voice'
-                      }
-                    >
-                      <svg
-                        width="17"
-                        height="17"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                        <line x1="12" y1="19" x2="12" y2="22" />
-                      </svg>
-                    </button>
-                  </>
-                )}
-              </>
-            );
-          })()}
-
-          {/* Always-visible circular Kimi Send Arrow button */}
-          <button
-            type="submit"
-            disabled={!canSendComposer}
-            aria-label="Send message"
-            className="luma-composer-mic-btn"
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: '50%',
-              background: canSendComposer ? theme.sendActiveBg : theme.sendIdleBg,
-              border: 'none',
-              boxShadow: 'none',
-              color: canSendComposer ? theme.sendActiveText : theme.sendIdleText,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: canSendComposer ? 'pointer' : 'default',
-              flexShrink: 0,
-              overflow: 'hidden',
-              transition: 'background 0.16s ease, color 0.16s ease, transform 0.12s ease',
-            }}
-            title="Send message"
-          >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="12" y1="19" x2="12" y2="5" />
-              <polyline points="5 12 12 5 19 12" />
-            </svg>
-          </button>
+            {/* Base Design System Circular Send Up-Arrow Button */}
+            <button
+              type="submit"
+              disabled={!canSendComposer}
+              aria-label="Send message"
+              className="luma-composer-mic-btn"
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: '50%',
+                background: canSendComposer ? theme.sendActiveBg : theme.sendIdleBg,
+                border: canSendComposer ? `1px solid ${theme.accentBorder}` : 'none',
+                boxShadow: 'none',
+                color: canSendComposer ? theme.sendActiveText : theme.sendIdleText,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: canSendComposer ? 'pointer' : 'default',
+                flexShrink: 0,
+                overflow: 'hidden',
+                transition: 'background 0.16s ease, color 0.16s ease, transform 0.12s ease',
+              }}
+              title="Send message"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5" />
+                <polyline points="5 12 12 5 19 12" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </form>
@@ -2652,11 +2662,39 @@ export default function TransactStudio({
   const [showMainStudio] = useState(true);
   const [studioView, setStudioView] = useState<'hub' | 'voice' | 'chat' | 'settings'>(initialView);
   const isSettingsView = studioView === 'settings';
+  const [sidebarPanelMode, setSidebarPanelMode] = useState<'chats' | 'settings'>(
+    initialView === 'settings' ? 'settings' : 'chats'
+  );
+  const [chatWallpaperEnabled, setChatWallpaperEnabled] = useState<boolean>(() =>
+    loadChatWallpaperEnabled()
+  );
+  const [chatHeaderMenuOpen, setChatHeaderMenuOpen] = useState(false);
+  const chatHeaderMenuRef = useRef<HTMLDivElement | null>(null);
   const [lumaVolume, setLumaVolume] = useState<number>(54);
 
   useEffect(() => {
     setStudioView(initialView);
+    if (initialView === 'settings') {
+      setSidebarPanelMode('settings');
+    }
   }, [initialView]);
+
+  useEffect(() => {
+    if (!chatHeaderMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (chatHeaderMenuRef.current?.contains(e.target as Node)) return;
+      setChatHeaderMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChatHeaderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [chatHeaderMenuOpen]);
 
   // `/chat/<id>` once the open room has content; `/` while it is still a blank new chat.
   const currentConversationPath = (): string => {
@@ -2706,6 +2744,7 @@ export default function TransactStudio({
       const routeConversationId = parseConversationPath(path);
       if (routeConversationId) {
         setStudioView('chat');
+        setSidebarPanelMode('chats');
         routeNavRef.current.openConversation(routeConversationId);
       } else if (path === '/settings') {
         const params = new URLSearchParams(window.location.search);
@@ -2714,13 +2753,16 @@ export default function TransactStudio({
           setSettingsTab(tab);
         }
         setStudioView('settings');
+        setSidebarPanelMode('settings');
       } else if (path === '/chat') {
         setStudioView('chat');
+        setSidebarPanelMode('chats');
         routeNavRef.current.openNewChat();
       } else if (path === '/voice') {
         setStudioView('voice');
       } else if (path === '/') {
         setStudioView('hub');
+        setSidebarPanelMode('chats');
         routeNavRef.current.openNewChat();
       }
     };
@@ -2730,6 +2772,7 @@ export default function TransactStudio({
 
   const openSettings = (tab: SettingsTabId = 'profile', directToDetail = false) => {
     setSettingsTab(tab);
+    setSidebarPanelMode('settings');
     setMobileSettingsShowList(!directToDetail);
     navigateView('settings', tab);
   };
@@ -3151,9 +3194,33 @@ export default function TransactStudio({
     threadMessagesState.conversationId === activeConversationId
       ? threadMessagesState.messages
       : EMPTY_CHAT_MESSAGES;
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof initialStudioSnap?.sidebarOpen === 'boolean' ? initialStudioSnap.sidebarOpen : false
-  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      // Telegram mobile master-detail stack:
+      // Direct /chat/[id] link opens Chat View; home route starts on full-screen Chat List if chats exist
+      if (initialConversationId) return false;
+      const hasSavedChats = Boolean(
+        initialConversationsSnap?.conversations?.some((c) => !isEmptyDraftConversation(c))
+      );
+      return hasSavedChats;
+    }
+    if (typeof initialStudioSnap?.sidebarOpen === 'boolean') {
+      return initialStudioSnap.sidebarOpen;
+    }
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 900;
+    }
+    return true;
+  });
+  const [mobileSwipeDragPx, setMobileSwipeDragPx] = useState<number | null>(null);
+  const mobileSwipeStateRef = useRef<{
+    active: boolean;
+    locked: boolean;
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastDx: number;
+  }>({ active: false, locked: false, startX: 0, startY: 0, startTime: 0, lastDx: 0 });
   const activeConversationIdRef = useRef<string>(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
   const conversationsRef = useRef<ChatConversationMeta[]>(conversations);
@@ -3205,13 +3272,10 @@ export default function TransactStudio({
   }, []);
 
   // Chat Room Search (Hybrid Local + Server Message DAG Index) & Inline Receipt Expansion
-  const chatSearchRef = useRef<ChatSearchOverlayHandle | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
   const headerLeftBtnsRef = useRef<HTMLDivElement | null>(null);
   const headerTitleRef = useRef<HTMLDivElement | null>(null);
   const headerProfileRef = useRef<HTMLButtonElement | null>(null);
-  const [headerTitleShiftPx, setHeaderTitleShiftPx] = useState(0);
-  const [headerTitleMaxWidthPx, setHeaderTitleMaxWidthPx] = useState<number | null>(null);
   const stageRef = useRef<SpatialConversationStageHandle | null>(null);
   const archiveWindowCacheRef = useRef<
     Map<string, { focusNodeId: string; messages: ChatMessage[] }>
@@ -3220,7 +3284,6 @@ export default function TransactStudio({
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [chatSearchFilter, setChatSearchFilter] = useState<ChatSearchFilter>('all');
-  const [chatSearchTrayOpen, setChatSearchTrayOpen] = useState(true);
   const [chatSearchActiveIdx, setChatSearchActiveIdx] = useState(-1);
   const [chatSearchJumpNonce, setChatSearchJumpNonce] = useState(0);
   const [chatSearchJumpTurnKey, setChatSearchJumpTurnKey] = useState<string | null>(null);
@@ -3271,7 +3334,7 @@ export default function TransactStudio({
     if (typeof window === 'undefined') return;
     const checkViewport = () => {
       const w = window.innerWidth;
-      setIsMobile(w <= 640);
+      setIsMobile(w <= 768);
       setIsCompactSettings(w <= 840);
       setIsNarrowMobile(w <= 420);
     };
@@ -4133,10 +4196,12 @@ export default function TransactStudio({
         composerDraftRef.current = savedStudio.composerDraft;
         setComposerDraft(savedStudio.composerDraft);
       }
-      if (typeof savedStudio.sidebarOpen === 'boolean') {
-        setSidebarOpen(savedStudio.sidebarOpen);
-      } else if (typeof window !== 'undefined' && window.innerWidth >= 1140) {
-        setSidebarOpen(true);
+      if (typeof window !== 'undefined' && window.innerWidth > 768) {
+        if (typeof savedStudio.sidebarOpen === 'boolean') {
+          setSidebarOpen(savedStudio.sidebarOpen);
+        } else if (window.innerWidth >= 900) {
+          setSidebarOpen(true);
+        }
       }
       if (savedStudio.activeDrawer && isValidDrawerId(savedStudio.activeDrawer)) {
         setActiveDrawer(savedStudio.activeDrawer);
@@ -4178,7 +4243,7 @@ export default function TransactStudio({
           );
         }
       }
-    } else if (typeof window !== 'undefined' && window.innerWidth >= 1140) {
+    } else if (typeof window !== 'undefined' && window.innerWidth >= 900) {
       setSidebarOpen(true);
     }
   }, [authChecked, authSession, workspaceUserKey]);
@@ -11529,7 +11594,7 @@ export default function TransactStudio({
   );
 
   const jumpToSearchResultAt = useCallback(
-    async (index: number, collapseTray: boolean) => {
+    async (index: number) => {
       if (index < 0 || index >= chatSearchResults.length) return;
       const hit = chatSearchResults[index];
       if (!hit) return;
@@ -11540,7 +11605,6 @@ export default function TransactStudio({
       }
 
       setChatSearchActiveIdx(index);
-      if (collapseTray) setChatSearchTrayOpen(false);
 
       if (hit.isHistoricalArchive && hit.nodeId && localChatRoomKey) {
         const cached = archiveWindowCacheRef.current.get(hit.nodeId);
@@ -11589,17 +11653,15 @@ export default function TransactStudio({
       if (chatSearchResults.length === 0) return;
       const base = chatSearchActiveIdx < 0 ? (delta > 0 ? -1 : 0) : chatSearchActiveIdx;
       const nextIdx = (base + delta + chatSearchResults.length) % chatSearchResults.length;
-      void jumpToSearchResultAt(nextIdx, false);
+      void jumpToSearchResultAt(nextIdx);
     },
     [chatSearchResults.length, chatSearchActiveIdx, jumpToSearchResultAt]
   );
 
   const handleOpenChatSearch = useCallback(() => {
+    setSidebarOpen(true);
+    setSidebarPanelMode('chats');
     setChatSearchOpen(true);
-    setChatSearchTrayOpen(true);
-    requestAnimationFrame(() => {
-      chatSearchRef.current?.focusInput();
-    });
   }, []);
 
   const handleReturnToLatestFromStage = useCallback(() => {
@@ -12503,6 +12565,9 @@ export default function TransactStudio({
 
   const handleCloseChatSearch = useCallback(() => {
     setChatSearchOpen(false);
+    setChatSearchQuery('');
+    setChatSearchFilter('all');
+    setChatSearchActiveIdx(-1);
     setChatSearchJumpTurnKey(null);
   }, []);
 
@@ -12522,11 +12587,9 @@ export default function TransactStudio({
           setChatSearchJumpTurnKey(null);
           return;
         }
+        setSidebarOpen(true);
+        setSidebarPanelMode('chats');
         setChatSearchOpen(true);
-        setChatSearchTrayOpen(true);
-        requestAnimationFrame(() => {
-          chatSearchRef.current?.focusInput();
-        });
         return;
       }
 
@@ -12540,54 +12603,6 @@ export default function TransactStudio({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [authSession, isSettingsView, chatSearchOpen, editingAgentVoiceModal, deleteAgentModalOpen]);
-
-  // Compute exact GPU translate3d shift for the desktop header title when search opens so it
-  // glides smoothly in lockstep with zero flexbox reflow and a crisp professional gap.
-  useIsomorphicLayoutEffect(() => {
-    const computeShift = () => {
-      if (!chatSearchOpen || isMobile || isSettingsView || !authSession) {
-        setHeaderTitleShiftPx(0);
-        setHeaderTitleMaxWidthPx(null);
-        return;
-      }
-      const rowEl = headerRowRef.current;
-      const titleEl = headerTitleRef.current;
-      if (!rowEl || !titleEl) {
-        setHeaderTitleShiftPx(0);
-        setHeaderTitleMaxWidthPx(null);
-        return;
-      }
-      const rowW = rowEl.clientWidth;
-      const titleLeft = titleEl.offsetLeft;
-      const titleW = titleEl.offsetWidth;
-      const titleRight = titleLeft + titleW;
-      const targetSearchW = sidebarOpen
-        ? Math.min(440, Math.max(240, window.innerWidth - 480))
-        : Math.min(440, Math.max(260, window.innerWidth - 380));
-      const profileW =
-        !sidebarOpen && headerProfileRef.current ? headerProfileRef.current.offsetWidth + 8 : 0;
-      const searchFinalLeft = rowW - profileW - targetSearchW;
-      const professionalGap = 16; // + 12px title button right padding = 28px crisp visual gap
-      const neededShift = Math.max(0, Math.ceil(titleRight + professionalGap - searchFinalLeft));
-      const leftEdge =
-        !sidebarOpen && headerLeftBtnsRef.current
-          ? headerLeftBtnsRef.current.offsetWidth + 16
-          : 0;
-      const maxShift = Math.max(0, Math.floor(titleLeft - leftEdge));
-      const nextShift = Math.min(neededShift, maxShift);
-      setHeaderTitleShiftPx(nextShift);
-      setHeaderTitleMaxWidthPx(
-        neededShift > maxShift
-          ? Math.max(96, Math.floor(searchFinalLeft - professionalGap - leftEdge))
-          : null
-      );
-    };
-
-    computeShift();
-    if (!chatSearchOpen || isMobile || isSettingsView) return;
-    window.addEventListener('resize', computeShift);
-    return () => window.removeEventListener('resize', computeShift);
-  }, [chatSearchOpen, isMobile, isSettingsView, authSession, sidebarOpen, activeConversationMeta.title]);
 
   const latestAgentMessage =
     liveOutputText || [...messages].reverse().find((m) => m.role === 'agent')?.text || '';
@@ -13567,10 +13582,7 @@ export default function TransactStudio({
         height: '100dvh',
         width: '100%',
         maxWidth: '100%',
-        backgroundColor: studioTheme.canvasBg,
-        backgroundImage: studioTheme.isDark
-          ? 'radial-gradient(ellipse 70% 42% at 50% 0%, rgba(255, 255, 255, 0.045) 0%, #0b0b0d 55%, #070709 100%)'
-          : 'none',
+        ...getTelegramWallpaperStyle(studioTheme.isDark, chatWallpaperEnabled),
         boxShadow: 'none',
         color: studioTheme.textPrimary,
         display: 'flex',
@@ -13586,12 +13598,18 @@ export default function TransactStudio({
         <FrostedGrainBackdrop active={isChatEnvironmentActive || isSettingsView} />
       )}
 
-      {/* Kimi-Modeled Collapsible Navigation & Layered Titled Conversations Sidebar */}
-      {authSession && !isSettingsView && (
+      {/* Telegram-Modeled Persistent Left Panel (Chat List + ≡ Menu + In-Sidebar Settings Drawer) */}
+      {authSession && (!isSettingsView || !isCompactSettings) && (
         <ConversationSidebar
           isOpen={sidebarOpen}
           isMobile={isMobile}
+          mobileSwipeProgress={
+            isMobile && mobileSwipeDragPx !== null && typeof window !== 'undefined'
+              ? Math.max(0, Math.min(1, mobileSwipeDragPx / Math.max(1, window.innerWidth)))
+              : null
+          }
           themeMode={themeMode}
+          themePreference={themePreference}
           conversations={conversations}
           activeConversationId={activeConversationId}
           agentDisplayName={
@@ -13611,17 +13629,103 @@ export default function TransactStudio({
             authSession.iwalletSuinsName ||
             (authSession.gmail ? authSession.gmail.split('@')[0] : undefined)
           }
+          userEmail={authSession.gmail}
           userAvatarUrl={authSession.googlePicture || null}
           totalBalanceLabel={portfolioSummary.totalBalanceLabel}
           totalBalanceLoading={profileHoldingsLoading && allProfileBalances.length === 0}
-          onSelect={handleSelectConversation}
-          onCreateNew={handleCreateNewConversation}
-          onOpenSearch={() => {
-            if (chatSearchOpen) {
-              handleCloseChatSearch();
-            } else {
-              handleOpenChatSearch();
+          panelMode={sidebarPanelMode}
+          onPanelModeChange={(nextMode) => {
+            setSidebarPanelMode(nextMode);
+            if (nextMode === 'chats' && isSettingsView) {
+              navigateView('hub');
             }
+          }}
+          activeSettingsTab={settingsTab}
+          isSettingsDetailOpen={isSettingsView}
+          voiceSubtitle={`${voicePersona.voiceName} · ${voicePersona.gender}`}
+          showSecurityKeyNeeded={Boolean(
+            localZkSecretStatus.checked &&
+              !localZkSecretStatus.hasLocalSecret &&
+              authSession.custodyMode !== 'agent-seal'
+          )}
+          chatWallpaperEnabled={chatWallpaperEnabled}
+          liveWireEnabled={marketTickerEnabled}
+          onToggleNightMode={() => {
+            setThemePreference(themePreference === 'dark' ? 'system' : 'dark');
+          }}
+          onToggleChatWallpaper={() => {
+            setChatWallpaperEnabled((prev) => {
+              const next = !prev;
+              saveChatWallpaperEnabled(next);
+              return next;
+            });
+          }}
+          onToggleLiveWire={() => {
+            void handleToggleMarketPref('marketTickerEnabled', !marketTickerEnabled);
+          }}
+          onOpenBeneficiaries={() => {
+            openSettings('vault', true);
+            setVaultChainTab('sui');
+            window.setTimeout(() => {
+              document
+                .getElementById('iw-beneficiaries-section')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 120);
+          }}
+          onBackFromSettings={() => {
+            setSidebarPanelMode('chats');
+            if (isSettingsView) {
+              navigateView('hub');
+            }
+          }}
+          onLogout={handleLogout}
+          onSelect={(convId) => {
+            if (isSettingsView) navigateView('chat');
+            setSidebarPanelMode('chats');
+            handleSelectConversation(convId);
+          }}
+          onCreateNew={() => {
+            if (isSettingsView) navigateView('hub');
+            setSidebarPanelMode('chats');
+            handleCreateNewConversation();
+          }}
+          onOpenSearch={() => {
+            if (isSettingsView) navigateView('chat');
+            handleOpenChatSearch();
+          }}
+          inlineSearch={{
+            isOpen: chatSearchOpen,
+            query: chatSearchQuery,
+            filter: chatSearchFilter,
+            results: chatSearchResults,
+            counts: mergedChatSearchCounts,
+            activeIndex: chatSearchActiveIdx,
+            isSearchingServer: serverSearchLoading,
+            serverIndexedReady: serverSearchReady,
+            loadingArchiveWindow,
+            viewingHistoricalWindow: Boolean(historicalWindowMessages),
+            onOpen: () => {
+              if (isSettingsView) navigateView('chat');
+              handleOpenChatSearch();
+            },
+            onClose: handleCloseChatSearch,
+            onQueryChange: (nextQ) => {
+              setChatSearchQuery(nextQ);
+              setChatSearchActiveIdx(-1);
+            },
+            onFilterChange: (nextF) => {
+              setChatSearchFilter(nextF);
+              setChatSearchActiveIdx(-1);
+            },
+            onSelectResult: (idx) => {
+              void jumpToSearchResultAt(idx);
+            },
+            onPrefetchResult: handlePrefetchArchiveHit,
+            onStepResult: handleStepSearchResult,
+            onReturnToLatest: () => {
+              setHistoricalWindowMessages(null);
+              setChatSearchJumpTurnKey(null);
+            },
           }}
           onRename={handleRenameConversation}
           onTogglePin={handleTogglePinConversation}
@@ -13632,73 +13736,210 @@ export default function TransactStudio({
             setOnboardingFlowOpen(true);
           }}
           onOpenLiveWireWatchers={() => {
+            if (isSettingsView) navigateView('chat');
             setLiveWireWatcherFocus({ kind: 'watchers_hub' });
           }}
           onOpenBets={() => {
+            setSidebarPanelMode('chats');
             navigateView('chat');
             void sendVoiceOrChatPrompt(
               'Show top quantitatively graded on-chain prediction markets with risk, chances, and Kelly sizing'
             );
           }}
           onOpenPerps={() => {
+            setSidebarPanelMode('chats');
             navigateView('chat');
             void sendVoiceOrChatPrompt(
               'Show live Sui and Solana perpetual markets, funding rates, and RiskGuard leverage tiers'
             );
           }}
-          onOpenSettings={(tab) => openSettings(tab || 'profile', Boolean(tab))}
+          onOpenSettings={(tab) => openSettings(tab || 'profile', true)}
           onClose={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Main Studio Column */}
+      {/* Main Studio Column (Desktop Split OR Mobile Pushed Detail Layer sliding from right like Telegram) */}
       <div
+        onTouchStart={(e) => {
+          if (!isMobile || isSettingsView || sidebarOpen) return;
+          const touch = e.touches[0];
+          if (!touch || touch.clientX > 36) return;
+          mobileSwipeStateRef.current = {
+            active: true,
+            locked: false,
+            startX: touch.clientX,
+            startY: touch.clientY,
+            startTime: Date.now(),
+            lastDx: 0,
+          };
+        }}
+        onTouchMove={(e) => {
+          const st = mobileSwipeStateRef.current;
+          if (!st.active) return;
+          const touch = e.touches[0];
+          if (!touch) return;
+          const dx = touch.clientX - st.startX;
+          const dy = touch.clientY - st.startY;
+          if (!st.locked) {
+            if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 10) {
+              st.active = false;
+              setMobileSwipeDragPx(null);
+              return;
+            }
+            if (dx > 8) {
+              st.locked = true;
+            } else {
+              return;
+            }
+          }
+          const clamped = Math.max(0, dx);
+          st.lastDx = clamped;
+          setMobileSwipeDragPx(clamped);
+        }}
+        onTouchEnd={() => {
+          const st = mobileSwipeStateRef.current;
+          if (!st.active) return;
+          st.active = false;
+          const elapsed = Math.max(1, Date.now() - st.startTime);
+          const velocity = st.lastDx / elapsed;
+          const threshold =
+            typeof window !== 'undefined' ? Math.min(100, window.innerWidth * 0.28) : 90;
+          if (st.locked && (st.lastDx > threshold || (st.lastDx > 42 && velocity > 0.35))) {
+            setSidebarOpen(true);
+          }
+          setMobileSwipeDragPx(null);
+        }}
+        onTouchCancel={() => {
+          mobileSwipeStateRef.current.active = false;
+          setMobileSwipeDragPx(null);
+        }}
         style={{
-          flex: 1,
-          width: '100%',
-          maxWidth: '100%',
-          minWidth: 0,
-          height: '100%',
+          ...(isMobile && !isSettingsView
+            ? {
+                position: 'absolute' as const,
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                ...getTelegramWallpaperStyle(studioTheme.isDark, chatWallpaperEnabled),
+                transform:
+                  mobileSwipeDragPx !== null
+                    ? `translate3d(${mobileSwipeDragPx}px, 0, 0)`
+                    : sidebarOpen
+                      ? 'translate3d(100%, 0, 0)'
+                      : 'translate3d(0, 0, 0)',
+                transition:
+                  mobileSwipeDragPx !== null
+                    ? 'none'
+                    : 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease',
+                pointerEvents: sidebarOpen && mobileSwipeDragPx === null ? ('none' as const) : ('auto' as const),
+                boxShadow:
+                  !sidebarOpen || mobileSwipeDragPx !== null
+                    ? studioTheme.isDark
+                      ? '-12px 0 34px rgba(0, 0, 0, 0.55)'
+                      : '-12px 0 30px rgba(15, 23, 42, 0.16)'
+                    : 'none',
+                zIndex: 20,
+                willChange: 'transform',
+              }
+            : {
+                flex: 1,
+                width: '100%',
+                maxWidth: '100%',
+                minWidth: 0,
+                height: isSettingsView && !isCompactSettings ? 'calc(100% - 24px)' : '100%',
+                margin: isSettingsView && !isCompactSettings ? '12px 12px 12px 12px' : 0,
+                borderRadius: isSettingsView && !isCompactSettings ? 22 : 0,
+                background: isSettingsView
+                  ? isCompactSettings
+                    ? studioTheme.canvasBg
+                    : studioTheme.tgGlassBgStrong
+                  : 'transparent',
+                backdropFilter:
+                  isSettingsView && !isCompactSettings ? 'blur(24px) saturate(165%)' : undefined,
+                WebkitBackdropFilter:
+                  isSettingsView && !isCompactSettings ? 'blur(24px) saturate(165%)' : undefined,
+                border:
+                  isSettingsView && !isCompactSettings
+                    ? `1px solid ${studioTheme.tgGlassBorder}`
+                    : 'none',
+                boxShadow: isSettingsView && !isCompactSettings ? studioTheme.tgGlassShadow : 'none',
+                position: 'relative' as const,
+                zIndex: isMobile && isSettingsView ? 25 : 2,
+              }),
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
-          position: 'relative',
           overflow: 'hidden',
           overscrollBehavior: 'none',
-          zIndex: 2,
-        }}
-      >
-      {/* SLEEK KIMI-MODELED MINIMAL TOP BAR (or Crisp Bordered Settings Bar) */}
-      <header
-        className="luma-header"
-        style={{
-          position: 'relative',
-          width: '100%',
-          maxWidth: '100%',
-          margin: '0 auto',
-          padding: isSettingsView
-            ? isMobile
-              ? '10px 16px'
-              : '12px 32px'
-            : isMobile
-              ? '12px 14px'
-              : '14px 22px',
           boxSizing: 'border-box',
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          zIndex: 40,
-          flexShrink: 0,
-          background: isSettingsView ? studioTheme.canvasBg : 'transparent',
-          borderBottom: isSettingsView ? `1px solid ${studioTheme.sidebarBorder}` : 'none',
         }}
       >
+      {/* FLOATING LIQUID-GLASS PILL CHAT HEADER (or Docked Settings Top Bar inside Settings Card) */}
+      <header
+        className={isSettingsView ? 'luma-header' : 'iw-floating-pill-header'}
+        style={
+          isSettingsView
+            ? {
+                position: 'relative',
+                width: '100%',
+                maxWidth: '100%',
+                margin: '0 auto',
+                height: isMobile ? undefined : 56,
+                minHeight: 56,
+                padding: isMobile ? '8px 12px' : '0 20px',
+                boxSizing: 'border-box',
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                zIndex: 40,
+                flexShrink: 0,
+                background: 'transparent',
+                borderBottom: `1px solid ${studioTheme.tgHeaderBorder}`,
+              }
+            : {
+                position: 'absolute',
+                top: isMobile ? 'calc(10px + env(safe-area-inset-top, 0px))' : 12,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                width: isMobile ? 'calc(100% - 20px)' : 'calc(100% - 36px)',
+                maxWidth: 740,
+                height: 52,
+                minHeight: 52,
+                padding: isMobile ? '0 8px 0 10px' : '0 10px 0 18px',
+                borderRadius: 999,
+                boxSizing: 'border-box',
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                zIndex: 42,
+              }
+        }
+      >
+        {!isSettingsView && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: 999,
+              background: studioTheme.tgGlassBg,
+              backdropFilter: 'blur(24px) saturate(165%)',
+              WebkitBackdropFilter: 'blur(24px) saturate(165%)',
+              border: `1px solid ${studioTheme.tgGlassBorder}`,
+              boxShadow: studioTheme.tgGlassShadow,
+              pointerEvents: 'none',
+              zIndex: 0,
+              transition: 'background-color 0.2s ease, border-color 0.2s ease',
+            }}
+          />
+        )}
         <div
           ref={headerRowRef}
           style={{
             position: 'relative',
+            zIndex: 1,
             width: '100%',
-            maxWidth: isSettingsView ? 1000 : '100%',
+            maxWidth: '100%',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -13706,30 +13947,29 @@ export default function TransactStudio({
             minWidth: 0,
           }}
         >
-        {/* Left: Sidebar Drawer Toggle & New Chat (Desktop) OR Clean Drawer Trigger (Mobile) */}
+        {/* Left: Telegram Chat Identity (Avatar + Title + Live Status) OR Settings Back Bar */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: isSettingsView ? 10 : 8,
+            gap: isSettingsView ? 10 : 10,
             minWidth: 0,
-            flex: isMobile && !isSettingsView ? '0 0 auto' : '1 1 0',
+            flex: '1 1 auto',
           }}
         >
           {authSession && !isSettingsView && (!sidebarOpen || isMobile) && (
-            <div ref={headerLeftBtnsRef} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <div ref={headerLeftBtnsRef} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
               <button
                 type="button"
-                onClick={() => setSidebarOpen((v) => !v)}
-                title={sidebarOpen ? 'Collapse sidebar (⌘B)' : 'Open menu (⌘B)'}
-                aria-label={sidebarOpen ? 'Collapse sidebar' : 'Open menu'}
+                onClick={() => setSidebarOpen(isMobile ? true : !sidebarOpen)}
+                aria-label={isMobile ? 'Back to chats' : sidebarOpen ? 'Hide chat list' : 'Show chat list'}
                 style={{
-                  width: isMobile ? 36 : 34,
-                  height: isMobile ? 36 : 34,
-                  borderRadius: 10,
+                  width: 38,
+                  height: 38,
+                  borderRadius: '50%',
                   background: 'transparent',
-                  border: isMobile ? 'none' : `1px solid ${studioTheme.composerBorder}`,
-                  color: studioTheme.textPrimary,
+                  border: 'none',
+                  color: isMobile ? studioTheme.textPrimary : studioTheme.textSecondary,
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -13738,47 +13978,164 @@ export default function TransactStudio({
                 }}
               >
                 {isMobile ? (
-                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="4" y1="7" x2="20" y2="7" />
-                    <line x1="4" y1="12" x2="15" y2="12" />
-                    <line x1="4" y1="17" x2="20" y2="17" />
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="19" y1="12" x2="5" y2="12" />
+                    <polyline points="12 19 5 12 12 5" />
                   </svg>
                 ) : (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="3" width="18" height="18" rx="3" />
-                    <line x1="9" y1="3" x2="9" y2="21" />
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="4" y1="6.5" x2="20" y2="6.5" />
+                    <line x1="4" y1="12" x2="20" y2="12" />
+                    <line x1="4" y1="17.5" x2="20" y2="17.5" />
                   </svg>
                 )}
               </button>
-              {!isMobile && (
-                <button
-                  type="button"
-                  onClick={handleCreateNewConversation}
-                  title="New chat (⌘⇧O)"
-                  aria-label="New chat"
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 10,
-                    background: 'transparent',
-                    border: `1px solid ${studioTheme.composerBorder}`,
-                    color: studioTheme.textPrimary,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                  }}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="9" />
-                    <line x1="12" y1="8" x2="12" y2="16" />
-                    <line x1="8" y1="12" x2="16" y2="12" />
-                  </svg>
-                </button>
-              )}
             </div>
           )}
+
+          {authSession && !isSettingsView && (() => {
+            const agentLabel =
+              authSession.agentCallName ||
+              (authSession.iwalletSuinsName
+                ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
+                : 'iWallet AI');
+            const isFreshBlank = showKimiHero;
+            const liveStatusText =
+              aiState === 'thinking'
+                ? 'thinking…'
+                : aiState === 'speaking'
+                  ? 'speaking…'
+                  : aiState === 'listening' || isLiveActive
+                    ? 'listening live…'
+                    : isHydratingThread
+                      ? 'syncing…'
+                      : null;
+            const isStatusAccent = aiState !== 'idle' || isLiveActive;
+
+            return (
+              <div
+                ref={headerTitleRef}
+                className="iw-header-title-slot"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 11,
+                  minWidth: 0,
+                  flex: '1 1 auto',
+                  overflow: 'hidden',
+                }}
+              >
+                {/* Brand Mark on Fresh New Chat (no person-style monogram avatars on threads) */}
+                {isFreshBlank && (
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 10,
+                      background: studioTheme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(251, 52, 1, 0.08)',
+                      border: `1px solid ${studioTheme.tgHeaderBorder}`,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <IWalletLogo variant="mark" size={17} title="iWallet" />
+                  </div>
+                )}
+
+                {/* 2-line Header Title + Thread Metadata */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flex: 1 }}>
+                  {headerRenamingTitle ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      value={headerRenameDraft}
+                      onChange={(e) => setHeaderRenameDraft(e.target.value)}
+                      onBlur={() => {
+                        if (headerRenameDraft.trim()) {
+                          handleRenameConversation(activeConversationId, headerRenameDraft);
+                        }
+                        setHeaderRenamingTitle(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (headerRenameDraft.trim()) {
+                            handleRenameConversation(activeConversationId, headerRenameDraft);
+                          }
+                          setHeaderRenamingTitle(false);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setHeaderRenamingTitle(false);
+                        }
+                      }}
+                      maxLength={60}
+                      aria-label="Rename active conversation"
+                      style={{
+                        width: '100%',
+                        maxWidth: 300,
+                        padding: '3px 8px',
+                        borderRadius: 8,
+                        background: studioTheme.tgSearchBg,
+                        border: `1.5px solid ${studioTheme.tgAccent}`,
+                        color: studioTheme.textPrimary,
+                        fontSize: 14.5,
+                        fontWeight: 620,
+                        outline: 'none',
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isFreshBlank) return;
+                        setHeaderRenameDraft(activeConversationMeta.title);
+                        setHeaderRenamingTitle(true);
+                      }}
+                      title={isFreshBlank ? 'New chat' : `${activeConversationMeta.title} — Click to rename`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        maxWidth: '100%',
+                        padding: 0,
+                        border: 'none',
+                        background: 'transparent',
+                        color: studioTheme.textPrimary,
+                        fontSize: 15,
+                        fontWeight: 650,
+                        letterSpacing: '-0.015em',
+                        cursor: isFreshBlank ? 'default' : 'pointer',
+                        minWidth: 0,
+                        textAlign: 'left',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {isFreshBlank ? agentLabel : activeConversationMeta.title}
+                      </span>
+                    </button>
+                  )}
+                  {liveStatusText && (
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 520,
+                        color: isStatusAccent ? studioTheme.tgAccent : studioTheme.textMuted,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {liveStatusText}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {isSettingsView && (() => {
             const isMobileSectionDetail = isCompactSettings && !mobileSettingsShowList;
             const activeSectionTitle =
@@ -13804,6 +14161,7 @@ export default function TransactStudio({
                       setMobileSettingsShowList(true);
                       if (settingsMainRef.current) settingsMainRef.current.scrollTop = 0;
                     } else {
+                      setSidebarPanelMode('chats');
                       navigateView('hub');
                     }
                   }}
@@ -13824,16 +14182,14 @@ export default function TransactStudio({
                     flexShrink: 0,
                   }}
                 >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <line x1="19" y1="12" x2="5" y2="12" />
                     <polyline points="12 19 5 12 12 5" />
                   </svg>
                   <span>
                     {isMobileSectionDetail
                       ? 'Settings'
-                      : isCompactSettings
-                        ? 'Studio'
-                        : 'Back to Studio'}
+                      : 'Back to Chat'}
                   </span>
                 </button>
                 <span
@@ -13847,210 +14203,52 @@ export default function TransactStudio({
                 />
                 <span
                   style={{
-                    fontSize: 13.5,
-                    fontWeight: 600,
-                    letterSpacing: '-0.01em',
+                    fontSize: 15,
+                    fontWeight: 650,
+                    letterSpacing: '-0.015em',
                     color: studioTheme.textPrimary,
                     whiteSpace: 'nowrap',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                   }}
                 >
-                  {isMobileSectionDetail ? activeSectionTitle : 'Settings'}
+                  {activeSectionTitle}
                 </span>
               </>
             );
           })()}
         </div>
 
-        {/* Center: Clean Flexible Title (never jumps when portaled Command Search opens) */}
-        {authSession && !isSettingsView && (
-          <div
-            ref={headerTitleRef}
-            className="iw-header-title-slot"
-            style={{
-              display: !isMobile && showKimiHero ? 'none' : 'flex',
-              alignItems: 'center',
-              justifyContent: isMobile ? 'flex-start' : 'center',
-              flex: isMobile ? '1 1 auto' : '0 1 auto',
-              minWidth: 0,
-              maxWidth: isMobile ? '100%' : 360,
-              overflow: 'hidden',
-            }}
-          >
-            {isMobile && showKimiHero ? (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 7,
-                  paddingLeft: 2,
-                  color: studioTheme.textPrimary,
-                  fontSize: 14,
-                  fontWeight: 700,
-                  letterSpacing: '-0.025em',
-                }}
-              >
-                <IWalletLogo variant="mark" size={16} title="iWallet" />
-                <span>iWallet</span>
-              </span>
-            ) : headerRenamingTitle ? (
-              <input
-                type="text"
-                autoFocus
-                value={headerRenameDraft}
-                onChange={(e) => setHeaderRenameDraft(e.target.value)}
-                onBlur={() => {
-                  if (headerRenameDraft.trim()) {
-                    handleRenameConversation(activeConversationId, headerRenameDraft);
-                  }
-                  setHeaderRenamingTitle(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    if (headerRenameDraft.trim()) {
-                      handleRenameConversation(activeConversationId, headerRenameDraft);
-                    }
-                    setHeaderRenamingTitle(false);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setHeaderRenamingTitle(false);
-                  }
-                }}
-                maxLength={60}
-                aria-label="Rename active conversation"
-                style={{
-                  width: isMobile ? '100%' : undefined,
-                  maxWidth: isMobile ? '100%' : 320,
-                  padding: '5px 10px',
-                  borderRadius: 10,
-                  background: studioTheme.composerBg,
-                  border: `1px solid ${studioTheme.composerFocusBorder}`,
-                  color: studioTheme.textPrimary,
-                  fontSize: 13,
-                  fontWeight: 550,
-                  outline: 'none',
-                  textAlign: isMobile ? 'left' : 'center',
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setHeaderRenameDraft(activeConversationMeta.title);
-                  setHeaderRenamingTitle(true);
-                }}
-                title={`${activeConversationMeta.title} — Click to rename`}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  maxWidth: isMobile ? '100%' : 340,
-                  padding: isMobile ? '5px 4px' : '5px 12px',
-                  borderRadius: 10,
-                  background: 'transparent',
-                  border: '1px solid transparent',
-                  color: studioTheme.textPrimary,
-                  fontSize: isMobile ? 13.5 : 13,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  minWidth: 0,
-                  overflow: 'hidden',
-                  whiteSpace: 'nowrap',
-                  textOverflow: 'ellipsis',
-                  textAlign: isMobile ? 'left' : 'center',
-                }}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {activeConversationMeta.title}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Right: Deposit & Bell (Desktop) OR Compact Icons (Mobile — Search/Deposit/Watchers/Profile live in Drawer) */}
+        {/* Right: Header Actions (Deposit, Bell, More ⋮ — Single Inline Search lives in Left Sidebar) */}
         <div
           className="luma-header-actions"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: isMobile ? 4 : 8,
+            gap: isMobile ? 2 : 6,
             justifyContent: 'flex-end',
             minWidth: 0,
-            flex: isMobile && !isSettingsView ? '0 0 auto' : '1 1 0',
+            flexShrink: 0,
           }}
         >
-          {authSession && !isSettingsView && (
-            <ChatSearchOverlay
-              ref={chatSearchRef}
-              isOpen={chatSearchOpen}
-              isMobile={isMobile}
-              sidebarOpen={sidebarOpen}
-              hideCollapsedTrigger={true}
-              themeMode={themeMode}
-              conversations={conversations}
-              activeConversationId={activeConversationId}
-              onSelectConversation={(convId) => {
-                handleSelectConversation(convId);
-                handleCloseChatSearch();
-              }}
-              agentDisplayName={
-                authSession.agentCallName ||
-                (authSession.iwalletSuinsName
-                  ? authSession.iwalletSuinsName.split('.')[0] || 'iWallet AI'
-                  : 'iWallet AI')
-              }
-              query={chatSearchQuery}
-              filter={chatSearchFilter}
-              results={chatSearchResults}
-              counts={mergedChatSearchCounts}
-              activeIndex={chatSearchActiveIdx}
-              trayOpen={chatSearchTrayOpen}
-              isSearchingServer={serverSearchLoading}
-              serverIndexedReady={serverSearchReady}
-              loadingArchiveWindow={loadingArchiveWindow}
-              viewingHistoricalWindow={Boolean(historicalWindowMessages)}
-              onOpen={handleOpenChatSearch}
-              onQueryChange={(nextQ) => {
-                setChatSearchQuery(nextQ);
-                setChatSearchTrayOpen(true);
-                setChatSearchActiveIdx(-1);
-              }}
-              onFilterChange={(nextF) => {
-                setChatSearchFilter(nextF);
-                setChatSearchTrayOpen(true);
-                setChatSearchActiveIdx(-1);
-              }}
-              onSelectResult={(idx) => {
-                void jumpToSearchResultAt(idx, true);
-              }}
-              onPrefetchResult={handlePrefetchArchiveHit}
-              onStepResult={handleStepSearchResult}
-              onToggleTray={() => setChatSearchTrayOpen((v) => !v)}
-              onReturnToLatest={() => {
-                setHistoricalWindowMessages(null);
-                setChatSearchJumpTurnKey(null);
-              }}
-              onClose={handleCloseChatSearch}
-            />
-          )}
           {isSettingsView && isCompactSettings && !mobileSettingsShowList && authSession && (
             <button
               type="button"
-              onClick={() => navigateView('hub')}
+              onClick={() => {
+                setSidebarPanelMode('chats');
+                navigateView('hub');
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 background: 'transparent',
                 border: 'none',
-                color: studioTheme.textMuted,
+                color: studioTheme.tgAccent,
                 borderRadius: 8,
                 padding: '6px 8px',
                 minHeight: 36,
-                fontSize: 13,
-                fontWeight: 550,
+                fontSize: 13.5,
+                fontWeight: 600,
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
               }}
@@ -14058,6 +14256,7 @@ export default function TransactStudio({
               Done
             </button>
           )}
+
           {!marketTickerEnabled && !isMobile && !isSettingsView && (
             <button
               type="button"
@@ -14068,12 +14267,11 @@ export default function TransactStudio({
                 height: 32,
                 padding: '0 11px',
                 borderRadius: 999,
-                border: `1px solid ${studioTheme.composerBorder}`,
-                background: studioTheme.composerBg,
+                border: `1px solid ${studioTheme.tgHeaderBorder}`,
+                background: studioTheme.tgSearchBg,
                 color: studioTheme.textPrimary,
-                fontSize: 11.5,
-                fontWeight: 600,
-                letterSpacing: '-0.01em',
+                fontSize: 12,
+                fontWeight: 580,
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -14094,6 +14292,7 @@ export default function TransactStudio({
               <span>Live Wire</span>
             </button>
           )}
+
           {authSession && !isMobile && !isSettingsView && (
             <button
               type="button"
@@ -14104,12 +14303,12 @@ export default function TransactStudio({
               aria-label="Deposit funds"
               style={{
                 height: 32,
-                padding: '0 13px',
+                padding: '0 14px',
                 borderRadius: 999,
-                border: 'none',
-                background: studioTheme.isDark ? '#f4f4f5' : '#0f172a',
-                color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
-                fontSize: 12,
+                border: `1px solid ${studioTheme.isDark ? 'rgba(244, 152, 128, 0.32)' : 'rgba(224, 109, 83, 0.24)'}`,
+                background: studioTheme.isDark ? 'rgba(244, 152, 128, 0.22)' : '#ffd9cc',
+                color: studioTheme.isDark ? '#ffe0d6' : '#6e1e08',
+                fontSize: 12.5,
                 fontWeight: 650,
                 letterSpacing: '-0.01em',
                 cursor: 'pointer',
@@ -14117,38 +14316,15 @@ export default function TransactStudio({
                 alignItems: 'center',
                 gap: 5,
                 flexShrink: 0,
+                boxShadow: studioTheme.isDark
+                  ? '0 4px 12px rgba(0, 0, 0, 0.26)'
+                  : '0 3px 10px rgba(224, 109, 83, 0.14)',
               }}
             >
               <span>Deposit</span>
             </button>
           )}
-          {authSession && isMobile && !isSettingsView && (
-            <button
-              type="button"
-              onClick={handleCreateNewConversation}
-              aria-label="New chat"
-              title="New chat"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                border: 'none',
-                background: 'transparent',
-                color: studioTheme.textPrimary,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                flexShrink: 0,
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="9" />
-                <line x1="12" y1="8" x2="12" y2="16" />
-                <line x1="8" y1="12" x2="16" y2="12" />
-              </svg>
-            </button>
-          )}
+
           {authSession && (
             <button
               type="button"
@@ -14166,34 +14342,26 @@ export default function TransactStudio({
               }
               style={{
                 position: 'relative',
-                width: 34,
-                height: 34,
-                borderRadius: 999,
+                width: 38,
+                height: 38,
+                borderRadius: '50%',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                background: notificationsOpen
-                  ? studioTheme.accentSoftBg
-                  : studioTheme.composerBg,
-                border: `1px solid ${
-                  notificationsOpen
-                    ? studioTheme.accentBorder
-                    : studioTheme.composerBorder
-                }`,
-                color: notificationsOpen
-                  ? studioTheme.accent
-                  : studioTheme.textPrimary,
+                background: notificationsOpen ? studioTheme.sidebarHoverBg : 'transparent',
+                border: 'none',
+                color: notificationsOpen ? studioTheme.tgAccent : studioTheme.textSecondary,
                 cursor: 'pointer',
                 flexShrink: 0,
               }}
             >
               <svg
-                width="15"
-                height="15"
+                width="18"
+                height="18"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.9"
+                strokeWidth="1.95"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
@@ -14205,8 +14373,8 @@ export default function TransactStudio({
                 <span
                   style={{
                     position: 'absolute',
-                    top: -3,
-                    right: -3,
+                    top: 4,
+                    right: 4,
                     minWidth: 16,
                     height: 16,
                     padding: '0 4px',
@@ -14218,7 +14386,7 @@ export default function TransactStudio({
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    border: `1.5px solid ${studioTheme.isDark ? '#0e0e11' : '#ffffff'}`,
+                    border: `1.5px solid ${studioTheme.tgHeaderBg}`,
                     lineHeight: 1,
                   }}
                 >
@@ -14227,155 +14395,237 @@ export default function TransactStudio({
               )}
             </button>
           )}
-          {!isSettingsView && (!isMobile ? !sidebarOpen : !authSession) && (
-          <button
-            ref={headerProfileRef}
-            type="button"
-            onClick={() => {
-              if (authSession) {
-                openSettings('profile');
-              } else {
-                router.push('/login');
-              }
-            }}
-            aria-label={authSession ? 'Open Settings' : 'Log in'}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 8,
-              background: isMobile && authSession ? 'transparent' : studioTheme.composerBg,
-              border:
-                isMobile && (chatSearchOpen || authSession)
-                  ? 'none'
-                  : `1px solid ${studioTheme.composerBorder}`,
-              color: studioTheme.textPrimary,
-              width: isMobile && authSession ? (chatSearchOpen ? 0 : 36) : undefined,
-              height: isMobile && authSession ? 36 : undefined,
-              padding:
-                isMobile && chatSearchOpen
-                  ? 0
-                  : isMobile && authSession
-                    ? 0
-                    : '5px 12px 5px 6px',
-              marginLeft: isMobile && chatSearchOpen ? -6 : 0,
-              borderRadius: 999,
-              fontSize: 12,
-              fontWeight: 550,
-              cursor: 'pointer',
-              maxWidth: isMobile
-                ? chatSearchOpen
-                  ? 0
-                  : authSession
-                    ? 36
-                    : 110
-                : 260,
-              minWidth: 0,
-              opacity: isMobile && chatSearchOpen ? 0 : 1,
-              overflow: isMobile ? 'hidden' : undefined,
-              pointerEvents: isMobile && chatSearchOpen ? 'none' : 'auto',
-              transition: isMobile
-                ? 'max-width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, padding 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-                : undefined,
-              boxShadow:
-                isMobile && authSession
-                  ? 'none'
-                  : studioTheme.isDark
-                    ? '0 2px 10px rgba(0, 0, 0, 0.35)'
-                    : '0 1px 2px rgba(15, 23, 42, 0.05)',
-              flexShrink: 0,
-            }}
-            title={
-              authSession
-                ? `Open Settings (${authSession.gmail})`
-                : 'Log in'
-            }
-          >
-            {authSession?.googlePicture ? (
-              <img
-                src={authSession.googlePicture}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="iw-shimmer"
+
+          {/* Telegram Chat Header More (⋮) Popover */}
+          {authSession && !isSettingsView && (
+            <div ref={chatHeaderMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setChatHeaderMenuOpen((v) => !v)}
+                aria-expanded={chatHeaderMenuOpen}
+                aria-label="Chat options"
                 style={{
-                  width: isMobile ? 28 : 20,
-                  height: isMobile ? 28 : 20,
+                  width: 38,
+                  height: 38,
                   borderRadius: '50%',
-                  objectFit: 'cover',
-                  border: `1px solid ${studioTheme.composerBorder}`,
-                  flexShrink: 0,
-                }}
-              />
-            ) : authSession ? (
-              <span
-                style={{
-                  width: isMobile ? 28 : 20,
-                  height: isMobile ? 28 : 20,
-                  borderRadius: '50%',
-                  background: studioTheme.isDark ? '#27272e' : '#111827',
-                  color: '#ffffff',
-                  fontSize: isMobile ? 12 : 10.5,
-                  fontWeight: 600,
+                  border: 'none',
+                  background: chatHeaderMenuOpen ? studioTheme.sidebarHoverBg : 'transparent',
+                  color: studioTheme.textSecondary,
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  flexShrink: 0,
+                  cursor: 'pointer',
                 }}
               >
-                {(authSession.googleName || authSession.gmail || 'U').slice(0, 1).toUpperCase()}
-              </span>
-            ) : (
-              <span
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: '50%',
-                  background: studioTheme.textMuted,
-                  flexShrink: 0,
-                }}
-              />
-            )}
-            {authSession ? (
-              !isMobile && (
-                <span
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="12" cy="5.5" r="1.75" />
+                  <circle cx="12" cy="12" r="1.75" />
+                  <circle cx="12" cy="18.5" r="1.75" />
+                </svg>
+              </button>
+
+              {chatHeaderMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Conversation options"
                   style={{
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    minWidth: 0,
+                    position: 'absolute',
+                    top: 44,
+                    right: 0,
+                    width: 210,
+                    background: studioTheme.tgMenuBg,
+                    backdropFilter: 'blur(32px) saturate(190%)',
+                    WebkitBackdropFilter: 'blur(32px) saturate(190%)',
+                    border: `1px solid ${studioTheme.tgMenuBorder}`,
+                    borderRadius: 14,
+                    padding: 6,
+                    boxShadow: studioTheme.tgMenuShadow,
+                    zIndex: 130,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
                   }}
                 >
-                  {authSession.iwalletSuinsName || authSession.googleName || authSession.gmail}
-                </span>
-              )
-            ) : (
-              <span>Log in</span>
-            )}
-          </button>
+                  {!showKimiHero && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setChatHeaderMenuOpen(false);
+                          setHeaderRenameDraft(activeConversationMeta.title);
+                          setHeaderRenamingTitle(true);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '9px 12px',
+                          borderRadius: 9,
+                          border: 'none',
+                          background: 'transparent',
+                          color: studioTheme.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: 520,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Rename Chat
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setChatHeaderMenuOpen(false);
+                          handleTogglePinConversation(activeConversationId);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '9px 12px',
+                          borderRadius: 9,
+                          border: 'none',
+                          background: 'transparent',
+                          color: studioTheme.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: 520,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {activeConversationMeta.pinned ? 'Unpin Chat' : 'Pin Chat'}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setChatHeaderMenuOpen(false);
+                      setPortfolioModalOpen(true);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: 9,
+                      border: 'none',
+                      background: 'transparent',
+                      color: studioTheme.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: 520,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Portfolio &amp; Balances
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setChatHeaderMenuOpen(false);
+                      setSidebarPanelMode('settings');
+                      setSidebarOpen(true);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: 9,
+                      border: 'none',
+                      background: 'transparent',
+                      color: studioTheme.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: 520,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Settings
+                  </button>
+                  {!showKimiHero && (
+                    <>
+                      <div style={{ height: 1, background: studioTheme.tgHeaderBorder, margin: '3px 8px' }} />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setChatHeaderMenuOpen(false);
+                          handleDeleteConversation(activeConversationId);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '9px 12px',
+                          borderRadius: 9,
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#e11d48',
+                          fontSize: 13.5,
+                          fontWeight: 540,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Delete Chat
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!authSession && !isSettingsView && (
+            <button
+              ref={headerProfileRef}
+              type="button"
+              onClick={() => router.push('/login')}
+              aria-label="Log in"
+              style={{
+                height: 34,
+                padding: '0 14px',
+                borderRadius: 999,
+                border: 'none',
+                background: studioTheme.isDark ? '#f4f4f5' : '#0f172a',
+                color: studioTheme.isDark ? '#0b0b0d' : '#ffffff',
+                fontSize: 13,
+                fontWeight: 620,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              Log in
+            </button>
           )}
         </div>
         </div>
       </header>
 
-      {/* Mobile Compact TV-News Top Marquee (Desktop renders as permanent right-side Live Wire rail) */}
-      {isMobile && !isSettingsView && (
-        <MarketNewsMarquee
-          enabled={marketTickerEnabled}
-          layout="bar"
-          isMobile={true}
-          watcherFocus={liveWireWatcherFocus}
-          recentWatcherAlerts={notificationInbox}
-          marketAlertsEnabled={marketAlertsEnabled}
-          onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
-          onChangeWatcherFocus={setLiveWireWatcherFocus}
-          onOpenTreasury={() => openSettings('treasury', true)}
-          onOpenFullWatchersSettings={() => openSettings('watchers', true)}
-          onSelectPrompt={(prompt) => {
-            navigateView('chat');
-            void sendVoiceOrChatPrompt(prompt);
+      {/* Mobile Compact TV-News Top Marquee (offset cleanly below floating glass pill header) */}
+      {isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus) && (
+        <div
+          style={{
+            marginTop: 'calc(68px + env(safe-area-inset-top, 0px))',
+            padding: '0 10px',
+            zIndex: 25,
+            flexShrink: 0,
           }}
-          onDisable={() => void handleToggleMarketPref('marketTickerEnabled', false)}
-        />
+        >
+          <MarketNewsMarquee
+            enabled={marketTickerEnabled}
+            layout="bar"
+            isMobile={true}
+            watcherFocus={liveWireWatcherFocus}
+            recentWatcherAlerts={notificationInbox}
+            marketAlertsEnabled={marketAlertsEnabled}
+            onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
+            onChangeWatcherFocus={setLiveWireWatcherFocus}
+            onOpenTreasury={() => openSettings('treasury', true)}
+            onOpenFullWatchersSettings={() => openSettings('watchers', true)}
+            onSelectPrompt={(prompt) => {
+              navigateView('chat');
+              void sendVoiceOrChatPrompt(prompt);
+            }}
+            onDisable={() => void handleToggleMarketPref('marketTickerEnabled', false)}
+          />
+        </div>
       )}
 
       {/* Safe Update Modal (user chooses Update or Cancel; preserves chat box text, conversation & ongoing activity) */}
@@ -14628,12 +14878,7 @@ export default function TransactStudio({
                 {
                   id: 'profile' as const,
                   title: 'Account',
-                  subtitle:
-                    themePreference === 'system'
-                      ? 'Profile, handle & System theme'
-                      : themePreference === 'dark'
-                        ? 'Profile, handle & Dark theme'
-                        : 'Profile, handle & Light theme',
+                  subtitle: 'Profile, handle & networks',
                 },
                 {
                   id: 'voice' as const,
@@ -14982,19 +15227,22 @@ export default function TransactStudio({
                 );
               }
 
+              const showInlineSettingsAside = !isCompactSettings && !sidebarOpen;
               return (
-            /* Refined Sticky-Sidebar Two-Column Settings Workspace (Desktop) / Full-Width Detail (Mobile) */
+            /* Settings Workspace: Telegram Left Sidebar handles section switching on desktop */
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: isCompactSettings ? 'minmax(0, 1fr)' : '220px minmax(0, 1fr)',
-                gap: isCompactSettings ? 0 : 36,
+                gridTemplateColumns: showInlineSettingsAside ? '220px minmax(0, 1fr)' : 'minmax(0, 1fr)',
+                gap: showInlineSettingsAside ? 36 : 0,
                 alignItems: 'start',
                 width: '100%',
+                maxWidth: showInlineSettingsAside ? 1000 : 820,
+                margin: '0 auto',
                 minWidth: 0,
               }}
             >
-              {!isCompactSettings && (
+              {showInlineSettingsAside && (
               <aside
                 style={{
                   position: 'sticky',
@@ -15647,364 +15895,6 @@ export default function TransactStudio({
                         </details>
                       </div>
                     )}
-                  </section>
-
-                  {/* Mature System-Wide Appearance Card (Light, Dark, System) */}
-                  <section
-                    aria-label="Appearance"
-                    style={{
-                      background: studioTheme.isDark ? '#111114' : '#ffffff',
-                      border: `1px solid ${studioTheme.isDark ? '#24242b' : '#e5e7eb'}`,
-                      borderRadius: 16,
-                      padding: isMobile ? 18 : 24,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 16,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: 10,
-                        paddingBottom: 14,
-                        borderBottom: `1px solid ${studioTheme.isDark ? '#222229' : '#eceef2'}`,
-                      }}
-                    >
-                      <div>
-                        <div
-                          style={{
-                            fontSize: 15.5,
-                            fontWeight: 650,
-                            letterSpacing: '-0.01em',
-                            color: studioTheme.textPrimary,
-                          }}
-                        >
-                          Appearance
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 12.5,
-                            color: studioTheme.textMuted,
-                            marginTop: 2,
-                          }}
-                        >
-                          Choose how iWallet looks across Studio, Settings, and all pages.
-                        </div>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: 11.5,
-                          fontWeight: 550,
-                          color: studioTheme.textSecondary,
-                          background: studioTheme.isDark ? '#18181f' : '#f8f9fb',
-                          border: `1px solid ${studioTheme.isDark ? '#272730' : '#e5e7eb'}`,
-                          padding: '4px 10px',
-                          borderRadius: 999,
-                        }}
-                      >
-                        {themePreference === 'system'
-                          ? `System · ${themeMode === 'dark' ? 'Dark' : 'Light'}`
-                          : themePreference === 'dark'
-                            ? 'Dark'
-                            : 'Light'}
-                      </span>
-                    </div>
-
-                    <div
-                      role="radiogroup"
-                      aria-label="Interface theme"
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                        gap: isMobile ? 8 : 12,
-                      }}
-                    >
-                      {(
-                        [
-                          {
-                            pref: 'system' as const,
-                            label: 'System',
-                            caption: 'Match device',
-                          },
-                          {
-                            pref: 'light' as const,
-                            label: 'Light',
-                            caption: 'Daylight canvas',
-                          },
-                          {
-                            pref: 'dark' as const,
-                            label: 'Dark',
-                            caption: 'Matte obsidian',
-                          },
-                        ] as const
-                      ).map((opt) => {
-                        const active = themePreference === opt.pref;
-                        const isSplit = opt.pref === 'system';
-                        const previewDark = opt.pref === 'dark';
-                        return (
-                          <button
-                            key={opt.pref}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => setThemePreference(opt.pref)}
-                            style={{
-                              textAlign: 'left',
-                              padding: isMobile ? 7 : 10,
-                              borderRadius: isMobile ? 12 : 13,
-                              background: active
-                                ? studioTheme.isDark
-                                  ? '#17171d'
-                                  : '#f9fafb'
-                                : studioTheme.isDark
-                                  ? '#121216'
-                                  : '#ffffff',
-                              border: active
-                                ? `1.5px solid ${studioTheme.isDark ? '#e4e4e7' : '#111827'}`
-                                : `1px solid ${studioTheme.isDark ? '#26262e' : '#e5e7eb'}`,
-                              boxShadow: active
-                                ? studioTheme.isDark
-                                  ? '0 0 0 2px #23232b'
-                                  : '0 0 0 2px #f3f4f6'
-                                : 'none',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: isMobile ? 7 : 10,
-                              transition: 'border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease',
-                            }}
-                          >
-                            {/* Architectural miniature workspace preview (explicit hex colors preserved in both themes) */}
-                            {isSplit ? (
-                              <div
-                                aria-hidden="true"
-                                style={{
-                                  width: '100%',
-                                  height: isMobile ? 52 : 76,
-                                  borderRadius: 7,
-                                  border: `1px solid ${studioTheme.isDark ? '#2c2c35' : '#dfe2e8'}`,
-                                  overflow: 'hidden',
-                                  display: 'flex',
-                                }}
-                              >
-                                {/* Left half: crisp Light preview */}
-                                <div
-                                  style={{
-                                    width: '50%',
-                                    height: '100%',
-                                    background: '#ffffff',
-                                    display: 'flex',
-                                    borderRight: '1px solid #d4d7dd',
-                                  }}
-                                >
-                                  <div
-                                    style={{
-                                      width: '44%',
-                                      height: '100%',
-                                      background: '#f8f9fb',
-                                      borderRight: '1px solid #eceef2',
-                                      padding: '9px 6px',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      gap: 5,
-                                    }}
-                                  >
-                                    <div style={{ width: 8, height: 8, borderRadius: 2.5, background: '#111827' }} />
-                                    <div style={{ width: '80%', height: 3.5, borderRadius: 999, background: '#d1d5db', marginTop: 3 }} />
-                                    <div style={{ width: '62%', height: 3.5, borderRadius: 999, background: '#d1d5db' }} />
-                                  </div>
-                                  <div
-                                    style={{
-                                      flex: 1,
-                                      padding: '10px 6px 8px',
-                                      display: 'flex',
-                                      flexDirection: 'column',
-                                      justifyContent: 'space-between',
-                                    }}
-                                  >
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                                      <div style={{ width: '80%', height: 4.5, borderRadius: 999, background: '#111827', opacity: 0.78 }} />
-                                      <div style={{ width: '60%', height: 4, borderRadius: 999, background: '#e5e7eb' }} />
-                                    </div>
-                                    <div style={{ width: '100%', height: 14, borderRadius: '999px 0 0 999px', background: '#ffffff', border: '1px solid #dce0e6', borderRight: 'none' }} />
-                                  </div>
-                                </div>
-                                {/* Right half: matte Obsidian Dark preview */}
-                                <div
-                                  style={{
-                                    width: '50%',
-                                    height: '100%',
-                                    background: '#0e0e12',
-                                    padding: '10px 8px 8px 6px',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                                    <div style={{ alignSelf: 'flex-end', width: '62%', height: 6.5, borderRadius: 999, background: '#26262f' }} />
-                                    <div style={{ width: '78%', height: 4.5, borderRadius: 999, background: '#e4e4e7', opacity: 0.78 }} />
-                                  </div>
-                                  <div
-                                    style={{
-                                      width: '100%',
-                                      height: 14,
-                                      borderRadius: '0 999px 999px 0',
-                                      background: '#18181f',
-                                      border: '1px solid #2e2e38',
-                                      borderLeft: 'none',
-                                      paddingRight: 3,
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'flex-end',
-                                    }}
-                                  >
-                                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#e4e4e7' }} />
-                                  </div>
-                                </div>
-                              </div>
-                            ) : (
-                              <div
-                                aria-hidden="true"
-                                style={{
-                                  width: '100%',
-                                  height: isMobile ? 52 : 76,
-                                  borderRadius: 7,
-                                  background: previewDark ? '#0e0e12' : '#ffffff',
-                                  border: `1px solid ${previewDark ? '#27272f' : '#e5e7eb'}`,
-                                  overflow: 'hidden',
-                                  display: 'flex',
-                                }}
-                              >
-                                <div
-                                  style={{
-                                    width: '28%',
-                                    height: '100%',
-                                    background: previewDark ? '#15151a' : '#f8f9fb',
-                                    borderRight: `1px solid ${previewDark ? '#23232b' : '#eceef2'}`,
-                                    padding: '9px 7px',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: 5,
-                                  }}
-                                >
-                                  <div style={{ width: 8, height: 8, borderRadius: 2.5, background: previewDark ? '#e4e4e7' : '#111827' }} />
-                                  <div style={{ width: '82%', height: 3.5, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db', marginTop: 3 }} />
-                                  <div style={{ width: '64%', height: 3.5, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db' }} />
-                                  <div style={{ width: '72%', height: 3.5, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db' }} />
-                                </div>
-                                <div
-                                  style={{
-                                    flex: 1,
-                                    padding: '10px 10px 8px',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                                    <div style={{ alignSelf: 'flex-end', width: '44%', height: 6.5, borderRadius: 999, background: previewDark ? '#26262f' : '#e5e7eb' }} />
-                                    <div style={{ width: '68%', height: 4.5, borderRadius: 999, background: previewDark ? '#e4e4e7' : '#111827', opacity: 0.78 }} />
-                                    <div style={{ width: '50%', height: 4, borderRadius: 999, background: previewDark ? '#26262f' : '#e5e7eb' }} />
-                                  </div>
-                                  <div
-                                    style={{
-                                      width: '100%',
-                                      height: 15,
-                                      borderRadius: 999,
-                                      background: previewDark ? '#18181f' : '#ffffff',
-                                      border: `1px solid ${previewDark ? '#2e2e38' : '#dce0e6'}`,
-                                      padding: '0 3px 0 7px',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                    }}
-                                  >
-                                    <div style={{ width: '36%', height: 3, borderRadius: 999, background: previewDark ? '#32323c' : '#d1d5db' }} />
-                                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: previewDark ? '#e4e4e7' : '#111827' }} />
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Card footer: label, calm caption, monochrome radio indicator */}
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: isMobile ? 4 : 8,
-                                padding: '0 2px',
-                              }}
-                            >
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 1.5, minWidth: 0 }}>
-                                <span
-                                  style={{
-                                    fontSize: isMobile ? 12 : 13,
-                                    fontWeight: active ? 650 : 550,
-                                    color: studioTheme.textPrimary,
-                                  }}
-                                >
-                                  {opt.label}
-                                </span>
-                                {!isMobile && (
-                                  <span
-                                    style={{
-                                      fontSize: 11,
-                                      color: studioTheme.textMuted,
-                                      whiteSpace: 'nowrap',
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                    }}
-                                  >
-                                    {opt.caption}
-                                  </span>
-                                )}
-                              </div>
-                              <span
-                                aria-hidden="true"
-                                style={{
-                                  width: isMobile ? 15 : 17,
-                                  height: isMobile ? 15 : 17,
-                                  borderRadius: '50%',
-                                  background: active
-                                    ? studioTheme.isDark
-                                      ? '#f4f4f5'
-                                      : '#111827'
-                                    : 'transparent',
-                                  border: active
-                                    ? 'none'
-                                    : `1.5px solid ${studioTheme.isDark ? '#3f3f46' : '#d1d5db'}`,
-                                  color: studioTheme.isDark ? '#111114' : '#ffffff',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {active && (
-                                  <svg
-                                    width="10.5"
-                                    height="10.5"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2.8"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                  >
-                                    <polyline points="20 6 9 17 4 12" />
-                                  </svg>
-                                )}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
                   </section>
 
                   <ChainNetworkSwitcherCard
@@ -17678,9 +17568,10 @@ export default function TransactStudio({
                     </div>
                     )}
 
-                    {/* V8 On-Chain Trusted Allowlist (No Passkey Required for Future Sends) */}
+                    {/* V8 On-Chain Beneficiaries / Trusted Allowlist (No Passkey Required for Future Sends) */}
                     {!isSuiNonDefaultNetwork && authSession.iwalletIdentityId && (
                       <div
+                        id="iw-beneficiaries-section"
                         style={{
                           background: 'rgba(14, 14, 14, 0.9)',
                           border: '1px solid rgba(52, 211, 153, 0.22)',
@@ -17702,7 +17593,7 @@ export default function TransactStudio({
                         >
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                             <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
-                              Trusted Allowlist (No Passkey Needed)
+                              Beneficiaries (Trusted Allowlist)
                             </span>
                             <span style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.4 }}>
                               On-chain cap-exempt recipients: your AI executes transfers of any size
@@ -18059,11 +17950,7 @@ export default function TransactStudio({
                       if (chain) setTreasuryRail(chain);
                       setSettingsTab('treasury');
                     }}
-                    marketTickerEnabled={marketTickerEnabled}
                     marketAlertsEnabled={marketAlertsEnabled}
-                    onToggleMarketTicker={(next) =>
-                      void handleToggleMarketPref('marketTickerEnabled', next)
-                    }
                     onToggleMarketAlerts={(next) =>
                       void handleToggleMarketPref('marketAlertsEnabled', next)
                     }
@@ -19288,27 +19175,25 @@ export default function TransactStudio({
         </main>
       ) : (
       /* =========================================================
-          SLEEK KIMI-MODELED STUDIO STAGE
-          Centered Brand Wordmark + Elevated Composer + Tucked Tray + Chips on Empty Chat
-          Clean Full-Height Conversation Stream + Docked Composer on Active Chat
+          LIQUID-GLASS FULL-HEIGHT CHAT STAGE OVER FULL-BLEED WALLPAPER
+          Messages glide smoothly underneath the floating glass top & bottom pills
          ========================================================= */
       <main
-        className="luma-main"
         style={{
           position: 'relative',
           zIndex: 12,
           flex: 1,
           width: '100%',
-          maxWidth: showKimiHero ? 880 : 860,
-          margin: '0 auto',
+          maxWidth: '100%',
+          height: '100%',
+          margin: 0,
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: showKimiHero ? 'center' : 'space-between',
           alignItems: 'center',
-          gap: showKimiHero ? 0 : 12,
-          padding: isMobile ? '6px 14px 18px' : '8px 28px 24px',
+          padding: 0,
           boxSizing: 'border-box',
           minHeight: 0,
+          background: 'transparent',
         }}
       >
         {showKimiHero ? (
@@ -19317,141 +19202,157 @@ export default function TransactStudio({
               style={{
                 flex: 1,
                 width: '100%',
+                maxWidth: 740,
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                paddingBottom: isMobile ? 24 : 52,
+                padding: isMobile ? '78px 14px 86px' : '84px 20px 92px',
                 boxSizing: 'border-box',
               }}
             >
-              {/* Restrained, Mature Centered Brand Mark */}
+              {/* Liquid-Glass Frosted Welcome Card over Wallpaper */}
               <div
                 style={{
+                  width: '100%',
+                  maxWidth: 420,
+                  background: studioTheme.tgGlassBgStrong,
+                  backdropFilter: 'blur(24px) saturate(165%)',
+                  WebkitBackdropFilter: 'blur(24px) saturate(165%)',
+                  border: `1px solid ${studioTheme.tgGlassBorder}`,
+                  borderRadius: 24,
+                  padding: isMobile ? '22px 18px' : '26px 24px',
+                  boxShadow: studioTheme.tgGlassShadow,
                   display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: isMobile ? 9 : 11,
-                  marginBottom: isMobile ? 22 : 28,
-                  userSelect: 'none',
+                  textAlign: 'center',
+                  gap: 12,
                 }}
               >
-                <IWalletLogo variant="mark" size={isMobile ? 20 : 24} title="iWallet" />
-                <h1
+                <div
                   style={{
-                    margin: 0,
-                    fontSize: isMobile ? 26 : 32,
-                    fontWeight: 650,
-                    letterSpacing: '-0.035em',
-                    lineHeight: 1,
-                    color: studioTheme.textPrimary,
+                    width: 54,
+                    height: 54,
+                    borderRadius: 16,
+                    background: studioTheme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(251, 52, 1, 0.09)',
+                    border: `1px solid ${studioTheme.tgGlassBorder}`,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                   }}
                 >
-                  iWallet
-                </h1>
-              </div>
+                  <IWalletLogo variant="mark" size={26} title="iWallet" />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <h1
+                    style={{
+                      margin: 0,
+                      fontSize: isMobile ? 19 : 21,
+                      fontWeight: 680,
+                      letterSpacing: '-0.025em',
+                      color: studioTheme.textPrimary,
+                    }}
+                  >
+                    {authSession.agentCallName || 'iWallet AI'}
+                  </h1>
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: 13.5,
+                      lineHeight: 1.45,
+                      color: studioTheme.textSecondary,
+                    }}
+                  >
+                    Send SUI or SOL, swap tokens, audit mints, or talk live — all from one place.
+                  </p>
+                </div>
 
-              {/* Single Pure Elevated Rounded-2xl Composer Card */}
-              <div style={{ width: '100%', maxWidth: 680, margin: '0 auto' }}>
-                <ComposerBar
-                  audioPermission={audioPermission}
-                  requestingAudio={requestingAudio}
-                  onRequestAudio={stableRequestAudio}
-                  onStartVoice={stableStartVoice}
-                  onToggleMute={stableToggleLiveMute}
-                  onEndVoice={stableEndVoice}
-                  onInterruptSpeaking={stableInterruptVoice}
-                  onResumeVoice={stableResumeVoice}
-                  onRetryWakeLock={stableRetryWakeLock}
-                  onSendPrompt={stableSendPrompt}
-                  isAuthenticated={Boolean(authSession)}
-                  isMobile={isMobile}
-                  isSessionReady={isSessionReady}
-                  isLiveActive={isLiveActive}
-                  isLiveMuted={isLiveMuted}
-                  isStartingMic={isStartingMic}
-                  isStandbyWake={isStandbyWake}
-                  isLiveConnecting={isLiveConnecting}
-                  isLiveRecovering={isLiveRecovering}
-                  needsTapToResume={needsTapToResume}
-                  wakeLockStatus={wakeLockStatus}
-                  liveError={liveError}
-                  aiState={aiState}
-                  interactionLevelRef={interactionLevelRef}
-                  orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
-                  themeMode={themeMode}
-                  centeredHero={true}
-                  draftInjection={composerDraftInjection}
-                  conversationId={activeConversationId}
-                  initialDraft={composerDraft}
-                  onDraftChange={handleComposerDraftChange}
-                />
+                {/* Quick-Start Prompt Chips */}
+                <div
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'center',
+                    gap: 7,
+                    marginTop: 4,
+                  }}
+                >
+                  {[
+                    { label: 'Check balance', prompt: 'Check my live wallet balance' },
+                    { label: 'Swap SUI → USDC', prompt: 'Swap 1 SUI to USDC' },
+                    { label: 'Audit JUP', prompt: 'Run a full Solana token due diligence on JUP' },
+                    { label: 'Recent activity', prompt: 'Show my recent transactions' },
+                  ].map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => void sendVoiceOrChatPrompt(chip.prompt)}
+                      style={{
+                        padding: '7px 12px',
+                        borderRadius: 999,
+                        border: `1px solid ${studioTheme.tgGlassBorder}`,
+                        background: studioTheme.tgGlassPillBg,
+                        color: studioTheme.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: 540,
+                        cursor: 'pointer',
+                        transition: 'background-color 0.14s ease',
+                      }}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            {/* Quiet Minimal Footer Utility Line */}
+            {/* Bottom Floating Liquid-Glass Single-Pill Composer */}
             <div
               style={{
-                fontSize: 12,
-                color: studioTheme.textMuted,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 14,
-                paddingBottom: 2,
-                flexWrap: 'wrap',
+                position: 'absolute',
+                bottom: isMobile ? 'calc(10px + env(safe-area-inset-bottom, 0px))' : 14,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                width: isMobile ? 'calc(100% - 20px)' : 'calc(100% - 36px)',
+                maxWidth: 740,
+                zIndex: 40,
               }}
             >
-              {liveError ? (
-                <span>{liveError}</span>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveDrawer('wallet')}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      padding: isMobile ? '8px 6px' : '4px 4px',
-                      color: studioTheme.textMuted,
-                      fontSize: 12.5,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Wallet
-                  </button>
-                  <span style={{ opacity: 0.35 }}>·</span>
-                  <button
-                    type="button"
-                    onClick={() => openSettings('vault', true)}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      padding: isMobile ? '8px 6px' : '4px 4px',
-                      color: studioTheme.textMuted,
-                      fontSize: 12.5,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Allowlist
-                  </button>
-                  <span style={{ opacity: 0.35 }}>·</span>
-                  <button
-                    type="button"
-                    onClick={() => openSettings('memory', true)}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      padding: isMobile ? '8px 6px' : '4px 4px',
-                      color: studioTheme.textMuted,
-                      fontSize: 12.5,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Backup & Memory
-                  </button>
-                </>
-              )}
+              <ComposerBar
+                audioPermission={audioPermission}
+                requestingAudio={requestingAudio}
+                onRequestAudio={stableRequestAudio}
+                onStartVoice={stableStartVoice}
+                onToggleMute={stableToggleLiveMute}
+                onEndVoice={stableEndVoice}
+                onInterruptSpeaking={stableInterruptVoice}
+                onResumeVoice={stableResumeVoice}
+                onRetryWakeLock={stableRetryWakeLock}
+                onSendPrompt={stableSendPrompt}
+                isAuthenticated={Boolean(authSession)}
+                isMobile={isMobile}
+                isSessionReady={isSessionReady}
+                isLiveActive={isLiveActive}
+                isLiveMuted={isLiveMuted}
+                isStartingMic={isStartingMic}
+                isStandbyWake={isStandbyWake}
+                isLiveConnecting={isLiveConnecting}
+                isLiveRecovering={isLiveRecovering}
+                needsTapToResume={needsTapToResume}
+                wakeLockStatus={wakeLockStatus}
+                liveError={liveError}
+                aiState={aiState}
+                interactionLevelRef={interactionLevelRef}
+                orbPaused={Boolean(editingAgentVoiceModal || deleteAgentModalOpen)}
+                themeMode={themeMode}
+                centeredHero={false}
+                draftInjection={composerDraftInjection}
+                conversationId={activeConversationId}
+                initialDraft={composerDraft}
+                onDraftChange={handleComposerDraftChange}
+              />
             </div>
           </>
         ) : (
@@ -19461,7 +19362,7 @@ export default function TransactStudio({
               style={{
                 flex: 1,
                 width: '100%',
-                maxWidth: 780,
+                height: '100%',
                 minHeight: 0,
                 overflow: 'hidden',
                 display: 'flex',
@@ -19521,8 +19422,18 @@ export default function TransactStudio({
               />
             </div>
 
-            {/* Bottom Kimi Composer Docked Cleanly at 760px */}
-            <div style={{ width: '100%', maxWidth: 760, margin: '0 auto' }}>
+            {/* Bottom Floating Liquid-Glass Single-Pill Composer */}
+            <div
+              style={{
+                position: 'absolute',
+                bottom: isMobile ? 'calc(10px + env(safe-area-inset-bottom, 0px))' : 14,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                width: isMobile ? 'calc(100% - 20px)' : 'calc(100% - 36px)',
+                maxWidth: 740,
+                zIndex: 40,
+              }}
+            >
               {activeLiveTasks.length > 0 && (
                 <div
                   style={{
@@ -21994,24 +21905,35 @@ export default function TransactStudio({
       )}
       </div>
 
-      {/* Desktop Non-Foldable Right-Side Live Intelligence Rail (Breaking News, Watchers, Graded Bets & Multi-Chain Perps) */}
-      {!isMobile && !isSettingsView && (
-        <MarketNewsMarquee
-          enabled={marketTickerEnabled}
-          layout="sidebar"
-          isMobile={false}
-          watcherFocus={liveWireWatcherFocus}
-          recentWatcherAlerts={notificationInbox}
-          marketAlertsEnabled={marketAlertsEnabled}
-          onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
-          onChangeWatcherFocus={setLiveWireWatcherFocus}
-          onOpenTreasury={() => openSettings('treasury', true)}
-          onOpenFullWatchersSettings={() => openSettings('watchers', true)}
-          onSelectPrompt={(prompt) => {
-            navigateView('chat');
-            void sendVoiceOrChatPrompt(prompt);
+      {/* Desktop Right-Side Live Intelligence Rail (Floating Rounded Liquid-Glass Card) */}
+      {!isMobile && !isSettingsView && (marketTickerEnabled || liveWireWatcherFocus) && (
+        <div
+          style={{
+            height: '100%',
+            padding: '12px 12px 12px 0',
+            boxSizing: 'border-box',
+            flexShrink: 0,
+            zIndex: 20,
+            display: 'flex',
           }}
-        />
+        >
+          <MarketNewsMarquee
+            enabled={marketTickerEnabled}
+            layout="sidebar"
+            isMobile={false}
+            watcherFocus={liveWireWatcherFocus}
+            recentWatcherAlerts={notificationInbox}
+            marketAlertsEnabled={marketAlertsEnabled}
+            onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
+            onChangeWatcherFocus={setLiveWireWatcherFocus}
+            onOpenTreasury={() => openSettings('treasury', true)}
+            onOpenFullWatchersSettings={() => openSettings('watchers', true)}
+            onSelectPrompt={(prompt) => {
+              navigateView('chat');
+              void sendVoiceOrChatPrompt(prompt);
+            }}
+          />
+        </div>
       )}
     </div>
   );

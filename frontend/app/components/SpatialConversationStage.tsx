@@ -125,6 +125,24 @@ export function formatTurnClockTime(date: Date = new Date()): string {
   return formatMessageDateTime(date.getTime());
 }
 
+function formatTelegramBubbleClock(createdAtMs?: number, fallback?: string): string {
+  if (typeof createdAtMs === 'number' && Number.isFinite(createdAtMs) && createdAtMs > 0) {
+    try {
+      return new Date(createdAtMs).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    } catch {
+      // fallback below
+    }
+  }
+  const raw = String(fallback || '').trim();
+  const hhmm = raw.match(/\b(\d{1,2}:\d{2})\b/);
+  if (hhmm) return hhmm[1];
+  return formatMessageDateTime(createdAtMs, fallback);
+}
+
 export { sanitizeAgentDisplayText };
 
 export function cleanSpatialProse(raw: string): string {
@@ -407,64 +425,29 @@ const SpatialDayDivider = React.memo(function SpatialDayDivider({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: isMobile ? 10 : 14,
-        margin: isMobile ? '4px 0 2px' : '6px 0 4px',
+        margin: isMobile ? '6px 0 4px' : '8px 0 6px',
         userSelect: 'none',
       }}
     >
-      <div
-        style={{
-          flex: 1,
-          height: 1,
-          background: theme.isDark
-            ? divider.isToday
-              ? 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.22) 100%)'
-              : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.09) 100%)'
-            : `linear-gradient(90deg, transparent 0%, ${theme.dividerLine} 100%)`,
-        }}
-      />
       <span
         style={{
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
-          padding: isMobile ? '3px 10px' : '3.5px 12px',
+          padding: isMobile ? '3px 12px' : '4px 13px',
           borderRadius: 999,
-          fontSize: isMobile ? 10 : 10.5,
-          fontWeight: divider.isToday ? 600 : 500,
-          letterSpacing: '0.04em',
-          textTransform: 'uppercase',
+          fontSize: isMobile ? 11.5 : 12,
+          fontWeight: 560,
+          letterSpacing: '0.01em',
           whiteSpace: 'nowrap',
-          background: theme.dividerPillBg,
-          border: `1px solid ${theme.dividerPillBorder}`,
-          color: divider.isToday ? theme.textPrimary : theme.dividerPillText,
+          background: theme.tgDatePillBg,
+          color: theme.tgDatePillText,
+          backdropFilter: 'blur(8px)',
+          WebkitBackdropFilter: 'blur(8px)',
         }}
       >
-        {divider.isToday && (
-          <span
-            aria-hidden="true"
-            style={{
-              width: 5,
-              height: 5,
-              borderRadius: '50%',
-              background: theme.accent,
-              flexShrink: 0,
-            }}
-          />
-        )}
         <span>{divider.label}</span>
       </span>
-      <div
-        style={{
-          flex: 1,
-          height: 1,
-          background: theme.isDark
-            ? divider.isToday
-              ? 'linear-gradient(90deg, rgba(255, 255, 255, 0.22) 0%, transparent 100%)'
-              : 'linear-gradient(90deg, rgba(255, 255, 255, 0.09) 0%, transparent 100%)'
-            : `linear-gradient(90deg, ${theme.dividerLine} 0%, transparent 100%)`,
-        }}
-      />
     </div>
   );
 });
@@ -530,11 +513,9 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
   const theme = getStudioTheme(themeMode);
   const isUser = msg.role === 'user';
   const copyPayload = (isUser ? msg.text : cleanSpatialProse(msg.text)).trim();
-  const timeLabel = formatMessageDateTime(msg.createdAtMs, msg.timestamp);
+  const bubbleClock = formatTelegramBubbleClock(msg.createdAtMs, msg.timestamp);
   const fullTimeTooltip = formatTooltipFullDateTime(msg.createdAtMs, msg.timestamp);
-  const isTimestampVisible = isHovered || isTapped || isActiveSearchTurn;
-  const isActionRowVisible =
-    isCopied || isHovered || isTapped || isActiveSearchTurn || isMobile || !isUser;
+  const isCopyVisible = isCopied || isHovered || isTapped || isActiveSearchTurn;
 
   const handleCopyMessage = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -646,96 +627,188 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         maxWidth: hasWideWidget
           ? isMobile
             ? '100%'
-            : '92%'
+            : '94%'
           : isMobile
             ? isUser
               ? '86%'
-              : '100%'
+              : '90%'
             : isUser
               ? '72%'
-              : '86%',
+              : '78%',
         width: hasWideWidget ? '100%' : undefined,
         display: 'flex',
         flexDirection: 'column',
         alignItems: isUser ? 'flex-end' : 'flex-start',
-        textAlign: isUser ? 'left' : 'left',
+        textAlign: 'left',
         gap: 6,
         cursor: 'pointer',
         contain: 'layout style',
-        padding: isActiveSearchTurn ? '10px 14px' : isSearchMatchTurn ? '6px 10px' : undefined,
-        borderRadius: isActiveSearchTurn || isSearchMatchTurn ? 16 : undefined,
+        padding: isActiveSearchTurn ? '6px 8px' : isSearchMatchTurn ? '4px 6px' : undefined,
+        borderRadius: isActiveSearchTurn || isSearchMatchTurn ? 18 : undefined,
         background: isActiveSearchTurn
           ? theme.isDark
-            ? 'rgba(255, 255, 255, 0.09)'
-            : 'rgba(251, 52, 1, 0.08)'
+            ? 'rgba(251, 52, 1, 0.18)'
+            : 'rgba(251, 52, 1, 0.11)'
           : isSearchMatchTurn
             ? theme.isDark
-              ? 'rgba(255, 255, 255, 0.04)'
-              : 'rgba(251, 52, 1, 0.04)'
+              ? 'rgba(251, 52, 1, 0.09)'
+              : 'rgba(251, 52, 1, 0.05)'
             : undefined,
         border: isActiveSearchTurn
-          ? theme.isDark
-            ? '1px solid rgba(255, 255, 255, 0.36)'
-            : '1px solid rgba(251, 52, 1, 0.35)'
+          ? `1px solid ${theme.accent}`
           : isSearchMatchTurn
-            ? theme.isDark
-              ? '1px solid rgba(255, 255, 255, 0.14)'
-              : '1px solid rgba(251, 52, 1, 0.18)'
+            ? `1px solid rgba(251, 52, 1, 0.28)`
             : undefined,
         transition: 'background 0.18s ease, border-color 0.18s ease',
         animation: isPulsingTurn
           ? 'spatialSearchFocusPulse 1.35s ease-out both'
           : msg.animateReveal
-            ? 'spatialTurnSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both'
+            ? 'spatialTurnSlideUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both'
             : undefined,
       }}
     >
-      {!isUser && (
-        <div
-          style={{
-            fontSize: 11,
-            fontWeight: 600,
-            letterSpacing: '0.03em',
-            color: theme.agentLabel,
-          }}
-        >
-          {cleanAgentLabel}
-        </div>
-      )}
-
+      {/* Telegram Incoming / Outgoing Message Bubble */}
       <div
         style={{
-          fontSize: isMobile ? 15 : 15.5,
+          position: 'relative',
+          minWidth: 72,
+          maxWidth: '100%',
+          fontSize: isMobile ? 14.5 : 14.5,
           fontWeight: 420,
-          lineHeight: 1.62,
-          letterSpacing: '-0.008em',
-          color: isUser ? theme.userBubbleText : theme.agentText,
-          background: isUser ? theme.userBubbleBg : 'transparent',
-          border: isUser ? `1px solid ${theme.userBubbleBorder}` : 'none',
-          borderRadius: isUser ? '20px 20px 6px 20px' : 0,
-          padding: isUser ? '10px 16px' : 0,
+          lineHeight: 1.46,
+          letterSpacing: '-0.004em',
+          color: isUser ? theme.tgOutgoingBubbleText : theme.agentText,
+          background: isUser ? theme.tgOutgoingBubbleBg : theme.tgIncomingBubbleBg,
+          border: `1px solid ${isUser ? theme.tgOutgoingBubbleBorder : theme.tgIncomingBubbleBorder}`,
+          boxShadow: theme.tgIncomingBubbleShadow,
+          borderRadius: isUser ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
+          padding: isMobile ? '7px 11px' : '7.5px 12px',
           wordBreak: 'break-word',
           overflowWrap: 'anywhere',
           whiteSpace: 'pre-line',
           userSelect: 'text',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 2,
         }}
       >
-        {isUser ? (
-          <HighlightedProse
-            text={cleanSpatialProse(msg.text)}
-            query={highlightQuery}
-            isFocusedTurn={isActiveSearchTurn}
-          />
-        ) : (
-          <ProgressiveSpelledText
-            text={msg.text}
-            animate={isLatestAgentMsg}
-            isMobile={isMobile}
-            searchQuery={highlightQuery}
-            isFocusedTurn={isActiveSearchTurn}
-            onTick={onTickScroll}
-          />
+        {!isUser && (
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 650,
+              letterSpacing: '-0.01em',
+              color: theme.tgIncomingSender,
+              lineHeight: 1.2,
+              marginBottom: 1,
+            }}
+          >
+            {cleanAgentLabel}
+          </div>
         )}
+
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'flex-end',
+            justifyContent: 'space-between',
+            columnGap: 10,
+            rowGap: 2,
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            {isUser ? (
+              <HighlightedProse
+                text={cleanSpatialProse(msg.text)}
+                query={highlightQuery}
+                isFocusedTurn={isActiveSearchTurn}
+              />
+            ) : (
+              <ProgressiveSpelledText
+                text={msg.text}
+                animate={isLatestAgentMsg}
+                isMobile={isMobile}
+                searchQuery={highlightQuery}
+                isFocusedTurn={isActiveSearchTurn}
+                onTick={onTickScroll}
+              />
+            )}
+          </div>
+
+          {/* Inline Bottom-Right Timestamp + Hover Copy */}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+              gap: 4,
+              marginLeft: 'auto',
+              paddingTop: 2,
+              flexShrink: 0,
+              userSelect: 'none',
+            }}
+          >
+            {copyPayload.length > 0 && isCopyVisible && (
+              <button
+                type="button"
+                onClick={handleCopyMessage}
+                aria-label={isCopied ? 'Copied message' : 'Copy message'}
+                title={isCopied ? 'Copied' : 'Copy message'}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 3,
+                  padding: '1px 4px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: isCopied
+                    ? theme.isDark
+                      ? 'rgba(255, 255, 255, 0.12)'
+                      : 'rgba(15, 23, 42, 0.06)'
+                    : 'transparent',
+                  color: isUser ? theme.tgOutgoingMeta : theme.tgIncomingMeta,
+                  fontSize: 10.5,
+                  fontWeight: 550,
+                  cursor: 'pointer',
+                  transition: 'opacity 0.14s ease, background-color 0.14s ease',
+                }}
+              >
+                {isCopied ? (
+                  <span>Copied</span>
+                ) : (
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                )}
+              </button>
+            )}
+            <span
+              title={fullTimeTooltip}
+              style={{
+                fontSize: 11,
+                fontVariantNumeric: 'tabular-nums',
+                letterSpacing: '0.01em',
+                color: isUser ? theme.tgOutgoingMeta : theme.tgIncomingMeta,
+                lineHeight: 1.1,
+              }}
+            >
+              {bubbleClock}
+            </span>
+          </div>
+        </div>
       </div>
 
       {turnA2uiSurfaces.length > 0 && (
@@ -910,111 +983,6 @@ const SpatialTurnRow = React.memo(function SpatialTurnRow({
         </div>
       )}
 
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          flexDirection: isUser ? 'row-reverse' : 'row',
-          gap: 8,
-          minHeight: 24,
-          marginTop: 1,
-          opacity: isCopied
-            ? 1
-            : isHovered || isTapped || isActiveSearchTurn
-              ? 1
-              : isMobile
-                ? 0.72
-                : !isUser
-                  ? 0.52
-                  : 0,
-          transition: 'opacity 0.16s ease',
-          pointerEvents: isActionRowVisible ? 'auto' : 'none',
-          userSelect: 'none',
-        }}
-      >
-        {copyPayload.length > 0 && (
-          <button
-            type="button"
-            onClick={handleCopyMessage}
-            aria-label={isCopied ? 'Copied message' : 'Copy message'}
-            title={isCopied ? 'Copied' : 'Copy message'}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 4,
-              minWidth: isMobile ? 32 : undefined,
-              minHeight: isMobile ? 30 : undefined,
-              padding: isMobile ? '5px 8px' : '3px 7px',
-              borderRadius: 8,
-              border: 'none',
-              background: isCopied
-                ? theme.isDark
-                  ? 'rgba(255, 255, 255, 0.08)'
-                  : '#f3f4f6'
-                : 'transparent',
-              color: isCopied
-                ? theme.isDark
-                  ? '#e4e4e7'
-                  : '#111827'
-                : theme.textMuted,
-              fontSize: 11.5,
-              fontWeight: 500,
-              cursor: 'pointer',
-              transition: 'background-color 0.14s ease, color 0.14s ease',
-            }}
-          >
-            {isCopied ? (
-              <>
-                <svg
-                  width="12.5"
-                  height="12.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-                <span>Copied</span>
-              </>
-            ) : (
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.85"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-            )}
-          </button>
-        )}
-        <span
-          aria-hidden={!isTimestampVisible}
-          title={fullTimeTooltip}
-          style={{
-            fontSize: 10.5,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            letterSpacing: '0.03em',
-            color: theme.textMuted,
-            opacity: isTimestampVisible ? 0.85 : 0,
-            transition: 'opacity 0.16s ease',
-            lineHeight: 1.3,
-          }}
-        >
-          {timeLabel}
-        </span>
-      </div>
     </div>
   );
 });
@@ -1643,7 +1611,7 @@ const SpatialConversationStage = React.memo(
           data-day-key={stickyDivider.key}
           style={{
             position: 'absolute',
-            top: isMobile ? 6 : 10,
+            top: isMobile ? 70 : 72,
             left: '50%',
             transform: isScrollOverlayVisible
               ? 'translateX(-50%) translateY(0)'
@@ -1660,36 +1628,19 @@ const SpatialConversationStage = React.memo(
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              padding: isMobile ? '3.5px 11px' : '4px 13px',
+              padding: isMobile ? '3.5px 12px' : '4px 14px',
               borderRadius: 999,
-              fontSize: isMobile ? 10 : 10.5,
-              fontFamily: 'monospace',
-              fontWeight: stickyDivider.isToday ? 600 : 500,
-              letterSpacing: '0.09em',
-              textTransform: 'uppercase',
+              fontSize: isMobile ? 11.5 : 12,
+              fontWeight: 560,
+              letterSpacing: '0.01em',
               whiteSpace: 'nowrap',
-              background: theme.dividerPillBg,
-              border: `1px solid ${theme.dividerPillBorder}`,
-              color: stickyDivider.isToday ? theme.textPrimary : theme.dividerPillText,
-              backdropFilter: isMobile ? 'none' : 'blur(14px)',
-              WebkitBackdropFilter: isMobile ? 'none' : 'blur(14px)',
-              boxShadow: theme.isDark
-                ? '0 4px 18px rgba(0, 0, 0, 0.45)'
-                : '0 4px 14px rgba(15, 23, 42, 0.08)',
+              background: theme.tgDatePillBg,
+              color: theme.tgDatePillText,
+              backdropFilter: 'blur(10px)',
+              WebkitBackdropFilter: 'blur(10px)',
+              boxShadow: '0 2px 10px rgba(0, 0, 0, 0.14)',
             }}
           >
-            {stickyDivider.isToday && (
-              <span
-                aria-hidden="true"
-                style={{
-                  width: 5,
-                  height: 5,
-                  borderRadius: '50%',
-                  background: theme.accent,
-                  flexShrink: 0,
-                }}
-              />
-            )}
             <span>{stickyDivider.label}</span>
           </span>
         </div>
@@ -1713,27 +1664,24 @@ const SpatialConversationStage = React.memo(
           overscrollBehaviorY: 'contain',
           display: 'flex',
           flexDirection: 'column',
-          padding: isMobile ? '12px 6px 14px' : '24px 14px 18px',
+          padding: isMobile ? '76px 10px 96px' : '78px 20px 100px',
           boxSizing: 'border-box',
-          scrollPaddingTop: isMobile ? 12 : 32,
+          scrollPaddingTop: isMobile ? 76 : 82,
           opacity: isStageActive ? 1 : 0,
           pointerEvents: isStageActive ? 'auto' : 'none',
-          transition: 'opacity 0.35s ease',
-          maskImage: isMobile
-            ? 'none'
-            : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
-          WebkitMaskImage: isMobile
-            ? 'none'
-            : 'linear-gradient(180deg, transparent 0px, rgba(0,0,0,0.45) 18px, #000 42px, #000 100%)',
+          transition: 'opacity 0.25s ease',
         }}
       >
         <div
           style={{
             marginTop: 'auto',
+            marginLeft: 'auto',
+            marginRight: 'auto',
             width: '100%',
+            maxWidth: 740,
             display: 'flex',
             flexDirection: 'column',
-            gap: isMobile ? 22 : 28,
+            gap: isMobile ? 7 : 8,
           }}
         >
           {visibleStartIndex > 0 && (
@@ -1772,22 +1720,106 @@ const SpatialConversationStage = React.memo(
               style={{
                 display: 'flex',
                 flexDirection: 'column',
-                gap: isMobile ? 22 : 26,
-                padding: isMobile ? '12px 4px' : '16px 4px',
+                gap: isMobile ? 14 : 16,
+                padding: isMobile ? '10px 4px' : '14px 4px',
                 width: '100%',
               }}
             >
-              <div style={{ alignSelf: 'flex-end', width: isMobile ? '72%' : '56%', maxWidth: 340 }}>
-                <div className="iw-shimmer" style={{ width: '100%', height: 42, borderRadius: 18 }} />
+              {/* Floating Date Pill Shimmer */}
+              <div style={{ alignSelf: 'center', marginBottom: 4 }}>
+                <div className="iw-shimmer" style={{ width: 106, height: 22, borderRadius: 999 }} />
               </div>
-              <div style={{ alignSelf: 'flex-start', width: isMobile ? '92%' : '76%', maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 9 }}>
-                <div className="iw-shimmer" style={{ width: 88, height: 10, borderRadius: 999 }} />
-                <div className="iw-shimmer" style={{ width: '96%', height: 13, borderRadius: 6 }} />
-                <div className="iw-shimmer" style={{ width: '84%', height: 13, borderRadius: 6 }} />
-                <div className="iw-shimmer" style={{ width: '58%', height: 13, borderRadius: 6 }} />
+
+              {/* Outgoing Right Bubble Shimmer */}
+              <div
+                style={{
+                  alignSelf: 'flex-end',
+                  width: isMobile ? '72%' : '54%',
+                  maxWidth: 320,
+                  padding: '12px 14px',
+                  borderRadius: '18px 18px 4px 18px',
+                  background: theme.tgOutgoingBubbleBg,
+                  border: `1px solid ${theme.tgOutgoingBubbleBorder}`,
+                  boxShadow: theme.tgIncomingBubbleShadow,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div className="iw-shimmer" style={{ width: '92%', height: 12, borderRadius: 6 }} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <div className="iw-shimmer" style={{ width: '54%', height: 12, borderRadius: 6 }} />
+                  <div className="iw-shimmer" style={{ width: 30, height: 9, borderRadius: 4 }} />
+                </div>
               </div>
-              <div style={{ alignSelf: 'flex-end', width: isMobile ? '64%' : '46%', maxWidth: 280 }}>
-                <div className="iw-shimmer" style={{ width: '100%', height: 38, borderRadius: 18 }} />
+
+              {/* Incoming Left Liquid-Glass Bubble Shimmer */}
+              <div
+                style={{
+                  alignSelf: 'flex-start',
+                  width: isMobile ? '90%' : '76%',
+                  maxWidth: 480,
+                  padding: '14px 16px',
+                  borderRadius: '18px 18px 18px 4px',
+                  background: theme.tgIncomingBubbleBg,
+                  border: `1px solid ${theme.tgIncomingBubbleBorder}`,
+                  boxShadow: theme.tgIncomingBubbleShadow,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div className="iw-shimmer" style={{ width: '96%', height: 12.5, borderRadius: 6 }} />
+                <div className="iw-shimmer" style={{ width: '86%', height: 12.5, borderRadius: 6 }} />
+                <div className="iw-shimmer" style={{ width: '72%', height: 12.5, borderRadius: 6 }} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+                  <div className="iw-shimmer" style={{ width: '40%', height: 11, borderRadius: 6 }} />
+                  <div className="iw-shimmer" style={{ width: 32, height: 9, borderRadius: 4 }} />
+                </div>
+              </div>
+
+              {/* Second Outgoing Right Bubble Shimmer */}
+              <div
+                style={{
+                  alignSelf: 'flex-end',
+                  width: isMobile ? '58%' : '42%',
+                  maxWidth: 250,
+                  padding: '11px 14px',
+                  borderRadius: '18px 18px 4px 18px',
+                  background: theme.tgOutgoingBubbleBg,
+                  border: `1px solid ${theme.tgOutgoingBubbleBorder}`,
+                  boxShadow: theme.tgIncomingBubbleShadow,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <div className="iw-shimmer" style={{ width: '74%', height: 12, borderRadius: 6 }} />
+                <div className="iw-shimmer" style={{ width: 28, height: 9, borderRadius: 4 }} />
+              </div>
+
+              {/* Second Incoming Left Liquid-Glass Bubble Shimmer */}
+              <div
+                style={{
+                  alignSelf: 'flex-start',
+                  width: isMobile ? '84%' : '66%',
+                  maxWidth: 420,
+                  padding: '14px 16px',
+                  borderRadius: '18px 18px 18px 4px',
+                  background: theme.tgIncomingBubbleBg,
+                  border: `1px solid ${theme.tgIncomingBubbleBorder}`,
+                  boxShadow: theme.tgIncomingBubbleShadow,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 9,
+                }}
+              >
+                <div className="iw-shimmer" style={{ width: '90%', height: 12.5, borderRadius: 6 }} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <div className="iw-shimmer" style={{ width: '62%', height: 12, borderRadius: 6 }} />
+                  <div className="iw-shimmer" style={{ width: 30, height: 9, borderRadius: 4 }} />
+                </div>
               </div>
             </div>
           )}
@@ -1887,27 +1919,16 @@ const SpatialConversationStage = React.memo(
               >
                 <div
                   style={{
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.12em',
-                    color: 'rgba(255, 255, 255, 0.66)',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  YOU
-                </div>
-
-                <div
-                  style={{
-                    fontSize: isMobile ? 15 : 15.5,
-                    fontWeight: 440,
-                    lineHeight: 1.58,
-                    letterSpacing: '-0.008em',
-                    color: theme.userBubbleText,
-                    background: theme.userBubbleBg,
-                    border: `1px solid ${theme.userBubbleBorder}`,
-                    borderRadius: '20px 20px 6px 20px',
-                    padding: '10px 16px',
+                    fontSize: isMobile ? 14.5 : 15,
+                    fontWeight: 420,
+                    lineHeight: 1.5,
+                    letterSpacing: '-0.005em',
+                    color: theme.tgOutgoingBubbleText,
+                    background: theme.tgOutgoingBubbleBg,
+                    border: `1px solid ${theme.tgOutgoingBubbleBorder}`,
+                    boxShadow: theme.tgIncomingBubbleShadow,
+                    borderRadius: '16px 16px 4px 16px',
+                    padding: '9px 13px',
                     wordBreak: 'break-word',
                     overflowWrap: 'anywhere',
                   }}
@@ -2191,34 +2212,46 @@ const SpatialConversationStage = React.memo(
               >
                 <div
                   style={{
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    letterSpacing: '0.12em',
-                    color: '#ff8d69',
-                    textTransform: 'uppercase',
+                    background: theme.tgIncomingBubbleBg,
+                    border: `1px solid ${theme.tgIncomingBubbleBorder}`,
+                    boxShadow: theme.tgIncomingBubbleShadow,
+                    borderRadius: '16px 16px 16px 4px',
+                    padding: '9px 13px 8px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
                   }}
                 >
-                  {cleanAgentLabel}
-                </div>
-                <div
-                  style={{
-                    fontSize: isMobile ? 15 : 15.5,
-                    fontWeight: 420,
-                    lineHeight: 1.62,
-                    letterSpacing: '-0.008em',
-                    color: theme.agentText,
-                    wordBreak: 'break-word',
-                    overflowWrap: 'anywhere',
-                    whiteSpace: 'pre-line',
-                  }}
-                >
-                  <ProgressiveSpelledText
-                    text={liveOutputText}
-                    animate={true}
-                    isStreaming={true}
-                    isMobile={isMobile}
-                    onTick={scheduleInstantScrollToBottom}
-                  />
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 650,
+                      color: theme.tgIncomingSender,
+                      lineHeight: 1.25,
+                    }}
+                  >
+                    {cleanAgentLabel}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: isMobile ? 14.5 : 15,
+                      fontWeight: 420,
+                      lineHeight: 1.5,
+                      letterSpacing: '-0.005em',
+                      color: theme.agentText,
+                      wordBreak: 'break-word',
+                      overflowWrap: 'anywhere',
+                      whiteSpace: 'pre-line',
+                    }}
+                  >
+                    <ProgressiveSpelledText
+                      text={liveOutputText}
+                      animate={true}
+                      isStreaming={true}
+                      isMobile={isMobile}
+                      onTick={scheduleInstantScrollToBottom}
+                    />
+                  </div>
                 </div>
                 {liveClockLabel && (
                   <div
@@ -2284,7 +2317,7 @@ const SpatialConversationStage = React.memo(
         </div>
       </div>
 
-      {/* Floating Return-to-Latest Pill (appears while scrolling along Y and fades once settled, stays visible on hover or archive window) */}
+      {/* Telegram Circular Scroll-to-Bottom FAB (or Pill when returning from archive window) */}
       {(showScrollToBottom || viewingHistoricalWindow) && isStageActive && (
         <button
           type="button"
@@ -2292,40 +2325,55 @@ const SpatialConversationStage = React.memo(
           onMouseEnter={() => setIsLatestBtnHovered(true)}
           onMouseLeave={() => setIsLatestBtnHovered(false)}
           title={viewingHistoricalWindow ? 'Return to live conversation' : 'Jump to latest messages'}
+          aria-label={viewingHistoricalWindow ? 'Return to latest messages' : 'Scroll to bottom'}
           style={{
             position: 'absolute',
-            bottom: isMobile ? 10 : 14,
-            right: isMobile ? 10 : 18,
-            zIndex: 18,
+            bottom: isMobile ? 86 : 90,
+            right: isMobile ? 14 : 24,
+            zIndex: 30,
             display: 'inline-flex',
             alignItems: 'center',
+            justifyContent: 'center',
             gap: 6,
-            padding: '6px 13px',
+            width: viewingHistoricalWindow ? undefined : 42,
+            height: 42,
+            padding: viewingHistoricalWindow ? '0 15px' : 0,
             borderRadius: 999,
-            background: theme.composerBg,
-            border: `1px solid ${theme.composerBorder}`,
-            color: theme.textPrimary,
-            fontSize: 12,
+            background: theme.tgGlassBgStrong,
+            backdropFilter: 'blur(20px) saturate(160%)',
+            WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+            border: `1px solid ${theme.tgGlassBorder}`,
+            color: theme.textSecondary,
+            fontSize: 12.5,
             fontWeight: 600,
-            letterSpacing: '0.01em',
             cursor: 'pointer',
-            backdropFilter: isMobile ? 'none' : 'blur(12px)',
-            WebkitBackdropFilter: isMobile ? 'none' : 'blur(12px)',
-            boxShadow: theme.composerShadow,
+            boxShadow: theme.tgGlassShadow,
             opacity: viewingHistoricalWindow || isScrollOverlayVisible || isLatestBtnHovered ? 1 : 0,
             transform:
               viewingHistoricalWindow || isScrollOverlayVisible || isLatestBtnHovered
                 ? 'translateY(0)'
-                : 'translateY(6px)',
+                : 'translateY(8px)',
             pointerEvents:
               viewingHistoricalWindow || isScrollOverlayVisible || isLatestBtnHovered
                 ? 'auto'
                 : 'none',
-            transition: 'opacity 0.24s ease, transform 0.24s ease',
+            transition: 'opacity 0.2s ease, transform 0.2s ease',
           }}
         >
-          <span>↓</span>
-          <span>{viewingHistoricalWindow ? 'Return to latest' : 'Latest'}</span>
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+          {viewingHistoricalWindow && <span>Return to latest</span>}
         </button>
       )}
     </div>

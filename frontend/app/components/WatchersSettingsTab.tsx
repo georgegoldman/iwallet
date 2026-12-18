@@ -10,9 +10,7 @@ import SuiLogo from './SuiLogo';
 export interface WatchersSettingsTabProps {
   onAskAiInChat?: (prompt: string) => void;
   onOpenTreasury?: (chain?: 'sui' | 'solana') => void;
-  marketTickerEnabled?: boolean;
   marketAlertsEnabled?: boolean;
-  onToggleMarketTicker?: (next: boolean) => void;
   onToggleMarketAlerts?: (next: boolean) => void;
   isMobile?: boolean;
 }
@@ -146,9 +144,7 @@ function ToggleSwitch({
 export default function WatchersSettingsTab({
   onAskAiInChat,
   onOpenTreasury,
-  marketTickerEnabled = true,
   marketAlertsEnabled = true,
-  onToggleMarketTicker,
   onToggleMarketAlerts,
   isMobile = false,
 }: WatchersSettingsTabProps) {
@@ -766,34 +762,6 @@ export default function WatchersSettingsTab({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column' }}>
-          {onToggleMarketTicker && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 14,
-                padding: '10px 0',
-                borderBottom: `1px solid ${rowDivider}`,
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: theme.textPrimary }}>
-                  Live Wire (News, Bets &amp; Perps)
-                </div>
-                <div style={{ fontSize: 11.8, color: theme.textMuted }}>
-                  Permanent right intelligence rail on desktop and scrolling top ticker on mobile.
-                </div>
-              </div>
-              <ToggleSwitch
-                checked={marketTickerEnabled}
-                label="Toggle Live Wire News, Bets and Perps"
-                isDark={theme.isDark}
-                onToggle={() => onToggleMarketTicker(!marketTickerEnabled)}
-              />
-            </div>
-          )}
-
           <div
             style={{
               display: 'flex',

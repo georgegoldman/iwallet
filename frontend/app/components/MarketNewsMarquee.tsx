@@ -70,7 +70,7 @@ function ChainGlyph({ chain }: { chain: MarketMarqueeItemClient['chain'] }) {
           width: 7,
           height: 7,
           borderRadius: '50%',
-          background: '#fb3401',
+          background: '#e57c63',
           display: 'inline-block',
           flexShrink: 0,
         }}
@@ -175,13 +175,13 @@ export default function MarketNewsMarquee({
 
   if (!enabled && !watcherFocus) return null;
 
-  const railBg = isDark ? 'rgba(11, 12, 16, 0.94)' : 'rgba(252, 252, 253, 0.96)';
-  const barBg = isDark ? 'rgba(12, 12, 16, 0.92)' : 'rgba(255, 255, 255, 0.95)';
-  const border = isDark ? 'rgba(255, 255, 255, 0.08)' : '#e7e9ee';
-  const cardHoverBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.032)';
-  const pillBg = isDark ? 'rgba(255, 255, 255, 0.05)' : '#f2f4f7';
-  const pillActiveBg = isDark ? '#f4f4f5' : '#0f172a';
-  const pillActiveColor = isDark ? '#0b0b0d' : '#ffffff';
+  const railBg = theme.tgGlassBg;
+  const barBg = theme.tgGlassBgStrong;
+  const border = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
+  const cardHoverBg = isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.045)';
+  const pillBg = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(15, 23, 42, 0.055)';
+  const pillActiveBg = isDark ? 'rgba(244, 152, 128, 0.24)' : '#ffd9cc';
+  const pillActiveColor = isDark ? '#ffe0d6' : '#6e1e08';
   const textPrimary = isDark ? '#eceef2' : '#0f172a';
   const textSecondary = isDark ? '#a1a8b8' : '#475569';
   const textMuted = isDark ? '#71788a' : '#64748b';
@@ -189,13 +189,13 @@ export default function MarketNewsMarquee({
   const badgeColors = (kind: MarketMarqueeItemClient['kind'], severity: string) => {
     if (kind === 'headline') {
       return severity === 'high'
-        ? { bg: 'rgba(251, 52, 1, 0.14)', color: isDark ? '#ff8d69' : '#d42b00' }
-        : { bg: isDark ? 'rgba(255, 255, 255, 0.08)' : '#f3f1eb', color: isDark ? '#e4e4e7' : '#374151' };
+        ? { bg: isDark ? 'rgba(244, 152, 128, 0.16)' : '#ffe5dc', color: isDark ? '#f7b19e' : '#a8442a' }
+        : { bg: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.065)', color: isDark ? '#e4e4e7' : '#374151' };
     }
     if (kind === 'prediction') {
-      return { bg: 'rgba(251, 52, 1, 0.12)', color: isDark ? '#ff8d69' : '#d42b00' };
+      return { bg: isDark ? 'rgba(244, 152, 128, 0.14)' : '#ffe7df', color: isDark ? '#f7b19e' : '#a8442a' };
     }
-    return { bg: isDark ? 'rgba(255, 255, 255, 0.08)' : '#f3f1eb', color: isDark ? '#f4f4f5' : '#111827' };
+    return { bg: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.065)', color: isDark ? '#f4f4f5' : '#111827' };
   };
 
   const renderReaderModal = () => {
@@ -228,9 +228,6 @@ export default function MarketNewsMarquee({
           width: '100vw',
           height: '100dvh',
           zIndex: 99990,
-          background: isDark ? 'rgba(6, 7, 10, 0.62)' : 'rgba(15, 23, 42, 0.34)',
-          backdropFilter: 'blur(18px) saturate(140%)',
-          WebkitBackdropFilter: 'blur(18px) saturate(140%)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -239,14 +236,27 @@ export default function MarketNewsMarquee({
         }}
       >
         <div
+          aria-hidden="true"
+          onClick={() => setSelectedItem(null)}
           style={{
+            position: 'absolute',
+            inset: 0,
+            background: isDark ? 'rgba(6, 7, 10, 0.50)' : 'rgba(15, 23, 42, 0.22)',
+            backdropFilter: 'blur(12px) saturate(140%)',
+            WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+          }}
+        />
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 1,
             width: '100%',
             maxWidth: 500,
-            borderRadius: 20,
-            background: isDark ? 'rgba(18, 19, 25, 0.88)' : 'rgba(255, 255, 255, 0.92)',
-            backdropFilter: 'blur(24px) saturate(160%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(160%)',
-            border: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.1)'}`,
+            borderRadius: 22,
+            background: isDark ? 'rgba(18, 19, 25, 0.74)' : 'rgba(255, 255, 255, 0.74)',
+            backdropFilter: 'blur(34px) saturate(190%)',
+            WebkitBackdropFilter: 'blur(34px) saturate(190%)',
+            border: `1px solid ${isDark ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.74)'}`,
             boxShadow: isDark
               ? '0 28px 80px rgba(0,0,0,0.68)'
               : '0 24px 64px rgba(15,23,42,0.16)',
@@ -417,12 +427,15 @@ export default function MarketNewsMarquee({
                 flex: '1 1 180px',
                 padding: '9px 14px',
                 borderRadius: 11,
-                border: 'none',
-                background: isDark ? '#f4f4f5' : '#0f172a',
-                color: isDark ? '#0b0b0d' : '#ffffff',
+                border: `1px solid ${isDark ? 'rgba(244, 152, 128, 0.32)' : 'rgba(224, 109, 83, 0.24)'}`,
+                background: isDark ? 'rgba(244, 152, 128, 0.22)' : '#ffd9cc',
+                color: isDark ? '#ffe0d6' : '#6e1e08',
                 fontSize: 12.5,
                 fontWeight: 650,
                 cursor: 'pointer',
+                boxShadow: isDark
+                  ? '0 4px 12px rgba(0, 0, 0, 0.28)'
+                  : '0 3px 10px rgba(224, 109, 83, 0.14)',
               }}
             >
               {selectedItem.kind === 'prediction'
@@ -500,13 +513,18 @@ export default function MarketNewsMarquee({
             minWidth: watcherFocus ? 316 : 268,
             height: '100%',
             background: railBg,
-            borderLeft: `1px solid ${border}`,
+            backdropFilter: 'blur(26px) saturate(175%)',
+            WebkitBackdropFilter: 'blur(26px) saturate(175%)',
+            border: `1px solid ${theme.tgGlassBorder}`,
+            borderRadius: 22,
+            boxShadow: theme.tgGlassShadow,
             display: 'flex',
             flexDirection: 'column',
             flexShrink: 0,
             position: 'relative',
             zIndex: 2,
             overflow: 'hidden',
+            boxSizing: 'border-box',
             transition: 'width 180ms cubic-bezier(0.22, 1, 0.36, 1), min-width 180ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
@@ -765,7 +783,9 @@ export default function MarketNewsMarquee({
                               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                               color:
                                 item.grade === 'S' || item.grade === 'A'
-                                  ? '#fb3401'
+                                  ? isDark
+                                    ? '#f49b84'
+                                    : '#c95e45'
                                   : textSecondary,
                             }}
                           >
@@ -1011,7 +1031,9 @@ export default function MarketNewsMarquee({
                               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                               color:
                                 item.grade === 'S' || item.grade === 'A'
-                                  ? '#fb3401'
+                                  ? isDark
+                                    ? '#f49b84'
+                                    : '#c95e45'
                                   : textSecondary,
                             }}
                           >

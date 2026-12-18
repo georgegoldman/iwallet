@@ -156,11 +156,11 @@ export default function OnboardingFlowModal({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const cardBg = isDark ? '#121318' : '#ffffff';
-  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.12)' : '#e6e4dc';
-  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.05)' : '#f7f6f2';
-  const rowBg = isDark ? 'rgba(255, 255, 255, 0.035)' : '#ffffff';
-  const rowBorder = isDark ? 'rgba(255, 255, 255, 0.09)' : '#e6e4dc';
+  const cardBg = isDark ? 'rgba(18, 19, 25, 0.74)' : 'rgba(255, 255, 255, 0.72)';
+  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.74)';
+  const subtleBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.44)';
+  const rowBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.52)';
+  const rowBorder = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
   const textPrimary = isDark ? '#f4f4f5' : '#0f1117';
   const textSecondary = isDark ? '#a1a1aa' : '#52525b';
   const brandAccent = '#fb3401';
@@ -232,9 +232,6 @@ export default function OnboardingFlowModal({
         width: '100vw',
         height: '100dvh',
         zIndex: 99995,
-        background: isDark ? 'rgba(6, 7, 10, 0.64)' : 'rgba(15, 23, 42, 0.36)',
-        backdropFilter: 'blur(22px) saturate(150%)',
-        WebkitBackdropFilter: 'blur(22px) saturate(150%)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -243,17 +240,34 @@ export default function OnboardingFlowModal({
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => {
+          if (step === 'deposit') void handleFinishDeposit();
+        }}
         style={{
+          position: 'absolute',
+          inset: 0,
+          background: isDark ? 'rgba(6, 7, 10, 0.50)' : 'rgba(15, 23, 42, 0.22)',
+          backdropFilter: 'blur(12px) saturate(140%)',
+          WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+        }}
+      />
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 1,
           width: '100%',
           maxWidth: 460,
           maxHeight: '90dvh',
           overflowY: 'auto',
           borderRadius: 24,
           background: cardBg,
+          backdropFilter: 'blur(34px) saturate(190%)',
+          WebkitBackdropFilter: 'blur(34px) saturate(190%)',
           border: `1px solid ${cardBorder}`,
           boxShadow: isDark
-            ? '0 28px 80px rgba(0, 0, 0, 0.72)'
-            : '0 28px 80px rgba(15, 23, 42, 0.16), 0 4px 16px rgba(15, 23, 42, 0.06)',
+            ? '0 28px 80px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+            : '0 28px 80px rgba(15, 23, 42, 0.16), 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75)',
           padding: isMobile ? '20px 18px 18px' : '24px 24px 22px',
           display: 'flex',
           flexDirection: 'column',

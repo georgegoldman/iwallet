@@ -118,8 +118,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --iw-text-secondary: #4b5563;
             --iw-text-muted: #6b7280;
             --iw-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-            --iw-shimmer-base: #eef0f4;
-            --iw-shimmer-hi: #f8f9fb;
+            --iw-canvas-wallpaper: #eae8e2;
+            --iw-glass-bg: rgba(255, 255, 255, 0.58);
+            --iw-glass-bg-strong: rgba(255, 255, 255, 0.72);
+            --iw-glass-border: rgba(255, 255, 255, 0.68);
+            --iw-glass-shadow: 0 10px 34px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
+            --iw-bubble-in-bg: rgba(255, 255, 255, 0.88);
+            --iw-bubble-out-bg: #fff2ec;
+            --iw-bubble-out-border: rgba(224, 109, 83, 0.18);
+            --iw-shimmer-base: rgba(15, 23, 42, 0.068);
+            --iw-shimmer-hi: rgba(255, 255, 255, 0.72);
+            --iw-shimmer-accent-base: rgba(255, 206, 189, 0.52);
+            --iw-shimmer-accent-hi: rgba(255, 230, 220, 0.88);
           }
           html[data-theme="dark"] {
             --iw-bg: #0b0b0d;
@@ -132,8 +142,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             --iw-text-secondary: #a1a1aa;
             --iw-text-muted: #71717a;
             --iw-shadow: 0 18px 46px rgba(0, 0, 0, 0.6);
+            --iw-canvas-wallpaper: #0b0b0d;
+            --iw-glass-bg: rgba(18, 18, 22, 0.58);
+            --iw-glass-bg-strong: rgba(20, 20, 25, 0.72);
+            --iw-glass-border: rgba(255, 255, 255, 0.12);
+            --iw-glass-shadow: 0 12px 38px rgba(0, 0, 0, 0.50), 0 1px 3px rgba(0, 0, 0, 0.28);
+            --iw-bubble-in-bg: rgba(22, 22, 26, 0.88);
+            --iw-bubble-out-bg: rgba(244, 152, 128, 0.14);
+            --iw-bubble-out-border: rgba(244, 152, 128, 0.24);
             --iw-shimmer-base: rgba(255, 255, 255, 0.055);
-            --iw-shimmer-hi: rgba(255, 255, 255, 0.12);
+            --iw-shimmer-hi: rgba(255, 255, 255, 0.135);
+            --iw-shimmer-accent-base: rgba(244, 152, 128, 0.16);
+            --iw-shimmer-accent-hi: rgba(244, 152, 128, 0.30);
           }
           ::selection {
             background: rgba(251, 52, 1, 0.22);
@@ -184,6 +204,26 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             background-size: 240% 100%;
             animation: iwShimmerSweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
           }
+          .iw-shimmer-accent {
+            background: linear-gradient(
+              90deg,
+              var(--iw-shimmer-accent-base) 20%,
+              var(--iw-shimmer-accent-hi) 50%,
+              var(--iw-shimmer-accent-base) 80%
+            );
+            background-size: 240% 100%;
+            animation: iwShimmerSweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+          }
+          @media (max-width: 900px) {
+            .iw-boot-sidebar {
+              display: none !important;
+            }
+          }
+          @media (max-width: 1180px) {
+            .iw-boot-rail {
+              display: none !important;
+            }
+          }
           @media (prefers-reduced-motion: reduce) {
             html {
               scroll-behavior: auto;
@@ -195,6 +235,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             .iw-shimmer-dark {
               animation: none !important;
               background: rgba(255, 255, 255, 0.06) !important;
+            }
+            .iw-shimmer-accent {
+              animation: none !important;
+              background: var(--iw-shimmer-accent-base) !important;
             }
           }
           html, body {

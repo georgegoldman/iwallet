@@ -387,13 +387,15 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
           style={{
             position: 'relative',
             width: isOpen ? expandedWidth : collapsedWidth,
-            height: 36,
+            height: hideCollapsedTrigger ? 44 : 36,
             borderRadius: 999,
-            background: isOpen ? theme.popoverBg : theme.composerBg,
+            background: isOpen ? theme.tgGlassBgStrong : theme.composerBg,
+            backdropFilter: isOpen ? 'blur(24px) saturate(165%)' : undefined,
+            WebkitBackdropFilter: isOpen ? 'blur(24px) saturate(165%)' : undefined,
             border: isOpen
-              ? `1px solid ${theme.composerFocusBorder}`
+              ? `1px solid ${theme.tgGlassBorder}`
               : `1px solid ${theme.composerBorder}`,
-            boxShadow: isOpen ? theme.popoverShadow : 'none',
+            boxShadow: isOpen ? theme.tgGlassShadow : 'none',
             display: 'flex',
             alignItems: 'center',
             overflow: 'hidden',
@@ -787,10 +789,12 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             right: 0,
             width: '100%',
             zIndex: 45,
-            background: theme.popoverBg,
-            border: `1px solid ${theme.popoverBorder}`,
-            borderRadius: 14,
-            boxShadow: theme.popoverShadow,
+            background: theme.tgGlassBgStrong,
+            backdropFilter: 'blur(26px) saturate(170%)',
+            WebkitBackdropFilter: 'blur(26px) saturate(170%)',
+            border: `1px solid ${theme.tgGlassBorder}`,
+            borderRadius: 18,
+            boxShadow: theme.tgGlassShadow,
             overflow: 'hidden',
             opacity: showDrawer ? 1 : 0,
             transform: showDrawer ? 'translateY(0) scale(1)' : 'translateY(-6px) scale(0.985)',
@@ -1328,17 +1332,60 @@ const ChatSearchOverlay = React.forwardRef<ChatSearchOverlayHandle, ChatSearchOv
             width: '100vw',
             height: '100dvh',
             zIndex: 99985,
-            background: theme.isDark ? 'rgba(6, 7, 10, 0.56)' : 'rgba(15, 23, 42, 0.22)',
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
             display: 'flex',
             alignItems: 'flex-start',
             justifyContent: 'center',
-            padding: isMobile ? '64px 12px 16px' : '82px 24px 24px',
+            padding: isMobile ? '64px 12px 16px' : '78px 24px 24px',
             boxSizing: 'border-box',
           }}
         >
-          <div style={{ width: '100%', maxWidth: 540 }}>{searchShell}</div>
+          <style>{`
+            @keyframes iwSearchBackdropFadeIn {
+              from { opacity: 0; }
+              to { opacity: 1; }
+            }
+            @keyframes iwSearchDialogSpringIn {
+              0% {
+                opacity: 0;
+                transform: translate3d(0, -14px, 0) scale(0.955);
+              }
+              100% {
+                opacity: 1;
+                transform: translate3d(0, 0, 0) scale(1);
+              }
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .iw-search-portal-card {
+                animation: none !important;
+              }
+            }
+          `}</style>
+          {/* Sibling blurred scrim so search pill & drawer get native glass refraction */}
+          <div
+            aria-hidden="true"
+            onClick={onClose}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: theme.isDark ? 'rgba(6, 7, 10, 0.50)' : 'rgba(15, 23, 42, 0.20)',
+              backdropFilter: 'blur(12px) saturate(140%)',
+              WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+              animation: 'iwSearchBackdropFadeIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both',
+            }}
+          />
+          <div
+            className="iw-search-portal-card"
+            style={{
+              position: 'relative',
+              zIndex: 1,
+              width: '100%',
+              maxWidth: 560,
+              animation: 'iwSearchDialogSpringIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both',
+              transformOrigin: 'top center',
+            }}
+          >
+            {searchShell}
+          </div>
         </div>,
         document.body
       );
