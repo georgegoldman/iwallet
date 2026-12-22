@@ -7,6 +7,7 @@ import type { SystemAlertSocketPayload } from '../lib/useVaultEventsSocket';
 import { useStudioTheme } from '../providers';
 import { ShimmerBar } from './ShimmerSkeleton';
 import SolanaLogo from './SolanaLogo';
+import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
 export interface NotificationInboxItem extends SystemAlertSocketPayload {
@@ -35,7 +36,7 @@ type InboxFilter = 'all' | 'spike_alert' | 'daily_brief' | 'treasury_alert' | 's
 
 function formatCompactHeadline(title: string): string {
   const cleaned = String(title || '')
-    .replace(/^iWallet\s+(?:Solana|Sui)\s+(?:Spike Alert|Breaking Headline):\s*/i, '')
+    .replace(/^iWallet\s+(?:Solana|Sui|Stellar)\s+(?:Spike Alert|Breaking Headline):\s*/i, '')
     .trim();
   return cleaned || title;
 }
@@ -71,6 +72,9 @@ export default function NotificationsPopover({
         r.ok ? r.json() : null
       ),
       fetch(`${getBackendBaseUrl()}/api/solana/watchers/status`).then((r) =>
+        r.ok ? r.json() : null
+      ),
+      fetch(`${getBackendBaseUrl()}/api/stellar/watchers/status`).then((r) =>
         r.ok ? r.json() : null
       ),
     ])
@@ -443,9 +447,13 @@ export default function NotificationsPopover({
               const isTreasury = item.kind === 'treasury_alert';
               const isVault = item.kind === 'system_notice';
               const isHovered = hoveredId === item.id;
-              const itemChain: 'sui' | 'solana' =
+              const itemChain: 'sui' | 'solana' | 'stellar' =
                 item.chain ||
-                (String(item.source || '').startsWith('sui_') || isVault ? 'sui' : 'solana');
+                (String(item.source || '').startsWith('stellar_')
+                  ? 'stellar'
+                  : String(item.source || '').startsWith('sui_') || isVault
+                    ? 'sui'
+                    : 'solana');
               const kindLabel = isSpike
                 ? 'PRICE MOVE'
                 : isTreasury
@@ -521,6 +529,8 @@ export default function NotificationsPopover({
                       )}
                       {itemChain === 'sui' ? (
                         <SuiLogo size={10} variant="brand" />
+                      ) : itemChain === 'stellar' ? (
+                        <StellarLogo size={10} variant="brand" />
                       ) : (
                         <SolanaLogo width={10} variant="gradient" />
                       )}

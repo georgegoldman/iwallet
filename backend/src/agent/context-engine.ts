@@ -42,7 +42,8 @@ export type TurnDomain =
   | 'nft'
   | 'memory_persona'
   | 'sui_guard'
-  | 'solana_rail';
+  | 'solana_rail'
+  | 'stellar_rail';
 
 export interface GroundedAlias {
   alias: string;
@@ -55,7 +56,7 @@ const DIRECT_BALANCE_QUERY_RE =
   /(?:\b(?:what(?:'s|\s+is|\s+are)?\s+(?:my|the)\s+(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:(?:wallet|vault|iwallet|account|token|coin|sui|usdc|dbusdc|deep|wal|[a-z]{2,8})\s+){0,2}(?:balances?|holdings?|portfolio|funds?|assets?)|(?:check|get|fetch|show(?:\s+me)?|tell\s+me)\s+(?:my\s+|the\s+)?(?:(?:current|live|latest|actual|total|all|real[- ]?time|on[- ]?chain)\s+)*(?:(?:wallet|vault|iwallet|account|sui|usdc|dbusdc|deep|wal|[a-z]{2,8})\s+){0,2}(?:balances?|holdings?|portfolio|assets?)|how\s+much\s+(?:[\w$]+\s+)?(?:do\s+i\s+(?:have|hold)|is\s+in\s+my\s+(?:wallet|vault|iwallet|account)|balance)|(?:my|current|live|latest|on[- ]?chain)\s+(?:(?:current|live|latest|on[- ]?chain)\s+)*(?:wallet\s+|vault\s+|iwallet\s+|account\s+)*(?:balances?|holdings?)\b|what\s+(?:tokens?|coins?|assets?)\s+(?:do\s+i\s+(?:have|hold)|are\s+in\s+my\s+(?:wallet|vault|iwallet))|what(?:'s|\s+is)\s+in\s+my\s+(?:wallet|vault|iwallet)|what\s+do\s+i\s+(?:have|hold)\b))/i;
 
 const NON_BALANCE_MUTATION_OR_COMPLEX_RE =
-  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|diagram|visuali[sz]e?|pie\b|donut|doughnut|rose\s*chart|bar\s*chart|treemap|sunburst|sankey|chord|radar|gauge|heatmap|calendar|boxplot|funnel|scatter|bubble|beeswarm|matrix|breakdown|allocation|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp)|solana|sol)\b/i;
+  /\b(?:send|transfer|pay|tip|wire|withdraw|swap|convert|exchange|trade|buy|sell|launch|deploy|mint|deposit|fund|top\s*up|stage|unstage|sweep|limit\s*order|cancel|allowlist|whitelist|history|transactions?|price\s+of|predict|forecast|chart|graph|plot|diagram|visuali[sz]e?|pie\b|donut|doughnut|rose\s*chart|bar\s*chart|treemap|sunburst|sankey|chord|radar|gauge|heatmap|calendar|boxplot|funnel|scatter|bubble|beeswarm|matrix|breakdown|allocation|worth\s+in\s+(?:usd|dollars?|ngn|naira|eur|gbp)|solana|sol|stellar|xlm|lumens|soroban)\b/i;
 
 /**
  * Returns true when the user is directly asking for their live wallet/vault balances or holdings
@@ -78,6 +79,9 @@ export function isStandaloneSolanaBase58Address(text?: string | null): boolean {
   if (!clean || clean.startsWith('0x') || /\s/.test(clean)) return false;
   return SOLANA_STRICT_BASE58_RE.test(clean) && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean);
 }
+
+// Strict Stellar StrKey G... (Ed25519 account) or C... (Soroban contract) matcher (56 uppercase base32 chars)
+export const STELLAR_STRKEY_ADDRESS_RE = /(?<![A-Za-z0-9_:/.-])[GC][A-Z2-7]{55}(?![A-Za-z0-9_])/;
 
 const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
   wallet_balance:
@@ -109,6 +113,8 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /\b(?:due\s*diligence|rug\s*(?:shield|risk|check)?|price\s*(?:sanity|guard)|guarded\s+swap|bad\s*quote|spread\s+tolerance|pool\s*scout|scout\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|screen\s+(?:new\s+)?(?:sui\s+)?(?:dex\s+)?pools?|why\s+(?:did|is|has)\s+.+\s+move|sui\s+(?:watch\s*list|watchers?|treasury|multisig|multi-sig|pool\s*scout|price\s*guard|due\s*diligence|alerts?)|(?:watch\s*list|watchers?|treasury|multisig|multi-sig).*\bsui\b|\bsui\b.*(?:watch\s*list|watchers?|treasury|multisig|multi-sig))\b/i,
   solana_rail:
     /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+)?deviation|bad\s*quote|pool\s*scout|daily\s+brief|spike\s+alert|watch\s*list|watchers?|monitoring\s+list|squads|multisig|rebalance\s+proposal|treasury\s+(?:policy|runway|watcher|rebalance)|(?:stop|pause|disable|turn\s+off|resume|start|enable)\s+(?:all\s+)?(?:background\s+)?watchers?|(?:stop|quit|pause|unwatch)\s+watching\b|(?:remove|delete|drop|take)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|(?:add|put|watch)\s+[a-z0-9$,\s]{1,40}\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|what(?:'s|\s+is|\s+are)\s+(?:you|the\s+watcher|being)\s+(?:watching|monitor(?:ed|ing))|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration|balance\s*delta|ptb\s+router)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard|watchlist|alerts?|ptb|atomic|batch|router)\b)/i,
+  stellar_rail:
+    /(?:\b(?:stellar|xlm|lumens?|soroban|friendbot|stellar\s*expert|fee[- ]?bump|stroops?|sac\s+token|aquarius|aqua|shx|yxlm|yusdc|blnd)\b|\b[GC][A-Z2-7]{55}\b)/i,
 };
 
 const SUI_RAIL_EXPLICIT_RE =
@@ -428,6 +434,18 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'ONLY when explicitly asked about a Solana ZK Vault PDA with a base58 owner address (NEVER pass 0x Sui addresses).',
   solana_execute_atomic_ptb:
     'Compose, CoinGecko-guard, simulate, optimize (ceil(CU*1.1) + dynamic writable-account priority fee), and build atomic multi-step Solana PTBs via Pinocchio router with BalanceDelta/ReturnData piping and PolicyConfig guardrails (V1 4KB or V0+ALT).',
+  stellar_get_zk_vault:
+    'Inspect the user isolated Stellar Soroban BN254 Groth16 ZK Vault (XLM SAC & USDC SAC balances, CoinGecko USD valuation, per-tx/daily spend caps, pause status, verified ZK proof count, and Stellar Expert links).',
+  stellar_get_history:
+    'Fetch recent Stellar Horizon transactions and Soroban vault events with clickable Stellar Expert links.',
+  stellar_prepare_zk_transfer:
+    'Pre-validate & prepare a zero-gas non-custodial Stellar transfer (XLM, USDC, or SEP-41 SAC) to a G... or C... address; returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally.',
+  stellar_coingecko_market:
+    'Fetch live CoinGecko price, 24h/7d/30d performance, market cap, volume, and ATH for Stellar Lumens (XLM) or Stellar ecosystem tokens.',
+  stellar_testnet_faucet:
+    'Top up the user isolated Stellar Testnet ZK Vault (C...) with Testnet XLM from the Friendbot-funded relayer.',
+  stellar_manage_alerts:
+    'Inspect or configure Stellar Always Watching monitors: pool scout rules, watched Stellar tokens (XLM, USDC, AQUA, SHX, VELO), spike threshold, pause/resume watchers, Discord/Telegram alert channels, or run a live pool scout / spike check.',
 };
 
 function shortHex(val?: string | null): string {
@@ -473,6 +491,9 @@ export function classifyTurnDomains(
     }
     if (SOLANA_STRICT_BASE58_RE.test(sample)) {
       domains.add('solana_rail');
+    }
+    if (STELLAR_STRKEY_ADDRESS_RE.test(sample)) {
+      domains.add('stellar_rail');
     }
     // Auto-mount bulk_transfer whenever 2+ distinct transfer targets appear in one utterance
     const targetMatches = sample.match(
@@ -547,6 +568,20 @@ export function classifyTurnDomains(
     !SUI_RAIL_EXPLICIT_RE.test(text) &&
     !isGlobalCoinGeckoQuery
   ) {
+    for (const suiDomain of SUI_ONLY_DOMAINS) {
+      domains.delete(suiDomain);
+    }
+  }
+
+  // (c) When a turn explicitly targets Stellar / XLM / Soroban without naming Sui or Solana assets,
+  // isolate cleanly to `stellar_rail` (+ optional chart_viz) so Sui/Solana tools never hijack XLM/Stellar turns.
+  if (
+    domains.has('stellar_rail') &&
+    !SUI_RAIL_EXPLICIT_RE.test(text) &&
+    !hasExplicitSolanaCue
+  ) {
+    domains.delete('solana_rail');
+    domains.delete('sui_guard');
     for (const suiDomain of SUI_ONLY_DOMAINS) {
       domains.delete(suiDomain);
     }
@@ -827,6 +862,73 @@ export function selectSuiGuardSubIntentTools(userInput?: string): readonly strin
   return Array.from(picked);
 }
 
+export function selectStellarSubIntentTools(userInput?: string): readonly string[] {
+  const clean = String(userInput || '').trim();
+  if (!clean) {
+    return [
+      'stellar_get_zk_vault',
+      'stellar_get_history',
+      'stellar_prepare_zk_transfer',
+      'stellar_coingecko_market',
+      'stellar_testnet_faucet',
+      'stellar_manage_alerts',
+    ];
+  }
+  const picked = new Set<string>();
+  if (
+    /\b(?:watch\s*list|watchers?|always\s+watching|pool\s*scout|scout\s+(?:stellar\s+)?pools?|alert\s+(?:rules|thresholds?|channels?)|spike\s+alert|telegram|discord|webhook|watch\s+[a-z0-9$]+|unwatch|stop\s+(?:all\s+)?(?:stellar\s+)?watchers?|pause\s+(?:all\s+)?(?:stellar\s+)?watchers?|resume\s+(?:all\s+)?(?:stellar\s+)?watchers?|add\s+.+\s+to\s+.*watch|remove\s+.+\s+from\s+.*watch)\b/i.test(
+      clean
+    )
+  ) {
+    picked.add('stellar_manage_alerts');
+  }
+  if (
+    /\b(?:faucet|friendbot|fund\s+(?:my\s+)?stellar|top\s*up\s+(?:my\s+)?stellar|get\s+(?:some\s+)?testnet\s+xlm|airdrop\s+xlm)\b/i.test(
+      clean
+    )
+  ) {
+    picked.add('stellar_testnet_faucet');
+  }
+  if (
+    /\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(clean) &&
+    !/\b(?:history|transactions?|receipts?)\b/i.test(clean)
+  ) {
+    picked.add('stellar_prepare_zk_transfer');
+    picked.add('stellar_get_zk_vault');
+  }
+  if (/\b(?:history|transactions?|txs?|activity|recent|receipts?|ledger|events?)\b/i.test(clean)) {
+    picked.add('stellar_get_history');
+  }
+  if (
+    /\b(?:price|worth|market\s*cap|volume|24h|7d|30d|ath|coingecko|how\s+much\s+is\s+(?:\d+(?:\.\d+)?\s+)?xlm|xlm\s+(?:price|market|rate|chart)|stellar\s+(?:price|market)|why\s+(?:did|is|has)\s+.+\s+move)\b/i.test(
+      clean
+    )
+  ) {
+    picked.add('stellar_coingecko_market');
+  }
+  if (
+    /\b(?:balance|balances|vault|holdings?|address|deposit|cap|limit|limits|paused|status|zk\s*proof|how\s+much\s+(?:xlm|usdc|stellar)\s+do\s+i\s+have)\b/i.test(
+      clean
+    ) &&
+    !picked.has('stellar_manage_alerts')
+  ) {
+    picked.add('stellar_get_zk_vault');
+  }
+  if (DOMAIN_PATTERNS.chart_viz.test(clean)) {
+    picked.add('render_data_visualization');
+  }
+  if (picked.size === 0) {
+    return [
+      'stellar_get_zk_vault',
+      'stellar_coingecko_market',
+      'stellar_get_history',
+      'stellar_prepare_zk_transfer',
+      'stellar_manage_alerts',
+    ];
+  }
+  return Array.from(picked);
+}
+
 /**
  * 2. Intent-Scoped Canonical Tool Router.
  * Selects only the non-overlapping canonical tools needed for `domains` and projects
@@ -845,6 +947,9 @@ export function selectScopedToolsForTurn(
   const isSolanaOnlyTurn =
     domains.has('solana_rail') &&
     [...domains].every((d) => d === 'solana_rail' || d === 'chart_viz');
+  const isStellarOnlyTurn =
+    domains.has('stellar_rail') &&
+    [...domains].every((d) => d === 'stellar_rail' || d === 'chart_viz');
   const desiredNames = new Set<string>();
   if (domains.size === 0) {
     for (const name of DEFAULT_CORE_CANONICAL_TOOLS) desiredNames.add(name);
@@ -854,12 +959,16 @@ export function selectScopedToolsForTurn(
         for (const name of selectSolanaSubIntentTools(userInput, recentHistory)) {
           desiredNames.add(name);
         }
+      } else if (d === 'stellar_rail' && userInput) {
+        for (const name of selectStellarSubIntentTools(userInput)) {
+          desiredNames.add(name);
+        }
       } else if (d === 'sui_guard' && userInput) {
         for (const name of selectSuiGuardSubIntentTools(userInput)) {
           desiredNames.add(name);
         }
-      } else if (d === 'chart_viz' && isSolanaOnlyTurn) {
-        // Solana chart turns get universal Apache ECharts 6 renderer (never Sui-only line chart)
+      } else if (d === 'chart_viz' && (isSolanaOnlyTurn || isStellarOnlyTurn)) {
+        // Non-Sui chart turns get universal Apache ECharts 6 renderer (never Sui-only line chart)
         desiredNames.add('render_data_visualization');
       } else {
         for (const name of DOMAIN_CANONICAL_TOOLS[d]) {
@@ -886,7 +995,7 @@ export function selectScopedToolsForTurn(
     const wantsMemoryWrite = Boolean(
       userInput && /\b(?:remember|save\s+(?:this|that|my)|prefer|favorite|favourite|alias|my\s+(?:wallet|brother|sister|friend|boss))\b/i.test(userInput)
     );
-    if (!isSolanaOnlyTurn || wantsMemoryWrite) {
+    if ((!isSolanaOnlyTurn && !isStellarOnlyTurn) || wantsMemoryWrite) {
       desiredNames.add('remember_user_fact');
     }
   }
@@ -2531,6 +2640,78 @@ export function shapeToolObservationForLlm(
     });
   }
 
+  if (toolName === 'stellar_get_zk_vault') {
+    const v = parsed.vault;
+    return JSON.stringify({
+      exists: parsed.exists,
+      network: parsed.network,
+      vaultContractId: parsed.vaultContractId,
+      explorerVaultUrl: parsed.explorerVaultUrl,
+      tokens: Array.isArray(parsed.tokens)
+        ? parsed.tokens.map((t: any) => ({
+            symbol: t.symbol,
+            formattedBalance: t.formattedBalance,
+            valueUsd: t.valueUsd,
+          }))
+        : [],
+      ...(v
+        ? {
+            nativeBalanceXlm: v.nativeBalanceXlm,
+            nativeValueUsd: v.nativeValueUsd,
+            maxTxXlm: v.maxTxXlm,
+            remainingDailyXlm: v.remainingDailyXlm,
+            dailyCapXlm: v.dailyCapXlm,
+            txCount: v.txCount,
+            paused: v.paused,
+          }
+        : {}),
+      ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+    });
+  }
+
+  if (toolName === 'stellar_prepare_zk_transfer') {
+    if (parsed.status === 'REQUIRES_CLIENT_STELLAR_ZK_PROOF') {
+      return JSON.stringify({
+        status: 'REQUIRES_CLIENT_STELLAR_ZK_PROOF',
+        executed: false,
+        pendingStellarZkIntent: parsed.pendingStellarZkIntent,
+        instruction:
+          'CRITICAL: This Stellar BN254 Groth16 transfer has NOT been sent yet. NEVER claim it is sent or confirmed. Tell the user in 1 concise sentence that their 0-gas Stellar transfer is ready for on-device ZK proof generation and ask them to tap "Prove & Send (0 Gas)" on screen.',
+      });
+    }
+  }
+
+  if (toolName === 'stellar_get_history') {
+    return JSON.stringify({
+      network: parsed.network,
+      vaultContractId: parsed.vaultContractId,
+      totalCount: parsed.totalCount,
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions.slice(0, 6) : [],
+      vaultEvents: Array.isArray(parsed.vaultEvents) ? parsed.vaultEvents.slice(0, 6) : [],
+      explorerVaultUrl: parsed.explorerVaultUrl,
+      ...(parsed.guidedReply ? { guidedReply: parsed.guidedReply } : {}),
+    });
+  }
+
+  if (toolName === 'stellar_coingecko_market') {
+    return JSON.stringify(parsed);
+  }
+
+  if (toolName === 'stellar_testnet_faucet') {
+    return JSON.stringify({
+      ok: parsed.ok,
+      network: parsed.network,
+      vaultContractId: parsed.vaultContractId,
+      amountXlm: parsed.amountXlm,
+      txHash: parsed.txHash,
+      explorerUrl: parsed.explorerUrl,
+    });
+  }
+
+  if (toolName === 'stellar_manage_alerts') {
+    return JSON.stringify(parsed);
+  }
+
   if (toolName === 'solana_execute_atomic_ptb') {
     if (parsed.status === 'REQUIRES_PASSKEY_SOLANA_PTB_POLICY') {
       return JSON.stringify({
@@ -2951,7 +3132,12 @@ export function parsePureDeepBookReadFastPath(userInput: string): PureDeepBookRe
   if (!clean || clean.length > 200) return null;
   if (COMPOUND_FASTPATH_BLOCK_RE.test(clean)) return null;
   if (DEEPBOOK_READ_DISQUALIFIER_RE.test(clean)) return null;
-  if (DOMAIN_PATTERNS.solana_rail.test(clean) && !SUI_RAIL_EXPLICIT_RE.test(clean)) return null;
+  if (
+    (DOMAIN_PATTERNS.solana_rail.test(clean) || DOMAIN_PATTERNS.stellar_rail.test(clean)) &&
+    !SUI_RAIL_EXPLICIT_RE.test(clean)
+  ) {
+    return null;
+  }
 
   // 1. Open orders / BalanceManager inspection
   if (
@@ -3242,6 +3428,17 @@ export function tryDeterministicToolReply(
     if (typeof parsed.memo === 'string' && parsed.memo.trim()) {
       return parsed.memo.trim();
     }
+  }
+
+  if (step.tool === 'stellar_prepare_zk_transfer' && typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+    return parsed.guidedReply.trim();
+  }
+  if (step.tool === 'stellar_get_zk_vault' && typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+    return parsed.guidedReply.trim();
+  }
+  if (step.tool === 'stellar_testnet_faucet' && parsed.ok && parsed.txHash) {
+    const link = parsed.explorerUrl ? ` ([Stellar Expert](${parsed.explorerUrl}))` : '';
+    return `Funded +${parsed.amountXlm ?? 25} Testnet XLM directly into your isolated Stellar ZK Vault${link}.`;
   }
 
   if (step.tool === 'solana_coingecko_price_guard') {

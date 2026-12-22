@@ -305,6 +305,7 @@ describe('user_data chat persistence hardening', () => {
     assert.deepEqual(normalizeUserChainNetworks(merged.chainNetworks), {
       sui: 'testnet',
       solana: 'mainnet-beta',
+      stellar: 'testnet',
     });
 
     // Updating diction field overrides prior dictionStyle cleanly

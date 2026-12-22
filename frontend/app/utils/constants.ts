@@ -8,6 +8,7 @@
 
 export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
 export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
+export type StellarNetworkId = 'testnet' | 'mainnet';
 
 function stripQuotes(raw: string | undefined): string {
   return String(raw ?? '')
@@ -35,6 +36,16 @@ export function normalizeSolanaClusterClient(
   if (clean === 'mainnet' || clean === 'mainnet-beta') return 'mainnet-beta';
   if (clean === 'testnet') return 'testnet';
   if (clean === 'devnet') return 'devnet';
+  return fallback;
+}
+
+export function normalizeStellarNetworkClient(
+  raw: string | undefined | null,
+  fallback: StellarNetworkId = 'testnet'
+): StellarNetworkId {
+  const clean = stripQuotes(raw ?? undefined).toLowerCase();
+  if (clean === 'mainnet' || clean === 'public' || clean === 'pubnet') return 'mainnet';
+  if (clean === 'testnet') return 'testnet';
   return fallback;
 }
 
@@ -159,6 +170,70 @@ const SOLANA_USDC_MINT_BY_CLUSTER: Record<SolanaClusterId, string> = {
 
 export function getSolanaUsdcMintClient(cluster: SolanaClusterId = NEXT_PUBLIC_SOLANA_CLUSTER): string {
   return SOLANA_USDC_MINT_BY_CLUSTER[cluster];
+}
+
+export const NEXT_PUBLIC_STELLAR_NETWORK: StellarNetworkId = normalizeStellarNetworkClient(
+  process.env.NEXT_PUBLIC_STELLAR_NETWORK,
+  'testnet'
+);
+
+// All Stellar deployment / network parameters come strictly from frontend/.env.local (zero hardcoded constants)
+const STELLAR_NATIVE_SAC_BY_NETWORK: Record<StellarNetworkId, string> = {
+  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NATIVE_SAC_ID_TESTNET),
+  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NATIVE_SAC_ID_MAINNET),
+};
+
+const STELLAR_USDC_SAC_BY_NETWORK: Record<StellarNetworkId, string> = {
+  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_USDC_SAC_ID_TESTNET),
+  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_USDC_SAC_ID_MAINNET),
+};
+
+const STELLAR_PASSPHRASE_BY_NETWORK: Record<StellarNetworkId, string> = {
+  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE_TESTNET),
+  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE_MAINNET),
+};
+
+const STELLAR_EXPLORER_BY_NETWORK: Record<StellarNetworkId, string> = {
+  testnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL_TESTNET).replace(/\/+$/, ''),
+  mainnet: stripQuotes(process.env.NEXT_PUBLIC_STELLAR_EXPLORER_URL_MAINNET).replace(/\/+$/, ''),
+};
+
+export const NEXT_PUBLIC_STELLAR_CHAIN_DOMAIN: bigint = (() => {
+  const raw = stripQuotes(process.env.NEXT_PUBLIC_STELLAR_CHAIN_DOMAIN);
+  if (!raw) return 3n;
+  try {
+    return BigInt(raw);
+  } catch {
+    return 3n;
+  }
+})();
+
+export const NEXT_PUBLIC_STELLAR_INTENT_DOMAIN_TAG = stripQuotes(
+  process.env.NEXT_PUBLIC_STELLAR_INTENT_DOMAIN_TAG
+);
+
+export function getStellarNativeSacClient(
+  network: StellarNetworkId = NEXT_PUBLIC_STELLAR_NETWORK
+): string {
+  return STELLAR_NATIVE_SAC_BY_NETWORK[network];
+}
+
+export function getStellarUsdcSacClient(
+  network: StellarNetworkId = NEXT_PUBLIC_STELLAR_NETWORK
+): string {
+  return STELLAR_USDC_SAC_BY_NETWORK[network];
+}
+
+export function getStellarNetworkPassphraseClient(
+  network: StellarNetworkId = NEXT_PUBLIC_STELLAR_NETWORK
+): string {
+  return STELLAR_PASSPHRASE_BY_NETWORK[network];
+}
+
+export function getStellarExplorerBaseUrlClient(
+  network: StellarNetworkId = NEXT_PUBLIC_STELLAR_NETWORK
+): string {
+  return STELLAR_EXPLORER_BY_NETWORK[network];
 }
 
 /** Interim universal iWallet platform service/trading fee across all chains (0.001% = 0.1 bps). */

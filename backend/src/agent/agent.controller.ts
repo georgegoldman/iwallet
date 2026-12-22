@@ -9,6 +9,8 @@ import {
 import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
 import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
+import { bindStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
+import { isValidStellarAccountId } from '../utils/constants.js';
 
 function resolveTurnPersistence(body: Record<string, any> | null | undefined): 'client-owned' | undefined {
   if (!body || typeof body !== 'object') return undefined;
@@ -82,6 +84,7 @@ export class AgentController {
         activeHistoryContext,
         selectedNftArtwork,
         solanaOwnerAddress,
+        stellarOwnerAddress,
       } = body ?? {};
       if (!message || !String(message).trim()) {
         throw new HttpException({ error: 'Message is required' }, 400);
@@ -175,6 +178,15 @@ export class AgentController {
         bindSolanaOwnerForUser(
           [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
           solanaOwnerAddress.trim()
+        );
+      }
+      if (
+        typeof stellarOwnerAddress === 'string' &&
+        isValidStellarAccountId(stellarOwnerAddress.trim())
+      ) {
+        bindStellarOwnerForUser(
+          [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
+          stellarOwnerAddress.trim()
         );
       }
       console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);

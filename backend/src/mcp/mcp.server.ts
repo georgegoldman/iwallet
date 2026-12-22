@@ -12,6 +12,7 @@ import { createYieldLpMcpServer } from './servers/yield-lp.mcp-server.js';
 import { createPredictionMcpServer } from './servers/prediction.mcp-server.js';
 import { createWalletKioskLaunchMcpServer } from './servers/wallet-kiosk-launch.mcp-server.js';
 import { createFederatedSolanaCoinGeckoMcpServer } from './servers/solana-coingecko.mcp-server.js';
+import { createFederatedStellarSorobanMcpServer } from './servers/stellar-soroban.mcp-server.js';
 import type { McpServerDomain } from './tools/types.js';
 
 export {
@@ -20,6 +21,7 @@ export {
   createPredictionMcpServer,
   createWalletKioskLaunchMcpServer,
   createFederatedSolanaCoinGeckoMcpServer,
+  createFederatedStellarSorobanMcpServer,
 };
 
 /**
@@ -39,6 +41,7 @@ export function createFederatedDomainMcpServers(
     prediction: createPredictionMcpServer(boundUser),
     'wallet-kiosk-launch': createWalletKioskLaunchMcpServer(boundUser),
     'solana-coingecko': createFederatedSolanaCoinGeckoMcpServer(boundUser),
+    'stellar-soroban': createFederatedStellarSorobanMcpServer(boundUser),
   };
 }
 

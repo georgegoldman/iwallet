@@ -576,7 +576,8 @@ export function isSkippedActionableLiveVoiceTurn(
   const cleanAgent = String(agentText || '').trim();
   if (
     cleanAgent &&
-    classifyTurnDomains(cleanUser).has('solana_rail') &&
+    (classifyTurnDomains(cleanUser).has('solana_rail') ||
+      classifyTurnDomains(cleanUser).has('stellar_rail')) &&
     /\b(?:restricted|cannot\s+(?:check|perform|access|analyze)|can'?t\s+(?:check|perform|access|analyze)|don'?t\s+have\s+access|not\s+supported)\b/i.test(
       cleanAgent
     )
@@ -2574,6 +2575,7 @@ export class LiveVoiceSessionBridge {
       Boolean(this.marketResearch) &&
       (domains.has('market_forecast') || domains.has('market_intel')) &&
       !domains.has('solana_rail') &&
+      !domains.has('stellar_rail') &&
       !domains.has('nft') &&
       !domains.has('transfer') &&
       !domains.has('bulk_transfer') &&
@@ -2657,6 +2659,7 @@ export class LiveVoiceSessionBridge {
       let pendingOwnerSend: any = null;
       let pendingTrustedRecipient: any = null;
       let pendingSolanaPtbPolicy: any = null;
+      let pendingStellarZkIntent: any = null;
       let pendingZkIntents: any[] = [];
       let updatedVoicePersona: any = null;
       let historyPanel: Record<string, any> | null = null;
@@ -2697,6 +2700,7 @@ export class LiveVoiceSessionBridge {
         pendingOwnerSend = turnRes.pendingOwnerSend || null;
         pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
         pendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy || null;
+        pendingStellarZkIntent = turnRes.pendingStellarZkIntent || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
         updatedVoicePersona = turnRes.updatedVoicePersona || null;
         historyPanel = turnRes.historyPanel || null;
@@ -2767,6 +2771,7 @@ export class LiveVoiceSessionBridge {
         ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
         ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
         ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
+        ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
         pendingZkIntents,
         updatedVoicePersona,
         ...(historyPanel ? { historyPanel } : {}),
@@ -3038,6 +3043,7 @@ export class LiveVoiceSessionBridge {
     let batchPendingOwnerSend: any = null;
     let batchPendingTrustedRecipient: any = null;
     let batchPendingSolanaPtbPolicy: any = null;
+    let batchPendingStellarZkIntent: any = null;
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
     let batchNftArtStudio: NftArtStudioPayload | null = null;
@@ -3296,6 +3302,9 @@ export class LiveVoiceSessionBridge {
                 if (turnRes.pendingSolanaPtbPolicy) {
                   batchPendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy;
                 }
+                if (turnRes.pendingStellarZkIntent) {
+                  batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
+                }
                 if (turnRes.updatedVoicePersona) {
                   batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
                 }
@@ -3423,9 +3432,18 @@ export class LiveVoiceSessionBridge {
               )) ||
             (/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(spokenPrefix) &&
               !/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/.test(rawArgsRequest)));
+        const droppedStellarCue =
+          Boolean(spokenPrefix) &&
+          /\b(?:stellar|xlm|lumens?|soroban|friendbot|stellar\s*expert)\b|\b[GC][A-Z2-7]{55}\b/i.test(
+            spokenPrefix
+          ) &&
+          !/\b(?:stellar|xlm|lumens?|soroban|friendbot)\b|\b[GC][A-Z2-7]{55}\b/i.test(
+            rawArgsRequest
+          );
         const preserveExactUtterance =
           Boolean(typedPrefix) ||
           droppedSolanaCue ||
+          droppedStellarCue ||
           (Boolean(spokenPrefix) &&
             matchesDeterministicFastPath(spokenPrefix, this.selectedNftArtwork) &&
             !matchesDeterministicFastPath(rawArgsRequest, this.selectedNftArtwork));
@@ -3453,10 +3471,13 @@ export class LiveVoiceSessionBridge {
 
         const requestDomains = classifyTurnDomains(requestText, this.conversationHistory);
         const isPureSolanaRail = requestDomains.size === 1 && requestDomains.has('solana_rail');
+        const isPureStellarRail = requestDomains.size === 1 && requestDomains.has('stellar_rail');
         // Never allow Gemini Live's Sui-only `delegate_market_research` call to hijack a pure
-        // Solana + CoinGecko turn (e.g. raw SPL mint due-diligence memo or comparables query).
-        const isMarketCall = name === 'delegate_market_research' && !isPureSolanaRail;
-        const effectiveToolArgs = isPureSolanaRail ? { request: requestText } : args;
+        // Solana or Stellar turn.
+        const isMarketCall =
+          name === 'delegate_market_research' && !isPureSolanaRail && !isPureStellarRail;
+        const effectiveToolArgs =
+          isPureSolanaRail || isPureStellarRail ? { request: requestText } : args;
         const intent = buildWorkerIntentKey(isMarketCall ? 'market' : 'wallet', requestText);
 
         // Invalidate any speculative read snapshot as soon as a non-matching or mutating action runs
@@ -4002,6 +4023,9 @@ export class LiveVoiceSessionBridge {
             if (turnRes.pendingSolanaPtbPolicy) {
               batchPendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy;
             }
+            if (turnRes.pendingStellarZkIntent) {
+              batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
+            }
             if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
 
             this.pushHistory('user', requestText);
@@ -4181,6 +4205,9 @@ export class LiveVoiceSessionBridge {
             : {}),
           ...(batchPendingSolanaPtbPolicy
             ? { pendingSolanaPtbPolicy: batchPendingSolanaPtbPolicy }
+            : {}),
+          ...(batchPendingStellarZkIntent
+            ? { pendingStellarZkIntent: batchPendingStellarZkIntent }
             : {}),
           pendingZkIntents: batchZkIntents,
           updatedVoicePersona: batchUpdatedVoicePersona,

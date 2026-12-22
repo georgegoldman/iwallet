@@ -286,6 +286,80 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
   }
 
   if (
+    step.tool === 'stellar_get_zk_vault' &&
+    typeof parsed.vaultContractId === 'string' &&
+    parsed.vaultContractId.trim()
+  ) {
+    const v = (parsed.vault && typeof parsed.vault === 'object' ? parsed.vault : {}) as Record<string, any>;
+    const balXlm =
+      typeof v.nativeBalanceXlm === 'number' ? `${v.nativeBalanceXlm.toFixed(4)} XLM` : '0.0000 XLM';
+    const balUsd =
+      typeof v.nativeValueUsd === 'number'
+        ? `$${v.nativeValueUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+        : '—';
+    const netLabel = parsed.network === 'mainnet' ? 'Mainnet' : 'Testnet';
+    return {
+      type: 'POLICY',
+      title: `Stellar Soroban BN254 Groth16 ZK Vault (${netLabel})`,
+      subtitle: `Native Protocol 25+ BN254 Verifier • ${v.paused ? 'PAUSED' : parsed.exists ? 'ACTIVE' : 'NOT DEPLOYED'} • ${v.txCount ?? 0} ZK Proofs Verified`,
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Isolated Vault Balance: ${balXlm} (${balUsd} via CoinGecko API)`,
+        `On-Chain Limits: ${v.maxTxXlm ?? '—'} XLM/tx • ${v.remainingDailyXlm ?? '—'} / ${v.dailyCapXlm ?? '—'} XLM daily cap remaining`,
+      ],
+      metrics: [
+        { label: 'Vault XLM', value: balXlm },
+        { label: 'USD Value', value: balUsd },
+        { label: 'Per-Tx Cap', value: `${v.maxTxXlm ?? '—'} XLM` },
+        { label: 'ZK Proofs', value: String(v.txCount ?? 0) },
+      ],
+      transactions: [],
+      objects: [
+        ...(parsed.vaultContractId && parsed.explorerVaultUrl
+          ? [
+              {
+                label: 'Stellar ZK Vault Contract',
+                id: String(parsed.vaultContractId),
+                suiscanUrl: String(parsed.explorerVaultUrl),
+              },
+            ]
+          : []),
+      ],
+    };
+  }
+
+  if (
+    step.tool === 'stellar_testnet_faucet' &&
+    parsed.ok &&
+    typeof parsed.txHash === 'string' &&
+    parsed.txHash.trim()
+  ) {
+    return {
+      type: 'TRANSFER',
+      title: `Stellar Testnet Vault Funded (+${parsed.amountXlm ?? 25} XLM)`,
+      subtitle: 'Friendbot-Funded Relayer -> Isolated Soroban ZK Vault',
+      status: 'CONFIRMED',
+      timestamp: now,
+      summarySteps: [
+        `Funded +${parsed.amountXlm ?? 25} Testnet XLM directly into ${String(parsed.vaultContractId || '').slice(0, 8)}…`,
+      ],
+      metrics: [
+        { label: 'Amount', value: `${parsed.amountXlm ?? 25} XLM` },
+        { label: 'Network', value: 'Stellar Testnet' },
+      ],
+      transactions: [
+        {
+          label: 'Stellar Testnet Faucet Tx',
+          digest: String(parsed.txHash),
+          suiscanUrl: String(parsed.explorerUrl || ''),
+        },
+      ],
+      objects: [],
+    };
+  }
+
+  if (
     step.tool === 'solana_get_zk_vault' &&
     (parsed.vaultPda || parsed.treasuryPda)
   ) {

@@ -5,9 +5,12 @@ import { useStudioTheme } from '../providers';
 import type {
   ChainNetworksState,
   SolanaClusterId,
+  StellarNetworkId,
   SuiNetworkId,
 } from '../lib/workspaceState';
+import { getStellarExplorerBaseUrlClient } from '../utils/constants';
 import SolanaLogo from './SolanaLogo';
+import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
 export const SUI_NETWORK_OPTIONS: ReadonlyArray<{
@@ -70,12 +73,33 @@ export const SOLANA_CLUSTER_OPTIONS: ReadonlyArray<{
   },
 ] as const;
 
+export const STELLAR_NETWORK_OPTIONS: ReadonlyArray<{
+  id: StellarNetworkId;
+  label: string;
+  isMainnet: boolean;
+}> = [
+  {
+    id: 'testnet',
+    label: 'Testnet',
+    isMainnet: false,
+  },
+  {
+    id: 'mainnet',
+    label: 'Mainnet',
+    isMainnet: true,
+  },
+] as const;
+
 export function formatSuiNetworkLabel(net: SuiNetworkId): string {
   return SUI_NETWORK_OPTIONS.find((o) => o.id === net)?.label ?? 'Testnet';
 }
 
 export function formatSolanaClusterLabel(cluster: SolanaClusterId): string {
   return SOLANA_CLUSTER_OPTIONS.find((o) => o.id === cluster)?.label ?? 'Devnet';
+}
+
+export function formatStellarNetworkLabel(network: StellarNetworkId): string {
+  return STELLAR_NETWORK_OPTIONS.find((o) => o.id === network)?.label ?? 'Testnet';
 }
 
 export interface SuiEnvironmentDeploymentMeta {
@@ -107,9 +131,25 @@ export interface SolanaEnvironmentDeploymentMeta {
   missingEnvKeys: string[];
 }
 
+export interface StellarEnvironmentDeploymentMeta {
+  network: StellarNetworkId;
+  envSuffix: 'DEVNET' | 'TESTNET' | 'MAINNET';
+  rpcUrl: string;
+  horizonUrl: string;
+  explorerBaseUrl: string;
+  networkPassphrase: string;
+  factoryContractId: string | null;
+  vaultWasmHash: string | null;
+  nativeSacId: string;
+  usdcSacId: string;
+  configured: boolean;
+  missingEnvKeys: string[];
+}
+
 export interface ChainDeploymentsMetadata {
   sui: Record<SuiNetworkId, SuiEnvironmentDeploymentMeta>;
   solana: Record<SolanaClusterId, SolanaEnvironmentDeploymentMeta>;
+  stellar?: Record<StellarNetworkId, StellarEnvironmentDeploymentMeta>;
 }
 
 function shortId(id: string | null | undefined): string {
@@ -121,11 +161,12 @@ function shortId(id: string | null | undefined): string {
 export interface ChainNetworkSwitcherCardProps {
   chainNetworks: ChainNetworksState;
   deployments?: ChainDeploymentsMetadata | null;
-  savingChain: 'sui' | 'solana' | null;
+  savingChain: 'sui' | 'solana' | 'stellar' | null;
   statusMessage?: string | null;
   isMobile?: boolean;
   onSelectSuiNetwork: (next: SuiNetworkId) => void;
   onSelectSolanaCluster: (next: SolanaClusterId) => void;
+  onSelectStellarNetwork?: (next: StellarNetworkId) => void;
 }
 
 /**
@@ -141,6 +182,7 @@ export default function ChainNetworkSwitcherCard({
   isMobile = false,
   onSelectSuiNetwork,
   onSelectSolanaCluster,
+  onSelectStellarNetwork,
 }: ChainNetworkSwitcherCardProps) {
   const { theme: studioTheme } = useStudioTheme();
   const isDark = studioTheme.isDark;
@@ -149,9 +191,14 @@ export default function ChainNetworkSwitcherCard({
     SUI_NETWORK_OPTIONS.find((o) => o.id === chainNetworks.sui) ?? SUI_NETWORK_OPTIONS[1]!;
   const solMeta =
     SOLANA_CLUSTER_OPTIONS.find((o) => o.id === chainNetworks.solana) ?? SOLANA_CLUSTER_OPTIONS[0]!;
+  const stellarMeta =
+    STELLAR_NETWORK_OPTIONS.find((o) => o.id === (chainNetworks.stellar || 'testnet')) ??
+    STELLAR_NETWORK_OPTIONS[0]!;
 
   const activeSuiDeploy = deployments?.sui?.[chainNetworks.sui] ?? null;
   const activeSolDeploy = deployments?.solana?.[chainNetworks.solana] ?? null;
+  const activeStellarDeploy =
+    deployments?.stellar?.[chainNetworks.stellar || 'testnet'] ?? null;
 
   const rows = [
     {
@@ -292,6 +339,91 @@ export default function ChainNetworkSwitcherCard({
         )
       ) : null,
     },
+    ...(onSelectStellarNetwork
+      ? [
+          {
+            chain: 'stellar' as const,
+            title: 'Stellar Network',
+            subtitle: [
+              activeStellarDeploy?.rpcUrl?.replace(/^https?:\/\//i, ''),
+              (
+                activeStellarDeploy?.explorerBaseUrl ||
+                getStellarExplorerBaseUrlClient(stellarMeta.id)
+              )?.replace(/^https?:\/\//i, ''),
+            ]
+              .filter(Boolean)
+              .join(' · ') || `Stellar ${stellarMeta.label}`,
+            activeId: chainNetworks.stellar || 'testnet',
+            activeLabel: stellarMeta.label,
+            isMainnet: stellarMeta.isMainnet,
+            icon: <StellarLogo size={18} variant={isDark ? 'brand' : 'dark'} />,
+            options: STELLAR_NETWORK_OPTIONS.map((o) => ({
+              id: o.id,
+              label: o.label,
+              isMainnet: o.isMainnet,
+              configured: deployments?.stellar
+                ? Boolean(deployments.stellar?.[o.id]?.configured)
+                : null,
+            })),
+            onSelect: (id: string) => onSelectStellarNetwork(id as StellarNetworkId),
+            deploymentSummary: activeStellarDeploy ? (
+              activeStellarDeploy.configured && activeStellarDeploy.factoryContractId ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    flexWrap: 'wrap',
+                    marginTop: 4,
+                  }}
+                >
+                  <a
+                    href={`${activeStellarDeploy.explorerBaseUrl}/contract/${activeStellarDeploy.factoryContractId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={activeStellarDeploy.factoryContractId}
+                    style={{
+                      fontSize: 10.5,
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      padding: '2px 7px',
+                      borderRadius: 6,
+                      background: isDark ? 'rgba(16, 185, 129, 0.12)' : '#ecfdf5',
+                      border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.28)' : '#a7f3d0'}`,
+                      color: isDark ? '#6ee7b7' : '#047857',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    Factory {shortId(activeStellarDeploy.factoryContractId)} ↗
+                  </a>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 7px',
+                      borderRadius: 6,
+                      background: isDark ? 'rgba(56, 189, 248, 0.12)' : '#f0f9ff',
+                      border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.28)' : '#bae6fd'}`,
+                      color: isDark ? '#7dd3fc' : '#0369a1',
+                    }}
+                  >
+                    BN254 Groth16
+                  </span>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: studioTheme.textMuted,
+                    marginTop: 4,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  Stellar {stellarMeta.label} is not available yet.
+                </div>
+              )
+            ) : null,
+          },
+        ]
+      : []),
   ] as const;
 
   return (
@@ -478,7 +610,7 @@ export default function ChainNetworkSwitcherCard({
                 aria-label={`${row.title} selector`}
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(3, minmax(74px, 1fr))',
+                  gridTemplateColumns: `repeat(${row.options.length}, minmax(74px, 1fr))`,
                   gap: 3,
                   padding: 3,
                   borderRadius: 10,
@@ -501,7 +633,7 @@ export default function ChainNetworkSwitcherCard({
                       disabled={isSavingThis}
                       title={
                         unavailable
-                          ? `${row.chain === 'sui' ? 'Sui' : 'Solana'} ${opt.label} is not available yet`
+                          ? `${row.chain === 'sui' ? 'Sui' : row.chain === 'solana' ? 'Solana' : 'Stellar'} ${opt.label} is not available yet`
                           : opt.label
                       }
                       onClick={() => {
@@ -585,28 +717,39 @@ export function CompactChainNetworkPill({
   chain,
   suiNetwork,
   solanaCluster,
+  stellarNetwork = 'testnet',
   deployments,
   saving,
   onSelectSuiNetwork,
   onSelectSolanaCluster,
+  onSelectStellarNetwork,
 }: {
-  chain: 'sui' | 'solana';
+  chain: 'sui' | 'solana' | 'stellar';
   suiNetwork: SuiNetworkId;
   solanaCluster: SolanaClusterId;
+  stellarNetwork?: StellarNetworkId;
   deployments?: ChainDeploymentsMetadata | null;
   saving?: boolean;
   onSelectSuiNetwork: (next: SuiNetworkId) => void;
   onSelectSolanaCluster: (next: SolanaClusterId) => void;
+  onSelectStellarNetwork?: (next: StellarNetworkId) => void;
 }) {
   const { theme: studioTheme } = useStudioTheme();
   const isDark = studioTheme.isDark;
-  const options = chain === 'sui' ? SUI_NETWORK_OPTIONS : SOLANA_CLUSTER_OPTIONS;
-  const activeId = chain === 'sui' ? suiNetwork : solanaCluster;
+  const options =
+    chain === 'sui'
+      ? SUI_NETWORK_OPTIONS
+      : chain === 'solana'
+        ? SOLANA_CLUSTER_OPTIONS
+        : STELLAR_NETWORK_OPTIONS;
+  const activeId =
+    chain === 'sui' ? suiNetwork : chain === 'solana' ? solanaCluster : stellarNetwork;
+  const chainLabel = chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar';
 
   return (
     <div
       role="radiogroup"
-      aria-label={`${chain === 'sui' ? 'Sui' : 'Solana'} active network`}
+      aria-label={`${chainLabel} active network`}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -629,8 +772,10 @@ export function CompactChainNetworkPill({
       >
         {chain === 'sui' ? (
           <SuiLogo size={13} variant="brand" />
-        ) : (
+        ) : chain === 'solana' ? (
           <SolanaLogo width={13} variant="gradient" />
+        ) : (
+          <StellarLogo size={13} variant={isDark ? 'brand' : 'dark'} />
         )}
       </span>
       {options.map((opt) => {
@@ -640,7 +785,11 @@ export function CompactChainNetworkPill({
             ? true
             : chain === 'sui'
               ? Boolean(deployments.sui?.[opt.id as SuiNetworkId]?.configured)
-              : Boolean(deployments.solana?.[opt.id as SolanaClusterId]?.configured);
+              : chain === 'solana'
+                ? Boolean(deployments.solana?.[opt.id as SolanaClusterId]?.configured)
+                : deployments.stellar
+                  ? Boolean(deployments.stellar?.[opt.id as StellarNetworkId]?.configured)
+                  : opt.id === 'testnet';
         const unavailable = !isConfigured && !active;
         return (
           <button
@@ -650,15 +799,12 @@ export function CompactChainNetworkPill({
             aria-checked={active}
             aria-disabled={unavailable}
             disabled={saving}
-            title={
-              unavailable
-                ? `${chain === 'sui' ? 'Sui' : 'Solana'} ${opt.label} is not available yet`
-                : opt.label
-            }
+            title={unavailable ? `${chainLabel} ${opt.label} is not available yet` : opt.label}
             onClick={() => {
               if (active) return;
               if (chain === 'sui') onSelectSuiNetwork(opt.id as SuiNetworkId);
-              else onSelectSolanaCluster(opt.id as SolanaClusterId);
+              else if (chain === 'solana') onSelectSolanaCluster(opt.id as SolanaClusterId);
+              else onSelectStellarNetwork?.(opt.id as StellarNetworkId);
             }}
             style={{
               padding: '4px 9px',

@@ -1,0 +1,14 @@
+[package]
+name = "iwallet-stellar-vault"
+version = "0.1.0"
+edition = "2021"
+description = "Non-custodial BN254 Groth16 ZK Spend-Policy Vault contract on Stellar Soroban for iWallet"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

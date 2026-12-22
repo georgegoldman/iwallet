@@ -418,6 +418,18 @@ export function formatToolProgressLabel(
       return "I'm screening live Sui DEX pools against liquidity and wash-trade rules.";
     case 'sui_manage_alerts':
       return "I'm updating your Sui background watchers and watchlist now.";
+    case 'stellar_manage_alerts':
+      return "I'm checking and updating your Stellar Always Watching monitors and watchlist now.";
+    case 'stellar_get_zk_vault':
+      return "I'm inspecting your isolated Stellar Soroban ZK Vault balances and spend limits now.";
+    case 'stellar_get_history':
+      return "I'm fetching recent Stellar Horizon and Soroban vault activity now.";
+    case 'stellar_prepare_zk_transfer':
+      return "I'm validating your zero-gas Stellar BN254 Groth16 transfer now.";
+    case 'stellar_coingecko_market':
+      return "I'm fetching live Stellar market metrics from CoinGecko now.";
+    case 'stellar_testnet_faucet':
+      return "I'm funding your Stellar Testnet ZK Vault via the relayer now.";
     case 'sui_treasury_audit':
       return "I'm auditing that Sui treasury's balances, buffer, and concentration now.";
     case 'sui_multisig_treasury':

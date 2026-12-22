@@ -41,7 +41,7 @@ export interface MarketNewsMarqueeProps {
   marketAlertsEnabled?: boolean;
   onToggleMarketAlerts?: (next: boolean) => void;
   onChangeWatcherFocus?: (next: LiveWireWatcherFocus | null) => void;
-  onOpenTreasury?: (chain?: 'sui' | 'solana') => void;
+  onOpenTreasury?: (chain?: 'sui' | 'solana' | 'stellar') => void;
   onOpenFullWatchersSettings?: () => void;
 }
 

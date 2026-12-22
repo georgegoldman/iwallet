@@ -33,10 +33,12 @@ import PortfolioOverviewModal, {
   type PortfolioAssetRowClient,
 } from './PortfolioOverviewModal';
 import SolanaLogo from './SolanaLogo';
+import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 import ChainNetworkSwitcherCard, {
   CompactChainNetworkPill,
   formatSolanaClusterLabel,
+  formatStellarNetworkLabel,
   formatSuiNetworkLabel,
   type ChainDeploymentsMetadata,
 } from './ChainNetworkSwitcherCard';
@@ -162,6 +164,7 @@ import {
   syncSettingsTabToUrl,
   type ChainNetworksState,
   type SolanaClusterId,
+  type StellarNetworkId,
   type SuiNetworkId,
 } from '../lib/workspaceState';
 import {
@@ -247,6 +250,12 @@ import NftKioskStudioPanel from './NftKioskStudioPanel';
 import SolanaRailPanel from './SolanaRailPanel';
 import SolanaPriceGuardCard from './SolanaPriceGuardCard';
 import { useSolanaVaultRail } from '../lib/useSolanaVaultRail';
+import { useStellarVaultRail } from '../lib/useStellarVaultRail';
+import { proveStellarWithdrawOnDevice } from '../lib/stellarZkClient';
+import {
+  getStellarExplorerBaseUrlClient,
+  getStellarNativeSacClient,
+} from '../utils/constants';
 import {
   getOrCreateDeviceSolanaOwner,
   signSolanaPasskeyApproval,
@@ -2380,7 +2389,7 @@ export default function TransactStudio({
     }
     return 'profile';
   });
-  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'solana'>('sui');
+  const [vaultChainTab, setVaultChainTab] = useState<'sui' | 'solana' | 'stellar'>('sui');
   const [selectedSolTokenMint, setSelectedSolTokenMint] = useState<string>(
     'So11111111111111111111111111111111111111112'
   );
@@ -2389,6 +2398,14 @@ export default function TransactStudio({
   const [solPerTxDraft, setSolPerTxDraft] = useState<number>(0.02);
   const [solZkRecipient, setSolZkRecipient] = useState<string>('');
   const [solZkAmount, setSolZkAmount] = useState<string>('0.005');
+  const [selectedStellarTokenId, setSelectedStellarTokenId] = useState<string>(() =>
+    getStellarNativeSacClient('testnet')
+  );
+  const [stellarCapMode, setStellarCapMode] = useState<'daily' | 'perTx'>('daily');
+  const [stellarBudgetDraft, setStellarBudgetDraft] = useState<number>(20);
+  const [stellarPerTxDraft, setStellarPerTxDraft] = useState<number>(5);
+  const [stellarZkRecipient, setStellarZkRecipient] = useState<string>('');
+  const [stellarZkAmount, setStellarZkAmount] = useState<string>('1');
   const [mobileSettingsShowList, setMobileSettingsShowList] = useState<boolean>(() => {
     const urlTab = readSettingsTabFromUrl();
     return !urlTab || urlTab === 'profile';
@@ -2449,10 +2466,13 @@ export default function TransactStudio({
   const [chainNetworks, setChainNetworks] = useState<ChainNetworksState>(() => ({
     sui: initialSettingsSnap?.chainNetworks?.sui || 'testnet',
     solana: initialSettingsSnap?.chainNetworks?.solana || 'devnet',
+    stellar: initialSettingsSnap?.chainNetworks?.stellar || 'testnet',
   }));
   const chainNetworksRef = useRef<ChainNetworksState>(chainNetworks);
   chainNetworksRef.current = chainNetworks;
-  const [savingChainNetwork, setSavingChainNetwork] = useState<'sui' | 'solana' | null>(null);
+  const [savingChainNetwork, setSavingChainNetwork] = useState<
+    'sui' | 'solana' | 'stellar' | null
+  >(null);
   const [chainNetworkStatus, setChainNetworkStatus] = useState<string | null>(null);
   const [chainDeployments, setChainDeployments] = useState<ChainDeploymentsMetadata | null>(null);
   const [suiServerDefaultNetwork, setSuiServerDefaultNetwork] = useState<SuiNetworkId>('testnet');
@@ -2549,6 +2569,22 @@ export default function TransactStudio({
   } | null>(null);
   const [solanaPtbPolicyBusy, setSolanaPtbPolicyBusy] = useState(false);
   const [solanaPtbPolicyError, setSolanaPtbPolicyError] = useState<string | null>(null);
+  const [pendingStellarZkIntent, setPendingStellarZkIntent] = useState<{
+    intentId: string;
+    ownerAddress: string;
+    vaultContractId: string;
+    tokenContractId: string;
+    symbol: string;
+    decimals: number;
+    recipientAddress: string;
+    shortRecipient: string;
+    amountUi: number;
+    amountBaseUnits: string;
+    network: 'testnet' | 'mainnet';
+    explorerVaultUrl?: string | null;
+  } | null>(null);
+  const [stellarZkIntentBusy, setStellarZkIntentBusy] = useState(false);
+  const [stellarZkIntentError, setStellarZkIntentError] = useState<string | null>(null);
   const [trustedRecipients, setTrustedRecipients] = useState<TrustedRecipientSummary[]>([]);
   const [platformGasStationAddr, setPlatformGasStationAddr] = useState<string | null>(null);
   const [newTrustedRecipientInput, setNewTrustedRecipientInput] = useState('');
@@ -3818,6 +3854,54 @@ export default function TransactStudio({
     }
   }, [solanaVault.exists, solanaVault.dailyCapSol, solanaVault.maxTxSol, solanaVault.ownerAddress]);
 
+  const stellarVault = useStellarVaultRail({
+    userKey: workspaceUserKey || authSession?.gmail || authSession?.iwalletIdentityId || '',
+    userKeys: [
+      authSession?.gmail,
+      authSession?.passkeyAddress,
+      authSession?.iwalletIdentityId,
+      verifiedIdentityId,
+    ],
+    passkeyPublicKey: authSession?.passkeyPublicKey || null,
+    network: chainNetworks.stellar || 'testnet',
+    enabled: Boolean(authSession),
+  });
+
+  useEffect(() => {
+    const defaultNative = getStellarNativeSacClient(chainNetworks.stellar || 'testnet');
+    if (defaultNative) {
+      setSelectedStellarTokenId((prev) => {
+        const match = stellarVault.tokens.some((t) => t.contractId === prev);
+        return match ? prev : defaultNative;
+      });
+    }
+  }, [chainNetworks.stellar, stellarVault.tokens]);
+
+  useEffect(() => {
+    if (
+      stellarVault.exists &&
+      Number.isFinite(stellarVault.dailyCapXlm) &&
+      stellarVault.dailyCapXlm > 0
+    ) {
+      setStellarBudgetDraft(stellarVault.dailyCapXlm);
+    }
+    if (
+      stellarVault.exists &&
+      Number.isFinite(stellarVault.maxTxXlm) &&
+      stellarVault.maxTxXlm > 0
+    ) {
+      setStellarPerTxDraft(stellarVault.maxTxXlm);
+    }
+    if (stellarVault.ownerAddress) {
+      setStellarZkRecipient((prev) => prev || stellarVault.ownerAddress || '');
+    }
+  }, [
+    stellarVault.exists,
+    stellarVault.dailyCapXlm,
+    stellarVault.maxTxXlm,
+    stellarVault.ownerAddress,
+  ]);
+
   const isolatedBalanceQuery = useIsolatedWalletBalanceQuery(
     sessionStoreUserId,
     sessionStoreSessionId,
@@ -4136,6 +4220,7 @@ export default function TransactStudio({
         setChainNetworks({
           sui: savedSettings.chainNetworks.sui || 'testnet',
           solana: savedSettings.chainNetworks.solana || 'devnet',
+          stellar: savedSettings.chainNetworks.stellar || 'testnet',
         });
       }
       if (savedSettings.selectedPolicyCoinType) {
@@ -6092,6 +6177,7 @@ export default function TransactStudio({
               dbChainNetworks.solana === 'mainnet-beta' || dbChainNetworks.solana === 'testnet'
                 ? dbChainNetworks.solana
                 : 'devnet',
+            stellar: dbChainNetworks.stellar === 'mainnet' ? 'mainnet' : 'testnet',
           });
         }
         if (data.preferences && typeof data.preferences === 'object') {
@@ -7299,6 +7385,7 @@ export default function TransactStudio({
             data.chainNetworks.solana === 'mainnet-beta' || data.chainNetworks.solana === 'testnet'
               ? data.chainNetworks.solana
               : 'devnet',
+          stellar: data.chainNetworks.stellar === 'mainnet' ? 'mainnet' : 'testnet',
         });
         if (hydratedSui !== chainNetworksRef.current.sui) {
           chainNetworksRef.current = { ...chainNetworksRef.current, sui: hydratedSui };
@@ -8802,20 +8889,22 @@ export default function TransactStudio({
     0
   );
 
-  // Hydrate persistent backend notification feeds (both Sui & Solana) once signed in
+  // Hydrate persistent backend notification feeds (Sui, Solana & Stellar) once signed in
   useEffect(() => {
     if (!authChecked || !authSession || reauthRequired) return;
     let cancelled = false;
     Promise.allSettled([
       fetch(`${getBackendBaseUrl()}/api/sui/guard/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
       fetch(`${getBackendBaseUrl()}/api/solana/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`${getBackendBaseUrl()}/api/stellar/alerts/feed`).then((r) => (r.ok ? r.json() : null)),
     ])
       .then((results) => {
         if (cancelled) return;
         const hydrated: NotificationInboxItem[] = [];
         for (const [idx, res] of results.entries()) {
           if (res.status !== 'fulfilled' || !Array.isArray(res.value?.feed)) continue;
-          const feedChain: 'sui' | 'solana' = idx === 0 ? 'sui' : 'solana';
+          const feedChain: 'sui' | 'solana' | 'stellar' =
+            idx === 0 ? 'sui' : idx === 1 ? 'solana' : 'stellar';
           for (const entry of res.value.feed) {
             if (!entry?.id || !entry?.title) continue;
             hydrated.push({
@@ -8823,7 +8912,11 @@ export default function TransactStudio({
               chain: entry.chain || feedChain,
               source:
                 entry.source ||
-                (feedChain === 'sui' ? 'sui_manual' : 'solana_manual'),
+                (feedChain === 'sui'
+                  ? 'sui_manual'
+                  : feedChain === 'solana'
+                    ? 'solana_manual'
+                    : 'stellar_manual'),
               kind:
                 entry.kind === 'spike_alert'
                   ? 'spike_alert'
@@ -9543,6 +9636,7 @@ export default function TransactStudio({
           policyObjectId: syncedPolicyId || undefined,
           userAddress: effectiveUserAddress || undefined,
           solanaOwnerAddress: solanaVault.ownerAddress || undefined,
+          stellarOwnerAddress: stellarVault.ownerAddress || undefined,
           conversationId: originConvId,
           persistence: 'client-owned',
         }),
@@ -9582,7 +9676,18 @@ export default function TransactStudio({
                   r.transactions.some((tx) => Boolean(tx?.suiscanUrl || tx?.digest))) ||
                 (Array.isArray(r?.objects) &&
                   r.objects.some((obj) =>
-                    Boolean(obj?.suiscanUrl && String(obj.suiscanUrl).includes('solana.com'))
+                    Boolean(
+                      obj?.suiscanUrl &&
+                        (String(obj.suiscanUrl).includes('solana.com') ||
+                          (Boolean(getStellarExplorerBaseUrlClient('testnet')) &&
+                            String(obj.suiscanUrl).startsWith(
+                              getStellarExplorerBaseUrlClient('testnet')
+                            )) ||
+                          (Boolean(getStellarExplorerBaseUrlClient('mainnet')) &&
+                            String(obj.suiscanUrl).startsWith(
+                              getStellarExplorerBaseUrlClient('mainnet')
+                            )))
+                    )
                   ))
             )
           : [];
@@ -9608,9 +9713,17 @@ export default function TransactStudio({
             setPendingOwnerSend(null);
             setPendingTrustedRecipient(null);
             setPendingSolanaPtbPolicy(null);
+          } else if (data.pendingStellarZkIntent) {
+            setPendingStellarZkIntent(data.pendingStellarZkIntent);
+            setStellarZkIntentError(null);
+            setPendingSolanaPtbPolicy(null);
+            setPendingTrustedRecipient(null);
+            setPendingOwnerSend(null);
+            setPendingConfirmation(null);
           } else if (data.pendingSolanaPtbPolicy) {
             setPendingSolanaPtbPolicy(data.pendingSolanaPtbPolicy);
             setSolanaPtbPolicyError(null);
+            setPendingStellarZkIntent(null);
             setPendingTrustedRecipient(null);
             setPendingOwnerSend(null);
             setPendingConfirmation(null);
@@ -10520,9 +10633,17 @@ export default function TransactStudio({
         setPendingOwnerSend(null);
         setPendingTrustedRecipient(null);
         setPendingSolanaPtbPolicy(null);
+      } else if (payload.pendingStellarZkIntent) {
+        setPendingStellarZkIntent(payload.pendingStellarZkIntent);
+        setStellarZkIntentError(null);
+        setPendingSolanaPtbPolicy(null);
+        setPendingTrustedRecipient(null);
+        setPendingOwnerSend(null);
+        setPendingConfirmation(null);
       } else if (payload.pendingSolanaPtbPolicy) {
         setPendingSolanaPtbPolicy(payload.pendingSolanaPtbPolicy);
         setSolanaPtbPolicyError(null);
+        setPendingStellarZkIntent(null);
         setPendingTrustedRecipient(null);
         setPendingOwnerSend(null);
         setPendingConfirmation(null);
@@ -10573,7 +10694,8 @@ export default function TransactStudio({
         payload.pendingConfirmation ||
           payload.pendingOwnerSend ||
           payload.pendingTrustedRecipient ||
-          payload.pendingSolanaPtbPolicy
+          payload.pendingSolanaPtbPolicy ||
+          payload.pendingStellarZkIntent
       );
 
       if (
@@ -10847,25 +10969,31 @@ export default function TransactStudio({
   }
 
   async function handleSwitchChainNetwork(
-    chain: 'sui' | 'solana',
-    nextValue: SuiNetworkId | SolanaClusterId
+    chain: 'sui' | 'solana' | 'stellar',
+    nextValue: SuiNetworkId | SolanaClusterId | StellarNetworkId
   ) {
     const prev = chainNetworksRef.current;
     // Block switching to any network that is not yet live/supported — show a clean user-facing message
     const targetDeploy =
       chain === 'sui'
         ? chainDeployments?.sui?.[nextValue as SuiNetworkId]
-        : chainDeployments?.solana?.[nextValue as SolanaClusterId];
+        : chain === 'solana'
+          ? chainDeployments?.solana?.[nextValue as SolanaClusterId]
+          : chainDeployments?.stellar?.[nextValue as StellarNetworkId];
     if (targetDeploy && !targetDeploy.configured) {
-      const chainName = chain === 'sui' ? 'Sui' : 'Solana';
+      const chainName = chain === 'sui' ? 'Sui' : chain === 'solana' ? 'Solana' : 'Stellar';
       const targetLabel =
         chain === 'sui'
           ? formatSuiNetworkLabel(nextValue as SuiNetworkId)
-          : formatSolanaClusterLabel(nextValue as SolanaClusterId);
+          : chain === 'solana'
+            ? formatSolanaClusterLabel(nextValue as SolanaClusterId)
+            : formatStellarNetworkLabel(nextValue as StellarNetworkId);
       const currentLabel =
         chain === 'sui'
           ? formatSuiNetworkLabel(prev.sui)
-          : formatSolanaClusterLabel(prev.solana);
+          : chain === 'solana'
+            ? formatSolanaClusterLabel(prev.solana)
+            : formatStellarNetworkLabel(prev.stellar || 'testnet');
       setChainNetworkStatus(
         `${chainName} ${targetLabel} is not available yet. You're currently on ${chainName} ${currentLabel} — ${targetLabel} will unlock automatically once live.`
       );
@@ -10875,7 +11003,9 @@ export default function TransactStudio({
     const optimistic: ChainNetworksState =
       chain === 'sui'
         ? { ...prev, sui: nextValue as SuiNetworkId }
-        : { ...prev, solana: nextValue as SolanaClusterId };
+        : chain === 'solana'
+          ? { ...prev, solana: nextValue as SolanaClusterId }
+          : { ...prev, stellar: nextValue as StellarNetworkId };
     chainNetworksRef.current = optimistic;
     setChainNetworks(optimistic);
     chainNetworksDbHydratedRef.current = true;
@@ -10890,7 +11020,13 @@ export default function TransactStudio({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
-        body: JSON.stringify(chain === 'sui' ? { sui: nextValue } : { solana: nextValue }),
+        body: JSON.stringify(
+          chain === 'sui'
+            ? { sui: nextValue }
+            : chain === 'solana'
+              ? { solana: nextValue }
+              : { stellar: nextValue }
+        ),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok || !data?.chainNetworks) {
@@ -10907,6 +11043,7 @@ export default function TransactStudio({
           data.chainNetworks.solana === 'mainnet-beta' || data.chainNetworks.solana === 'testnet'
             ? data.chainNetworks.solana
             : 'devnet',
+        stellar: data.chainNetworks.stellar === 'mainnet' ? 'mainnet' : 'testnet',
       };
       if (data?.deployments) {
         setChainDeployments(data.deployments as ChainDeploymentsMetadata);
@@ -10915,8 +11052,10 @@ export default function TransactStudio({
       if (chain === 'sui') {
         void refreshProfileVaultData(saved.sui);
         setChainNetworkStatus(`✓ Switched to Sui ${formatSuiNetworkLabel(saved.sui)}`);
-      } else {
+      } else if (chain === 'solana') {
         setChainNetworkStatus(`✓ Switched to Solana ${formatSolanaClusterLabel(saved.solana)}`);
+      } else {
+        setChainNetworkStatus(`✓ Switched to Stellar ${formatStellarNetworkLabel(saved.stellar)}`);
       }
     } catch {
       setChainNetworks(prev);
@@ -11913,6 +12052,104 @@ export default function TransactStudio({
     }
   }, [pendingSolanaPtbPolicy, authSession, solanaVault.deviceOwner, workspaceUserKey]);
 
+  const handleExecutePendingStellarZkIntent = useCallback(async () => {
+    if (!pendingStellarZkIntent) return;
+    setStellarZkIntentBusy(true);
+    setStellarZkIntentError(null);
+    try {
+      const intent = pendingStellarZkIntent;
+      const proof = await proveStellarWithdrawOnDevice({
+        ownerAddress: intent.ownerAddress,
+        vaultContractId: intent.vaultContractId,
+        tokenContractId: intent.tokenContractId,
+        recipientAddress: intent.recipientAddress,
+        amountBaseUnits: BigInt(intent.amountBaseUnits),
+      });
+
+      const res = await fetch(`${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerAddress: intent.ownerAddress,
+          tokenContractId: intent.tokenContractId,
+          recipientAddress: intent.recipientAddress,
+          amountBaseUnits: intent.amountBaseUnits,
+          decimals: intent.decimals,
+          symbol: intent.symbol,
+          nonceHex: proof.nonceHex,
+          proofAHex: proof.proofAHex,
+          proofBHex: proof.proofBHex,
+          proofCHex: proof.proofCHex,
+          network: intent.network,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.message || json?.error || 'Stellar BN254 Groth16 transfer rejected.');
+      }
+
+      const txHash = String(json.txHash || '');
+      const explorerUrl = String(json.explorerUrl || '');
+      const stellarReceipt: ExecutionReceipt = {
+        type: 'TRANSFER',
+        title: `Stellar ${intent.symbol} ZK Transfer Confirmed`,
+        subtitle: `Soroban Native BN254 Groth16 • 0 Gas Fee • Stellar ${intent.network}`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toISOString(),
+        summarySteps: [
+          `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via on-chain BN254 pairing check`,
+          `Isolated Vault: ${intent.vaultContractId.slice(0, 8)}…${intent.vaultContractId.slice(-6)}`,
+        ],
+        metrics: [
+          { label: 'Amount', value: `${intent.amountUi} ${intent.symbol}` },
+          { label: 'Recipient', value: intent.shortRecipient },
+          { label: 'Network', value: `Stellar ${intent.network}` },
+          { label: 'Gas Paid', value: '0 XLM' },
+        ],
+        transactions: txHash
+          ? [
+              {
+                label: `Stellar ${intent.network} ZK Withdraw Tx`,
+                digest: txHash,
+                suiscanUrl: explorerUrl,
+              },
+            ]
+          : [],
+        objects: intent.explorerVaultUrl
+          ? [
+              {
+                label: 'Stellar ZK Vault Contract',
+                id: intent.vaultContractId,
+                suiscanUrl: intent.explorerVaultUrl,
+              },
+            ]
+          : [],
+      };
+
+      setPendingStellarZkIntent(null);
+      void stellarVault.refreshStellarVault();
+      const linkText = explorerUrl ? ` [Stellar Expert](${explorerUrl})` : '';
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via Soroban native BN254 Groth16 proof (0 gas fee).${linkText}`,
+            receipts: [stellarReceipt],
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
+    } catch (err) {
+      setStellarZkIntentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStellarZkIntentBusy(false);
+    }
+  }, [pendingStellarZkIntent, stellarVault]);
+
   const handlePrepareTrustFromOwnerSend = useCallback(async () => {
     const target = pendingOwnerSend?.recipientAddress;
     if (!target) return;
@@ -12525,6 +12762,111 @@ export default function TransactStudio({
           </div>
         )}
 
+        {/* Inline On-Device BN254 Groth16 Approval Card for Stellar ZK Transfers */}
+        {pendingStellarZkIntent && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              marginTop: 6,
+              padding: '11px 14px',
+              borderRadius: 15,
+              background: 'rgba(10, 22, 34, 0.92)',
+              border: '1px solid rgba(56, 189, 248, 0.45)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                fontSize: 12,
+                color: '#e0f2fe',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                <StellarLogo size={14} variant="light" />
+                <span>
+                  Send {pendingStellarZkIntent.amountUi} {pendingStellarZkIntent.symbol} on Stellar (BN254 Groth16)
+                </span>
+              </span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(56, 189, 248, 0.2)',
+                  color: '#bae6fd',
+                }}
+              >
+                0 Gas · {pendingStellarZkIntent.network}
+              </span>
+            </div>
+
+            <div style={{ fontSize: 11, color: 'rgba(224, 242, 254, 0.76)', fontFamily: 'monospace' }}>
+              To: {pendingStellarZkIntent.shortRecipient} · Vault:{' '}
+              {pendingStellarZkIntent.vaultContractId.slice(0, 8)}…
+              {pendingStellarZkIntent.vaultContractId.slice(-6)}
+            </div>
+
+            {stellarZkIntentError && (
+              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
+                {stellarZkIntentError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <button
+                type="button"
+                disabled={stellarZkIntentBusy}
+                onClick={() => void handleExecutePendingStellarZkIntent()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '7px 15px',
+                  borderRadius: 999,
+                  background: '#0284c7',
+                  border: '1px solid #38bdf8',
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: stellarZkIntentBusy ? 'wait' : 'pointer',
+                }}
+              >
+                {stellarZkIntentBusy ? 'Proving & Sending…' : '✓ Prove & Send (0 Gas)'}
+              </button>
+              <button
+                type="button"
+                disabled={stellarZkIntentBusy}
+                onClick={() => {
+                  setPendingStellarZkIntent(null);
+                  setStellarZkIntentError(null);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 13px',
+                  borderRadius: 999,
+                  background: 'rgba(10, 22, 34, 0.78)',
+                  border: '1px solid rgba(255, 247, 237, 0.16)',
+                  color: 'rgba(255, 247, 237, 0.72)',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>✕ Cancel</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Pending On-Device ZK Proof Authorization Card */}
         {renderPendingZkIntentsBanner()}
       </div>
@@ -12545,6 +12887,10 @@ export default function TransactStudio({
     solanaPtbPolicyBusy,
     solanaPtbPolicyError,
     handleAuthorizeSolanaPtbPolicy,
+    pendingStellarZkIntent,
+    stellarZkIntentBusy,
+    stellarZkIntentError,
+    handleExecutePendingStellarZkIntent,
     aiState,
     pendingZkIntents,
     liveProgressRun,
@@ -13572,6 +13918,7 @@ export default function TransactStudio({
       !pendingOwnerSend &&
       !pendingTrustedRecipient &&
       !pendingSolanaPtbPolicy &&
+      !pendingStellarZkIntent &&
       pendingZkIntents.length === 0
   );
 
@@ -14565,7 +14912,15 @@ export default function TransactStudio({
             marketAlertsEnabled={marketAlertsEnabled}
             onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
             onChangeWatcherFocus={setLiveWireWatcherFocus}
-            onOpenTreasury={() => openSettings('treasury', true)}
+            onOpenTreasury={(chain) => {
+              if (chain === 'stellar') {
+                setVaultChainTab('stellar');
+                openSettings('vault', true);
+                return;
+              }
+              if (chain) setTreasuryRail(chain);
+              openSettings('treasury', true);
+            }}
             onOpenFullWatchersSettings={() => openSettings('watchers', true)}
             onSelectPrompt={(prompt) => {
               navigateView('chat');
@@ -15853,6 +16208,7 @@ export default function TransactStudio({
                     isMobile={isMobile}
                     onSelectSuiNetwork={(next) => void handleSwitchChainNetwork('sui', next)}
                     onSelectSolanaCluster={(next) => void handleSwitchChainNetwork('solana', next)}
+                    onSelectStellarNetwork={(next) => void handleSwitchChainNetwork('stellar', next)}
                   />
                   </>
                 )}
@@ -16313,7 +16669,7 @@ export default function TransactStudio({
 
                 {settingsTab === 'vault' && (
                   <>
-                    {/* Multi-Chain Account Switcher (Isolated Sui, Solana, and upcoming Stellar rails) */}
+                    {/* Multi-Chain Account Switcher (Isolated Sui, Solana, and Stellar BN254 Groth16 ZK rails) */}
                     <div
                       style={{
                         display: 'flex',
@@ -16332,6 +16688,7 @@ export default function TransactStudio({
                           [
                             { id: 'sui' as const, label: 'Sui', badge: `${allProfileBalances.length}` },
                             { id: 'solana' as const, label: 'Solana', badge: `${solanaVault.tokens.length}` },
+                            { id: 'stellar' as const, label: 'Stellar', badge: `${stellarVault.tokens.length}` },
                           ] as const
                         ).map((chain) => {
                           const active = vaultChainTab === chain.id;
@@ -16342,6 +16699,7 @@ export default function TransactStudio({
                               onClick={() => {
                                 setVaultChainTab(chain.id);
                                 solanaVault.clearMessages();
+                                stellarVault.clearMessages();
                               }}
                               style={{
                                 display: 'inline-flex',
@@ -16363,8 +16721,10 @@ export default function TransactStudio({
                             >
                               {chain.id === 'sui' ? (
                                 <SuiLogo size={14} variant="brand" />
-                              ) : (
+                              ) : chain.id === 'solana' ? (
                                 <SolanaLogo width={13} variant="gradient" />
+                              ) : (
+                                <StellarLogo size={14} variant="brand" />
                               )}
                               <span>{chain.label}</span>
                               <span
@@ -16379,33 +16739,17 @@ export default function TransactStudio({
                             </button>
                           );
                         })}
-                        <span
-                          title="Stellar isolated ZK Vault rail coming next"
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 5,
-                            padding: '7px 12px',
-                            borderRadius: 10,
-                            border: '1px dashed rgba(255, 255, 255, 0.14)',
-                            color: '#64748b',
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            userSelect: 'none',
-                          }}
-                        >
-                          <span>Stellar</span>
-                          <span style={{ fontSize: 10, opacity: 0.75 }}>Soon</span>
-                        </span>
                       </div>
                       <CompactChainNetworkPill
                         chain={vaultChainTab}
                         suiNetwork={chainNetworks.sui}
                         solanaCluster={chainNetworks.solana}
+                        stellarNetwork={chainNetworks.stellar || 'testnet'}
                         deployments={chainDeployments}
                         saving={savingChainNetwork === vaultChainTab}
                         onSelectSuiNetwork={(next) => void handleSwitchChainNetwork('sui', next)}
                         onSelectSolanaCluster={(next) => void handleSwitchChainNetwork('solana', next)}
+                        onSelectStellarNetwork={(next) => void handleSwitchChainNetwork('stellar', next)}
                       />
                     </div>
                     {chainNetworkStatus && (
@@ -17022,6 +17366,626 @@ export default function TransactStudio({
                           }}
                           isMobile={isMobile}
                         />
+                      </>
+                    ) : vaultChainTab === 'stellar' ? (
+                      <>
+                        {/* Stellar Soroban BN254 Groth16 ZK Vault Balances (XLM SAC + USDC SAC) */}
+                        <div
+                          style={{
+                            background: 'rgba(14, 14, 14, 0.9)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <StellarLogo size={17} variant="brand" />
+                              <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                                Your Stellar Balances ({stellarVault.tokens.length})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={stellarVault.loading}
+                              onClick={() => void stellarVault.refreshStellarVault()}
+                              style={{
+                                background: 'rgba(251, 52, 1, 0.14)',
+                                border: '1px solid rgba(251, 52, 1, 0.42)',
+                                color: '#ff8d69',
+                                borderRadius: 8,
+                                padding: '5px 11px',
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                                cursor: stellarVault.loading ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {stellarVault.loading ? 'Refreshing...' : '↻ Refresh'}
+                            </button>
+                          </div>
+
+                          {!stellarVault.programConfigured && (
+                            <div
+                              role="status"
+                              style={{
+                                fontSize: 12,
+                                lineHeight: 1.45,
+                                color: '#94a3b8',
+                                background: 'rgba(255, 255, 255, 0.04)',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                borderRadius: 10,
+                                padding: '9px 12px',
+                              }}
+                            >
+                              Stellar {formatStellarNetworkLabel(chainNetworks.stellar || 'testnet')} is not available yet.
+                              Switch back to Testnet to use your Soroban BN254 Groth16 ZK Vault.
+                            </div>
+                          )}
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {stellarVault.tokens.map((tok) => {
+                              const isNative = Boolean(tok.isNative);
+                              const isSelected = selectedStellarTokenId === tok.contractId;
+                              const tokPol = tok.tokenPolicy;
+                              const rowCapText = isNative
+                                ? stellarVault.provisioning
+                                  ? 'Activating vault…'
+                                  : stellarVault.paused
+                                    ? 'Paused'
+                                    : `Limit: ${stellarVault.dailyCapXlm.toFixed(2)} XLM`
+                                : tokPol?.exists
+                                  ? tokPol.paused
+                                    ? 'Paused'
+                                    : `Limit: ${tokPol.dailyCap.toFixed(2)} ${tok.symbol}`
+                                  : 'Tap to set SAC limit';
+                              return (
+                                <button
+                                  key={tok.contractId || tok.symbol}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedStellarTokenId(tok.contractId);
+                                    setStellarCapMode('daily');
+                                    stellarVault.clearMessages();
+                                    if (isNative) {
+                                      setStellarBudgetDraft(stellarVault.dailyCapXlm);
+                                      setStellarPerTxDraft(stellarVault.maxTxXlm);
+                                      setStellarZkAmount('1');
+                                    } else if (tokPol?.exists) {
+                                      setStellarBudgetDraft(Math.max(0.01, tokPol.dailyCap));
+                                      setStellarPerTxDraft(Math.max(0.01, tokPol.maxTx));
+                                      setStellarZkAmount('1');
+                                    } else {
+                                      setStellarBudgetDraft(25);
+                                      setStellarPerTxDraft(5);
+                                      setStellarZkAmount('1');
+                                    }
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: 10,
+                                    background: isSelected
+                                      ? 'rgba(251, 52, 1, 0.14)'
+                                      : 'rgba(0, 0, 0, 0.32)',
+                                    border: isSelected
+                                      ? '1px solid rgba(251, 52, 1, 0.62)'
+                                      : '1px solid rgba(255, 255, 255, 0.08)',
+                                    borderRadius: 12,
+                                    padding: '10px 14px',
+                                    fontSize: 13,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                                    <span style={{ fontWeight: 700, color: '#fff7ed' }}>{tok.symbol}</span>
+                                    <span style={{ fontSize: 11.5, color: '#94a3b8' }}>{tok.name}</span>
+                                    <span
+                                      style={{
+                                        fontSize: 10,
+                                        fontFamily: 'monospace',
+                                        fontWeight: 700,
+                                        padding: '2px 7px',
+                                        borderRadius: 999,
+                                        background:
+                                          isNative || tokPol?.exists
+                                            ? 'rgba(16, 185, 129, 0.15)'
+                                            : 'rgba(148, 163, 184, 0.12)',
+                                        border:
+                                          isNative || tokPol?.exists
+                                            ? '1px solid rgba(52, 211, 153, 0.35)'
+                                            : '1px solid rgba(148, 163, 184, 0.24)',
+                                        color: isNative || tokPol?.exists ? '#6ee7b7' : '#94a3b8',
+                                      }}
+                                    >
+                                      {rowCapText}
+                                    </span>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <div style={{ textAlign: 'right' }}>
+                                      <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#6ee7b7', fontSize: 13.5 }}>
+                                        {isNative && stellarVault.provisioning ? '…' : tok.formattedBalance}
+                                      </div>
+                                      {tok.valueUsd !== null && (
+                                        <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                                          ~${tok.valueUsd.toFixed(2)} USD
+                                        </div>
+                                      )}
+                                    </div>
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        color: isSelected ? '#ff5c2b' : '#64748b',
+                                        fontWeight: 700,
+                                      }}
+                                    >
+                                      {isSelected ? '●' : '›'}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {(() => {
+                          const activeToken =
+                            stellarVault.tokens.find((t) => t.contractId === selectedStellarTokenId) ||
+                            stellarVault.tokens[0]!;
+                          const isNativeXlm = Boolean(activeToken?.isNative);
+                          const activeSym = activeToken?.symbol || 'XLM';
+                          const activePol = activeToken?.tokenPolicy;
+                          const activeDailyCap = isNativeXlm
+                            ? stellarVault.dailyCapXlm
+                            : Number(activePol?.dailyCap ?? 0);
+                          const activeMaxTx = isNativeXlm
+                            ? stellarVault.maxTxXlm
+                            : Number(activePol?.maxTx ?? 0);
+                          const activeSpentToday = isNativeXlm
+                            ? stellarVault.spentTodayXlm
+                            : Number(activePol?.spentToday ?? 0);
+                          const activeRemaining = isNativeXlm
+                            ? stellarVault.remainingDailyXlm
+                            : Number(activePol?.remainingDaily ?? 0);
+                          const activePaused = isNativeXlm
+                            ? stellarVault.paused
+                            : Boolean(stellarVault.paused || activePol?.paused);
+                          const activeHasPolicy = isNativeXlm || Boolean(activePol?.exists);
+                          return (
+                            <>
+                              {/* Stellar Spending Limit (XLM & SAC, Passkey + 0-Gas Fee-Bump) */}
+                              <div
+                                style={{
+                                  background: 'rgba(14, 14, 14, 0.9)',
+                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  borderRadius: 20,
+                                  padding: isMobile ? 18 : 22,
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 12,
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <span style={{ fontSize: 15, fontWeight: 700, color: '#f5f5f5' }}>
+                                    Spending Limit ({activeSym})
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: 11,
+                                      fontFamily: 'monospace',
+                                      padding: '3px 10px',
+                                      borderRadius: 999,
+                                      background: activePaused
+                                        ? 'rgba(244, 63, 94, 0.18)'
+                                        : activeHasPolicy
+                                          ? 'rgba(16, 185, 129, 0.16)'
+                                          : 'rgba(148, 163, 184, 0.16)',
+                                      border: activePaused
+                                        ? '1px solid rgba(244, 63, 94, 0.4)'
+                                        : activeHasPolicy
+                                          ? '1px solid rgba(52, 211, 153, 0.35)'
+                                          : '1px solid rgba(148, 163, 184, 0.3)',
+                                      color: activePaused
+                                        ? '#fda4af'
+                                        : activeHasPolicy
+                                          ? '#6ee7b7'
+                                          : '#cbd5e1',
+                                    }}
+                                  >
+                                    {activePaused
+                                      ? `${activeSym} Paused`
+                                      : activeHasPolicy
+                                        ? `${activeRemaining.toFixed(2)} ${activeSym} left`
+                                        : `No ${activeSym} limit set`}
+                                  </span>
+                                </div>
+
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    padding: 6,
+                                    borderRadius: 12,
+                                    background: 'rgba(0, 0, 0, 0.3)',
+                                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                                  }}
+                                >
+                                  {(
+                                    [
+                                      { id: 'daily' as const, label: `${activeSym} Daily` },
+                                      { id: 'perTx' as const, label: `${activeSym} Per-Tx` },
+                                    ] as const
+                                  ).map((mode) => {
+                                    const active = stellarCapMode === mode.id;
+                                    return (
+                                      <button
+                                        key={mode.id}
+                                        type="button"
+                                        disabled={stellarVault.updatingPolicy}
+                                        onClick={() => {
+                                          setStellarCapMode(mode.id);
+                                          stellarVault.clearMessages();
+                                        }}
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 6,
+                                          padding: '6px 12px',
+                                          borderRadius: 999,
+                                          fontSize: 11.5,
+                                          fontWeight: 700,
+                                          fontFamily: 'monospace',
+                                          cursor: 'pointer',
+                                          border: active
+                                            ? '1px solid rgba(251, 52, 1, 0.72)'
+                                            : '1px solid rgba(255, 255, 255, 0.12)',
+                                          background: active
+                                            ? 'linear-gradient(135deg, rgba(251, 52, 1, 0.28) 0%, rgba(179, 35, 0, 0.24) 100%)'
+                                            : 'rgba(255, 255, 255, 0.05)',
+                                          color: active ? '#fff1ec' : '#cbd5e1',
+                                          boxShadow: active ? '0 0 12px rgba(251, 52, 1, 0.28)' : 'none',
+                                        }}
+                                      >
+                                        <span
+                                          style={{
+                                            width: 6,
+                                            height: 6,
+                                            borderRadius: '50%',
+                                            background: active ? '#fb3401' : '#64748b',
+                                          }}
+                                        />
+                                        <span>{mode.label}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                <BudgetCalibrationFader
+                                  value={
+                                    stellarCapMode === 'daily'
+                                      ? stellarBudgetDraft
+                                      : stellarPerTxDraft
+                                  }
+                                  unitLabel={activeSym}
+                                  hasDedicatedPolicy={activeHasPolicy}
+                                  allowDecrease={true}
+                                  currentCapSui={
+                                    stellarCapMode === 'daily' ? activeDailyCap : activeMaxTx
+                                  }
+                                  amountSpentSui={
+                                    stellarCapMode === 'daily' ? activeSpentToday : 0
+                                  }
+                                  remainingSui={
+                                    stellarCapMode === 'daily' ? activeRemaining : activeMaxTx
+                                  }
+                                  vaultSuiBalance={Number(activeToken?.amount ?? 0)}
+                                  disabled={stellarVault.updatingPolicy || stellarVault.provisioning}
+                                  onChange={(nextVal) => {
+                                    stellarVault.clearMessages();
+                                    if (stellarCapMode === 'daily') {
+                                      setStellarBudgetDraft(nextVal);
+                                      if (stellarPerTxDraft > nextVal) setStellarPerTxDraft(nextVal);
+                                    } else {
+                                      setStellarPerTxDraft(nextVal);
+                                      if (stellarBudgetDraft < nextVal) setStellarBudgetDraft(nextVal);
+                                    }
+                                  }}
+                                />
+
+                                {stellarVault.error && (
+                                  <div
+                                    style={{
+                                      fontSize: 12,
+                                      color: '#fda4af',
+                                      background: 'rgba(244, 63, 94, 0.12)',
+                                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                                      borderRadius: 10,
+                                      padding: '8px 12px',
+                                    }}
+                                  >
+                                    {stellarVault.error}
+                                  </div>
+                                )}
+
+                                {stellarVault.success && (
+                                  <div
+                                    style={{
+                                      fontSize: 12,
+                                      color: '#6ee7b7',
+                                      background: 'rgba(16, 185, 129, 0.14)',
+                                      border: '1px solid rgba(52, 211, 153, 0.38)',
+                                      borderRadius: 10,
+                                      padding: '8px 12px',
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      gap: 8,
+                                      flexWrap: 'wrap',
+                                    }}
+                                  >
+                                    <span>{stellarVault.success}</span>
+                                    {stellarVault.lastTxUrl && (
+                                      <a
+                                        href={stellarVault.lastTxUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        style={{ color: '#6ee7b7', fontWeight: 700, textDecoration: 'underline' }}
+                                      >
+                                        Stellar Expert ↗
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+
+                                <button
+                                  type="button"
+                                  disabled={stellarVault.updatingPolicy || stellarVault.provisioning}
+                                  onClick={() => {
+                                    const nextDaily = Math.max(stellarBudgetDraft, stellarPerTxDraft);
+                                    const nextPerTx = Math.min(stellarPerTxDraft, nextDaily);
+                                    if (isNativeXlm) {
+                                      void stellarVault.updateXlmPolicy({
+                                        dailyCapXlm: nextDaily,
+                                        maxTxXlm: nextPerTx,
+                                      });
+                                    } else if (activeToken) {
+                                      void stellarVault.updateTokenPolicy({
+                                        tokenContractId: activeToken.contractId,
+                                        symbol: activeToken.symbol,
+                                        decimals: activeToken.decimals,
+                                        dailyCapUi: nextDaily,
+                                        maxTxUi: nextPerTx,
+                                        paused: Boolean(activePol?.paused),
+                                      });
+                                    }
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    background: '#d42b00',
+                                    border: '1px solid #d42b00',
+                                    color: '#ffffff',
+                                    borderRadius: 12,
+                                    padding: '11px 16px',
+                                    fontSize: 13,
+                                    fontWeight: 700,
+                                    cursor: stellarVault.updatingPolicy ? 'wait' : 'pointer',
+                                  }}
+                                >
+                                  {stellarVault.updatingPolicy
+                                    ? `Updating ${activeSym} spending limit…`
+                                    : `${activeHasPolicy ? 'Update' : 'Set'} ${activeSym} ${stellarCapMode === 'daily' ? 'Daily' : 'Per-Tx'} Limit to ${(stellarCapMode === 'daily' ? stellarBudgetDraft : stellarPerTxDraft).toFixed(2)} ${activeSym} (0 Gas)`}
+                                </button>
+                              </div>
+
+                              {/* Zero-Fee Autonomous Soroban BN254 Groth16 Send */}
+                              <div
+                                style={{
+                                  background: 'rgba(14, 14, 14, 0.9)',
+                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  borderRadius: 20,
+                                  padding: isMobile ? 18 : 22,
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 10,
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <span style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                                    Send {activeSym} (Soroban BN254 Groth16 Proof)
+                                  </span>
+                                  <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#94a3b8' }}>
+                                    {stellarVault.txCount} ZK proofs verified · domain=3
+                                  </span>
+                                </div>
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                  <input
+                                    type="text"
+                                    value={stellarZkRecipient}
+                                    onChange={(e) => setStellarZkRecipient(e.target.value)}
+                                    placeholder="Recipient Stellar address (G... or C...)"
+                                    disabled={stellarVault.sendingZk}
+                                    style={{
+                                      flex: '1 1 210px',
+                                      minWidth: 0,
+                                      background: 'rgba(0, 0, 0, 0.4)',
+                                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                                      borderRadius: 11,
+                                      padding: '9px 12px',
+                                      fontSize: 12,
+                                      color: '#f8fafc',
+                                      outline: 'none',
+                                      fontFamily: 'monospace',
+                                    }}
+                                  />
+                                  <input
+                                    type="text"
+                                    value={stellarZkAmount}
+                                    onChange={(e) => setStellarZkAmount(e.target.value)}
+                                    placeholder="1"
+                                    disabled={stellarVault.sendingZk}
+                                    style={{
+                                      width: 88,
+                                      background: 'rgba(0, 0, 0, 0.4)',
+                                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                                      borderRadius: 11,
+                                      padding: '9px 12px',
+                                      fontSize: 12.5,
+                                      color: '#f8fafc',
+                                      outline: 'none',
+                                      fontFamily: 'monospace',
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      stellarVault.sendingZk ||
+                                      stellarVault.provisioning ||
+                                      activePaused ||
+                                      !activeToken?.contractId
+                                    }
+                                    onClick={() => {
+                                      if (!activeToken?.contractId) return;
+                                      void stellarVault.executeZkWithdraw({
+                                        tokenContractId: activeToken.contractId,
+                                        symbol: activeToken.symbol,
+                                        decimals: activeToken.decimals,
+                                        recipientAddress: stellarZkRecipient,
+                                        amountUi: Number(stellarZkAmount || 0),
+                                      });
+                                    }}
+                                    style={{
+                                      padding: '9px 16px',
+                                      borderRadius: 11,
+                                      background: '#d42b00',
+                                      border: '1px solid #d42b00',
+                                      color: '#ffffff',
+                                      fontSize: 12.5,
+                                      fontWeight: 700,
+                                      cursor: stellarVault.sendingZk ? 'wait' : 'pointer',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {stellarVault.sendingZk
+                                      ? 'Proving & Sending…'
+                                      : `Send ${activeSym} (0 Gas)`}
+                                  </button>
+                                </div>
+                              </div>
+                            </>
+                          );
+                        })()}
+
+                        {/* Add Money, Testnet Faucet & Emergency Kill-Switch (Stellar) */}
+                        <div
+                          style={{
+                            background: 'rgba(14, 14, 14, 0.9)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: 20,
+                            padding: isMobile ? 18 : 22,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                            Add Money to Your Stellar ZK Vault
+                          </div>
+                          <div style={{ fontSize: 12, color: 'rgba(255, 241, 236, 0.7)', lineHeight: 1.5 }}>
+                            Send XLM (SAC), Stellar USDC (SAC), or any SEP-41 token directly to your isolated non-custodial Soroban ZK Vault:{' '}
+                            <strong style={{ fontFamily: 'monospace' }}>
+                              {stellarVault.vaultContractId
+                                ? `${stellarVault.vaultContractId.slice(0, 8)}…${stellarVault.vaultContractId.slice(-6)}`
+                                : 'Activating…'}
+                            </strong>
+                          </div>
+                          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                            {stellarVault.vaultContractId && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(stellarVault.vaultContractId!);
+                                  setCopiedReceiptField(stellarVault.vaultContractId!);
+                                  setTimeout(() => setCopiedReceiptField(''), 1500);
+                                }}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 190,
+                                  background: '#d42b00',
+                                  border: '1px solid #d42b00',
+                                  color: '#ffffff',
+                                  borderRadius: 11,
+                                  padding: '10px 14px',
+                                  fontWeight: 700,
+                                  fontSize: 12.5,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {copiedReceiptField === stellarVault.vaultContractId
+                                  ? '✓ Copied Stellar Vault Address'
+                                  : 'Copy Stellar Vault Address'}
+                              </button>
+                            )}
+                            {(chainNetworks.stellar || 'testnet') === 'testnet' && (
+                              <button
+                                type="button"
+                                disabled={stellarVault.fundingFaucet || stellarVault.provisioning}
+                                onClick={() => void stellarVault.requestTestnetFaucet()}
+                                style={{
+                                  background: 'rgba(56, 189, 248, 0.14)',
+                                  border: '1px solid rgba(56, 189, 248, 0.38)',
+                                  color: '#7dd3fc',
+                                  borderRadius: 11,
+                                  padding: '10px 14px',
+                                  fontWeight: 700,
+                                  fontSize: 12,
+                                  cursor: stellarVault.fundingFaucet ? 'wait' : 'pointer',
+                                }}
+                              >
+                                {stellarVault.fundingFaucet ? 'Funding XLM…' : '+25 Testnet XLM'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={stellarVault.updatingPolicy || stellarVault.provisioning}
+                              onClick={() =>
+                                void stellarVault.updateXlmPolicy({ paused: !stellarVault.paused })
+                              }
+                              style={{
+                                background: stellarVault.paused
+                                  ? 'rgba(16, 185, 129, 0.16)'
+                                  : 'rgba(239, 68, 68, 0.14)',
+                                border: stellarVault.paused
+                                  ? '1px solid rgba(52, 211, 153, 0.4)'
+                                  : '1px solid rgba(248, 113, 113, 0.4)',
+                                color: stellarVault.paused ? '#6ee7b7' : '#fca5a5',
+                                borderRadius: 11,
+                                padding: '10px 14px',
+                                fontWeight: 700,
+                                fontSize: 12,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {stellarVault.paused ? 'Resume XLM Vault' : 'Pause XLM Vault'}
+                            </button>
+                            {stellarVault.explorerVaultUrl && (
+                              <a
+                                href={stellarVault.explorerVaultUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ fontSize: 12, color: '#ff8d69', fontWeight: 600, textDecoration: 'underline' }}
+                              >
+                                Stellar Expert ↗
+                              </a>
+                            )}
+                          </div>
+                        </div>
                       </>
                     ) : (
                       <>
@@ -17895,6 +18859,11 @@ export default function TransactStudio({
                       navigateView('chat');
                     }}
                     onOpenTreasury={(chain) => {
+                      if (chain === 'stellar') {
+                        setVaultChainTab('stellar');
+                        setSettingsTab('vault');
+                        return;
+                      }
                       if (chain) setTreasuryRail(chain);
                       setSettingsTab('treasury');
                     }}
@@ -19350,6 +20319,7 @@ export default function TransactStudio({
                     pendingOwnerSend ||
                     pendingTrustedRecipient ||
                     pendingSolanaPtbPolicy ||
+                    pendingStellarZkIntent ||
                     pendingZkIntents.length > 0
                 )}
                 searchQuery={chatSearchOpen ? chatSearchQuery : ''}
@@ -21874,7 +22844,15 @@ export default function TransactStudio({
             marketAlertsEnabled={marketAlertsEnabled}
             onToggleMarketAlerts={(next) => void handleToggleMarketPref('marketAlertsEnabled', next)}
             onChangeWatcherFocus={setLiveWireWatcherFocus}
-            onOpenTreasury={() => openSettings('treasury', true)}
+            onOpenTreasury={(chain) => {
+              if (chain === 'stellar') {
+                setVaultChainTab('stellar');
+                openSettings('vault', true);
+                return;
+              }
+              if (chain) setTreasuryRail(chain);
+              openSettings('treasury', true);
+            }}
             onOpenFullWatchersSettings={() => openSettings('watchers', true)}
             onSelectPrompt={(prompt) => {
               navigateView('chat');

@@ -49,15 +49,21 @@ import {
 import {
   SUI_NETWORK,
   getAllSolanaEnvironmentConfigs,
+  getAllStellarEnvironmentConfigs,
   getAllSuiEnvironmentConfigs,
   getSolanaCluster,
   getSolanaEnvironmentConfig,
   getSolanaExplorerClusterQuery,
   getSolanaRpcUrl,
+  getStellarEnvironmentConfig,
+  getStellarExplorerBaseUrl,
+  getStellarNetwork,
+  getStellarRpcUrl,
   getSuiEnvironmentConfig,
   getSuiExplorerBaseUrl,
   getSuiRpcUrl,
   type SolanaClusterId,
+  type StellarNetworkId,
   type SuiNetworkId,
 } from '../utils/constants.js';
 import { isSupabaseChatDagEnabled } from '../chat-dag/chat-dag.controller.js';
@@ -269,9 +275,13 @@ export class UserDataController implements OnModuleInit {
     );
     const suiEnvs = getAllSuiEnvironmentConfigs();
     const solanaEnvs = getAllSolanaEnvironmentConfigs();
+    const stellarEnvs = getAllStellarEnvironmentConfigs();
     const chainNetworks = {
       sui: suiEnvs[rawNetworks.sui]?.configured ? rawNetworks.sui : SUI_NETWORK,
       solana: solanaEnvs[rawNetworks.solana]?.configured ? rawNetworks.solana : getSolanaCluster(),
+      stellar: stellarEnvs[rawNetworks.stellar]?.configured
+        ? rawNetworks.stellar
+        : getStellarNetwork(),
     };
     return {
       ok: true,
@@ -279,10 +289,12 @@ export class UserDataController implements OnModuleInit {
       serverDefaults: {
         sui: SUI_NETWORK,
         solana: getSolanaCluster(),
+        stellar: getStellarNetwork(),
       },
       deployments: {
         sui: suiEnvs,
         solana: solanaEnvs,
+        stellar: stellarEnvs,
       },
       endpoints: {
         sui: {
@@ -304,6 +316,16 @@ export class UserDataController implements OnModuleInit {
             explorerUrl: 'https://explorer.solana.com',
           },
         },
+        stellar: {
+          testnet: {
+            rpcUrl: getStellarRpcUrl('testnet'),
+            explorerUrl: getStellarExplorerBaseUrl('testnet'),
+          },
+          mainnet: {
+            rpcUrl: getStellarRpcUrl('mainnet'),
+            explorerUrl: getStellarExplorerBaseUrl('mainnet'),
+          },
+        },
       },
     };
   }
@@ -313,7 +335,7 @@ export class UserDataController implements OnModuleInit {
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
   @Header('Pragma', 'no-cache')
   async saveChainNetworks(
-    @Body() body: { sui?: SuiNetworkId; solana?: SolanaClusterId }
+    @Body() body: { sui?: SuiNetworkId; solana?: SolanaClusterId; stellar?: StellarNetworkId }
   ) {
     try {
       const user = requireUser();
@@ -345,6 +367,17 @@ export class UserDataController implements OnModuleInit {
           };
         }
       }
+      if (body?.stellar) {
+        const targetStellar = getStellarEnvironmentConfig(body.stellar);
+        if (!targetStellar.configured) {
+          const label = body.stellar === 'mainnet' ? 'Mainnet' : 'Testnet';
+          return {
+            ok: false,
+            unavailable: true,
+            error: `Stellar ${label} is not available yet. Stay tuned — we'll notify you as soon as Stellar ${label} launches.`,
+          };
+        }
+      }
       const chainNetworks = await saveUserChainNetworksToDb(
         user.address,
         user.gmail,
@@ -353,12 +386,14 @@ export class UserDataController implements OnModuleInit {
       );
       const activeSuiEnv = getSuiEnvironmentConfig(chainNetworks.sui);
       const activeSolanaEnv = getSolanaEnvironmentConfig(chainNetworks.solana);
+      const activeStellarEnv = getStellarEnvironmentConfig(chainNetworks.stellar);
       return {
         ok: true,
         chainNetworks,
         deployments: {
           sui: getAllSuiEnvironmentConfigs(),
           solana: getAllSolanaEnvironmentConfigs(),
+          stellar: getAllStellarEnvironmentConfigs(),
         },
         activeEndpoints: {
           sui: {
@@ -377,6 +412,15 @@ export class UserDataController implements OnModuleInit {
             ptbRouterProgramId: activeSolanaEnv.ptbRouterProgramId,
             configured: activeSolanaEnv.configured,
             missingEnvKeys: activeSolanaEnv.missingEnvKeys,
+          },
+          stellar: {
+            network: chainNetworks.stellar,
+            rpcUrl: activeStellarEnv.rpcUrl,
+            explorerUrl: activeStellarEnv.explorerBaseUrl,
+            factoryContractId: activeStellarEnv.factoryContractId,
+            vaultWasmHash: activeStellarEnv.vaultWasmHash,
+            configured: activeStellarEnv.configured,
+            missingEnvKeys: activeStellarEnv.missingEnvKeys,
           },
         },
       };

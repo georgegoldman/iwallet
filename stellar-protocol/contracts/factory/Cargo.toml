@@ -1,0 +1,15 @@
+[package]
+name = "iwallet-stellar-factory"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic factory for isolated non-custodial iWallet Stellar BN254 Groth16 ZK Vaults"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+iwallet-stellar-vault = { path = "../vault" }

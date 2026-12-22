@@ -274,6 +274,7 @@ export const SOLANA_DEVNET_USDC_MINT =
 
 export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
 export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
+export type StellarNetworkId = 'testnet' | 'mainnet';
 
 export function getSolanaClusterEnvSuffix(cluster: SolanaClusterId): EnvironmentEnvSuffix {
   if (cluster === 'mainnet-beta') return 'MAINNET';
@@ -285,6 +286,20 @@ export function getSuiNetworkEnvSuffix(network: SuiNetworkId): EnvironmentEnvSuf
   if (network === 'mainnet') return 'MAINNET';
   if (network === 'devnet') return 'DEVNET';
   return 'TESTNET';
+}
+
+export function getStellarNetworkEnvSuffix(network: StellarNetworkId): EnvironmentEnvSuffix {
+  return network === 'mainnet' ? 'MAINNET' : 'TESTNET';
+}
+
+export function normalizeStellarNetwork(
+  raw: string | undefined | null,
+  fallback: StellarNetworkId = 'testnet'
+): StellarNetworkId {
+  const clean = stripSurroundingQuotes(raw).toLowerCase();
+  if (clean === 'mainnet' || clean === 'public' || clean === 'pubnet') return 'mainnet';
+  if (clean === 'testnet') return 'testnet';
+  return fallback;
 }
 
 export function normalizeSolanaCluster(
@@ -878,4 +893,262 @@ export function getSolanaFeeTreasuryPublicKey(
 export function getEvmFeeTreasuryAddress(): string | null {
   const candidate = readEnv('IWALLET_FEE_TREASURY_ADDRESS_EVM');
   return /^0x[0-9a-fA-F]{40}$/.test(candidate) ? candidate : null;
+}
+
+// ============================================================================
+// Stellar Soroban Rail — Per-Environment RPCs, SAC IDs, Factory & Relayer
+// Strictly driven by backend/.env — zero hardcoded network/contract constants.
+// ============================================================================
+
+export function getStellarNetwork(): StellarNetworkId {
+  return normalizeStellarNetwork(readEnv('STELLAR_NETWORK'), 'testnet');
+}
+
+export function getStellarNetworkPassphrase(
+  network: StellarNetworkId = getStellarNetwork()
+): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment(
+    'STELLAR_NETWORK_PASSPHRASE',
+    suffix,
+    network === getStellarNetwork()
+  );
+}
+
+export function getStellarRpcUrl(network: StellarNetworkId = getStellarNetwork()): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment('STELLAR_RPC_URL', suffix, network === getStellarNetwork());
+}
+
+export function getStellarFallbackRpcUrls(network: StellarNetworkId = getStellarNetwork()): string[] {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const configured = readEnvListForEnvironment(
+    'STELLAR_RPC_URLS',
+    suffix,
+    network === getStellarNetwork()
+  );
+  const primary = getStellarRpcUrl(network);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const url of [primary, ...configured]) {
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+export function getStellarHorizonUrl(network: StellarNetworkId = getStellarNetwork()): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment('STELLAR_HORIZON_URL', suffix, network === getStellarNetwork());
+}
+
+export function getStellarExplorerBaseUrl(
+  network: StellarNetworkId = getStellarNetwork()
+): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment(
+    'STELLAR_EXPLORER_URL',
+    suffix,
+    network === getStellarNetwork()
+  ).replace(/\/+$/, '');
+}
+
+export function getStellarFriendbotUrl(network: StellarNetworkId = getStellarNetwork()): string {
+  if (network !== 'testnet') return '';
+  return readEnv('STELLAR_FRIENDBOT_URL_TESTNET') || readEnv('STELLAR_FRIENDBOT_URL');
+}
+
+export function getStellarNativeTokenSacId(
+  network: StellarNetworkId = getStellarNetwork()
+): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment('STELLAR_NATIVE_SAC_ID', suffix, network === getStellarNetwork());
+}
+
+export function getStellarUsdcSacId(network: StellarNetworkId = getStellarNetwork()): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment('STELLAR_USDC_SAC_ID', suffix, network === getStellarNetwork());
+}
+
+export function getStellarUsdcIssuer(network: StellarNetworkId = getStellarNetwork()): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment('STELLAR_USDC_ISSUER', suffix, network === getStellarNetwork());
+}
+
+export function getStellarChainDomain(): bigint {
+  const raw = readEnv('STELLAR_CHAIN_DOMAIN');
+  if (!raw) return 3n;
+  try {
+    return BigInt(raw);
+  } catch {
+    return 3n;
+  }
+}
+
+export function getStellarIntentDomainTag(): string {
+  return readEnv('STELLAR_INTENT_DOMAIN_TAG');
+}
+
+export function isValidStellarContractId(raw: string | undefined | null): boolean {
+  const clean = stripSurroundingQuotes(raw);
+  return /^C[A-Z2-7]{55}$/.test(clean);
+}
+
+export function isValidStellarAccountId(raw: string | undefined | null): boolean {
+  const clean = stripSurroundingQuotes(raw);
+  return /^G[A-Z2-7]{55}$/.test(clean);
+}
+
+export function getStellarFactoryContractId(
+  network: StellarNetworkId = getStellarNetwork()
+): string | null {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const raw = readEnvForEnvironment(
+    'STELLAR_VAULT_FACTORY_ID',
+    suffix,
+    network === getStellarNetwork()
+  );
+  if (!raw || !isValidStellarContractId(raw)) return null;
+  return raw;
+}
+
+export function getStellarVaultWasmHash(
+  network: StellarNetworkId = getStellarNetwork()
+): string | null {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const raw = readEnvForEnvironment(
+    'STELLAR_VAULT_WASM_HASH',
+    suffix,
+    network === getStellarNetwork()
+  );
+  if (!raw || !/^[0-9a-fA-F]{64}$/.test(raw)) return null;
+  return raw.toLowerCase();
+}
+
+export function getStellarRelayerSecretKey(
+  network: StellarNetworkId = getStellarNetwork()
+): string {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  return readEnvForEnvironment(
+    'STELLAR_RELAYER_SECRET_KEY',
+    suffix,
+    network === getStellarNetwork()
+  );
+}
+
+export function getStellarFeeTreasuryAddress(
+  network: StellarNetworkId = getStellarNetwork(),
+  fallbackAddress?: string | null
+): string | null {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const configured = readEnvForEnvironment(
+    'IWALLET_FEE_TREASURY_ADDRESS_STELLAR',
+    suffix,
+    network === getStellarNetwork()
+  );
+  const candidate = configured || String(fallbackAddress || '').trim();
+  return isValidStellarAccountId(candidate) || isValidStellarContractId(candidate)
+    ? candidate
+    : null;
+}
+
+export interface StellarEnvironmentConfig {
+  network: StellarNetworkId;
+  envSuffix: EnvironmentEnvSuffix;
+  rpcUrl: string;
+  horizonUrl: string;
+  explorerBaseUrl: string;
+  networkPassphrase: string;
+  factoryContractId: string | null;
+  vaultWasmHash: string | null;
+  nativeSacId: string;
+  usdcSacId: string;
+  usdcIssuer: string;
+  configured: boolean;
+  missingEnvKeys: string[];
+}
+
+export function getStellarEnvironmentConfig(
+  network: StellarNetworkId = getStellarNetwork()
+): StellarEnvironmentConfig {
+  const envSuffix = getStellarNetworkEnvSuffix(network);
+  const factoryContractId = getStellarFactoryContractId(network);
+  const vaultWasmHash = getStellarVaultWasmHash(network);
+  const rpcUrl = getStellarRpcUrl(network);
+  const networkPassphrase = getStellarNetworkPassphrase(network);
+  const nativeSacId = getStellarNativeTokenSacId(network);
+  const missingEnvKeys: string[] = [];
+  if (!factoryContractId) missingEnvKeys.push(`STELLAR_VAULT_FACTORY_ID_${envSuffix}`);
+  if (!rpcUrl) missingEnvKeys.push(`STELLAR_RPC_URL_${envSuffix}`);
+  if (!networkPassphrase) missingEnvKeys.push(`STELLAR_NETWORK_PASSPHRASE_${envSuffix}`);
+  if (!nativeSacId) missingEnvKeys.push(`STELLAR_NATIVE_SAC_ID_${envSuffix}`);
+  return {
+    network,
+    envSuffix,
+    rpcUrl,
+    horizonUrl: getStellarHorizonUrl(network),
+    explorerBaseUrl: getStellarExplorerBaseUrl(network),
+    networkPassphrase,
+    factoryContractId,
+    vaultWasmHash,
+    nativeSacId,
+    usdcSacId: getStellarUsdcSacId(network),
+    usdcIssuer: getStellarUsdcIssuer(network),
+    configured: Boolean(factoryContractId && rpcUrl && networkPassphrase && nativeSacId),
+    missingEnvKeys,
+  };
+}
+
+export function getAllStellarEnvironmentConfigs(): Record<
+  StellarNetworkId,
+  StellarEnvironmentConfig
+> {
+  return {
+    testnet: getStellarEnvironmentConfig('testnet'),
+    mainnet: getStellarEnvironmentConfig('mainnet'),
+  };
+}
+
+export function getStellarWatcherDefaults() {
+  const defaultWatchlistRaw = readEnv('STELLAR_DEFAULT_WATCHLIST');
+  const watchlistTokens = defaultWatchlistRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return {
+    dailyBriefEnabled: readEnvBool('STELLAR_DAILY_BRIEF_ENABLED', true),
+    dailyBriefIntervalMinutes: Math.max(
+      15,
+      readEnvNumber('STELLAR_DAILY_BRIEF_INTERVAL_MIN', 1440)
+    ),
+    spikeMonitorEnabled: readEnvBool('STELLAR_SPIKE_MONITOR_ENABLED', true),
+    spikeCheckIntervalMinutes: Math.max(
+      5,
+      readEnvNumber('STELLAR_SPIKE_CHECK_INTERVAL_MIN', 15)
+    ),
+    spikeAlertThresholdPct: Math.max(
+      1,
+      readEnvNumber('STELLAR_SPIKE_THRESHOLD_PCT', 8)
+    ),
+    treasuryWatcherEnabled: readEnvBool('STELLAR_TREASURY_WATCHER_ENABLED', true),
+    minReserveUsd: Math.max(0, readEnvNumber('STELLAR_SCOUT_MIN_RESERVE_USD', 10_000)),
+    minVolume24hUsd: Math.max(0, readEnvNumber('STELLAR_SCOUT_MIN_VOLUME_24H_USD', 2_500)),
+    watchlistTokens,
+    configFilePath: readEnv('STELLAR_SCOUT_CONFIG_PATH'),
+    ownerBindingsFilePath: readEnv('STELLAR_OWNER_BINDINGS_PATH'),
+    coingeckoWebBaseUrl: readEnv('STELLAR_COINGECKO_WEB_BASE_URL').replace(/\/+$/, ''),
+    discordWebhookUrl: readEnv('STELLAR_DISCORD_WEBHOOK_URL'),
+    telegramBotToken: readEnv('STELLAR_TELEGRAM_BOT_TOKEN'),
+    telegramChatId: readEnv('STELLAR_TELEGRAM_CHAT_ID'),
+  };
+}
+
+export function getStellarAlertDeliveryDefaults() {
+  const defaults = getStellarWatcherDefaults();
+  return {
+    discordWebhookUrl: defaults.discordWebhookUrl,
+    telegramBotToken: defaults.telegramBotToken,
+    telegramChatId: defaults.telegramChatId,
+  };
 }

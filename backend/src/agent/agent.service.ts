@@ -964,6 +964,7 @@ export interface AgentTurnResult {
   pendingOwnerSend?: PendingOwnerSendPayload | null;
   pendingTrustedRecipient?: Record<string, any> | null;
   pendingSolanaPtbPolicy?: Record<string, any> | null;
+  pendingStellarZkIntent?: Record<string, any> | null;
   pendingZkIntents?: Array<Record<string, any>>;
   updatedVoicePersona?: Record<string, any> | null;
   historyPanel?: Record<string, any> | null;
@@ -1598,6 +1599,7 @@ export class AgentService {
     let pendingOwnerSend: PendingOwnerSendPayload | null = null;
     let pendingTrustedRecipient: Record<string, any> | null = null;
     let pendingSolanaPtbPolicy: Record<string, any> | null = null;
+    let pendingStellarZkIntent: Record<string, any> | null = null;
     const succeededTools = new Set<string>(
       steps
         .filter((st) => isSuccessfulToolJsonResult(st.result))
@@ -1783,6 +1785,12 @@ export class AgentService {
         ) {
           pendingSolanaPtbPolicy = { ...parsed.pendingSolanaPtbPolicy };
         }
+        if (
+          parsed?.status === 'REQUIRES_CLIENT_STELLAR_ZK_PROOF' &&
+          parsed?.pendingStellarZkIntent
+        ) {
+          pendingStellarZkIntent = { ...parsed.pendingStellarZkIntent };
+        }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
           pendingZkIntents.push(parsed.pendingZkIntent);
         }
@@ -1863,6 +1871,15 @@ export class AgentService {
         pendingSolanaPtbPolicy.action === 'init' ? 'initialization' : 'update';
       const pauseNote = pendingSolanaPtbPolicy.paused ? ', paused' : '';
       reply = `Your Solana PTB policy ${actionVerb} (spend cap ${capFormatted}${pauseNote}) requires Passkey approval — tap "Authorize with Passkey" on screen to approve and sign it.`;
+    }
+
+    if (
+      pendingStellarZkIntent &&
+      receipts.length === 0 &&
+      /\b(?:sent|transferred|completed|confirmed|done|went\s+through|settled)\b/i.test(reply) &&
+      !/prove\s*&\s*send|on\s+screen|ready\s+to\s+send/i.test(reply)
+    ) {
+      reply = `Ready to send ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} on Stellar ${pendingStellarZkIntent.network} to ${pendingStellarZkIntent.shortRecipient} with 0 gas — tap "Prove & Send (0 Gas)" on screen to generate your BN254 Groth16 proof locally.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -2098,6 +2115,7 @@ export class AgentService {
       ...(pendingOwnerSend ? { pendingOwnerSend } : {}),
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
       ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
+      ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
       pendingZkIntents,
       updatedVoicePersona,
       ...(historyPanel ? { historyPanel } : {}),

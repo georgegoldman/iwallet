@@ -26,12 +26,13 @@ export const REGISTERED_AGENT_IDS = [
   'memory',
   'policy',
   'solana',
+  'stellar',
 ] as const;
 
 export type AgentId = (typeof REGISTERED_AGENT_IDS)[number];
 
 /**
- * Layer 4 Domain-Grouped MCP Server IDs (4 modular servers — zero internal REST).
+ * Layer 4 Domain-Grouped MCP Server IDs (modular servers — zero internal REST).
  */
 export const MCP_SERVER_DOMAINS = [
   'spot-perps',
@@ -39,6 +40,7 @@ export const MCP_SERVER_DOMAINS = [
   'prediction',
   'wallet-kiosk-launch',
   'solana-coingecko',
+  'stellar-soroban',
 ] as const;
 
 export type McpServerDomain = (typeof MCP_SERVER_DOMAINS)[number];
@@ -104,6 +106,7 @@ export function resolveMcpServerDomain(
   if (tool.agent === 'yield') return 'yield-lp';
   if (tool.agent === 'prediction') return 'prediction';
   if (tool.agent === 'solana') return 'solana-coingecko';
+  if (tool.agent === 'stellar') return 'stellar-soroban';
   return 'wallet-kiosk-launch';
 }
 

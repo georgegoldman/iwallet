@@ -50,10 +50,12 @@ export interface StudioWorkspaceSnapshot {
 
 export type SuiNetworkId = 'devnet' | 'testnet' | 'mainnet';
 export type SolanaClusterId = 'devnet' | 'testnet' | 'mainnet-beta';
+export type StellarNetworkId = 'testnet' | 'mainnet';
 
 export interface ChainNetworksState {
   sui: SuiNetworkId;
   solana: SolanaClusterId;
+  stellar: StellarNetworkId;
 }
 
 export interface SettingsWorkspaceSnapshot {

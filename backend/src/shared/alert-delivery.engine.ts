@@ -3,7 +3,7 @@ import type {
   VaultEventsGateway,
 } from '../vault-worker/vault-events.gateway.js';
 
-export type AlertChain = 'sui' | 'solana';
+export type AlertChain = 'sui' | 'solana' | 'stellar';
 
 export const DISCORD_WEBHOOK_RE =
   /^https:\/\/(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;

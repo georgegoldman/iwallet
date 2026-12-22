@@ -117,6 +117,7 @@ const SINGLE_READ_FAST_LANE_MAP: Partial<Record<TurnDomain, { specialist: AgentI
   nft: { specialist: 'nft', capability: 'monitor_nfts' },
   launchpad_curve: { specialist: 'launchpad', capability: 'token_market_feed' },
   solana_rail: { specialist: 'solana', capability: 'solana_coingecko_due_diligence' },
+  stellar_rail: { specialist: 'stellar', capability: 'stellar_get_zk_vault' },
 };
 
 const MUTATING_OR_COMPOUND_HINT_RE =

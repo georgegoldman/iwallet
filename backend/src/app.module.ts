@@ -15,6 +15,7 @@ import { PolicyModule } from './policy/policy.module.js';
 import { PlatformFeeModule } from './fees/platform-fee.module.js';
 import { PredictionModule } from './prediction/prediction.module.js';
 import { SolanaModule } from './solana/solana.module.js';
+import { StellarModule } from './stellar/stellar.module.js';
 import { SuiGuardModule } from './sui-guard/sui-guard.module.js';
 import { StatusModule } from './status/status.module.js';
 import { UiModule } from './ui/ui.module.js';
@@ -41,6 +42,7 @@ import { VaultWorkerModule } from './vault-worker/vault-worker.module.js';
     PlatformFeeModule,
     PredictionModule,
     SolanaModule,
+    StellarModule,
     SuiGuardModule,
     UserDataModule,
     UiModule,

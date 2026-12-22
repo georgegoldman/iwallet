@@ -7,13 +7,14 @@ import {
   getPlatformFeeConfig,
   getSolanaCluster,
   getSolanaFeeTreasuryPublicKey,
+  getStellarFeeTreasuryAddress,
   getSuiFeeTreasuryAddress,
   getSuiNetwork,
   type SolanaClusterId,
   type SuiNetworkId,
 } from '../utils/constants.js';
 
-export type PlatformFeeChain = 'sui' | 'solana' | 'polygon' | 'hyperliquid';
+export type PlatformFeeChain = 'sui' | 'solana' | 'stellar' | 'polygon' | 'hyperliquid';
 
 export type PlatformFeeServiceKind =
   | 'spot_swap'
@@ -23,6 +24,7 @@ export type PlatformFeeServiceKind =
   | 'prediction'
   | 'solana_ptb'
   | 'solana_vault'
+  | 'stellar_vault'
   | 'nft_trade'
   | 'other';
 
@@ -407,7 +409,9 @@ export function buildPlatformFeeReceipt(params: {
       ? getSuiFeeTreasuryAddress()
       : params.chain === 'solana'
         ? getSolanaFeeTreasuryPublicKey()?.toBase58() ?? null
-        : getEvmFeeTreasuryAddress());
+        : params.chain === 'stellar'
+          ? getStellarFeeTreasuryAddress()
+          : getEvmFeeTreasuryAddress());
 
   return {
     enabled: calc.enabled,

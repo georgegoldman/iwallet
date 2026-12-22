@@ -64,13 +64,13 @@ export const READ_GRANTS: readonly ReadGrantSpec[] = [
   {
     tool: 'render_data_visualization',
     owner: 'market',
-    grantedTo: ['wallet', 'payroll', 'deepbook', 'perps', 'yield', 'prediction', 'launchpad', 'nft', 'policy', 'solana'],
+    grantedTo: ['wallet', 'payroll', 'deepbook', 'perps', 'yield', 'prediction', 'launchpad', 'nft', 'policy', 'solana', 'stellar'],
     reason: 'read-only Apache ECharts 6 diagram rendering so any specialist can visualize its domain data directly in the conversation',
   },
   {
     tool: 'coingecko_mcp_execute',
     owner: 'market',
-    grantedTo: ['solana'],
+    grantedTo: ['solana', 'stellar'],
     reason: 'read-only cross-chain CoinGecko Official MCP queries for global market comparisons alongside Solana analytics',
   },
   {
@@ -373,6 +373,23 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'solana_treasury_audit',
       'solana_get_zk_vault',
       'solana_execute_atomic_ptb',
+    ],
+  },
+  stellar: {
+    id: 'stellar',
+    kind: 'core',
+    name: 'Stellar Soroban BN254 ZK Vault Agent',
+    summary:
+      'Isolated Stellar Soroban BN254 Groth16 ZK Vault specialist: reads live XLM SAC & USDC SAC balances and on-chain spend caps, inspects Horizon & Soroban activity, prepares non-custodial 0-gas browser-proved ZK transfers, funds Testnet vaults, and fetches live CoinGecko Stellar (XLM) market intelligence.',
+    specialization:
+      'Stellar Soroban BN254 Groth16 ZK Vaults, 0-gas Fee-Bump transfers, Horizon history, and CoinGecko XLM market intel',
+    capabilities: [
+      'stellar_get_zk_vault',
+      'stellar_get_history',
+      'stellar_prepare_zk_transfer',
+      'stellar_coingecko_market',
+      'stellar_testnet_faucet',
+      'stellar_manage_alerts',
     ],
   },
 };
@@ -859,7 +876,8 @@ export type LegacyTurnDomain =
   | 'nft'
   | 'memory_persona'
   | 'sui_guard'
-  | 'solana_rail';
+  | 'solana_rail'
+  | 'stellar_rail';
 
 /**
  * Derives `DOMAIN_CANONICAL_TOOLS` from the single-source-of-truth taxonomy so `context-engine.ts`
@@ -953,5 +971,6 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
       ...pick('wallet', ['sui_treasury_audit']),
     ],
     solana_rail: [...canonical('solana')],
+    stellar_rail: [...canonical('stellar')],
   };
 }
