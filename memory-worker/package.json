@@ -8,7 +8,7 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test test/*.test.ts",
-    "schema:local": "wrangler d1 execute iwallet-memory --local --file=./schema.sql",
+    "schema:local": "wrangler d1 execute iwallet-memory --local --file=./schema.sql && wrangler d1 execute iwallet-app-db --local --file=./app-schema.sql",
     "deploy": "wrangler deploy",
     "explain": "node scripts/check-explain.mjs"
   },

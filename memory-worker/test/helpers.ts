@@ -63,12 +63,18 @@ export async function createHarness(dimensions = 4): Promise<TestHarness> {
     ['wrangler', 'd1', 'execute', 'iwallet-memory', '--local', `--persist-to=${persist}`, '--file=./schema.sql'],
     { cwd: root, stdio: 'pipe', env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' } }
   );
+  execFileSync(
+    'npx',
+    ['wrangler', 'd1', 'execute', 'iwallet-app-db', '--local', `--persist-to=${persist}`, '--file=./app-schema.sql'],
+    { cwd: root, stdio: 'pipe', env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' } }
+  );
   const proxy = await getPlatformProxy<Env>({ configPath: join(root, 'wrangler.jsonc'), persist: { path: join(persist, 'v3') } });
   const memory = new FakeVectorize(dimensions);
   const chat = new FakeVectorize(dimensions);
   const pending: Promise<unknown>[] = [];
   const env = {
     DB: proxy.env.DB,
+    APP_DB: proxy.env.APP_DB,
     MEMORY_VECTORS: memory as unknown as VectorizeIndex,
     CHAT_VECTORS: chat as unknown as VectorizeIndex,
     MEMORY_API_TOKEN: 'test-token',

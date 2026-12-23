@@ -68,12 +68,100 @@ export function buildClearSessionCookieHeader(secure: boolean): string {
   return parts.join('; ');
 }
 
-const fail = (err: unknown, status = 401): never => {
+const GENERIC_SIGNIN_UNAVAILABLE =
+  "We're temporarily unable to complete sign-in. Please try again in a moment.";
+const GENERIC_SIGNIN_FAILED =
+  "We couldn't verify your sign-in. Please try again.";
+
+/**
+ * Maps internal authentication/database exceptions to safe, user-facing messages so
+ * function names, database providers, billing/quota states, and stack details are
+ * never disclosed to external clients.
+ */
+export function sanitizePublicAuthError(
+  err: unknown,
+  context: 'google' | 'agent' = 'google'
+): { status: number; body: { ok: false; error: string; code?: string } } {
+  const raw = err instanceof Error ? err.message : String(err || '');
+
+  // Safe, user-actionable auth states (allowlist-only — never echo arbitrary raw messages)
+  if (/OAUTH_NONCE_MISMATCH/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'AUTH_SESSION_EXPIRED',
+        error: 'Your sign-in session expired or did not match. Please try signing in again.',
+      },
+    };
+  }
+  if (/already exchanged|OAUTH_TOKEN_REPLAYED/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'OAUTH_TOKEN_REPLAYED',
+        error: 'This sign-in link has already been used. Please sign in again.',
+      },
+    };
+  }
+  if (/JWTExpired|JWSSignatureVerificationFailed|JWSInvalid|JWTClaimValidationFailed|exp.*claim/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'AUTH_TOKEN_INVALID',
+        error: 'Your sign-in session expired. Please try signing in again.',
+      },
+    };
+  }
+  if (/email is missing or not verified|token has no subject/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'AUTH_EMAIL_UNVERIFIED',
+        error: 'We could not verify your Google account email. Please try again.',
+      },
+    };
+  }
+  if (context === 'agent' && /challenge is invalid|already used or expired/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'AGENT_CHALLENGE_EXPIRED',
+        error: 'Authentication challenge is invalid or expired. Please request a new one.',
+      },
+    };
+  }
+  if (context === 'agent' && /invalid.*proof|groth16|identity.*mismatch|verification failed/i.test(raw)) {
+    return {
+      status: 401,
+      body: {
+        ok: false,
+        code: 'AGENT_AUTH_FAILED',
+        error: GENERIC_SIGNIN_FAILED,
+      },
+    };
+  }
+
+  // Everything else (DB/quota/network/provider/config errors) -> opaque 503 with zero internal clues
+  console.error(`[auth:${context}] Internal sign-in failure:`, raw);
+  return {
+    status: 503,
+    body: {
+      ok: false,
+      code: 'AUTH_TEMPORARILY_UNAVAILABLE',
+      error: GENERIC_SIGNIN_UNAVAILABLE,
+    },
+  };
+}
+
+const fail = (err: unknown, context: 'google' | 'agent' = 'google'): never => {
   if (err instanceof HttpException) throw err;
-  throw new HttpException(
-    { ok: false, error: err instanceof Error ? err.message : String(err) },
-    status
-  );
+  const safe = sanitizePublicAuthError(err, context);
+  throw new HttpException(safe.body, safe.status);
 };
 
 @Controller('auth')
@@ -112,7 +200,7 @@ export class AuthController {
         ...session,
       };
     } catch (err) {
-      return fail(err);
+      return fail(err, 'google');
     }
   }
 
@@ -187,7 +275,7 @@ export class AuthController {
         )),
       };
     } catch (err) {
-      return fail(err);
+      return fail(err, 'agent');
     }
   }
 

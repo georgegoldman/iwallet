@@ -1,3 +1,4 @@
+import { handleAppDbQuery, handleAppDbRpc } from './app-db';
 import {
   chatCategoryCounts,
   chatIndexedCount,
@@ -20,6 +21,12 @@ import {
   searchSemanticMemories,
   upsertFact,
 } from './memory';
+import {
+  getStorageBucket,
+  servePublicStorageObject,
+  uploadStorageObject,
+  upsertStorageBucket,
+} from './storage';
 import { HttpError, type Env, type Json } from './types';
 import { parseDimensions } from './vector';
 
@@ -72,14 +79,29 @@ const routes: Record<string, Handler> = {
   'POST /v1/chat/index/indexed-count': (env, _c, b) => chatIndexedCount(env, b),
   'POST /v1/chat/index/find-by-digest': (env, _c, b) => findChatNodesByDigest(env, b),
   'POST /v1/chat/index/schema-ready': (env) => chatSchemaReady(env),
+  'POST /v1/db/query': (env, _c, b) => handleAppDbQuery(env, b),
+  'POST /v1/db/rpc': (env, _c, b) => handleAppDbRpc(env, b),
+  'POST /v1/storage/bucket/get': (env, _c, b) => getStorageBucket(env, b),
+  'POST /v1/storage/bucket/upsert': (env, _c, b) => upsertStorageBucket(env, b),
+  'POST /v1/storage/upload': (env, _c, b) => uploadStorageObject(env, b),
 };
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    // Public object reads for explicitly public buckets (e.g. NFT artwork served at $0 egress)
+    if (request.method === 'GET' && url.pathname.startsWith('/v1/storage/public/')) {
+      const rest = url.pathname.slice('/v1/storage/public/'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0 || slash === rest.length - 1) {
+        return new Response('Not found', { status: 404 });
+      }
+      return servePublicStorageObject(env, rest.slice(0, slash), rest.slice(slash + 1));
+    }
+
     if (!isAuthorized(request, env)) {
       return json({ ok: false, error: 'unauthorized' }, 401);
     }
-    const url = new URL(request.url);
     try {
       if (request.method === 'GET' && url.pathname === '/v1/health') {
         return json({
@@ -88,6 +110,8 @@ export default {
             service: 'iwallet-memory-worker',
             dimensions: parseDimensions(env.EMBEDDING_DIMENSIONS),
             chatVectors: Boolean(env.CHAT_VECTORS),
+            appDb: Boolean(env.APP_DB),
+            r2Storage: Boolean(env.NFT_ARTWORK_R2),
           },
         });
       }

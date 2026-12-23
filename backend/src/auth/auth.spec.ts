@@ -8,6 +8,7 @@ import {
 import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
+  sanitizePublicAuthError,
 } from './auth.controller.js';
 import { verifyNonceMatch } from './google-jwt.js';
 
@@ -114,5 +115,26 @@ describe('Production Auth Hardening — OIDC Nonce, Replay Guard, JTI Revocation
     assert.equal(revoked, true);
     assert.equal(auth.sessionRegistry.getActiveSessionsSnapshot().length, 0);
     await assert.rejects(() => auth.verifySession(session.token), /revoked/i);
+  });
+
+  it('redacts internal DB, quota, provider, and function details from public auth error responses', () => {
+    const dbQuotaErr = new Error(
+      'getIWalletAgentsForUser: Service for this project is restricted due to the following violations: exceed_egress_quota. The project owner must upgrade their plan or remove spend caps to restore service.'
+    );
+    const safe = sanitizePublicAuthError(dbQuotaErr, 'google');
+    assert.equal(safe.status, 503);
+    assert.equal(safe.body.code, 'AUTH_TEMPORARILY_UNAVAILABLE');
+    assert.doesNotMatch(safe.body.error, /getIWalletAgentsForUser|egress|quota|spend|upgrade|supabase|cloudflare|D1/i);
+
+    const d1Err = new Error('cf-db /v1/db/query failed (500): D1_ERROR SQLITE_BUSY');
+    const safeD1 = sanitizePublicAuthError(d1Err, 'google');
+    assert.equal(safeD1.status, 503);
+    assert.doesNotMatch(safeD1.body.error, /cf-db|D1_ERROR|SQLITE/i);
+
+    const nonceErr = new Error('OAUTH_NONCE_MISMATCH: Google ID token nonce did not match');
+    const safeNonce = sanitizePublicAuthError(nonceErr, 'google');
+    assert.equal(safeNonce.status, 401);
+    assert.match(safeNonce.body.error, /session expired/i);
+    assert.doesNotMatch(safeNonce.body.error, /OAUTH_NONCE_MISMATCH/);
   });
 });

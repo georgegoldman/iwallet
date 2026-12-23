@@ -10,11 +10,14 @@ import type { Request, Response } from 'express';
 import { currentUser } from '../auth/user-context.js';
 import { recordSystemError } from './error-telemetry.js';
 
+const SENSITIVE_INFRA_LEAK_RE =
+  /(?:exceed_egress_quota|spend\s+caps?|upgrade\s+their\s+plan|service\s+for\s+this\s+project\s+is\s+restricted|supabase|postgrest|PGRST\d+|SQLITE_|D1_ERROR|cf-db|memory-worker|getIWalletAgentsForUser|getUserRecordByAddressOrEmail|saveUserRecordToDb|relation\s+"[^"]+"\s+does\s+not\s+exist|ECONNREFUSED|ETIMEDOUT)/i;
+
 /**
  * Global NestJS exception filter:
- * - Preserves legacy `{ "error": "Not Found" }` 404 responses and every `HttpException` body/status.
- * - Automatically captures unhandled exceptions and HTTP 5xx server failures into structured
- *   error telemetry (`system_error_events`) without blocking the HTTP response.
+ * - Preserves legacy `{ "error": "Not Found" }` 404 responses and safe `HttpException` responses.
+ * - Scrubs infrastructure, database, provider, and quota details from 5xx/leaking HTTP responses
+ *   so internal clues are never exposed to end users while still capturing full details in telemetry.
  */
 @Catch()
 export class GlobalErrorFilter implements ExceptionFilter {
@@ -64,7 +67,21 @@ export class GlobalErrorFilter implements ExceptionFilter {
       }
 
       if (typeof payload === 'string') {
-        res.status(status).json({ ok: false, error: payload });
+        const safeText = SENSITIVE_INFRA_LEAK_RE.test(payload)
+          ? 'Service temporarily unavailable. Please try again in a moment.'
+          : payload;
+        res.status(status).json({ ok: false, error: safeText });
+      } else if (payload && typeof payload === 'object') {
+        const obj = { ...(payload as Record<string, any>) };
+        const rawErr = typeof obj.error === 'string' ? obj.error : '';
+        const rawMsg = typeof obj.message === 'string' ? obj.message : '';
+        if (SENSITIVE_INFRA_LEAK_RE.test(rawErr) || SENSITIVE_INFRA_LEAK_RE.test(rawMsg)) {
+          const safeMsg = 'Service temporarily unavailable. Please try again in a moment.';
+          if ('error' in obj) obj.error = safeMsg;
+          if ('message' in obj) obj.message = safeMsg;
+          if (!('error' in obj) && !('message' in obj)) obj.error = safeMsg;
+        }
+        res.status(status).json(obj);
       } else {
         res.status(status).json(payload);
       }

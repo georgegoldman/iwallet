@@ -9,6 +9,41 @@ import {
   processGoogleOAuthCallbackHash,
 } from '../../lib/googleAuth';
 
+const GENERIC_SIGN_IN_ERROR =
+  "We couldn't complete sign-in right now. Please try again in a moment.";
+
+/**
+ * Allowlist-first UI guard so internal backend errors, function names, vendor/quota messages,
+ * or stack details can never be displayed on the public sign-in screen.
+ */
+function toSafeSignInErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message.trim() : '';
+  if (!raw) return GENERIC_SIGN_IN_ERROR;
+
+  // Explicitly safe, user-actionable messages
+  if (/cancelled or denied/i.test(raw)) {
+    return 'Google sign-in was cancelled. Please try again when ready.';
+  }
+  if (/already been used|already exchanged/i.test(raw)) {
+    return 'This sign-in link has already been used. Please sign in again.';
+  }
+  if (/session expired|did not match|expired/i.test(raw)) {
+    return 'Your sign-in session expired. Please try signing in again.';
+  }
+  if (/too many sign-in attempts|slow down/i.test(raw)) {
+    return 'Too many sign-in attempts. Please wait a minute and try again.';
+  }
+  if (/could not verify your google account email/i.test(raw)) {
+    return 'We could not verify your Google account email. Please try again.';
+  }
+  if (/temporarily unable to complete sign-in|temporarily unavailable/i.test(raw)) {
+    return GENERIC_SIGN_IN_ERROR;
+  }
+
+  // Never echo arbitrary/unknown error text that might expose backend clues
+  return GENERIC_SIGN_IN_ERROR;
+}
+
 export default function AuthCallbackPage() {
   const router = useRouter();
   const [authError, setAuthError] = useState<string | null>(null);
@@ -37,11 +72,7 @@ export default function AuthCallbackPage() {
           router.replace('/');
           return;
         }
-        setAuthError(
-          err instanceof Error
-            ? err.message
-            : 'Authentication verification failed. Please sign in again.'
-        );
+        setAuthError(toSafeSignInErrorMessage(err));
       }
     }
     void run();

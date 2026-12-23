@@ -28,7 +28,8 @@
     "publish:nft-protocol": "tsx scripts/publish-nft-protocol.ts",
     "publish:prediction-protocol": "tsx scripts/publish-prediction-protocol.ts",
     "ml:train-market": "tsx scripts/train-market-gbdt.ts",
-    "migrate:cf-memory": "tsx scripts/migrate-supabase-to-cf.ts"
+    "migrate:cf-memory": "tsx scripts/migrate-supabase-to-cf.ts",
+    "migrate:cf-app-db": "tsx scripts/migrate-supabase-app-db-to-cf.ts"
   },
   "keywords": [],
   "author": "",

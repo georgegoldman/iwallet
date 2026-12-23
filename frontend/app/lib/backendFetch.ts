@@ -300,7 +300,16 @@ export async function exchangeGoogleIdTokenForSession(
   });
   const json = await res.json().catch(() => null);
   if (!res.ok || !json?.token) {
-    throw new Error(json?.error || 'Google authentication verification failed on server.');
+    const raw = typeof json?.error === 'string' ? json.error.trim() : '';
+    const leaksInternals =
+      /(?:exceed_egress_quota|spend\s+caps?|upgrade\s+their\s+plan|project\s+is\s+restricted|supabase|postgrest|cloudflare|cf-db|memory-worker|D1_ERROR|SQLITE_|PGRST|getIWalletAgents|getUserRecord|relation\s+"|ECONNREFUSED|ETIMEDOUT)/i.test(
+        raw
+      );
+    throw new Error(
+      !raw || leaksInternals
+        ? "We couldn't complete sign-in right now. Please try again in a moment."
+        : raw
+    );
   }
   storeSession(normOrigin, json, { skipCookieSync: true });
   return json as GoogleSessionExchangeResult;

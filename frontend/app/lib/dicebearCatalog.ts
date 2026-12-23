@@ -287,7 +287,7 @@ export interface UploadedArtAssetClient {
   url: string;
   mimeType: string;
   sizeBytes: number;
-  storageProvider?: 'supabase' | 'local-fallback';
+  storageProvider?: 'cloudflare' | 'supabase' | 'local-fallback';
 }
 
 export interface NftArtworkSelection {

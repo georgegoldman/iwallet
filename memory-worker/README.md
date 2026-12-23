@@ -1,18 +1,17 @@
 # iwallet memory-worker (Cloudflare Worker + D1 + Vectorize)
 
-Standalone microservice that stores **agent memory** and the **chat search index** that used to live in Supabase
-Postgres/`pgvector`. The NestJS backend (Railway) calls it over HTTPS with a bearer token. Nothing else moved
-(no Durable Objects, Agents SDK, or R2).
+Standalone microservice that stores **all iWallet relational tables**, **NFT artwork storage**, **agent memory**,
+and the **chat search index** on Cloudflare D1 + Vectorize (with **$0 egress**). The NestJS backend (Railway) calls
+it over HTTPS with a bearer token.
 
 | Supabase (before) | Cloudflare (now) |
 |---|---|
-| `agent_user_facts` | D1 `agent_user_facts` |
-| `agent_semantic_memories` (+ `vector(1536)` HNSW) | D1 `agent_semantic_memories` (text/metadata) + Vectorize `iwallet-memory-vectors` (512-d cosine) |
+| `agent_user_facts` | D1 `iwallet-memory` (`DB`) `agent_user_facts` |
+| `agent_semantic_memories` (+ `vector(1536)` HNSW) | D1 `iwallet-memory` (`DB`) + Vectorize `iwallet-memory-vectors` (512-d cosine) |
 | RPC `match_agent_semantic_memories` | Vectorize top-50 → exact SQL blend ported to `src/scoring.ts` → D1 hydration |
-| `chat_search_index` (`tsvector` + `pg_trgm` + `vector`) | D1 `chat_search_index` + FTS5 trigram `chat_search_fts` + Vectorize `iwallet-chat-vectors` |
-| RPCs `upsert_chat_search_index`, `search_chat_index` | `POST /v1/chat/index/*` |
-
-Not migrated (still Supabase): `chat_dag_nodes/edges/room_heads/ingest_queue`, users, policies, everything else.
+| `chat_search_index` (`tsvector` + `pg_trgm` + `vector`) | D1 `iwallet-memory` (`DB`) + FTS5 trigram `chat_search_fts` + Vectorize `iwallet-chat-vectors` |
+| All 21+ app tables (`iwallet_user_agents`, `user_records`, `protocol_objects`, `vault_transactions`, `nft_*`, `autopilot_*`, `chat_dag_*`, `user_sessions`, etc.) | D1 `iwallet-app-db` (`APP_DB`) via `/v1/db/query` and `/v1/db/rpc` (`app-schema.sql`) |
+| Supabase Storage bucket `nft-artwork` | D1 chunked storage (or optional R2 `NFT_ARTWORK_R2`) via `/v1/storage/*` & public `GET /v1/storage/public/:bucket/*` |
 
 ## Tenancy
 

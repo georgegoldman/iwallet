@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
+import { dbBackend } from '../cf-db.client.js';
 import { sb } from '../supabase.js';
 import type { AuthUser } from '../auth/user-context.js';
 import { PORT } from '../config.js';
@@ -34,7 +35,7 @@ export interface UploadedArtworkAsset {
   sizeBytes: number;
   url: string;
   storageKey: string;
-  storageProvider: 'supabase' | 'local-fallback';
+  storageProvider: 'cloudflare' | 'supabase' | 'local-fallback';
 }
 
 export function sanitizeSvgContent(rawSvg: string): Buffer {
@@ -162,7 +163,7 @@ export class NftArtworkStorageService {
     files: UploadArtworkFileInput[],
     requestOrigin?: string
   ): Promise<{
-    storageProvider: 'supabase' | 'local-fallback';
+    storageProvider: 'cloudflare' | 'supabase' | 'local-fallback';
     assets: UploadedArtworkAsset[];
   }> {
     if (!Array.isArray(files) || files.length === 0) {
@@ -174,9 +175,13 @@ export class NftArtworkStorageService {
 
     const ownerSeed = (user.address || user.agentId || user.gmail || 'anon').toLowerCase();
     const ownerHash = crypto.createHash('sha256').update(ownerSeed).digest('hex').slice(0, 16);
-    const useSupabase = await this.ensureSupabaseBucket();
+    const useRemote = await this.ensureSupabaseBucket();
+    const remoteProvider: 'cloudflare' | 'supabase' =
+      dbBackend() === 'cloudflare' ? 'cloudflare' : 'supabase';
     const assets: UploadedArtworkAsset[] = [];
-    let resolvedProvider: 'supabase' | 'local-fallback' = useSupabase ? 'supabase' : 'local-fallback';
+    let resolvedProvider: 'cloudflare' | 'supabase' | 'local-fallback' = useRemote
+      ? remoteProvider
+      : 'local-fallback';
 
     for (let i = 0; i < files.length; i += 1) {
       const f = files[i]!;
@@ -216,9 +221,9 @@ export class NftArtworkStorageService {
       const cleanName = safeFilename(f.filename, ext);
 
       let uploadedUrl = '';
-      let itemProvider: 'supabase' | 'local-fallback' = 'local-fallback';
+      let itemProvider: 'cloudflare' | 'supabase' | 'local-fallback' = 'local-fallback';
 
-      if (useSupabase) {
+      if (useRemote) {
         try {
           const res = await sb.storage.from(NFT_ARTWORK_BUCKET).upload(supabasePath, buf, {
             contentType: canonicalMime,
@@ -229,7 +234,7 @@ export class NftArtworkStorageService {
             const pub = sb.storage.from(NFT_ARTWORK_BUCKET).getPublicUrl(supabasePath);
             if (pub.data?.publicUrl) {
               uploadedUrl = pub.data.publicUrl;
-              itemProvider = 'supabase';
+              itemProvider = remoteProvider;
             }
           }
         } catch {

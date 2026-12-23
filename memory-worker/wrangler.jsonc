@@ -16,6 +16,11 @@
       "database_name": "iwallet-memory",
       // Replace with the id printed by `wrangler d1 create iwallet-memory` (remote only; local runs ignore it).
       "database_id": "0bc896cb-f635-4fa3-a65e-010b20639a08"
+    },
+    {
+      "binding": "APP_DB",
+      "database_name": "iwallet-app-db",
+      "database_id": "348b82ea-e064-4f47-bb6f-05df1b97b85b"
     }
   ],
 

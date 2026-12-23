@@ -20,7 +20,7 @@ const INTERNAL_ERROR_CODES = new Set([
 ]);
 
 const INTERNAL_TECHNICAL_LEAK_RE =
-  /(?:GAS_STATION_LOW_SUI|GAS_STATION_UNAVAILABLE|InsufficientGas|insufficient\s+MIST\s+for\s+gas|Transaction resolution failed|PGRST205|Could not find the table\s+'[^']+'\s+in the schema cache|relation\s+"[^"]+"\s+does not exist|MCP error -\d+|MCP session subprocess exited|iwallet-[a-z0-9-]+-mcp|faucet\.sui\.io|deploymentMode\s*=|sui move build|ECONNREFUSED|ETIMEDOUT|Cannot read properties of|TypeError:|ReferenceError:|"_mcp"\s*:|"errorCode"\s*:|"ok"\s*:\s*false)/i;
+  /(?:GAS_STATION_LOW_SUI|GAS_STATION_UNAVAILABLE|InsufficientGas|insufficient\s+MIST\s+for\s+gas|Transaction resolution failed|exceed_egress_quota|spend\s+caps?|upgrade\s+their\s+plan|service\s+for\s+this\s+project\s+is\s+restricted|cf-db|memory-worker|D1_ERROR|SQLITE_|supabase|getIWalletAgentsForUser|getUserRecordByAddressOrEmail|PGRST\d+|Could not find the table\s+'[^']+'\s+in the schema cache|relation\s+"[^"]+"\s+does not exist|MCP error -\d+|MCP session subprocess exited|iwallet-[a-z0-9-]+-mcp|faucet\.sui\.io|deploymentMode\s*=|sui move build|ECONNREFUSED|ETIMEDOUT|Cannot read properties of|TypeError:|ReferenceError:|"_mcp"\s*:|"errorCode"\s*:|"ok"\s*:\s*false)/i;
 
 const NFT_TOOL_NAMES = new Set([
   'launch_nft_collection',
