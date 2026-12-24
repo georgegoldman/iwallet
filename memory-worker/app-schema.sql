@@ -705,3 +705,112 @@ CREATE TABLE IF NOT EXISTS storage_object_chunks (
   chunk_b64   TEXT    NOT NULL,
   PRIMARY KEY (bucket, object_path, chunk_index)
 );
+
+-- 9. SuiNS Mainnet Subname Reservations (migrated from Testnet) ---------------
+
+CREATE TABLE IF NOT EXISTS suins_reserved_subnames (
+  subname                    TEXT PRIMARY KEY,
+  parent_domain              TEXT NOT NULL DEFAULT 'iwallet.sui',
+  reserved_for_gmail         TEXT,
+  reserved_for_address       TEXT,
+  reserved_call_name         TEXT,
+  reserved_pronunciation     TEXT,
+  reserved_identity_hash_hex TEXT,
+  reserved_identity_hash_le  TEXT,
+  reserved_identity_hash_dec TEXT,
+  reserved_passkey_pubkey    TEXT,
+  reserved_passkey_cred_id   TEXT,
+  source_network             TEXT NOT NULL DEFAULT 'testnet',
+  source_suins_name          TEXT,
+  mainnet_claimed_at         TEXT,
+  mainnet_claimed_tx         TEXT,
+  mainnet_target_address     TEXT,
+  created_at                 TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_suins_reserved_gmail_ci
+  ON suins_reserved_subnames (lower(reserved_for_gmail));
+CREATE INDEX IF NOT EXISTS idx_suins_reserved_address_ci
+  ON suins_reserved_subnames (lower(reserved_for_address));
+
+-- 10. Unified Cross-Chain @username (<name>.iwallet.sui) Vault Directory ------
+-- Maps each user's single canonical SuiNS identity to their isolated non-custodial
+-- receiving vaults on Stellar (C... Soroban Vault) and Solana (Treasury PDA),
+-- strictly isolated per (chain, network) so testnet/devnet never crosses mainnet.
+
+CREATE TABLE IF NOT EXISTS cross_chain_vault_bindings (
+  id            TEXT PRIMARY KEY,
+  chain         TEXT NOT NULL,
+  network       TEXT NOT NULL,
+  principal_key TEXT NOT NULL,
+  gmail_email   TEXT,
+  sui_address   TEXT,
+  sui_vault_id  TEXT,
+  suins_name    TEXT,
+  handle        TEXT,
+  owner_address TEXT NOT NULL,
+  vault_address TEXT NOT NULL,
+  vault_pda     TEXT,
+  updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_xc_bindings_chain_net_handle_ci
+  ON cross_chain_vault_bindings (chain, network, lower(handle));
+CREATE INDEX IF NOT EXISTS idx_xc_bindings_chain_net_suins_ci
+  ON cross_chain_vault_bindings (chain, network, lower(suins_name));
+CREATE INDEX IF NOT EXISTS idx_xc_bindings_chain_net_gmail_ci
+  ON cross_chain_vault_bindings (chain, network, lower(gmail_email));
+CREATE INDEX IF NOT EXISTS idx_xc_bindings_chain_net_sui_vault_ci
+  ON cross_chain_vault_bindings (chain, network, lower(sui_vault_id));
+CREATE INDEX IF NOT EXISTS idx_xc_bindings_chain_net_sui_addr_ci
+  ON cross_chain_vault_bindings (chain, network, lower(sui_address));
+CREATE INDEX IF NOT EXISTS idx_xc_bindings_chain_net_owner
+  ON cross_chain_vault_bindings (chain, network, owner_address);
+
+-- 11. NEAR Intents (1Click) Cross-Chain Swaps ---------------------------------
+
+CREATE TABLE IF NOT EXISTS near_intents_swaps (
+  id                     TEXT PRIMARY KEY,
+  principal_key          TEXT NOT NULL,
+  user_gmail             TEXT,
+  sui_vault_id           TEXT,
+  correlation_id         TEXT,
+  status                 TEXT NOT NULL DEFAULT 'PENDING_DEPOSIT',
+  origin_chain           TEXT NOT NULL,
+  origin_asset_id        TEXT NOT NULL,
+  origin_symbol          TEXT NOT NULL,
+  origin_decimals        INTEGER NOT NULL DEFAULT 9,
+  amount_in              TEXT NOT NULL,
+  amount_in_formatted    TEXT NOT NULL,
+  amount_in_usd          TEXT,
+  destination_chain      TEXT NOT NULL,
+  destination_asset_id   TEXT NOT NULL,
+  destination_symbol     TEXT NOT NULL,
+  destination_decimals   INTEGER NOT NULL DEFAULT 7,
+  amount_out             TEXT NOT NULL,
+  amount_out_formatted   TEXT NOT NULL,
+  amount_out_usd         TEXT,
+  min_amount_out         TEXT,
+  deposit_mode           TEXT NOT NULL DEFAULT 'SIMPLE',
+  deposit_address        TEXT NOT NULL UNIQUE,
+  deposit_memo           TEXT,
+  recipient_address      TEXT NOT NULL,
+  recipient_handle       TEXT,
+  refund_to              TEXT NOT NULL,
+  slippage_bps           INTEGER NOT NULL DEFAULT 100,
+  time_estimate_sec      INTEGER,
+  deadline               TEXT,
+  origin_tx_hash         TEXT,
+  destination_tx_hashes  TEXT NOT NULL DEFAULT '[]',
+  quote_signature        TEXT,
+  error_message          TEXT,
+  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_near_intents_principal_created
+  ON near_intents_swaps (principal_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_near_intents_deposit_addr
+  ON near_intents_swaps (deposit_address);
+CREATE INDEX IF NOT EXISTS idx_near_intents_status_updated
+  ON near_intents_swaps (status, updated_at DESC);

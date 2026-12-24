@@ -3,6 +3,7 @@ module prediction_protocol::market;
 
 use std::string::String;
 use sui::balance::{Self, Balance};
+use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
 use sui::sui::SUI;
@@ -19,6 +20,10 @@ const EMarketMismatch: u64 = 8;
 const ENotWinningOutcome: u64 = 9;
 const EFeeTooHigh: u64 = 10;
 const EInsufficientPool: u64 = 11;
+const EMarketClosed: u64 = 12;
+const EInsufficientFees: u64 = 13;
+const EWinningOutcomeHasShares: u64 = 14;
+const EIsWinningOutcome: u64 = 15;
 
 const MAX_FEE_BPS: u16 = 500; // 5.00%
 const INITIAL_VIRTUAL_LIQUIDITY: u64 = 1_000_000_000; // 1 SUI virtual liquidity per outcome for smooth odds
@@ -38,6 +43,7 @@ public struct PredictionMarket has key, store {
     fee_bps: u16,
     close_time_ms: u64,
     resolved: bool,
+    refund_mode: bool,
     winning_outcome: Option<u64>,
 }
 
@@ -91,6 +97,26 @@ public struct WinningsRedeemedEvent has copy, drop {
     payout_mist: u64,
 }
 
+public struct FeesWithdrawnEvent has copy, drop {
+    market_id: ID,
+    recipient: address,
+    amount_mist: u64,
+}
+
+public struct PositionRefundedEvent has copy, drop {
+    market_id: ID,
+    position_id: ID,
+    redeemer: address,
+    outcome_index: u64,
+    refund_mist: u64,
+}
+
+public struct PositionBurnedEvent has copy, drop {
+    market_id: ID,
+    position_id: ID,
+    outcome_index: u64,
+}
+
 public fun create_market(
     creator: address,
     question: String,
@@ -127,6 +153,7 @@ public fun create_market(
         fee_bps,
         close_time_ms,
         resolved: false,
+        refund_mode: false,
         winning_outcome: option::none<u64>(),
     };
     let market_id = object::id(&market);
@@ -173,16 +200,21 @@ public fun quote_shares(
     if (shares == 0) { net_stake } else { shares as u64 }
 }
 
-/// Buys outcome shares using SUI collateral (withdrawn from IIdentityV2 via ZK proof in PTB).
+/// Buys outcome shares using SUI collateral (withdrawn from Vault via ZK proof in PTB).
+/// Enforces `close_time_ms` via `sui::clock::Clock` (when non-zero).
 /// Returns an `OutcomePosition` object so the PTB can transfer it directly into the user's vault.
 public fun buy_shares(
     market: &mut PredictionMarket,
     outcome_index: u64,
     payment: Coin<SUI>,
     min_shares_out: u64,
+    clock: &Clock,
     ctx: &mut TxContext,
 ): OutcomePosition {
     assert!(!market.resolved, EMarketResolved);
+    if (market.close_time_ms > 0) {
+        assert!(clock.timestamp_ms() < market.close_time_ms, EMarketClosed);
+    };
     assert!(outcome_index < market.outcomes.length(), EInvalidOutcomeIndex);
 
     let gross_mist = payment.value();
@@ -241,6 +273,7 @@ public fun resolve_market(
     assert!(winning_outcome < market.outcomes.length(), EInvalidOutcomeIndex);
 
     market.resolved = true;
+    market.refund_mode = *market.outcome_shares.borrow(winning_outcome) == 0;
     market.winning_outcome = option::some(winning_outcome);
 
     event::emit(MarketResolvedEvent {
@@ -299,7 +332,112 @@ public fun redeem_winnings(
     coin::from_balance(payout_bal, ctx)
 }
 
+/// Withdraws accumulated protocol fees (`amount == 0` withdraws full `fee_balance`).
+public fun withdraw_fees(
+    market: &mut PredictionMarket,
+    cap: &MarketResolverCap,
+    amount: u64,
+    ctx: &mut TxContext,
+): Coin<SUI> {
+    assert!(cap.market_id == object::id(market), ENotResolver);
+    let avail = market.fee_balance.value();
+    let take_amt = if (amount == 0) { avail } else { amount };
+    assert!(take_amt > 0 && take_amt <= avail, EInsufficientFees);
+
+    let withdrawn = balance::split(&mut market.fee_balance, take_amt);
+    event::emit(FeesWithdrawnEvent {
+        market_id: object::id(market),
+        recipient: ctx.sender(),
+        amount_mist: take_amt,
+    });
+    coin::from_balance(withdrawn, ctx)
+}
+
+/// Zero-winner escape hatch: if a market resolves to an outcome with 0 shares, participants can
+/// reclaim their proportional net collateral from their outcome's pool instead of trapping SUI.
+public fun refund_position(
+    market: &mut PredictionMarket,
+    position: OutcomePosition,
+    ctx: &mut TxContext,
+): Coin<SUI> {
+    assert!(market.resolved, EMarketNotResolved);
+    assert!(position.market_id == object::id(market), EMarketMismatch);
+    assert!(market.refund_mode, EWinningOutcomeHasShares);
+
+    let pos_id = object::id(&position);
+    let OutcomePosition {
+        id,
+        market_id: _,
+        outcome_index,
+        outcome_label: _,
+        shares,
+        cost_mist: _,
+    } = position;
+    id.delete();
+
+    let outcome_shares = *market.outcome_shares.borrow(outcome_index);
+    let outcome_pool = *market.outcome_pools.borrow(outcome_index);
+    let remaining_total = market.total_collateral.value();
+    assert!(outcome_shares > 0 && outcome_pool > 0 && remaining_total > 0, EInsufficientPool);
+
+    let refund_u128 = ((outcome_pool as u128) * (shares as u128)) / (outcome_shares as u128);
+    let mut refund_mist = if (refund_u128 > (outcome_pool as u128)) {
+        outcome_pool
+    } else {
+        refund_u128 as u64
+    };
+    if (refund_mist > remaining_total) {
+        refund_mist = remaining_total;
+    };
+
+    let shares_slot = market.outcome_shares.borrow_mut(outcome_index);
+    *shares_slot = *shares_slot - shares;
+    let pool_slot = market.outcome_pools.borrow_mut(outcome_index);
+    *pool_slot = *pool_slot - refund_mist;
+
+    let refund_bal = balance::split(&mut market.total_collateral, refund_mist);
+    event::emit(PositionRefundedEvent {
+        market_id: object::id(market),
+        position_id: pos_id,
+        redeemer: ctx.sender(),
+        outcome_index,
+        refund_mist,
+    });
+    coin::from_balance(refund_bal, ctx)
+}
+
+/// Burns a losing `OutcomePosition` after market resolution to reclaim Sui storage rebate.
+/// Only allowed when the winning outcome actually has winning shares (otherwise use `refund_position`).
+public fun burn_losing_position(
+    market: &PredictionMarket,
+    position: OutcomePosition,
+) {
+    assert!(market.resolved, EMarketNotResolved);
+    assert!(position.market_id == object::id(market), EMarketMismatch);
+    let win_idx = *market.winning_outcome.borrow();
+    assert!(position.outcome_index != win_idx, EIsWinningOutcome);
+    assert!(!market.refund_mode, EInsufficientPool);
+
+    let pos_id = object::id(&position);
+    let OutcomePosition {
+        id,
+        market_id: _,
+        outcome_index,
+        outcome_label: _,
+        shares: _,
+        cost_mist: _,
+    } = position;
+    id.delete();
+
+    event::emit(PositionBurnedEvent {
+        market_id: object::id(market),
+        position_id: pos_id,
+        outcome_index,
+    });
+}
+
 public fun is_resolved(market: &PredictionMarket): bool { market.resolved }
 public fun total_collateral_value(market: &PredictionMarket): u64 { market.total_collateral.value() }
+public fun fee_balance_value(market: &PredictionMarket): u64 { market.fee_balance.value() }
 public fun position_shares(pos: &OutcomePosition): u64 { pos.shares }
 public fun position_outcome_index(pos: &OutcomePosition): u64 { pos.outcome_index }

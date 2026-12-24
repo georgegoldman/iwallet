@@ -37,6 +37,7 @@ import {
 } from '../iwallet_zk.js';
 import { listOnChainPlatformUsers, resolvePlatformRecipient } from '../suins_match.js';
 import { fetchRealtimeSuiPrice } from '../price/sui-price.js';
+import { getSuiNetwork, getSuiNftProtocolConfig } from '../utils/constants.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
 import {
   checkSuiCliAvailability,
@@ -941,17 +942,18 @@ export class NftKioskService {
     if (this.deps.resolveProtocolConfig) {
       return this.deps.resolveProtocolConfig();
     }
+    const envCfg = getSuiNftProtocolConfig();
     const [dbPkg, dbPolicy, dbSchemaVersion] = await Promise.all([
-      getProtocolObjectId('nft_protocol_package_id', ''),
-      getProtocolObjectId('nft_transfer_policy_id', ''),
+      envCfg.packageId ? Promise.resolve('') : getProtocolObjectId('nft_protocol_package_id', ''),
+      envCfg.transferPolicyId ? Promise.resolve('') : getProtocolObjectId('nft_transfer_policy_id', ''),
       getProtocolObjectId('nft_protocol_schema_version', ''),
     ]);
-    const packageId = (process.env.NFT_PROTOCOL_PACKAGE_ID || dbPkg || '').trim();
-    const transferPolicyId = (process.env.NFT_TRANSFER_POLICY_ID || dbPolicy || '').trim();
-    const schemaVersion = (process.env.NFT_PROTOCOL_SCHEMA_VERSION || dbSchemaVersion || '2.2').trim();
+    const packageId = (envCfg.packageId || dbPkg || '').trim();
+    const transferPolicyId = (envCfg.transferPolicyId || dbPolicy || '').trim();
+    const schemaVersion = (process.env.NFT_PROTOCOL_SCHEMA_VERSION || dbSchemaVersion || '2.5').trim();
     if (!packageId || !transferPolicyId) {
       throw new Error(
-        'NFT_PROTOCOL_NOT_DEPLOYED: nft_protocol Move package is not published on Sui Testnet yet. Fund the Gas Station wallet with Testnet SUI and run `pnpm --dir backend run publish:nft-protocol`, or set NFT_PROTOCOL_PACKAGE_ID and NFT_TRANSFER_POLICY_ID in backend/.env.'
+        `NFT_PROTOCOL_NOT_DEPLOYED: nft_protocol Move package is not published on Sui ${getSuiNetwork()} yet.`
       );
     }
     return {

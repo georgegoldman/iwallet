@@ -224,12 +224,16 @@ export function createLocalSignerServer(options?: CreateLocalSignerOptions): htt
 
         const nonce = Uint8Array.from(Buffer.from(nonceClean, 'hex'));
         const amountBase = BigInt(amountBaseRaw);
-        const computedIntentHash = computeIntentHash(nonce, amountBase, recipient);
+        const intentCoinKey =
+          typeof intent.intentCoinKey === 'string' && intent.intentCoinKey.trim()
+            ? intent.intentCoinKey.trim()
+            : null;
+        const computedIntentHash = computeIntentHash(nonce, amountBase, recipient, intentCoinKey);
         const computedIntentHex = `0x${Buffer.from(computedIntentHash).toString('hex')}`;
         if (computedIntentHex !== expectedIntentHashHex) {
           sendJson(res, 400, {
             ok: false,
-            error: `INTENT_HASH_MISMATCH: Local keccak256(nonce || amount || recipient) (${computedIntentHex}) does not match intentHashHex (${expectedIntentHashHex}).`,
+            error: `INTENT_HASH_MISMATCH: Local intent hash (${computedIntentHex}) does not match intentHashHex (${expectedIntentHashHex}).`,
           });
           return;
         }
@@ -252,6 +256,7 @@ export function createLocalSignerServer(options?: CreateLocalSignerOptions): htt
           nonce,
           amount: amountBase,
           recipient,
+          coinType: intentCoinKey,
         });
         if (!verified) {
           sendJson(res, 500, {

@@ -128,7 +128,7 @@ export function isNonNftProtocolObjectType(rawType?: string | null): boolean {
   if (t.includes('::display::display<') || t.includes('::display_registry::')) return true;
   if (t.includes('::collection::collectionadmincap') || t.includes('::collection::nftcollection')) return true;
   if (t.includes('::admincap') || t.includes('::policycap') || t.includes('::mintcap')) return true;
-  if (t.includes('::iidentityv2') || t.includes('::prototype::')) return true;
+  if (t.includes('::iidentityv2') || t.includes('::prototype::') || t.includes('::vault::vault')) return true;
   if (t.includes('::token_launcher::') || t.includes('::bonding_curve::')) return true;
   return false;
 }

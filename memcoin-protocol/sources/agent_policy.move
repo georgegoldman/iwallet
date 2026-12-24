@@ -24,6 +24,7 @@ public struct AgentTradeValidatedEvent has copy, drop {
 }
 
 const EExceedsRiskLimit: u64 = 0;
+const EZeroTradeAmount: u64 = 1;
 
 /// Creates a new policy (Agent Pass) capping the bot's risk
 public fun create_risk_policy(
@@ -51,8 +52,9 @@ public fun validate_agent_trade(
     policy: &mut AgentPolicy,
     trade_amount: u64
 ) {
+    assert!(trade_amount > 0, EZeroTradeAmount);
     assert!(
-        policy.current_exposure + trade_amount <= policy.max_sui_exposure,
+        (policy.current_exposure as u128) + (trade_amount as u128) <= (policy.max_sui_exposure as u128),
         EExceedsRiskLimit
     );
     policy.current_exposure = policy.current_exposure + trade_amount;

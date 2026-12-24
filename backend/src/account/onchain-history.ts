@@ -1,5 +1,6 @@
-const SUI_TESTNET_GRAPHQL =
-  (process.env.SUI_GRAPHQL_URL || '').trim() || 'https://graphql.testnet.sui.io/graphql';
+import { SUI_EXPLORER_BASE_URL, SUI_GRAPHQL_URL } from '../utils/constants.js';
+
+const SUI_TESTNET_GRAPHQL = SUI_GRAPHQL_URL;
 
 const MAX_FETCH_ALL_TXS = 250;
 const GRAPHQL_PAGE_SIZE = 50;
@@ -989,7 +990,7 @@ export function normalizeHistoryNodes(params: {
 
     return {
       digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+      suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
       timestamp,
       checkpoint: checkpointNum !== null && Number.isFinite(checkpointNum) ? checkpointNum : null,
       status,

@@ -381,10 +381,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           html[data-theme="light"] .luma-drawer,
           html[data-theme="light"] .luma-modal-card,
           html[data-theme="light"] .luma-receipt-card {
-            color: #111827;
+            color: #111827 !important;
           }
           html[data-theme="light"] .luma-modal-overlay {
-            background: rgba(15, 23, 42, 0.42) !important;
+            background: rgba(15, 23, 42, 0.32) !important;
+            backdrop-filter: blur(12px) saturate(140%) !important;
+            -webkit-backdrop-filter: blur(12px) saturate(140%) !important;
           }
           html[data-theme="light"] .luma-drawer,
           html[data-theme="light"] .luma-modal-card,

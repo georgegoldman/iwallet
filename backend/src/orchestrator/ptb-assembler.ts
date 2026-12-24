@@ -48,6 +48,13 @@ import {
 } from '../router/spot-router.service.js';
 import { toAggregatorCoinType } from '../router/spot-venues.js';
 import {
+  getSuiAutopilotPackageId,
+  getSuiNetwork,
+  getSuiPredictionPackageId,
+  readEnvBool,
+  SUI_EXPLORER_BASE_URL,
+} from '../utils/constants.js';
+import {
   createSignedZkBundleToken,
   type PendingZkBundleProofRequest,
   type SignedPendingZkBundle,
@@ -722,7 +729,7 @@ export function checkTasksFusibility(
       const marketId = String(inputs.marketId || '').trim();
       const packageId = String(
         inputs.packageId ||
-          process.env.PREDICTION_PROTOCOL_PACKAGE_ID ||
+          getSuiPredictionPackageId() ||
           process.env.PREDICTION_PACKAGE_ID ||
           ''
       ).trim();
@@ -1419,14 +1426,24 @@ export async function assembleAtomicPtb(
         amountInBaseUnits: stakeMist,
         recipientAddress: leg.marketId,
       });
+      const hasBuySharesClockArg =
+        getSuiNetwork() === 'mainnet' || readEnvBool('PREDICTION_BUY_SHARES_HAS_CLOCK', false);
       const [posObj] = tx.moveCall({
         target: `${leg.packageId}::market::buy_shares`,
-        arguments: [
-          tx.object(leg.marketId),
-          tx.pure.u64(BigInt(leg.outcomeIndex)),
-          zkRes.withdrawnCoin,
-          tx.pure.u64(BigInt(leg.minSharesOut || '1')),
-        ],
+        arguments: hasBuySharesClockArg
+          ? [
+              tx.object(leg.marketId),
+              tx.pure.u64(BigInt(leg.outcomeIndex)),
+              zkRes.withdrawnCoin,
+              tx.pure.u64(BigInt(leg.minSharesOut || '1')),
+              tx.object('0x6'),
+            ]
+          : [
+              tx.object(leg.marketId),
+              tx.pure.u64(BigInt(leg.outcomeIndex)),
+              zkRes.withdrawnCoin,
+              tx.pure.u64(BigInt(leg.minSharesOut || '1')),
+            ],
       });
       tx.transferObjects([posObj], tx.pure.address(gasStationAddress));
       continue;
@@ -1462,7 +1479,7 @@ export async function assembleAtomicPtb(
     }
 
     if (leg.kind === 'autopilot_session_boot') {
-      const pkgId = String(leg.packageId || process.env.AUTOPILOT_PACKAGE_ID || '').trim();
+      const pkgId = String(leg.packageId || getSuiAutopilotPackageId() || '').trim();
       if (!SUI_ADDRESS_RE.test(pkgId)) {
         throw new Error(
           'AUTOPILOT_PACKAGE_ID is not configured. Publish `autopilot-protocol` and set `AUTOPILOT_PACKAGE_ID` (or pass `packageId`) before booting a live Autopilot session.'
@@ -2075,6 +2092,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
         amountHuman: prep.amountFormatted,
         recipient: prep.recipient,
         suinsRecipient: prep.resolvedSuinsRecipient,
+        ...(prep.intentCoinKey ? { intentCoinKey: prep.intentCoinKey } : {}),
         nonceHex: prep.nonceHex,
         intentHashHex: prep.intentHashHex,
       };
@@ -2087,6 +2105,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
           amountBase: reqItem.amountBase,
           recipient: reqItem.recipient,
           intentHashHex: reqItem.intentHashHex,
+          ...(reqItem.intentCoinKey ? { intentCoinKey: reqItem.intentCoinKey } : {}),
         });
         if (localProof) {
           loopbackProofs.push({
@@ -2244,7 +2263,7 @@ export async function prepareOrExecuteAtomicPtbBundle(params: {
     }
 
     const finalPtbCommandCount = Math.max(assembled.ptbCommandCount, getPtbCommandCount(tx));
-    const suiscanUrl = `https://suiscan.xyz/testnet/tx/${digest}`;
+    const suiscanUrl = `${SUI_EXPLORER_BASE_URL}/tx/${digest}`;
     const summary = `Executed ${effectiveActionCount} action${effectiveActionCount === 1 ? '' : 's'} (${finalPtbCommandCount} Move calls) atomically in 1 Sui PTB: ${assembled.legSummaries.join(' · ')}`;
 
     const caller = currentUser();

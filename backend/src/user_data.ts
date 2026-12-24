@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { sb, must, ciEq, likeEscape, nowIso } from './supabase.js';
 import { hasExplicitCalendarDate, parseTimestampMs } from './user-data/message-timestamps.js';
 import { collapseTurnEchoes } from './chat-echo.js';
+import { SUI_EXPLORER_BASE_URL } from './utils/constants.js';
 
 // ==========================================================
 // Off-chain user state: balances, user records, agent voice identity.
@@ -54,6 +55,8 @@ export interface SaveUserRecordParams {
   latestReceiptJson?: string | null;
   clearLatestReceipt?: boolean;
   preferencesJson?: string | null;
+  /** When true (verified Domain Passkey Recovery), promote `userAddress` to the new canonical primary key while merging chat history & preferences from the previous row. */
+  replaceCanonicalAddress?: boolean;
 }
 
 function safeParseJsonObject(raw?: string | null): Record<string, any> {
@@ -748,9 +751,11 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
 
     const existingAddr = existing?.user_address ? String(existing.user_address).trim().toLowerCase() : '';
     const canonicalAddr =
-      existingAddr && (existingAddr.startsWith('0x') || !requestedAddr.startsWith('0x'))
-        ? existingAddr
-        : requestedAddr;
+      p.replaceCanonicalAddress && requestedAddr.startsWith('0x')
+        ? requestedAddr
+        : existingAddr && (existingAddr.startsWith('0x') || !requestedAddr.startsWith('0x'))
+          ? existingAddr
+          : requestedAddr;
 
     let baseMessagesRaw: string | null = existing?.chat_messages_json ?? null;
     let basePrefsRaw: string | null = existing?.preferences_json ?? null;
@@ -804,6 +809,7 @@ export async function saveUserRecordToDb(p: SaveUserRecordParams): Promise<void>
     // issue a targeted `.update()` omitting `chat_messages_json` so chat history can NEVER be clobbered.
     if (
       existing &&
+      existingAddr === canonicalAddr &&
       !p.clearChatMessages &&
       !incomingChatJson &&
       candidateMatches.length <= 1 &&
@@ -1470,6 +1476,162 @@ export function normalizeUnifiedNameLabel(
   return { cleanName, label };
 }
 
+export interface ReservedSuinsSubnameRow {
+  subname: string;
+  parent_domain: string;
+  reserved_for_gmail: string | null;
+  reserved_for_address: string | null;
+  reserved_call_name: string | null;
+  reserved_pronunciation: string | null;
+  reserved_identity_hash_hex: string | null;
+  reserved_identity_hash_le: string | null;
+  reserved_identity_hash_dec: string | null;
+  reserved_passkey_pubkey: string | null;
+  reserved_passkey_cred_id: string | null;
+  source_network: string;
+  source_suins_name: string | null;
+  mainnet_claimed_at: string | null;
+  mainnet_claimed_tx: string | null;
+  mainnet_target_address: string | null;
+  created_at: string;
+}
+
+/**
+ * Looks up whether a SuiNS subdomain label (e.g. `david`, `georgegoldman`) is reserved
+ * for an existing early Testnet user migrating to Sui Mainnet.
+ */
+export async function getReservedSuinsSubname(
+  label: string
+): Promise<ReservedSuinsSubnameRow | null> {
+  const cleanLabel = String(label || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.iwallet\.sui$/i, '')
+    .replace(/\.sui$/i, '');
+  if (!cleanLabel) return null;
+  try {
+    const res = await sb
+      .from('suins_reserved_subnames')
+      .select('*')
+      .eq('subname', cleanLabel)
+      .maybeSingle();
+    if (res.error) return null;
+    return (res.data as ReservedSuinsSubnameRow | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lists all Testnet -> Mainnet reserved SuiNS handles owned by the given Google email
+ * or Passkey address (a user may hold multiple reserved handles, e.g. `goldman` and `georgegoldman`).
+ * By default returns only unclaimed reservations (`mainnet_claimed_at IS NULL`) unless
+ * `includeClaimed: true` is passed.
+ */
+export async function listReservedSuinsSubnamesForUser(params: {
+  gmail?: string | null;
+  userAddress?: string | null;
+  includeClaimed?: boolean;
+}): Promise<ReservedSuinsSubnameRow[]> {
+  const mail = (params.gmail || '').trim().toLowerCase();
+  const addr = (params.userAddress || '').trim().toLowerCase();
+  if (!mail && !addr) return [];
+
+  const bySubname = new Map<string, ReservedSuinsSubnameRow>();
+  const ingest = (rows: unknown) => {
+    if (!Array.isArray(rows)) return;
+    for (const raw of rows) {
+      const row = raw as ReservedSuinsSubnameRow | null | undefined;
+      if (!row?.subname) continue;
+      if (!params.includeClaimed && row.mainnet_claimed_at) continue;
+      const key = row.subname.trim().toLowerCase();
+      if (!bySubname.has(key)) bySubname.set(key, row);
+    }
+  };
+
+  try {
+    if (mail) {
+      const byGmail = await sb
+        .from('suins_reserved_subnames')
+        .select('*')
+        .ilike('reserved_for_gmail', likeEscape(mail))
+        .order('subname', { ascending: true })
+        .limit(20);
+      if (!byGmail.error) ingest(byGmail.data);
+    }
+    if (addr && addr.startsWith('0x')) {
+      const byAddr = await sb
+        .from('suins_reserved_subnames')
+        .select('*')
+        .ilike('reserved_for_address', likeEscape(addr))
+        .order('subname', { ascending: true })
+        .limit(20);
+      if (!byAddr.error) ingest(byAddr.data);
+    }
+  } catch {
+    return [];
+  }
+  return Array.from(bySubname.values());
+}
+
+/**
+ * Looks up a Testnet -> Mainnet reserved SuiNS handle owned by the given Google email
+ * or Passkey address. By default returns only unclaimed reservations (`mainnet_claimed_at IS NULL`)
+ * unless `includeClaimed: true` is passed.
+ */
+export async function getReservedSuinsSubnameForUser(params: {
+  gmail?: string | null;
+  userAddress?: string | null;
+  includeClaimed?: boolean;
+}): Promise<ReservedSuinsSubnameRow | null> {
+  const rows = await listReservedSuinsSubnamesForUser(params);
+  return rows[0] ?? null;
+}
+
+export function isCallerReservedSuinsOwner(
+  reservation: ReservedSuinsSubnameRow | null,
+  params: {
+    userAddress?: string | null;
+    gmail?: string | null;
+    callerIdentities?: ReadonlySet<string>;
+  }
+): boolean {
+  if (!reservation) return false;
+  const mail = (params.gmail || '').trim().toLowerCase();
+  const addr = (params.userAddress || '').trim().toLowerCase();
+  const resMail = (reservation.reserved_for_gmail || '').trim().toLowerCase();
+  const resAddr = (reservation.reserved_for_address || '').trim().toLowerCase();
+  if (mail && resMail && mail === resMail) return true;
+  if (addr && resAddr && addr === resAddr) return true;
+  if (resAddr && params.callerIdentities?.has(resAddr)) return true;
+  return false;
+}
+
+export async function markReservedSuinsSubnameClaimed(params: {
+  label: string;
+  txDigest?: string | null;
+  targetAddress: string;
+}): Promise<void> {
+  const cleanLabel = String(params.label || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.iwallet\.sui$/i, '')
+    .replace(/\.sui$/i, '');
+  if (!cleanLabel) return;
+  try {
+    await sb
+      .from('suins_reserved_subnames')
+      .update({
+        mainnet_claimed_at: nowIso(),
+        mainnet_claimed_tx: params.txDigest || null,
+        mainnet_target_address: params.targetAddress,
+      })
+      .eq('subname', cleanLabel);
+  } catch {
+    // non-fatal telemetry update
+  }
+}
+
 export async function isAgentCallNameAvailable(
   callName: string,
   userAddress?: string,
@@ -1478,6 +1640,7 @@ export async function isAgentCallNameAvailable(
   available: boolean;
   reason: string;
   verifiedOnChain: boolean;
+  reservedForSelf?: boolean;
   existingTargetAddress?: string | null;
   existingNftId?: string | null;
   suinsExplorerUrl?: string | null;
@@ -1535,6 +1698,22 @@ export async function isAgentCallNameAvailable(
     (Boolean(mail) && (g || '').trim().toLowerCase() === mail) ||
     (Boolean(id) && callerIdentities.has((id || '').trim().toLowerCase()));
 
+  // Check Testnet -> Mainnet reserved subdomains table first so reserved early-user handles
+  // can NEVER be claimed by another user on Mainnet while remaining claimable by their original owner.
+  const reservation = await getReservedSuinsSubname(label);
+  const reservedForSelf = isCallerReservedSuinsOwner(reservation, {
+    userAddress: addr,
+    gmail: mail,
+    callerIdentities,
+  });
+  if (reservation && !reservedForSelf) {
+    return {
+      available: false,
+      verifiedOnChain: true,
+      reason: `"${cleanName}" (${subDomain}) is reserved for an existing early user migrating to Sui Mainnet. Please choose another unique name.`,
+    };
+  }
+
   const recs = (must(
     await sb
       .from('user_records')
@@ -1565,13 +1744,14 @@ export async function isAgentCallNameAvailable(
     if (!isSelf(a.user_address, a.authorized_gmail, a.identity_id)) return taken;
   }
 
-  // Strictly query live Sui Testnet SuiNS registry — fail closed if RPC is unreachable.
+  // Strictly query live Sui SuiNS registry — fail closed if RPC is unreachable.
+  const suiNetLabel = SUI_NETWORK === 'mainnet' ? 'Sui Mainnet' : 'Sui Testnet';
   const chainState = await inspectSuiNSRecordOnChainStrict(subDomain);
   if (chainState.status === 'rpc_error') {
     return {
       available: false,
       verifiedOnChain: false,
-      reason: `Unable to verify "${subDomain}" on Sui Testnet right now. Please retry in a moment.`,
+      reason: `Unable to verify "${subDomain}" on ${suiNetLabel} right now. Please retry in a moment.`,
     };
   }
 
@@ -1581,7 +1761,9 @@ export async function isAgentCallNameAvailable(
     const ownerLower = (chainState.ownerAddress || '').trim().toLowerCase();
     const ownedBySelf =
       hasNonZeroTarget &&
-      (callerIdentities.has(targetLower) || (Boolean(ownerLower) && callerIdentities.has(ownerLower)));
+      (callerIdentities.has(targetLower) ||
+        (Boolean(ownerLower) && callerIdentities.has(ownerLower)) ||
+        (reservedForSelf && !chainState.isUnexpiredNodeNft));
 
     if (!ownedBySelf) {
       if (hasNonZeroTarget) {
@@ -1591,9 +1773,9 @@ export async function isAgentCallNameAvailable(
           existingTargetAddress: chainState.targetAddress,
           existingNftId: chainState.nftId,
           suinsExplorerUrl: chainState.nftId
-            ? `https://suiscan.xyz/testnet/object/${chainState.nftId}`
-            : `https://suiscan.xyz/testnet/account/${chainState.targetAddress}`,
-          reason: `"${subDomain}" is already registered on Sui Testnet. Please choose another unique name.`,
+            ? `${SUI_EXPLORER_BASE_URL}/object/${chainState.nftId}`
+            : `${SUI_EXPLORER_BASE_URL}/account/${chainState.targetAddress}`,
+          reason: `"${subDomain}" is already registered on ${suiNetLabel}. Please choose another unique name.`,
         };
       }
       if (chainState.isUnexpiredNodeNft) {
@@ -1604,16 +1786,16 @@ export async function isAgentCallNameAvailable(
             verifiedOnChain: true,
             existingNftId: chainState.nftId,
             suinsExplorerUrl: chainState.nftId
-              ? `https://suiscan.xyz/testnet/object/${chainState.nftId}`
+              ? `${SUI_EXPLORER_BASE_URL}/object/${chainState.nftId}`
               : null,
-            reason: `"${subDomain}" holds an active node NFT on Sui Testnet. Please choose another unique name.`,
+            reason: `"${subDomain}" holds an active node NFT on ${suiNetLabel}. Please choose another unique name.`,
           };
         }
       }
     }
   }
 
-  return { available: true, verifiedOnChain: true, reason: '' };
+  return { available: true, verifiedOnChain: true, reservedForSelf, reason: '' };
 }
 
 /**

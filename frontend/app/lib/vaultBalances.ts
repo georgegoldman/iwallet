@@ -36,9 +36,10 @@ export interface AggregatedProfileBalance {
   bagKeyCount: number;
 }
 
+import { getSuiUsdcCoinTypeClient } from '../utils/constants';
+
 export const DEFAULT_SUI_COIN_TYPE = '0x2::sui::SUI';
-export const DEFAULT_USDC_TESTNET_COIN_TYPE =
-  '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC';
+export const DEFAULT_USDC_TESTNET_COIN_TYPE = getSuiUsdcCoinTypeClient();
 
 /**
  * Canonicalizes any Sui `Coin<T>` Move type string so zero-padded variants

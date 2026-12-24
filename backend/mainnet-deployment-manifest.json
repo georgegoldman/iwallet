@@ -1,0 +1,71 @@
+{
+  "network": "mainnet",
+  "updatedAt": "2026-12-24T00:03:00.000Z",
+  "deployments": {
+    "suins": {
+      "parentDomain": "iwallet.sui",
+      "parentNftId": "0x618132a718a65ee5f52a90f21533177bdf6cf4f53998e49d42cb167e9339756d",
+      "targetAddress": "0x551bedcbc17a5b243273e142156b0656c8750e1a3e216f1329c010793c9efdd7"
+    },
+    "iwallet": {
+      "packageId": "0x6b85b2199bc3f72570092d10d5bbca10840674c90d4964d974eae740f077d1fd",
+      "structPackageId": "0x6b85b2199bc3f72570092d10d5bbca10840674c90d4964d974eae740f077d1fd",
+      "upgradeCapId": "0x62cd7b8b61cea9261eb4231a801760a37ae7aa9f191028ed6dc2194205026337",
+      "vaultAbi": "vault",
+      "digest": "6MnDvQArWNL3at3QRmAdAx1c2HM5Z2SQQfkCfnXxrwto"
+    },
+    "nft": {
+      "packageId": "0x7bcaf7667b7a2b6651e3940634326afff55a6774131e15cb4e8c8d1123dd2520",
+      "transferPolicyId": "0x4030f35fb93630635147b3244c3f62176ad138ed72c58e72be820dd303ff95ae",
+      "transferPolicyCapId": "0x8179f13a01a50d69082b8b39422756e9c7f73d0a46249705acfac07f6eb69161",
+      "publisherId": "0x542dd471386fe1e224bb8c5926fee794b483184c6e3e628e034e5c263f5d4c54",
+      "upgradeCapId": "0x5d13184654c2e51fd0e446745053381525ef0dad3bc27a744f9228caf6bb209e",
+      "digest": "CmXJTzhdcYpCWjfQSyUjxhsbNqDjHvpSRvgjeSY2gEL5",
+      "displayDigest": "7wuAVSrag13g9iCQV548qgS4tzEmkM212G5mrRRc1vHH",
+      "royaltyDigest": "6drVNwprfuZT2Vi21bYeo7C6TU18MzbtS1ZTpywZQoay"
+    },
+    "prediction": {
+      "packageId": "0x1574270abd71cfe515ffd883b1fbb91292460c382cbb15437f99bea724fb8d60",
+      "upgradeCapId": "0x538b8606b153e5b452899a5ca1ba06bd8b2306a0917845eed9401c0ac85ba6bd",
+      "digest": "G3FaRZZhbj54xfzC4WvZ2fZ9tJoEKJqFLzgVBS58ZNkB"
+    },
+    "seal": {
+      "packageId": "0x0346b0a8d01c967d569b1b213e70f78ef17b4622eb20332c1aa5bdbde4d70261",
+      "policyObjectId": "0x1702f48d04b0460a5f5201b905970acb295a995500973d3e2c66835be3384c6f",
+      "upgradeCapId": "0x47f79ce145d08acee01722dd11f90139c2c40836e9cec50be858917453eecff0",
+      "digest": "6U1UnLxp4FcJfRQSFUB1bfrUPYxYUUdxhSqTUqFX1Bqi",
+      "policyDigest": "A7uhGK1th85ECbyDTA6RfQt6RgvERPy7PkwtzcBismKb"
+    },
+    "autopilot": {
+      "packageId": "0xb8c0be94ac4c33d98844c894adfa98a1482f065ada6df3af569a67847f4a7ae6",
+      "upgradeCapId": "0x4dc80911ab9319a118ca12db30894e89f1533e07f5b6750d8a080d284ce97ff3",
+      "digest": "6zQ6EDw9PHLp2vavHC5g1MnLqM3z7ATTijUtVPEbvMUZ"
+    },
+    "memcoin": {
+      "packageId": "0x158b24b45892d14270e9ae7ff33fa5d0882cf13f1b931d44e0fb736de6c80eae",
+      "cetusGlobalConfigId": "0xdaa46292632c3c4d8f31f23ea0f9b36a28ff3677e9684980e4438403a67a3d8f",
+      "cetusPoolsId": "0xf699e7f2276f5c9a75944b37a0c5b5d9ddfd2471bf6242483b03ab2887d198d0",
+      "upgradeCapId": "0x2f1ad56b163d7d17bbfdabcc6b34cfa881b5e0f84207a54918dc3abda794bd04",
+      "digest": "35C2UmPGQhmN2bM2793sCZ77wyiiABsMY5KRYHEPohDb"
+    },
+    "stellar": {
+      "network": "mainnet",
+      "vaultVersion": "v2",
+      "intentDomainTag": "IWALLET_STELLAR_V2",
+      "factoryContractId": "CAGLU6HPLJCRIZN2NGBSDXZUJO4PCV24G52M7BSSY7PF7LCY6DGLHBQE",
+      "factoryWasmHash": "2f2b6bccdb19a37789a2cd0d9085b57c6e8720fd1fdf6e56cf3ea93fe5531ae4",
+      "vaultWasmHash": "0b8e01155fcd3ed670a92e77d025c8f164d011b6e9455549e91787cde0195db8",
+      "passkeyWasmHash": "eeae2a8fcdedd17079d6ca524d50806588afb2cc42dcb3838ffa1a545bcac816",
+      "nativeSacId": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+      "usdcSacId": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+      "usdcIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+      "relayerPublicAddress": "GCCVEOEFOO5VPQGBOCSHPBDVJZ3IHTGTQAVNVDKR7M7VWB22UI6DPTDX",
+      "vaultUploadTx": "69d8f63dbdef02dc635c41da8392fa9b6043348c3d9466cb15a99e69b59fca00",
+      "passkeyUploadTx": "e5e6b0a5972e54bd73745c74b3f2a0068cc3f61ed493009f59cd658f3fe9980a",
+      "factoryUploadTx": "50c238914b8ff6dec4f7afc8017410e4f8fad18c97ec76f886d983dbbe014fdb",
+      "factoryDeployTx": "f3e355ebae2c9ddc88a122d0083f19e669b4adc93e1e39eb82f567e207df527a",
+      "explorerUrl": "https://stellar.expert/explorer/public/contract/CAGLU6HPLJCRIZN2NGBSDXZUJO4PCV24G52M7BSSY7PF7LCY6DGLHBQE"
+    }
+  },
+  "gasStationAddress": "0x551bedcbc17a5b243273e142156b0656c8750e1a3e216f1329c010793c9efdd7"
+}

@@ -35,6 +35,12 @@ import {
   appendSuiPlatformFeeSplit,
   recordPlatformFeeEvent,
 } from '../fees/platform-fee.js';
+import {
+  getSuiNetwork,
+  getSuiPredictionPackageId,
+  readEnvBool,
+  SUI_EXPLORER_BASE_URL,
+} from '../utils/constants.js';
 
 const VIRTUAL_LIQUIDITY_MIST = 1_000_000_000n; // 1 SUI per outcome (matches prediction_protocol::market)
 
@@ -139,11 +145,12 @@ export class PredictionMarketService {
 
   async resolvePackageId(): Promise<string> {
     if (this.deps.resolvePackageId) return this.deps.resolvePackageId();
-    const dbPkg = await getProtocolObjectId('prediction_protocol_package_id', '');
-    const pkgId = (process.env.PREDICTION_PROTOCOL_PACKAGE_ID || dbPkg || '').trim();
+    const envPkg = getSuiPredictionPackageId();
+    const dbPkg = envPkg ? '' : await getProtocolObjectId('prediction_protocol_package_id', '');
+    const pkgId = (envPkg || dbPkg || '').trim();
     if (!pkgId) {
       throw new Error(
-        'PREDICTION_PROTOCOL_NOT_DEPLOYED: prediction_protocol Move 2024 package is not published on Sui Testnet yet. Fund the Gas Station wallet and run `pnpm --dir backend run publish:prediction-protocol`, or set PREDICTION_PROTOCOL_PACKAGE_ID in backend/.env.'
+        `PREDICTION_PROTOCOL_NOT_DEPLOYED: prediction_protocol Move 2024 package is not published on Sui ${getSuiNetwork()} yet.`
       );
     }
     return pkgId;
@@ -338,7 +345,7 @@ export class PredictionMarketService {
           status: 'created',
           market: computeMarketOddsSnapshot(saved),
           digest: execRes.digest,
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${execRes.digest}`,
         };
       },
       'create_prediction_market'
@@ -490,14 +497,24 @@ export class PredictionMarketService {
           reference: `${market.market_id}:${outcomeLabel}`,
         });
 
+        const hasBuySharesClockArg =
+          getSuiNetwork() === 'mainnet' || readEnvBool('PREDICTION_BUY_SHARES_HAS_CLOCK', false);
         const [positionObj] = tx.moveCall({
           target: `${market.package_id}::market::buy_shares`,
-          arguments: [
-            tx.object(market.market_id),
-            tx.pure.u64(BigInt(outcomeIndex)),
-            stakeCoin,
-            tx.pure.u64(minSharesOut > 0n ? minSharesOut : 1n),
-          ],
+          arguments: hasBuySharesClockArg
+            ? [
+                tx.object(market.market_id),
+                tx.pure.u64(BigInt(outcomeIndex)),
+                stakeCoin,
+                tx.pure.u64(minSharesOut > 0n ? minSharesOut : 1n),
+                tx.object('0x6'),
+              ]
+            : [
+                tx.object(market.market_id),
+                tx.pure.u64(BigInt(outcomeIndex)),
+                stakeCoin,
+                tx.pure.u64(minSharesOut > 0n ? minSharesOut : 1n),
+              ],
         });
         tx.transferObjects([positionObj], tx.pure.address(gasStationAddress));
         attachIWalletTraceLink(
@@ -591,7 +608,7 @@ export class PredictionMarketService {
           estimatedShares: Number((Number(quote.estimatedShares) / 1e9).toFixed(6)),
           position: savedPos,
           digest: execRes.digest,
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${execRes.digest}`,
           platformFee: finalizedPredictionFee,
         };
       },
@@ -676,7 +693,7 @@ export class PredictionMarketService {
           positionId: pos.position_id,
           depositedToIdentityId: vault.identityId,
           digest: execRes.digest,
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${execRes.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${execRes.digest}`,
         };
       },
       'prediction_redeem'

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { listPredictionMarketsFromDb } from '../db.js';
 import { gatherStructuredNewsSentiment } from '../market-research/news-sentiment.service.js';
 import { computeMarketOddsSnapshot } from './prediction.service.js';
+import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 
 export type PredictionChainVenue = 'polymarket' | 'sui' | 'solana';
 export type TraderGrade = 'S' | 'A' | 'B' | 'C' | 'D';
@@ -630,7 +631,7 @@ export class PredictionIntelService {
           category: snap.category || 'Crypto',
           tags: ['Sui', snap.category || 'Crypto'],
           imageUrl: null,
-          url: `https://suiscan.xyz/testnet/object/${encodeURIComponent(snap.marketId)}`,
+          url: `${SUI_EXPLORER_BASE_URL}/object/${encodeURIComponent(snap.marketId)}`,
           yesProbabilityPct: lead.impliedProbabilityPct,
           noProbabilityPct: Number((100 - lead.impliedProbabilityPct).toFixed(1)),
           yesPriceCents: Math.max(1, Math.min(99, Math.round(lead.impliedProbabilityPct))),

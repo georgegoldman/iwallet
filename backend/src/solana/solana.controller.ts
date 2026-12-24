@@ -17,6 +17,8 @@ import {
   type SolanaClusterId,
 } from '../utils/constants.js';
 import { Public } from '../auth/auth.guard.js';
+import { currentUser, getAuthPrincipalKey } from '../auth/user-context.js';
+import { bindSolanaVaultForAuthenticatedUser } from '../cross-chain/cross-chain-directory.js';
 import { CoinGeckoAnalystService } from './coingecko-analyst.service.js';
 import { SolanaAgentService } from './solana-agent.service.js';
 import { SolanaAlertBriefService } from './solana-alert-brief.service.js';
@@ -171,12 +173,34 @@ export class SolanaController {
 
   @Post('vault/bind-session')
   async bindSessionOwner(
-    @Body() body: { ownerAddress: string; userKeys?: string[] }
+    @Body() body: { ownerAddress: string; userKeys?: string[]; cluster?: string },
+    @Headers('x-solana-cluster') clusterHeader?: string
   ) {
     const cleanOwner = String(body?.ownerAddress || '').trim();
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanOwner)) {
       throw new BadRequestException('Valid base58 ownerAddress is required');
     }
+    const authedUser = currentUser();
+    if (authedUser) {
+      const principal = getAuthPrincipalKey(authedUser);
+      const ownKeys = [authedUser.gmail, authedUser.address, authedUser.agentId, principal].filter(
+        Boolean
+      );
+      bindSolanaOwnerForUser(ownKeys, cleanOwner);
+      const binding = await bindSolanaVaultForAuthenticatedUser({
+        ownerAddress: cleanOwner,
+        cluster: body?.cluster || clusterHeader,
+        user: authedUser,
+      }).catch(() => null);
+      return {
+        ok: true,
+        ownerAddress: cleanOwner,
+        vaultAddress: binding?.vault_address || null,
+        vaultPda: binding?.vault_pda || null,
+        cluster: binding?.network || null,
+      };
+    }
+    // Unauthenticated callers can never write to durable D1 cross_chain_vault_bindings.
     bindSolanaOwnerForUser(Array.isArray(body?.userKeys) ? body.userKeys : [], cleanOwner);
     return { ok: true, ownerAddress: cleanOwner };
   }

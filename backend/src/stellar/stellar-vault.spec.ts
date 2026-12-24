@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import {
+  Account,
+  Address,
+  Contract,
+  Keypair,
+  SorobanDataBuilder,
+  StrKey,
+  TransactionBuilder,
+  nativeToScVal,
+} from '@stellar/stellar-sdk';
 import {
   computeStellarIntentHash,
   deriveStellarVaultContractId,
   i128ToLe16,
+  validateFeeBumpInnerTransaction,
 } from './stellar-vault.service.js';
+import {
+  deriveStellarPasskeyAccountId,
+  encodePasskeyAccountSignatureScVal,
+} from './stellar-passkey.service.js';
 import { StellarAlertBriefService } from './stellar-alert-brief.service.js';
 import {
   classifyTurnDomains,
@@ -90,6 +104,162 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
     assert.notDeepEqual(h1, h2);
     assert.notDeepEqual(h1, h3);
     assert.notDeepEqual(h1, h4);
+
+    // V2 deadline-bound intent hash must isolate validUntil and differ from V1
+    const hv2a = computeStellarIntentHash({
+      vaultContractId: sampleVaultId,
+      tokenContractId: sampleTokenId,
+      nonce,
+      amountBaseUnits: 15_000_000n,
+      recipientAddress: sampleOwner,
+      validUntil: 1_800_000_500n,
+      domainTag: 'IWALLET_STELLAR_V2',
+    });
+    const hv2b = computeStellarIntentHash({
+      vaultContractId: sampleVaultId,
+      tokenContractId: sampleTokenId,
+      nonce,
+      amountBaseUnits: 15_000_000n,
+      recipientAddress: sampleOwner,
+      validUntil: 1_800_000_501n,
+      domainTag: 'IWALLET_STELLAR_V2',
+    });
+    assert.ok(hv2a[0]! <= 0x1f);
+    assert.notDeepEqual(hv2a, h1);
+    assert.notDeepEqual(hv2a, hv2b);
+  });
+
+  it('blocks inflated fee-bump fees, non-refundable resourceFee drains, spoofed create_vault owners, and unauthorized targets', () => {
+    const netPass = 'Public Global Stellar Network ; September 2015';
+    const ownerAcc = new Account(sampleOwner, '1');
+    const factory = new Contract(sampleFactoryId);
+    const idBuf = Buffer.alloc(32, 0x11);
+    const expectedVault = deriveStellarVaultContractId(sampleFactoryId, sampleOwner, netPass);
+
+    const buildTx = (fee: string, op: any, resourceFee?: number) => {
+      const builder = new TransactionBuilder(ownerAcc, {
+        fee,
+        networkPassphrase: netPass,
+      })
+        .addOperation(op)
+        .setTimeout(60);
+      if (resourceFee !== undefined) {
+        const sdata = new SorobanDataBuilder()
+          .setResourceFee(resourceFee)
+          .setResources(1000, 100, 100)
+          .build();
+        builder.setSorobanData(sdata);
+      }
+      return builder.build();
+    };
+
+    const validCreate = buildTx(
+      '1000000',
+      factory.call(
+        'create_vault',
+        Address.fromString(sampleOwner).toScVal(),
+        nativeToScVal(idBuf, { type: 'bytes' }),
+        nativeToScVal(50_000_000n, { type: 'i128' }),
+        nativeToScVal(200_000_000n, { type: 'i128' })
+      ),
+      500_000
+    );
+
+    const ok = validateFeeBumpInnerTransaction({
+      parsed: validCreate,
+      factoryContractId: sampleFactoryId,
+      networkPassphrase: netPass,
+      maxFeeBumpStroops: 5_000_000,
+      maxResourceFeeStroops: 4_500_000,
+    });
+    assert.equal(ok.isCreateVault, true);
+    assert.equal(ok.expectedVaultId, expectedVault);
+    assert.ok(ok.feeBumpMaxFeeStroops <= 5_000_000);
+
+    // 1. Inflated parsed.fee rejected
+    const inflatedFee = buildTx(
+      '500000000',
+      factory.call(
+        'create_vault',
+        Address.fromString(sampleOwner).toScVal(),
+        nativeToScVal(idBuf, { type: 'bytes' }),
+        nativeToScVal(50_000_000n, { type: 'i128' }),
+        nativeToScVal(200_000_000n, { type: 'i128' })
+      )
+    );
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: inflatedFee,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /FEE_BUMP_CAP_EXCEEDED/
+    );
+
+    // 2. Inflated non-refundable Soroban resourceFee rejected even when total fee <= maxFeeBumpStroops
+    const inflatedResourceFee = buildTx(
+      '100000',
+      factory.call(
+        'create_vault',
+        Address.fromString(sampleOwner).toScVal(),
+        nativeToScVal(idBuf, { type: 'bytes' }),
+        nativeToScVal(50_000_000n, { type: 'i128' }),
+        nativeToScVal(200_000_000n, { type: 'i128' })
+      ),
+      4_800_000
+    );
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: inflatedResourceFee,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /RESOURCE_FEE_CAP_EXCEEDED/
+    );
+
+    // 3. Spoofed create_vault owner arg != tx source rejected
+    const spoofedOwner = buildTx(
+      '500000',
+      factory.call(
+        'create_vault',
+        Address.fromString(sampleOtherOwner).toScVal(),
+        nativeToScVal(idBuf, { type: 'bytes' }),
+        nativeToScVal(50_000_000n, { type: 'i128' }),
+        nativeToScVal(200_000_000n, { type: 'i128' })
+      )
+    );
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: spoofedOwner,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /CREATE_VAULT_OWNER_MISMATCH/
+    );
+
+    // 4. Unauthorized contract invocation rejected
+    const rogueContract = new Contract(sampleTokenId);
+    const rogueTx = buildTx('500000', rogueContract.call('transfer'));
+    assert.throws(
+      () =>
+        validateFeeBumpInnerTransaction({
+          parsed: rogueTx,
+          factoryContractId: sampleFactoryId,
+          networkPassphrase: netPass,
+          maxFeeBumpStroops: 5_000_000,
+          maxResourceFeeStroops: 4_500_000,
+        }),
+      /rejected unauthorized target/
+    );
   });
 
   it('routes Stellar chat & voice intents cleanly into stellar_rail without Sui or Solana collision', () => {
@@ -173,5 +343,63 @@ describe('Stellar BN254 Groth16 ZK Vault Utilities', () => {
     assert.equal(paused.spikeMonitorEnabled, false);
     assert.equal(paused.treasuryWatcherEnabled, false);
     assert.equal(paused.spikeAlertThresholdPct, 12);
+  });
+
+  it('derives deterministic Soroban C... Passkey Smart-Account IDs and encodes canonical CAP-0051 WebAuthn & Recovery ScVals', () => {
+    const netPass = 'Public Global Stellar Network ; September 2015';
+    const saltA = Buffer.alloc(32, 0xaa);
+    const saltB = Buffer.alloc(32, 0xbb);
+    const pkIdA1 = deriveStellarPasskeyAccountId(sampleOwner, saltA, netPass);
+    const pkIdA2 = deriveStellarPasskeyAccountId(sampleOwner, saltA, netPass);
+    const pkIdB = deriveStellarPasskeyAccountId(sampleOwner, saltB, netPass);
+    assert.ok(pkIdA1.startsWith('C') && pkIdA1.length === 56);
+    assert.equal(pkIdA1, pkIdA2);
+    assert.notEqual(pkIdA1, pkIdB);
+
+    // WebAuthn ScVal must have sorted fields: authenticator_data, client_data_json, credential_id, signature
+    const webauthnScVal = encodePasskeyAccountSignatureScVal({
+      kind: 'webauthn',
+      credentialIdHex: 'deadbeef',
+      authenticatorDataHex: '11'.repeat(37),
+      clientDataJsonHex: Buffer.from('{"type":"webauthn.get","challenge":"abc"}').toString('hex'),
+      signature64Hex: '22'.repeat(64),
+    });
+    const vec = (webauthnScVal as any).vec as any[];
+    assert.ok(Array.isArray(vec) && vec.length === 2);
+    assert.equal(vec[0]!.sym.toString(), 'WebAuthn');
+    const mapKeys = (vec[1]!.map as any[]).map((e) => e.key.sym.toString());
+    assert.deepEqual(mapKeys, [
+      'authenticator_data',
+      'client_data_json',
+      'credential_id',
+      'signature',
+    ]);
+    assert.ok(webauthnScVal.toXDR('base64').length > 20);
+
+    // RecoveryEd25519 ScVal must have sorted fields: public_key, signature
+    const recScVal = encodePasskeyAccountSignatureScVal({
+      kind: 'recovery_ed25519',
+      publicKeyHex: '33'.repeat(32),
+      signature64Hex: '44'.repeat(64),
+    });
+    const recVec = (recScVal as any).vec as any[];
+    assert.ok(Array.isArray(recVec) && recVec.length === 2);
+    assert.equal(recVec[0]!.sym.toString(), 'RecoveryEd25519');
+    assert.deepEqual(
+      (recVec[1]!.map as any[]).map((e) => e.key.sym.toString()),
+      ['public_key', 'signature']
+    );
+    assert.ok(recScVal.toXDR('base64').length > 20);
+
+    // Rejects malformed 63-byte signature
+    assert.throws(() =>
+      encodePasskeyAccountSignatureScVal({
+        kind: 'webauthn',
+        credentialIdHex: 'deadbeef',
+        authenticatorDataHex: '11'.repeat(37),
+        clientDataJsonHex: '7b7d',
+        signature64Hex: '22'.repeat(63),
+      })
+    );
   });
 });

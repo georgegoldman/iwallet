@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useStudioTheme } from '../providers';
 import IWalletLogo from './IWalletLogo';
 import SolanaLogo from './SolanaLogo';
+import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
 export type OnboardingStep = 'terms' | 'deposit';
@@ -17,8 +18,12 @@ export interface OnboardingFlowModalProps {
   balanceLabel?: string;
   suiDepositAddress?: string | null;
   suiNetworkLabel?: string;
+  stellarDepositAddress?: string | null;
+  stellarNetworkLabel?: string;
+  stellarComingSoon?: boolean;
   solanaDepositAddress?: string | null;
   solanaClusterLabel?: string;
+  solanaComingSoon?: boolean;
   initialMarketEmailsOptIn?: boolean;
   initialCashWaitlist?: boolean;
   isMobile?: boolean;
@@ -104,9 +109,13 @@ export default function OnboardingFlowModal({
   userDisplayName,
   balanceLabel = '$0.00',
   suiDepositAddress,
-  suiNetworkLabel = 'Sui Testnet',
+  suiNetworkLabel = 'Sui Mainnet',
+  stellarDepositAddress,
+  stellarNetworkLabel = 'Stellar Mainnet',
+  stellarComingSoon = false,
   solanaDepositAddress,
   solanaClusterLabel = 'Solana Devnet',
+  solanaComingSoon = false,
   initialMarketEmailsOptIn = true,
   initialCashWaitlist = false,
   isMobile = false,
@@ -124,7 +133,7 @@ export default function OnboardingFlowModal({
 
   const [depositTab, setDepositTab] = useState<'crypto' | 'cash'>('crypto');
   const [cryptoSubView, setCryptoSubView] = useState<'menu' | 'transfer'>('menu');
-  const [depositChain, setDepositChain] = useState<'solana' | 'sui'>('solana');
+  const [depositChain, setDepositChain] = useState<'sui' | 'stellar' | 'solana'>('sui');
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [cashWaitlistJoined, setCashWaitlistJoined] = useState(initialCashWaitlist);
 
@@ -133,7 +142,7 @@ export default function OnboardingFlowModal({
     setStep(initialStep);
     setDepositTab('crypto');
     setCryptoSubView('menu');
-    setDepositChain('solana');
+    setDepositChain('sui');
     setCopiedAddr(false);
   }, [open, initialStep]);
 
@@ -168,9 +177,21 @@ export default function OnboardingFlowModal({
   const brandAccentSoft = isDark ? 'rgba(251, 52, 1, 0.14)' : '#ffefe9';
   const brandAccentBorder = isDark ? 'rgba(251, 52, 1, 0.45)' : 'rgba(251, 52, 1, 0.42)';
 
+  const activeDepositComingSoon =
+    (depositChain === 'stellar' && stellarComingSoon) ||
+    (depositChain === 'solana' && solanaComingSoon);
   const activeDepositAddr =
-    depositChain === 'sui' ? suiDepositAddress || '' : solanaDepositAddress || '';
-  const activeNetworkName = depositChain === 'sui' ? suiNetworkLabel : solanaClusterLabel;
+    depositChain === 'sui'
+      ? suiDepositAddress || ''
+      : depositChain === 'stellar'
+        ? stellarDepositAddress || ''
+        : solanaDepositAddress || '';
+  const activeNetworkName =
+    depositChain === 'sui'
+      ? suiNetworkLabel
+      : depositChain === 'stellar'
+        ? stellarNetworkLabel
+        : solanaClusterLabel;
 
   const handleContinueFromTerms = async () => {
     if (!termsChecked || savingTerms) return;
@@ -802,9 +823,12 @@ export default function OnboardingFlowModal({
                   gap: 12,
                 }}
               >
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  {(['solana', 'sui'] as const).map((ch) => {
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                  {(['sui', 'stellar', 'solana'] as const).map((ch) => {
                     const active = depositChain === ch;
+                    const isSoon =
+                      (ch === 'stellar' && stellarComingSoon) ||
+                      (ch === 'solana' && solanaComingSoon);
                     return (
                       <button
                         key={ch}
@@ -817,29 +841,61 @@ export default function OnboardingFlowModal({
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          gap: 6,
-                          padding: '8px 10px',
+                          gap: 5,
+                          padding: '8px 8px',
                           borderRadius: 10,
                           border: `1px solid ${active ? textPrimary : rowBorder}`,
                           background: active ? subtleBg : 'transparent',
                           color: textPrimary,
-                          fontSize: 12.5,
+                          fontSize: 11.5,
                           fontWeight: active ? 680 : 500,
+                          opacity: isSoon ? 0.8 : 1,
                           cursor: 'pointer',
                         }}
                       >
                         {ch === 'sui' ? (
                           <SuiLogo size={13} variant="brand" />
+                        ) : ch === 'stellar' ? (
+                          <StellarLogo size={13} variant="brand" />
                         ) : (
-                          <SolanaLogo width={13} variant="gradient" />
+                          <SolanaLogo width={12} variant="gradient" />
                         )}
-                        <span>{ch === 'sui' ? suiNetworkLabel : solanaClusterLabel}</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {ch === 'sui'
+                            ? suiNetworkLabel.replace(/^Sui\s+/i, 'Sui ')
+                            : ch === 'stellar'
+                              ? isSoon
+                                ? 'Stellar · Soon'
+                                : stellarNetworkLabel
+                              : isSoon
+                                ? 'Solana · Soon'
+                                : solanaClusterLabel}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
 
-                {activeDepositAddr ? (
+                {activeDepositComingSoon ? (
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      color: textSecondary,
+                      textAlign: 'center',
+                      padding: '18px 12px',
+                      borderRadius: 12,
+                      background: subtleBg,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <strong style={{ color: textPrimary, display: 'block', marginBottom: 4 }}>
+                      {depositChain === 'solana' ? 'Solana' : 'Stellar'} Mainnet — Coming Soon
+                    </strong>
+                    Mainnet deposits for {depositChain === 'solana' ? 'Solana' : 'Stellar'} will unlock
+                    automatically once Mainnet goes live. Switch to testing mode in Settings → Network to
+                    deposit on {depositChain === 'solana' ? solanaClusterLabel : stellarNetworkLabel}.
+                  </div>
+                ) : activeDepositAddr ? (
                   <>
                     <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0' }}>
                       <div
@@ -905,8 +961,13 @@ export default function OnboardingFlowModal({
                       </button>
                     </div>
                     <div style={{ fontSize: 11.5, color: textSecondary, textAlign: 'center' }}>
-                      Send {depositChain === 'sui' ? 'SUI or USDC' : 'SOL or SPL USDC'} on{' '}
-                      <strong>{activeNetworkName}</strong>. Funds credit directly to your non-custodial vault.
+                      Send{' '}
+                      {depositChain === 'sui'
+                        ? 'SUI or USDC'
+                        : depositChain === 'stellar'
+                          ? 'XLM or USDC (SAC — no trustline needed)'
+                          : 'SOL or SPL USDC'}{' '}
+                      on <strong>{activeNetworkName}</strong>. Funds credit directly to your non-custodial vault.
                     </div>
                   </>
                 ) : (

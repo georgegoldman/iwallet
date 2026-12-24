@@ -16,6 +16,7 @@ import {
   truncateHexAddressesInText,
 } from './agent/receipts.js';
 import { mergePreferencesJson, verifyUserSuinsOnChain } from './user_data.js';
+import { SUI_EXPLORER_BASE_URL } from './utils/constants.js';
 import { containsSensitiveSecretMaterial } from './memory/memory.scope.js';
 import { AgentService, extractConfirmationIntent } from './agent/agent.service.js';
 import {
@@ -890,7 +891,7 @@ describe('DeepBook ZK Intent Receipt Generation', () => {
       assert.equal(receipt!.status, 'CONFIRMED');
       assert.equal(
         receipt!.transactions[0]?.suiscanUrl,
-        'https://suiscan.xyz/testnet/tx/5SwapDigestMock1111111111111111111111111111'
+        `${SUI_EXPLORER_BASE_URL}/tx/5SwapDigestMock1111111111111111111111111111`
       );
     }
   });
@@ -912,7 +913,7 @@ describe('DeepBook ZK Intent Receipt Generation', () => {
     assert.equal(receipt!.type, 'LIMIT_ORDER');
     assert.equal(
       receipt!.transactions[0]?.suiscanUrl,
-      'https://suiscan.xyz/testnet/tx/LimitOrderDigestMock22222222222222222222222'
+      `${SUI_EXPLORER_BASE_URL}/tx/LimitOrderDigestMock22222222222222222222222`
     );
   });
 });

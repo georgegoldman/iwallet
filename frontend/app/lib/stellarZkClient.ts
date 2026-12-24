@@ -15,8 +15,14 @@ import {
   NEXT_PUBLIC_STELLAR_INTENT_DOMAIN_TAG,
 } from '../utils/constants';
 
-const LOCAL_STELLAR_KEY_PREFIX = 'iwallet:stellar:zk_witness:v1:';
-const LOCAL_STELLAR_OWNER_PREFIX = 'iwallet:stellar:device_owner:v1:';
+const LEGACY_LOCAL_STELLAR_KEY_PREFIX = 'iwallet:stellar:zk_witness:v1:';
+const LEGACY_LOCAL_STELLAR_OWNER_PREFIX = 'iwallet:stellar:device_owner:v1:';
+
+const STELLAR_IDB_NAME = 'iwallet-stellar-vault';
+const STELLAR_IDB_VERSION = 1;
+const STORE_KEYS = 'keys';
+const STORE_SECRETS = 'secrets';
+const DEVICE_KEY_ID = 'stellar-device-master-key';
 
 export interface LocalStellarZkIdentity {
   ownerAddress: string;
@@ -32,12 +38,33 @@ export interface DeviceStellarOwner {
   keypair: Keypair;
 }
 
+export interface EncryptedStellarBackupFile {
+  format: 'iwallet-stellar-backup-v1';
+  ownerAddress: string;
+  identityHashHex: string | null;
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltHex: string;
+  ivHex: string;
+  ciphertextHex: string;
+  exportedAt: string;
+}
+
+const deviceOwnerCache = new Map<string, DeviceStellarOwner>();
+const zkIdentityCache = new Map<string, LocalStellarZkIdentity>();
+
 let poseidonPromise: Promise<any> | null = null;
 async function loadPoseidon() {
   if (!poseidonPromise) {
     poseidonPromise = import('circomlibjs').then((m) => m.buildPoseidon());
   }
   return poseidonPromise;
+}
+
+function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(u8.byteLength);
+  copy.set(u8);
+  return copy.buffer;
 }
 
 function fieldDecToBe32(decStr: string): Uint8Array {
@@ -67,22 +94,170 @@ function i128ToLe16(amount: bigint): Uint8Array {
   return out;
 }
 
+function u64ToLe8(value: bigint): Uint8Array {
+  if (value < 0n || value > 0xffffffffffffffffn) {
+    throw new Error('Stellar u64 deadline out of range');
+  }
+  const out = new Uint8Array(8);
+  const view = new DataView(out.buffer);
+  view.setBigUint64(0, value, true);
+  return out;
+}
+
+// ============================================================================
+// NON-EXTRACTABLE WEBCRYPTO AES-256-GCM INDEXEDDB VAULT FOR STELLAR KEYS
+// ============================================================================
+
+function openStellarVaultDb(): Promise<IDBDatabase> {
+  if (typeof window === 'undefined' || !window.indexedDB || !window.crypto?.subtle) {
+    return Promise.reject(
+      new Error('Browser IndexedDB + WebCrypto SubtleCrypto are required for Stellar key custody.')
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(STELLAR_IDB_NAME, STELLAR_IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_KEYS)) db.createObjectStore(STORE_KEYS);
+      if (!db.objectStoreNames.contains(STORE_SECRETS)) db.createObjectStore(STORE_SECRETS);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open Stellar encrypted vault DB'));
+  });
+}
+
+function idbGet<T = unknown>(db: IDBDatabase, store: string, key: string): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbPut(db: IDBDatabase, store: string, key: string, value: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function getOrCreateStellarDeviceKey(db: IDBDatabase): Promise<CryptoKey> {
+  const existing = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+  if (existing) return existing;
+  const key = await window.crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false, // non-extractable origin-bound WebCrypto key
+    ['encrypt', 'decrypt']
+  );
+  await idbPut(db, STORE_KEYS, DEVICE_KEY_ID, key);
+  return key;
+}
+
+interface EncryptedEnvelope {
+  ivHex: string;
+  ciphertextHex: string;
+  updatedAt: string;
+}
+
+async function saveEncryptedSecret<T>(slotKey: string, value: T): Promise<void> {
+  const db = await openStellarVaultDb();
+  try {
+    const key = await getOrCreateStellarDeviceKey(db);
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(JSON.stringify(value));
+    const cipherBuf = await window.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      key,
+      toArrayBuffer(encoded)
+    );
+    const envelope: EncryptedEnvelope = {
+      ivHex: bytesToHex(iv),
+      ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
+      updatedAt: new Date().toISOString(),
+    };
+    await idbPut(db, STORE_SECRETS, slotKey, envelope);
+  } finally {
+    db.close();
+  }
+}
+
+async function loadEncryptedSecret<T>(slotKey: string): Promise<T | null> {
+  if (typeof window === 'undefined') return null;
+  const db = await openStellarVaultDb().catch(() => null);
+  if (!db) return null;
+  try {
+    const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+    if (!key) return null;
+    const env = await idbGet<EncryptedEnvelope>(db, STORE_SECRETS, slotKey);
+    if (!env?.ciphertextHex || !env?.ivHex) return null;
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(env.ivHex)) },
+      key,
+      toArrayBuffer(hexToBytes(env.ciphertextHex))
+    );
+    return JSON.parse(new TextDecoder().decode(plainBuf)) as T;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Wallet-less, zero-friction on-device Stellar owner Ed25519 keypair scoped to the signed-in iWallet user.
- * The secret seed (`S...`) stays strictly in the user's browser (never sent to the backend) and pairs with
- * WebAuthn Passkey verification + Soroban Fee-Bump sponsorship so users pay 0 gas with zero wallet popups.
+ * The secret seed (`S...`) is encrypted with a non-extractable WebCrypto AES-256-GCM key inside IndexedDB
+ * (auto-migrating and erasing any legacy plaintext `localStorage` copy) and NEVER leaves the device.
  */
-export function getOrCreateDeviceStellarOwner(userKey: string): DeviceStellarOwner {
+export async function getOrCreateDeviceStellarOwnerAsync(
+  userKey: string
+): Promise<DeviceStellarOwner> {
   const cleanKey = (userKey || 'default').trim().toLowerCase();
-  const storageKey = `${LOCAL_STELLAR_OWNER_PREFIX}${cleanKey}`;
-  if (typeof window !== 'undefined') {
-    const existing = window.localStorage.getItem(storageKey);
-    if (existing) {
+  const cached = deviceOwnerCache.get(cleanKey);
+  if (cached) return cached;
+
+  const idbSlot = `owner:${cleanKey}`;
+  const legacyKey = `${LEGACY_LOCAL_STELLAR_OWNER_PREFIX}${cleanKey}`;
+
+  // 1. Load from encrypted WebCrypto IndexedDB vault
+  const fromIdb = await loadEncryptedSecret<{ ownerAddress?: string; secretKey?: string }>(
+    idbSlot
+  );
+  if (fromIdb?.secretKey && /^S[A-Z2-7]{55}$/.test(fromIdb.secretKey)) {
+    const kp = Keypair.fromSecret(fromIdb.secretKey);
+    const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
+    deviceOwnerCache.set(cleanKey, owner);
+    // Clean up any stale legacy plaintext copy if still present
+    if (typeof window !== 'undefined') {
       try {
-        const parsed = JSON.parse(existing) as { secretKey?: string };
+        window.localStorage.removeItem(legacyKey);
+      } catch {
+        // ignore
+      }
+    }
+    return owner;
+  }
+
+  // 2. Seamless one-time migration from legacy plaintext localStorage -> encrypted IndexedDB
+  if (typeof window !== 'undefined') {
+    const existingRaw = window.localStorage.getItem(legacyKey);
+    if (existingRaw) {
+      try {
+        const parsed = JSON.parse(existingRaw) as { secretKey?: string; createdAt?: string };
         if (parsed?.secretKey && /^S[A-Z2-7]{55}$/.test(parsed.secretKey)) {
           const kp = Keypair.fromSecret(parsed.secretKey);
-          return { ownerAddress: kp.publicKey(), keypair: kp };
+          const payload = {
+            ownerAddress: kp.publicKey(),
+            secretKey: kp.secret(),
+            createdAt: parsed.createdAt || new Date().toISOString(),
+          };
+          await saveEncryptedSecret(idbSlot, payload).catch(() => {});
+          window.localStorage.removeItem(legacyKey);
+          const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
+          deviceOwnerCache.set(cleanKey, owner);
+          return owner;
         }
       } catch {
         // regenerate cleanly below
@@ -90,18 +265,36 @@ export function getOrCreateDeviceStellarOwner(userKey: string): DeviceStellarOwn
     }
   }
 
+  // 3. Generate fresh Ed25519 keypair and encrypt into IndexedDB (never write plaintext to localStorage)
   const kp = Keypair.random();
-  if (typeof window !== 'undefined') {
-    window.localStorage.setItem(
-      storageKey,
-      JSON.stringify({
-        ownerAddress: kp.publicKey(),
-        secretKey: kp.secret(),
-        createdAt: new Date().toISOString(),
-      })
-    );
-  }
-  return { ownerAddress: kp.publicKey(), keypair: kp };
+  await saveEncryptedSecret(idbSlot, {
+    ownerAddress: kp.publicKey(),
+    secretKey: kp.secret(),
+    createdAt: new Date().toISOString(),
+  }).catch(() => {});
+
+  const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
+  deviceOwnerCache.set(cleanKey, owner);
+  return owner;
+}
+
+/**
+ * Synchronous accessor returning an already-loaded in-memory Stellar owner keypair if initialized.
+ * Prefer `getOrCreateDeviceStellarOwnerAsync` for encrypted IndexedDB hydration.
+ */
+export function getOrCreateDeviceStellarOwner(userKey: string): DeviceStellarOwner {
+  const cleanKey = (userKey || 'default').trim().toLowerCase();
+  const cached = deviceOwnerCache.get(cleanKey);
+  if (cached) return cached;
+  const kp = Keypair.random();
+  const owner: DeviceStellarOwner = { ownerAddress: kp.publicKey(), keypair: kp };
+  deviceOwnerCache.set(cleanKey, owner);
+  void saveEncryptedSecret(`owner:${cleanKey}`, {
+    ownerAddress: kp.publicKey(),
+    secretKey: kp.secret(),
+    createdAt: new Date().toISOString(),
+  }).catch(() => {});
+  return owner;
 }
 
 /**
@@ -143,18 +336,42 @@ export async function verifyStellarActionWithPasskey(params: {
  * Generates or loads a device-local domain-separated Stellar ZK witness:
  *   w_stellar = Poseidon(master_secret, NEXT_PUBLIC_STELLAR_CHAIN_DOMAIN)  // domain = 3
  *   identity_hash = Poseidon(w_stellar)
+ * Encrypted at rest inside WebCrypto IndexedDB (migrating & erasing any legacy localStorage copy).
  * Never sent to the backend — only `identityHashHex` is committed on-chain.
  */
 export async function getOrCreateLocalStellarZkIdentity(
   ownerAddress: string
 ): Promise<LocalStellarZkIdentity> {
-  const storageKey = `${LOCAL_STELLAR_KEY_PREFIX}${ownerAddress}`;
+  const cached = zkIdentityCache.get(ownerAddress);
+  if (cached) return cached;
+
+  const idbSlot = `zk:${ownerAddress}`;
+  const legacyKey = `${LEGACY_LOCAL_STELLAR_KEY_PREFIX}${ownerAddress}`;
+
+  // 1. Load from encrypted WebCrypto IndexedDB vault
+  const fromIdb = await loadEncryptedSecret<LocalStellarZkIdentity>(idbSlot);
+  if (fromIdb?.wStellar && fromIdb?.identityHashHex) {
+    zkIdentityCache.set(ownerAddress, fromIdb);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(legacyKey);
+      } catch {
+        // ignore
+      }
+    }
+    return fromIdb;
+  }
+
+  // 2. Transparent one-time migration from legacy plaintext localStorage -> encrypted IndexedDB
   if (typeof window !== 'undefined') {
-    const existingRaw = window.localStorage.getItem(storageKey);
+    const existingRaw = window.localStorage.getItem(legacyKey);
     if (existingRaw) {
       try {
         const parsed = JSON.parse(existingRaw) as LocalStellarZkIdentity;
         if (parsed?.wStellar && parsed?.identityHashHex) {
+          await saveEncryptedSecret(idbSlot, parsed).catch(() => {});
+          window.localStorage.removeItem(legacyKey);
+          zkIdentityCache.set(ownerAddress, parsed);
           return parsed;
         }
       } catch {
@@ -163,6 +380,7 @@ export async function getOrCreateLocalStellarZkIdentity(
     }
   }
 
+  // 3. Fresh CSPRNG Poseidon witness encrypted into IndexedDB
   const poseidon = await loadPoseidon();
   const randomBytes = new Uint8Array(31);
   crypto.getRandomValues(randomBytes);
@@ -182,16 +400,128 @@ export async function getOrCreateLocalStellarZkIdentity(
     createdAt: new Date().toISOString(),
   };
 
-  if (typeof window !== 'undefined') {
-    window.localStorage.setItem(storageKey, JSON.stringify(record));
-  }
+  await saveEncryptedSecret(idbSlot, record).catch(() => {});
+  zkIdentityCache.set(ownerAddress, record);
   return record;
+}
+
+async function deriveStellarBackupKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<CryptoKey> {
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(new TextEncoder().encode(passphrase)),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return window.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: toArrayBuffer(salt), iterations, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/** Exports a passphrase-encrypted PBKDF2-SHA256 + AES-256-GCM backup of the device's Stellar owner & ZK keys. */
+export async function exportEncryptedStellarBackup(params: {
+  userKey: string;
+  passphrase: string;
+}): Promise<EncryptedStellarBackupFile> {
+  if (!params.passphrase || params.passphrase.length < 8) {
+    throw new Error('Choose a recovery passphrase of at least 8 characters.');
+  }
+  const owner = await getOrCreateDeviceStellarOwnerAsync(params.userKey);
+  const zk = await loadEncryptedSecret<LocalStellarZkIdentity>(`zk:${owner.ownerAddress}`);
+  const iterations = 310_000;
+  const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const aesKey = await deriveStellarBackupKey(params.passphrase, salt, iterations);
+  const payload = {
+    ownerAddress: owner.ownerAddress,
+    secretKey: owner.keypair.secret(),
+    zkIdentity: zk || null,
+  };
+  const cipherBuf = await window.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    aesKey,
+    toArrayBuffer(new TextEncoder().encode(JSON.stringify(payload)))
+  );
+  return {
+    format: 'iwallet-stellar-backup-v1',
+    ownerAddress: owner.ownerAddress,
+    identityHashHex: zk?.identityHashHex || null,
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    saltHex: bytesToHex(salt),
+    ivHex: bytesToHex(iv),
+    ciphertextHex: bytesToHex(new Uint8Array(cipherBuf)),
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+/** Restores a passphrase-encrypted Stellar backup directly into the device's encrypted WebCrypto IndexedDB vault. */
+export async function importEncryptedStellarBackup(params: {
+  backup: EncryptedStellarBackupFile;
+  passphrase: string;
+  userKey: string;
+}): Promise<{ ownerAddress: string; identityHashHex: string | null }> {
+  const b = params.backup;
+  if (!b || b.format !== 'iwallet-stellar-backup-v1' || !b.saltHex || !b.ivHex || !b.ciphertextHex) {
+    throw new Error('Invalid Stellar recovery backup file format.');
+  }
+  const aesKey = await deriveStellarBackupKey(
+    params.passphrase,
+    hexToBytes(b.saltHex),
+    Number(b.iterations || 310_000)
+  );
+  let plainBuf: ArrayBuffer;
+  try {
+    plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(hexToBytes(b.ivHex)) },
+      aesKey,
+      toArrayBuffer(hexToBytes(b.ciphertextHex))
+    );
+  } catch {
+    throw new Error('Incorrect Stellar recovery passphrase or corrupted backup.');
+  }
+  const decoded = JSON.parse(new TextDecoder().decode(plainBuf)) as {
+    ownerAddress?: string;
+    secretKey?: string;
+    zkIdentity?: LocalStellarZkIdentity | null;
+  };
+  if (!decoded?.secretKey || !/^S[A-Z2-7]{55}$/.test(decoded.secretKey)) {
+    throw new Error('Decrypted Stellar backup is missing a valid secret key.');
+  }
+  const kp = Keypair.fromSecret(decoded.secretKey);
+  const cleanKey = (params.userKey || 'default').trim().toLowerCase();
+  await saveEncryptedSecret(`owner:${cleanKey}`, {
+    ownerAddress: kp.publicKey(),
+    secretKey: kp.secret(),
+    createdAt: new Date().toISOString(),
+  });
+  deviceOwnerCache.set(cleanKey, { ownerAddress: kp.publicKey(), keypair: kp });
+
+  if (decoded.zkIdentity?.wStellar && decoded.zkIdentity?.identityHashHex) {
+    await saveEncryptedSecret(`zk:${kp.publicKey()}`, decoded.zkIdentity);
+    zkIdentityCache.set(kp.publicKey(), decoded.zkIdentity);
+  }
+  return {
+    ownerAddress: kp.publicKey(),
+    identityHashHex: decoded.zkIdentity?.identityHashHex || null,
+  };
 }
 
 /**
  * Exact client-side mirror of `stellar-protocol/contracts/vault/src/lib.rs::compute_stellar_intent_hash`:
- *   keccak256(INTENT_DOMAIN_TAG || vault.to_xdr() || token.to_xdr() || nonce_32 || amount_i128_le || recipient.to_xdr())
- *   masked with `digest[0] &= 0x1F` so it fits strictly below BN254_R.
+ * - V2 (when `validUntil` is provided):
+ *     keccak256("IWALLET_STELLAR_V2" || vault.to_xdr() || token.to_xdr() || nonce_32 || amount_i128_le || recipient.to_xdr() || valid_until_u64_le)
+ * - V1 (legacy Testnet when `validUntil` is omitted):
+ *     keccak256("IWALLET_STELLAR_V1" || vault.to_xdr() || token.to_xdr() || nonce_32 || amount_i128_le || recipient.to_xdr())
+ * Masked with `digest[0] &= 0x1F` so it fits strictly below BN254_R.
  */
 export function computeStellarIntentHashClient(params: {
   vaultContractId: string;
@@ -199,12 +529,13 @@ export function computeStellarIntentHashClient(params: {
   nonce: Uint8Array;
   amountBaseUnits: bigint;
   recipientAddress: string;
+  validUntil?: bigint | number | null;
   domainTag?: string;
 }): Uint8Array {
-  const tagStr = params.domainTag || NEXT_PUBLIC_STELLAR_INTENT_DOMAIN_TAG;
-  if (!tagStr) {
-    throw new Error('NEXT_PUBLIC_STELLAR_INTENT_DOMAIN_TAG is not configured in frontend/.env.local');
-  }
+  const hasDeadline = params.validUntil !== undefined && params.validUntil !== null;
+  const tagStr =
+    params.domainTag ||
+    (hasDeadline ? 'IWALLET_STELLAR_V2' : NEXT_PUBLIC_STELLAR_INTENT_DOMAIN_TAG || 'IWALLET_STELLAR_V1');
   const tagBytes = new TextEncoder().encode(tagStr);
   const vaultXdr = new Uint8Array(Address.fromString(params.vaultContractId).toScVal().toXDR());
   const tokenXdr = new Uint8Array(Address.fromString(params.tokenContractId).toScVal().toXDR());
@@ -212,6 +543,7 @@ export function computeStellarIntentHashClient(params: {
   const recipientXdr = new Uint8Array(
     Address.fromString(params.recipientAddress).toScVal().toXDR()
   );
+  const deadlineLe = hasDeadline ? u64ToLe8(BigInt(params.validUntil!)) : new Uint8Array(0);
 
   const preimage = new Uint8Array(
     tagBytes.length +
@@ -219,7 +551,8 @@ export function computeStellarIntentHashClient(params: {
       tokenXdr.length +
       params.nonce.length +
       amountLe.length +
-      recipientXdr.length
+      recipientXdr.length +
+      deadlineLe.length
   );
   let off = 0;
   preimage.set(tagBytes, off);
@@ -233,6 +566,10 @@ export function computeStellarIntentHashClient(params: {
   preimage.set(amountLe, off);
   off += amountLe.length;
   preimage.set(recipientXdr, off);
+  off += recipientXdr.length;
+  if (deadlineLe.length > 0) {
+    preimage.set(deadlineLe, off);
+  }
 
   const digest = new Uint8Array(keccak_256(preimage));
   digest[0] &= 0x1f;
@@ -242,6 +579,7 @@ export function computeStellarIntentHashClient(params: {
 /**
  * Generates a real BN254 Groth16 proof in the user's browser using snarkjs WASM,
  * verified natively on Soroban via Stellar Protocol 25+ `env.crypto().bn254().pairing_check()`.
+ * Automatically binds a 5-minute `validUntil` deadline on Stellar V2 vaults.
  */
 export async function proveStellarWithdrawOnDevice(params: {
   ownerAddress: string;
@@ -249,10 +587,17 @@ export async function proveStellarWithdrawOnDevice(params: {
   tokenContractId: string;
   recipientAddress: string;
   amountBaseUnits: bigint;
+  vaultVersion?: 'v1' | 'v2';
+  validUntil?: number | null;
 }) {
   const identity = await getOrCreateLocalStellarZkIdentity(params.ownerAddress);
   const nonce = new Uint8Array(32);
   crypto.getRandomValues(nonce);
+
+  const isV2 = params.vaultVersion === 'v2' || (params.validUntil !== undefined && params.validUntil !== null);
+  const validUntil = isV2
+    ? Number(params.validUntil ?? Math.floor(Date.now() / 1000) + 300)
+    : null;
 
   const intentHashBe = computeStellarIntentHashClient({
     vaultContractId: params.vaultContractId,
@@ -260,6 +605,7 @@ export async function proveStellarWithdrawOnDevice(params: {
     nonce,
     amountBaseUnits: params.amountBaseUnits,
     recipientAddress: params.recipientAddress,
+    validUntil,
   });
   const intentField = bytesToBigIntBE(intentHashBe);
 
@@ -291,6 +637,7 @@ export async function proveStellarWithdrawOnDevice(params: {
 
   return {
     nonceHex: bytesToHex(nonce),
+    validUntil,
     intentHashHex: '0x' + bytesToHex(intentHashBe),
     identityHashHex: identity.identityHashHex,
     proofAHex: bytesToHex(proofA),

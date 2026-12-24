@@ -38,7 +38,8 @@ import {
   nowIso as nowIsoLifecycle,
 } from '../supabase.js';
 import { saveUserRecordToDb as saveUserRecordForLifecycle } from '../user_data.js';
-import { clearLocalAgentSealedCredentials } from '../iwallet_zk.js';
+import { clearLocalAgentSealedCredentials, isCleanVaultAbi } from '../iwallet_zk.js';
+import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 import { appendSuiPlatformFeeSplit } from '../fees/platform-fee.js';
 import {
   clearUserRecordAgentFieldsInDb,
@@ -356,9 +357,17 @@ export async function getLiveVaultNonZeroHoldings(
   }
 
   const holdings: VaultNonZeroHolding[] = [];
+  const cleanAbi = isCleanVaultAbi();
   for (const { meta, bagKeys } of coinGroups.values()) {
-    const keyList = Array.from(bagKeys);
-    if (!keyList.includes(meta.coinType)) keyList.push(meta.coinType);
+    // On Mainnet clean vault ABI (`iwallet::vault`), Move enforces a single canonical Bag key per Coin<T>
+    // (`std::type_name::with_defining_ids<T>()`), so querying multiple key aliases would double-count the same balance.
+    const keyList = cleanAbi
+      ? [meta.coinType]
+      : (() => {
+          const list = Array.from(bagKeys);
+          if (!list.includes(meta.coinType)) list.push(meta.coinType);
+          return list;
+        })();
 
     const [incomingSrc, stagedResults] = await Promise.all([
       collectIncomingAssetSources(identityId, meta.coinType, incomingBalMap),
@@ -622,15 +631,28 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
       ? onChainPolicy.allowRecipients
       : [];
 
-    tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::set_policy_v2`,
-      arguments: [
-        tx.object(ctx.identityId),
-        tx.pure.u64(budgetCapRaw),
-        tx.pure.vector('address', allowRecipients),
-        tx.pure.u64(expirationMs),
-      ],
-    });
+    if (isCleanVaultAbi()) {
+      tx.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::vault::set_policy`,
+        arguments: [
+          tx.object(ctx.identityId),
+          tx.pure.u64(budgetCapRaw),
+          tx.pure.u64(budgetCapRaw),
+          tx.pure.vector('address', allowRecipients),
+          tx.pure.u64(expirationMs),
+        ],
+      });
+    } else {
+      tx.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::prototype::set_policy_v2`,
+        arguments: [
+          tx.object(ctx.identityId),
+          tx.pure.u64(budgetCapRaw),
+          tx.pure.vector('address', allowRecipients),
+          tx.pure.u64(expirationMs),
+        ],
+      });
+    }
   } else {
     if (!ctx.onChain.activePolicy) {
       throw new Error(
@@ -658,15 +680,28 @@ export async function prepareIWalletPolicyBudgetUpdate(params: {
       );
     }
 
-    tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::set_coin_policy_v3`,
-      typeArguments: [coinMeta.coinType],
-      arguments: [
-        tx.object(ctx.identityId),
-        tx.pure.u64(budgetCapRaw),
-        tx.pure.u64(expirationMs),
-      ],
-    });
+    if (isCleanVaultAbi()) {
+      tx.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::vault::set_coin_policy`,
+        typeArguments: [coinMeta.coinType],
+        arguments: [
+          tx.object(ctx.identityId),
+          tx.pure.u64(budgetCapRaw),
+          tx.pure.u64(budgetCapRaw),
+          tx.pure.u64(expirationMs),
+        ],
+      });
+    } else {
+      tx.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::prototype::set_coin_policy_v3`,
+        typeArguments: [coinMeta.coinType],
+        arguments: [
+          tx.object(ctx.identityId),
+          tx.pure.u64(budgetCapRaw),
+          tx.pure.u64(expirationMs),
+        ],
+      });
+    }
   }
 
   const txBytes = await buildUserSponsoredTransaction(tx, ctx.passkeyOwner, DEFAULT_GAS_BUDGET_MIST);
@@ -782,7 +817,7 @@ export async function executeIWalletPolicyBudgetUpdate(params: {
 
   return {
     digest,
-    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
     identityId: ctx.identityId,
     passkeyAddress: ctx.passkeyOwner,
     coinType,
@@ -885,7 +920,9 @@ export async function prepareIWalletTrustedRecipientUpdate(params: {
   const tx = new Transaction();
   if (action === 'add') {
     tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::add_trusted_recipient_v8`,
+      target: isCleanVaultAbi()
+        ? `${IWALLET_PACKAGE_ID}::vault::add_trusted_recipient`
+        : `${IWALLET_PACKAGE_ID}::prototype::add_trusted_recipient_v8`,
       arguments: [
         tx.object(ctx.identityId),
         tx.pure.address(recipientAddress),
@@ -894,7 +931,9 @@ export async function prepareIWalletTrustedRecipientUpdate(params: {
     });
   } else {
     tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::remove_trusted_recipient_v8`,
+      target: isCleanVaultAbi()
+        ? `${IWALLET_PACKAGE_ID}::vault::remove_trusted_recipient`
+        : `${IWALLET_PACKAGE_ID}::prototype::remove_trusted_recipient_v8`,
       arguments: [tx.object(ctx.identityId), tx.pure.address(recipientAddress)],
     });
   }
@@ -985,7 +1024,7 @@ export async function executeIWalletTrustedRecipientUpdate(params: {
   return {
     action,
     digest,
-    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
     identityId: ctx.identityId,
     passkeyAddress: ctx.passkeyOwner,
     recipientAddress,
@@ -1033,15 +1072,23 @@ export async function prepareIWalletOwnerSweep(params: { destinationAddress: str
       addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
     });
 
-    const [withdrawnCoin] = tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
-      typeArguments: [h.coinType],
-      arguments: [
-        tx.object(ctx.identityId),
-        tx.pure.u64(BigInt(h.totalRaw)),
-        tx.pure.string(h.bagKey),
-      ],
-    });
+    const [withdrawnCoin] = tx.moveCall(
+      isCleanVaultAbi()
+        ? {
+            target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+            typeArguments: [h.coinType],
+            arguments: [tx.object(ctx.identityId), tx.pure.u64(BigInt(h.totalRaw))],
+          }
+        : {
+            target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+            typeArguments: [h.coinType],
+            arguments: [
+              tx.object(ctx.identityId),
+              tx.pure.u64(BigInt(h.totalRaw)),
+              tx.pure.string(h.bagKey),
+            ],
+          }
+    );
     coinsToTransfer.push(withdrawnCoin);
   }
 
@@ -1148,7 +1195,7 @@ export async function executeIWalletOwnerSweep(params: {
 
   return {
     digest,
-    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
     destinationAddress: destination,
     movedAssets: assets,
     remainingHoldings,
@@ -1349,24 +1396,40 @@ export async function prepareIWalletOwnerDirectSend(params: {
       addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
     });
 
-    const [withdrawnCoin] = tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
-      typeArguments: [h.coinType],
-      arguments: [
-        tx.object(ctx.identityId),
-        tx.pure.u64(sliceAmt),
-        tx.pure.string(h.bagKey),
-      ],
-    });
+    const [withdrawnCoin] = tx.moveCall(
+      isCleanVaultAbi()
+        ? {
+            target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+            typeArguments: [h.coinType],
+            arguments: [tx.object(ctx.identityId), tx.pure.u64(sliceAmt)],
+          }
+        : {
+            target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+            typeArguments: [h.coinType],
+            arguments: [
+              tx.object(ctx.identityId),
+              tx.pure.u64(sliceAmt),
+              tx.pure.string(h.bagKey),
+            ],
+          }
+    );
     withdrawnCoins.push(withdrawnCoin);
 
     // Keep any leftover staged remainder visible directly on AddressOwner(identityId) on Suiscan
     if (isIWalletV4PackageConfigured() && slotTotal > sliceAmt) {
-      tx.moveCall({
-        target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
-        typeArguments: [h.coinType],
-        arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
-      });
+      tx.moveCall(
+        isCleanVaultAbi()
+          ? {
+              target: `${IWALLET_PACKAGE_ID}::vault::unstage_to_vault_address`,
+              typeArguments: [h.coinType],
+              arguments: [tx.object(ctx.identityId)],
+            }
+          : {
+              target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
+              typeArguments: [h.coinType],
+              arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
+            }
+      );
     }
 
     remainingToWithdraw -= sliceAmt;
@@ -1615,23 +1678,39 @@ export async function prepareIWalletOwnerBulkSend(params: {
         addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
       });
 
-      const [withdrawnCoin] = tx.moveCall({
-        target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
-        typeArguments: [h.coinType],
-        arguments: [
-          tx.object(ctx.identityId),
-          tx.pure.u64(sliceAmt),
-          tx.pure.string(h.bagKey),
-        ],
-      });
+      const [withdrawnCoin] = tx.moveCall(
+        isCleanVaultAbi()
+          ? {
+              target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+              typeArguments: [h.coinType],
+              arguments: [tx.object(ctx.identityId), tx.pure.u64(sliceAmt)],
+            }
+          : {
+              target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+              typeArguments: [h.coinType],
+              arguments: [
+                tx.object(ctx.identityId),
+                tx.pure.u64(sliceAmt),
+                tx.pure.string(h.bagKey),
+              ],
+            }
+      );
       withdrawnCoins.push(withdrawnCoin);
 
       if (isIWalletV4PackageConfigured() && slotTotal > sliceAmt) {
-        tx.moveCall({
-          target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
-          typeArguments: [h.coinType],
-          arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
-        });
+        tx.moveCall(
+          isCleanVaultAbi()
+            ? {
+                target: `${IWALLET_PACKAGE_ID}::vault::unstage_to_vault_address`,
+                typeArguments: [h.coinType],
+                arguments: [tx.object(ctx.identityId)],
+              }
+            : {
+                target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
+                typeArguments: [h.coinType],
+                arguments: [tx.object(ctx.identityId), tx.pure.string(h.bagKey)],
+              }
+        );
       }
 
       remainingToWithdraw -= sliceAmt;
@@ -1884,7 +1963,7 @@ export async function executeIWalletOwnerDirectSend(params: {
 
   return {
     digest,
-    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
     isBulk,
     bulkRecipients,
     totalsByAsset,
@@ -2117,7 +2196,7 @@ export async function renameIWalletUsernameForUser(params: {
     agentCallName: cleanName,
     agentPronunciation: cleanPronunciation,
     digest: txDigest || previousDigest || '',
-    suiscanTxUrl: txDigest ? `https://suiscan.xyz/testnet/tx/${txDigest}` : null,
+    suiscanTxUrl: txDigest ? `${SUI_EXPLORER_BASE_URL}/tx/${txDigest}` : null,
   };
 }
 
@@ -2234,7 +2313,7 @@ export async function deleteIWalletAgentForUser(params: {
     passkeyAddress: ctx.passkeyOwner,
     passkeyUnlinked: Boolean(params.resetPasskeyAlso),
     digest: txDigest,
-    suiscanTxUrl: txDigest ? `https://suiscan.xyz/testnet/tx/${txDigest}` : null,
+    suiscanTxUrl: txDigest ? `${SUI_EXPLORER_BASE_URL}/tx/${txDigest}` : null,
   };
 }
 
@@ -2523,7 +2602,9 @@ export async function prepareIWalletZkKeyReset(params: {
 
   const tx = new Transaction();
   tx.moveCall({
-    target: `${IWALLET_PACKAGE_ID}::prototype::rotate_identity_hash_v6`,
+    target: isCleanVaultAbi()
+      ? `${IWALLET_PACKAGE_ID}::vault::rotate_identity_hash`
+      : `${IWALLET_PACKAGE_ID}::prototype::rotate_identity_hash_v6`,
     arguments: [
       tx.object(ctx.identityId),
       tx.pure.vector('u8', Array.from(commitment.identityHashBytes)),
@@ -2642,7 +2723,7 @@ export async function executeIWalletZkKeyReset(params: {
 
   return {
     digest,
-    suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
     identityId: ctx.identityId,
     passkeyAddress: ctx.passkeyOwner,
     oldIdentityHashHex,
@@ -2665,7 +2746,7 @@ export async function unstageIWalletStagedBalancesToVaultAddress() {
   const ctx = await requireVerifiedOwnedAccount();
   const bagId = ctx.onChain.stagedBagId;
   const bagSize = ctx.onChain.stagedBagSize;
-  const suiscanAccountUrl = `https://suiscan.xyz/testnet/account/${ctx.identityId}`;
+  const suiscanAccountUrl = `${SUI_EXPLORER_BASE_URL}/account/${ctx.identityId}`;
 
   if (!bagId || bagSize <= 0) {
     return {
@@ -2722,11 +2803,19 @@ export async function unstageIWalletStagedBalancesToVaultAddress() {
 
   const tx = new Transaction();
   for (const item of nonZeroEntries) {
-    tx.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
-      typeArguments: [item.coinType],
-      arguments: [tx.object(ctx.identityId), tx.pure.string(item.bagKey)],
-    });
+    tx.moveCall(
+      isCleanVaultAbi()
+        ? {
+            target: `${IWALLET_PACKAGE_ID}::vault::unstage_to_vault_address`,
+            typeArguments: [item.coinType],
+            arguments: [tx.object(ctx.identityId)],
+          }
+        : {
+            target: `${IWALLET_PACKAGE_ID}::prototype::unstage_to_vault_address_v6`,
+            typeArguments: [item.coinType],
+            arguments: [tx.object(ctx.identityId), tx.pure.string(item.bagKey)],
+          }
+    );
   }
   attachIWalletTraceLink(
     tx,
@@ -2765,7 +2854,7 @@ export async function unstageIWalletStagedBalancesToVaultAddress() {
   return {
     alreadyClear: false,
     digest: res.Transaction.digest,
-    suiscanUrl: `https://suiscan.xyz/testnet/tx/${res.Transaction.digest}`,
+    suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${res.Transaction.digest}`,
     suiscanAccountUrl,
     identityId: ctx.identityId,
     unstagedAssets: nonZeroEntries,

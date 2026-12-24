@@ -372,3 +372,63 @@ fun test_attacker_cannot_take_for_strategy() {
 
     scenario.end();
 }
+
+public struct DummyVenueCap has key, store {
+    id: UID,
+}
+
+#[test]
+#[expected_failure(abort_code = 115, location = autopilot_protocol::trading_session)]
+fun test_rejects_zero_parent_identity_address() {
+    let mut scenario = begin_at(OWNER, 1_000_000);
+    let initial = coin::mint_for_testing<MOCK_USDC>(100_000_000, scenario.ctx());
+    let _ = trading_session::create_and_fund_session<MOCK_USDC>(
+        @0x0,
+        OWNER,
+        KEEPER,
+        initial,
+        allowed_pair(),
+        100,
+        500,
+        2_000_000,
+        clock::borrow(),
+        scenario.ctx(),
+    );
+    scenario.end();
+}
+
+#[test]
+fun test_owner_can_detach_venue_cap_after_close() {
+    let mut scenario = begin_at(OWNER, 1_000_000);
+    let initial = coin::mint_for_testing<MOCK_USDC>(100_000_000, scenario.ctx());
+    let _ = trading_session::create_and_fund_session<MOCK_USDC>(
+        PARENT_IDENTITY,
+        OWNER,
+        KEEPER,
+        initial,
+        allowed_pair(),
+        100,
+        500,
+        2_000_000,
+        clock::borrow(),
+        scenario.ctx(),
+    );
+
+    scenario.next_tx(OWNER);
+    {
+        let mut vault = scenario.take_shared<TradingSessionVault>();
+        let cap = DummyVenueCap { id: object::new(scenario.ctx()) };
+        trading_session::attach_venue_cap(&mut vault, b"deepbook".to_string(), cap, scenario.ctx());
+        trading_session::owner_close_session(&mut vault, scenario.ctx());
+        let recovered: DummyVenueCap = trading_session::owner_detach_venue_cap(
+            &mut vault,
+            b"deepbook".to_string(),
+            scenario.ctx(),
+        );
+        let DummyVenueCap { id } = recovered;
+        id.delete();
+        ts::return_shared(vault);
+    };
+
+    scenario.end();
+}

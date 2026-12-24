@@ -654,7 +654,7 @@ export function clearGoogleSession(): void {
   window.dispatchEvent(new CustomEvent('iwallet-session-changed', { detail: { session: null } }));
 }
 
-function resolveWebAuthnRpId(): string {
+export function resolveWebAuthnRpId(): string {
   return (process.env.NEXT_PUBLIC_WEBAUTHN_RP_ID || window.location.hostname).trim();
 }
 
@@ -669,12 +669,9 @@ function formatWebAuthnError(err: unknown, mode: 'create' | 'recover' | 'sign'):
       );
     }
     if (mode === 'sign') {
-      const localHint =
-        host === 'localhost' || host === '127.0.0.1'
-          ? ' Passkeys are domain-bound by W3C WebAuthn—if this vault Passkey was created on your online domain, authorize guardrails from that domain (or test with a fresh localhost account).'
-          : '';
+      const domainHint = ` Passkeys are locked by browsers to the exact domain they were created on. If you changed domains or moved from production to "${host}", open Settings → Security → Re-bind Passkey for This Domain to create a fresh Passkey here with 0 gas.`;
       return new Error(
-        `Passkey authentication was cancelled or timed out on "${host}". Confirm Face ID / Touch ID / device Passkey to authorize this change.${localHint}`
+        `Passkey authentication was cancelled or no matching Passkey was found on "${host}". Confirm Face ID / Touch ID / device Passkey to authorize.${domainHint}`
       );
     }
     return new Error(
@@ -1288,6 +1285,7 @@ export async function provisionAgentIWallet(params: {
       passkeyAddress,
       passkeyPublicKey,
       passkeyCredentialId,
+      passkeyRpId: resolveWebAuthnRpId(),
       suinsName: cleanSuins,
       agentCallName: params.agentCallName,
       agentPronunciation: params.agentPronunciation,
@@ -2466,5 +2464,209 @@ export async function unstageLegacyVaultBalances(): Promise<{
     suiscanAccountUrl: String(data.suiscanAccountUrl || ''),
     identityId: String(data.identityId || ''),
     unstagedAssets: Array.isArray(data.unstagedAssets) ? data.unstagedAssets : [],
+  };
+}
+
+export interface PasskeyRebindStatusClient {
+  gmail: string;
+  oldVaultId: string | null;
+  oldIdentityHashHex: string | null;
+  oldPasskeyAddress: string | null;
+  suinsName: string | null;
+  agentCallName: string | null;
+  agentPronunciation: string | null;
+  storedPasskeyRpId: string | null;
+  oldVaultHasFunds: boolean;
+  oldVaultHoldings: Array<{
+    symbol: string;
+    coinType?: string;
+    decimals?: number;
+    formattedBalance: string;
+    rawAmount: string;
+  }>;
+}
+
+export interface PasskeyRebindZkSweepLegClient {
+  intentToken: string;
+  identityId: string;
+  identityHashHex: string;
+  action: string;
+  asset: string;
+  coinType: string;
+  amountBase: string;
+  amountFormatted: string;
+  recipient: string;
+  nonceHex: string;
+  intentHashHex: string;
+  intentCoinKey?: string;
+}
+
+export async function preparePasskeyRebindZkSweepApi(params: {
+  destinationAddress: string;
+  oldVaultId?: string;
+}): Promise<{
+  zkSweepTicket: string;
+  oldVaultId: string;
+  oldIdentityHashHex: string;
+  destinationAddress: string;
+  expiresAt: string;
+  legs: PasskeyRebindZkSweepLegClient[];
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/prepare-zk-sweep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare ZK balance recovery sweep');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function executePasskeyRebindZkSweepApi(params: {
+  zkSweepTicket: string;
+  proofs: Array<{
+    nonceHex: string;
+    proofBytesHex: string;
+    publicInputsBytesHex: string;
+  }>;
+}): Promise<{
+  digest: string;
+  suiscanUrl: string;
+  oldVaultId: string;
+  destinationAddress: string;
+  sweptHoldings: Array<{ symbol: string; coinType: string; formattedBalance: string; amountBase: string }>;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/execute-zk-sweep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute ZK balance recovery sweep');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function getPasskeyRebindStatusApi(): Promise<PasskeyRebindStatusClient> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/status`, {
+    cache: 'no-store',
+  });
+  const data = await parseApiJsonResponse(res, 'check Passkey domain recovery status');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return data as PasskeyRebindStatusClient;
+}
+
+export async function requestPasskeyRebindChallengeApi(params: {
+  newPasskeyAddress: string;
+  newPasskeyPublicKey: string;
+  newPasskeyCredentialId: string;
+  newPasskeyRpId: string;
+}): Promise<{
+  rebindTicket: string;
+  challengeMessage: string;
+  newPasskeyAddress: string;
+  newPasskeyRpId: string;
+  expiresAt: string;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/challenge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'request Passkey domain recovery challenge');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function completePasskeyRebindApi(params: {
+  rebindTicket: string;
+  newPasskeySignature: string;
+  identityHashHex: string;
+  identityHashLeHex: string;
+  identityHashDec?: string;
+  vkBytesHex?: string;
+  acknowledgeOldVaultBalance?: boolean;
+}): Promise<{
+  passkeyAddress: string;
+  iwalletIdentityId: string;
+  iwalletIdentityHashHex: string;
+  iwalletSuinsName: string | null;
+  iwalletAgentName: string;
+  agentCallName: string;
+  agentPronunciation: string;
+  passkeyRpId: string;
+  previousVaultId: string | null;
+  session: GoogleAuthSession;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'complete Passkey domain recovery');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  if (data.session?.token) {
+    storeSession(new URL(getBackendBaseUrl()).origin, data.session);
+  }
+  const existing = getStoredGoogleSession();
+  const nextSession: GoogleAuthSession = {
+    ...(existing || { gmail: data.gmail || '', authMode: 'google_oauth' }),
+    gmail: String(data.gmail || existing?.gmail || ''),
+    passkeyAddress: String(data.passkeyAddress || ''),
+    passkeyPublicKey: data.passkeyPublicKey
+      ? String(data.passkeyPublicKey)
+      : params.rebindTicket
+        ? (() => {
+            try {
+              const p = JSON.parse(atob(params.rebindTicket.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
+              return p.newPasskeyPublicKey || existing?.passkeyPublicKey || null;
+            } catch {
+              return existing?.passkeyPublicKey || null;
+            }
+          })()
+        : existing?.passkeyPublicKey || null,
+    passkeyCredentialId: data.passkeyCredentialId
+      ? String(data.passkeyCredentialId)
+      : params.rebindTicket
+        ? (() => {
+            try {
+              const p = JSON.parse(atob(params.rebindTicket.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
+              return p.newPasskeyCredentialId || existing?.passkeyCredentialId || null;
+            } catch {
+              return existing?.passkeyCredentialId || null;
+            }
+          })()
+        : existing?.passkeyCredentialId || null,
+    iwalletIdentityId: String(data.iwalletIdentityId || ''),
+    iwalletIdentityHashHex: String(data.iwalletIdentityHashHex || ''),
+    iwalletSuinsName: data.iwalletSuinsName ? String(data.iwalletSuinsName) : existing?.iwalletSuinsName || null,
+    iwalletAgentName: data.iwalletAgentName ? String(data.iwalletAgentName) : existing?.iwalletAgentName || null,
+    agentCallName: data.agentCallName ? String(data.agentCallName) : existing?.agentCallName || null,
+    agentPronunciation: data.agentPronunciation ? String(data.agentPronunciation) : existing?.agentPronunciation || null,
+    custodyMode: 'user-machine',
+    requiresClientZkProof: true,
+    onChainVerified: true,
+  };
+  saveGoogleSession(nextSession);
+  return {
+    passkeyAddress: String(data.passkeyAddress || ''),
+    iwalletIdentityId: String(data.iwalletIdentityId || ''),
+    iwalletIdentityHashHex: String(data.iwalletIdentityHashHex || ''),
+    iwalletSuinsName: data.iwalletSuinsName ? String(data.iwalletSuinsName) : null,
+    iwalletAgentName: String(data.iwalletAgentName || ''),
+    agentCallName: String(data.agentCallName || ''),
+    agentPronunciation: String(data.agentPronunciation || ''),
+    passkeyRpId: String(data.passkeyRpId || ''),
+    previousVaultId: data.previousVaultId ? String(data.previousVaultId) : null,
+    session: nextSession,
   };
 }

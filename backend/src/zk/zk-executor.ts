@@ -42,6 +42,7 @@ import {
   prepareOrExecuteDeepBookLimitOrder,
   prepareOrExecuteDeepBookSwap,
 } from '../deepbook/deepbook.service.js';
+import { getSuiNetwork, readEnvBool } from '../utils/constants.js';
 import {
   markZkBundleRedeemed,
   markZkIntentRedeemed,
@@ -422,10 +423,14 @@ export async function prepareOrExecuteBuyFromCurve(
     const identityId = zkRes.identityId;
     const agentName = zkRes.agent.name;
 
+    const hasCurveSlippageArg =
+      getSuiNetwork() === 'mainnet' || readEnvBool('MEMCOIN_CURVE_SLIPPAGE_ENABLED', false);
     const [boughtTokens] = tx.moveCall({
       target: `${launchpadPackageId}::agent_tunnel::buy_from_curve`,
       typeArguments: [coinType],
-      arguments: [tx.object(tunnelObjectId), paymentCoin],
+      arguments: hasCurveSlippageArg
+        ? [tx.object(tunnelObjectId), paymentCoin, tx.pure.u64(1n)]
+        : [tx.object(tunnelObjectId), paymentCoin],
     });
 
     appendReturnCoinToVaultAddress(tx, identityId, coinType, boughtTokens, IWALLET_PACKAGE_ID);
@@ -582,10 +587,14 @@ export async function prepareOrExecuteSellToCurve(
     const identityId = zkRes.identityId;
     const agentName = zkRes.agent.name;
 
+    const hasSellSlippageArg =
+      getSuiNetwork() === 'mainnet' || readEnvBool('MEMCOIN_CURVE_SLIPPAGE_ENABLED', false);
     const [payoutSui] = tx.moveCall({
       target: `${launchpadPackageId}::agent_tunnel::sell_to_curve`,
       typeArguments: [coinType],
-      arguments: [tx.object(tunnelObjectId), zkRes.withdrawnCoin],
+      arguments: hasSellSlippageArg
+        ? [tx.object(tunnelObjectId), zkRes.withdrawnCoin, tx.pure.u64(1n)]
+        : [tx.object(tunnelObjectId), zkRes.withdrawnCoin],
     });
 
     appendReturnCoinToVaultAddress(tx, identityId, '0x2::sui::SUI', payoutSui, IWALLET_PACKAGE_ID);

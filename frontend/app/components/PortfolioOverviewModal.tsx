@@ -4,11 +4,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudioTheme } from '../providers';
 import SolanaLogo from './SolanaLogo';
+import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
 
 export interface PortfolioAssetRowClient {
   id: string;
-  chain: 'sui' | 'solana';
+  chain: 'sui' | 'stellar' | 'solana';
   networkLabel: string;
   symbol: string;
   name: string;
@@ -25,14 +26,23 @@ export interface PortfolioOverviewModalProps {
   userAvatarUrl?: string | null;
   totalUsd: number;
   suiTotalUsd: number;
+  stellarTotalUsd?: number;
   solanaTotalUsd: number;
   suiNetworkLabel: string;
+  stellarNetworkLabel?: string;
   solanaClusterLabel: string;
+  stellarComingSoon?: boolean;
+  solanaComingSoon?: boolean;
+  stellarTestingAssets?: PortfolioAssetRowClient[];
+  stellarTestingTotalUsd?: number;
+  solanaTestingAssets?: PortfolioAssetRowClient[];
+  solanaTestingTotalUsd?: number;
   assets: PortfolioAssetRowClient[];
   loading?: boolean;
   isMobile?: boolean;
   onRefresh?: () => void;
   onOpenDeposit?: () => void;
+  onOpenCrossChainSwap?: () => void;
   onOpenVaultSettings?: () => void;
   onAskAiPortfolio?: () => void;
   onClose: () => void;
@@ -40,6 +50,7 @@ export interface PortfolioOverviewModalProps {
 
 const COINGECKO_PRICE_IDS: Record<string, string> = {
   SUI: 'sui',
+  XLM: 'stellar',
   SOL: 'solana',
   USDC: 'usd-coin',
   DBUSDC: 'usd-coin',
@@ -123,25 +134,42 @@ export default function PortfolioOverviewModal({
   userAvatarUrl,
   totalUsd,
   suiTotalUsd,
+  stellarTotalUsd = 0,
   solanaTotalUsd,
   suiNetworkLabel,
+  stellarNetworkLabel = 'Mainnet',
   solanaClusterLabel,
+  stellarComingSoon = false,
+  solanaComingSoon = false,
+  stellarTestingAssets = [],
+  stellarTestingTotalUsd = 0,
+  solanaTestingAssets = [],
+  solanaTestingTotalUsd = 0,
   assets,
   loading = false,
   isMobile = false,
   onRefresh,
   onOpenDeposit,
+  onOpenCrossChainSwap,
   onOpenVaultSettings,
   onAskAiPortfolio,
   onClose,
 }: PortfolioOverviewModalProps) {
   const { theme } = useStudioTheme();
   const isDark = theme.isDark;
-  const [chainFilter, setChainFilter] = useState<'all' | 'sui' | 'solana'>('all');
+  const [chainFilter, setChainFilter] = useState<'all' | 'sui' | 'stellar' | 'solana'>('all');
+  const [showTestingPreview, setShowTestingPreview] = useState<Record<'stellar' | 'solana', boolean>>({
+    stellar: false,
+    solana: false,
+  });
   const [refreshingSpin, setRefreshingSpin] = useState(false);
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
+    if (!open) {
+      setShowTestingPreview({ stellar: false, solana: false });
+      return;
+    }
+    if (typeof document === 'undefined') return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
@@ -154,11 +182,45 @@ export default function PortfolioOverviewModal({
     };
   }, [open, onClose]);
 
+  const activeComingSoonChain: 'stellar' | 'solana' | null =
+    chainFilter === 'solana' && solanaComingSoon
+      ? 'solana'
+      : chainFilter === 'stellar' && stellarComingSoon
+        ? 'stellar'
+        : null;
+
   const filteredAssets = useMemo(() => {
+    if (activeComingSoonChain) {
+      if (!showTestingPreview[activeComingSoonChain]) return [];
+      const testBase =
+        activeComingSoonChain === 'solana' ? solanaTestingAssets : stellarTestingAssets;
+      return [...testBase].sort((a, b) => (b.usdValue ?? 0) - (a.usdValue ?? 0));
+    }
     const base =
       chainFilter === 'all' ? assets : assets.filter((a) => a.chain === chainFilter);
+    if (
+      chainFilter === 'stellar' &&
+      base.length === 0 &&
+      stellarTestingAssets.length > 0
+    ) {
+      return [...stellarTestingAssets].sort((a, b) => (b.usdValue ?? 0) - (a.usdValue ?? 0));
+    }
+    if (
+      chainFilter === 'solana' &&
+      base.length === 0 &&
+      solanaTestingAssets.length > 0
+    ) {
+      return [...solanaTestingAssets].sort((a, b) => (b.usdValue ?? 0) - (a.usdValue ?? 0));
+    }
     return [...base].sort((a, b) => (b.usdValue ?? 0) - (a.usdValue ?? 0));
-  }, [assets, chainFilter]);
+  }, [
+    activeComingSoonChain,
+    assets,
+    chainFilter,
+    showTestingPreview,
+    solanaTestingAssets,
+    stellarTestingAssets,
+  ]);
 
   if (!open || typeof document === 'undefined') return null;
 
@@ -401,7 +463,7 @@ export default function PortfolioOverviewModal({
               )}
             </div>
 
-            <div style={{ display: 'inline-flex', gap: 7 }}>
+            <div style={{ display: 'inline-flex', gap: 7, flexWrap: 'wrap' }}>
               {onOpenDeposit && (
                 <button
                   type="button"
@@ -424,6 +486,27 @@ export default function PortfolioOverviewModal({
                   }}
                 >
                   + Deposit
+                </button>
+              )}
+              {onOpenCrossChainSwap && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenCrossChainSwap();
+                  }}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    border: `1px solid ${rowBorder}`,
+                    background: subtleBg,
+                    color: textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: 650,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ⇄ Swap
                 </button>
               )}
               {onAskAiPortfolio && (
@@ -450,38 +533,45 @@ export default function PortfolioOverviewModal({
             </div>
           </div>
 
-          {/* Interactive per-chain summary chips */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          {/* Interactive per-chain summary chips (Sui, Stellar, Solana — chains not yet on Mainnet show Coming Soon) */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))',
+              gap: 8,
+            }}
+          >
             <button
               type="button"
               onClick={() => setChainFilter((prev) => (prev === 'sui' ? 'all' : 'sui'))}
               style={{
-                padding: '9px 12px',
+                padding: '9px 11px',
                 borderRadius: 12,
                 background: chainFilter === 'sui' ? activeChipBg : subtleBg,
                 border: `1px solid ${chainFilter === 'sui' ? activeChipBorder : 'transparent'}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 8,
+                gap: 6,
                 cursor: 'pointer',
                 textAlign: 'left',
                 transition: 'background 150ms ease, border-color 150ms ease',
               }}
             >
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                 <SuiLogo size={14} variant="brand" />
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>Sui</div>
                   <div style={{ fontSize: 10, color: textSecondary }}>{suiNetworkLabel}</div>
                 </div>
               </div>
               <span
                 style={{
-                  fontSize: 12.5,
+                  fontSize: 12,
                   fontWeight: 700,
                   fontVariantNumeric: 'tabular-nums',
                   color: textPrimary,
+                  flexShrink: 0,
                 }}
               >
                 {formatUsdBalance(suiTotalUsd)}
@@ -490,38 +580,116 @@ export default function PortfolioOverviewModal({
 
             <button
               type="button"
+              onClick={() => setChainFilter((prev) => (prev === 'stellar' ? 'all' : 'stellar'))}
+              style={{
+                padding: '9px 11px',
+                borderRadius: 12,
+                background: chainFilter === 'stellar' ? activeChipBg : subtleBg,
+                border: `1px solid ${chainFilter === 'stellar' ? activeChipBorder : 'transparent'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                cursor: 'pointer',
+                textAlign: 'left',
+                opacity: stellarComingSoon ? 0.85 : 1,
+                transition: 'background 150ms ease, border-color 150ms ease',
+              }}
+            >
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <StellarLogo size={14} variant="brand" />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>Stellar</div>
+                  <div style={{ fontSize: 10, color: textSecondary }}>
+                    {stellarComingSoon ? 'Mainnet' : stellarNetworkLabel}
+                  </div>
+                </div>
+              </div>
+              {stellarComingSoon ? (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 650,
+                    padding: '2px 6px',
+                    borderRadius: 999,
+                    background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)',
+                    color: textSecondary,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  Coming Soon
+                </span>
+              ) : (
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: textPrimary,
+                    flexShrink: 0,
+                  }}
+                >
+                  {formatUsdBalance(stellarTotalUsd)}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setChainFilter((prev) => (prev === 'solana' ? 'all' : 'solana'))}
               style={{
-                padding: '9px 12px',
+                padding: '9px 11px',
                 borderRadius: 12,
                 background: chainFilter === 'solana' ? activeChipBg : subtleBg,
                 border: `1px solid ${chainFilter === 'solana' ? activeChipBorder : 'transparent'}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 8,
+                gap: 6,
                 cursor: 'pointer',
                 textAlign: 'left',
+                opacity: solanaComingSoon ? 0.85 : 1,
                 transition: 'background 150ms ease, border-color 150ms ease',
               }}
             >
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                <SolanaLogo width={14} variant="gradient" />
-                <div>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <SolanaLogo width={13} variant="gradient" />
+                <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, fontWeight: 650, color: textPrimary }}>Solana</div>
-                  <div style={{ fontSize: 10, color: textSecondary }}>{solanaClusterLabel}</div>
+                  <div style={{ fontSize: 10, color: textSecondary }}>
+                    {solanaComingSoon ? 'Mainnet' : solanaClusterLabel}
+                  </div>
                 </div>
               </div>
-              <span
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 700,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: textPrimary,
-                }}
-              >
-                {formatUsdBalance(solanaTotalUsd)}
-              </span>
+              {solanaComingSoon ? (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 650,
+                    padding: '2px 6px',
+                    borderRadius: 999,
+                    background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)',
+                    color: textSecondary,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  Coming Soon
+                </span>
+              ) : (
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: textPrimary,
+                    flexShrink: 0,
+                  }}
+                >
+                  {formatUsdBalance(solanaTotalUsd)}
+                </span>
+              )}
             </button>
           </div>
 
@@ -532,6 +700,7 @@ export default function PortfolioOverviewModal({
             style={{
               display: 'inline-flex',
               alignSelf: 'flex-start',
+              flexWrap: 'wrap',
               gap: 3,
               padding: 3,
               borderRadius: 10,
@@ -542,7 +711,8 @@ export default function PortfolioOverviewModal({
               [
                 ['all', `All Assets (${assets.length})`],
                 ['sui', 'Sui'],
-                ['solana', 'Solana'],
+                ['stellar', stellarComingSoon ? 'Stellar · Soon' : 'Stellar'],
+                ['solana', solanaComingSoon ? 'Solana · Soon' : 'Solana'],
               ] as const
             ).map(([id, label]) => {
               const active = chainFilter === id;
@@ -557,7 +727,7 @@ export default function PortfolioOverviewModal({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 5,
-                    padding: '5px 11px',
+                    padding: '5px 10px',
                     borderRadius: 7.5,
                     border: 'none',
                     outline: 'none',
@@ -579,6 +749,7 @@ export default function PortfolioOverviewModal({
                   }}
                 >
                   {id === 'sui' && <SuiLogo size={11} variant="brand" />}
+                  {id === 'stellar' && <StellarLogo size={11} variant="brand" />}
                   {id === 'solana' && <SolanaLogo width={11} variant="gradient" />}
                   <span>{label}</span>
                 </button>
@@ -601,19 +772,95 @@ export default function PortfolioOverviewModal({
             gap: 7,
           }}
         >
-          {filteredAssets.length === 0 ? (
+          {activeComingSoonChain && (
             <div
               style={{
-                padding: '28px 14px',
-                textAlign: 'center',
-                fontSize: 12.5,
-                color: textSecondary,
+                padding: '14px 14px',
                 borderRadius: 14,
+                background: rowBg,
                 border: `1px dashed ${rowBorder}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
               }}
             >
-              No assets detected on this rail yet. Click <strong>+ Deposit</strong> to fund your vault.
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: textPrimary }}>
+                  {activeComingSoonChain === 'solana' ? 'Solana' : 'Stellar'} Mainnet — Coming Soon
+                </span>
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 650,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)',
+                    color: textSecondary,
+                  }}
+                >
+                  Excluded from Mainnet Total
+                </span>
+              </div>
+              <div style={{ fontSize: 11.5, color: textSecondary, lineHeight: 1.45 }}>
+                {activeComingSoonChain === 'solana' ? 'Solana' : 'Stellar'} Mainnet is still in progress on iWallet, so its{' '}
+                {activeComingSoonChain === 'solana' ? solanaClusterLabel : stellarNetworkLabel} testing balance is kept separate from your Mainnet total.
+              </div>
+              {((activeComingSoonChain === 'solana' && solanaTestingAssets.length > 0) ||
+                (activeComingSoonChain === 'stellar' && stellarTestingAssets.length > 0)) && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 2 }}>
+                  <span style={{ fontSize: 11, color: textSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                    {activeComingSoonChain === 'solana' ? solanaClusterLabel : stellarNetworkLabel} testing balance:{' '}
+                    <strong style={{ color: textPrimary }}>
+                      {formatUsdBalance(
+                        activeComingSoonChain === 'solana'
+                          ? solanaTestingTotalUsd
+                          : stellarTestingTotalUsd
+                      )}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowTestingPreview((prev) => ({
+                        ...prev,
+                        [activeComingSoonChain]: !prev[activeComingSoonChain],
+                      }))
+                    }
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: 8,
+                      border: `1px solid ${rowBorder}`,
+                      background: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.85)',
+                      color: textPrimary,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {showTestingPreview[activeComingSoonChain]
+                      ? 'Hide Testing Assets'
+                      : `Show ${activeComingSoonChain === 'solana' ? solanaClusterLabel : stellarNetworkLabel} Balance`}
+                  </button>
+                </div>
+              )}
             </div>
+          )}
+
+          {filteredAssets.length === 0 ? (
+            !activeComingSoonChain && (
+              <div
+                style={{
+                  padding: '28px 14px',
+                  textAlign: 'center',
+                  fontSize: 12.5,
+                  color: textSecondary,
+                  borderRadius: 14,
+                  border: `1px dashed ${rowBorder}`,
+                }}
+              >
+                No assets detected on this rail yet. Click <strong>+ Deposit</strong> to fund your vault.
+              </div>
+            )
           ) : (
             filteredAssets.map((asset) => (
               <div
@@ -645,6 +892,8 @@ export default function PortfolioOverviewModal({
                   >
                     {asset.chain === 'sui' ? (
                       <SuiLogo size={15} variant="brand" />
+                    ) : asset.chain === 'stellar' ? (
+                      <StellarLogo size={14} variant="light" />
                     ) : (
                       <SolanaLogo width={14} variant="gradient" />
                     )}

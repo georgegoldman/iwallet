@@ -32,6 +32,7 @@ import {
 } from '../iwallet_zk.js';
 import type { ClientProofSubmission } from '../zk/zk-executor.js';
 import { appendSuiPlatformFeeSplit } from '../fees/platform-fee.js';
+import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 
 export const DEEPBOOK_TESTNET_PACKAGE_ID = testnetPackageIds.DEEPBOOK_PACKAGE_ID;
 
@@ -1323,7 +1324,7 @@ export async function prepareOrExecuteDeepBookSwap(params: {
 
     return {
       digest: result.Transaction.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${result.Transaction.digest}`,
+      suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${result.Transaction.digest}`,
       poolKey: route.poolKey,
       poolAddress: route.pool.address,
       direction: route.direction,
@@ -1514,7 +1515,7 @@ export async function prepareOrExecuteDeepBookLimitOrder(params: {
 
     return {
       digest: result.Transaction.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${result.Transaction.digest}`,
+      suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${result.Transaction.digest}`,
       poolKey: pool.poolKey,
       poolAddress: pool.address,
       balanceManagerId,
@@ -1618,7 +1619,7 @@ export async function cancelDeepBookOrders(params: {
 
     return {
       digest: result.Transaction.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${result.Transaction.digest}`,
+      suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${result.Transaction.digest}`,
       poolKey: pool.poolKey,
       balanceManagerId,
       canceledOrderIds: ids.length > 0 ? ids : 'ALL',
@@ -1713,7 +1714,7 @@ export async function withdrawDeepBookManagerFunds(params?: {
 
     return {
       digest: result.Transaction.digest,
-      suiscanUrl: `https://suiscan.xyz/testnet/tx/${result.Transaction.digest}`,
+      suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${result.Transaction.digest}`,
       balanceManagerId,
       withdrawnAssets: coinKeys,
       identityId,

@@ -1,4 +1,4 @@
-import { type SuiNetworkId } from '../utils/constants.js';
+import { SUI_EXPLORER_BASE_URL, type SuiNetworkId } from '../utils/constants.js';
 import { Injectable } from '@nestjs/common';
 import { SuiJsonRpcClient, getJsonRpcFullnodeUrl } from '@mysten/sui/jsonRpc';
 import {
@@ -879,7 +879,7 @@ export class SuiGuardService {
           : 'GUARD_PASSED_QUOTE_ONLY',
       guard,
       txDigest: digest,
-      explorerUrl: digest ? `https://suiscan.xyz/testnet/tx/${digest}` : null,
+      explorerUrl: digest ? `${SUI_EXPLORER_BASE_URL}/tx/${digest}` : null,
       executionPayload: exec as Record<string, any>,
       memo: digest
         ? `Guarded Sui swap executed (${params.amountIn} ${guard.inputSymbol} → ${guard.outputSymbol}, spread ${guard.deviationPct ?? 0}%).`

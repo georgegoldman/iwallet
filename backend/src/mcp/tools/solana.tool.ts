@@ -10,6 +10,17 @@ import {
   SolanaVaultService,
   resolveBoundSolanaOwnerForUser,
 } from '../../solana/solana-vault.service.js';
+import {
+  getSolanaCluster,
+  getSolanaEnvironmentConfig,
+  getSolanaUsdcMint,
+  normalizeSolanaCluster,
+} from '../../utils/constants.js';
+import {
+  isValidSolanaBase58Address,
+  lookupCrossChainBindingForUser,
+  resolveCrossChainRecipient,
+} from '../../cross-chain/cross-chain-directory.js';
 import { asError, asText, defineTool, type McpToolDefinition } from './types.js';
 
 function resolveActiveUserSolanaOwner(): string | null {
@@ -23,6 +34,20 @@ function resolveActiveUserSolanaOwner(): string | null {
     user.sub,
     ctx.vaultId,
   ]);
+}
+
+async function resolveActiveUserSolanaOwnerAsync(clusterOverride?: string): Promise<string | null> {
+  const syncHit = resolveActiveUserSolanaOwner();
+  if (syncHit) return syncHit;
+  const ctx = currentExecutionContext();
+  const user = ctx?.user;
+  if (!user) return null;
+  const d1Row = await lookupCrossChainBindingForUser({
+    chain: 'solana',
+    network: clusterOverride || getSolanaCluster(),
+    keys: [user.gmail, user.address, user.agentId, user.sub, ctx.vaultId],
+  }).catch(() => null);
+  return d1Row?.owner_address || null;
 }
 
 let cachedServices: {
@@ -1119,7 +1144,8 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
     handler: async (args) => {
       try {
         const raw = String(args.ownerAddress || '').trim();
-        const cleanAddr = raw && !raw.startsWith('0x') ? raw : resolveActiveUserSolanaOwner() || '';
+        const cleanAddr =
+          raw && !raw.startsWith('0x') ? raw : (await resolveActiveUserSolanaOwnerAsync()) || '';
         if (!cleanAddr || cleanAddr.startsWith('0x') || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanAddr)) {
           return asError(
             'solana_get_zk_vault requires a base58 Solana owner address (not a 0x Sui address)',
@@ -1130,6 +1156,208 @@ export const SOLANA_TOOLS: McpToolDefinition<any>[] = [
         return asText(await vault.getVaultByOwner(cleanAddr));
       } catch (err) {
         return asError('solana_get_zk_vault failed', err);
+      }
+    },
+  }),
+
+  defineTool({
+    name: 'solana_prepare_zk_transfer',
+    title: 'Prepare Non-Custodial 0-Gas Solana BN254 Groth16 Transfer (SOL or SPL)',
+    agent: 'solana',
+    mcpServer: 'solana-coingecko',
+    risk: 'F',
+    readOnly: false,
+    description:
+      'Prepares and pre-validates a zero-gas autonomous Solana transfer (SOL, USDC, or any SPL token) from the user isolated Solana BN254 Groth16 ZK Vault to any @username (e.g. @david or david.iwallet.sui — automatically mapped to their Solana Vault Treasury PDA) or base58 Solana address. Pre-checks vault existence, pause kill-switch, per-tx cap, rolling 24h daily cap, and live balance on-chain, then returns REQUIRES_CLIENT_SOLANA_ZK_PROOF so the user browser generates the Groth16 proof locally (zero private keys leave device) and settles via the 0-gas relayer.',
+    schema: {
+      recipientAddress: z
+        .string()
+        .describe(
+          'Destination @username (e.g. @david or david.iwallet.sui), saved contact alias, or base58 Solana wallet/vault address'
+        ),
+      amount: z
+        .number()
+        .positive()
+        .describe('Amount to send in human units (e.g. 0.05 for 0.05 SOL or 5 for 5 USDC)'),
+      asset: z
+        .string()
+        .default('SOL')
+        .describe('Asset symbol (SOL, USDC) or base58 SPL mint address'),
+      cluster: z.enum(['devnet', 'testnet', 'mainnet-beta']).optional(),
+    },
+    handler: async (args) => {
+      try {
+        const cluster = args.cluster
+          ? normalizeSolanaCluster(args.cluster, getSolanaCluster())
+          : getSolanaCluster();
+        const owner = await resolveActiveUserSolanaOwnerAsync(cluster);
+        if (!owner || !isValidSolanaBase58Address(owner)) {
+          return asError(
+            'Solana ZK Vault not bound on this device',
+            'Open Settings -> Balances & Limits -> Solana once to activate your non-custodial Solana ZK Vault.'
+          );
+        }
+
+        const envCfg = getSolanaEnvironmentConfig(cluster);
+        if (!envCfg.vaultConfigured) {
+          return asError(
+            `Solana ${cluster} ZK Vault program is not configured`,
+            `Missing environment keys: ${envCfg.missingEnvKeys.join(', ')}`
+          );
+        }
+
+        const ctx = currentExecutionContext();
+        const resolvedRecipient = await resolveCrossChainRecipient({
+          rawRecipient: String(args.recipientAddress || '').trim(),
+          chain: 'solana',
+          network: cluster,
+          user: ctx?.user || null,
+        });
+        if (resolvedRecipient.status !== 'resolved' && resolvedRecipient.status !== 'raw_address') {
+          return asError(
+            `Could not resolve Solana recipient "${args.recipientAddress}"`,
+            resolvedRecipient.message
+          );
+        }
+        const recipient = resolvedRecipient.targetAddress;
+        const recipientHandle =
+          resolvedRecipient.status === 'resolved' ? resolvedRecipient.handle : null;
+        const recipientDomain =
+          resolvedRecipient.status === 'resolved' ? resolvedRecipient.domain : null;
+        const shortRecipient = resolvedRecipient.displayLabel;
+
+        const { vault } = getSolanaServices();
+        const snap = await vault.getVaultByOwner(owner, cluster);
+        if (!snap.exists || !snap.vault || !snap.vaultPda || !snap.treasuryPda) {
+          return asError(
+            'Solana ZK Vault not deployed yet',
+            'Open Settings -> Balances & Limits -> Solana to activate your 0-gas Solana ZK Vault first.'
+          );
+        }
+        if (snap.vault.paused) {
+          return asError(
+            'Solana ZK Vault is paused',
+            'Resume your Solana vault in Settings before sending via ZK proof.'
+          );
+        }
+
+        const rawAsset = String(args.asset || 'SOL').trim();
+        const upperAsset = rawAsset.toUpperCase();
+        const amountUi = Number(args.amount);
+        if (!Number.isFinite(amountUi) || amountUi <= 0) {
+          return asError('Invalid transfer amount', 'Amount must be greater than zero.');
+        }
+
+        const isNativeSol = upperAsset === 'SOL' || upperAsset === 'SOLANA';
+        let mintAddress: string | null = null;
+        let tokenProgramId: string | null = null;
+        let symbol = 'SOL';
+        let decimals = 9;
+
+        if (isNativeSol) {
+          if (snap.vault.treasuryBalanceSol < amountUi) {
+            return asError(
+              'Insufficient SOL balance in Solana ZK Vault',
+              `Vault holds ${snap.vault.treasuryBalanceSol.toFixed(4)} SOL, which is less than ${amountUi} SOL.`
+            );
+          }
+          if (amountUi > snap.vault.maxTxSol) {
+            return asError(
+              'Exceeds per-transaction SOL limit',
+              `Requested ${amountUi} SOL exceeds your on-chain per-tx cap of ${snap.vault.maxTxSol} SOL.`
+            );
+          }
+          if (amountUi > snap.vault.remainingDailySol) {
+            return asError(
+              'Exceeds remaining 24h daily SOL cap',
+              `Requested ${amountUi} SOL exceeds remaining daily allowance of ${snap.vault.remainingDailySol.toFixed(4)} SOL.`
+            );
+          }
+        } else {
+          const usdcMint = getSolanaUsdcMint(cluster);
+          const candidateMint =
+            upperAsset === 'USDC'
+              ? usdcMint
+              : isValidSolanaBase58Address(rawAsset)
+                ? rawAsset
+                : null;
+          const tokenRow = (snap.tokens || []).find(
+            (t) =>
+              (!t.isNative && candidateMint && t.mint === candidateMint) ||
+              (!t.isNative && t.symbol.toUpperCase() === upperAsset)
+          );
+          if (!candidateMint && !tokenRow) {
+            return asError(
+              `Unsupported Solana asset "${rawAsset}"`,
+              'Use SOL, USDC, or a valid base58 SPL token mint address.'
+            );
+          }
+          mintAddress = tokenRow?.mint || candidateMint!;
+          tokenProgramId = tokenRow?.tokenProgramId || null;
+          symbol = tokenRow?.symbol || (upperAsset === 'USDC' ? 'USDC' : mintAddress.slice(0, 6));
+          decimals = tokenRow?.decimals ?? (upperAsset === 'USDC' ? 6 : 6);
+
+          if (!tokenRow || tokenRow.amount < amountUi) {
+            return asError(
+              `Insufficient ${symbol} balance in Solana ZK Vault`,
+              `Vault holds ${tokenRow ? tokenRow.formattedBalance : `0 ${symbol}`}, which is less than ${amountUi} ${symbol}.`
+            );
+          }
+          const splPolicy = tokenRow.splPolicy;
+          if (!splPolicy || !splPolicy.exists) {
+            return asError(
+              `No ${symbol} spending policy configured`,
+              `Set a ${symbol} daily & per-tx spending limit in Settings -> Balances & Limits -> Solana first.`
+            );
+          }
+          if (splPolicy.paused) {
+            return asError(`${symbol} spending policy is paused`, `Resume ${symbol} policy in Settings first.`);
+          }
+          if (amountUi > splPolicy.maxTx) {
+            return asError(
+              `Exceeds per-transaction ${symbol} limit`,
+              `Requested ${amountUi} ${symbol} exceeds your on-chain per-tx cap of ${splPolicy.maxTx} ${symbol}.`
+            );
+          }
+          if (amountUi > splPolicy.remainingDaily) {
+            return asError(
+              `Exceeds remaining 24h daily ${symbol} cap`,
+              `Requested ${amountUi} ${symbol} exceeds remaining daily allowance of ${splPolicy.remainingDaily.toFixed(4)} ${symbol}.`
+            );
+          }
+        }
+
+        const scale = 10 ** Math.max(0, Math.min(12, decimals));
+        const amountBaseUnits = BigInt(Math.max(1, Math.round(amountUi * scale)));
+        const pendingSolanaZkIntent = {
+          intentId: `solana-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          ownerAddress: owner,
+          vaultPda: snap.vaultPda,
+          treasuryPda: snap.treasuryPda,
+          isNative: isNativeSol,
+          ...(mintAddress ? { mintAddress } : {}),
+          ...(tokenProgramId ? { tokenProgramId } : {}),
+          symbol,
+          decimals,
+          recipientAddress: recipient,
+          ...(recipientHandle ? { recipientHandle } : {}),
+          ...(recipientDomain ? { recipientDomain } : {}),
+          shortRecipient,
+          amountUi,
+          amountBaseUnits: amountBaseUnits.toString(),
+          cluster,
+          explorerVaultUrl: snap.vault?.explorerVaultUrl || null,
+          createdAt: Date.now(),
+        };
+
+        return asText({
+          status: 'REQUIRES_CLIENT_SOLANA_ZK_PROOF',
+          executed: false,
+          pendingSolanaZkIntent,
+          guidedReply: `Ready to send ${amountUi} ${symbol} on Solana ${cluster} to ${shortRecipient} with 0 gas via your Solana BN254 Groth16 ZK Vault. Tap "Prove & Send (0 Gas)" on screen to generate your proof locally.`,
+        });
+      } catch (err) {
+        return asError('solana_prepare_zk_transfer failed', err);
       }
     },
   }),

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { backendFetch } from './backendFetch';
 import {
   getOrCreateDeviceSolanaOwner,
   getOrCreateLocalSolanaZkIdentity,
@@ -180,14 +181,15 @@ export function useSolanaVaultRail({
     setError(null);
     setSuccess(null);
 
-    // Bind owner address so Chat & Voice ("What is my Solana balance?") resolve automatically
+    // Bind owner address so Chat, Voice & cross-chain @username transfers resolve automatically
     const cleanKeys = userKeysKey ? userKeysKey.split('|') : [userKey];
-    void fetch(`${BACKEND_URL}/api/solana/vault/bind-session`, {
+    void backendFetch(`${BACKEND_URL}/api/solana/vault/bind-session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ownerAddress: owner.ownerAddress,
         userKeys: cleanKeys,
+        cluster,
       }),
     }).catch(() => {});
 
@@ -293,10 +295,39 @@ export function useSolanaVaultRail({
     [cluster, deviceOwner, passkeyPublicKey, vaultData, silentAutoProvision, fetchVault]
   );
 
+  const resolveSolanaRecipientInput = useCallback(
+    async (rawInput: string): Promise<{ address: string; displayLabel: string }> => {
+      const clean = rawInput.trim();
+      const short = clean.length > 14 ? `${clean.slice(0, 6)}…${clean.slice(-6)}` : clean;
+      // Valid Solana base58 pubkeys are 32-44 base58 chars with no @ / . / 0x prefix
+      if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean) && !clean.startsWith('0x')) {
+        return { address: clean, displayLabel: short };
+      }
+      const res = await backendFetch(
+        `${BACKEND_URL}/api/account/resolve-recipient?q=${encodeURIComponent(clean)}&chain=solana&network=${encodeURIComponent(cluster)}`
+      );
+      const json = await res.json().catch(() => ({}));
+      if (
+        !res.ok ||
+        (json?.status !== 'resolved' && json?.status !== 'raw_address') ||
+        !json?.targetAddress
+      ) {
+        throw new Error(
+          json?.message || json?.error || `Could not resolve Solana recipient "${clean}".`
+        );
+      }
+      return {
+        address: String(json.targetAddress).trim(),
+        displayLabel: String(json.displayLabel || short),
+      };
+    },
+    [cluster]
+  );
+
   const executeZkWithdraw = useCallback(
     async (recipientAddress: string, amountSol: number) => {
       if (!deviceOwner) return;
-      const recipient = recipientAddress.trim() || deviceOwner.ownerAddress;
+      const rawRecipient = recipientAddress.trim() || deviceOwner.ownerAddress;
       if (!Number.isFinite(amountSol) || amountSol <= 0) {
         setError('Enter a valid SOL amount greater than 0.');
         return;
@@ -306,6 +337,8 @@ export function useSolanaVaultRail({
       setLastTxUrl(null);
       setSendingZk(true);
       try {
+        const resolved = await resolveSolanaRecipientInput(rawRecipient);
+        const recipient = resolved.address;
         let current = vaultData;
         if (!current?.exists || !current.vaultPda) {
           await silentAutoProvision(deviceOwner);
@@ -321,7 +354,7 @@ export function useSolanaVaultRail({
           recipient,
           amountLamports,
         });
-        const res = await fetch(`${BACKEND_URL}/api/solana/vault/execute-zk-withdraw`, {
+        const res = await backendFetch(`${BACKEND_URL}/api/solana/vault/execute-zk-withdraw`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -341,14 +374,16 @@ export function useSolanaVaultRail({
         }
         await fetchVault(deviceOwner.ownerAddress);
         setLastTxUrl(json?.explorerUrl || null);
-        setSuccess(`Sent ${json.amountSol ?? amountSol} SOL via on-chain Groth16 proof (0 gas fee).`);
+        setSuccess(
+          `Sent ${json.amountSol ?? amountSol} SOL to ${resolved.displayLabel} via on-chain Groth16 proof (0 gas fee).`
+        );
       } catch (err: any) {
         setError(err?.message || 'Solana ZK transfer failed.');
       } finally {
         setSendingZk(false);
       }
     },
-    [cluster, deviceOwner, vaultData, silentAutoProvision, fetchVault]
+    [cluster, deviceOwner, vaultData, silentAutoProvision, fetchVault, resolveSolanaRecipientInput]
   );
 
   const updateSplPolicy = useCallback(
@@ -438,7 +473,7 @@ export function useSolanaVaultRail({
       amountUi: number;
     }) => {
       if (!deviceOwner) return;
-      const recipient = params.recipientAddress.trim() || deviceOwner.ownerAddress;
+      const rawRecipient = params.recipientAddress.trim() || deviceOwner.ownerAddress;
       if (!Number.isFinite(params.amountUi) || params.amountUi <= 0) {
         setError(`Enter a valid ${params.symbol} amount greater than 0.`);
         return;
@@ -448,6 +483,8 @@ export function useSolanaVaultRail({
       setLastTxUrl(null);
       setSendingZk(true);
       try {
+        const resolved = await resolveSolanaRecipientInput(rawRecipient);
+        const recipient = resolved.address;
         let current = vaultData;
         if (!current?.exists || !current.vaultPda) {
           await silentAutoProvision(deviceOwner);
@@ -475,7 +512,7 @@ export function useSolanaVaultRail({
           tokenProgramId: params.tokenProgramId,
         });
 
-        const res = await fetch(`${BACKEND_URL}/api/solana/vault/execute-zk-withdraw-spl`, {
+        const res = await backendFetch(`${BACKEND_URL}/api/solana/vault/execute-zk-withdraw-spl`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -498,7 +535,7 @@ export function useSolanaVaultRail({
         await fetchVault(deviceOwner.ownerAddress);
         setLastTxUrl(json?.explorerUrl || null);
         setSuccess(
-          `Sent ${json.amountUi ?? params.amountUi} ${params.symbol} via on-chain SPL Groth16 proof (0 gas fee).`
+          `Sent ${json.amountUi ?? params.amountUi} ${params.symbol} to ${resolved.displayLabel} via on-chain SPL Groth16 proof (0 gas fee).`
         );
       } catch (err: any) {
         setError(err?.message || `Solana ${params.symbol} ZK transfer failed.`);
@@ -506,7 +543,7 @@ export function useSolanaVaultRail({
         setSendingZk(false);
       }
     },
-    [cluster, deviceOwner, vaultData, silentAutoProvision, fetchVault]
+    [cluster, deviceOwner, vaultData, silentAutoProvision, fetchVault, resolveSolanaRecipientInput]
   );
 
   const fallbackBalanceSol = Number(vaultData?.vault?.treasuryBalanceSol ?? 0);

@@ -1,3 +1,5 @@
+import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
+
 export interface ToolExecutionStep {
   tool: string;
   args: Record<string, unknown>;
@@ -602,14 +604,14 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
           suiscanUrl:
             typeof parsed.suiscanUrl === 'string'
               ? parsed.suiscanUrl
-              : `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+              : `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: items.slice(0, 12).map((item) => ({
         label: `${item.recipientDomain || item.recipientDisplay || item.shortAddress} (${item.amountFormatted || item.asset})`,
         id: String(item.recipientAddress || ''),
         suiscanUrl: item.recipientAddress
-          ? `https://suiscan.xyz/testnet/account/${item.recipientAddress}`
+          ? `${SUI_EXPLORER_BASE_URL}/account/${item.recipientAddress}`
           : undefined,
       })),
     };
@@ -668,7 +670,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
           suiscanUrl:
             typeof parsed.suiscanUrl === 'string'
               ? parsed.suiscanUrl
-              : `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+              : `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: isBulkTransfer
@@ -678,7 +680,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
             .map((l) => ({
               label: String(l.recipientSuinsName || `${String(l.recipientAddress).slice(0, 6)}…${String(l.recipientAddress).slice(-4)}`),
               id: String(l.recipientAddress),
-              suiscanUrl: `https://suiscan.xyz/testnet/account/${l.recipientAddress}`,
+              suiscanUrl: `${SUI_EXPLORER_BASE_URL}/account/${l.recipientAddress}`,
             }))
         : [],
     };
@@ -715,7 +717,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Publish Coin Tx',
                 digest: String(parsed.publishDigest),
-                suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.publishDigest}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.publishDigest}`,
               },
             ]
           : []),
@@ -724,7 +726,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Open Tunnel Tx',
                 digest: String(parsed.tunnelDigest),
-                suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.tunnelDigest}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.tunnelDigest}`,
               },
             ]
           : []),
@@ -735,7 +737,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'BondingCurveTunnel ID',
                 id: String(parsed.tunnelObjectId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.tunnelObjectId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.tunnelObjectId}`,
               },
             ]
           : []),
@@ -752,7 +754,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'TreasuryCap (Locked)',
                 id: String(parsed.treasuryCapId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.treasuryCapId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.treasuryCapId}`,
               },
             ]
           : []),
@@ -761,7 +763,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'AgentPolicy Seal',
                 id: String(parsed.policyObjectId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.policyObjectId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.policyObjectId}`,
               },
             ]
           : []),
@@ -796,7 +798,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Curve Buy Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -805,7 +807,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'BondingCurveTunnel ID',
                 id: String(parsed.tunnelObjectId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.tunnelObjectId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.tunnelObjectId}`,
               },
             ]
           : []),
@@ -814,7 +816,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: `Bought $${symbol} Coin ID`,
                 id: String(parsed.boughtTokenCoinId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.boughtTokenCoinId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.boughtTokenCoinId}`,
               },
             ]
           : []),
@@ -845,7 +847,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Curve Sell Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -854,7 +856,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'BondingCurveTunnel ID',
                 id: String(parsed.tunnelObjectId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.tunnelObjectId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.tunnelObjectId}`,
               },
             ]
           : []),
@@ -996,7 +998,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'DeepBook Swap Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1005,7 +1007,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Vault on Suiscan',
                 id: String(parsed.identityId),
-                suiscanUrl: `https://suiscan.xyz/testnet/account/${parsed.identityId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/account/${parsed.identityId}`,
               },
             ]
           : []),
@@ -1014,7 +1016,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: `DeepBook Pool (${poolKey})`,
                 id: String(parsed.poolAddress),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.poolAddress}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.poolAddress}`,
               },
             ]
           : []),
@@ -1023,7 +1025,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Vault BalanceManager ID',
                 id: String(parsed.balanceManagerId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.balanceManagerId}`,
               },
             ]
           : []),
@@ -1058,7 +1060,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Limit Order Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1067,7 +1069,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Vault BalanceManager ID',
                 id: String(parsed.balanceManagerId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.balanceManagerId}`,
               },
             ]
           : []),
@@ -1102,7 +1104,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Cancel Orders Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1111,7 +1113,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Vault BalanceManager ID',
                 id: String(parsed.balanceManagerId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.balanceManagerId}`,
               },
             ]
           : []),
@@ -1142,7 +1144,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'BalanceManager Withdraw Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1151,7 +1153,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Vault BalanceManager ID',
                 id: String(parsed.balanceManagerId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.balanceManagerId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.balanceManagerId}`,
               },
             ]
           : []),
@@ -1183,7 +1185,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Close Tunnel Tx',
           digest,
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
         },
       ],
       objects: [
@@ -1222,7 +1224,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Create Policy Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1231,7 +1233,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'AgentPolicy Object ID',
                 id: String(parsed.policyObjectId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.policyObjectId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.policyObjectId}`,
               },
             ]
           : []),
@@ -1267,7 +1269,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Graduation Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1276,7 +1278,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'GraduationVault ID',
                 id: String(parsed.graduationVaultId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.graduationVaultId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.graduationVaultId}`,
               },
             ]
           : []),
@@ -1285,7 +1287,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Cetus CLMM Pool ID',
                 id: String(parsed.cetusPoolId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.cetusPoolId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.cetusPoolId}`,
               },
             ]
           : []),
@@ -1350,7 +1352,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'iWallet ZK Withdraw Tx',
           digest: String(parsed.digest),
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
         },
       ],
       objects: [
@@ -1359,7 +1361,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: `iWallet IIdentityV2 Vault (${parsed.agent || parsed.agentName || 'iWallet'})`,
                 id: identityId,
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${identityId}`,
               },
             ]
           : []),
@@ -1368,7 +1370,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: recipLabel ? `Recipient Wallet (${recipLabel})` : 'Recipient Wallet',
                 id: recip,
-                suiscanUrl: `https://suiscan.xyz/testnet/account/${recip}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/account/${recip}`,
               },
             ]
           : []),
@@ -1427,7 +1429,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
             {
               label: `Stage ${stagedList.map((c) => c.amountFormatted || c.symbol).join(', ')}`,
               digest: txDigest,
-              suiscanUrl: `https://suiscan.xyz/testnet/tx/${txDigest}`,
+              suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${txDigest}`,
             },
           ]
         : [],
@@ -1437,7 +1439,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'iWallet IIdentityV2 Vault',
                 id: String(parsed.identityId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.identityId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.identityId}`,
               },
             ]
           : []),
@@ -1477,7 +1479,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
             {
               label: 'SuiNS Register & Link Tx',
               digest: String(parsed.digest),
-              suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.digest}`,
+              suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.digest}`,
             },
           ]
         : [],
@@ -1485,7 +1487,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: 'Connected SuiNS Domain (Fund iWallet via SuiNS)',
           id: suinsName,
-          suiscanUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${identityId}`,
         },
         ...(suinsSubname && suinsSubname !== suinsName
           ? [
@@ -1498,14 +1500,14 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: `Target iWallet IIdentityV2 Shared Object (${parsed.agentName})`,
           id: identityId,
-          suiscanUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${identityId}`,
         },
         ...(parsed.nftId
           ? [
               {
                 label: 'SuinsRegistration NFT Object ID',
                 id: String(parsed.nftId),
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.nftId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.nftId}`,
               },
             ]
           : []),
@@ -1557,7 +1559,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Create IIdentityV2 Tx',
                 digest: String(parsed.createDigest),
-                suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.createDigest}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.createDigest}`,
               },
             ]
           : []),
@@ -1566,7 +1568,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Set Policy V2 Tx',
                 digest: String(parsed.policyDigest),
-                suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.policyDigest}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.policyDigest}`,
               },
             ]
           : []),
@@ -1575,7 +1577,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Connect SuiNS Tx',
                 digest: String(parsed.suinsDigest),
-                suiscanUrl: `https://suiscan.xyz/testnet/tx/${parsed.suinsDigest}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${parsed.suinsDigest}`,
               },
             ]
           : []),
@@ -1592,7 +1594,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         {
           label: `Bot IIdentityV2 Vault (${parsed.agentName})`,
           id: String(parsed.identityId),
-          suiscanUrl: `https://suiscan.xyz/testnet/object/${parsed.identityId}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${parsed.identityId}`,
         },
         ...(parsed.identityHashHex
           ? [
@@ -1607,7 +1609,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Owner User Wallet',
                 id: String(parsed.userAddress),
-                suiscanUrl: `https://suiscan.xyz/testnet/account/${parsed.userAddress}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/account/${parsed.userAddress}`,
               },
             ]
           : []),
@@ -1634,7 +1636,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const suiscanBase =
       String(process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() === 'mainnet'
         ? 'https://suiscan.xyz/mainnet'
-        : 'https://suiscan.xyz/testnet';
+        : SUI_EXPLORER_BASE_URL;
     const digest = String(parsed.digest);
     const txUrl = String(parsed.suiscanUrl || `${suiscanBase}/tx/${digest}`);
     const nftObj =
@@ -1858,7 +1860,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
           name: nftObj?.name ? String(nftObj.name) : collName,
           imageUrl: singlePreview,
           ...(typeof nftObj?.edition === 'number' ? { edition: nftObj.edition } : {}),
-          ...(targetId ? { suiscanUrl: `https://suiscan.xyz/testnet/object/${targetId}` } : {}),
+          ...(targetId ? { suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${targetId}` } : {}),
         });
       }
     }
@@ -1903,7 +1905,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
         name: String(item?.name || 'Sui NFT'),
         imageUrl: u,
         ...(typeof item?.edition === 'number' ? { edition: item.edition } : {}),
-        ...(id ? { suiscanUrl: `https://suiscan.xyz/testnet/object/${id}` } : {}),
+        ...(id ? { suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${id}` } : {}),
         ...(typeof item?.listedPriceSui === 'number'
           ? { priceSui: item.listedPriceSui }
           : typeof item?.priceSui === 'number'
@@ -1937,7 +1939,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Latest Mint Tx',
                 digest: latestDigest,
-                suiscanUrl: `https://suiscan.xyz/testnet/tx/${latestDigest}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${latestDigest}`,
               },
             ]
           : [],
@@ -1946,7 +1948,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
               {
                 label: 'Your Sui Kiosk',
                 id: kioskId,
-                suiscanUrl: `https://suiscan.xyz/testnet/object/${kioskId}`,
+                suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${kioskId}`,
               },
             ]
           : [],
@@ -1963,7 +1965,7 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     parsed.digest
   ) {
     const digest = String(parsed.digest);
-    const txUrl = String(parsed.suiscanUrl || `https://suiscan.xyz/testnet/tx/${digest}`);
+    const txUrl = String(parsed.suiscanUrl || `${SUI_EXPLORER_BASE_URL}/tx/${digest}`);
     const title =
       step.tool === 'create_prediction_market'
         ? `Prediction Market Created`
@@ -1977,11 +1979,11 @@ export function buildReceiptFromStep(step: ToolExecutionStep): ExecutionReceipt 
     const objects: Array<{ label: string; id: string; suiscanUrl?: string }> = [];
     if (parsed.marketId || parsed.market?.marketId) {
       const mid = String(parsed.marketId || parsed.market.marketId);
-      objects.push({ label: 'PredictionMarket', id: mid, suiscanUrl: `https://suiscan.xyz/testnet/object/${mid}` });
+      objects.push({ label: 'PredictionMarket', id: mid, suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${mid}` });
     }
     if (parsed.positionId || parsed.position?.position_id) {
       const pid = String(parsed.positionId || parsed.position.position_id);
-      objects.push({ label: 'OutcomePosition', id: pid, suiscanUrl: `https://suiscan.xyz/testnet/object/${pid}` });
+      objects.push({ label: 'OutcomePosition', id: pid, suiscanUrl: `${SUI_EXPLORER_BASE_URL}/object/${pid}` });
     }
     return {
       type:

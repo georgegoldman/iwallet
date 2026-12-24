@@ -34,6 +34,7 @@ import {
   CIRCUIT_WASM_PATH,
   CIRCUIT_ZKEY_PATH,
   bytesToBigIntLE,
+  canonicalMoveCoinKey,
   computeIntentHash,
   fieldToBytes32LE,
   generateGroth16Proof,
@@ -69,14 +70,25 @@ import {
   IWALLET_PACKAGE_ID_ENV,
   IWALLET_STRUCT_PACKAGE_ID_ENV,
   SUINS_PARENT_NFT_ID,
+  SUI_ACTIVE_USDC_TYPE,
+  SUI_EXPLORER_BASE_URL,
+  SUI_NETWORK,
+  SUI_SUINS_EXPLORER_URL,
   SUI_USDC_MAINNET_TYPE,
   SUI_USDC_TESTNET_TYPE,
+  isCleanIWalletVaultAbi,
 } from './utils/constants.js';
 import {
+  getReservedSuinsSubname,
+  getReservedSuinsSubnameForUser,
   getUserRecordByAddressOrEmail,
   isAgentCallNameAvailable,
+  isCallerReservedSuinsOwner,
+  listReservedSuinsSubnamesForUser,
+  markReservedSuinsSubnameClaimed,
   normalizeUnifiedNameLabel,
   saveUserRecordToDb,
+  type ReservedSuinsSubnameRow,
 } from './user_data.js';
 
 export {
@@ -86,6 +98,7 @@ export {
   CIRCUIT_WASM_PATH,
   CIRCUIT_ZKEY_PATH,
   bytesToBigIntLE,
+  canonicalMoveCoinKey,
   computeIntentHash,
   fieldToBytes32LE,
   generateGroth16Proof,
@@ -159,11 +172,17 @@ export function isIWalletV4PackageConfigured(): boolean {
 }
 
 /**
- * Settles a returned `Coin<T>` directly onto the `IIdentityV2` object's own Sui address
+ * True when targeting the clean production `iwallet::vault::Vault` Move ABI
+ * (canonical Bag keys, coin-bound Groth16 intent_hash, enforced 24h daily_limit, pause_policy).
+ */
+export function isCleanVaultAbi(): boolean {
+  return isCleanIWalletVaultAbi(SUI_NETWORK);
+}
+
+/**
+ * Settles a returned `Coin<T>` directly onto the `Vault` / `IIdentityV2` object's own Sui address
  * (`AddressOwner(identityId)`) so balances and transaction Balance Changes appear natively
- * on Suiscan while staying 100% under `IIdentityV2` Transfer-to-Object custody.
- * Uses `return_coin_to_vault_v6` on Move v4 (destroys zero-value coins cleanly) and falls
- * back to direct `transferObjects` on Move v3.
+ * on Suiscan while staying 100% under Transfer-to-Object custody.
  */
 export function appendReturnCoinToVaultAddress(
   tx: Transaction,
@@ -172,6 +191,14 @@ export function appendReturnCoinToVaultAddress(
   coinArg: ReturnType<Transaction['moveCall']>[number],
   packageId: string = IWALLET_PACKAGE_ID
 ): void {
+  if (isCleanVaultAbi()) {
+    tx.moveCall({
+      target: `${packageId}::vault::return_coin_to_vault`,
+      typeArguments: [coinType],
+      arguments: [tx.object(identityId), coinArg],
+    });
+    return;
+  }
   if (isIWalletV4PackageConfigured()) {
     tx.moveCall({
       target: `${packageId}::prototype::return_coin_to_vault_v6`,
@@ -185,7 +212,7 @@ export function appendReturnCoinToVaultAddress(
 
 /**
  * Surfaces leftover staged balance from `staged_balances` back to `AddressOwner(identityId)`
- * inside an atomic PTB (Move v4+). Used at the end of single-withdrawal or multi-withdrawal PTBs.
+ * inside an atomic PTB.
  */
 export function appendUnstageToVaultAddress(
   tx: Transaction,
@@ -196,8 +223,16 @@ export function appendUnstageToVaultAddress(
     packageId?: string;
   }
 ): void {
-  if (!isIWalletV4PackageConfigured()) return;
   const packageId = params.packageId || IWALLET_PACKAGE_ID;
+  if (isCleanVaultAbi()) {
+    tx.moveCall({
+      target: `${packageId}::vault::unstage_to_vault_address`,
+      typeArguments: [params.coinType],
+      arguments: [tx.object(params.identityId)],
+    });
+    return;
+  }
+  if (!isIWalletV4PackageConfigured()) return;
   tx.moveCall({
     target: `${packageId}::prototype::unstage_to_vault_address_v6`,
     typeArguments: [params.coinType],
@@ -207,7 +242,7 @@ export function appendUnstageToVaultAddress(
 
 /**
  * Derives the exact deterministic 64-bit little-endian tag from a Sui Object ID matching
- * Move's `iwallet::prototype::object_id_tag_v7(obj_id: ID): u64`.
+ * Move's `object_id_tag(obj_id: ID): u64`.
  */
 export function computeObjectIdTagV7(objectId: string): bigint {
   const clean = String(objectId || '')
@@ -223,9 +258,8 @@ export function computeObjectIdTagV7(objectId: string): bigint {
 }
 
 /**
- * Settles any `T: key + store` object (NFT, accessory, capability) directly onto `IIdentityV2`'s
- * own Sui address (`AddressOwner(identityId)`) via Move V7 `return_object_to_vault_v7` so
- * Suiscan displays `IIdentityV2` as the native owner while keeping non-custodial vault custody.
+ * Settles any `T: key + store` object (NFT, accessory, capability) directly onto the vault's
+ * own Sui address (`AddressOwner(identityId)`).
  */
 export function appendReturnObjectToVaultV7(
   tx: Transaction,
@@ -234,6 +268,14 @@ export function appendReturnObjectToVaultV7(
   objArg: ReturnType<Transaction['moveCall']>[number],
   packageId: string = IWALLET_PACKAGE_ID
 ): void {
+  if (isCleanVaultAbi()) {
+    tx.moveCall({
+      target: `${packageId}::vault::return_object_to_vault`,
+      typeArguments: [objectType],
+      arguments: [tx.object(identityId), objArg],
+    });
+    return;
+  }
   if (isIWalletV4PackageConfigured()) {
     tx.moveCall({
       target: `${packageId}::prototype::return_object_to_vault_v7`,
@@ -246,8 +288,7 @@ export function appendReturnObjectToVaultV7(
 }
 
 /**
- * Appends `iwallet::prototype::withdraw_object_with_proof_v7<T>` to a PTB, returning the extracted
- * object `T` for composable atomic operations (in-place mutate + return, Kiosk list, burn).
+ * Appends `withdraw_object_with_proof<T>` (or legacy `withdraw_object_with_proof_v7<T>`) to a PTB.
  */
 export function appendWithdrawObjectWithProofV7(
   tx: Transaction,
@@ -271,7 +312,9 @@ export function appendWithdrawObjectWithProofV7(
     Buffer.from(String(params.proof.nonceHex).replace(/^0x/i, ''), 'hex')
   );
   const [obj] = tx.moveCall({
-    target: `${pkg}::prototype::withdraw_object_with_proof_v7`,
+    target: isCleanVaultAbi()
+      ? `${pkg}::vault::withdraw_object_with_proof`
+      : `${pkg}::prototype::withdraw_object_with_proof_v7`,
     typeArguments: [params.objectType],
     arguments: [
       tx.object(params.identityId),
@@ -291,8 +334,7 @@ export function appendWithdrawObjectWithProofV7(
 }
 
 /**
- * Appends `iwallet::prototype::transfer_object_with_proof_v7<T>` to a PTB so Move enforces the
- * proven `recipientAddress` on-chain during direct NFT transfers out of `IIdentityV2`.
+ * Appends `transfer_object_with_proof<T>` (or legacy `transfer_object_with_proof_v7<T>`) to a PTB.
  */
 export function appendTransferObjectWithProofV7(
   tx: Transaction,
@@ -316,7 +358,9 @@ export function appendTransferObjectWithProofV7(
     Buffer.from(String(params.proof.nonceHex).replace(/^0x/i, ''), 'hex')
   );
   tx.moveCall({
-    target: `${pkg}::prototype::transfer_object_with_proof_v7`,
+    target: isCleanVaultAbi()
+      ? `${pkg}::vault::transfer_object_with_proof`
+      : `${pkg}::prototype::transfer_object_with_proof_v7`,
     typeArguments: [params.objectType],
     arguments: [
       tx.object(params.identityId),
@@ -351,16 +395,19 @@ export function appendTransferFragment(
 export function isMatchingIWalletObjectType(objectType?: string | null): boolean {
   if (!objectType) return false;
   const lower = objectType.toLowerCase();
+  const pkg = IWALLET_PACKAGE_ID.toLowerCase();
+  const structPkg = IWALLET_STRUCT_PACKAGE_ID.toLowerCase();
   return (
-    lower === `${IWALLET_PACKAGE_ID.toLowerCase()}::prototype::iidentityv2` ||
-    lower === `${IWALLET_STRUCT_PACKAGE_ID.toLowerCase()}::prototype::iidentityv2`
+    lower === `${pkg}::vault::vault` ||
+    lower === `${structPkg}::vault::vault` ||
+    lower === `${pkg}::prototype::iidentityv2` ||
+    lower === `${structPkg}::prototype::iidentityv2`
   );
 }
 
 /**
- * Appends `iwallet::prototype::link_transaction_v2` to a PTB so sponsored or cross-protocol
- * transactions (SuiNS, Memcoin Launchpad, Cetus, Mint NFT) remain cryptographically linked and
- * queryable on-chain via `affectedObject: identityId` and `IdentityTxLinkedEvent`.
+ * Appends `link_transaction` (or legacy `link_transaction_v2`) to a PTB so sponsored or cross-protocol
+ * transactions remain cryptographically linked and queryable on-chain via `affectedObject: identityId`.
  */
 export function attachIWalletTraceLink(
   tx: Transaction,
@@ -372,7 +419,9 @@ export function attachIWalletTraceLink(
   const cleanId = (identityId || '').trim();
   if (!/^0x[0-9a-fA-F]{16,}$/.test(cleanId)) return;
   tx.moveCall({
-    target: `${IWALLET_PACKAGE_ID}::prototype::link_transaction_v2`,
+    target: isCleanVaultAbi()
+      ? `${IWALLET_PACKAGE_ID}::vault::link_transaction`
+      : `${IWALLET_PACKAGE_ID}::prototype::link_transaction_v2`,
     arguments: [
       tx.object(cleanId),
       tx.pure.string(protocol),
@@ -385,6 +434,14 @@ export function attachIWalletTraceLink(
 export const SUI_COIN_TYPE = '0x2::sui::SUI';
 export const USDC_TESTNET_TYPE = SUI_USDC_TESTNET_TYPE;
 export const USDC_MAINNET_TYPE = SUI_USDC_MAINNET_TYPE;
+export const ACTIVE_USDC_TYPE = SUI_ACTIVE_USDC_TYPE;
+export const USDC_DISPLAY_NAME = SUI_NETWORK === 'mainnet' ? 'USD Coin' : 'USD Coin (Testnet)';
+export const DEEP_MAINNET_TYPE =
+  '0xdeeb7a4662eec9f2f3def03fb937a663dddaa2e215b8078a284d026b7946c270::deep::DEEP';
+export const WAL_MAINNET_TYPE =
+  '0x356a26eb9e012a68958082340d4c4116e7f55615cf27affcff209cf0ae544f59::wal::WAL';
+export const USDT_MAINNET_TYPE =
+  '0x375f70cf2ae4c00bf37117d0c85a2c71545e6ee05c4a5c7d282cd66a4504b068::usdt::USDT';
 export const DEEP_TESTNET_TYPE =
   '0x36dbef866a1d62bf7328989a10fb2f07d769f4ee587c0de4a0a256e57e0a58a8::deep::DEEP';
 export const DBUSDC_TESTNET_TYPE =
@@ -673,7 +730,7 @@ export function hydrateAgentFromDbRecord(
     },
     coin_type: localFallback?.coin_type || SUI_COIN_TYPE,
     package_id: localFallback?.package_id || IWALLET_PACKAGE_ID,
-    network: localFallback?.network || 'testnet',
+    network: localFallback?.network || SUI_NETWORK,
     suins_name: rec.suins_name || localFallback?.suins_name || undefined,
     suins_subname: rec.suins_name || localFallback?.suins_subname || undefined,
     suins_nft_id: localFallback?.suins_nft_id,
@@ -1027,6 +1084,12 @@ export async function fetchOnChainIWalletForAddress(
     amountSpentMist: string;
     amountSpentSui: number;
     remainingMist: string;
+    dailyLimitMist?: string;
+    dailyLimitSui?: number;
+    spentTodayMist?: string;
+    spentTodaySui?: number;
+    lastResetTimestampMs?: number;
+    paused?: boolean;
     allowRecipients: string[];
     expirationMs: number;
     isExpired: boolean;
@@ -1085,6 +1148,12 @@ export async function fetchOnChainIWalletForAddress(
         amountSpentMist: string;
         amountSpentSui: number;
         remainingMist: string;
+        dailyLimitMist?: string;
+        dailyLimitSui?: number;
+        spentTodayMist?: string;
+        spentTodaySui?: number;
+        lastResetTimestampMs?: number;
+        paused?: boolean;
         allowRecipients: string[];
         expirationMs: number;
         isExpired: boolean;
@@ -1094,6 +1163,9 @@ export async function fetchOnChainIWalletForAddress(
       if (p && p.budget_cap !== undefined) {
         const cap = BigInt(p.budget_cap || 0);
         const spent = BigInt(p.amount_spent || 0);
+        const dailyCap = BigInt(p.daily_limit || 0);
+        const spentToday = BigInt(p.spent_today || 0);
+        const lastResetMs = Number(p.last_reset_timestamp || 0);
         const expMs = Number(p.expiration_ms || 0);
         activePolicy = {
           budgetCapMist: cap.toString(),
@@ -1101,6 +1173,16 @@ export async function fetchOnChainIWalletForAddress(
           amountSpentMist: spent.toString(),
           amountSpentSui: Number(spent) / 1e9,
           remainingMist: (cap > spent ? cap - spent : 0n).toString(),
+          ...(p.daily_limit !== undefined
+            ? {
+                dailyLimitMist: dailyCap.toString(),
+                dailyLimitSui: Number(dailyCap) / 1e9,
+                spentTodayMist: spentToday.toString(),
+                spentTodaySui: Number(spentToday) / 1e9,
+                lastResetTimestampMs: lastResetMs,
+              }
+            : {}),
+          ...(p.paused !== undefined ? { paused: Boolean(p.paused) } : {}),
           allowRecipients: Array.isArray(p.allow_recipients) ? p.allow_recipients : [],
           expirationMs: expMs,
           isExpired: expMs > 0 && Date.now() > expMs,
@@ -1204,31 +1286,25 @@ export async function fetchOnChainIWalletForAddress(
   const derivedName = deriveDefaultBotNameForUser(cleanUser).toLowerCase();
 
   try {
-    const [v8ListRes, v2ListRes] = await Promise.all([
-      (client as any)
-        .listTransactions({
-          filter: {
-            function: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
-          },
-          limit: 50,
-          include: { transaction: true, effects: true, objectTypes: true },
-        })
-        .catch(() => ({ transactions: [] })),
-      (client as any)
-        .listTransactions({
-          filter: {
-            function: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
-          },
-          limit: 50,
-          include: { transaction: true, effects: true, objectTypes: true },
-        })
-        .catch(() => ({ transactions: [] })),
-    ]);
+    const createTargets = isCleanVaultAbi()
+      ? [`${IWALLET_PACKAGE_ID}::vault::create_vault`]
+      : [
+          `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
+          `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
+        ];
+    const listResponses = await Promise.all(
+      createTargets.map((fn) =>
+        (client as any)
+          .listTransactions({
+            filter: { function: fn },
+            limit: 50,
+            include: { transaction: true, effects: true, objectTypes: true },
+          })
+          .catch(() => ({ transactions: [] }))
+      )
+    );
 
-    const txs = [
-      ...[...(v8ListRes.transactions || [])].reverse(),
-      ...[...(v2ListRes.transactions || [])].reverse(),
-    ];
+    const txs = listResponses.flatMap((r: any) => [...(r.transactions || [])].reverse());
     for (const item of txs) {
       const tx = (item as any).Transaction || item;
       if (!tx?.status?.success) continue;
@@ -1388,7 +1464,13 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
     canon === canonicalCoinTypeKey(USDC_TESTNET_TYPE) ||
     canon === canonicalCoinTypeKey(USDC_MAINNET_TYPE)
   ) {
-    return { symbol: 'USDC', name: 'USD Coin (Testnet)', coinType: USDC_TESTNET_TYPE, decimals: 6 };
+    return { symbol: 'USDC', name: USDC_DISPLAY_NAME, coinType: ACTIVE_USDC_TYPE, decimals: 6 };
+  }
+
+  if (upper === 'USDT' || canon === canonicalCoinTypeKey(USDT_MAINNET_TYPE)) {
+    if (SUI_NETWORK === 'mainnet') {
+      return { symbol: 'USDT', name: 'Tether USD', coinType: USDT_MAINNET_TYPE, decimals: 6 };
+    }
   }
 
   if (upper === 'DBUSDC' || canon === canonicalCoinTypeKey(DBUSDC_TESTNET_TYPE)) {
@@ -1409,11 +1491,15 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
     };
   }
 
-  if (upper === 'WAL' || canon === canonicalCoinTypeKey(WAL_TESTNET_TYPE)) {
+  if (
+    upper === 'WAL' ||
+    canon === canonicalCoinTypeKey(WAL_TESTNET_TYPE) ||
+    canon === canonicalCoinTypeKey(WAL_MAINNET_TYPE)
+  ) {
     return {
       symbol: 'WAL',
-      name: 'Walrus (Testnet)',
-      coinType: WAL_TESTNET_TYPE,
+      name: SUI_NETWORK === 'mainnet' ? 'Walrus' : 'Walrus (Testnet)',
+      coinType: SUI_NETWORK === 'mainnet' ? WAL_MAINNET_TYPE : WAL_TESTNET_TYPE,
       decimals: 9,
     };
   }
@@ -1427,8 +1513,17 @@ export async function resolveIWalletCoinType(assetOrCoinType?: string): Promise<
     };
   }
 
-  if (upper === 'DEEP' || canon === canonicalCoinTypeKey(DEEP_TESTNET_TYPE)) {
-    return { symbol: 'DEEP', name: 'DeepBook Token', coinType: DEEP_TESTNET_TYPE, decimals: 6 };
+  if (
+    upper === 'DEEP' ||
+    canon === canonicalCoinTypeKey(DEEP_TESTNET_TYPE) ||
+    canon === canonicalCoinTypeKey(DEEP_MAINNET_TYPE)
+  ) {
+    return {
+      symbol: 'DEEP',
+      name: 'DeepBook Token',
+      coinType: SUI_NETWORK === 'mainnet' ? DEEP_MAINNET_TYPE : DEEP_TESTNET_TYPE,
+      decimals: 6,
+    };
   }
 
   let lookupCoinType = raw;
@@ -1592,11 +1687,19 @@ export async function readStagedBalanceMist(
   try {
     const tx = new Transaction();
     tx.setSender(agentAddress);
-    tx.moveCall({
-      target: `${packageId}::prototype::staged_balance_v2`,
-      typeArguments: [coinType],
-      arguments: [tx.object(identityId), tx.pure.string(bagKey || coinType)],
-    });
+    if (isCleanVaultAbi()) {
+      tx.moveCall({
+        target: `${packageId}::vault::staged_balance`,
+        typeArguments: [coinType],
+        arguments: [tx.object(identityId)],
+      });
+    } else {
+      tx.moveCall({
+        target: `${packageId}::prototype::staged_balance_v2`,
+        typeArguments: [coinType],
+        arguments: [tx.object(identityId), tx.pure.string(bagKey || coinType)],
+      });
+    }
     const sim = await client.simulateTransaction({
       transaction: tx,
       include: { commandResults: true },
@@ -1645,11 +1748,19 @@ export async function readBatchedStagedBalancesMist(
     tx.setSender(agentAddress);
     const idArg = tx.object(identityId);
     for (const item of uniqueEntries) {
-      tx.moveCall({
-        target: `${packageId}::prototype::staged_balance_v2`,
-        typeArguments: [item.coinType],
-        arguments: [idArg, tx.pure.string(item.bagKey)],
-      });
+      if (isCleanVaultAbi()) {
+        tx.moveCall({
+          target: `${packageId}::vault::staged_balance`,
+          typeArguments: [item.coinType],
+          arguments: [idArg],
+        });
+      } else {
+        tx.moveCall({
+          target: `${packageId}::prototype::staged_balance_v2`,
+          typeArguments: [item.coinType],
+          arguments: [idArg, tx.pure.string(item.bagKey)],
+        });
+      }
     }
     const sim = await client.simulateTransaction({
       transaction: tx,
@@ -1812,6 +1923,15 @@ const COIN_POLICY_CAP_BCS = bcs.struct('CoinPolicyCap', {
   expiration_ms: bcs.u64(),
 });
 
+const VAULT_COIN_POLICY_CAP_BCS = bcs.struct('VaultCoinPolicyCap', {
+  budget_cap: bcs.u64(),
+  amount_spent: bcs.u64(),
+  daily_limit: bcs.u64(),
+  spent_today: bcs.u64(),
+  last_reset_timestamp: bcs.u64(),
+  expiration_ms: bcs.u64(),
+});
+
 export function formatPolicyAmountHuman(raw: bigint, decimals: number): string {
   const div = Math.pow(10, Math.max(0, decimals));
   return (Number(raw) / div).toFixed(Math.min(6, Math.max(2, decimals))).replace(/\.?0+$/, '') || '0';
@@ -1858,8 +1978,11 @@ export async function readCoinPolicyOnChain(
   try {
     const tx = new Transaction();
     tx.setSender(agentAddress);
+    const cleanAbi = isCleanVaultAbi();
     tx.moveCall({
-      target: `${packageId}::prototype::coin_policy_v3`,
+      target: cleanAbi
+        ? `${packageId}::vault::coin_policy`
+        : `${packageId}::prototype::coin_policy_v3`,
       typeArguments: [meta.coinType],
       arguments: [tx.object(identityId)],
     });
@@ -1868,7 +1991,20 @@ export async function readCoinPolicyOnChain(
       include: { commandResults: true },
     });
     const rets = sim.commandResults?.[0]?.returnValues;
-    if (rets && rets.length >= 4 && rets[0]?.bcs) {
+    if (cleanAbi && rets && rets.length >= 6 && rets[0]?.bcs) {
+      const exists = bcs.bool().parse(rets[0].bcs);
+      if (!exists) return null;
+      const budgetCapRaw = BigInt(bcs.u64().parse(rets[1].bcs));
+      const amountSpentRaw = BigInt(bcs.u64().parse(rets[2].bcs));
+      const expirationMs = Number(bcs.u64().parse(rets[5].bcs));
+      return buildOnChainCoinPolicySummary({
+        meta,
+        budgetCapRaw,
+        amountSpentRaw,
+        expirationMs,
+      });
+    }
+    if (!cleanAbi && rets && rets.length >= 4 && rets[0]?.bcs) {
       const exists = bcs.bool().parse(rets[0].bcs);
       if (!exists) return null;
       const budgetCapRaw = BigInt(bcs.u64().parse(rets[1].bcs));
@@ -1902,9 +2038,10 @@ export async function listAllCoinPoliciesOnChain(
     const res = await (client as any)
       .listDynamicFields?.({ parentId: identityId, cursor })
       .catch(() => null);
-    const entries = (res?.dynamicFields || []).filter((df: any) =>
-      String(df?.valueType || '').endsWith('::prototype::CoinPolicyCap')
-    );
+    const entries = (res?.dynamicFields || []).filter((df: any) => {
+      const vt = String(df?.valueType || '');
+      return vt.endsWith('::vault::CoinPolicyCap') || vt.endsWith('::prototype::CoinPolicyCap');
+    });
 
     const parsed = await Promise.all(
       entries.map(async (df: any) => {
@@ -1922,7 +2059,10 @@ export async function listAllCoinPoliciesOnChain(
           const valBcs = dfDetail?.dynamicField?.value?.bcs;
           if (!(valBcs instanceof Uint8Array)) return null;
 
-          const decodedCap = COIN_POLICY_CAP_BCS.parse(valBcs);
+          const isVaultCap = String(df?.valueType || '').endsWith('::vault::CoinPolicyCap');
+          const decodedCap = isVaultCap
+            ? VAULT_COIN_POLICY_CAP_BCS.parse(valBcs)
+            : COIN_POLICY_CAP_BCS.parse(valBcs);
           const meta = await resolveIWalletCoinType(
             rawKey.startsWith('0x') ? rawKey : `0x${rawKey}`
           );
@@ -1981,9 +2121,13 @@ export async function listTrustedRecipientsOnChain(
     const res = await (client as any)
       .listDynamicFields?.({ parentId: identityId, cursor })
       .catch(() => null);
-    const entries = (res?.dynamicFields || []).filter((df: any) =>
-      String(df?.valueType || '').endsWith('::prototype::TrustedRecipientEntry')
-    );
+    const entries = (res?.dynamicFields || []).filter((df: any) => {
+      const vt = String(df?.valueType || '');
+      return (
+        vt.endsWith('::vault::TrustedRecipientEntry') ||
+        vt.endsWith('::prototype::TrustedRecipientEntry')
+      );
+    });
 
     const parsed = await Promise.all(
       entries.map(async (df: any) => {
@@ -2056,7 +2200,9 @@ export async function isTrustedRecipientOnChain(
     const tx = new Transaction();
     tx.setSender(agentAddress);
     tx.moveCall({
-      target: `${packageId}::prototype::is_trusted_recipient_v8`,
+      target: isCleanVaultAbi()
+        ? `${packageId}::vault::is_trusted_recipient`
+        : `${packageId}::prototype::is_trusted_recipient_v8`,
       arguments: [tx.object(identityId), tx.pure.address(normalized), tx.object('0x6')],
     });
     const sim = await client.simulateTransaction({
@@ -2251,35 +2397,59 @@ export function appendStageAssetCalls(
 ): number {
   const pkg = params.packageId || IWALLET_PACKAGE_ID;
   const key = params.bagKey || params.coinType;
+  const cleanAbi = isCleanVaultAbi();
   let calls = 0;
 
   for (const c of params.coinObjects) {
-    tx.moveCall({
-      target: `${pkg}::prototype::receive_coin_v2`,
-      typeArguments: [params.coinType],
-      arguments: [
-        tx.object(params.identityId),
-        tx.pure.string(key),
-        tx.receivingRef({
-          objectId: c.objectId,
-          version: c.version,
-          digest: c.digest,
-        }),
-      ],
-    });
+    tx.moveCall(
+      cleanAbi
+        ? {
+            target: `${pkg}::vault::receive_coin`,
+            typeArguments: [params.coinType],
+            arguments: [
+              tx.object(params.identityId),
+              tx.receivingRef({
+                objectId: c.objectId,
+                version: c.version,
+                digest: c.digest,
+              }),
+            ],
+          }
+        : {
+            target: `${pkg}::prototype::receive_coin_v2`,
+            typeArguments: [params.coinType],
+            arguments: [
+              tx.object(params.identityId),
+              tx.pure.string(key),
+              tx.receivingRef({
+                objectId: c.objectId,
+                version: c.version,
+                digest: c.digest,
+              }),
+            ],
+          }
+    );
     calls += 1;
   }
 
   if (params.addressBalanceMist > 0n) {
-    tx.moveCall({
-      target: `${pkg}::prototype::receive_funds_v2`,
-      typeArguments: [params.coinType],
-      arguments: [
-        tx.object(params.identityId),
-        tx.pure.string(key),
-        tx.pure.u64(params.addressBalanceMist),
-      ],
-    });
+    tx.moveCall(
+      cleanAbi
+        ? {
+            target: `${pkg}::vault::receive_funds`,
+            typeArguments: [params.coinType],
+            arguments: [tx.object(params.identityId), tx.pure.u64(params.addressBalanceMist)],
+          }
+        : {
+            target: `${pkg}::prototype::receive_funds_v2`,
+            typeArguments: [params.coinType],
+            arguments: [
+              tx.object(params.identityId),
+              tx.pure.string(key),
+              tx.pure.u64(params.addressBalanceMist),
+            ],
+          }
+    );
     calls += 1;
   }
 
@@ -2357,8 +2527,8 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
       },
       usdc: {
         symbol: 'USDC',
-        name: 'USD Coin (Testnet)',
-        coinType: USDC_TESTNET_TYPE,
+        name: USDC_DISPLAY_NAME,
+        coinType: ACTIVE_USDC_TYPE,
         decimals: 6,
         balanceRaw: '0',
         stagedRaw: '0',
@@ -2575,7 +2745,7 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
   // Run SUI, USDC, and custom token metadata resolution in parallel
   const [suiHolding, usdcHolding, candidateTokens] = await Promise.all([
     getAssetHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9),
-    getAssetHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6),
+    getAssetHolding(ACTIVE_USDC_TYPE, 'USDC', USDC_DISPLAY_NAME, 6),
     Promise.all(
       rawCandidateTypes.map(async (clean) => {
         const meta = await resolveIWalletCoinType(clean);
@@ -2607,7 +2777,7 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     tokenHoldings.push({
       symbol: 'USDC',
       name: 'USD Coin (iWallet Vault)',
-      coinType: USDC_TESTNET_TYPE,
+      coinType: ACTIVE_USDC_TYPE,
       decimals: usdcHolding.decimals,
       balanceRaw: usdcHolding.balanceRaw,
       stagedRaw: usdcHolding.stagedRaw,
@@ -2709,11 +2879,11 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     suinsSubname,
     suinsNftId: storedSuinsNftId,
     suinsExplorerUrl: storedSuinsNftId
-      ? `https://suiscan.xyz/testnet/object/${storedSuinsNftId}`
+      ? `${SUI_EXPLORER_BASE_URL}/object/${storedSuinsNftId}`
       : suinsName
-      ? `https://testnet.suins.io/domain/${suinsName.replace(/\.sui$/i, '')}`
+      ? `${SUI_SUINS_EXPLORER_URL}/domain/${suinsName.replace(/\.sui$/i, '')}`
       : '',
-    suinsUrl: suinsName ? `https://testnet.suins.io/domain/${suinsName.replace(/\.sui$/i, '')}` : '',
+    suinsUrl: suinsName ? `${SUI_SUINS_EXPLORER_URL}/domain/${suinsName.replace(/\.sui$/i, '')}` : '',
     authorizedGmail,
     fundingRuleNote: `Agent iWallet (${suinsName || agent.name}: ${identityId}) accepts incoming SUI, USDC, and token transfers directly to ${suinsName || identityId} from your Slush wallet or any Sui wallet.`,
     iwalletAddress: identityId,
@@ -2725,8 +2895,8 @@ export async function getIWalletVaultPortfolio(requestedAgentNameOrAddress?: str
     packageId,
     owner: onChainOwner,
     relayerAddress: agentAddress,
-    suiscanVaultUrl: `https://suiscan.xyz/testnet/object/${identityId}`,
-    suiscanAccountUrl: `https://suiscan.xyz/testnet/account/${identityId}`,
+    suiscanVaultUrl: `${SUI_EXPLORER_BASE_URL}/object/${identityId}`,
+    suiscanAccountUrl: `${SUI_EXPLORER_BASE_URL}/account/${identityId}`,
     activePolicy,
     sui: {
       symbol: 'SUI',
@@ -2884,8 +3054,8 @@ export async function getLiveVaultBalancesFast(
         },
         usdc: {
           symbol: 'USDC',
-          name: 'USD Coin (Testnet)',
-          coinType: USDC_TESTNET_TYPE,
+          name: USDC_DISPLAY_NAME,
+          coinType: ACTIVE_USDC_TYPE,
           decimals: 6,
           balanceRaw: '0',
           stagedRaw: '0',
@@ -2939,7 +3109,7 @@ export async function getLiveVaultBalancesFast(
       : stagedBagSize > 0
         ? [
             { bagKey: SUI_COIN_TYPE, coinType: SUI_COIN_TYPE },
-            { bagKey: USDC_TESTNET_TYPE, coinType: USDC_TESTNET_TYPE },
+            { bagKey: ACTIVE_USDC_TYPE, coinType: ACTIVE_USDC_TYPE },
           ]
         : [];
 
@@ -2993,14 +3163,14 @@ export async function getLiveVaultBalancesFast(
   };
 
   const suiH = buildHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9);
-  const usdcH = buildHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6);
+  const usdcH = buildHolding(ACTIVE_USDC_TYPE, 'USDC', USDC_DISPLAY_NAME, 6);
 
   const tokens: FastLiveVaultBalanceToken[] = [];
   if (usdcH.totalRaw > 0n) {
     tokens.push({
       symbol: 'USDC',
       name: 'USD Coin (iWallet Vault)',
-      coinType: USDC_TESTNET_TYPE,
+      coinType: ACTIVE_USDC_TYPE,
       decimals: usdcH.decimals,
       balanceRaw: usdcH.balanceRaw,
       stagedRaw: usdcH.stagedRaw,
@@ -3045,8 +3215,8 @@ export async function getLiveVaultBalancesFast(
     },
     usdc: {
       symbol: 'USDC',
-      name: 'USD Coin (Testnet)',
-      coinType: USDC_TESTNET_TYPE,
+      name: USDC_DISPLAY_NAME,
+      coinType: ACTIVE_USDC_TYPE,
       decimals: usdcH.decimals,
       balanceRaw: usdcH.balanceRaw,
       stagedRaw: usdcH.stagedRaw,
@@ -3411,7 +3581,7 @@ export async function stageVaultIncomingAssetsByIdentityId(
       identityId: cleanId,
       digest: primaryDigest,
       digests,
-      explorerUrl: `https://suiscan.xyz/testnet/tx/${primaryDigest}`,
+      explorerUrl: `${SUI_EXPLORER_BASE_URL}/tx/${primaryDigest}`,
       stagedCoins,
     };
   });
@@ -3432,6 +3602,12 @@ export interface PublicVaultBalanceSnapshot {
     amountSpentMist: string;
     amountSpentSui: number;
     remainingMist: string;
+    dailyLimitMist?: string;
+    dailyLimitSui?: number;
+    spentTodayMist?: string;
+    spentTodaySui?: number;
+    lastResetTimestampMs?: number;
+    paused?: boolean;
     allowRecipients: string[];
     expirationMs: number;
     isExpired: boolean;
@@ -3545,7 +3721,7 @@ export async function readPublicVaultBalanceSnapshot(
 
   const [suiHolding, usdcHolding] = await Promise.all([
     readHolding(SUI_COIN_TYPE, 'SUI', 'Sui Network', 9),
-    readHolding(USDC_TESTNET_TYPE, 'USDC', 'USD Coin (Testnet)', 6),
+    readHolding(ACTIVE_USDC_TYPE, 'USDC', USDC_DISPLAY_NAME, 6),
   ]);
 
   const seenTypes = new Set<string>([
@@ -3573,7 +3749,7 @@ export async function readPublicVaultBalanceSnapshot(
     tokens.push({
       symbol: 'USDC',
       name: 'USD Coin (iWallet Vault)',
-      coinType: USDC_TESTNET_TYPE,
+      coinType: ACTIVE_USDC_TYPE,
       decimals: usdcHolding.decimals,
       balanceRaw: usdcHolding.balanceRaw,
       stagedRaw: usdcHolding.stagedRaw,
@@ -3639,7 +3815,7 @@ export async function readPublicVaultBalanceSnapshot(
     usdc: {
       symbol: 'USDC',
       name: usdcHolding.name,
-      coinType: USDC_TESTNET_TYPE,
+      coinType: ACTIVE_USDC_TYPE,
       decimals: 6,
       balanceRaw: usdcHolding.balanceRaw,
       stagedRaw: usdcHolding.stagedRaw,
@@ -3713,10 +3889,17 @@ export async function allowlistIWalletRecipient(params: {
   const packageId = IWALLET_PACKAGE_ID;
 
   const tx = new Transaction();
-  tx.moveCall({
-    target: `${packageId}::prototype::update_policy_allow_list_v2`,
-    arguments: [tx.pure.address(recipient), tx.object(agent.identity_id)],
-  });
+  if (isCleanVaultAbi()) {
+    tx.moveCall({
+      target: `${packageId}::vault::add_allow_recipient`,
+      arguments: [tx.object(agent.identity_id), tx.pure.address(recipient)],
+    });
+  } else {
+    tx.moveCall({
+      target: `${packageId}::prototype::update_policy_allow_list_v2`,
+      arguments: [tx.pure.address(recipient), tx.object(agent.identity_id)],
+    });
+  }
 
   const res = await sponsorAndSignTransaction(tx, {
     include: { effects: true },
@@ -3760,7 +3943,7 @@ export async function allowlistIWalletRecipient(params: {
     identityId: agent.identity_id,
     recipient,
     digest,
-    explorerUrl: `https://suiscan.xyz/testnet/tx/${digest}`,
+    explorerUrl: `${SUI_EXPLORER_BASE_URL}/tx/${digest}`,
     allowRecipients: agent.policy.allow_recipients,
   };
 }
@@ -4241,11 +4424,19 @@ async function resolveZkWithdrawalContext(params: {
         // so `appendStageAndWithdrawCalls` stages them into `resolvedBagKey` before `withdraw_with_proof_v2`.
         const unstageTx = new Transaction();
         for (const secondary of secondarySplitKeys) {
-          unstageTx.moveCall({
-            target: `${packageId}::prototype::unstage_to_vault_address_v6`,
-            typeArguments: [resolvedAsset.coinType],
-            arguments: [unstageTx.object(agent.identity_id), unstageTx.pure.string(secondary.bagKey)],
-          });
+          unstageTx.moveCall(
+            isCleanVaultAbi()
+              ? {
+                  target: `${packageId}::vault::unstage_to_vault_address`,
+                  typeArguments: [resolvedAsset.coinType],
+                  arguments: [unstageTx.object(agent.identity_id)],
+                }
+              : {
+                  target: `${packageId}::prototype::unstage_to_vault_address_v6`,
+                  typeArguments: [resolvedAsset.coinType],
+                  arguments: [unstageTx.object(agent.identity_id), unstageTx.pure.string(secondary.bagKey)],
+                }
+          );
         }
         const unstageRes = await sponsorAndSignTransaction(unstageTx, {
           include: { effects: true },
@@ -4361,10 +4552,22 @@ async function appendStageAndWithdrawCalls(
         arguments: [tx.pure.u64(newCap)],
       });
 
-      tx.moveCall({
-        target: `${packageId}::prototype::update_policy_allow_list_v5`,
-        arguments: [optAddr, optExp, optCap, tx.object(identityId)],
-      });
+      if (isCleanVaultAbi()) {
+        const optDaily = tx.moveCall({
+          target: '0x1::option::none',
+          typeArguments: ['u64'],
+          arguments: [],
+        });
+        tx.moveCall({
+          target: `${packageId}::vault::update_policy`,
+          arguments: [tx.object(identityId), optAddr, optExp, optCap, optDaily],
+        });
+      } else {
+        tx.moveCall({
+          target: `${packageId}::prototype::update_policy_allow_list_v5`,
+          arguments: [optAddr, optExp, optCap, tx.object(identityId)],
+        });
+      }
     }
   }
 
@@ -4391,21 +4594,38 @@ async function appendStageAndWithdrawCalls(
     typeArguments: [`0x2::transfer::Receiving<0x2::coin::Coin<${resolvedAsset.coinType}>>`],
   });
 
-  const [withdrawnCoin] = tx.moveCall({
-    target: `${packageId}::prototype::withdraw_with_proof_v2`,
-    typeArguments: [resolvedAsset.coinType],
-    arguments: [
-      tx.object(identityId),
-      tx.pure.vector('u8', Array.from(proofData.proofBytes)),
-      tx.pure.vector('u8', Array.from(proofData.publicInputsBytes)),
-      tx.pure.vector('u8', Array.from(proofData.nonce)),
-      tx.pure.u64(amountBase),
-      optSentCoin,
-      tx.pure.address(recipient),
-      tx.pure.string(resolvedBagKey),
-      tx.object('0x6'),
-    ],
-  });
+  const [withdrawnCoin] = tx.moveCall(
+    isCleanVaultAbi()
+      ? {
+          target: `${packageId}::vault::withdraw_with_proof`,
+          typeArguments: [resolvedAsset.coinType],
+          arguments: [
+            tx.object(identityId),
+            tx.pure.vector('u8', Array.from(proofData.proofBytes)),
+            tx.pure.vector('u8', Array.from(proofData.publicInputsBytes)),
+            tx.pure.vector('u8', Array.from(proofData.nonce)),
+            tx.pure.u64(amountBase),
+            optSentCoin,
+            tx.pure.address(recipient),
+            tx.object('0x6'),
+          ],
+        }
+      : {
+          target: `${packageId}::prototype::withdraw_with_proof_v2`,
+          typeArguments: [resolvedAsset.coinType],
+          arguments: [
+            tx.object(identityId),
+            tx.pure.vector('u8', Array.from(proofData.proofBytes)),
+            tx.pure.vector('u8', Array.from(proofData.publicInputsBytes)),
+            tx.pure.vector('u8', Array.from(proofData.nonce)),
+            tx.pure.u64(amountBase),
+            optSentCoin,
+            tx.pure.address(recipient),
+            tx.pure.string(resolvedBagKey),
+            tx.object('0x6'),
+          ],
+        }
+  );
 
   // On Move v4+, immediately surface leftover change from `staged_balances` back to
   // `AddressOwner(identityId)` in the same atomic PTB so Suiscan Balance Changes show the exact net delta.
@@ -4458,10 +4678,14 @@ export async function prepareIWalletZkWithdrawalIntent(params: {
 }) {
   const ctx = await resolveZkWithdrawalContext(params);
   const nonce = crypto.randomBytes(32);
-  const intentHashBytes = computeIntentHash(nonce, ctx.amountBase, ctx.recipient);
+  const intentCoinKey = isCleanVaultAbi()
+    ? canonicalMoveCoinKey(ctx.resolvedAsset.coinType)
+    : null;
+  const intentHashBytes = computeIntentHash(nonce, ctx.amountBase, ctx.recipient, intentCoinKey);
 
   return {
     ...ctx,
+    intentCoinKey,
     nonceHex: '0x' + Buffer.from(nonce).toString('hex'),
     intentHashHex: '0x' + Buffer.from(intentHashBytes).toString('hex'),
     amountFormatted: `${ctx.reqHuman} ${ctx.resolvedAsset.symbol}`,
@@ -4504,7 +4728,10 @@ export async function assembleIWalletZkWithdrawalWithClientProof(
     throw new Error('Invalid publicInputsBytesHex: expected 64 bytes (identity_hash || intent_hash).');
   }
 
-  const intentHashBytes = computeIntentHash(nonce, ctx.amountBase, ctx.recipient);
+  const intentCoinKey = isCleanVaultAbi()
+    ? canonicalMoveCoinKey(ctx.resolvedAsset.coinType)
+    : null;
+  const intentHashBytes = computeIntentHash(nonce, ctx.amountBase, ctx.recipient, intentCoinKey);
   const expectedPub = new Uint8Array(64);
   expectedPub.set(ctx.idHashLE, 0);
   expectedPub.set(intentHashBytes, 32);
@@ -4561,6 +4788,7 @@ export async function buildIWalletZkWithdrawalInTx(
       identityHashLE: ctx.idHashLE,
       amount: ctx.amountBase,
       recipient: ctx.recipient,
+      coinType: isCleanVaultAbi() ? ctx.resolvedAsset.coinType : null,
     });
   if (!verified) {
     throw new Error('ZK_GROTH16_PROOF_INVALID: Groth16 proof failed validation.');
@@ -4657,6 +4885,7 @@ export async function requestProofFromLoopbackMachineSigner(
     amountBase: string;
     recipient: string;
     intentHashHex: string;
+    intentCoinKey?: string | null;
   },
   signerUrlOverride?: string
 ): Promise<LocalMachineDirectProof | null> {
@@ -4742,6 +4971,7 @@ export async function tryProveIntentViaLocalMachineSigner(params: {
       amountBase: prep.amountBase.toString(),
       recipient: prep.recipient,
       intentHashHex: prep.intentHashHex,
+      ...(prep.intentCoinKey ? { intentCoinKey: prep.intentCoinKey } : {}),
     },
     params.signerUrlOverride
   );
@@ -4797,6 +5027,7 @@ export async function prepareZkIntentForAction(params: {
     amountHuman: prep.amountFormatted,
     recipient: prep.recipient,
     suinsRecipient: prep.resolvedSuinsRecipient,
+    ...(prep.intentCoinKey ? { intentCoinKey: prep.intentCoinKey } : {}),
     nonceHex: prep.nonceHex,
     intentHashHex: prep.intentHashHex,
     actionPayload: params.actionPayload || {},
@@ -5286,7 +5517,7 @@ export async function withdrawWithIWalletZkProof(params: {
 
     await client.waitForTransaction({ result: res });
     const digest = res.Transaction.digest;
-    const explorerUrl = `https://suiscan.xyz/testnet/tx/${digest}`;
+    const explorerUrl = `${SUI_EXPLORER_BASE_URL}/tx/${digest}`;
     const humanFormatted = `${(Number(amountBase) / divisor).toFixed(4).replace(/\.?0+$/, '')} ${resolvedAsset.symbol}`;
 
     await recordAssetTransferIfMissing({
@@ -5874,6 +6105,8 @@ export async function registerSuiNSForIWallet(params?: {
   allowAutoSuffix?: boolean;
   agentRecord?: StoredIWalletAgent;
   persistAfterVerify?: boolean;
+  rebindPreviousVaultId?: string;
+  rebindPreviousOwnerAddress?: string;
 }) {
   const suinsClient = getSuinsExtendedClient();
   const caller = currentUser();
@@ -5888,6 +6121,23 @@ export async function registerSuiNSForIWallet(params?: {
   const rawRequested = (params?.suinsName || agent.suins_name || agent.name).trim();
   const baseLabel = deriveDefaultSuiNSLabelForAgent(rawRequested);
 
+  // Enforce Testnet -> Mainnet subdomain reservation table so reserved handles cannot be
+  // claimed by another user via direct API calls, while original owners can mint them on Mainnet.
+  const reservation = await getReservedSuinsSubname(baseLabel);
+  let reservedForCaller = false;
+  if (reservation) {
+    const ownerCheck = isCallerReservedSuinsOwner(reservation, {
+      userAddress: connectedUser || agent.owner_address,
+      gmail: caller?.gmail || agent.authorized_gmail,
+    });
+    if (!ownerCheck) {
+      throw new Error(
+        `SUINS_NAME_RESERVED: "${baseLabel}.${PLATFORM_SUINS_PARENT_DOMAIN}" is reserved for an existing early user migrating to Sui Mainnet. Choose another unique name.`
+      );
+    }
+    reservedForCaller = true;
+  }
+
   // Ensure platform parent domain (`iwallet.sui`) exists and is owned by `gasStationAddress`
   const parentInfo = await ensurePlatformParentSuiNS();
   let label = baseLabel;
@@ -5900,13 +6150,17 @@ export async function registerSuiNSForIWallet(params?: {
     existingSub?.targetAddress?.toLowerCase() === identityId.toLowerCase();
 
   // Enforce strict 1-to-1 subdomain uniqueness unless unclaimed zero-address leaf, owned by Gas Station,
-  // or pointing to another IIdentityV2 owned by the same user (vault rotation).
+  // or pointing to another IIdentityV2 owned by the same user (vault rotation / verified reserved domain re-bind).
   const ZERO_SUI_ADDR = '0x' + '0'.repeat(64);
   const callerAddrLower = connectedUser.trim().toLowerCase();
+  const rebindPrevVaultLower = (params?.rebindPreviousVaultId || '').trim().toLowerCase();
+  const rebindPrevOwnerLower = (params?.rebindPreviousOwnerAddress || '').trim().toLowerCase();
   const ownedBySameUserVault = Boolean(
-    callerAddrLower &&
-      existingSub?.isIWalletVault &&
-      existingSub?.ownerAddress?.toLowerCase() === callerAddrLower
+    existingSub?.isIWalletVault &&
+      (reservedForCaller ||
+        (callerAddrLower && existingSub?.ownerAddress?.toLowerCase() === callerAddrLower) ||
+        (rebindPrevVaultLower && existingSub?.targetAddress?.toLowerCase() === rebindPrevVaultLower) ||
+        (rebindPrevOwnerLower && existingSub?.ownerAddress?.toLowerCase() === rebindPrevOwnerLower))
   );
   if (existingSub?.found && !subAlreadyLinked && !ownedWrapperId) {
     const isLeaf =
@@ -6055,11 +6309,20 @@ export async function registerSuiNSForIWallet(params?: {
   const { invalidatePlatformUsersCache } = await import('./suins_match.js');
   invalidatePlatformUsersCache();
 
+  if (SUI_NETWORK === 'mainnet' && reservation) {
+    await markReservedSuinsSubnameClaimed({
+      label,
+      txDigest: txDigest || null,
+      targetAddress: identityId,
+    });
+  }
+
+  const suiNetLabel = SUI_NETWORK === 'mainnet' ? 'Sui Mainnet' : 'Sui Testnet';
   const explorerUrl = registeredNftId
-    ? `https://suiscan.xyz/testnet/object/${registeredNftId}`
+    ? `${SUI_EXPLORER_BASE_URL}/object/${registeredNftId}`
     : txDigest
-    ? `https://suiscan.xyz/testnet/tx/${txDigest}`
-    : `https://suiscan.xyz/testnet/object/${identityId}`;
+    ? `${SUI_EXPLORER_BASE_URL}/tx/${txDigest}`
+    : `${SUI_EXPLORER_BASE_URL}/object/${identityId}`;
 
   return {
     status: 'success' as const,
@@ -6074,9 +6337,9 @@ export async function registerSuiNSForIWallet(params?: {
     digest: txDigest || parentInfo?.digest || '',
     explorerUrl,
     suiscanUrl: explorerUrl,
-    suiscanTxUrl: txDigest ? `https://suiscan.xyz/testnet/tx/${txDigest}` : null,
+    suiscanTxUrl: txDigest ? `${SUI_EXPLORER_BASE_URL}/tx/${txDigest}` : null,
     alreadyLinked: !txDigest,
-    message: `Connected iWallet (${identityId}) to SuiNS subdomain "${activeSuinsName}" on Sui Testnet. You can now fund your iWallet simply by sending SUI, USDC, or any token to "${activeSuinsName}"!`,
+    message: `Connected iWallet (${identityId}) to SuiNS subdomain "${activeSuinsName}" on ${suiNetLabel}. You can now fund your iWallet simply by sending SUI, USDC, or any token to "${activeSuinsName}"!`,
   };
 }
 
@@ -6101,6 +6364,9 @@ export async function provisionNewIWalletAgent(options: {
   seedDefaultTrustedRecipients?: boolean;
   expirationHours?: number;
   forceNew?: boolean;
+  allowVerifiedPasskeyRebind?: boolean;
+  rebindPreviousVaultId?: string;
+  rebindPreviousOwnerAddress?: string;
   clientCommitment?: {
     identityHashHex: string;
     identityHashDec?: string;
@@ -6114,6 +6380,7 @@ export async function provisionNewIWalletAgent(options: {
   const requestedOwner = (options.userAddress || caller.address || '').trim().toLowerCase();
 
   if (
+    !options.allowVerifiedPasskeyRebind &&
     caller.address &&
     caller.address.startsWith('0x') &&
     requestedOwner &&
@@ -6429,16 +6696,17 @@ export async function provisionNewIWalletAgent(options: {
   );
 
   let res1: Awaited<ReturnType<typeof sponsorAndSignTransaction>>;
-  try {
+  if (isCleanVaultAbi()) {
     const tx1 = new Transaction();
     tx1.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
+      target: `${IWALLET_PACKAGE_ID}::vault::create_vault`,
       arguments: [
         tx1.pure.string(name),
         tx1.pure.address(userOwner),
         tx1.pure.vector('u8', Array.from(identityHashLE)),
         tx1.pure.vector('u8', Array.from(vkBytes)),
         tx1.pure.u64(budgetCap),
+        tx1.pure.u64(budgetCap), // 24h rolling daily_limit defaults to budgetCap
         tx1.pure.vector('address', allowRecipients),
         tx1.pure.vector('address', seededTrustedRecipients),
         tx1.pure.u64(BigInt(expirationMs)),
@@ -6449,34 +6717,59 @@ export async function provisionNewIWalletAgent(options: {
     });
     if (res1.$kind === 'FailedTransaction') {
       throw new Error(
-        `create_iidentity_for_owner_v8 failed: ${res1.FailedTransaction.status.error?.message}`
+        `vault::create_vault failed: ${res1.FailedTransaction.status.error?.message}`
       );
     }
-  } catch (v8Err: any) {
-    const errMsg = String(v8Err?.message || v8Err || '');
-    if (!/FunctionNotFound|could not find function|create_iidentity_for_owner_v8|LINKER_ERROR/i.test(errMsg)) {
-      throw v8Err;
-    }
-    const tx1Fallback = new Transaction();
-    tx1Fallback.moveCall({
-      target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
-      arguments: [
-        tx1Fallback.pure.string(name),
-        tx1Fallback.pure.address(userOwner),
-        tx1Fallback.pure.vector('u8', Array.from(identityHashLE)),
-        tx1Fallback.pure.vector('u8', Array.from(vkBytes)),
-        tx1Fallback.pure.u64(budgetCap),
-        tx1Fallback.pure.vector('address', allowRecipients),
-        tx1Fallback.pure.u64(BigInt(expirationMs)),
-      ],
-    });
-    res1 = await sponsorAndSignTransaction(tx1Fallback, {
-      include: { effects: true, objectTypes: true },
-    });
-    if (res1.$kind === 'FailedTransaction') {
-      throw new Error(
-        `create_iidentity_for_owner_v2 failed: ${res1.FailedTransaction.status.error?.message}`
-      );
+  } else {
+    try {
+      const tx1 = new Transaction();
+      tx1.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
+        arguments: [
+          tx1.pure.string(name),
+          tx1.pure.address(userOwner),
+          tx1.pure.vector('u8', Array.from(identityHashLE)),
+          tx1.pure.vector('u8', Array.from(vkBytes)),
+          tx1.pure.u64(budgetCap),
+          tx1.pure.vector('address', allowRecipients),
+          tx1.pure.vector('address', seededTrustedRecipients),
+          tx1.pure.u64(BigInt(expirationMs)),
+        ],
+      });
+      res1 = await sponsorAndSignTransaction(tx1, {
+        include: { effects: true, objectTypes: true },
+      });
+      if (res1.$kind === 'FailedTransaction') {
+        throw new Error(
+          `create_iidentity_for_owner_v8 failed: ${res1.FailedTransaction.status.error?.message}`
+        );
+      }
+    } catch (v8Err: any) {
+      const errMsg = String(v8Err?.message || v8Err || '');
+      if (!/FunctionNotFound|could not find function|create_iidentity_for_owner_v8|LINKER_ERROR/i.test(errMsg)) {
+        throw v8Err;
+      }
+      const tx1Fallback = new Transaction();
+      tx1Fallback.moveCall({
+        target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v2`,
+        arguments: [
+          tx1Fallback.pure.string(name),
+          tx1Fallback.pure.address(userOwner),
+          tx1Fallback.pure.vector('u8', Array.from(identityHashLE)),
+          tx1Fallback.pure.vector('u8', Array.from(vkBytes)),
+          tx1Fallback.pure.u64(budgetCap),
+          tx1Fallback.pure.vector('address', allowRecipients),
+          tx1Fallback.pure.u64(BigInt(expirationMs)),
+        ],
+      });
+      res1 = await sponsorAndSignTransaction(tx1Fallback, {
+        include: { effects: true, objectTypes: true },
+      });
+      if (res1.$kind === 'FailedTransaction') {
+        throw new Error(
+          `create_iidentity_for_owner_v2 failed: ${res1.FailedTransaction.status.error?.message}`
+        );
+      }
     }
   }
   await client.waitForTransaction({ result: res1 });
@@ -6485,7 +6778,10 @@ export async function provisionNewIWalletAgent(options: {
   const objectTypes = res1.Transaction.objectTypes || {};
   for (const change of res1.Transaction.effects.changedObjects) {
     const t = objectTypes[change.objectId];
-    if (change.idOperation === 'Created' && t?.includes('::prototype::IIdentityV2')) {
+    if (
+      change.idOperation === 'Created' &&
+      (t?.includes('::vault::Vault') || t?.includes('::prototype::IIdentityV2'))
+    ) {
       identityId = change.objectId;
     }
   }
@@ -6517,7 +6813,7 @@ export async function provisionNewIWalletAgent(options: {
     },
     coin_type: SUI_COIN_TYPE,
     package_id: IWALLET_PACKAGE_ID,
-    network: 'testnet',
+    network: SUI_NETWORK,
     created_at: new Date().toISOString(),
   };
 
@@ -6529,6 +6825,8 @@ export async function provisionNewIWalletAgent(options: {
     allowAutoSuffix: Boolean(options.allowAutoSuffix),
     agentRecord: stored,
     persistAfterVerify: false,
+    rebindPreviousVaultId: options.rebindPreviousVaultId,
+    rebindPreviousOwnerAddress: options.rebindPreviousOwnerAddress,
   });
   const suinsName = suinsRes.suinsName || null;
   if (!suinsName) {
@@ -6642,6 +6940,7 @@ export async function onboardGooglePasskeyUser(params: {
   passkeyAddress: string;
   passkeyPublicKey?: string;
   passkeyCredentialId?: string;
+  passkeyRpId?: string;
   identityHashHex?: string;
   identityHashDec?: string;
   identityHashLeHex?: string;
@@ -6654,6 +6953,9 @@ export async function onboardGooglePasskeyUser(params: {
     w?: string;
   } | null;
   forceNew?: boolean;
+  allowVerifiedPasskeyRebind?: boolean;
+  rebindPreviousVaultId?: string;
+  rebindPreviousOwnerAddress?: string;
   suinsName?: string;
   agentName?: string;
   agentCallName?: string;
@@ -6800,6 +7102,9 @@ export async function onboardGooglePasskeyUser(params: {
     budgetCapMist: params.budgetCapMist || 500_000_000n,
     allowRecipients: [],
     forceNew: params.forceNew,
+    allowVerifiedPasskeyRebind: params.allowVerifiedPasskeyRebind,
+    rebindPreviousVaultId: params.rebindPreviousVaultId,
+    rebindPreviousOwnerAddress: params.rebindPreviousOwnerAddress,
     clientCommitment: {
       identityHashHex: idHashHex,
       identityHashDec,
@@ -6817,6 +7122,7 @@ export async function onboardGooglePasskeyUser(params: {
     userAddress: cleanPasskeyAddress,
     gmailEmail: cleanGmail,
     authMode: 'google-passkey',
+    replaceCanonicalAddress: Boolean(params.allowVerifiedPasskeyRebind),
     iwalletAgentName: provisioned.agentName,
     iwalletIdentityId: provisioned.identityId,
     iwalletSuinsName: provisioned.suinsName,
@@ -6829,6 +7135,7 @@ export async function onboardGooglePasskeyUser(params: {
       passkeyAddress: cleanPasskeyAddress,
       passkeyPublicKey: params.passkeyPublicKey || null,
       passkeyCredentialId: params.passkeyCredentialId || null,
+      ...(params.passkeyRpId ? { passkeyRpId: params.passkeyRpId } : {}),
       custodyMode: finalCustodyMode,
       suinsNftId: provisioned.suinsNftId || null,
       suinsTxDigest: provisioned.suinsDigest || null,
@@ -6902,4 +7209,593 @@ export function clearLocalAgentSealedCredentials(nameOrId: string): boolean {
     fs.writeFileSync(configPath, YAML.stringify(cfg), 'utf8');
   }
   return modified;
+}
+
+export interface AutoMigratedReservedMainnetAccount {
+  gmail: string;
+  passkeyAddress: string;
+  passkeyPublicKey: string;
+  passkeyCredentialId: string;
+  identityId: string;
+  agentName: string;
+  suinsName: string;
+  suinsNftId: string | null;
+  identityHashHex: string;
+  callName: string;
+  pronunciation: string;
+  budgetCapMist: string;
+  createDigest: string;
+  suinsDigest: string;
+  adoptedExistingOnChain: boolean;
+}
+
+export interface AutoMigrateReservedMainnetDeps {
+  network?: string;
+  getReservation?: typeof getReservedSuinsSubnameForUser;
+  listReservations?: typeof listReservedSuinsSubnamesForUser;
+  getExistingAgents?: typeof getIWalletAgentsForUser;
+  inspectSuins?: typeof inspectSuiNSRecordOnChainStrict;
+  fetchOnChainVault?: typeof fetchOnChainIWalletForAddress;
+  mintVault?: (params: {
+    agentName: string;
+    ownerAddress: string;
+    identityHashLE: Uint8Array;
+    vkBytes: Uint8Array;
+    budgetCap: bigint;
+    expirationMs: number;
+  }) => Promise<{ identityId: string; digest: string }>;
+  registerSuins?: (params: {
+    subLabel: string;
+    agentName: string;
+    ownerAddress: string;
+    stored: StoredIWalletAgent;
+  }) => Promise<{ suinsName: string; nftId: string | null; digest: string }>;
+  saveLocalAgent?: typeof saveIWalletAgent;
+  saveDbAgent?: typeof saveIWalletUserAgentToDb;
+  saveProtocolObj?: typeof saveProtocolObjectId;
+  saveUserRec?: typeof saveUserRecordToDb;
+  recordVaultTx?: typeof recordVaultTransaction;
+  markClaimed?: typeof markReservedSuinsSubnameClaimed;
+  invalidatePlatformCache?: () => Promise<void>;
+  loadVkBytes?: () => Uint8Array;
+}
+
+const reservedAutoMigrationInFlight = new Map<
+  string,
+  Promise<AutoMigratedReservedMainnetAccount | null>
+>();
+
+async function runDefaultMainnetVaultMint(params: {
+  agentName: string;
+  ownerAddress: string;
+  identityHashLE: Uint8Array;
+  vkBytes: Uint8Array;
+  budgetCap: bigint;
+  expirationMs: number;
+}): Promise<{ identityId: string; digest: string }> {
+  const tx = new Transaction();
+  if (isCleanVaultAbi()) {
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::vault::create_vault`,
+      arguments: [
+        tx.pure.string(params.agentName),
+        tx.pure.address(params.ownerAddress),
+        tx.pure.vector('u8', Array.from(params.identityHashLE)),
+        tx.pure.vector('u8', Array.from(params.vkBytes)),
+        tx.pure.u64(params.budgetCap),
+        tx.pure.u64(params.budgetCap),
+        tx.pure.vector('address', []),
+        tx.pure.vector('address', [agentAddress]),
+        tx.pure.u64(BigInt(params.expirationMs)),
+      ],
+    });
+  } else {
+    tx.moveCall({
+      target: `${IWALLET_PACKAGE_ID}::prototype::create_iidentity_for_owner_v8`,
+      arguments: [
+        tx.pure.string(params.agentName),
+        tx.pure.address(params.ownerAddress),
+        tx.pure.vector('u8', Array.from(params.identityHashLE)),
+        tx.pure.vector('u8', Array.from(params.vkBytes)),
+        tx.pure.u64(params.budgetCap),
+        tx.pure.vector('address', []),
+        tx.pure.vector('address', [agentAddress]),
+        tx.pure.u64(BigInt(params.expirationMs)),
+      ],
+    });
+  }
+
+  const res = await sponsorAndSignTransaction(tx, {
+    include: { effects: true, objectTypes: true },
+  });
+  if (res.$kind === 'FailedTransaction') {
+    throw new Error(
+      `Reserved Mainnet vault creation failed: ${res.FailedTransaction.status.error?.message || 'unknown error'}`
+    );
+  }
+  await client.waitForTransaction({ result: res });
+
+  let identityId: string | undefined;
+  const objectTypes = res.Transaction.objectTypes || {};
+  for (const change of res.Transaction.effects.changedObjects || []) {
+    const t = objectTypes[change.objectId];
+    if (
+      change.idOperation === 'Created' &&
+      (t?.includes('::vault::Vault') || t?.includes('::prototype::IIdentityV2'))
+    ) {
+      identityId = change.objectId;
+      break;
+    }
+  }
+  if (!identityId) {
+    throw new Error('Failed to extract newly created Mainnet Vault object ID.');
+  }
+  return { identityId: identityId.toLowerCase(), digest: res.Transaction.digest };
+}
+
+/**
+ * Automatically migrates a reserved early Testnet user to Sui Mainnet on their first Mainnet
+ * Google sign-in / account load — ZERO onboarding modal required:
+ * 1. Verifies the user matches an unclaimed `suins_reserved_subnames` row with valid public
+ *    Passkey + Poseidon commitment metadata (never secrets).
+ * 2. Checks on-chain `inspectSuiNSRecordOnChainStrict(<subname>.iwallet.sui)` first:
+ *    - If already live on Mainnet pointing to a `Vault` owned by the user's Passkey address
+ *      (e.g. minted on localhost and later accessed on Production), adopts it without creating
+ *      a duplicate vault.
+ *    - Otherwise, sponsors `vault::create_vault` (`owner = Passkey`, `identity_hash = existing
+ *      Poseidon commitment`) and registers `<subname>.iwallet.sui` leaf subdomain on Mainnet.
+ * 3. Hydrates `iwallet_user_agents` + `user_records` and marks `mainnet_claimed_at` so a user
+ *    who intentionally deletes their agent later is never auto-recreated.
+ */
+export async function autoMigrateReservedTestnetUserToMainnet(
+  params: { gmail?: string | null },
+  deps?: AutoMigrateReservedMainnetDeps
+): Promise<AutoMigratedReservedMainnetAccount | null> {
+  const activeNetwork = deps?.network ?? SUI_NETWORK;
+  if (activeNetwork !== 'mainnet') return null;
+  const cleanGmail = String(params?.gmail || '').trim().toLowerCase();
+  if (!cleanGmail || !cleanGmail.includes('@')) return null;
+
+  const existingPromise = reservedAutoMigrationInFlight.get(cleanGmail);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const run = (async (): Promise<AutoMigratedReservedMainnetAccount | null> => {
+    const listReservations =
+      deps?.listReservations ??
+      (deps?.getReservation
+        ? async (q: { gmail?: string | null; userAddress?: string | null; includeClaimed?: boolean }) => {
+            const one = await deps.getReservation!(q);
+            return one ? [one] : [];
+          }
+        : listReservedSuinsSubnamesForUser);
+    const getExistingAgents = deps?.getExistingAgents ?? getIWalletAgentsForUser;
+    const inspectSuins = deps?.inspectSuins ?? inspectSuiNSRecordOnChainStrict;
+    const fetchOnChainVault = deps?.fetchOnChainVault ?? fetchOnChainIWalletForAddress;
+    const mintVault = deps?.mintVault ?? runDefaultMainnetVaultMint;
+    const saveLocalAgent = deps?.saveLocalAgent ?? saveIWalletAgent;
+    const saveDbAgent = deps?.saveDbAgent ?? saveIWalletUserAgentToDb;
+    const saveProtocolObj = deps?.saveProtocolObj ?? saveProtocolObjectId;
+    const saveUserRec = deps?.saveUserRec ?? saveUserRecordToDb;
+    const recordVaultTx = deps?.recordVaultTx ?? recordVaultTransaction;
+    const markClaimed = deps?.markClaimed ?? markReservedSuinsSubnameClaimed;
+    const loadVkBytes = deps?.loadVkBytes ?? (() => verificationKeyToBytes(CIRCUIT_VK_PATH));
+    const invalidatePlatformCache =
+      deps?.invalidatePlatformCache ??
+      (async () => {
+        const { invalidatePlatformUsersCache } = await import('./suins_match.js');
+        invalidatePlatformUsersCache();
+      });
+
+    const allReservations: ReservedSuinsSubnameRow[] = await listReservations({
+      gmail: cleanGmail,
+      includeClaimed: true,
+    });
+    if (allReservations.length === 0 || allReservations.some((r) => Boolean(r.mainnet_claimed_at))) {
+      return null;
+    }
+
+    type ValidReservedCandidate = {
+      reservation: ReservedSuinsSubnameRow;
+      subLabel: string;
+      subDomain: string;
+      passkeyAddress: string;
+      passkeyPublicKey: string;
+      passkeyCredentialId: string;
+      idHashLeHex: string;
+      idHashHex: string;
+      idHashDec: string;
+      callName: string;
+      pronunciation: string;
+      defaultAgentName: string;
+    };
+
+    const validCandidates: ValidReservedCandidate[] = [];
+    for (const r of allReservations) {
+      const subLabel = String(r.subname || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\.iwallet\.sui$/i, '')
+        .replace(/\.sui$/i, '');
+      const passkeyAddress = String(r.reserved_for_address || '').trim().toLowerCase();
+      const passkeyPublicKey = String(r.reserved_passkey_pubkey || '').trim();
+      const passkeyCredentialId = String(r.reserved_passkey_cred_id || '').trim();
+      const idHashLeHex = String(r.reserved_identity_hash_le || r.reserved_identity_hash_hex || '')
+        .replace(/^0x/i, '')
+        .trim()
+        .toLowerCase();
+      const idHashDec = String(r.reserved_identity_hash_dec || '').trim();
+
+      if (
+        !subLabel ||
+        subLabel.length < 3 ||
+        !/^[0-9a-f]{64}$/.test(idHashLeHex) ||
+        !isVerifiedPasskeyBinding({
+          passkeyAddress,
+          passkeyPublicKey,
+          passkeyCredentialId,
+        })
+      ) {
+        continue;
+      }
+      const callName = String(r.reserved_call_name || subLabel).trim() || subLabel;
+      const pronunciation = String(r.reserved_pronunciation || callName).trim() || callName;
+      const addrClean = passkeyAddress.replace(/^0x/, '');
+      validCandidates.push({
+        reservation: r,
+        subLabel,
+        subDomain: `${subLabel}.${PLATFORM_SUINS_PARENT_DOMAIN}`,
+        passkeyAddress,
+        passkeyPublicKey,
+        passkeyCredentialId,
+        idHashLeHex,
+        idHashHex: `0x${idHashLeHex}`,
+        idHashDec,
+        callName,
+        pronunciation,
+        defaultAgentName: `${subLabel}_${addrClean.slice(0, 6)}_${addrClean.slice(-4)}`,
+      });
+    }
+
+    if (validCandidates.length === 0) {
+      return null;
+    }
+
+    const defaultBudgetCapMist = 500_000_000n;
+    const defaultExpirationMs = Date.now() + 365 * 24 * 3600 * 1000;
+
+    // Re-check if a verified live Mainnet vault is already present in DB for this user
+    const existingRows = await getExistingAgents(cleanGmail).catch(() => []);
+    for (const row of existingRows) {
+      if (!row?.identity_id) continue;
+      const live = await fetchOnChainVault(row.identity_id, undefined, {
+        requireSpendCredentials: false,
+      }).catch(() => null);
+      const matchedCandidate = live?.owner
+        ? validCandidates.find(
+            (c) =>
+              c.passkeyAddress === live.owner.toLowerCase() &&
+              (!row.suins_name || row.suins_name.toLowerCase() === c.subDomain)
+          ) || validCandidates.find((c) => c.passkeyAddress === live.owner.toLowerCase())
+        : undefined;
+      if (live?.identityId && matchedCandidate) {
+        await markClaimed({
+          label: matchedCandidate.subLabel,
+          txDigest: row.tx_digest || null,
+          targetAddress: live.identityId.toLowerCase(),
+        });
+        return {
+          gmail: cleanGmail,
+          passkeyAddress: matchedCandidate.passkeyAddress,
+          passkeyPublicKey: matchedCandidate.passkeyPublicKey,
+          passkeyCredentialId: matchedCandidate.passkeyCredentialId,
+          identityId: live.identityId.toLowerCase(),
+          agentName: live.name || row.agent_name || matchedCandidate.defaultAgentName,
+          suinsName: row.suins_name || matchedCandidate.subDomain,
+          suinsNftId: null,
+          identityHashHex: live.identityHashHex || matchedCandidate.idHashHex,
+          callName: row.agent_call_name || matchedCandidate.callName,
+          pronunciation: row.agent_pronunciation || matchedCandidate.pronunciation,
+          budgetCapMist:
+            live.activePolicy?.budgetCapMist ||
+            row.budget_cap_mist ||
+            defaultBudgetCapMist.toString(),
+          createDigest: row.tx_digest || '',
+          suinsDigest: '',
+          adoptedExistingOnChain: true,
+        };
+      }
+    }
+
+    // Check live Sui Mainnet SuiNS registry across ALL reserved handles for this user first.
+    // If ANY of their reserved subdomains (e.g. `goldman.iwallet.sui` when holding both `goldman`
+    // and `georgegoldman`) already points to a live Mainnet Vault owned by their Passkey address,
+    // adopt that live Vault cleanly without minting a duplicate!
+    const inspectedList = await Promise.all(
+      validCandidates.map(async (candidate) => ({
+        candidate,
+        chainState: await inspectSuins(candidate.subDomain),
+      }))
+    );
+
+    const existingOwnedOnChain = inspectedList.find(
+      ({ candidate, chainState }) =>
+        chainState.status === 'found' &&
+        Boolean(chainState.targetAddress) &&
+        chainState.isIWalletVault &&
+        chainState.ownerAddress?.trim().toLowerCase() === candidate.passkeyAddress
+    );
+
+    const selectedEntry =
+      existingOwnedOnChain ||
+      inspectedList.find(({ chainState }) => chainState.status === 'not_found') ||
+      inspectedList[0]!;
+
+    const {
+      subLabel,
+      subDomain,
+      passkeyAddress,
+      passkeyPublicKey,
+      passkeyCredentialId,
+      idHashLeHex,
+      idHashHex,
+      idHashDec,
+      callName,
+      pronunciation,
+      defaultAgentName,
+    } = selectedEntry.candidate;
+    const chainState = selectedEntry.chainState;
+
+    if (chainState.status === 'rpc_error') {
+      return null;
+    }
+
+    let identityId = '';
+    let agentName = defaultAgentName;
+    let finalIdentityHashHex = idHashHex;
+    let suinsNftId: string | null = null;
+    let createDigest = '';
+    let suinsDigest = '';
+    let budgetCapMistStr = defaultBudgetCapMist.toString();
+    let expirationMs = defaultExpirationMs;
+    let adoptedExistingOnChain = false;
+
+    const emptyField: EncryptedField = { ciphertext: '', iv: '', tag: '' };
+
+    if (chainState.status === 'found' && chainState.targetAddress) {
+      const targetLower = chainState.targetAddress.trim().toLowerCase();
+      if (
+        chainState.isIWalletVault &&
+        chainState.ownerAddress?.trim().toLowerCase() === passkeyAddress
+      ) {
+        const liveVault = await fetchOnChainVault(targetLower, undefined, {
+          requireSpendCredentials: false,
+        }).catch(() => null);
+        if (!liveVault?.identityId || liveVault.owner?.toLowerCase() !== passkeyAddress) {
+          return null;
+        }
+        identityId = liveVault.identityId.toLowerCase();
+        agentName = liveVault.name || defaultAgentName;
+        finalIdentityHashHex = (liveVault.identityHashHex || idHashHex).toLowerCase();
+        suinsNftId = chainState.nftId || null;
+        budgetCapMistStr = liveVault.activePolicy?.budgetCapMist || budgetCapMistStr;
+        expirationMs = liveVault.activePolicy?.expirationMs || expirationMs;
+        adoptedExistingOnChain = true;
+      } else {
+        // Subdomain points to an unrelated address/owner on Mainnet — never overwrite!
+        console.warn(
+          `[iwallet] Skipping reserved auto-migration for ${subDomain}: already owned on-chain by ${chainState.ownerAddress || chainState.targetAddress}.`
+        );
+        return null;
+      }
+    } else {
+      // Mint fresh Mainnet Vault owned by the user's Passkey + same public Poseidon commitment
+      const identityHashLE = Uint8Array.from(Buffer.from(idHashLeHex, 'hex'));
+      const vkBytes = loadVkBytes();
+      const minted = await mintVault({
+        agentName,
+        ownerAddress: passkeyAddress,
+        identityHashLE,
+        vkBytes,
+        budgetCap: defaultBudgetCapMist,
+        expirationMs,
+      });
+      identityId = minted.identityId.toLowerCase();
+      createDigest = minted.digest;
+
+      const preStored: StoredIWalletAgent = {
+        name: agentName,
+        owner_address: passkeyAddress,
+        authorized_gmail: cleanGmail,
+        identity_id: identityId,
+        identity_hash: idHashDec,
+        identity_hash_hex: finalIdentityHashHex,
+        identity_hash_le: idHashLeHex,
+        kdf_salt: '',
+        encrypted_zk_secret: emptyField,
+        encrypted_salt: emptyField,
+        encrypted_w: emptyField,
+        custody_mode: 'user-machine',
+        policy: {
+          budget_cap: budgetCapMistStr,
+          daily_limit: budgetCapMistStr,
+          allow_recipients: [],
+          expiration_ms: expirationMs,
+        },
+        coin_type: SUI_COIN_TYPE,
+        package_id: IWALLET_PACKAGE_ID,
+        network: activeNetwork,
+        created_at: new Date().toISOString(),
+      };
+
+      const registerSuinsFn =
+        deps?.registerSuins ??
+        (async (r: {
+          subLabel: string;
+          agentName: string;
+          ownerAddress: string;
+          stored: StoredIWalletAgent;
+        }) => {
+          const out = await registerSuiNSForIWallet({
+            suinsName: r.subLabel,
+            agentName: r.agentName,
+            userAddress: r.ownerAddress,
+            allowAutoSuffix: false,
+            agentRecord: r.stored,
+            persistAfterVerify: false,
+          });
+          return {
+            suinsName: out.suinsName || subDomain,
+            nftId: out.nftId || null,
+            digest: out.digest || '',
+          };
+        });
+
+      const suinsRes = await registerSuinsFn({
+        subLabel,
+        agentName,
+        ownerAddress: passkeyAddress,
+        stored: preStored,
+      });
+      suinsNftId = suinsRes.nftId;
+      suinsDigest = suinsRes.digest;
+
+      await recordVaultTx({
+        txDigest: createDigest,
+        identityId,
+        userAddress: passkeyAddress,
+        userGmail: cleanGmail,
+        protocol: 'iwallet',
+        action: 'create_vault',
+        category: 'account',
+        direction: 'SELF',
+        counterpartyHandle: subDomain,
+        summary: `Auto-migrated Testnet reservation ${subDomain} -> Mainnet vault (${identityId.slice(0, 10)}...)`,
+        metadata: {
+          agentName,
+          suinsName: subDomain,
+          custodyMode: 'user-machine',
+          budgetCapMist: budgetCapMistStr,
+          migratedFromTestnet: true,
+        },
+      }).catch(() => {});
+    }
+
+    const finalStored: StoredIWalletAgent = {
+      name: agentName,
+      owner_address: passkeyAddress,
+      authorized_gmail: cleanGmail,
+      identity_id: identityId,
+      identity_hash: idHashDec,
+      identity_hash_hex: finalIdentityHashHex,
+      identity_hash_le: finalIdentityHashHex.replace(/^0x/i, ''),
+      kdf_salt: '',
+      encrypted_zk_secret: emptyField,
+      encrypted_salt: emptyField,
+      encrypted_w: emptyField,
+      custody_mode: 'user-machine',
+      policy: {
+        budget_cap: budgetCapMistStr,
+        daily_limit: budgetCapMistStr,
+        allow_recipients: [],
+        expiration_ms: expirationMs,
+      },
+      coin_type: SUI_COIN_TYPE,
+      package_id: IWALLET_PACKAGE_ID,
+      network: activeNetwork,
+      suins_name: subDomain,
+      suins_subname: subDomain,
+      suins_nft_id: suinsNftId || undefined,
+      created_at: new Date().toISOString(),
+    };
+    saveLocalAgent(finalStored);
+
+    await saveDbAgent({
+      userAddress: passkeyAddress,
+      agentName,
+      identityId,
+      identityHashHex: finalIdentityHashHex,
+      identityHashDec: idHashDec || null,
+      identityHashLe: finalIdentityHashHex.replace(/^0x/i, ''),
+      budgetCapMist: budgetCapMistStr,
+      suinsName: subDomain,
+      authorizedGmail: cleanGmail,
+      agentCallName: callName,
+      agentPronunciation: pronunciation,
+      sealedCredentialsJson: null,
+      kdfSalt: null,
+      encryptedZkSecretJson: null,
+      encryptedSaltJson: null,
+      encryptedWJson: null,
+      allowRecipientsJson: '[]',
+      expirationMs,
+      txDigest: createDigest || suinsDigest || undefined,
+    });
+
+    await saveProtocolObj(
+      `active_iwallet_agent_${passkeyAddress}`,
+      agentName,
+      `Active unique iWallet for ${passkeyAddress}`
+    ).catch(() => {});
+
+    await saveUserRec({
+      userAddress: passkeyAddress,
+      gmailEmail: cleanGmail,
+      authMode: 'google-passkey',
+      iwalletAgentName: agentName,
+      iwalletIdentityId: identityId,
+      iwalletSuinsName: subDomain,
+      agentCallName: callName,
+      agentPronunciation: pronunciation,
+      activePolicyId: identityId,
+      maxBudgetSui: (Number(budgetCapMistStr) / 1e9).toString(),
+      gasStationTxDigest: suinsDigest || createDigest || undefined,
+      preferencesJson: JSON.stringify({
+        passkeyAddress,
+        passkeyPublicKey,
+        passkeyCredentialId,
+        custodyMode: 'user-machine',
+        suinsNftId: suinsNftId || null,
+        suinsTxDigest: suinsDigest || null,
+        migratedFromTestnet: true,
+        migratedFromTestnetAt: new Date().toISOString(),
+      }),
+    });
+
+    await markClaimed({
+      label: subLabel,
+      txDigest: suinsDigest || createDigest || null,
+      targetAddress: identityId,
+    });
+
+    await invalidatePlatformCache().catch(() => {});
+
+    return {
+      gmail: cleanGmail,
+      passkeyAddress,
+      passkeyPublicKey,
+      passkeyCredentialId,
+      identityId,
+      agentName,
+      suinsName: subDomain,
+      suinsNftId,
+      identityHashHex: finalIdentityHashHex,
+      callName,
+      pronunciation,
+      budgetCapMist: budgetCapMistStr,
+      createDigest,
+      suinsDigest,
+      adoptedExistingOnChain,
+    };
+  })();
+
+  reservedAutoMigrationInFlight.set(cleanGmail, run);
+  try {
+    return await run;
+  } finally {
+    if (reservedAutoMigrationInFlight.get(cleanGmail) === run) {
+      reservedAutoMigrationInFlight.delete(cleanGmail);
+    }
+  }
 }

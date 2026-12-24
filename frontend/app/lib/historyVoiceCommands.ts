@@ -1,3 +1,5 @@
+import { getSuiExplorerBaseUrlClient } from '../utils/constants';
+
 /**
  * Shared data structures, filtering helpers, and zero-latency (<50ms) voice command
  * matcher for the interactive Scrollable User History Rows & Detail Panel.
@@ -139,7 +141,7 @@ export function normalizeHistoryPanelData(raw: unknown): HistoryPanelData | null
     return {
       rowNumber,
       digest,
-      suiscanUrl: String(t?.suiscanUrl || `https://suiscan.xyz/testnet/tx/${digest}`),
+      suiscanUrl: String(t?.suiscanUrl || `${getSuiExplorerBaseUrlClient()}/tx/${digest}`),
       timestamp: t?.timestamp ? String(t.timestamp) : null,
       checkpoint: typeof t?.checkpoint === 'number' ? t.checkpoint : null,
       status,

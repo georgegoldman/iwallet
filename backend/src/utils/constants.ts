@@ -626,6 +626,57 @@ export function getSuiExplorerBaseUrl(network: SuiNetworkId = getSuiNetwork()): 
   return `https://suiscan.xyz/${network}`;
 }
 
+export function getSuiGraphqlUrl(network: SuiNetworkId = getSuiNetwork()): string {
+  const defaultNetwork = getSuiNetwork();
+  if (network === 'mainnet') {
+    return (
+      readEnv('SUI_MAINNET_GRAPHQL_URL') ||
+      (defaultNetwork === 'mainnet' ? readEnv('SUI_GRAPHQL_URL') : '') ||
+      'https://graphql.mainnet.sui.io/graphql'
+    );
+  }
+  if (network === 'devnet') {
+    return (
+      readEnv('SUI_DEVNET_GRAPHQL_URL') ||
+      (defaultNetwork === 'devnet' ? readEnv('SUI_GRAPHQL_URL') : '') ||
+      'https://graphql.devnet.sui.io/graphql'
+    );
+  }
+  return (
+    readEnv('SUI_TESTNET_GRAPHQL_URL') ||
+    (defaultNetwork === 'testnet' ? readEnv('SUI_GRAPHQL_URL') : '') ||
+    'https://graphql.testnet.sui.io/graphql'
+  );
+}
+
+export function getSuiSuinsExplorerBaseUrl(network: SuiNetworkId = getSuiNetwork()): string {
+  return network === 'mainnet' ? 'https://suins.io' : 'https://testnet.suins.io';
+}
+
+export type IWalletVaultAbi = 'vault' | 'prototype';
+
+/**
+ * Selects which Move module/struct ABI the configured `IWALLET_PACKAGE_ID` uses:
+ * - `'vault'`: Hardened production `iwallet::vault::Vault` (canonical Bag keys, coin-bound intent_hash,
+ *   enforced 24h rolling daily_limit, and pause_policy/resume_policy circuit breaker). Default on Mainnet.
+ * - `'prototype'`: Legacy Testnet `iwallet::prototype::IIdentityV2` (for backwards compatibility).
+ */
+export function getSuiIWalletVaultAbi(network: SuiNetworkId = getSuiNetwork()): IWalletVaultAbi {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const raw = readEnvForEnvironment(
+    'IWALLET_VAULT_ABI',
+    suffix,
+    network === getSuiNetwork()
+  ).toLowerCase();
+  if (raw === 'vault' || raw === 'clean' || raw === 'v2') return 'vault';
+  if (raw === 'prototype' || raw === 'legacy') return 'prototype';
+  return network === 'mainnet' ? 'vault' : 'prototype';
+}
+
+export function isCleanIWalletVaultAbi(network: SuiNetworkId = getSuiNetwork()): boolean {
+  return getSuiIWalletVaultAbi(network) === 'vault';
+}
+
 export function getSuiPrivateKey(network: SuiNetworkId = getSuiNetwork()): string {
   const suffix = getSuiNetworkEnvSuffix(network);
   return readEnvForEnvironment('SUI_PRIVATE_KEY', suffix, network === getSuiNetwork());
@@ -700,6 +751,20 @@ export function getSuiMemwalServerUrl(network: SuiNetworkId = getSuiNetwork()): 
   return readEnvForEnvironment('MEMWAL_SERVER_URL', suffix, network === getSuiNetwork(), fallback);
 }
 
+export function getSuiPredictionPackageId(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  return readEnvForEnvironment('PREDICTION_PROTOCOL_PACKAGE_ID', suffix, network === getSuiNetwork());
+}
+
+export function getSuiAutopilotPackageId(network: SuiNetworkId = getSuiNetwork()): string {
+  const suffix = getSuiNetworkEnvSuffix(network);
+  const isDefault = network === getSuiNetwork();
+  return (
+    readEnvForEnvironment('AUTOPILOT_PROTOCOL_PACKAGE_ID', suffix, isDefault) ||
+    readEnvForEnvironment('AUTOPILOT_PACKAGE_ID', suffix, isDefault)
+  );
+}
+
 export function getSealEnvConfig(network: SuiNetworkId = getSuiNetwork()) {
   const suffix = getSuiNetworkEnvSuffix(network);
   const isDefault = network === getSuiNetwork();
@@ -710,8 +775,11 @@ export function getSealEnvConfig(network: SuiNetworkId = getSuiNetwork()) {
     1,
     readEnvNumberForEnvironment('SEAL_THRESHOLD', suffix, isDefault, 1)
   );
+  // Sui Mainnet has no free public open-mode Seal key servers, so Mainnet Seal only activates
+  // once commercial key server IDs are configured in SEAL_KEY_SERVER_IDS_MAINNET.
+  const hasKeyServers = network === 'mainnet' ? keyServerIds.length > 0 : true;
   return {
-    enabled: Boolean(packageId && policyObjectId),
+    enabled: Boolean(packageId && policyObjectId && hasKeyServers),
     packageId,
     policyObjectId,
     keyServerIds,
@@ -732,7 +800,10 @@ export interface SuiEnvironmentConfig {
   network: SuiNetworkId;
   envSuffix: EnvironmentEnvSuffix;
   rpcUrl: string;
+  graphqlUrl: string;
   explorerBaseUrl: string;
+  suinsExplorerBaseUrl: string;
+  iwalletVaultAbi: IWalletVaultAbi;
   iwalletPackageId: string | null;
   iwalletStructPackageId: string | null;
   launchpadPackageId: string | null;
@@ -772,7 +843,10 @@ export function getSuiEnvironmentConfig(
     network,
     envSuffix,
     rpcUrl: getSuiRpcUrl(network),
+    graphqlUrl: getSuiGraphqlUrl(network),
     explorerBaseUrl: getSuiExplorerBaseUrl(network),
+    suinsExplorerBaseUrl: getSuiSuinsExplorerBaseUrl(network),
+    iwalletVaultAbi: getSuiIWalletVaultAbi(network),
     iwalletPackageId,
     iwalletStructPackageId,
     launchpadPackageId,
@@ -803,6 +877,11 @@ export function getAllSuiEnvironmentConfigs(): Record<SuiNetworkId, SuiEnvironme
 
 // Backward-compatible default-environment constants (resolved for the server's active SUI_NETWORK)
 export const SUI_PRIVATE_KEY = getSuiPrivateKey(SUI_NETWORK);
+export const SUI_EXPLORER_BASE_URL = getSuiExplorerBaseUrl(SUI_NETWORK);
+export const SUI_GRAPHQL_URL = getSuiGraphqlUrl(SUI_NETWORK);
+export const SUI_SUINS_EXPLORER_URL = getSuiSuinsExplorerBaseUrl(SUI_NETWORK);
+export const SUI_ACTIVE_USDC_TYPE = getSuiUsdcCoinType(SUI_NETWORK);
+export const IWALLET_VAULT_ABI: IWalletVaultAbi = getSuiIWalletVaultAbi(SUI_NETWORK);
 export const IWALLET_PACKAGE_ID_ENV = getSuiIWalletPackageId(SUI_NETWORK);
 export const IWALLET_STRUCT_PACKAGE_ID_ENV = getSuiIWalletStructPackageId(SUI_NETWORK);
 export const LAUNCHPAD_PACKAGE_ID_ENV = getSuiLaunchpadPackageId(SUI_NETWORK);
@@ -812,6 +891,8 @@ export const NFT_PROTOCOL_PACKAGE_ID_ENV = getSuiNftProtocolConfig(SUI_NETWORK).
 export const NFT_TRANSFER_POLICY_ID_ENV = getSuiNftProtocolConfig(SUI_NETWORK).transferPolicyId;
 export const NFT_TRANSFER_POLICY_CAP_ID_ENV =
   getSuiNftProtocolConfig(SUI_NETWORK).transferPolicyCapId;
+export const PREDICTION_PROTOCOL_PACKAGE_ID_ENV = getSuiPredictionPackageId(SUI_NETWORK);
+export const AUTOPILOT_PACKAGE_ID_ENV = getSuiAutopilotPackageId(SUI_NETWORK);
 
 export const SUINS_PARENT_DOMAIN = getSuiSuinsConfig(SUI_NETWORK).parentDomain;
 export const SUINS_PARENT_NFT_ID = getSuiSuinsConfig(SUI_NETWORK).parentNftId;
@@ -986,8 +1067,56 @@ export function getStellarChainDomain(): bigint {
   }
 }
 
-export function getStellarIntentDomainTag(): string {
-  return readEnv('STELLAR_INTENT_DOMAIN_TAG');
+export function getStellarVaultAbiVersion(
+  network: StellarNetworkId = getStellarNetwork()
+): 'v1' | 'v2' {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const raw = readEnvForEnvironment(
+    'STELLAR_VAULT_VERSION',
+    suffix,
+    network === getStellarNetwork()
+  ).toLowerCase();
+  if (raw === 'v1' || raw === '1') return 'v1';
+  if (raw === 'v2' || raw === '2') return 'v2';
+  // Hardened V2 (immutable factory + deadline-bound proofs) is default on Mainnet;
+  // existing Testnet deployment remains V1 unless STELLAR_VAULT_VERSION_TESTNET=v2.
+  return network === 'mainnet' ? 'v2' : 'v1';
+}
+
+export function getStellarIntentDomainTag(
+  network: StellarNetworkId = getStellarNetwork(),
+  abiVersion?: 'v1' | 'v2'
+): string {
+  const ver = abiVersion ?? getStellarVaultAbiVersion(network);
+  if (ver === 'v2') {
+    const suffix = getStellarNetworkEnvSuffix(network);
+    const explicit = readEnvForEnvironment('STELLAR_INTENT_DOMAIN_TAG_V2', suffix, false);
+    return explicit || 'IWALLET_STELLAR_V2';
+  }
+  return readEnv('STELLAR_INTENT_DOMAIN_TAG') || 'IWALLET_STELLAR_V1';
+}
+
+/** Hard ceiling (stroops) the fee-bump relayer will ever sponsor in one transaction (default 0.5 XLM mainnet / 2 XLM testnet). */
+export function getStellarMaxFeeBumpStroops(
+  network: StellarNetworkId = getStellarNetwork()
+): number {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const fallback = network === 'mainnet' ? 5_000_000 : 20_000_000;
+  return Math.max(200_000, readEnvNumber(`STELLAR_MAX_FEE_BUMP_STROOPS_${suffix}`, fallback));
+}
+
+/** Hard ceiling (stroops) on non-refundable Soroban `resourceFee` inside a caller-signed inner transaction. */
+export function getStellarMaxResourceFeeStroops(
+  network: StellarNetworkId = getStellarNetwork()
+): number {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const fallback = network === 'mainnet' ? 4_500_000 : 18_000_000;
+  return Math.max(100_000, readEnvNumber(`STELLAR_MAX_RESOURCE_FEE_STROOPS_${suffix}`, fallback));
+}
+
+/** Mainnet `Operation.createAccount` sponsorship is disabled by default to prevent relayer drain. */
+export function isStellarMainnetAccountActivationSponsored(): boolean {
+  return readEnv('STELLAR_MAINNET_SPONSOR_CREATE_ACCOUNT').toLowerCase() === 'true';
 }
 
 export function isValidStellarContractId(raw: string | undefined | null): boolean {
@@ -1026,6 +1155,19 @@ export function getStellarVaultWasmHash(
   return raw.toLowerCase();
 }
 
+export function getStellarPasskeyWasmHash(
+  network: StellarNetworkId = getStellarNetwork()
+): string | null {
+  const suffix = getStellarNetworkEnvSuffix(network);
+  const raw = readEnvForEnvironment(
+    'STELLAR_PASSKEY_WASM_HASH',
+    suffix,
+    network === getStellarNetwork()
+  );
+  if (!raw || !/^[0-9a-fA-F]{64}$/.test(raw)) return null;
+  return raw.toLowerCase();
+}
+
 export function getStellarRelayerSecretKey(
   network: StellarNetworkId = getStellarNetwork()
 ): string {
@@ -1056,12 +1198,14 @@ export function getStellarFeeTreasuryAddress(
 export interface StellarEnvironmentConfig {
   network: StellarNetworkId;
   envSuffix: EnvironmentEnvSuffix;
+  vaultVersion: 'v1' | 'v2';
   rpcUrl: string;
   horizonUrl: string;
   explorerBaseUrl: string;
   networkPassphrase: string;
   factoryContractId: string | null;
   vaultWasmHash: string | null;
+  passkeyWasmHash: string | null;
   nativeSacId: string;
   usdcSacId: string;
   usdcIssuer: string;
@@ -1073,8 +1217,10 @@ export function getStellarEnvironmentConfig(
   network: StellarNetworkId = getStellarNetwork()
 ): StellarEnvironmentConfig {
   const envSuffix = getStellarNetworkEnvSuffix(network);
+  const vaultVersion = getStellarVaultAbiVersion(network);
   const factoryContractId = getStellarFactoryContractId(network);
   const vaultWasmHash = getStellarVaultWasmHash(network);
+  const passkeyWasmHash = getStellarPasskeyWasmHash(network);
   const rpcUrl = getStellarRpcUrl(network);
   const networkPassphrase = getStellarNetworkPassphrase(network);
   const nativeSacId = getStellarNativeTokenSacId(network);
@@ -1086,12 +1232,14 @@ export function getStellarEnvironmentConfig(
   return {
     network,
     envSuffix,
+    vaultVersion,
     rpcUrl,
     horizonUrl: getStellarHorizonUrl(network),
     explorerBaseUrl: getStellarExplorerBaseUrl(network),
     networkPassphrase,
     factoryContractId,
     vaultWasmHash,
+    passkeyWasmHash,
     nativeSacId,
     usdcSacId: getStellarUsdcSacId(network),
     usdcIssuer: getStellarUsdcIssuer(network),
@@ -1151,4 +1299,27 @@ export function getStellarAlertDeliveryDefaults() {
     telegramBotToken: defaults.telegramBotToken,
     telegramChatId: defaults.telegramChatId,
   };
+}
+
+// ============================================================================
+// NEAR Intents (1Click Cross-Chain Swap API) Configuration
+// ============================================================================
+
+export function getNearIntentsApiBaseUrl(): string {
+  return (readEnv('NEAR_INTENTS_API_BASE_URL') || 'https://1click.chaindefuser.com').replace(
+    /\/+$/,
+    ''
+  );
+}
+
+/** Optional Partner JWT from partners.near-intents.org (waives the 0.25% unauthenticated fee). */
+export function getNearIntentsApiKey(): string {
+  return readEnv('NEAR_INTENTS_API_KEY') || readEnv('NEAR_INTENTS_JWT');
+}
+
+export function getNearIntentsAppFees(): Array<{ recipient: string; fee: number }> {
+  const recipient = readEnv('NEAR_INTENTS_APP_FEE_RECIPIENT');
+  const bps = Math.trunc(readEnvNumber('NEAR_INTENTS_APP_FEE_BPS', 0));
+  if (!recipient || !Number.isFinite(bps) || bps <= 0 || bps > 500) return [];
+  return [{ recipient, fee: bps }];
 }

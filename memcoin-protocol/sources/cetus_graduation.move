@@ -12,10 +12,17 @@ use cetus_clmm::pool::{Self, Pool};
 use cetus_clmm::position::Position;
 use memcoin_protocol::agent_tunnel::{Self, BondingCurveTunnel};
 
+const EZeroReserves: u64 = 1;
+const ENotGraduationInitiator: u64 = 2;
+
+const MIN_SQRT_PRICE_X64: u128 = 4295048016;
+const MAX_SQRT_PRICE_X64: u128 = 79226673515401279992447579055;
+
 /// A secure on-chain escrow.
 /// It holds the funds securely between the Pool Creation PTB and the Liquidity PTB.
 public struct GraduationVault<phantom T> has key {
     id: UID,
+    initiator: address,
     sui_reserves: Balance<SUI>,
     token_reserves: Balance<T>,
 }
@@ -45,6 +52,42 @@ public fun graduate_tunnel_to_vault<T>(
     initiate_graduation(global_config, pools, sui_reserves, token_reserves, clock, ctx);
 }
 
+fun isqrt_u256(x: u256): u256 {
+    if (x == 0) return 0;
+    let mut r: u256 = x;
+    let mut b: u256 = 1;
+    if (r >= (1u256 << 128)) { r = r >> 128; b = b << 64; };
+    if (r >= (1u256 << 64)) { r = r >> 64; b = b << 32; };
+    if (r >= (1u256 << 32)) { r = r >> 32; b = b << 16; };
+    if (r >= (1u256 << 16)) { r = r >> 16; b = b << 8; };
+    if (r >= (1u256 << 8)) { r = r >> 8; b = b << 4; };
+    if (r >= (1u256 << 4)) { r = r >> 4; b = b << 2; };
+    if (r >= (1u256 << 2)) { b = b << 1; };
+    let mut z = b << 1;
+    let mut y = (z + x / z) >> 1;
+    while (y < z) {
+        z = y;
+        y = (z + x / z) >> 1;
+    };
+    z
+}
+
+/// Computes Q64.64 initial sqrt price (`sqrt(token_reserves / sui_reserves) * 2^64`)
+/// clamped strictly within Cetus CLMM's valid `[MIN_SQRT_PRICE_X64, MAX_SQRT_PRICE_X64]` range.
+public fun compute_initial_sqrt_price_x64(sui_reserves: u64, token_reserves: u64): u128 {
+    assert!(sui_reserves > 0 && token_reserves > 0, EZeroReserves);
+    // ratio_q128 = (token_reserves * 2^128) / sui_reserves; sqrt(ratio_q128) = sqrt(token/sui) * 2^64
+    let scaled: u256 = ((token_reserves as u256) << 128) / (sui_reserves as u256);
+    let sqrt_val: u128 = (isqrt_u256(scaled) as u128);
+    if (sqrt_val < MIN_SQRT_PRICE_X64) {
+        MIN_SQRT_PRICE_X64
+    } else if (sqrt_val > MAX_SQRT_PRICE_X64) {
+        MAX_SQRT_PRICE_X64
+    } else {
+        sqrt_val
+    }
+}
+
 /// STEP A: Create the Pool and lock the funds securely.
 public fun initiate_graduation<T>(
     global_config: &GlobalConfig,
@@ -54,10 +97,14 @@ public fun initiate_graduation<T>(
     clock: &Clock,
     ctx: &mut TxContext
 ) {
-    let tick_spacing: u32 = 60;
-    let initial_sqrt_price: u128 = 18446744073709551616u128; // 1.0 in Q64.64
+    let sui_reserves_val = sui_reserves.value();
+    let token_reserves_val = token_reserves.value();
+    assert!(sui_reserves_val > 0 && token_reserves_val > 0, EZeroReserves);
 
-    // 1. Spawn the empty Cetus pool on the network
+    let tick_spacing: u32 = 60;
+    let initial_sqrt_price: u128 = compute_initial_sqrt_price_x64(sui_reserves_val, token_reserves_val);
+
+    // 1. Spawn the empty Cetus pool on the network at the bonding curve's terminal reserve ratio
     factory::create_pool<SUI, T>(
         pools,
         global_config,
@@ -68,14 +115,12 @@ public fun initiate_graduation<T>(
         ctx
     );
 
-    // 2. THE FIX: Lock the reserves in the Graduation Vault.
-    // The agent does NOT get the money back. It is trapped here.
-    let sui_reserves_val = sui_reserves.value();
-    let token_reserves_val = token_reserves.value();
+    // 2. Lock the reserves in the Graduation Vault (only the initiator may finalize into the Cetus pool)
     let id = object::new(ctx);
     let vault_id = id.uid_to_address();
     let vault = GraduationVault<T> {
         id,
+        initiator: ctx.sender(),
         sui_reserves: coin::into_balance(sui_reserves),
         token_reserves: coin::into_balance(token_reserves),
     };
@@ -90,8 +135,8 @@ public fun initiate_graduation<T>(
     transfer::share_object(vault);
 }
 
-/// STEP B: Execute the Liquidity Lock (Called by the agent in PTB 2)
-/// The agent must pass the newly created Cetus Pool and the Vault into this function.
+/// STEP B: Execute the Liquidity Lock (Called by the initiator in PTB 2)
+/// The initiator must pass the newly created Cetus Pool and the Vault into this function.
 public fun execute_graduation<T>(
     global_config: &GlobalConfig,
     vault: GraduationVault<T>,
@@ -100,9 +145,11 @@ public fun execute_graduation<T>(
     clock: &Clock,
     ctx: &mut TxContext
 ) {
+    assert!(ctx.sender() == vault.initiator, ENotGraduationInitiator);
     // 1. Unpack the vault and extract the trapped funds
     let GraduationVault {
         id,
+        initiator: _,
         mut sui_reserves,
         mut token_reserves,
     } = vault;

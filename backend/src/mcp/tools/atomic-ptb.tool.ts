@@ -5,6 +5,7 @@ import {
   type PtbLegSpec,
 } from '../../orchestrator/ptb-assembler.js';
 import { getProtocolObjectId } from '../../db.js';
+import { getSuiPredictionPackageId } from '../../utils/constants.js';
 import { resolveTransferRecipient } from '../../suins_match.js';
 import { defineTool, asError, asText, type McpToolDefinition } from './types.js';
 
@@ -293,10 +294,11 @@ export const ATOMIC_PTB_TOOLS: McpToolDefinition<any>[] = [
           }
 
           if (item.kind === 'prediction_buy_shares') {
-            const dbPkg = await getProtocolObjectId('prediction_protocol_package_id', '');
+            const envPkg = getSuiPredictionPackageId();
+            const dbPkg = envPkg ? '' : await getProtocolObjectId('prediction_protocol_package_id', '');
             const pkg = (
               item.packageId ||
-              process.env.PREDICTION_PROTOCOL_PACKAGE_ID ||
+              envPkg ||
               process.env.PREDICTION_PACKAGE_ID ||
               dbPkg ||
               ''

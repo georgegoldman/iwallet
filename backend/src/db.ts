@@ -5,6 +5,7 @@ import {
   LAUNCHPAD_PACKAGE_ID_ENV,
   NFT_PROTOCOL_PACKAGE_ID_ENV,
   NFT_TRANSFER_POLICY_ID_ENV,
+  SUI_EXPLORER_BASE_URL,
 } from './utils/constants.js';
 
 // =========================================================
@@ -684,7 +685,7 @@ export function normalizeVaultTransactionRow(
     String(input.summary || `${protocol}:${action}`).trim().slice(0, 400) || `${protocol}:${action}`;
   const suiscan_url = input.suiscanUrl
     ? String(input.suiscanUrl).trim()
-    : `https://suiscan.xyz/testnet/tx/${tx_digest}`;
+    : `${SUI_EXPLORER_BASE_URL}/tx/${tx_digest}`;
   const metadata_json =
     input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
       ? input.metadata
@@ -801,7 +802,7 @@ export function mapAssetTransferToVaultTransaction(
     summary: isSend
       ? `Sent ${t.amount_formatted}${counterparty ? ` to ${counterparty}` : ''}`
       : `Received ${t.amount_formatted}${counterparty ? ` from ${counterparty}` : ''}`,
-    suiscan_url: digest ? `https://suiscan.xyz/testnet/tx/${digest}` : null,
+    suiscan_url: digest ? `${SUI_EXPLORER_BASE_URL}/tx/${digest}` : null,
     metadata_json: { source: 'asset_transfers_fallback' },
     executed_at: t.created_at,
     created_at: t.created_at,

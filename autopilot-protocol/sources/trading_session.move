@@ -46,6 +46,7 @@ const ESlippageFloorBreached: u64 = 111;
 const EInvalidBounds: u64 = 112;
 const ESealAccessDenied: u64 = 113;
 const EInvalidExpiry: u64 = 114;
+const EInvalidAddress: u64 = 115;
 
 const MAX_BPS: u64 = 10_000;
 
@@ -156,6 +157,9 @@ public fun create_and_fund_session<T>(
     ctx: &mut TxContext,
 ): ID {
     let initial_amount = coin::value(&initial_fund);
+    assert!(parent_identity_address != @0x0, EInvalidAddress);
+    assert!(owner != @0x0, EInvalidAddress);
+    assert!(keeper != @0x0, EInvalidAddress);
     assert!(initial_amount > 0, EZeroAmount);
     assert!(max_slippage_bps > 0 && max_slippage_bps <= MAX_BPS, EInvalidBounds);
     assert!(max_daily_drawdown_bps > 0 && max_daily_drawdown_bps <= MAX_BPS, EInvalidBounds);
@@ -475,6 +479,16 @@ public fun borrow_venue_cap<Cap: key + store>(
     assert!(vault.status == STATUS_ACTIVE, ESessionNotActive);
     assert!(clock.timestamp_ms() <= vault.expires_at_ms, ESessionExpired);
     dof::borrow<VenueCapKey, Cap>(&vault.id, VenueCapKey { label })
+}
+
+/// Owner-sovereign escape hatch to detach and recover a wrapped venue capability (even after close).
+public fun owner_detach_venue_cap<Cap: key + store>(
+    vault: &mut TradingSessionVault,
+    label: String,
+    ctx: &TxContext,
+): Cap {
+    assert!(ctx.sender() == vault.owner, ENotOwner);
+    dof::remove<VenueCapKey, Cap>(&mut vault.id, VenueCapKey { label })
 }
 
 // ── Mysten Seal Policy Approval Entrypoint ──

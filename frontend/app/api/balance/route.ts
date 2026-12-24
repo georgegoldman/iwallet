@@ -31,13 +31,16 @@ function isVerifiedIIdentityV2Type(
   const lower = objectType.toLowerCase();
   const pkg = packageId.toLowerCase();
   const structPkg = structPackageId.toLowerCase();
-  if (pkg && lower === `${pkg}::prototype::iidentityv2`) {
+  if (pkg && (lower === `${pkg}::vault::vault` || lower === `${pkg}::prototype::iidentityv2`)) {
     return true;
   }
-  if (structPkg && lower === `${structPkg}::prototype::iidentityv2`) {
+  if (
+    structPkg &&
+    (lower === `${structPkg}::vault::vault` || lower === `${structPkg}::prototype::iidentityv2`)
+  ) {
     return true;
   }
-  return lower.endsWith('::prototype::iidentityv2');
+  return lower.endsWith('::vault::vault') || lower.endsWith('::prototype::iidentityv2');
 }
 
 interface ParsedActivePolicy {

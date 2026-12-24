@@ -2660,6 +2660,8 @@ export class LiveVoiceSessionBridge {
       let pendingTrustedRecipient: any = null;
       let pendingSolanaPtbPolicy: any = null;
       let pendingStellarZkIntent: any = null;
+      let pendingSolanaZkIntent: any = null;
+      let pendingNearIntentsSwap: any = null;
       let pendingZkIntents: any[] = [];
       let updatedVoicePersona: any = null;
       let historyPanel: Record<string, any> | null = null;
@@ -2701,6 +2703,8 @@ export class LiveVoiceSessionBridge {
         pendingTrustedRecipient = turnRes.pendingTrustedRecipient || null;
         pendingSolanaPtbPolicy = turnRes.pendingSolanaPtbPolicy || null;
         pendingStellarZkIntent = turnRes.pendingStellarZkIntent || null;
+        pendingSolanaZkIntent = turnRes.pendingSolanaZkIntent || null;
+        pendingNearIntentsSwap = turnRes.pendingNearIntentsSwap || null;
         pendingZkIntents = Array.isArray(turnRes.pendingZkIntents) ? turnRes.pendingZkIntents : [];
         updatedVoicePersona = turnRes.updatedVoicePersona || null;
         historyPanel = turnRes.historyPanel || null;
@@ -2772,6 +2776,8 @@ export class LiveVoiceSessionBridge {
         ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
         ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
         ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
+        ...(pendingSolanaZkIntent ? { pendingSolanaZkIntent } : {}),
+        ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
         pendingZkIntents,
         updatedVoicePersona,
         ...(historyPanel ? { historyPanel } : {}),
@@ -3044,6 +3050,8 @@ export class LiveVoiceSessionBridge {
     let batchPendingTrustedRecipient: any = null;
     let batchPendingSolanaPtbPolicy: any = null;
     let batchPendingStellarZkIntent: any = null;
+    let batchPendingSolanaZkIntent: any = null;
+    let batchPendingNearIntentsSwap: any = null;
     let batchUpdatedVoicePersona: any = null;
     let batchHistoryPanel: Record<string, any> | null = null;
     let batchNftArtStudio: NftArtStudioPayload | null = null;
@@ -3304,6 +3312,12 @@ export class LiveVoiceSessionBridge {
                 }
                 if (turnRes.pendingStellarZkIntent) {
                   batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
+                }
+                if (turnRes.pendingSolanaZkIntent) {
+                  batchPendingSolanaZkIntent = turnRes.pendingSolanaZkIntent;
+                }
+                if (turnRes.pendingNearIntentsSwap) {
+                  batchPendingNearIntentsSwap = turnRes.pendingNearIntentsSwap;
                 }
                 if (turnRes.updatedVoicePersona) {
                   batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
@@ -4026,6 +4040,12 @@ export class LiveVoiceSessionBridge {
             if (turnRes.pendingStellarZkIntent) {
               batchPendingStellarZkIntent = turnRes.pendingStellarZkIntent;
             }
+            if (turnRes.pendingSolanaZkIntent) {
+              batchPendingSolanaZkIntent = turnRes.pendingSolanaZkIntent;
+            }
+            if (turnRes.pendingNearIntentsSwap) {
+              batchPendingNearIntentsSwap = turnRes.pendingNearIntentsSwap;
+            }
             if (turnRes.updatedVoicePersona) batchUpdatedVoicePersona = turnRes.updatedVoicePersona;
 
             this.pushHistory('user', requestText);
@@ -4208,6 +4228,12 @@ export class LiveVoiceSessionBridge {
             : {}),
           ...(batchPendingStellarZkIntent
             ? { pendingStellarZkIntent: batchPendingStellarZkIntent }
+            : {}),
+          ...(batchPendingSolanaZkIntent
+            ? { pendingSolanaZkIntent: batchPendingSolanaZkIntent }
+            : {}),
+          ...(batchPendingNearIntentsSwap
+            ? { pendingNearIntentsSwap: batchPendingNearIntentsSwap }
             : {}),
           pendingZkIntents: batchZkIntents,
           updatedVoicePersona: batchUpdatedVoicePersona,

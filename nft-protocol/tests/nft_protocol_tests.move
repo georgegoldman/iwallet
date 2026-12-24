@@ -408,3 +408,61 @@ fun test_public_mint_by_other_user_and_creator_proceeds() {
 
     ts::end(scenario);
 }
+
+#[test]
+fun test_public_mint_refunds_overpayment_change() {
+    let mut scenario = ts::begin(ADMIN);
+    setup_protocol(&mut scenario);
+
+    ts::next_tx(&mut scenario, CREATOR);
+    {
+        let admin_cap = collection::create_collection(
+            CREATOR,
+            b"Exact Price Art".to_string(),
+            b"EXACT".to_string(),
+            b"Refund excess SUI".to_string(),
+            b"https://paywithiwallet.vercel.app/cover.png".to_string(),
+            10,
+            100_000_000, // 0.10 SUI
+            500,
+            false,
+            true,
+            ts::ctx(&mut scenario),
+        );
+        transfer::public_transfer(admin_cap, CREATOR);
+    };
+
+    // Buyer sends 0.40 SUI for a 0.10 SUI mint -> 0.30 SUI refunded to Buyer
+    ts::next_tx(&mut scenario, BUYER);
+    {
+        let mut coll = ts::take_shared<NftCollection>(&scenario);
+        let overpay = coin::mint_for_testing<SUI>(400_000_000, ts::ctx(&mut scenario));
+        let nft = collection::mint_public(
+            &mut coll,
+            b"Exact #1".to_string(),
+            b"Desc".to_string(),
+            b"https://paywithiwallet.vercel.app/1.png",
+            b"https://paywithiwallet.vercel.app/",
+            b"Common".to_string(),
+            b"image/png".to_string(),
+            false,
+            b"".to_string(),
+            vector[],
+            vector[],
+            overpay,
+            ts::ctx(&mut scenario),
+        );
+        assert!(collection::royalty_balance_value(&coll) == 100_000_000, 300);
+        transfer::public_transfer(nft, BUYER);
+        ts::return_shared(coll);
+    };
+
+    ts::next_tx(&mut scenario, BUYER);
+    {
+        let refund = ts::take_from_sender<coin::Coin<SUI>>(&scenario);
+        assert!(refund.value() == 300_000_000, 301);
+        coin::burn_for_testing(refund);
+    };
+
+    ts::end(scenario);
+}

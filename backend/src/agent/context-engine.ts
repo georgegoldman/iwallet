@@ -43,7 +43,8 @@ export type TurnDomain =
   | 'memory_persona'
   | 'sui_guard'
   | 'solana_rail'
-  | 'stellar_rail';
+  | 'stellar_rail'
+  | 'near_intents';
 
 export interface GroundedAlias {
   alias: string;
@@ -115,7 +116,38 @@ const DOMAIN_PATTERNS: Record<TurnDomain, RegExp> = {
     /(?:(?<!@)\bsolana\b|(?<!@)\bsol\b|\b(?:jup|jupiter|bonk|wif|dogwifhat|raydium|orca|popcat|pyth|jito|jitosol|jto|coingecko|coin\s*gecko|megafilter|rug\s*shield|rug\s*risk|price\s*sanity|price\s*guard|guarded\s+swap|spread\s+tolerance|max\s+(?:price\s+)?deviation|bad\s*quote|pool\s*scout|daily\s+brief|spike\s+alert|watch\s*list|watchers?|monitoring\s+list|squads|multisig|rebalance\s+proposal|treasury\s+(?:policy|runway|watcher|rebalance)|(?:stop|pause|disable|turn\s+off|resume|start|enable)\s+(?:all\s+)?(?:background\s+)?watchers?|(?:stop|quit|pause|unwatch)\s+watching\b|(?:remove|delete|drop|take)\s+[a-z0-9$,\s]{1,40}\s+(?:from|off)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|(?:add|put|watch)\s+[a-z0-9$,\s]{1,40}\s+(?:to|on|in)\s+(?:my\s+|the\s+)?(?:watch\s*list|watcher|monitoring|alerts?)|what(?:'s|\s+is|\s+are)\s+(?:you|the\s+watcher|being)\s+(?:watching|monitor(?:ed|ing))|spl\s+(?:mint|token)|token[- ]?2022|devnet\s+vault|same[- ]?category\s+comparables?|holder\s+concentration|balance\s*delta|ptb\s+router)\b|\bsolana\s+(?:vault|treasury|token|pool|wallet|swap|guard|watchlist|alerts?|ptb|atomic|batch|router)\b)/i,
   stellar_rail:
     /(?:\b(?:stellar|xlm|lumens?|soroban|friendbot|stellar\s*expert|fee[- ]?bump|stroops?|sac\s+token|aquarius|aqua|shx|yxlm|yusdc|blnd)\b|\b[GC][A-Z2-7]{55}\b)/i,
+  near_intents:
+    /(?:\b(?:near\s*intents?|1\s*click|one[- ]?click|cross[- ]?chain\s+(?:swap|bridge|transfer|exchange|convert|quote)|bridge\s+(?:\d+(?:\.\d+)?\s*)?[a-z]{2,10}|swap\s+.+\s+(?:from|across|between)\s+(?:sui|stellar|solana|base|eth|ethereum|arb|arbitrum|btc|bitcoin|near|op|optimism|pol|polygon|bsc|avax|ton|tron))\b)/i,
 };
+
+const CROSS_CHAIN_SWAP_VERB_RE =
+  /\b(?:swap(?:ping)?|bridge|bridging|convert(?:ing)?|exchange|cross[- ]?chain|quote)\b/i;
+
+function detectMentionedChainsForCrossChainSwap(text: string): Set<string> {
+  const cleaned = text.replace(/\b[a-z0-9-]+\.iwallet\.sui\b/gi, '');
+  const chains = new Set<string>();
+  if (/\bsui\b/i.test(cleaned)) chains.add('sui');
+  if (/\b(?:stellar|xlm|lumens?)\b/i.test(cleaned)) chains.add('stellar');
+  if (/(?<!@)\b(?:solana|sol)\b/i.test(cleaned)) chains.add('sol');
+  if (/\b(?:ethereum|eth)\b/i.test(cleaned)) chains.add('eth');
+  if (/\bbase\b/i.test(cleaned) && /\b(?:chain|network|usdc|eth|from\s+base|to\s+base|on\s+base)\b/i.test(cleaned)) {
+    chains.add('base');
+  }
+  if (/\b(?:arbitrum|arb)\b/i.test(cleaned)) chains.add('arb');
+  if (/\b(?:optimism)\b/i.test(cleaned)) chains.add('op');
+  if (/\b(?:polygon|matic)\b/i.test(cleaned)) chains.add('pol');
+  if (/\b(?:bitcoin|btc)\b/i.test(cleaned)) chains.add('btc');
+  if (/\b(?:w?near)\b/i.test(cleaned) && !/\bnear\s+(?:me|by|term)\b/i.test(cleaned)) {
+    chains.add('near');
+  }
+  if (/\b(?:avalanche|avax)\b/i.test(cleaned)) chains.add('avax');
+  if (/\b(?:tron|trx)\b/i.test(cleaned)) chains.add('tron');
+  if (/\b(?:toncoin|ton)\b/i.test(cleaned) && /\b(?:ton|toncoin)\s+(?:to|from|on|swap|bridge)\b|\b(?:to|from|on)\s+ton\b/i.test(cleaned)) {
+    chains.add('ton');
+  }
+  if (/\b(?:aptos|apt)\b/i.test(cleaned)) chains.add('aptos');
+  return chains;
+}
 
 const SUI_RAIL_EXPLICIT_RE =
   /\b(?:sui|suins|iwallet\.sui|cetus|deepbook|deep|aftermath|bluefin|blue|kiosk|walrus|wal|turbos|7k|sevenk|suilend|navi|navx|scallop|sca|afsui|hasui|dbusdc|buck|lofi)\b|\b0x[a-f0-9]{16,64}\b/i;
@@ -432,6 +464,8 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
     'Squads V4 (@sqds/multisig) Treasury Agent: inspect/update saved treasury policy & continuous watcher, size rebalance trades against CoinGecko DEX pool reserves, and draft real unsigned Squads V4 rebalance proposals.',
   solana_get_zk_vault:
     'ONLY when explicitly asked about a Solana ZK Vault PDA with a base58 owner address (NEVER pass 0x Sui addresses).',
+  solana_prepare_zk_transfer:
+    'Pre-validate & prepare a zero-gas non-custodial Solana transfer (SOL, USDC, or SPL token) to a @username (e.g. @david or david.iwallet.sui) or base58 Solana address; returns REQUIRES_CLIENT_SOLANA_ZK_PROOF so the user browser generates the Groth16 proof locally.',
   solana_execute_atomic_ptb:
     'Compose, CoinGecko-guard, simulate, optimize (ceil(CU*1.1) + dynamic writable-account priority fee), and build atomic multi-step Solana PTBs via Pinocchio router with BalanceDelta/ReturnData piping and PolicyConfig guardrails (V1 4KB or V0+ALT).',
   stellar_get_zk_vault:
@@ -439,13 +473,21 @@ const COMPACT_TOOL_SIGNATURES: Record<string, string> = {
   stellar_get_history:
     'Fetch recent Stellar Horizon transactions and Soroban vault events with clickable Stellar Expert links.',
   stellar_prepare_zk_transfer:
-    'Pre-validate & prepare a zero-gas non-custodial Stellar transfer (XLM, USDC, or SEP-41 SAC) to a G... or C... address; returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally.',
+    'Pre-validate & prepare a zero-gas non-custodial Stellar transfer (XLM, USDC, or SEP-41 SAC) to a @username (e.g. @david or david.iwallet.sui), G..., or C... address; returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally.',
   stellar_coingecko_market:
     'Fetch live CoinGecko price, 24h/7d/30d performance, market cap, volume, and ATH for Stellar Lumens (XLM) or Stellar ecosystem tokens.',
   stellar_testnet_faucet:
     'Top up the user isolated Stellar Testnet ZK Vault (C...) with Testnet XLM from the Friendbot-funded relayer.',
   stellar_manage_alerts:
     'Inspect or configure Stellar Always Watching monitors: pool scout rules, watched Stellar tokens (XLM, USDC, AQUA, SHX, VELO), spike threshold, pause/resume watchers, Discord/Telegram alert channels, or run a live pool scout / spike check.',
+  near_intents_list_tokens:
+    'List supported NEAR Intents 1Click cross-chain tokens & chains (230+ assets across 39+ chains including Sui, Stellar, Solana, Base, ETH, ARB, BTC, NEAR).',
+  near_intents_quote_swap:
+    'Fetch a live dry cross-chain swap quote via NEAR Intents 1Click (e.g. Sui SUI/USDC <-> Stellar XLM/USDC <-> Solana SOL <-> ETH/Base/BTC/NEAR) with USD amounts, ETA, and Stellar trustline checks.',
+  near_intents_prepare_swap:
+    'Lock a live NEAR Intents 1Click cross-chain swap (depositAddress + optional Stellar depositMemo) and return REQUIRES_CLIENT_NEAR_INTENTS_SWAP for 0-gas non-custodial execution.',
+  near_intents_swap_status:
+    'Check real-time NEAR Intents cross-chain swap settlement status and origin/destination block explorer links.',
 };
 
 function shortHex(val?: string | null): string {
@@ -536,7 +578,10 @@ export function classifyTurnDomains(
   // Context-engineering isolation:
   // (a0) When a guard/watcher/treasury prompt explicitly targets Sui (SUI, DEEP, CETUS, WAL, NAVX, 0x...)
   //      without naming a Solana asset/protocol/base58 address, route cleanly to `sui_guard` and drop `solana_rail`.
-  const hasExplicitSuiCue = SUI_RAIL_EXPLICIT_RE.test(text);
+  // Strip `<label>.iwallet.sui` handles before testing whether the turn explicitly targets the Sui chain
+  // so sending XLM or SOL to `david.iwallet.sui` routes cleanly to Stellar/Solana instead of Sui.
+  const textWithoutPlatformHandles = text.replace(/\b[a-z0-9-]+\.iwallet\.sui\b/gi, '');
+  const hasExplicitSuiCue = SUI_RAIL_EXPLICIT_RE.test(textWithoutPlatformHandles);
   const hasExplicitSolanaCue =
     EXPLICIT_SOLANA_ASSET_OR_PROTOCOL_RE.test(text) || SOLANA_STRICT_BASE58_RE.test(text);
   if (domains.has('sui_guard') && !hasExplicitSuiCue && hasExplicitSolanaCue) {
@@ -565,7 +610,7 @@ export function classifyTurnDomains(
   // only compact Solana+CoinGecko tools.
   if (
     domains.has('solana_rail') &&
-    !SUI_RAIL_EXPLICIT_RE.test(text) &&
+    !hasExplicitSuiCue &&
     !isGlobalCoinGeckoQuery
   ) {
     for (const suiDomain of SUI_ONLY_DOMAINS) {
@@ -577,13 +622,30 @@ export function classifyTurnDomains(
   // isolate cleanly to `stellar_rail` (+ optional chart_viz) so Sui/Solana tools never hijack XLM/Stellar turns.
   if (
     domains.has('stellar_rail') &&
-    !SUI_RAIL_EXPLICIT_RE.test(text) &&
+    !hasExplicitSuiCue &&
     !hasExplicitSolanaCue
   ) {
     domains.delete('solana_rail');
     domains.delete('sui_guard');
     for (const suiDomain of SUI_ONLY_DOMAINS) {
       domains.delete(suiDomain);
+    }
+  }
+
+  // (d) Cross-chain NEAR Intents swaps: whenever the user explicitly mentions NEAR Intents / 1Click /
+  // bridging / cross-chain swap OR asks to swap/convert between >= 2 distinct blockchains (e.g. SUI <-> XLM,
+  // SUI <-> SOL, XLM <-> USDC on Sui, SUI <-> ETH/Base/BTC), route strictly to `near_intents` so
+  // single-chain Sui DEXs and Solana Jupiter never hijack cross-chain swaps.
+  const mentionedSwapChains = CROSS_CHAIN_SWAP_VERB_RE.test(text)
+    ? detectMentionedChainsForCrossChainSwap(text)
+    : new Set<string>();
+  const isCrossChainNearIntentsSwap =
+    domains.has('near_intents') || mentionedSwapChains.size >= 2;
+  if (isCrossChainNearIntentsSwap) {
+    domains.clear();
+    domains.add('near_intents');
+    if (DOMAIN_PATTERNS.chart_viz.test(text)) {
+      domains.add('chart_viz');
     }
   }
 
@@ -706,12 +768,26 @@ export function selectSolanaSubIntentTools(
       clean
     );
   const isPriceGuardIntent = SOLANA_PRICE_GUARD_RE.test(clean);
+  const isSolanaTransferIntent =
+    !isAtomicPtbIntent &&
+    !isSquadsProposalOrPolicyIntent &&
+    !isManageAlertsIntent &&
+    /\b(?:send|transfer|pay|tip|wire|withdraw)\b/i.test(clean) &&
+    !/\b(?:swap(?:ping)?|convert|exchange|quote|price\s*guard|price\s*sanity|bad\s*quote|history|transactions?|receipts?)\b/i.test(
+      clean
+    );
   const wantsWalletOrVault =
     !isAtomicPtbIntent &&
+    !isSolanaTransferIntent &&
     ((SOLANA_WALLET_OR_VAULT_RE.test(clean) &&
       !isSquadsProposalOrPolicyIntent &&
       ((!isManageAlertsIntent && !isPriceGuardIntent) || hasExplicitVaultOrBalanceKeyword)) ||
       (SOLANA_BASE58_ADDR_RE.test(clean) && !isTokenMintIntent && !isSquadsProposalOrPolicyIntent));
+
+  if (isSolanaTransferIntent) {
+    picked.add('solana_prepare_zk_transfer');
+    picked.add('solana_get_zk_vault');
+  }
 
   if (isSquadsProposalOrPolicyIntent) {
     picked.add('solana_squads_treasury');
@@ -785,7 +861,8 @@ export function selectSolanaSubIntentTools(
     picked.has('solana_coingecko_why_moved') ||
     picked.has('solana_manage_alerts') ||
     picked.has('solana_squads_treasury') ||
-    picked.has('solana_execute_atomic_ptb');
+    picked.has('solana_execute_atomic_ptb') ||
+    picked.has('solana_prepare_zk_transfer');
   if (
     SOLANA_TOKEN_AUDIT_RE.test(clean) &&
     !wantsWalletOrVault &&
@@ -2681,6 +2758,30 @@ export function shapeToolObservationForLlm(
     }
   }
 
+  if (toolName === 'solana_prepare_zk_transfer') {
+    if (parsed.status === 'REQUIRES_CLIENT_SOLANA_ZK_PROOF') {
+      return JSON.stringify({
+        status: 'REQUIRES_CLIENT_SOLANA_ZK_PROOF',
+        executed: false,
+        pendingSolanaZkIntent: parsed.pendingSolanaZkIntent,
+        instruction:
+          'CRITICAL: This Solana BN254 Groth16 transfer has NOT been sent yet. NEVER claim it is sent or confirmed. Tell the user in 1 concise sentence that their 0-gas Solana transfer is ready for on-device ZK proof generation and ask them to tap "Prove & Send (0 Gas)" on screen.',
+      });
+    }
+  }
+
+  if (toolName === 'near_intents_prepare_swap') {
+    if (parsed.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP') {
+      return JSON.stringify({
+        status: 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP',
+        executed: false,
+        pendingNearIntentsSwap: parsed.pendingNearIntentsSwap,
+        instruction:
+          'CRITICAL: This cross-chain NEAR Intents swap has NOT been funded yet. NEVER claim it is settled or completed. Tell the user concisely the quoted input -> output amount, ETA, and ask them to tap the confirmation button on screen to authorize and fund the swap.',
+      });
+    }
+  }
+
   if (toolName === 'stellar_get_history') {
     return JSON.stringify({
       network: parsed.network,
@@ -3431,6 +3532,18 @@ export function tryDeterministicToolReply(
   }
 
   if (step.tool === 'stellar_prepare_zk_transfer' && typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+    return parsed.guidedReply.trim();
+  }
+  if (step.tool === 'solana_prepare_zk_transfer' && typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {
+    return parsed.guidedReply.trim();
+  }
+  if (
+    (step.tool === 'near_intents_quote_swap' ||
+      step.tool === 'near_intents_prepare_swap' ||
+      step.tool === 'near_intents_swap_status') &&
+    typeof parsed.guidedReply === 'string' &&
+    parsed.guidedReply.trim()
+  ) {
     return parsed.guidedReply.trim();
   }
   if (step.tool === 'stellar_get_zk_vault' && typeof parsed.guidedReply === 'string' && parsed.guidedReply.trim()) {

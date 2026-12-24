@@ -426,6 +426,16 @@ export function formatToolProgressLabel(
       return "I'm fetching recent Stellar Horizon and Soroban vault activity now.";
     case 'stellar_prepare_zk_transfer':
       return "I'm validating your zero-gas Stellar BN254 Groth16 transfer now.";
+    case 'solana_prepare_zk_transfer':
+      return "I'm validating your zero-gas Solana BN254 Groth16 transfer now.";
+    case 'near_intents_list_tokens':
+      return "I'm checking supported cross-chain tokens on NEAR Intents now.";
+    case 'near_intents_quote_swap':
+      return "I'm fetching a live cross-chain swap quote via NEAR Intents 1Click now.";
+    case 'near_intents_prepare_swap':
+      return "I'm locking your live NEAR Intents cross-chain swap route now.";
+    case 'near_intents_swap_status':
+      return "I'm checking your live NEAR Intents cross-chain swap settlement status now.";
     case 'stellar_coingecko_market':
       return "I'm fetching live Stellar market metrics from CoinGecko now.";
     case 'stellar_testnet_faucet':

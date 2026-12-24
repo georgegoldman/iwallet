@@ -965,6 +965,8 @@ export interface AgentTurnResult {
   pendingTrustedRecipient?: Record<string, any> | null;
   pendingSolanaPtbPolicy?: Record<string, any> | null;
   pendingStellarZkIntent?: Record<string, any> | null;
+  pendingSolanaZkIntent?: Record<string, any> | null;
+  pendingNearIntentsSwap?: Record<string, any> | null;
   pendingZkIntents?: Array<Record<string, any>>;
   updatedVoicePersona?: Record<string, any> | null;
   historyPanel?: Record<string, any> | null;
@@ -1600,6 +1602,8 @@ export class AgentService {
     let pendingTrustedRecipient: Record<string, any> | null = null;
     let pendingSolanaPtbPolicy: Record<string, any> | null = null;
     let pendingStellarZkIntent: Record<string, any> | null = null;
+    let pendingSolanaZkIntent: Record<string, any> | null = null;
+    let pendingNearIntentsSwap: Record<string, any> | null = null;
     const succeededTools = new Set<string>(
       steps
         .filter((st) => isSuccessfulToolJsonResult(st.result))
@@ -1791,6 +1795,18 @@ export class AgentService {
         ) {
           pendingStellarZkIntent = { ...parsed.pendingStellarZkIntent };
         }
+        if (
+          parsed?.status === 'REQUIRES_CLIENT_SOLANA_ZK_PROOF' &&
+          parsed?.pendingSolanaZkIntent
+        ) {
+          pendingSolanaZkIntent = { ...parsed.pendingSolanaZkIntent };
+        }
+        if (
+          parsed?.status === 'REQUIRES_CLIENT_NEAR_INTENTS_SWAP' &&
+          parsed?.pendingNearIntentsSwap
+        ) {
+          pendingNearIntentsSwap = { ...parsed.pendingNearIntentsSwap };
+        }
         if (parsed?.status === 'REQUIRES_CLIENT_ZK_PROOF' && parsed?.pendingZkIntent) {
           pendingZkIntents.push(parsed.pendingZkIntent);
         }
@@ -1880,6 +1896,24 @@ export class AgentService {
       !/prove\s*&\s*send|on\s+screen|ready\s+to\s+send/i.test(reply)
     ) {
       reply = `Ready to send ${pendingStellarZkIntent.amountUi} ${pendingStellarZkIntent.symbol} on Stellar ${pendingStellarZkIntent.network} to ${pendingStellarZkIntent.shortRecipient} with 0 gas — tap "Prove & Send (0 Gas)" on screen to generate your BN254 Groth16 proof locally.`;
+    }
+
+    if (
+      pendingSolanaZkIntent &&
+      receipts.length === 0 &&
+      /\b(?:sent|transferred|completed|confirmed|done|went\s+through|settled)\b/i.test(reply) &&
+      !/prove\s*&\s*send|on\s+screen|ready\s+to\s+send/i.test(reply)
+    ) {
+      reply = `Ready to send ${pendingSolanaZkIntent.amountUi} ${pendingSolanaZkIntent.symbol} on Solana ${pendingSolanaZkIntent.cluster} to ${pendingSolanaZkIntent.shortRecipient} with 0 gas — tap "Prove & Send (0 Gas)" on screen to generate your BN254 Groth16 proof locally.`;
+    }
+
+    if (
+      pendingNearIntentsSwap &&
+      receipts.length === 0 &&
+      /\b(?:swapped|settled|completed|confirmed|done|went\s+through)\b/i.test(reply) &&
+      !/authorize|confirm|on\s+screen|ready/i.test(reply)
+    ) {
+      reply = `Cross-chain NEAR Intents swap ready: ${pendingNearIntentsSwap.amountInFormatted} ${pendingNearIntentsSwap.originSymbol} (${String(pendingNearIntentsSwap.originChain || '').toUpperCase()}) -> ~${pendingNearIntentsSwap.amountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol} (${String(pendingNearIntentsSwap.destinationChain || '').toUpperCase()}) — tap the swap confirmation button on screen to authorize and fund it.`;
     }
 
     reply = sanitizeUserFacingReply(reply, steps);
@@ -2116,6 +2150,8 @@ export class AgentService {
       ...(pendingTrustedRecipient ? { pendingTrustedRecipient } : {}),
       ...(pendingSolanaPtbPolicy ? { pendingSolanaPtbPolicy } : {}),
       ...(pendingStellarZkIntent ? { pendingStellarZkIntent } : {}),
+      ...(pendingSolanaZkIntent ? { pendingSolanaZkIntent } : {}),
+      ...(pendingNearIntentsSwap ? { pendingNearIntentsSwap } : {}),
       pendingZkIntents,
       updatedVoicePersona,
       ...(historyPanel ? { historyPanel } : {}),

@@ -121,6 +121,26 @@ const SUI_GRAPHQL_URL_BY_NETWORK: Record<SuiNetworkId, string> = {
     'https://graphql.mainnet.sui.io/graphql',
 };
 
+export const SUI_USDC_TYPE_BY_NETWORK: Record<SuiNetworkId, string> = {
+  devnet:
+    stripQuotes(process.env.NEXT_PUBLIC_SUI_USDC_COIN_TYPE_DEVNET) ||
+    '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC',
+  testnet:
+    stripQuotes(process.env.NEXT_PUBLIC_SUI_USDC_COIN_TYPE_TESTNET) ||
+    '0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC',
+  mainnet:
+    stripQuotes(process.env.NEXT_PUBLIC_SUI_USDC_COIN_TYPE_MAINNET) ||
+    '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC',
+};
+
+export function getSuiUsdcCoinTypeClient(network: SuiNetworkId = NEXT_PUBLIC_SUI_NETWORK): string {
+  return SUI_USDC_TYPE_BY_NETWORK[network];
+}
+
+export function getSuiExplorerBaseUrlClient(network: SuiNetworkId = NEXT_PUBLIC_SUI_NETWORK): string {
+  return `https://suiscan.xyz/${network}`;
+}
+
 export function getSuiFrontendEnvironmentConfig(network: SuiNetworkId = NEXT_PUBLIC_SUI_NETWORK) {
   const pkg = SUI_PACKAGE_ID_BY_NETWORK[network] || '';
   const structPkg = SUI_STRUCT_PACKAGE_ID_BY_NETWORK[network] || pkg;
@@ -128,6 +148,7 @@ export function getSuiFrontendEnvironmentConfig(network: SuiNetworkId = NEXT_PUB
     network,
     graphqlUrl: SUI_GRAPHQL_URL_BY_NETWORK[network],
     explorerBaseUrl: `https://suiscan.xyz/${network}`,
+    usdcCoinType: SUI_USDC_TYPE_BY_NETWORK[network],
     iwalletPackageId: pkg,
     iwalletStructPackageId: structPkg,
     configured: Boolean(pkg),

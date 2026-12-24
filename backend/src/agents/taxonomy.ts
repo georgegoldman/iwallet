@@ -109,6 +109,10 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'passkey_direct_send',
       'swap',
       'atomic_ptb',
+      'near_intents_list_tokens',
+      'near_intents_quote_swap',
+      'near_intents_prepare_swap',
+      'near_intents_swap_status',
     ],
     compoundCapabilities: ['swap', 'atomic_ptb'],
   },
@@ -372,6 +376,7 @@ export const AGENT_DESCRIPTORS: Record<AgentId, AgentDescriptorMeta> = {
       'solana_coingecko_pool_scout',
       'solana_treasury_audit',
       'solana_get_zk_vault',
+      'solana_prepare_zk_transfer',
       'solana_execute_atomic_ptb',
     ],
   },
@@ -877,7 +882,8 @@ export type LegacyTurnDomain =
   | 'memory_persona'
   | 'sui_guard'
   | 'solana_rail'
-  | 'stellar_rail';
+  | 'stellar_rail'
+  | 'near_intents';
 
 /**
  * Derives `DOMAIN_CANONICAL_TOOLS` from the single-source-of-truth taxonomy so `context-engine.ts`
@@ -972,5 +978,11 @@ export function deriveDomainCanonicalTools(): Record<LegacyTurnDomain, readonly 
     ],
     solana_rail: [...canonical('solana')],
     stellar_rail: [...canonical('stellar')],
+    near_intents: pick('wallet', [
+      'near_intents_list_tokens',
+      'near_intents_quote_swap',
+      'near_intents_prepare_swap',
+      'near_intents_swap_status',
+    ]),
   };
 }

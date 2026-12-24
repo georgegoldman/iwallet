@@ -160,11 +160,12 @@ fun init(otw: COLLECTION, ctx: &mut TxContext) {
     transfer::public_transfer(publisher, ctx.sender());
 }
 
-/// Registers Sui Mainnet-standard Display V2 metadata template for `IWalletNft` against `0xd`.
-/// Maps standard Display key `image_url` to Sui `create-nft` struct field `{url}` (`sui::url::Url`).
-public fun setup_display_v2(
+/// Registers Sui Mainnet-standard Display V2 metadata template for `IWalletNft` against `0xd`
+/// with a custom `project_url`.
+public fun setup_display_v2_with_project_url(
     registry: &mut DisplayRegistry,
     publisher: &mut Publisher,
+    project_url: String,
     ctx: &mut TxContext,
 ) {
     let (mut disp, cap) = display_registry::new_with_publisher<IWalletNft>(registry, publisher, ctx);
@@ -174,9 +175,24 @@ public fun setup_display_v2(
     display_registry::set(&mut disp, &cap, b"collection".to_string(), b"{collection_name}".to_string());
     display_registry::set(&mut disp, &cap, b"creator".to_string(), b"{creator}".to_string());
     display_registry::set(&mut disp, &cap, b"link".to_string(), b"{website}".to_string());
-    display_registry::set(&mut disp, &cap, b"project_url".to_string(), b"https://paywithiwallet.vercel.app/".to_string());
+    display_registry::set(&mut disp, &cap, b"project_url".to_string(), project_url);
     display_registry::share(disp);
     transfer::public_transfer(cap, ctx.sender());
+}
+
+/// Registers Sui Mainnet-standard Display V2 metadata template for `IWalletNft` against `0xd`.
+/// Maps standard Display key `image_url` to Sui `create-nft` struct field `{url}` (`sui::url::Url`).
+public fun setup_display_v2(
+    registry: &mut DisplayRegistry,
+    publisher: &mut Publisher,
+    ctx: &mut TxContext,
+) {
+    setup_display_v2_with_project_url(
+        registry,
+        publisher,
+        b"https://paywithiwallet.vercel.app/".to_string(),
+        ctx,
+    );
 }
 
 #[test_only]
@@ -454,6 +470,7 @@ public fun mint_to_address(
 }
 
 /// Public mint accepting SUI payment (deposited into collection.royalty_balance).
+/// Any excess payment above `collection.mint_price_mist` is refunded to `ctx.sender()`.
 public fun mint_public(
     collection: &mut NftCollection,
     name: String,
@@ -466,15 +483,20 @@ public fun mint_public(
     animation_url: String,
     attr_keys: vector<String>,
     attr_values: vector<String>,
-    payment: Coin<SUI>,
+    mut payment: Coin<SUI>,
     ctx: &mut TxContext,
 ): IWalletNft {
     assert!(!collection.mint_paused, EMintPaused);
-    assert!(payment.value() >= collection.mint_price_mist, EInsufficientPayment);
-
+    let price = collection.mint_price_mist;
     let paid = payment.value();
-    if (paid > 0) {
-        balance::join(&mut collection.royalty_balance, coin::into_balance(payment));
+    assert!(paid >= price, EInsufficientPayment);
+
+    if (price > 0) {
+        let exact = coin::split(&mut payment, price, ctx);
+        balance::join(&mut collection.royalty_balance, coin::into_balance(exact));
+    };
+    if (payment.value() > 0) {
+        transfer::public_transfer(payment, ctx.sender());
     } else {
         payment.destroy_zero();
     };

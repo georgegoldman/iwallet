@@ -9,6 +9,7 @@ import {
   type GuardVerdict,
 } from './solana-guard.service.js';
 import { SolanaVaultService } from './solana-vault.service.js';
+import { resolveCrossChainRecipient } from '../cross-chain/cross-chain-directory.js';
 
 export interface SolanaAgentToolTrace {
   tool: string;
@@ -301,13 +302,21 @@ export class SolanaAgentService {
         }
         case 'solana_prepare_zk_withdraw': {
           const ownerAddress = String(args.ownerAddress || ctx.ownerAddress || '').trim();
-          const recipient = String(args.recipient || '').trim();
+          const rawRecipient = String(args.recipient || '').trim();
           const amountSol = Number(args.amountSol || 0);
           if (!ownerAddress) throw new Error('Connect a Solana wallet or pass ownerAddress first.');
-          if (!recipient) throw new Error('Missing recipient Solana address.');
+          if (!rawRecipient) throw new Error('Missing recipient @username or Solana address.');
           if (!Number.isFinite(amountSol) || amountSol <= 0) {
             throw new Error('amountSol must be greater than zero.');
           }
+          const resolved = await resolveCrossChainRecipient({
+            rawRecipient,
+            chain: 'solana',
+          });
+          if (resolved.status !== 'resolved' && resolved.status !== 'raw_address') {
+            throw new Error(resolved.message);
+          }
+          const recipient = resolved.targetAddress;
           const vaultRes = await this.vault.getVaultByOwner(ownerAddress);
           const solPriceRes = await this.coingecko.getSimplePrices(['solana'], ['usd']);
           const solUsd = Number(solPriceRes.data?.solana?.usd ?? 0);

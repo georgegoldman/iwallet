@@ -88,8 +88,25 @@ export async function generatePoseidonIdentity(customSecret?: string, customSalt
 }
 
 /**
- * Intent hash computation — mirrors iwallet::prototype::withdraw_with_proof_v2 byte-for-byte:
- *   1. keccak256(nonce || bcs(amount: u64) || bcs(recipient: address))
+ * Formats any Sui Move type string to match `std::type_name::with_defining_ids<T>()` byte-for-byte:
+ * 64-char zero-padded lowercase hex package IDs WITHOUT a leading `0x`, preserving module & struct casing.
+ * Example: `0x2::sui::SUI` -> `0000000000000000000000000000000000000000000000000000000000000002::sui::SUI`.
+ */
+export function canonicalMoveCoinKey(coinType: string): string {
+  const trimmed = String(coinType || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(
+    /(^|[<,]\s*)(?:0x)?([0-9a-fA-F]{1,64})::/g,
+    (_match, prefix: string, hex: string) => {
+      return `${prefix}${hex.toLowerCase().padStart(64, '0')}::`;
+    }
+  );
+}
+
+/**
+ * Intent hash computation — mirrors `iwallet::vault::withdraw_with_proof` (when `coinTypeOrKey`
+ * is provided) or legacy `iwallet::prototype::withdraw_with_proof_v2` / object proofs (when omitted):
+ *   1. keccak256(nonce || bcs(amount: u64) || bcs(recipient: address) [|| utf8(canonical_coin_key<T>())])
  *   2. mask byte[0] &= 0x1F (caps scalar < 2^253 < BN254_R)
  *   3. reverse 32 bytes to Little-Endian for Arkworks / sui::groth16
  */
@@ -97,14 +114,24 @@ export function computeIntentHash(
   nonce: Uint8Array,
   amount: bigint,
   recipient: string,
+  coinTypeOrKey?: string | null,
 ): Uint8Array {
   const amountBytes = bcs.u64().serialize(amount).toBytes();
   const recipientBytes = bcs.Address.serialize(recipient).toBytes();
+  const coinKeyBytes =
+    coinTypeOrKey && coinTypeOrKey.trim()
+      ? new TextEncoder().encode(canonicalMoveCoinKey(coinTypeOrKey))
+      : new Uint8Array(0);
 
-  const buf = new Uint8Array(nonce.length + amountBytes.length + recipientBytes.length);
+  const buf = new Uint8Array(
+    nonce.length + amountBytes.length + recipientBytes.length + coinKeyBytes.length,
+  );
   buf.set(nonce, 0);
   buf.set(amountBytes, nonce.length);
   buf.set(recipientBytes, nonce.length + amountBytes.length);
+  if (coinKeyBytes.length > 0) {
+    buf.set(coinKeyBytes, nonce.length + amountBytes.length + recipientBytes.length);
+  }
 
   const h = keccak_256(buf);
   h[0] = h[0] & 0x1f;
@@ -120,6 +147,7 @@ export async function generateGroth16Proof(opts: {
   nonce?: Uint8Array;
   amount: bigint;
   recipient: string;
+  coinType?: string | null;
 }) {
   const nonce = opts.nonce ?? crypto.randomBytes(32);
   const poseidon = await getPoseidon();
@@ -137,7 +165,7 @@ export async function generateGroth16Proof(opts: {
   const idHashRaw = poseidon([wBigInt]);
   const identityHashField = poseidon.F.toObject(idHashRaw) as bigint;
 
-  const intentHashBytes = computeIntentHash(nonce, opts.amount, opts.recipient);
+  const intentHashBytes = computeIntentHash(nonce, opts.amount, opts.recipient, opts.coinType);
   const intentField = bytesToBigIntLE(intentHashBytes);
 
   const circuitInput = {

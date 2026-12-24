@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 import type { ExecutionReceipt } from '../agent/receipts.js';
 import type {
   ChatDagNode,
@@ -366,7 +367,7 @@ export function extractSearchDocumentFromDagNode(
           title: `${vaultEvt.moveEventName}${vaultEvt.amountFormatted ? ` — ${vaultEvt.amountFormatted}` : ''}`,
           subtitle: vaultEvt.counterparty ? `Counterparty ${shortDigestLabel(vaultEvt.counterparty)}` : undefined,
           digest: vaultEvt.txDigest,
-          suiscanUrl: `https://suiscan.xyz/testnet/tx/${vaultEvt.txDigest}`,
+          suiscanUrl: `${SUI_EXPLORER_BASE_URL}/tx/${vaultEvt.txDigest}`,
         }
       : null);
 

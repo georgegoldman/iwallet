@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { SealClient, SessionKey } from '@mysten/seal';
 import { Transaction } from '@mysten/sui/transactions';
 import { client, agentKeypair, agentAddress } from '../index.js';
-import { getSealEnvConfig } from '../utils/constants.js';
+import { getSealEnvConfig, getSuiNetwork } from '../utils/constants.js';
 
 /**
  * Seal-based encryption for iWallet Groth16 ZK credentials (zk_secret, salt, w).
@@ -36,13 +36,16 @@ export interface ZkCredentials {
 
 export function getSealConfig() {
   const envCfg = getSealEnvConfig();
+  const keyServerIds = envCfg.keyServerIds.length
+    ? envCfg.keyServerIds
+    : getSuiNetwork() === 'mainnet'
+      ? []
+      : DEFAULT_TESTNET_KEY_SERVERS;
   return {
-    enabled: envCfg.enabled,
+    enabled: envCfg.enabled && keyServerIds.length > 0,
     packageId: envCfg.packageId,
     policyObjectId: envCfg.policyObjectId,
-    keyServerIds: envCfg.keyServerIds.length
-      ? envCfg.keyServerIds
-      : DEFAULT_TESTNET_KEY_SERVERS,
+    keyServerIds,
     threshold: envCfg.threshold,
   };
 }

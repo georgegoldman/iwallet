@@ -30,6 +30,12 @@ import {
   getTradesForTunnel,
 } from '../db.js';
 import { getUserRecordByAddressOrEmail } from '../user_data.js';
+import {
+  IWALLET_VAULT_ABI,
+  SUI_ACTIVE_USDC_TYPE,
+  SUI_EXPLORER_BASE_URL,
+  SUI_NETWORK,
+} from '../utils/constants.js';
 import { PORT } from '../config.js';
 import { AgentService } from '../agent/agent.service.js';
 import { fetchRealtimeSuiPrice } from '../price/sui-price.js';
@@ -171,6 +177,10 @@ export class StatusController {
       agentSuiBalance,
       agentFormattedSui,
       agentPubKeyBytes: Array.from(agentKeypair.getPublicKey().toRawBytes()),
+      suiNetwork: SUI_NETWORK,
+      suiExplorerBaseUrl: SUI_EXPLORER_BASE_URL,
+      iwalletVaultAbi: IWALLET_VAULT_ABI,
+      usdcCoinType: SUI_ACTIVE_USDC_TYPE,
       launchpadPackageId: LAUNCHPAD_PACKAGE_ID,
       policyObjectId: passkeyVerified ? addrPolicyId : null,
       hasIWallet: passkeyVerified,

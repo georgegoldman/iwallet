@@ -27,7 +27,33 @@
   "vectorize": [
     { "binding": "MEMORY_VECTORS", "index_name": "iwallet-memory-vectors" },
     { "binding": "CHAT_VECTORS", "index_name": "iwallet-chat-vectors" }
-  ]
+  ],
+
+  // Isolated Production (Railway Mainnet) Worker + D1 + Vectorize environment.
+  // Localhost runs 100% on local-disk D1 (`wrangler dev --local` on 127.0.0.1:8787).
+  // Prod deploy: `pnpm --dir memory-worker run deploy:prod`
+  "env": {
+    "production": {
+      "name": "iwallet-memory-worker-prod",
+      "vars": { "EMBEDDING_DIMENSIONS": "512" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "iwallet-memory-prod",
+          "database_id": "f1bba37b-8165-4808-bd5f-f1019c32bfea"
+        },
+        {
+          "binding": "APP_DB",
+          "database_name": "iwallet-app-db-prod",
+          "database_id": "3a14e705-b144-41a0-b18c-bea61de313a8"
+        }
+      ],
+      "vectorize": [
+        { "binding": "MEMORY_VECTORS", "index_name": "iwallet-memory-vectors-prod" },
+        { "binding": "CHAT_VECTORS", "index_name": "iwallet-chat-vectors-prod" }
+      ]
+    }
+  }
 
   // Secret (never in this file):  wrangler secret put MEMORY_API_TOKEN
 }

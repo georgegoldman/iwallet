@@ -15,13 +15,15 @@ const INSTANCE_TTL_BUMP: u32 = 3_110_400;
 pub enum FactoryError {
     AlreadyInitialized = 1,
     NotInitialized = 2,
+    InvalidWasmHash = 3,
+    InvalidNativeToken = 4,
 }
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FactoryKey {
-    Admin,
     VaultWasmHash,
+    NativeToken,
 }
 
 #[contractevent]
@@ -45,6 +47,10 @@ fn extend_instance_ttl(env: &Env) {
         .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_BUMP);
 }
 
+/// Immutable deterministic factory for isolated non-custodial `IWalletStellarVault` V2 contracts.
+/// Has NO mutable admin key and NO `update_vault_wasm_hash` — both `vault_wasm_hash` and the
+/// canonical network XLM SAC (`native_token`) are permanently pinned at deployment so pre-funded
+/// deterministic vault addresses can never be hijacked even if a hot relayer key is compromised.
 #[contract]
 pub struct IWalletStellarFactory;
 
@@ -52,25 +58,26 @@ pub struct IWalletStellarFactory;
 impl IWalletStellarFactory {
     pub fn __constructor(
         env: Env,
-        admin: Address,
         vault_wasm_hash: BytesN<32>,
+        native_token: Address,
     ) -> Result<(), FactoryError> {
-        if env.storage().instance().has(&FactoryKey::Admin) {
+        if env.storage().instance().has(&FactoryKey::VaultWasmHash) {
             return Err(FactoryError::AlreadyInitialized);
         }
-        env.storage().instance().set(&FactoryKey::Admin, &admin);
+        if vault_wasm_hash.to_array().iter().all(|&b| b == 0) {
+            return Err(FactoryError::InvalidWasmHash);
+        }
+        if native_token == env.current_contract_address() {
+            return Err(FactoryError::InvalidNativeToken);
+        }
         env.storage()
             .instance()
             .set(&FactoryKey::VaultWasmHash, &vault_wasm_hash);
-        extend_instance_ttl(&env);
-        Ok(())
-    }
-
-    pub fn get_admin(env: Env) -> Result<Address, FactoryError> {
         env.storage()
             .instance()
-            .get(&FactoryKey::Admin)
-            .ok_or(FactoryError::NotInitialized)
+            .set(&FactoryKey::NativeToken, &native_token);
+        extend_instance_ttl(&env);
+        Ok(())
     }
 
     pub fn get_vault_wasm_hash(env: Env) -> Result<BytesN<32>, FactoryError> {
@@ -80,18 +87,11 @@ impl IWalletStellarFactory {
             .ok_or(FactoryError::NotInitialized)
     }
 
-    /// Updates the WASM hash used for future newly-deployed vaults (never mutates existing user vaults).
-    pub fn update_vault_wasm_hash(
-        env: Env,
-        new_vault_wasm_hash: BytesN<32>,
-    ) -> Result<(), FactoryError> {
-        let admin = Self::get_admin(env.clone())?;
-        admin.require_auth();
+    pub fn get_native_token(env: Env) -> Result<Address, FactoryError> {
         env.storage()
             .instance()
-            .set(&FactoryKey::VaultWasmHash, &new_vault_wasm_hash);
-        extend_instance_ttl(&env);
-        Ok(())
+            .get(&FactoryKey::NativeToken)
+            .ok_or(FactoryError::NotInitialized)
     }
 
     /// Deterministically predicts the unique isolated Stellar ZK Vault contract address (`C...`)
@@ -101,18 +101,19 @@ impl IWalletStellarFactory {
         env.deployer().with_current_contract(salt).deployed_address()
     }
 
-    /// Deploys a dedicated, immutable, non-custodial `IWalletStellarVault` contract for `owner`.
-    /// Requires `owner.require_auth()` so no third party can front-run an owner's deterministic vault address.
+    /// Deploys a dedicated, immutable, non-custodial `IWalletStellarVault` V2 contract for `owner`
+    /// using the permanently pinned `vault_wasm_hash` and canonical `native_token` XLM SAC.
+    /// Requires `owner.require_auth()` so no third party can front-run an owner's deterministic address.
     pub fn create_vault(
         env: Env,
         owner: Address,
         identity_hash: BytesN<32>,
-        native_token: Address,
         max_tx_stroops: i128,
         daily_cap_stroops: i128,
     ) -> Result<Address, FactoryError> {
         owner.require_auth();
         let wasm_hash = Self::get_vault_wasm_hash(env.clone())?;
+        let native_token = Self::get_native_token(env.clone())?;
         let salt = compute_vault_salt(&env, &owner);
 
         let deployed = env.deployer().with_current_contract(salt).deploy_contract(
@@ -135,5 +136,61 @@ impl IWalletStellarFactory {
         .publish(&env);
 
         Ok(deployed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[test]
+    fn immutable_factory_pins_wasm_and_native_token_and_predicts_deterministic_vaults() {
+        let env = Env::default();
+        let native_xlm = Address::generate(&env);
+        let owner_a = Address::generate(&env);
+        let owner_b = Address::generate(&env);
+        let wasm_hash = BytesN::from_array(&env, &[0xABu8; 32]);
+
+        let factory_id = env.register(
+            IWalletStellarFactory,
+            (wasm_hash.clone(), native_xlm.clone()),
+        );
+        let client = IWalletStellarFactoryClient::new(&env, &factory_id);
+
+        assert_eq!(client.get_vault_wasm_hash(), wasm_hash);
+        assert_eq!(client.get_native_token(), native_xlm);
+
+        let predicted_a1 = client.predict_vault_address(&owner_a);
+        let predicted_a2 = client.predict_vault_address(&owner_a);
+        let predicted_b = client.predict_vault_address(&owner_b);
+
+        assert_eq!(predicted_a1, predicted_a2);
+        assert_ne!(predicted_a1, predicted_b);
+        assert_ne!(predicted_a1, factory_id);
+    }
+
+    #[test]
+    #[should_panic]
+    fn rejects_zero_wasm_hash_in_constructor() {
+        let env = Env::default();
+        let native_xlm = Address::generate(&env);
+        let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let _ = env.register(IWalletStellarFactory, (zero_hash, native_xlm));
+    }
+
+    #[test]
+    #[should_panic]
+    fn create_vault_requires_owner_auth_to_prevent_frontrunning() {
+        let env = Env::default();
+        // Deliberately do NOT call env.mock_all_auths()
+        let native_xlm = Address::generate(&env);
+        let owner = Address::generate(&env);
+        let wasm_hash = BytesN::from_array(&env, &[0xCDu8; 32]);
+        let id_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+
+        let factory_id = env.register(IWalletStellarFactory, (wasm_hash, native_xlm));
+        let client = IWalletStellarFactoryClient::new(&env, &factory_id);
+        client.create_vault(&owner, &id_hash, &50_000_000, &200_000_000);
     }
 }

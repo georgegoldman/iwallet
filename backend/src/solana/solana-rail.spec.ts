@@ -310,7 +310,7 @@ test('Context engineering keeps Solana turns lean (prunes Sui tools) and Sui tur
     function: { name: t.name, description: t.description, parameters: { type: 'object', properties: {} } },
   }));
   const scopedSolTools = selectScopedToolsForTurn(openAiCatalog, solSwapDomains);
-  assert.ok(scopedSolTools.length <= 9, `Expected <= 9 scoped tools on Solana turn, got ${scopedSolTools.length}`);
+  assert.ok(scopedSolTools.length <= 10, `Expected <= 10 scoped tools on Solana turn, got ${scopedSolTools.length}`);
   assert.ok(scopedSolTools.some((t) => t.type === 'function' && t.function.name === 'solana_coingecko_price_guard'));
   assert.ok(!scopedSolTools.some((t) => t.type === 'function' && t.function.name === 'execute_spot_swap'));
 

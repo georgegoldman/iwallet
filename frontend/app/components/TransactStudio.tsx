@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Transaction } from '@mysten/sui/transactions';
@@ -32,6 +33,13 @@ import PortfolioOverviewModal, {
   useLiveTokenUsdPrices,
   type PortfolioAssetRowClient,
 } from './PortfolioOverviewModal';
+import NearIntentsSwapModal from './NearIntentsSwapModal';
+import {
+  executeNearIntentsFundingPlan,
+  fetchNearIntentsStatus,
+  type NearIntentsFundingPlanClient,
+  type NearIntentsStatusClient,
+} from '../lib/nearIntentsClient';
 import SolanaLogo from './SolanaLogo';
 import StellarLogo from './StellarLogo';
 import SuiLogo from './SuiLogo';
@@ -172,10 +180,13 @@ import {
   CoinPolicySummary,
   checkAgentCallNameAvailability,
   clearGoogleSession,
+  completePasskeyRebindApi,
+  createPasskeyUserProfile,
   deleteAgentWithPasskey,
   deriveUnifiedSuiNSLabel,
   executeAccountAssetSweep,
   executeOwnerDirectSend,
+  executePasskeyRebindZkSweepApi,
   executePendingZkBundle,
   executePendingZkIntent,
   executePolicyBudgetUpdate,
@@ -186,17 +197,20 @@ import {
   fetchAccountPasskeyChallenge,
   fetchPlatformUsers,
   getBackendBaseUrl,
+  getPasskeyRebindStatusApi,
   getStoredGoogleSession,
   GoogleAuthSession,
   ingestAgentMemoryFile,
   isValidPasskeyCredential,
   migrateVaultOffSealToAes,
   OnChainIWalletVerification,
+  type PasskeyRebindStatusClient,
   PendingOwnerSendState,
   PlatformDirectoryUser,
   PreparedTrustedRecipientUpdate,
   prepareAccountAssetSweep,
   prepareOwnerDirectSend,
+  preparePasskeyRebindZkSweepApi,
   preparePolicyBudgetUpdate,
   prepareTrustedRecipientUpdate,
   prepareZkKeyReset,
@@ -204,6 +218,8 @@ import {
   provisionAgentIWallet,
   recoverPasskeyUserProfile,
   renameAgentUsernameWithPasskey,
+  requestPasskeyRebindChallengeApi,
+  resolveWebAuthnRpId,
   saveAgentVoiceIdentity,
   saveGoogleSession,
   signAccountPasskeyChallenge,
@@ -234,6 +250,7 @@ import {
   saveLocalZkSecret,
   saveMigratedLocalZkSecret,
   serializeDirectZkSecretCode,
+  syncAllBrowserKeysToMachineVault,
   syncBrowserKeyToMachineVault,
 } from '../lib/zkClient';
 import {
@@ -253,11 +270,16 @@ import { useSolanaVaultRail } from '../lib/useSolanaVaultRail';
 import { useStellarVaultRail } from '../lib/useStellarVaultRail';
 import { proveStellarWithdrawOnDevice } from '../lib/stellarZkClient';
 import {
+  NEXT_PUBLIC_STELLAR_NETWORK,
+  NEXT_PUBLIC_SUI_NETWORK,
   getStellarExplorerBaseUrlClient,
   getStellarNativeSacClient,
+  getSuiExplorerBaseUrlClient,
 } from '../utils/constants';
 import {
   getOrCreateDeviceSolanaOwner,
+  proveSolanaSplWithdrawOnDevice,
+  proveSolanaWithdrawOnDevice,
   signSolanaPasskeyApproval,
   signSolanaVersionedTxOnDevice,
 } from '../lib/solanaZkClient';
@@ -2464,9 +2486,9 @@ export default function TransactStudio({
   const voiceSaveSeqRef = useRef<number>(0);
   const chainNetworksDbHydratedRef = useRef<boolean>(false);
   const [chainNetworks, setChainNetworks] = useState<ChainNetworksState>(() => ({
-    sui: initialSettingsSnap?.chainNetworks?.sui || 'testnet',
+    sui: initialSettingsSnap?.chainNetworks?.sui || NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
     solana: initialSettingsSnap?.chainNetworks?.solana || 'devnet',
-    stellar: initialSettingsSnap?.chainNetworks?.stellar || 'testnet',
+    stellar: initialSettingsSnap?.chainNetworks?.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
   }));
   const chainNetworksRef = useRef<ChainNetworksState>(chainNetworks);
   chainNetworksRef.current = chainNetworks;
@@ -2475,7 +2497,9 @@ export default function TransactStudio({
   >(null);
   const [chainNetworkStatus, setChainNetworkStatus] = useState<string | null>(null);
   const [chainDeployments, setChainDeployments] = useState<ChainDeploymentsMetadata | null>(null);
-  const [suiServerDefaultNetwork, setSuiServerDefaultNetwork] = useState<SuiNetworkId>('testnet');
+  const [suiServerDefaultNetwork, setSuiServerDefaultNetwork] = useState<SuiNetworkId>(
+    NEXT_PUBLIC_SUI_NETWORK || 'mainnet'
+  );
   const [suiHoldingsNetworkMeta, setSuiHoldingsNetworkMeta] = useState<{
     network: SuiNetworkId;
     vaultDeployedOnNetwork: boolean;
@@ -2491,6 +2515,13 @@ export default function TransactStudio({
   const [agentPronunciationInput, setAgentPronunciationInput] = useState('');
   const [recordingPronunciation, setRecordingPronunciation] = useState(false);
   const [editingAgentVoiceModal, setEditingAgentVoiceModal] = useState(false);
+  const [initialAccountSyncDone, setInitialAccountSyncDone] = useState(false);
+  const [reservedSubnameHint, setReservedSubnameHint] = useState<{
+    subname: string;
+    fullDomain: string;
+    callName: string;
+    pronunciation: string;
+  } | null>(null);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState<string | null>(null);
   const [onboardingError, setOnboardingError] = useState<string | null>(null);
@@ -2581,10 +2612,61 @@ export default function TransactStudio({
     amountUi: number;
     amountBaseUnits: string;
     network: 'testnet' | 'mainnet';
+    vaultVersion?: 'v1' | 'v2';
     explorerVaultUrl?: string | null;
   } | null>(null);
   const [stellarZkIntentBusy, setStellarZkIntentBusy] = useState(false);
   const [stellarZkIntentError, setStellarZkIntentError] = useState<string | null>(null);
+  const [pendingSolanaZkIntent, setPendingSolanaZkIntent] = useState<{
+    intentId: string;
+    ownerAddress: string;
+    vaultPda: string;
+    treasuryPda: string;
+    isNative: boolean;
+    mintAddress?: string | null;
+    tokenProgramId?: string | null;
+    symbol: string;
+    decimals: number;
+    recipientAddress: string;
+    recipientHandle?: string | null;
+    recipientDomain?: string | null;
+    shortRecipient: string;
+    amountUi: number;
+    amountBaseUnits: string;
+    cluster: 'devnet' | 'testnet' | 'mainnet-beta';
+    explorerVaultUrl?: string | null;
+  } | null>(null);
+  const [solanaZkIntentBusy, setSolanaZkIntentBusy] = useState(false);
+  const [solanaZkIntentError, setSolanaZkIntentError] = useState<string | null>(null);
+  const [pendingNearIntentsSwap, setPendingNearIntentsSwap] = useState<{
+    swapId?: string | null;
+    originChain: string;
+    originSymbol: string;
+    originDecimals: number;
+    amountInFormatted: string;
+    amountInUsd?: string | null;
+    destinationChain: string;
+    destinationSymbol: string;
+    amountOutFormatted: string;
+    amountOutUsd?: string | null;
+    minAmountOutFormatted?: string | null;
+    slippageBps?: number;
+    timeEstimateSec?: number | null;
+    depositMode?: 'SIMPLE' | 'MEMO';
+    depositAddress?: string | null;
+    depositMemo?: string | null;
+    recipientAddress: string;
+    recipientDisplay: string;
+    warnings?: string[];
+    fundingPlan?: NearIntentsFundingPlanClient | null;
+    explorerIntentsUrl?: string | null;
+  } | null>(null);
+  const [nearIntentsSwapBusy, setNearIntentsSwapBusy] = useState(false);
+  const [nearIntentsSwapStage, setNearIntentsSwapStage] = useState<string | null>(null);
+  const [nearIntentsSwapError, setNearIntentsSwapError] = useState<string | null>(null);
+  const [nearIntentsLiveStatus, setNearIntentsLiveStatus] =
+    useState<NearIntentsStatusClient | null>(null);
+  const [nearIntentsModalOpen, setNearIntentsModalOpen] = useState(false);
   const [trustedRecipients, setTrustedRecipients] = useState<TrustedRecipientSummary[]>([]);
   const [platformGasStationAddr, setPlatformGasStationAddr] = useState<string | null>(null);
   const [newTrustedRecipientInput, setNewTrustedRecipientInput] = useState('');
@@ -2691,6 +2773,17 @@ export default function TransactStudio({
   const [confirmingZkKeyReset, setConfirmingZkKeyReset] = useState<boolean>(false);
   const [resetZkKeyStatusMsg, setResetZkKeyStatusMsg] = useState<string | null>(null);
   const [resetZkKeyTxUrl, setResetZkKeyTxUrl] = useState<string | null>(null);
+  const [passkeyRebindStatus, setPasskeyRebindStatus] = useState<PasskeyRebindStatusClient | null>(null);
+  const [passkeyRebindLoadingStatus, setPasskeyRebindLoadingStatus] = useState<boolean>(false);
+  const [passkeyRebindBusy, setPasskeyRebindBusy] = useState<boolean>(false);
+  const [passkeyRebindStage, setPasskeyRebindStage] = useState<string | null>(null);
+  const [passkeyRebindError, setPasskeyRebindError] = useState<string | null>(null);
+  const [passkeyRebindSuccess, setPasskeyRebindSuccess] = useState<string | null>(null);
+  const [acknowledgeOldVaultBalance, setAcknowledgeOldVaultBalance] = useState<boolean>(false);
+  const [zkSweepDestination, setZkSweepDestination] = useState<string>('');
+  const [zkSweepBusy, setZkSweepBusy] = useState<boolean>(false);
+  const [zkSweepStage, setZkSweepStage] = useState<string | null>(null);
+  const [zkSweepTxUrl, setZkSweepTxUrl] = useState<string | null>(null);
   const [rotatingVault, setRotatingVault] = useState<boolean>(false);
   const [reauthRequired, setReauthRequired] = useState<boolean>(false);
   const [reauthReason, setReauthReason] = useState<string | null>(null);
@@ -4218,9 +4311,9 @@ export default function TransactStudio({
       }
       if (!chainNetworksDbHydratedRef.current && savedSettings.chainNetworks) {
         setChainNetworks({
-          sui: savedSettings.chainNetworks.sui || 'testnet',
+          sui: savedSettings.chainNetworks.sui || NEXT_PUBLIC_SUI_NETWORK || 'mainnet',
           solana: savedSettings.chainNetworks.solana || 'devnet',
-          stellar: savedSettings.chainNetworks.stellar || 'testnet',
+          stellar: savedSettings.chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet',
         });
       }
       if (savedSettings.selectedPolicyCoinType) {
@@ -6846,6 +6939,7 @@ export default function TransactStudio({
             saveGoogleSession(updated);
             return updated;
           });
+          setReservedSubnameHint(null);
           verifyIIdentityOnChain(verifiedId).then((chainRes) => {
             if (chainRes?.onChainVerified) {
               setOnChainIWallet(chainRes);
@@ -6856,8 +6950,23 @@ export default function TransactStudio({
           setOnChainIWallet(null);
           setLatestReceipt(null);
           sessionStorage.removeItem('iwallet_latest_receipt');
-          setAgentCallNameInput('');
-          setAgentPronunciationInput('');
+          const reserved = data.reservedSubname || null;
+          if (reserved?.subname) {
+            const rCall = String(reserved.callName || reserved.subname).trim();
+            const rPron = String(reserved.pronunciation || rCall).trim();
+            setReservedSubnameHint({
+              subname: String(reserved.subname),
+              fullDomain: String(reserved.fullDomain || `${reserved.subname}.${SUINS_PARENT_DOMAIN}`),
+              callName: rCall,
+              pronunciation: rPron,
+            });
+            setAgentCallNameInput(rCall);
+            setAgentPronunciationInput(rPron);
+          } else {
+            setReservedSubnameHint(null);
+            setAgentCallNameInput('');
+            setAgentPronunciationInput('');
+          }
           setAuthSession((prev) => {
             const base = prev || stored;
             const keepPasskey = isValidPasskeyCredential(base);
@@ -6887,6 +6996,9 @@ export default function TransactStudio({
       })
       .catch(() => {
         // Backend unreachable: stay logged in via localStorage & direct Sui GraphQL verification
+      })
+      .finally(() => {
+        setInitialAccountSyncDone(true);
       });
 
     return cleanupListeners;
@@ -8082,7 +8194,7 @@ export default function TransactStudio({
                         ? 'Limit Order Tx'
                         : 'Sui Transaction',
                   digest: fallbackDigest,
-                  suiscanUrl: `https://suiscan.xyz/testnet/tx/${fallbackDigest}`,
+                  suiscanUrl: `${getSuiExplorerBaseUrlClient()}/tx/${fallbackDigest}`,
                 },
               ],
               objects: [],
@@ -8589,6 +8701,255 @@ export default function TransactStudio({
     }
   }
 
+  const refreshPasskeyRebindStatus = useCallback(async () => {
+    if (!authSession?.gmail) return null;
+    setPasskeyRebindLoadingStatus(true);
+    try {
+      const st = await getPasskeyRebindStatusApi();
+      setPasskeyRebindStatus(st);
+      return st;
+    } catch {
+      return null;
+    } finally {
+      setPasskeyRebindLoadingStatus(false);
+    }
+  }, [authSession?.gmail]);
+
+  useEffect(() => {
+    if (studioView === 'settings' && settingsTab === 'security' && authSession?.gmail) {
+      void refreshPasskeyRebindStatus();
+    }
+  }, [studioView, settingsTab, authSession?.gmail, refreshPasskeyRebindStatus]);
+
+  async function handleZkSweepOldVaultBalance() {
+    const dest = zkSweepDestination.trim();
+    if (!dest) {
+      setPasskeyRebindError(
+        'Enter a destination Sui address (0x...) or @username (e.g. @goldman) to sweep your balance to.'
+      );
+      return;
+    }
+    setZkSweepBusy(true);
+    setPasskeyRebindError(null);
+    setPasskeyRebindSuccess(null);
+    setZkSweepTxUrl(null);
+    setZkSweepStage('1/3 Preparing 0-gas ZK balance recovery sweep…');
+    try {
+      const prepared = await preparePasskeyRebindZkSweepApi({
+        destinationAddress: dest,
+        oldVaultId: passkeyRebindStatus?.oldVaultId || undefined,
+      });
+
+      const sharedContext: {
+        machineProbe?: any;
+        localSecret?: LocalZkSecretRecord | null;
+        vkJson?: Record<string, any>;
+        snarkjs?: any;
+      } = {};
+      const proofs: Array<{
+        nonceHex: string;
+        proofBytesHex: string;
+        publicInputsBytesHex: string;
+      }> = [];
+
+      for (let i = 0; i < prepared.legs.length; i++) {
+        const leg = prepared.legs[i]!;
+        setZkSweepStage(
+          `2/3 Proving Groth16 ZK sweep on device (${i + 1}/${prepared.legs.length}: ${leg.amountFormatted})…`
+        );
+        const proved = await provePendingZkIntentOnDevice({
+          intent: {
+            intentId: `zk-sweep-${i}`,
+            intentToken: leg.intentToken,
+            agentName: passkeyRebindStatus?.agentCallName || authSession?.agentCallName || 'iwallet',
+            identityId: leg.identityId,
+            identityHashHex: leg.identityHashHex,
+            identityHashLeHex: leg.identityHashHex.replace(/^0x/i, ''),
+            action: 'send_asset',
+            asset: leg.asset,
+            coinType: leg.coinType,
+            amountBase: leg.amountBase,
+            amountHuman: leg.amountFormatted,
+            recipient: leg.recipient,
+            nonceHex: leg.nonceHex,
+            intentHashHex: leg.intentHashHex,
+            ...(leg.intentCoinKey ? { intentCoinKey: leg.intentCoinKey } : {}),
+            actionPayload: {},
+            createdAt: Date.now(),
+            expiresAt: Date.now() + 300_000,
+          },
+          passkeyAddress: passkeyRebindStatus?.oldPasskeyAddress || authSession?.passkeyAddress || null,
+          sharedContext,
+        });
+        proofs.push({
+          nonceHex: proved.nonceHex,
+          proofBytesHex: proved.proofBytesHex,
+          publicInputsBytesHex: proved.publicInputsBytesHex,
+        });
+      }
+
+      setZkSweepStage('3/3 Submitting 0-gas sponsored sweep on Sui Mainnet…');
+      const executed = await executePasskeyRebindZkSweepApi({
+        zkSweepTicket: prepared.zkSweepTicket,
+        proofs,
+      });
+
+      const summary = executed.sweptHoldings
+        .map((h) =>
+          h.formattedBalance.toUpperCase().endsWith(` ${h.symbol.toUpperCase()}`)
+            ? h.formattedBalance
+            : `${h.formattedBalance} ${h.symbol}`
+        )
+        .join(', ');
+      setZkSweepTxUrl(executed.suiscanUrl);
+      setPasskeyRebindSuccess(
+        `✓ Swept ${summary} to ${shortAddr(executed.destinationAddress)} with 0 gas (no Passkey needed)!`
+      );
+      setAcknowledgeOldVaultBalance(false);
+      void refreshPasskeyRebindStatus();
+      void refreshProfileVaultData(chainNetworksRef.current.sui);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const idPrefix = passkeyRebindStatus?.oldIdentityHashHex
+        ? passkeyRebindStatus.oldIdentityHashHex.slice(0, 12)
+        : '';
+      if (/no matching local zk|not found on this device|zk secret/i.test(msg) && idPrefix) {
+        setPasskeyRebindError(
+          `Your old vault's ZK key (${idPrefix}…) is not in this browser or ~/.iwallet/zk-keys/ yet. Either import its .iwallet-key.json below, or open the browser/domain where that vault was created and click "Save Key to Machine Vault" — then click Recover Balance again.`
+        );
+      } else {
+        setPasskeyRebindError(msg);
+      }
+    } finally {
+      setZkSweepBusy(false);
+      setZkSweepStage(null);
+    }
+  }
+
+  async function handleRebindPasskeyForCurrentDomain() {
+    if (!authSession?.gmail) {
+      setPasskeyRebindError('Sign in with Google first to re-bind a Passkey on this domain.');
+      return;
+    }
+    const currentRpId = resolveWebAuthnRpId();
+    setPasskeyRebindBusy(true);
+    setPasskeyRebindError(null);
+    setPasskeyRebindSuccess(null);
+    setPasskeyRebindStage(`1/4 Checking current vault & balances…`);
+
+    try {
+      const status = await getPasskeyRebindStatusApi();
+      setPasskeyRebindStatus(status);
+
+      if (status.oldVaultHasFunds && !acknowledgeOldVaultBalance) {
+        const holdingSummary = status.oldVaultHoldings
+          .map((h) =>
+            h.formattedBalance.toUpperCase().endsWith(` ${h.symbol.toUpperCase()}`)
+              ? h.formattedBalance
+              : `${h.formattedBalance} ${h.symbol}`
+          )
+          .join(', ');
+        setPasskeyRebindError(
+          `Your previous vault (${shortAddr(status.oldVaultId || '')}) currently holds ${holdingSummary}. Tick the acknowledgment box below before continuing — your old vault remains untouched on-chain.`
+        );
+        return;
+      }
+
+      setPasskeyRebindStage(`2/4 Creating a new Passkey on "${currentRpId}" — confirm on your device…`);
+      const created = await createPasskeyUserProfile(
+        authSession.gmail,
+        authSession.googleName || authSession.agentCallName || authSession.gmail
+      );
+      if (!created.passkeyCredentialId) {
+        throw new Error('Browser did not return a Passkey credential ID.');
+      }
+
+      setPasskeyRebindStage('3/4 Generating device-only ZK key & verifying your new Passkey…');
+      const { record: freshRecord, publicCommitment } = await generateClientPoseidonIdentity({
+        passkeyAddress: created.passkeyAddress,
+      });
+
+      const challenge = await requestPasskeyRebindChallengeApi({
+        newPasskeyAddress: created.passkeyAddress,
+        newPasskeyPublicKey: created.passkeyPublicKey,
+        newPasskeyCredentialId: created.passkeyCredentialId,
+        newPasskeyRpId: currentRpId,
+      });
+
+      const newPasskeySignature = await signAccountPasskeyChallenge(
+        challenge.challengeMessage,
+        created.passkeyPublicKey
+      );
+
+      setPasskeyRebindStage(
+        `4/4 Deploying fresh Passkey Vault & moving ${status.suinsName || 'your @username'} (0 Gas)…`
+      );
+      const completed = await completePasskeyRebindApi({
+        rebindTicket: challenge.rebindTicket,
+        newPasskeySignature,
+        identityHashHex: publicCommitment.identityHashHex,
+        identityHashLeHex: publicCommitment.identityHashLeHex,
+        identityHashDec: publicCommitment.identityHashDec,
+        acknowledgeOldVaultBalance: status.oldVaultHasFunds ? acknowledgeOldVaultBalance : false,
+      });
+
+      await saveLocalZkSecret({
+        ...freshRecord,
+        identityId: completed.iwalletIdentityId || null,
+      });
+
+      setAuthSession(completed.session);
+      setOnChainIWallet((prev) =>
+        prev
+          ? {
+              ...prev,
+              address: completed.iwalletIdentityId,
+              onChainVerified: true,
+              owner: completed.passkeyAddress,
+              identityHashHex: completed.iwalletIdentityHashHex,
+              agentName: completed.iwalletAgentName || prev.agentName,
+            }
+          : prev
+      );
+      setServerStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              passkeyOwnerAddress: completed.passkeyAddress,
+              owner: completed.passkeyAddress,
+              iwalletIdentityId: completed.iwalletIdentityId,
+              iwalletIdentityHashHex: completed.iwalletIdentityHashHex,
+              iwalletSuinsName: completed.iwalletSuinsName || prev.iwalletSuinsName,
+              custodyMode: 'user-machine',
+              requiresClientZkProof: true,
+            }
+          : prev
+      );
+      setLocalZkSecretStatus((prev) => ({
+        ...prev,
+        checked: true,
+        hasLocalSecret: true,
+        activeSource: prev.machineSignerReachable ? 'both' : 'browser',
+        identityHashHex: completed.iwalletIdentityHashHex,
+      }));
+      setPendingZkIntents([]);
+      setAcknowledgeOldVaultBalance(false);
+      void refreshLocalZkVaultStatus({ identityHashHex: completed.iwalletIdentityHashHex });
+      void refreshProfileVaultData(chainNetworksRef.current.sui);
+      void stellarVault.refreshStellarVault();
+      void refreshPasskeyRebindStatus();
+
+      setPasskeyRebindSuccess(
+        `✓ Re-bound Passkey on "${currentRpId}" and moved ${completed.iwalletSuinsName || '@' + completed.agentCallName} to your new Vault (${shortAddr(completed.iwalletIdentityId)}) with 0 gas.`
+      );
+    } catch (err) {
+      setPasskeyRebindError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPasskeyRebindBusy(false);
+      setPasskeyRebindStage(null);
+    }
+  }
+
   async function handleResetZkKeyWithPasskey() {
     if (!authSession?.passkeyPublicKey) {
       setResetZkKeyStatusMsg(
@@ -8828,9 +9189,9 @@ export default function TransactStudio({
       relayerAddress: prev?.relayerAddress,
       ownerAddress: snapshot.owner ?? prev?.ownerAddress,
       suiscanAccountUrl:
-        prev?.suiscanAccountUrl || `https://suiscan.xyz/testnet/account/${snapshot.identityId}`,
+        prev?.suiscanAccountUrl || `${getSuiExplorerBaseUrlClient()}/account/${snapshot.identityId}`,
       suiscanVaultUrl:
-        prev?.suiscanVaultUrl || `https://suiscan.xyz/testnet/object/${snapshot.identityId}`,
+        prev?.suiscanVaultUrl || `${getSuiExplorerBaseUrlClient()}/object/${snapshot.identityId}`,
       userAgents: prev?.userAgents,
       allAgents: prev?.allAgents,
       sui: {
@@ -9023,7 +9384,7 @@ export default function TransactStudio({
           summary: noticeSummary,
           body: noticeSummary,
           createdAt: evt.timestamp || new Date().toISOString(),
-          primaryUrl: evt.txDigest ? `https://suiscan.xyz/testnet/tx/${evt.txDigest}` : null,
+          primaryUrl: evt.txDigest ? `${getSuiExplorerBaseUrlClient()}/tx/${evt.txDigest}` : null,
           deliveries: { wsClients: 1 },
           read: false,
         };
@@ -9716,6 +10077,27 @@ export default function TransactStudio({
           } else if (data.pendingStellarZkIntent) {
             setPendingStellarZkIntent(data.pendingStellarZkIntent);
             setStellarZkIntentError(null);
+            setPendingSolanaZkIntent(null);
+            setPendingSolanaPtbPolicy(null);
+            setPendingTrustedRecipient(null);
+            setPendingOwnerSend(null);
+            setPendingConfirmation(null);
+          } else if (data.pendingSolanaZkIntent) {
+            setPendingSolanaZkIntent(data.pendingSolanaZkIntent);
+            setSolanaZkIntentError(null);
+            setPendingNearIntentsSwap(null);
+            setPendingStellarZkIntent(null);
+            setPendingSolanaPtbPolicy(null);
+            setPendingTrustedRecipient(null);
+            setPendingOwnerSend(null);
+            setPendingConfirmation(null);
+          } else if (data.pendingNearIntentsSwap) {
+            setPendingNearIntentsSwap(data.pendingNearIntentsSwap);
+            setNearIntentsSwapError(null);
+            setNearIntentsSwapStage(null);
+            setNearIntentsLiveStatus(null);
+            setPendingSolanaZkIntent(null);
+            setPendingStellarZkIntent(null);
             setPendingSolanaPtbPolicy(null);
             setPendingTrustedRecipient(null);
             setPendingOwnerSend(null);
@@ -10636,6 +11018,27 @@ export default function TransactStudio({
       } else if (payload.pendingStellarZkIntent) {
         setPendingStellarZkIntent(payload.pendingStellarZkIntent);
         setStellarZkIntentError(null);
+        setPendingSolanaZkIntent(null);
+        setPendingSolanaPtbPolicy(null);
+        setPendingTrustedRecipient(null);
+        setPendingOwnerSend(null);
+        setPendingConfirmation(null);
+      } else if (payload.pendingSolanaZkIntent) {
+        setPendingSolanaZkIntent(payload.pendingSolanaZkIntent);
+        setSolanaZkIntentError(null);
+        setPendingNearIntentsSwap(null);
+        setPendingStellarZkIntent(null);
+        setPendingSolanaPtbPolicy(null);
+        setPendingTrustedRecipient(null);
+        setPendingOwnerSend(null);
+        setPendingConfirmation(null);
+      } else if (payload.pendingNearIntentsSwap) {
+        setPendingNearIntentsSwap(payload.pendingNearIntentsSwap);
+        setNearIntentsSwapError(null);
+        setNearIntentsSwapStage(null);
+        setNearIntentsLiveStatus(null);
+        setPendingSolanaZkIntent(null);
+        setPendingStellarZkIntent(null);
         setPendingSolanaPtbPolicy(null);
         setPendingTrustedRecipient(null);
         setPendingOwnerSend(null);
@@ -10695,7 +11098,9 @@ export default function TransactStudio({
           payload.pendingOwnerSend ||
           payload.pendingTrustedRecipient ||
           payload.pendingSolanaPtbPolicy ||
-          payload.pendingStellarZkIntent
+          payload.pendingStellarZkIntent ||
+          payload.pendingSolanaZkIntent ||
+          payload.pendingNearIntentsSwap
       );
 
       if (
@@ -12058,15 +12463,18 @@ export default function TransactStudio({
     setStellarZkIntentError(null);
     try {
       const intent = pendingStellarZkIntent;
+      const resolvedVaultVersion: 'v1' | 'v2' =
+        intent.vaultVersion || (intent.network === 'mainnet' ? 'v2' : 'v1');
       const proof = await proveStellarWithdrawOnDevice({
         ownerAddress: intent.ownerAddress,
         vaultContractId: intent.vaultContractId,
         tokenContractId: intent.tokenContractId,
         recipientAddress: intent.recipientAddress,
         amountBaseUnits: BigInt(intent.amountBaseUnits),
+        vaultVersion: resolvedVaultVersion,
       });
 
-      const res = await fetch(`${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`, {
+      const res = await backendFetch(`${getBackendBaseUrl()}/api/stellar/vault/execute-zk-withdraw`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -12077,6 +12485,7 @@ export default function TransactStudio({
           decimals: intent.decimals,
           symbol: intent.symbol,
           nonceHex: proof.nonceHex,
+          ...(proof.validUntil !== null ? { validUntil: proof.validUntil } : {}),
           proofAHex: proof.proofAHex,
           proofBHex: proof.proofBHex,
           proofCHex: proof.proofCHex,
@@ -12149,6 +12558,273 @@ export default function TransactStudio({
       setStellarZkIntentBusy(false);
     }
   }, [pendingStellarZkIntent, stellarVault]);
+
+  const handleExecutePendingSolanaZkIntent = useCallback(async () => {
+    if (!pendingSolanaZkIntent) return;
+    setSolanaZkIntentBusy(true);
+    setSolanaZkIntentError(null);
+    try {
+      const intent = pendingSolanaZkIntent;
+      let res: Response;
+      if (intent.isNative || !intent.mintAddress) {
+        const proof = await proveSolanaWithdrawOnDevice({
+          ownerAddress: intent.ownerAddress,
+          vaultPda: intent.vaultPda,
+          recipient: intent.recipientAddress,
+          amountLamports: BigInt(intent.amountBaseUnits),
+        });
+        res = await backendFetch(`${getBackendBaseUrl()}/api/solana/vault/execute-zk-withdraw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: intent.ownerAddress,
+            recipientAddress: intent.recipientAddress,
+            amountLamports: intent.amountBaseUnits,
+            nonceHex: proof.nonceHex,
+            proofAHex: proof.proofAHex,
+            proofBHex: proof.proofBHex,
+            proofCHex: proof.proofCHex,
+            cluster: intent.cluster,
+          }),
+        });
+      } else {
+        const proof = await proveSolanaSplWithdrawOnDevice({
+          ownerAddress: intent.ownerAddress,
+          vaultPda: intent.vaultPda,
+          mintAddress: intent.mintAddress,
+          recipientAddress: intent.recipientAddress,
+          amountBaseUnits: BigInt(intent.amountBaseUnits),
+          tokenProgramId: intent.tokenProgramId || undefined,
+        });
+        res = await backendFetch(`${getBackendBaseUrl()}/api/solana/vault/execute-zk-withdraw-spl`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerAddress: intent.ownerAddress,
+            mintAddress: intent.mintAddress,
+            recipientAddress: intent.recipientAddress,
+            amountBaseUnits: intent.amountBaseUnits,
+            decimals: intent.decimals,
+            nonceHex: proof.nonceHex,
+            proofAHex: proof.proofAHex,
+            proofBHex: proof.proofBHex,
+            proofCHex: proof.proofCHex,
+            tokenProgramId: intent.tokenProgramId || undefined,
+            cluster: intent.cluster,
+          }),
+        });
+      }
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.error) {
+        throw new Error(json?.message || json?.error || 'Solana BN254 Groth16 transfer rejected.');
+      }
+
+      const sig = String(json.signature || json.txHash || '');
+      const explorerUrl = String(json.explorerUrl || '');
+      const solanaReceipt: ExecutionReceipt = {
+        type: 'TRANSFER',
+        title: `Solana ${intent.symbol} ZK Transfer Confirmed`,
+        subtitle: `Solana Groth16 ZK Vault • 0 Gas Fee • Solana ${intent.cluster}`,
+        status: 'CONFIRMED',
+        timestamp: new Date().toISOString(),
+        summarySteps: [
+          `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via on-chain Groth16 verification`,
+          `Isolated Vault PDA: ${intent.vaultPda.slice(0, 8)}…${intent.vaultPda.slice(-6)}`,
+        ],
+        metrics: [
+          { label: 'Amount', value: `${intent.amountUi} ${intent.symbol}` },
+          { label: 'Recipient', value: intent.shortRecipient },
+          { label: 'Network', value: `Solana ${intent.cluster}` },
+          { label: 'Gas Paid', value: '0 SOL' },
+        ],
+        transactions: sig
+          ? [
+              {
+                label: `Solana ${intent.cluster} ZK Withdraw Tx`,
+                digest: sig,
+                suiscanUrl: explorerUrl,
+              },
+            ]
+          : [],
+        objects: intent.explorerVaultUrl
+          ? [
+              {
+                label: 'Solana ZK Vault PDA',
+                id: intent.vaultPda,
+                suiscanUrl: intent.explorerVaultUrl,
+              },
+            ]
+          : [],
+      };
+
+      setPendingSolanaZkIntent(null);
+      void solanaVault.refreshSolVault();
+      const linkText = explorerUrl ? ` [Solana Explorer](${explorerUrl})` : '';
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: `Sent ${intent.amountUi} ${intent.symbol} to ${intent.shortRecipient} via Solana BN254 Groth16 proof (0 gas fee).${linkText}`,
+            receipts: [solanaReceipt],
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
+    } catch (err) {
+      setSolanaZkIntentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSolanaZkIntentBusy(false);
+    }
+  }, [pendingSolanaZkIntent, solanaVault]);
+
+  const handleExecutePendingNearIntentsSwap = useCallback(async () => {
+    if (!pendingNearIntentsSwap || !pendingNearIntentsSwap.fundingPlan) return;
+    setNearIntentsSwapBusy(true);
+    setNearIntentsSwapError(null);
+    setNearIntentsSwapStage('Starting NEAR Intents cross-chain swap…');
+    try {
+      const swap = pendingNearIntentsSwap;
+      const res = await executeNearIntentsFundingPlan({
+        fundingPlan: swap.fundingPlan!,
+        passkeyPublicKey: authSession?.passkeyPublicKey || null,
+        stellarDeviceOwner: stellarVault.deviceOwner || null,
+        onStage: (s) => setNearIntentsSwapStage(s),
+      });
+      if (res.swapStatus) {
+        setNearIntentsLiveStatus(res.swapStatus);
+      }
+
+      if (res.awaitingExternalDeposit) {
+        setNearIntentsSwapStage(
+          `Awaiting ${swap.amountInFormatted} ${swap.originSymbol} deposit on ${swap.originChain.toUpperCase()}…`
+        );
+        return;
+      }
+
+      // Poll up to ~90s for cross-chain solver settlement so the chat receives a live confirmed receipt!
+      let finalStatus: NearIntentsStatusClient | null = res.swapStatus || null;
+      if (swap.depositAddress && !finalStatus?.isTerminal) {
+        setNearIntentsSwapStage(
+          `Deposit confirmed — NEAR Intents solvers routing to ${swap.destinationChain.toUpperCase()} (~${swap.timeEstimateSec ?? 35}s)…`
+        );
+        for (let i = 0; i < 22; i++) {
+          await new Promise((r) => setTimeout(r, 4_000));
+          const st = await fetchNearIntentsStatus(swap.depositAddress, swap.depositMemo).catch(
+            () => null
+          );
+          if (st) {
+            finalStatus = st;
+            setNearIntentsLiveStatus(st);
+            if (st.isTerminal) break;
+          }
+        }
+      }
+
+      const settled = Boolean(finalStatus?.isSuccess);
+      const destTxHash = finalStatus?.destinationTxHashes?.[0] || '';
+      const destTxUrl = finalStatus?.destinationExplorerUrls?.[0] || '';
+      const receipt: ExecutionReceipt = {
+        type: 'SWAP',
+        title: settled
+          ? `Cross-Chain Swap Settled (${swap.originSymbol} → ${swap.destinationSymbol})`
+          : `Cross-Chain Swap Submitted (${swap.originSymbol} → ${swap.destinationSymbol})`,
+        subtitle: `NEAR Intents 1Click · ${swap.originChain.toUpperCase()} → ${swap.destinationChain.toUpperCase()} · 0 Gas`,
+        status:
+          finalStatus?.status === 'FAILED' || finalStatus?.status === 'REFUNDED'
+            ? 'FAILED'
+            : 'CONFIRMED',
+        timestamp: new Date().toISOString(),
+        summarySteps: [
+          `Funded ${swap.amountInFormatted} ${swap.originSymbol} on ${swap.originChain.toUpperCase()}`,
+          settled
+            ? `Delivered ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} to ${swap.recipientDisplay}`
+            : `Solver status: ${finalStatus?.status || 'PROCESSING'} (track live on NEAR Intents Explorer)`,
+        ],
+        metrics: [
+          { label: 'Sent', value: `${swap.amountInFormatted} ${swap.originSymbol}` },
+          {
+            label: 'Received',
+            value: `${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol}`,
+          },
+          { label: 'Route', value: 'NEAR Intents 1Click' },
+          { label: 'Status', value: finalStatus?.status || 'PROCESSING' },
+        ],
+        transactions: [
+          ...(res.originTxHash
+            ? [
+                {
+                  label: `${swap.originChain.toUpperCase()} Deposit Tx`,
+                  digest: res.originTxHash,
+                  suiscanUrl: res.originExplorerUrl || '',
+                },
+              ]
+            : []),
+          ...(destTxHash
+            ? [
+                {
+                  label: `${swap.destinationChain.toUpperCase()} Settlement Tx`,
+                  digest: destTxHash,
+                  suiscanUrl: destTxUrl,
+                },
+              ]
+            : []),
+        ],
+        objects: swap.explorerIntentsUrl
+          ? [
+              {
+                label: 'NEAR Intents Order',
+                id: swap.depositAddress || swap.swapId || '1Click',
+                suiscanUrl: swap.explorerIntentsUrl,
+              },
+            ]
+          : [],
+      };
+
+      setPendingNearIntentsSwap(null);
+      setNearIntentsSwapStage(null);
+      void refreshProfileVaultData(chainNetworksRef.current.sui);
+      void stellarVault.refreshStellarVault();
+      void solanaVault.refreshSolVault();
+
+      const trackLink = destTxUrl
+        ? ` [Destination Tx](${destTxUrl})`
+        : swap.explorerIntentsUrl
+          ? ` [Track on NEAR Intents](${swap.explorerIntentsUrl})`
+          : '';
+      updateMessagesForConversation(activeConversationIdRef.current, (prev) => {
+        const msgMs = nextMonotonicChatTimestampMs(prev[prev.length - 1]?.createdAtMs);
+        return [
+          ...prev,
+          {
+            id: createChatMsgId(),
+            createdAtMs: msgMs,
+            role: 'agent',
+            text: settled
+              ? `Cross-chain swap settled via NEAR Intents: ${swap.amountInFormatted} ${swap.originSymbol} (${swap.originChain.toUpperCase()}) → ${finalStatus?.amountOutFormatted || swap.amountOutFormatted} ${swap.destinationSymbol} (${swap.destinationChain.toUpperCase()}) delivered to ${swap.recipientDisplay}.${trackLink}`
+              : `Cross-chain deposit broadcast via NEAR Intents (${swap.amountInFormatted} ${swap.originSymbol} → ~${swap.amountOutFormatted} ${swap.destinationSymbol}). Status: ${finalStatus?.status || 'PROCESSING'}.${trackLink}`,
+            receipts: [receipt],
+            timestamp: formatTurnClockTime(new Date(msgMs)),
+          },
+        ];
+      });
+    } catch (err) {
+      setNearIntentsSwapError(err instanceof Error ? err.message : String(err));
+      setNearIntentsSwapStage(null);
+    } finally {
+      setNearIntentsSwapBusy(false);
+    }
+  }, [
+    pendingNearIntentsSwap,
+    authSession?.passkeyPublicKey,
+    stellarVault,
+    solanaVault,
+    refreshProfileVaultData,
+  ]);
 
   const handlePrepareTrustFromOwnerSend = useCallback(async () => {
     const target = pendingOwnerSend?.recipientAddress;
@@ -12867,6 +13543,256 @@ export default function TransactStudio({
           </div>
         )}
 
+        {/* Inline On-Device BN254 Groth16 Approval Card for Solana ZK Transfers */}
+        {pendingSolanaZkIntent && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              marginTop: 6,
+              padding: '11px 14px',
+              borderRadius: 15,
+              background: 'rgba(18, 12, 34, 0.92)',
+              border: '1px solid rgba(168, 85, 247, 0.45)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                fontSize: 12,
+                color: '#f3e8ff',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                <SolanaLogo width={14} variant="gradient" />
+                <span>
+                  Send {pendingSolanaZkIntent.amountUi} {pendingSolanaZkIntent.symbol} on Solana (BN254 Groth16)
+                </span>
+              </span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(168, 85, 247, 0.2)',
+                  color: '#e9d5ff',
+                }}
+              >
+                0 Gas · {pendingSolanaZkIntent.cluster}
+              </span>
+            </div>
+
+            <div style={{ fontSize: 11, color: 'rgba(243, 232, 255, 0.76)', fontFamily: 'monospace' }}>
+              To: {pendingSolanaZkIntent.shortRecipient} · Vault:{' '}
+              {pendingSolanaZkIntent.vaultPda.slice(0, 8)}…
+              {pendingSolanaZkIntent.vaultPda.slice(-6)}
+            </div>
+
+            {solanaZkIntentError && (
+              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
+                {solanaZkIntentError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <button
+                type="button"
+                disabled={solanaZkIntentBusy}
+                onClick={() => void handleExecutePendingSolanaZkIntent()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '7px 15px',
+                  borderRadius: 999,
+                  background: '#7c3aed',
+                  border: '1px solid #a855f7',
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: solanaZkIntentBusy ? 'wait' : 'pointer',
+                }}
+              >
+                {solanaZkIntentBusy ? 'Proving & Sending…' : '✓ Prove & Send (0 Gas)'}
+              </button>
+              <button
+                type="button"
+                disabled={solanaZkIntentBusy}
+                onClick={() => {
+                  setPendingSolanaZkIntent(null);
+                  setSolanaZkIntentError(null);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 13px',
+                  borderRadius: 999,
+                  background: 'rgba(18, 12, 34, 0.78)',
+                  border: '1px solid rgba(255, 247, 237, 0.16)',
+                  color: 'rgba(255, 247, 237, 0.72)',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>✕ Cancel</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Non-Custodial Cross-Chain Swap Card (NEAR Intents 1Click) */}
+        {pendingNearIntentsSwap && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              marginTop: 6,
+              padding: '12px 14px',
+              borderRadius: 15,
+              background: 'rgba(12, 24, 20, 0.94)',
+              border: '1px solid rgba(16, 185, 129, 0.45)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                fontSize: 12.5,
+                color: '#ecfdf5',
+              }}
+            >
+              <span style={{ fontWeight: 700 }}>
+                ⇄ Swap {pendingNearIntentsSwap.amountInFormatted}{' '}
+                {pendingNearIntentsSwap.originSymbol} (
+                {pendingNearIntentsSwap.originChain.toUpperCase()}) → ~
+                {pendingNearIntentsSwap.amountOutFormatted}{' '}
+                {pendingNearIntentsSwap.destinationSymbol} (
+                {pendingNearIntentsSwap.destinationChain.toUpperCase()})
+              </span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(16, 185, 129, 0.2)',
+                  color: '#a7f3d0',
+                }}
+              >
+                NEAR Intents · ~{pendingNearIntentsSwap.timeEstimateSec ?? 35}s
+              </span>
+            </div>
+
+            <div style={{ fontSize: 11.5, color: 'rgba(236, 253, 245, 0.8)' }}>
+              To: <strong>{pendingNearIntentsSwap.recipientDisplay}</strong>
+              {pendingNearIntentsSwap.minAmountOutFormatted
+                ? ` · Min received: ${pendingNearIntentsSwap.minAmountOutFormatted} ${pendingNearIntentsSwap.destinationSymbol}`
+                : ''}
+            </div>
+
+            {pendingNearIntentsSwap.fundingPlan?.rail === 'external_deposit' &&
+              pendingNearIntentsSwap.depositAddress && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: '#d1fae5',
+                    background: 'rgba(0,0,0,0.35)',
+                    padding: '7px 9px',
+                    borderRadius: 9,
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  Deposit {pendingNearIntentsSwap.amountInFormatted}{' '}
+                  {pendingNearIntentsSwap.originSymbol} to: {pendingNearIntentsSwap.depositAddress}
+                  {pendingNearIntentsSwap.depositMemo
+                    ? ` (Memo: ${pendingNearIntentsSwap.depositMemo})`
+                    : ''}
+                </div>
+              )}
+
+            {nearIntentsSwapStage && (
+              <div style={{ fontSize: 11.5, color: '#6ee7b7' }}>{nearIntentsSwapStage}</div>
+            )}
+            {nearIntentsLiveStatus && (
+              <div style={{ fontSize: 11, fontFamily: 'monospace', color: '#a7f3d0' }}>
+                Live status: {nearIntentsLiveStatus.status}
+              </div>
+            )}
+            {nearIntentsSwapError && (
+              <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.4 }}>
+                {nearIntentsSwapError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              {pendingNearIntentsSwap.fundingPlan?.rail !== 'external_deposit' && (
+                <button
+                  type="button"
+                  disabled={nearIntentsSwapBusy}
+                  onClick={() => void handleExecutePendingNearIntentsSwap()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '7px 15px',
+                    borderRadius: 999,
+                    background: '#059669',
+                    border: '1px solid #34d399',
+                    color: '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 650,
+                    cursor: nearIntentsSwapBusy ? 'wait' : 'pointer',
+                  }}
+                >
+                  {nearIntentsSwapBusy
+                    ? 'Swapping…'
+                    : pendingNearIntentsSwap.fundingPlan?.rail === 'sui_vault'
+                      ? '✓ Authorize with Passkey & Swap (0 Gas)'
+                      : '✓ Sign & Swap via Stellar (0 Gas)'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={nearIntentsSwapBusy}
+                onClick={() => {
+                  setPendingNearIntentsSwap(null);
+                  setNearIntentsSwapError(null);
+                  setNearIntentsSwapStage(null);
+                  setNearIntentsLiveStatus(null);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 13px',
+                  borderRadius: 999,
+                  background: 'rgba(12, 24, 20, 0.78)',
+                  border: '1px solid rgba(255, 247, 237, 0.16)',
+                  color: 'rgba(255, 247, 237, 0.75)',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>✕ Dismiss</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Pending On-Device ZK Proof Authorization Card */}
         {renderPendingZkIntentsBanner()}
       </div>
@@ -12891,6 +13817,16 @@ export default function TransactStudio({
     stellarZkIntentBusy,
     stellarZkIntentError,
     handleExecutePendingStellarZkIntent,
+    pendingSolanaZkIntent,
+    solanaZkIntentBusy,
+    solanaZkIntentError,
+    handleExecutePendingSolanaZkIntent,
+    pendingNearIntentsSwap,
+    nearIntentsSwapBusy,
+    nearIntentsSwapStage,
+    nearIntentsSwapError,
+    nearIntentsLiveStatus,
+    handleExecutePendingNearIntentsSwap,
     aiState,
     pendingZkIntents,
     liveProgressRun,
@@ -13221,10 +14157,41 @@ export default function TransactStudio({
 
   const portfolioSummary = React.useMemo(() => {
     const suiNetLabel = formatSuiNetworkLabel(chainNetworks.sui);
+    const stellarNet = chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet';
+    const stellarNetLabel = formatStellarNetworkLabel(stellarNet);
     const solClusterLabel = formatSolanaClusterLabel(chainNetworks.solana);
+
+    // When iWallet is on Mainnet, only chains live on Mainnet count toward TOTAL BALANCE & All Assets;
+    // any chain not yet live on Mainnet (e.g. Solana while still on Devnet) is kept under Coming Soon
+    // and excluded from Mainnet totals until the user explicitly switches to testing mode or views it.
+    const isMainnetMode = chainNetworks.sui === 'mainnet';
+    const stellarMainnetLive = chainDeployments?.stellar
+      ? Boolean(chainDeployments.stellar.mainnet?.configured)
+      : stellarVault.programConfigured !== false;
+    const solanaMainnetLive = Boolean(chainDeployments?.solana?.['mainnet-beta']?.configured);
+
+    const stellarComingSoon =
+      (isMainnetMode && !stellarMainnetLive) ||
+      (stellarNet === 'mainnet' && !stellarMainnetLive);
+    const solanaComingSoon =
+      (isMainnetMode && !solanaMainnetLive) ||
+      (chainNetworks.solana === 'mainnet-beta' && !solanaMainnetLive);
+
+    // If user is in Mainnet mode and Stellar is live on Mainnet, include Stellar when on Mainnet;
+    // if user explicitly switched Stellar to Testnet while Sui is Mainnet, keep Testnet out of Mainnet total.
+    const includeStellarInMainTotal =
+      !stellarComingSoon && (!isMainnetMode || stellarNet === 'mainnet');
+    const includeSolanaInMainTotal =
+      !solanaComingSoon && (!isMainnetMode || chainNetworks.solana === 'mainnet-beta');
+
     const assets: PortfolioAssetRowClient[] = [];
+    const stellarTestingAssets: PortfolioAssetRowClient[] = [];
+    const solanaTestingAssets: PortfolioAssetRowClient[] = [];
     let suiTotalUsd = 0;
+    let stellarTotalUsd = 0;
+    let stellarTestingTotalUsd = 0;
     let solanaTotalUsd = 0;
+    let solanaTestingTotalUsd = 0;
 
     for (const h of allProfileBalances) {
       const sym = String(h.symbol || '').toUpperCase();
@@ -13245,6 +14212,36 @@ export default function TransactStudio({
       });
     }
 
+    for (const tok of stellarVault.tokens) {
+      const sym = String(tok.symbol || '').toUpperCase();
+      const balNum = Number(tok.amount || 0);
+      const price = liveTokenUsdPrices[sym] ?? null;
+      const usdValue =
+        typeof tok.valueUsd === 'number' && Number.isFinite(tok.valueUsd)
+          ? Number(tok.valueUsd.toFixed(2))
+          : price !== null
+            ? Number((balNum * price).toFixed(2))
+            : null;
+      const row: PortfolioAssetRowClient = {
+        id: `stellar:${tok.contractId}`,
+        chain: 'stellar',
+        networkLabel: `Stellar ${stellarNetLabel}`,
+        symbol: sym || 'XLM',
+        name: tok.name || sym || 'Stellar Asset',
+        balanceNum: balNum,
+        formattedBalance: tok.formattedBalance,
+        usdPrice: price,
+        usdValue,
+      };
+      if (includeStellarInMainTotal) {
+        if (usdValue !== null && usdValue > 0) stellarTotalUsd += usdValue;
+        assets.push(row);
+      } else {
+        if (usdValue !== null && usdValue > 0) stellarTestingTotalUsd += usdValue;
+        stellarTestingAssets.push(row);
+      }
+    }
+
     for (const tok of solanaVault.tokens) {
       const sym = String(tok.symbol || '').toUpperCase();
       const balNum = Number(tok.amount || 0);
@@ -13255,8 +14252,7 @@ export default function TransactStudio({
           : price !== null
             ? Number((balNum * price).toFixed(2))
             : null;
-      if (usdValue !== null && usdValue > 0) solanaTotalUsd += usdValue;
-      assets.push({
+      const row: PortfolioAssetRowClient = {
         id: `solana:${tok.mint}`,
         chain: 'solana',
         networkLabel: `Solana ${solClusterLabel}`,
@@ -13266,22 +14262,42 @@ export default function TransactStudio({
         formattedBalance: tok.formattedBalance,
         usdPrice: price,
         usdValue,
-      });
+      };
+      if (includeSolanaInMainTotal) {
+        if (usdValue !== null && usdValue > 0) solanaTotalUsd += usdValue;
+        assets.push(row);
+      } else {
+        if (usdValue !== null && usdValue > 0) solanaTestingTotalUsd += usdValue;
+        solanaTestingAssets.push(row);
+      }
     }
 
-    const totalUsd = Number((suiTotalUsd + solanaTotalUsd).toFixed(2));
+    const totalUsd = Number((suiTotalUsd + stellarTotalUsd + solanaTotalUsd).toFixed(2));
     return {
       assets,
+      stellarTestingAssets,
+      solanaTestingAssets,
       suiTotalUsd: Number(suiTotalUsd.toFixed(2)),
+      stellarTotalUsd: Number(
+        (includeStellarInMainTotal ? stellarTotalUsd : stellarTestingTotalUsd).toFixed(2)
+      ),
+      stellarTestingTotalUsd: Number(stellarTestingTotalUsd.toFixed(2)),
       solanaTotalUsd: Number(solanaTotalUsd.toFixed(2)),
+      solanaTestingTotalUsd: Number(solanaTestingTotalUsd.toFixed(2)),
+      stellarComingSoon,
+      solanaComingSoon,
       totalUsd,
       totalBalanceLabel: formatUsdBalance(totalUsd),
     };
   }, [
     allProfileBalances,
+    chainDeployments,
     chainNetworks.sui,
+    chainNetworks.stellar,
     chainNetworks.solana,
     liveTokenUsdPrices,
+    stellarVault.programConfigured,
+    stellarVault.tokens,
     solanaVault.tokens,
   ]);
 
@@ -13919,6 +14935,8 @@ export default function TransactStudio({
       !pendingTrustedRecipient &&
       !pendingSolanaPtbPolicy &&
       !pendingStellarZkIntent &&
+      !pendingSolanaZkIntent &&
+      !pendingNearIntentsSwap &&
       pendingZkIntents.length === 0
   );
 
@@ -16061,7 +17079,7 @@ export default function TransactStudio({
                               <span style={{ color: studioTheme.textMuted }}>Vault address (Suiscan)</span>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                 <a
-                                  href={`https://suiscan.xyz/testnet/account/${verifiedIdentityId || authSession.iwalletIdentityId}`}
+                                  href={`${getSuiExplorerBaseUrlClient()}/account/${verifiedIdentityId || authSession.iwalletIdentityId}`}
                                   target="_blank"
                                   rel="noreferrer"
                                   style={{
@@ -16100,7 +17118,7 @@ export default function TransactStudio({
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                               <span style={{ color: studioTheme.textMuted }}>IIdentityV2 object</span>
                               <a
-                                href={`https://suiscan.xyz/testnet/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
+                                href={`${getSuiExplorerBaseUrlClient()}/object/${verifiedIdentityId || authSession.iwalletIdentityId}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 style={{
@@ -16117,7 +17135,7 @@ export default function TransactStudio({
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                                 <span style={{ color: studioTheme.textMuted }}>Setup receipt</span>
                                 <a
-                                  href={`https://suiscan.xyz/testnet/tx/${authSession.gasStationTxDigest}`}
+                                  href={`${getSuiExplorerBaseUrlClient()}/tx/${authSession.gasStationTxDigest}`}
                                   target="_blank"
                                   rel="noreferrer"
                                   style={{
@@ -17200,7 +18218,7 @@ export default function TransactStudio({
                                     type="text"
                                     value={solZkRecipient}
                                     onChange={(e) => setSolZkRecipient(e.target.value)}
-                                    placeholder="Recipient Solana base58 address"
+                                    placeholder="@username, david.iwallet.sui, or Solana address"
                                     disabled={solanaVault.sendingZk}
                                     style={{
                                       flex: '1 1 210px',
@@ -17809,7 +18827,7 @@ export default function TransactStudio({
                                     type="text"
                                     value={stellarZkRecipient}
                                     onChange={(e) => setStellarZkRecipient(e.target.value)}
-                                    placeholder="Recipient Stellar address (G... or C...)"
+                                    placeholder="@username, david.iwallet.sui, or G.../C..."
                                     disabled={stellarVault.sendingZk}
                                     style={{
                                       flex: '1 1 210px',
@@ -19678,8 +20696,493 @@ export default function TransactStudio({
                     </div>
                   );
 
+                  const currentWebAuthnHost = resolveWebAuthnRpId();
+                  const storedPasskeyHost = passkeyRebindStatus?.storedPasskeyRpId || null;
+                  const domainMismatchDetected = Boolean(
+                    storedPasskeyHost && storedPasskeyHost !== currentWebAuthnHost
+                  );
+                  const domainBoundMatches = Boolean(
+                    storedPasskeyHost && storedPasskeyHost === currentWebAuthnHost
+                  );
+
                   return (
                     <>
+                      {/* Domain Passkey Recovery Card */}
+                      <div
+                        style={{
+                          background: domainMismatchDetected
+                            ? 'rgba(245, 158, 11, 0.1)'
+                            : 'rgba(14, 14, 14, 0.88)',
+                          border: domainMismatchDetected
+                            ? '1px solid rgba(251, 191, 36, 0.45)'
+                            : '1px solid rgba(255, 255, 255, 0.14)',
+                          borderRadius: 20,
+                          padding: isMobile ? 18 : 24,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 12,
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                            Passkey &amp; Domain Recovery
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: '3px 10px',
+                              borderRadius: 999,
+                              background: domainMismatchDetected
+                                ? 'rgba(245, 158, 11, 0.22)'
+                                : domainBoundMatches
+                                  ? 'rgba(16, 185, 129, 0.2)'
+                                  : 'rgba(59, 130, 246, 0.2)',
+                              color: domainMismatchDetected
+                                ? '#fcd34d'
+                                : domainBoundMatches
+                                  ? '#6ee7b7'
+                                  : '#93c5fd',
+                            }}
+                          >
+                            {domainMismatchDetected
+                              ? `Domain Changed (${storedPasskeyHost} → ${currentWebAuthnHost})`
+                              : domainBoundMatches
+                                ? `Bound to ${currentWebAuthnHost} ✓`
+                                : `Current Domain: ${currentWebAuthnHost}`}
+                          </span>
+                        </div>
+
+                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.76)', lineHeight: 1.55 }}>
+                          WebAuthn Passkeys are locked by browsers to the domain where they were created. If you switched domains (e.g. from an older URL to <code>{currentWebAuthnHost}</code>) and your Passkey prompts fail, use your signed-in Google account (<strong>{authSession.gmail}</strong>) to create a fresh Passkey on <code>{currentWebAuthnHost}</code> and re-point <strong>{passkeyRebindStatus?.suinsName || authSession.iwalletSuinsName || 'your @username'}</strong> to a new Vault with <strong>0 gas</strong>.
+                        </div>
+
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: 'rgba(255, 247, 237, 0.72)',
+                          }}
+                        >
+                          <span
+                            style={{
+                              background: 'rgba(0, 0, 0, 0.28)',
+                              border: '1px solid rgba(255, 255, 255, 0.1)',
+                              borderRadius: 999,
+                              padding: '4px 10px',
+                            }}
+                          >
+                            Domain: <strong style={{ color: '#fed7aa' }}>{currentWebAuthnHost}</strong>
+                          </span>
+                          {storedPasskeyHost && (
+                            <span
+                              style={{
+                                background: 'rgba(0, 0, 0, 0.28)',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                borderRadius: 999,
+                                padding: '4px 10px',
+                              }}
+                            >
+                              Passkey Origin: <strong style={{ color: domainMismatchDetected ? '#fcd34d' : '#a7f3d0' }}>{storedPasskeyHost}</strong>
+                            </span>
+                          )}
+                          {(passkeyRebindStatus?.oldVaultId || authSession.iwalletIdentityId) && (
+                            <span
+                              style={{
+                                background: 'rgba(0, 0, 0, 0.28)',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                borderRadius: 999,
+                                padding: '4px 10px',
+                              }}
+                            >
+                              Active Vault:{' '}
+                              <strong style={{ color: '#a7f3d0' }}>
+                                {shortAddr(passkeyRebindStatus?.oldVaultId || authSession.iwalletIdentityId || '')}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+
+                        {passkeyRebindStatus?.oldVaultHasFunds && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 8,
+                              background: 'rgba(245, 158, 11, 0.12)',
+                              border: '1px solid rgba(251, 191, 36, 0.42)',
+                              borderRadius: 12,
+                              padding: '10px 12px',
+                              fontSize: 11.5,
+                              color: '#fde68a',
+                              lineHeight: 1.5,
+                            }}
+                          >
+                            <div>
+                              <strong>Heads up — Balance Detected on Current Vault:</strong>{' '}
+                              {passkeyRebindStatus.oldVaultHoldings
+                                .map((h) =>
+                                  h.formattedBalance.toUpperCase().endsWith(` ${h.symbol.toUpperCase()}`)
+                                    ? h.formattedBalance
+                                    : `${h.formattedBalance} ${h.symbol}`
+                                )
+                                .join(', ')}
+                              . You can recover 100% of this balance right now via <strong>0-Gas ZK Sweep (no Passkey required)</strong> before re-binding, or tick the checkbox below to unlock re-binding first (your previous Vault stays untouched on-chain).
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                              <input
+                                type="text"
+                                value={zkSweepDestination}
+                                onChange={(e) => setZkSweepDestination(e.target.value)}
+                                placeholder="Destination Sui address (0x...) or @username (e.g. @goldman)"
+                                disabled={zkSweepBusy || passkeyRebindBusy}
+                                style={{
+                                  flex: '1 1 230px',
+                                  background: 'rgba(0, 0, 0, 0.35)',
+                                  border: '1px solid rgba(251, 191, 36, 0.45)',
+                                  borderRadius: 9,
+                                  padding: '7px 10px',
+                                  color: '#fff7ed',
+                                  fontSize: 11.5,
+                                  outline: 'none',
+                                }}
+                              />
+                              <button
+                                type="button"
+                                disabled={zkSweepBusy || passkeyRebindBusy || !zkSweepDestination.trim()}
+                                onClick={() => void handleZkSweepOldVaultBalance()}
+                                style={{
+                                  background:
+                                    zkSweepBusy || !zkSweepDestination.trim()
+                                      ? 'rgba(255, 255, 255, 0.08)'
+                                      : 'rgba(16, 185, 129, 0.25)',
+                                  border: '1px solid rgba(52, 211, 153, 0.55)',
+                                  color: '#6ee7b7',
+                                  borderRadius: 9,
+                                  padding: '7px 12px',
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  cursor:
+                                    zkSweepBusy || !zkSweepDestination.trim()
+                                      ? 'not-allowed'
+                                      : 'pointer',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {zkSweepBusy
+                                  ? 'Sweeping Balance…'
+                                  : '⚡ Recover Balance via ZK (0 Gas)'}
+                              </button>
+                            </div>
+                            {zkSweepStage && (
+                              <div style={{ fontSize: 11, color: '#a7f3d0' }}>{zkSweepStage}</div>
+                            )}
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                gap: 8,
+                                cursor: 'pointer',
+                                color: '#fff7ed',
+                                fontSize: 11.5,
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={acknowledgeOldVaultBalance}
+                                onChange={(e) => setAcknowledgeOldVaultBalance(e.target.checked)}
+                                style={{ marginTop: 2 }}
+                              />
+                              <span>
+                                I understand my previous vault holds the balance above and stays untouched on-chain; move my @username to a fresh Passkey vault on <code>{currentWebAuthnHost}</code>.
+                              </span>
+                            </label>
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            disabled={
+                              passkeyRebindBusy ||
+                              (Boolean(passkeyRebindStatus?.oldVaultHasFunds) && !acknowledgeOldVaultBalance)
+                            }
+                            onClick={() => void handleRebindPasskeyForCurrentDomain()}
+                            style={{
+                              background:
+                                passkeyRebindBusy ||
+                                (Boolean(passkeyRebindStatus?.oldVaultHasFunds) && !acknowledgeOldVaultBalance)
+                                  ? 'rgba(255, 255, 255, 0.08)'
+                                  : 'linear-gradient(135deg, #fb3401 0%, #c82500 100%)',
+                              border: '1px solid rgba(251, 52, 1, 0.55)',
+                              color: '#fff7ed',
+                              borderRadius: 11,
+                              padding: '9px 14px',
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor:
+                                passkeyRebindBusy ||
+                                (Boolean(passkeyRebindStatus?.oldVaultHasFunds) && !acknowledgeOldVaultBalance)
+                                  ? 'not-allowed'
+                                  : 'pointer',
+                              opacity:
+                                Boolean(passkeyRebindStatus?.oldVaultHasFunds) && !acknowledgeOldVaultBalance
+                                  ? 0.55
+                                  : 1,
+                            }}
+                          >
+                            {passkeyRebindBusy
+                              ? 'Re-binding Passkey…'
+                              : `🔑 Re-bind Passkey for ${currentWebAuthnHost} (0 Gas)`}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={passkeyRebindLoadingStatus || passkeyRebindBusy}
+                            onClick={() => void refreshPasskeyRebindStatus()}
+                            style={{
+                              background: 'rgba(255, 255, 255, 0.06)',
+                              border: '1px solid rgba(255, 255, 255, 0.16)',
+                              color: '#e2e8f0',
+                              borderRadius: 9,
+                              padding: '7px 11px',
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              cursor: passkeyRebindLoadingStatus ? 'wait' : 'pointer',
+                            }}
+                          >
+                            {passkeyRebindLoadingStatus ? 'Checking…' : '↻ Check Status'}
+                          </button>
+                        </div>
+
+                        {passkeyRebindStage && (
+                          <div style={{ fontSize: 11.5, color: '#fed7aa' }}>{passkeyRebindStage}</div>
+                        )}
+                        {passkeyRebindError && (
+                          <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+                            {passkeyRebindError}
+                          </div>
+                        )}
+                        {passkeyRebindSuccess && (
+                          <div style={{ fontSize: 11.5, color: '#6ee7b7', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+                            {passkeyRebindSuccess}
+                            {zkSweepTxUrl && (
+                              <>
+                                {' '}
+                                <a
+                                  href={zkSweepTxUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#ff8d69', textDecoration: 'underline', fontWeight: 600 }}
+                                >
+                                  View on Suiscan ↗
+                                </a>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Stellar Soroban On-Chain Passkey Guardrail (CAP-0051 secp256r1) Card */}
+                      <div
+                        style={{
+                          background: stellarVault.onChainPasskeyEnabled
+                            ? 'rgba(16, 185, 129, 0.08)'
+                            : 'rgba(14, 14, 14, 0.88)',
+                          border: stellarVault.onChainPasskeyEnabled
+                            ? '1px solid rgba(52, 211, 153, 0.36)'
+                            : '1px solid rgba(255, 255, 255, 0.14)',
+                          borderRadius: 20,
+                          padding: isMobile ? 18 : 24,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 12,
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ color: '#fff7ed', fontWeight: 700, fontSize: 15 }}>
+                            Stellar On-Chain Passkey Guardrail (CAP-0051)
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: '3px 10px',
+                              borderRadius: 999,
+                              background: stellarVault.onChainPasskeyEnabled
+                                ? 'rgba(16, 185, 129, 0.2)'
+                                : 'rgba(59, 130, 246, 0.2)',
+                              color: stellarVault.onChainPasskeyEnabled ? '#6ee7b7' : '#93c5fd',
+                            }}
+                          >
+                            {stellarVault.onChainPasskeyEnabled
+                              ? 'On-Chain secp256r1 Active ✓'
+                              : 'Ready to Activate'}
+                          </span>
+                        </div>
+
+                        <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.76)', lineHeight: 1.55 }}>
+                          Enforce Stellar Vault spending limits (<code>update_vault_policy</code>,{' '}
+                          <code>set_token_policy</code>, pause, and <code>owner_withdraw</code>) directly inside Soroban using your hardware WebAuthn P-256 Passkey (<code>secp256r1_verify</code>). Includes a scoped backup Recovery key so changing domains adds a new Passkey to the <strong>same Stellar Vault</strong> with <strong>zero balance loss</strong>.
+                        </div>
+
+                        {stellarVault.passkeyAccountId && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              gap: 8,
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                              color: 'rgba(255, 247, 237, 0.72)',
+                            }}
+                          >
+                            <span
+                              style={{
+                                background: 'rgba(0, 0, 0, 0.28)',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                borderRadius: 999,
+                                padding: '4px 10px',
+                              }}
+                            >
+                              Passkey Account:{' '}
+                              <strong style={{ color: '#a7f3d0' }}>
+                                {shortAddr(stellarVault.passkeyAccountId)}
+                              </strong>
+                            </span>
+                            {stellarVault.vaultContractId && (
+                              <span
+                                style={{
+                                  background: 'rgba(0, 0, 0, 0.28)',
+                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  borderRadius: 999,
+                                  padding: '4px 10px',
+                                }}
+                              >
+                                Stellar Vault:{' '}
+                                <strong style={{ color: '#fed7aa' }}>
+                                  {shortAddr(stellarVault.vaultContractId)}
+                                </strong>
+                              </span>
+                            )}
+                            {stellarVault.passkeyRpId && (
+                              <span
+                                style={{
+                                  background: 'rgba(0, 0, 0, 0.28)',
+                                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                                  borderRadius: 999,
+                                  padding: '4px 10px',
+                                }}
+                              >
+                                Bound Domain:{' '}
+                                <strong style={{ color: '#a7f3d0' }}>{stellarVault.passkeyRpId}</strong>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                          {!stellarVault.onChainPasskeyEnabled ? (
+                            <button
+                              type="button"
+                              disabled={stellarVault.enablingPasskey}
+                              onClick={() =>
+                                void stellarVault.enableOnChainPasskeyGuardrail(
+                                  authSession.gmail,
+                                  authSession.googleName || authSession.agentCallName || authSession.gmail
+                                )
+                              }
+                              style={{
+                                background: stellarVault.enablingPasskey
+                                  ? 'rgba(255, 255, 255, 0.08)'
+                                  : 'linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%)',
+                                border: '1px solid rgba(56, 189, 248, 0.55)',
+                                color: '#fff7ed',
+                                borderRadius: 11,
+                                padding: '9px 14px',
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                cursor: stellarVault.enablingPasskey ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {stellarVault.enablingPasskey
+                                ? 'Deploying Soroban Passkey Guardrail…'
+                                : '🛡️ Enable On-Chain Stellar Passkey Guardrail (0 Gas)'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={stellarVault.enablingPasskey}
+                              onClick={() =>
+                                void stellarVault.rebindStellarPasskeyForCurrentDomain(
+                                  authSession.gmail,
+                                  authSession.googleName || authSession.agentCallName || authSession.gmail
+                                )
+                              }
+                              style={{
+                                background: 'rgba(255, 255, 255, 0.08)',
+                                border: '1px solid rgba(52, 211, 153, 0.48)',
+                                color: '#6ee7b7',
+                                borderRadius: 11,
+                                padding: '8px 13px',
+                                fontSize: 12,
+                                fontWeight: 700,
+                                cursor: stellarVault.enablingPasskey ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {stellarVault.enablingPasskey
+                                ? 'Binding New-Domain Passkey…'
+                                : `🔑 Add Passkey for ${currentWebAuthnHost} (Keep Vault & Balance)`}
+                            </button>
+                          )}
+                        </div>
+
+                        {stellarVault.error && (
+                          <div style={{ fontSize: 11.5, color: '#fda4af', overflowWrap: 'anywhere' }}>
+                            {stellarVault.error}
+                          </div>
+                        )}
+                        {stellarVault.success && (
+                          <div style={{ fontSize: 11.5, color: '#6ee7b7', overflowWrap: 'anywhere' }}>
+                            {stellarVault.success}
+                            {stellarVault.lastTxUrl && (
+                              <>
+                                {' '}
+                                <a
+                                  href={stellarVault.lastTxUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#7dd3fc', textDecoration: 'underline', fontWeight: 600 }}
+                                >
+                                  View on Stellar Expert ↗
+                                </a>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
                       {/* Device-Only ZK Key Custody Status Card */}
                       <div
                         style={{
@@ -20320,6 +21823,8 @@ export default function TransactStudio({
                     pendingTrustedRecipient ||
                     pendingSolanaPtbPolicy ||
                     pendingStellarZkIntent ||
+                    pendingSolanaZkIntent ||
+                    pendingNearIntentsSwap ||
                     pendingZkIntents.length > 0
                 )}
                 searchQuery={chatSearchOpen ? chatSearchQuery : ''}
@@ -20740,7 +22245,7 @@ export default function TransactStudio({
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#94a3b8' }}>Vault Coins &amp; Activity:</span>
                   <a
-                    href={`https://suiscan.xyz/testnet/account/${agentPortfolio.identityId}`}
+                    href={`${getSuiExplorerBaseUrlClient()}/account/${agentPortfolio.identityId}`}
                     target="_blank"
                     rel="noreferrer"
                     style={{ color: '#ff8d69', fontFamily: 'monospace', textDecoration: 'none' }}
@@ -20751,7 +22256,7 @@ export default function TransactStudio({
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#94a3b8' }}>Vault Object (IIdentityV2):</span>
                   <a
-                    href={`https://suiscan.xyz/testnet/object/${agentPortfolio.identityId}`}
+                    href={`${getSuiExplorerBaseUrlClient()}/object/${agentPortfolio.identityId}`}
                     target="_blank"
                     rel="noreferrer"
                     style={{ color: '#ffb9a1', fontFamily: 'monospace', textDecoration: 'none' }}
@@ -21296,7 +22801,7 @@ export default function TransactStudio({
                     >
                       {activeToken.tunnel_object_id && (
                         <a
-                          href={`https://suiscan.xyz/testnet/object/${activeToken.tunnel_object_id}`}
+                          href={`${getSuiExplorerBaseUrlClient()}/object/${activeToken.tunnel_object_id}`}
                           target="_blank"
                           rel="noreferrer"
                           style={{ color: '#ff8d69', textDecoration: 'underline' }}
@@ -21307,7 +22812,7 @@ export default function TransactStudio({
                       )}
                       {activeToken.publish_digest && (
                         <a
-                          href={`https://suiscan.xyz/testnet/tx/${activeToken.publish_digest}`}
+                          href={`${getSuiExplorerBaseUrlClient()}/tx/${activeToken.publish_digest}`}
                           target="_blank"
                           rel="noreferrer"
                           style={{ color: '#ffb9a1', textDecoration: 'underline' }}
@@ -21318,7 +22823,7 @@ export default function TransactStudio({
                       )}
                       {activeToken.tunnel_digest && (
                         <a
-                          href={`https://suiscan.xyz/testnet/tx/${activeToken.tunnel_digest}`}
+                          href={`${getSuiExplorerBaseUrlClient()}/tx/${activeToken.tunnel_digest}`}
                           target="_blank"
                           rel="noreferrer"
                           style={{ color: '#ff5c2b', textDecoration: 'underline' }}
@@ -21329,7 +22834,7 @@ export default function TransactStudio({
                       )}
                       {serverStatus?.agentAddress && (
                         <a
-                          href={`https://suiscan.xyz/testnet/account/${serverStatus.agentAddress}`}
+                          href={`${getSuiExplorerBaseUrlClient()}/account/${serverStatus.agentAddress}`}
                           target="_blank"
                           rel="noreferrer"
                           style={{ color: '#cbd5e1', textDecoration: 'underline' }}
@@ -21340,7 +22845,7 @@ export default function TransactStudio({
                       )}
                       {currentAccount?.address && (
                         <a
-                          href={`https://suiscan.xyz/testnet/object/${currentAccount.address}`}
+                          href={`${getSuiExplorerBaseUrlClient()}/object/${currentAccount.address}`}
                           target="_blank"
                           rel="noreferrer"
                           style={{ color: '#ffddd1', textDecoration: 'underline' }}
@@ -21837,7 +23342,7 @@ export default function TransactStudio({
                               </span>
                               {tr.tx_digest && (
                                 <a
-                                  href={`https://suiscan.xyz/testnet/tx/${tr.tx_digest}`}
+                                  href={`${getSuiExplorerBaseUrlClient()}/tx/${tr.tx_digest}`}
                                   target="_blank"
                                   rel="noreferrer"
                                   style={{
@@ -21980,10 +23485,16 @@ export default function TransactStudio({
             balanceLabel={portfolioSummary.totalBalanceLabel}
             suiDepositAddress={authSession.iwalletIdentityId || null}
             suiNetworkLabel={`Sui ${formatSuiNetworkLabel(chainNetworks.sui)}`}
+            stellarDepositAddress={stellarVault.vaultContractId || null}
+            stellarNetworkLabel={`Stellar ${formatStellarNetworkLabel(
+              chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
+            )}`}
+            stellarComingSoon={portfolioSummary.stellarComingSoon}
             solanaDepositAddress={
               solanaVault.vaultData?.treasuryPda || solanaVault.ownerAddress || null
             }
             solanaClusterLabel={`Solana ${formatSolanaClusterLabel(chainNetworks.solana)}`}
+            solanaComingSoon={portfolioSummary.solanaComingSoon}
             initialMarketEmailsOptIn={marketUpdateEmailsOptIn}
             initialCashWaitlist={cashOnrampWaitlist}
             isMobile={isMobile}
@@ -22009,51 +23520,145 @@ export default function TransactStudio({
           userAvatarUrl={authSession.googlePicture || null}
           totalUsd={portfolioSummary.totalUsd}
           suiTotalUsd={portfolioSummary.suiTotalUsd}
+          stellarTotalUsd={portfolioSummary.stellarTotalUsd}
           solanaTotalUsd={portfolioSummary.solanaTotalUsd}
           suiNetworkLabel={formatSuiNetworkLabel(chainNetworks.sui)}
+          stellarNetworkLabel={formatStellarNetworkLabel(
+            chainNetworks.stellar || NEXT_PUBLIC_STELLAR_NETWORK || 'mainnet'
+          )}
           solanaClusterLabel={formatSolanaClusterLabel(chainNetworks.solana)}
+          stellarComingSoon={portfolioSummary.stellarComingSoon}
+          solanaComingSoon={portfolioSummary.solanaComingSoon}
+          stellarTestingAssets={portfolioSummary.stellarTestingAssets}
+          stellarTestingTotalUsd={portfolioSummary.stellarTestingTotalUsd}
+          solanaTestingAssets={portfolioSummary.solanaTestingAssets}
+          solanaTestingTotalUsd={portfolioSummary.solanaTestingTotalUsd}
           assets={portfolioSummary.assets}
           loading={profileHoldingsLoading && allProfileBalances.length === 0}
           isMobile={isMobile}
           onRefresh={() => {
             void refreshProfileVaultData(chainNetworks.sui);
+            void stellarVault.refreshStellarVault();
             void solanaVault.refreshSolVault();
           }}
           onOpenDeposit={() => {
             setOnboardingInitialStep('deposit');
             setOnboardingFlowOpen(true);
           }}
+          onOpenCrossChainSwap={() => setNearIntentsModalOpen(true)}
           onOpenVaultSettings={() => openSettings('vault', true)}
           onAskAiPortfolio={() => {
             navigateView('chat');
             void sendVoiceOrChatPrompt(
-              'Show my multi-chain portfolio breakdown across Sui and Solana with visual charts and risk allocation'
+              'Show my multi-chain portfolio breakdown across Sui and Stellar with visual charts and risk allocation'
             );
           }}
           onClose={() => setPortfolioModalOpen(false)}
         />
       )}
 
+      {/* NEAR Intents 1Click Cross-Chain Swap Modal (Sui <-> Stellar <-> Solana <-> 39+ Chains) */}
+      {authSession && (
+        <NearIntentsSwapModal
+          open={nearIntentsModalOpen}
+          passkeyPublicKey={authSession.passkeyPublicKey || null}
+          stellarDeviceOwner={stellarVault.deviceOwner || null}
+          solanaOwnerAddress={solanaVault.ownerAddress || null}
+          isMobile={isMobile}
+          onSwapSettled={() => {
+            void refreshProfileVaultData(chainNetworks.sui);
+            void stellarVault.refreshStellarVault();
+            void solanaVault.refreshSolVault();
+          }}
+          onClose={() => setNearIntentsModalOpen(false)}
+        />
+      )}
+
       {/* SIGN-UP ONBOARDING MODAL: PASSKEY PROFILE (OWNER) + IIDENTITYV2 + .IWALLET.SUI + VOICE NAME */}
-      {authSession &&
+      {typeof document !== 'undefined' &&
+        authSession &&
+        !initialAccountSyncDone &&
+        (!hasVerifiedPasskey ||
+          !authSession.iwalletIdentityId ||
+          !authSession.iwalletSuinsName ||
+          !authSession.agentCallName) &&
+        !editingAgentVoiceModal &&
+        createPortal(
+          <div
+            className="luma-modal-overlay"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              width: '100vw',
+              height: '100dvh',
+              background: 'rgba(4, 2, 0, 0.62)',
+              backdropFilter: 'blur(12px) saturate(140%)',
+              WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+              zIndex: 99996,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 18,
+              boxSizing: 'border-box',
+            }}
+          >
+            <div
+              className="luma-modal-card iw-light-adapt"
+              style={{
+                width: '100%',
+                maxWidth: 360,
+                background:
+                  'linear-gradient(180deg, rgba(22, 11, 5, 0.98) 0%, rgba(9, 4, 2, 0.99) 100%)',
+                border: '1px solid rgba(255, 138, 43, 0.4)',
+                borderRadius: 20,
+                padding: '22px 24px',
+                boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 10,
+                textAlign: 'center',
+                color: '#fff7ed',
+              }}
+            >
+              <div style={{ fontSize: 15, fontWeight: 700 }}>
+                Syncing your iWallet account…
+              </div>
+              <div style={{ fontSize: 12, color: 'rgba(255, 247, 237, 0.72)', lineHeight: 1.45 }}>
+                Verifying your on-chain vault and reserved .{SUINS_PARENT_DOMAIN} handle on Sui.
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {typeof document !== 'undefined' &&
+        authSession &&
+        (initialAccountSyncDone || editingAgentVoiceModal) &&
         (!hasVerifiedPasskey ||
           !authSession.iwalletIdentityId ||
           !authSession.iwalletSuinsName ||
           !authSession.agentCallName ||
-          editingAgentVoiceModal) && (
-        <div
-          className="luma-modal-overlay"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(4, 2, 0, 0.88)',
-            zIndex: 85,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 18,
-          }}
-        >
+          editingAgentVoiceModal) &&
+        createPortal(
+          <div
+            className="luma-modal-overlay"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              width: '100vw',
+              height: '100dvh',
+              background: 'rgba(4, 2, 0, 0.72)',
+              backdropFilter: 'blur(12px) saturate(140%)',
+              WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+              zIndex: 99996,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 18,
+              boxSizing: 'border-box',
+            }}
+          >
           <div
             className="luma-modal-card iw-light-adapt"
             onClick={(e) => e.stopPropagation()}
@@ -22100,6 +23705,25 @@ export default function TransactStudio({
                     </>
                   )}
                 </div>
+                {!authSession.iwalletSuinsName && reservedSubnameHint && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      background: 'rgba(16, 185, 129, 0.14)',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      color: '#34d399',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                    }}
+                  >
+                    ✓ Reserved from Testnet: {reservedSubnameHint.fullDomain}
+                  </div>
+                )}
               </div>
               {editingAgentVoiceModal &&
               authSession.iwalletIdentityId &&
@@ -22486,7 +24110,7 @@ export default function TransactStudio({
               )}
 
               {!hasVerifiedPasskey && (
-                <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 2 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, paddingTop: 2 }}>
                   <button
                     type="button"
                     disabled={onboardingBusy}
@@ -22504,31 +24128,88 @@ export default function TransactStudio({
                   >
                     Already created a Passkey on this domain? Recover existing Passkey
                   </button>
+                  {localZkSecretStatus.browserKeyCount > 0 && localZkSecretStatus.machineSignerReachable && (
+                    <button
+                      type="button"
+                      disabled={syncingToMachineVault}
+                      onClick={async () => {
+                        setSyncingToMachineVault(true);
+                        setMachineSyncMsg(null);
+                        try {
+                          const synced = await syncAllBrowserKeysToMachineVault();
+                          await refreshLocalZkVaultStatus();
+                          setMachineSyncMsg(
+                            `✓ Synced ${synced.syncedCommitments.length} ZK key(s) (${synced.syncedCommitments.map((h) => h.slice(0, 10) + '…').join(', ')}) to ${synced.vaultDir || '~/.iwallet/zk-keys'}`
+                          );
+                        } catch (err) {
+                          setMachineSyncMsg(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setSyncingToMachineVault(false);
+                        }
+                      }}
+                      style={{
+                        background: 'rgba(16, 185, 129, 0.16)',
+                        border: '1px solid rgba(52, 211, 153, 0.45)',
+                        color: '#6ee7b7',
+                        borderRadius: 9,
+                        padding: '6px 11px',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: syncingToMachineVault ? 'wait' : 'pointer',
+                      }}
+                    >
+                      {syncingToMachineVault
+                        ? 'Syncing Browser ZK Keys…'
+                        : `💾 Sync ${localZkSecretStatus.browserKeyCount} Existing Browser ZK Key${localZkSecretStatus.browserKeyCount === 1 ? '' : 's'} to Machine Vault (~/.iwallet/zk-keys/)`}
+                    </button>
+                  )}
+                  {machineSyncMsg && (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        textAlign: 'center',
+                        color: machineSyncMsg.startsWith('✓') ? '#6ee7b7' : '#fda4af',
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
+                      {machineSyncMsg}
+                    </div>
+                  )}
                 </div>
               )}
             </form>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* DELETE AGENT & MOVE ASSETS MODAL (Passkey-Authenticated Vault Sweep + SuiNS Leaf Release) */}
-      {deleteAgentModalOpen && authSession && Boolean(authSession.iwalletIdentityId) && (
-        <div
-          className="luma-modal-overlay"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(4, 2, 0, 0.88)',
-            zIndex: 86,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 18,
-          }}
-          onClick={() => {
-            if (!sweepBusy && !deleteAgentBusy) setDeleteAgentModalOpen(false);
-          }}
-        >
+      {typeof document !== 'undefined' &&
+        deleteAgentModalOpen &&
+        authSession &&
+        Boolean(authSession.iwalletIdentityId) &&
+        createPortal(
+          <div
+            className="luma-modal-overlay"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              width: '100vw',
+              height: '100dvh',
+              background: 'rgba(4, 2, 0, 0.72)',
+              backdropFilter: 'blur(12px) saturate(140%)',
+              WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+              zIndex: 99997,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 18,
+              boxSizing: 'border-box',
+            }}
+            onClick={() => {
+              if (!sweepBusy && !deleteAgentBusy) setDeleteAgentModalOpen(false);
+            }}
+          >
           <div
             className="luma-modal-card iw-light-adapt"
             onClick={(e) => e.stopPropagation()}
@@ -22819,8 +24500,9 @@ export default function TransactStudio({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
       </div>
 
       {/* Desktop Right-Side Live Intelligence Rail (Floating Rounded Liquid-Glass Card) */}

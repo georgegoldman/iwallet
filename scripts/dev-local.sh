@@ -9,9 +9,11 @@ mkdir -p "$STATE_DIR"
 BACKEND_PID_FILE="$STATE_DIR/backend.pid"
 FRONTEND_PID_FILE="$STATE_DIR/frontend.pid"
 SIGNER_PID_FILE="$STATE_DIR/local-signer.pid"
+LOCAL_DB_PID_FILE="$STATE_DIR/local-d1.pid"
 BACKEND_LOG="$STATE_DIR/backend.log"
 FRONTEND_LOG="$STATE_DIR/frontend.log"
 SIGNER_LOG="$STATE_DIR/local-signer.log"
+LOCAL_DB_LOG="$STATE_DIR/local-d1.log"
 
 MODE="foreground"
 FORCE_KILL=0
@@ -63,16 +65,36 @@ stop_servers() {
   kill_pid_group "$FRONTEND_PID_FILE"
   kill_pid_group "$BACKEND_PID_FILE"
   kill_pid_group "$SIGNER_PID_FILE"
+  kill_pid_group "$LOCAL_DB_PID_FILE"
   if [[ "${FORCE_KILL:-0}" == "1" ]] && command -v fuser >/dev/null 2>&1; then
     fuser -k -TERM 3000/tcp >/dev/null 2>&1 || true
     fuser -k -TERM 3001/tcp >/dev/null 2>&1 || true
     fuser -k -TERM 4789/tcp >/dev/null 2>&1 || true
+    fuser -k -TERM 8787/tcp >/dev/null 2>&1 || true
   fi
-  echo "Stopped managed local iWallet backend (:3001), frontend (:3000), and local machine signer (:4789)."
+  echo "Stopped managed local iWallet DB (:8787), backend (:3001), frontend (:3000), and local machine signer (:4789)."
+}
+
+uses_local_d1() {
+  [[ -f "$ROOT_DIR/backend/.env" ]] && grep -qE '^CF_MEMORY_WORKER_URL=http://(127\.0\.0\.1|localhost):8787' "$ROOT_DIR/backend/.env"
+}
+
+local_d1_token() {
+  if [[ -f "$ROOT_DIR/memory-worker/.dev.vars" ]]; then
+    grep -E '^MEMORY_API_TOKEN=' "$ROOT_DIR/memory-worker/.dev.vars" | head -n1 | cut -d= -f2- | tr -d "\"'"
+  else
+    echo "iwallet-local-dev-token"
+  fi
 }
 
 check_status() {
-  local b_http f_http s_http users_json signer_json
+  local b_http f_http s_http db_http users_json signer_json
+  if uses_local_d1; then
+    local tok
+    tok="$(local_d1_token)"
+    db_http="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" http://127.0.0.1:8787/v1/health || echo 000)"
+    echo "Local DB http://127.0.0.1:8787/v1/health -> HTTP $db_http (log: $LOCAL_DB_LOG)"
+  fi
   b_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
   f_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000 || echo 000)"
   s_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4789/health || echo 000)"
@@ -132,6 +154,23 @@ if [[ ! -f "$ROOT_DIR/frontend/.env.local" ]]; then
 fi
 
 stop_servers >/dev/null 2>&1 || true
+
+if uses_local_d1; then
+  local_tok="$(local_d1_token)"
+  existing_db_http="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $local_tok" http://127.0.0.1:8787/v1/health || echo 000)"
+  if [[ "$existing_db_http" == "200" ]]; then
+    echo "Reusing existing healthy local D1 worker on http://127.0.0.1:8787."
+  else
+    echo "Starting local-disk D1 dev worker (http://127.0.0.1:8787)..."
+    setsid pnpm --dir "$ROOT_DIR/memory-worker" exec wrangler dev --local --ip 127.0.0.1 --port 8787 </dev/null >"$LOCAL_DB_LOG" 2>&1 &
+    echo $! > "$LOCAL_DB_PID_FILE"
+    for _ in $(seq 1 30); do
+      db_ready="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $local_tok" http://127.0.0.1:8787/v1/health || echo 000)"
+      [[ "$db_ready" == "200" ]] && break
+      sleep 1
+    done
+  fi
+fi
 
 existing_b_http="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health || echo 000)"
 if [[ "$existing_b_http" == "200" ]]; then

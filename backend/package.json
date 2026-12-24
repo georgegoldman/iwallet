@@ -27,6 +27,7 @@
     "migrate:nft-kiosk": "tsx scripts/apply-nft-kiosk-migration.ts",
     "publish:nft-protocol": "tsx scripts/publish-nft-protocol.ts",
     "publish:prediction-protocol": "tsx scripts/publish-prediction-protocol.ts",
+    "deploy:sui-mainnet": "tsx scripts/deploy-sui-mainnet.ts",
     "ml:train-market": "tsx scripts/train-market-gbdt.ts",
     "migrate:cf-memory": "tsx scripts/migrate-supabase-to-cf.ts",
     "migrate:cf-app-db": "tsx scripts/migrate-supabase-app-db-to-cf.ts"

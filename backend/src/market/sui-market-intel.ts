@@ -1,5 +1,6 @@
 import { getAllLaunchedTokens, getLatestLaunchedToken, getTradesForTunnel } from '../db.js';
 import { fetchRealtimeSuiPrice, type PriceFetchFn } from '../price/sui-price.js';
+import { SUI_EXPLORER_BASE_URL } from '../utils/constants.js';
 
 export type MarketFetchFn = PriceFetchFn;
 
@@ -1473,7 +1474,7 @@ export async function inspectSuiTrades(options: InspectSuiTradesOptions = {}) {
 
         trades.push({
           txDigest: digest,
-          suiscanTxUrl: digest ? `https://suiscan.xyz/testnet/tx/${digest}` : '',
+          suiscanTxUrl: digest ? `${SUI_EXPLORER_BASE_URL}/tx/${digest}` : '',
           checkpoint: null,
           timestamp: ct.created_at,
           side: ct.side === 'SELL' ? 'SELL' : 'BUY',

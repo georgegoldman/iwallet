@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
+import { getSuiExplorerBaseUrlClient } from '../utils/constants';
 import type { PendingZkIntentClient } from '../lib/zkClient';
 import {
   DICEBEAR_PALETTES,
@@ -1188,7 +1189,7 @@ export default function NftKioskStudioPanel({
                             <span>
                               ID:{' '}
                               <a
-                                href={nft.suiscanUrl || `https://suiscan.xyz/testnet/object/${nft.nft_id}`}
+                                href={nft.suiscanUrl || `${getSuiExplorerBaseUrlClient()}/object/${nft.nft_id}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 style={{ color: '#ff8d69', textDecoration: 'underline' }}
@@ -1203,7 +1204,7 @@ export default function NftKioskStudioPanel({
                                 <a
                                   href={
                                     nft.collectionSuiscanUrl ||
-                                    `https://suiscan.xyz/testnet/collection/${encodeURIComponent(String(nft.nft_type))}`
+                                    `${getSuiExplorerBaseUrlClient()}/collection/${encodeURIComponent(String(nft.nft_type))}`
                                   }
                                   target="_blank"
                                   rel="noreferrer"

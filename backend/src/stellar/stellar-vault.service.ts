@@ -39,6 +39,8 @@ import {
   getStellarFriendbotUrl,
   getStellarHorizonUrl,
   getStellarIntentDomainTag,
+  getStellarMaxFeeBumpStroops,
+  getStellarMaxResourceFeeStroops,
   getStellarNativeTokenSacId,
   getStellarNetwork,
   getStellarNetworkEnvSuffix,
@@ -46,14 +48,17 @@ import {
   getStellarRelayerSecretKey,
   getStellarRpcUrl,
   getStellarUsdcSacId,
+  getStellarVaultAbiVersion,
   getStellarVaultWasmHash,
   getStellarWatcherDefaults,
+  isStellarMainnetAccountActivationSponsored,
   isValidStellarAccountId,
   isValidStellarContractId,
   normalizeStellarNetwork,
   readEnvNumber,
   type StellarNetworkId,
 } from '../utils/constants.js';
+import { getProtocolObjectId, saveProtocolObjectId } from '../db.js';
 import {
   buildPlatformFeeReceipt,
   recordPlatformFeeEvent,
@@ -75,6 +80,9 @@ const ALLOWED_FEE_BUMP_VAULT_FNS = new Set([
   'set_paused',
   'owner_withdraw',
   'rotate_identity',
+  'propose_owner',
+  'accept_owner',
+  'cancel_owner_transfer',
 ]);
 
 const inMemoryStellarOwnerBindings = new Map<string, string>();
@@ -96,7 +104,7 @@ export function bindStellarOwnerForUser(
   ownerAddress: string
 ): void {
   const cleanOwner = String(ownerAddress || '').trim();
-  if (!isValidStellarAccountId(cleanOwner)) return;
+  if (!isValidStellarAccountId(cleanOwner) && !isValidStellarContractId(cleanOwner)) return;
   const cleanKeys = keys
     .map((k) => String(k || '').trim().toLowerCase())
     .filter((k) => k.length >= 3);
@@ -134,7 +142,7 @@ export function resolveBoundStellarOwnerForUser(
   const disk = readStellarOwnerBindingsFile();
   for (const k of cleanKeys) {
     const hit = disk[k];
-    if (hit && isValidStellarAccountId(hit)) {
+    if (hit && (isValidStellarAccountId(hit) || isValidStellarContractId(hit))) {
       inMemoryStellarOwnerBindings.set(k, hit);
       return hit;
     }
@@ -196,6 +204,7 @@ export interface DecodedStellarVaultState {
 export interface StellarVaultByOwnerResult {
   exists: boolean;
   network: StellarNetworkId;
+  vaultVersion?: 'v1' | 'v2';
   programConfigured: boolean;
   factoryContractId: string | null;
   vaultWasmHash: string | null;
@@ -236,6 +245,15 @@ export function i128ToLe16(amount: bigint): Buffer {
   return buf;
 }
 
+export function u64ToLe8(value: bigint): Buffer {
+  if (value < 0n || value > 0xffffffffffffffffn) {
+    throw new Error('Stellar u64 value out of range');
+  }
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64LE(value, 0);
+  return buf;
+}
+
 /**
  * Deterministically derives the user's unique isolated Soroban ZK Vault contract ID (`C...`)
  * matching `stellar-protocol/contracts/factory/src/lib.rs::predict_vault_address`.
@@ -263,8 +281,11 @@ export function deriveStellarVaultContractId(
 
 /**
  * Exact byte-for-byte mirror of `stellar-protocol/contracts/vault/src/lib.rs::compute_stellar_intent_hash`:
- *   keccak256(INTENT_DOMAIN_TAG || vault.to_xdr() || token.to_xdr() || nonce_32 || amount_i128_le || recipient.to_xdr())
- *   masked with `out[0] &= 0x1F` so the 32-byte Big-Endian scalar is strictly < 2^253 < BN254_R.
+ * - V2 (when `validUntil` is set):
+ *     keccak256("IWALLET_STELLAR_V2" || vault.to_xdr() || token.to_xdr() || nonce_32 || amount_i128_le || recipient.to_xdr() || valid_until_u64_le)
+ * - V1 (legacy Testnet when `validUntil` is omitted):
+ *     keccak256("IWALLET_STELLAR_V1" || vault.to_xdr() || token.to_xdr() || nonce_32 || amount_i128_le || recipient.to_xdr())
+ * Masked with `out[0] &= 0x1F` so the 32-byte Big-Endian scalar is strictly < 2^253 < BN254_R.
  */
 export function computeStellarIntentHash(params: {
   vaultContractId: string;
@@ -272,26 +293,203 @@ export function computeStellarIntentHash(params: {
   nonce: Uint8Array;
   amountBaseUnits: bigint;
   recipientAddress: string;
+  validUntil?: bigint | number | null;
   domainTag?: string;
 }): Uint8Array {
   if (params.nonce.length !== 32) {
     throw new Error(`Stellar nonce must be 32 bytes, received ${params.nonce.length}`);
   }
-  const domainTagStr = params.domainTag || getStellarIntentDomainTag();
+  const hasDeadline = params.validUntil !== undefined && params.validUntil !== null;
+  const domainTagStr =
+    params.domainTag ||
+    getStellarIntentDomainTag(undefined, hasDeadline ? 'v2' : 'v1');
   if (!domainTagStr) {
     throw new Error('STELLAR_INTENT_DOMAIN_TAG is not configured in backend/.env');
   }
-  const preimage = Buffer.concat([
+  const parts: Uint8Array[] = [
     Buffer.from(domainTagStr, 'ascii'),
     Address.fromString(params.vaultContractId).toScVal().toXDR(),
     Address.fromString(params.tokenContractId).toScVal().toXDR(),
     Buffer.from(params.nonce),
     i128ToLe16(params.amountBaseUnits),
     Address.fromString(params.recipientAddress).toScVal().toXDR(),
-  ]);
+  ];
+  if (hasDeadline) {
+    parts.push(u64ToLe8(BigInt(params.validUntil!)));
+  }
+  const preimage = Buffer.concat(parts);
   const out = Uint8Array.from(keccak_256(preimage));
   out[0] &= 0x1f;
   return out;
+}
+
+/**
+ * Pure security validator for caller-signed inner Soroban transactions submitted to the
+ * 0-gas Fee-Bump relayer. Blocks unauthorized targets, spoofed `create_vault` owner args,
+ * arbitrary auth sub-invocations, inflated `fee`, and non-refundable `sorobanData.resourceFee` drains.
+ */
+export function validateFeeBumpInnerTransaction(params: {
+  parsed: Transaction;
+  factoryContractId: string;
+  networkPassphrase: string;
+  allowedExtraAuthContracts?: ReadonlyArray<string>;
+  maxFeeBumpStroops: number;
+  maxResourceFeeStroops: number;
+}): {
+  expectedVaultId: string;
+  targetContractId: string;
+  fnName: string;
+  isCreateVault: boolean;
+  innerFeeStroops: number;
+  resourceFeeStroops: number;
+  feeBumpMaxFeeStroops: number;
+} {
+  const { parsed, factoryContractId, networkPassphrase } = params;
+  if (parsed.operations.length !== 1 || parsed.operations[0]!.type !== 'invokeHostFunction') {
+    throw new Error('Fee-bump relayer only sponsors single Soroban iWallet vault operations.');
+  }
+
+  const innerFeeStroops = Number(parsed.fee || 0);
+  if (!Number.isFinite(innerFeeStroops) || innerFeeStroops <= 0) {
+    throw new Error('Invalid inner Stellar transaction fee.');
+  }
+  if (innerFeeStroops > params.maxFeeBumpStroops) {
+    throw new Error(
+      `FEE_BUMP_CAP_EXCEEDED: Inner transaction fee (${innerFeeStroops} stroops) exceeds relayer cap (${params.maxFeeBumpStroops} stroops).`
+    );
+  }
+
+  let resourceFeeStroops = 0;
+  try {
+    const envXdr = parsed.toEnvelope() as any;
+    const envType =
+      typeof envXdr?.switch === 'function' ? envXdr.switch().name : envXdr?.type;
+    if (envType === 'envelopeTypeTx') {
+      const v1 = typeof envXdr.v1 === 'function' ? envXdr.v1() : envXdr.v1;
+      const txXdr = typeof v1?.tx === 'function' ? v1.tx() : v1?.tx;
+      const ext = typeof txXdr?.ext === 'function' ? txXdr.ext() : txXdr?.ext;
+      const sdata =
+        typeof ext?.sorobanData === 'function' ? ext.sorobanData() : ext?.sorobanData;
+      if (sdata) {
+        const rawResFee =
+          typeof sdata.resourceFee === 'function' ? sdata.resourceFee() : sdata.resourceFee;
+        resourceFeeStroops = Number(rawResFee ?? 0);
+      }
+    }
+  } catch {
+    throw new Error('Malformed Soroban transaction envelope.');
+  }
+  if (!Number.isFinite(resourceFeeStroops) || resourceFeeStroops < 0) {
+    throw new Error('Invalid Soroban resourceFee.');
+  }
+  if (resourceFeeStroops > params.maxResourceFeeStroops) {
+    throw new Error(
+      `RESOURCE_FEE_CAP_EXCEEDED: Soroban resourceFee (${resourceFeeStroops} stroops) exceeds relayer cap (${params.maxResourceFeeStroops} stroops).`
+    );
+  }
+
+  const op = parsed.operations[0] as any;
+  const hostFn = op?.func;
+  const fnType = typeof hostFn?.switch === 'function' ? hostFn.switch().name : hostFn?.type;
+  if (fnType !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('Fee-bump relayer only sponsors Soroban contract invocations.');
+  }
+  const invokeArgs =
+    typeof hostFn?.invokeContract === 'function'
+      ? hostFn.invokeContract()
+      : hostFn?.invokeContract;
+  const rawContractAddr =
+    typeof invokeArgs?.contractAddress === 'function'
+      ? invokeArgs.contractAddress()
+      : invokeArgs?.contractAddress;
+  const rawFnName =
+    typeof invokeArgs?.functionName === 'function'
+      ? invokeArgs.functionName()
+      : invokeArgs?.functionName;
+  const targetContractId = Address.fromScAddress(rawContractAddr).toString();
+  const fnName =
+    typeof rawFnName === 'string'
+      ? rawFnName
+      : Buffer.isBuffer(rawFnName) || rawFnName instanceof Uint8Array
+        ? Buffer.from(rawFnName).toString('utf8')
+        : String(rawFnName ?? '');
+  const expectedVaultId = deriveStellarVaultContractId(
+    factoryContractId,
+    parsed.source,
+    networkPassphrase
+  );
+
+  const isCreateVault = targetContractId === factoryContractId && fnName === 'create_vault';
+  const isOwnerVaultAction =
+    targetContractId === expectedVaultId && ALLOWED_FEE_BUMP_VAULT_FNS.has(fnName);
+
+  if (!isCreateVault && !isOwnerVaultAction) {
+    throw new Error(
+      `Fee-bump relayer rejected unauthorized target ${targetContractId}::${fnName}.`
+    );
+  }
+
+  // On create_vault, verify arg[0] (owner) strictly matches transaction source account
+  if (isCreateVault) {
+    const rawArgs: xdr.ScVal[] =
+      typeof invokeArgs?.args === 'function' ? invokeArgs.args() : invokeArgs?.args || [];
+    if (!Array.isArray(rawArgs) || rawArgs.length < 4) {
+      throw new Error('Malformed create_vault arguments.');
+    }
+    const argOwner = String(scValToNative(rawArgs[0]!) || '').trim();
+    if (argOwner !== parsed.source) {
+      throw new Error(
+        `CREATE_VAULT_OWNER_MISMATCH: create_vault owner (${argOwner}) must match inner tx source (${parsed.source}).`
+      );
+    }
+  }
+
+  // Inspect Soroban auth entries so no sneaky sub-invocation targets an unauthorized contract
+  const allowedContracts = new Set<string>(
+    [factoryContractId, expectedVaultId, ...(params.allowedExtraAuthContracts || [])].filter(Boolean)
+  );
+  const authEntries = Array.isArray(op?.auth) ? op.auth : [];
+  const assertInvocationSafe = (inv: any) => {
+    if (!inv) return;
+    const fn = typeof inv.function === 'function' ? inv.function() : inv.function;
+    const sw = typeof fn?.switch === 'function' ? fn.switch().name : fn?.type;
+    if (sw === 'sorobanAuthorizedFunctionTypeContractFn') {
+      const cfn = typeof fn.contractFn === 'function' ? fn.contractFn() : fn.contractFn;
+      const rawAddr =
+        typeof cfn?.contractAddress === 'function' ? cfn.contractAddress() : cfn?.contractAddress;
+      const authContractId = Address.fromScAddress(rawAddr).toString();
+      if (!allowedContracts.has(authContractId)) {
+        throw new Error(
+          `UNAUTHORIZED_AUTH_ENTRY: Soroban auth entry targets unapproved contract ${authContractId}.`
+        );
+      }
+    }
+    const subs =
+      typeof inv.subInvocations === 'function' ? inv.subInvocations() : inv.subInvocations;
+    if (Array.isArray(subs)) {
+      for (const sub of subs) assertInvocationSafe(sub);
+    }
+  };
+  for (const entry of authEntries) {
+    const rootInv =
+      typeof entry?.rootInvocation === 'function' ? entry.rootInvocation() : entry?.rootInvocation;
+    assertInvocationSafe(rootInv);
+  }
+
+  const feeBumpMaxFeeStroops = Math.min(
+    Math.max(innerFeeStroops + 100_000, 200_000),
+    params.maxFeeBumpStroops
+  );
+
+  return {
+    expectedVaultId,
+    targetContractId,
+    fnName,
+    isCreateVault,
+    innerFeeStroops,
+    resourceFeeStroops,
+    feeBumpMaxFeeStroops,
+  };
 }
 
 export function serializeSnarkjsProofForStellar(proof: {
@@ -380,6 +578,10 @@ function decodeVaultErrorFromMessage(msg: string): string {
     11: 'Replay rejected: this ZK nonce has already been consumed on-chain.',
     12: 'On-chain BN254 Groth16 zero-knowledge proof verification failed.',
     13: 'Arithmetic overflow.',
+    14: 'This ZK transfer proof expired before execution. Please sign a fresh transfer.',
+    15: 'Recipient address cannot be the same vault contract.',
+    16: 'Invalid vault owner address.',
+    17: 'No pending owner transfer proposal exists on this vault.',
   };
   return map[code] ? `${map[code]} (VaultError #${code})` : msg;
 }
@@ -512,7 +714,8 @@ export class StellarVaultService {
 
   private async ensureAccountExistsOnLedger(
     ownerAddress: string,
-    network: StellarNetworkId
+    network: StellarNetworkId,
+    callerPrincipalKey?: string | null
   ): Promise<boolean> {
     const server = this.getServer(network);
     try {
@@ -536,12 +739,34 @@ export class StellarVaultService {
             return true;
           }
         } catch {
-          // fall through to relayer createAccount fallback
+          // fall through to relayer createAccount fallback on Testnet
         }
       }
     }
 
-    // Relayer-sponsored account activation (1.5 XLM base reserve on Testnet)
+    // Mainnet anti-drain guard: never allow unauthenticated or repeated Mainnet `createAccount` calls.
+    if (network === 'mainnet') {
+      if (!isStellarMainnetAccountActivationSponsored()) {
+        throw new Error(
+          `MAINNET_ACCOUNT_NOT_ACTIVATED: Send at least 1.5 XLM to your Stellar owner address (${ownerAddress}) to activate it on Stellar Mainnet before deploying your vault.`
+        );
+      }
+      const cleanPrincipal = String(callerPrincipalKey || '').trim().toLowerCase();
+      if (!cleanPrincipal) {
+        throw new Error(
+          'AUTH_REQUIRED: Authenticated user session required for one-time Stellar Mainnet account activation.'
+        );
+      }
+      const activationKey = `stellar_mainnet_activated_${cleanPrincipal}`;
+      const alreadyActivated = await getProtocolObjectId(activationKey, '').catch(() => '');
+      if (alreadyActivated && alreadyActivated !== ownerAddress) {
+        throw new Error(
+          `MAINNET_ACTIVATION_LIMIT_REACHED: Your account has already used its one-time sponsored Stellar Mainnet activation (${alreadyActivated}). Fund ${ownerAddress} directly with 1.5 XLM.`
+        );
+      }
+    }
+
+    // Relayer-sponsored account activation (1.5 XLM on Testnet, minimal 1.05 XLM on Mainnet when explicitly enabled)
     const relayer = this.getRelayerKeypair(network);
     if (!relayer) {
       throw new Error(
@@ -550,6 +775,7 @@ export class StellarVaultService {
     }
     const passphrase = getStellarNetworkPassphrase(network);
     const relayerAcc = await server.getAccount(relayer.publicKey());
+    const startingBalance = network === 'mainnet' ? '1.05' : '1.5';
     const createTx = new TransactionBuilder(relayerAcc, {
       fee: '100000',
       networkPassphrase: passphrase,
@@ -557,13 +783,21 @@ export class StellarVaultService {
       .addOperation(
         Operation.createAccount({
           destination: ownerAddress,
-          startingBalance: '1.5',
+          startingBalance,
         })
       )
       .setTimeout(60)
       .build();
     createTx.sign(relayer);
     await this.submitAndConfirm(server, createTx, network);
+
+    if (network === 'mainnet' && callerPrincipalKey) {
+      await saveProtocolObjectId(
+        `stellar_mainnet_activated_${String(callerPrincipalKey).trim().toLowerCase()}`,
+        ownerAddress,
+        'One-time sponsored Stellar Mainnet owner account activation'
+      ).catch(() => {});
+    }
     return true;
   }
 
@@ -649,12 +883,15 @@ export class StellarVaultService {
       ok: true,
       rail: 'stellar',
       network,
+      vaultVersion: envCfg.vaultVersion,
       rpcUrl: envCfg.rpcUrl || null,
       fallbackRpcUrls: getStellarFallbackRpcUrls(network),
       explorerBaseUrl: envCfg.explorerBaseUrl || null,
       protocolVersion,
       factoryContractId: envCfg.factoryContractId,
       vaultWasmHash: envCfg.vaultWasmHash,
+      passkeyWasmHash: envCfg.passkeyWasmHash,
+      passkeyGuardrailEnabled: Boolean(envCfg.passkeyWasmHash),
       factoryConfigured: envCfg.configured,
       factoryLive,
       nativeSacId: envCfg.nativeSacId || null,
@@ -670,7 +907,7 @@ export class StellarVaultService {
         curve: 'BN254',
         protocol: 'Groth16',
         verifier: 'Stellar Protocol 25+ native Soroban env.crypto().bn254() pairing_check',
-        domainTag: getStellarIntentDomainTag(),
+        domainTag: getStellarIntentDomainTag(network, envCfg.vaultVersion),
         chainDomainScalar: getStellarChainDomain().toString(),
         publicInputs: ['identity_hash', 'intent_hash'],
       },
@@ -698,6 +935,7 @@ export class StellarVaultService {
     recipientAddress: string;
     amountBaseUnits: bigint;
     nonceHex?: string;
+    validUntil?: bigint | number | null;
   }) {
     const poseidon = await getPoseidon();
     const wBig = BigInt(params.wStellar);
@@ -714,6 +952,7 @@ export class StellarVaultService {
       nonce,
       amountBaseUnits: params.amountBaseUnits,
       recipientAddress: params.recipientAddress,
+      validUntil: params.validUntil,
     });
     const intentField = bytesToBigIntBE(intentHashBe);
 
@@ -763,6 +1002,7 @@ export class StellarVaultService {
       return {
         exists: false,
         network,
+        vaultVersion: envCfg.vaultVersion,
         programConfigured: false,
         factoryContractId: envCfg.factoryContractId,
         vaultWasmHash: envCfg.vaultWasmHash,
@@ -807,7 +1047,9 @@ export class StellarVaultService {
       envCfg.networkPassphrase
     );
     const explorerVaultUrl = explorerBase ? `${explorerBase}/contract/${vaultContractId}` : null;
-    const explorerOwnerUrl = explorerBase ? `${explorerBase}/account/${ownerAddress}` : '';
+    const explorerOwnerUrl = explorerBase
+      ? `${explorerBase}/${isValidStellarContractId(ownerAddress) ? 'contract' : 'account'}/${ownerAddress}`
+      : '';
     const cacheKey = `${network}:${envCfg.factoryContractId}:${ownerAddress}`;
 
     const xlmPricePromise = this.coingecko
@@ -858,6 +1100,7 @@ export class StellarVaultService {
         const result: StellarVaultByOwnerResult = {
           exists: false,
           network,
+          vaultVersion: envCfg.vaultVersion,
           programConfigured: true,
           factoryContractId: envCfg.factoryContractId,
           vaultWasmHash: envCfg.vaultWasmHash,
@@ -968,6 +1211,7 @@ export class StellarVaultService {
       const result: StellarVaultByOwnerResult = {
         exists: true,
         network,
+        vaultVersion: Number(cfg.version ?? 1) >= 2 ? 'v2' : 'v1',
         programConfigured: true,
         factoryContractId: envCfg.factoryContractId,
         vaultWasmHash: envCfg.vaultWasmHash,
@@ -1018,13 +1262,18 @@ export class StellarVaultService {
     maxTxXlm: number;
     dailyCapXlm: number;
     network?: string;
+    callerPrincipalKey?: string | null;
   }) {
     const network = this.getNetwork(params.network);
     const envCfg = this.requireConfiguredEnv(network);
     const server = this.getServer(network);
 
     // Ensure the owner's device-local Ed25519 account exists on ledger so Soroban auth & fee-bump succeed
-    await this.ensureAccountExistsOnLedger(params.ownerAddress, network);
+    await this.ensureAccountExistsOnLedger(
+      params.ownerAddress,
+      network,
+      params.callerPrincipalKey
+    );
 
     const vaultContractId = deriveStellarVaultContractId(
       envCfg.factoryContractId,
@@ -1042,20 +1291,29 @@ export class StellarVaultService {
 
     const ownerAccount = await server.getAccount(params.ownerAddress);
     const factory = new Contract(envCfg.factoryContractId);
+    const createVaultOp =
+      envCfg.vaultVersion === 'v2'
+        ? factory.call(
+            'create_vault',
+            Address.fromString(params.ownerAddress).toScVal(),
+            nativeToScVal(idBuf, { type: 'bytes' }),
+            nativeToScVal(maxTxStroops, { type: 'i128' }),
+            nativeToScVal(dailyCapStroops, { type: 'i128' })
+          )
+        : factory.call(
+            'create_vault',
+            Address.fromString(params.ownerAddress).toScVal(),
+            nativeToScVal(idBuf, { type: 'bytes' }),
+            Address.fromString(envCfg.nativeSacId).toScVal(),
+            nativeToScVal(maxTxStroops, { type: 'i128' }),
+            nativeToScVal(dailyCapStroops, { type: 'i128' })
+          );
+
     const rawTx = new TransactionBuilder(ownerAccount, {
       fee: BASE_FEE,
       networkPassphrase: envCfg.networkPassphrase,
     })
-      .addOperation(
-        factory.call(
-          'create_vault',
-          Address.fromString(params.ownerAddress).toScVal(),
-          nativeToScVal(idBuf, { type: 'bytes' }),
-          Address.fromString(envCfg.nativeSacId).toScVal(),
-          nativeToScVal(maxTxStroops, { type: 'i128' }),
-          nativeToScVal(dailyCapStroops, { type: 'i128' })
-        )
-      )
+      .addOperation(createVaultOp)
       .setTimeout(120)
       .build();
 
@@ -1063,6 +1321,7 @@ export class StellarVaultService {
     return {
       ok: true,
       network,
+      vaultVersion: envCfg.vaultVersion,
       factoryContractId: envCfg.factoryContractId,
       vaultContractId,
       networkPassphrase: envCfg.networkPassphrase,
@@ -1237,58 +1496,21 @@ export class StellarVaultService {
     if (!(parsed instanceof Transaction)) {
       throw new Error('Expected an inner owner-signed Stellar Transaction (not a FeeBumpTransaction).');
     }
-    if (parsed.operations.length !== 1 || parsed.operations[0]!.type !== 'invokeHostFunction') {
-      throw new Error('Fee-bump relayer only sponsors single Soroban iWallet vault operations.');
-    }
 
-    const op = parsed.operations[0] as any;
-    const hostFn = op?.func;
-    const fnType = typeof hostFn?.switch === 'function' ? hostFn.switch().name : hostFn?.type;
-    if (fnType !== 'hostFunctionTypeInvokeContract') {
-      throw new Error('Fee-bump relayer only sponsors Soroban contract invocations.');
-    }
-    const invokeArgs =
-      typeof hostFn?.invokeContract === 'function'
-        ? hostFn.invokeContract()
-        : hostFn?.invokeContract;
-    const rawContractAddr =
-      typeof invokeArgs?.contractAddress === 'function'
-        ? invokeArgs.contractAddress()
-        : invokeArgs?.contractAddress;
-    const rawFnName =
-      typeof invokeArgs?.functionName === 'function'
-        ? invokeArgs.functionName()
-        : invokeArgs?.functionName;
-    const targetContractId = Address.fromScAddress(rawContractAddr).toString();
-    const fnName =
-      typeof rawFnName === 'string'
-        ? rawFnName
-        : Buffer.isBuffer(rawFnName) || rawFnName instanceof Uint8Array
-          ? Buffer.from(rawFnName).toString('utf8')
-          : String(rawFnName ?? '');
-    const expectedVaultId = deriveStellarVaultContractId(
-      envCfg.factoryContractId,
-      parsed.source,
-      envCfg.networkPassphrase
-    );
-
-    const isCreateVault =
-      targetContractId === envCfg.factoryContractId && fnName === 'create_vault';
-    const isOwnerVaultAction =
-      targetContractId === expectedVaultId && ALLOWED_FEE_BUMP_VAULT_FNS.has(fnName);
-
-    if (!isCreateVault && !isOwnerVaultAction) {
-      throw new Error(
-        `Fee-bump relayer rejected unauthorized target ${targetContractId}::${fnName}.`
-      );
-    }
+    const validated = validateFeeBumpInnerTransaction({
+      parsed,
+      factoryContractId: envCfg.factoryContractId,
+      networkPassphrase: envCfg.networkPassphrase,
+      allowedExtraAuthContracts: [envCfg.nativeSacId, envCfg.usdcSacId].filter(Boolean),
+      maxFeeBumpStroops: getStellarMaxFeeBumpStroops(network),
+      maxResourceFeeStroops: getStellarMaxResourceFeeStroops(network),
+    });
+    const { expectedVaultId, fnName, isCreateVault, feeBumpMaxFeeStroops } = validated;
 
     const server = this.getServer(network);
-    const innerFee = Number(parsed.fee || 100_000);
-    const feeBumpMaxFee = String(Math.max(innerFee + 100_000, 200_000));
     const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(
       relayer.publicKey(),
-      feeBumpMaxFee,
+      String(feeBumpMaxFeeStroops),
       parsed,
       envCfg.networkPassphrase
     );
@@ -1349,6 +1571,7 @@ export class StellarVaultService {
     decimals?: number;
     symbol?: string;
     nonceHex: string;
+    validUntil?: number | string | bigint | null;
     proofAHex: string;
     proofBHex: string;
     proofCHex: string;
@@ -1386,26 +1609,54 @@ export class StellarVaultService {
       params.ownerAddress,
       envCfg.networkPassphrase
     );
+    const useV2 = envCfg.vaultVersion === 'v2' || (params.validUntil !== undefined && params.validUntil !== null);
+    let validUntilBig: bigint | null = null;
+    if (useV2) {
+      if (params.validUntil === undefined || params.validUntil === null || String(params.validUntil).trim() === '') {
+        throw new Error('validUntil Unix timestamp is required for Stellar V2 deadline-bound ZK proofs.');
+      }
+      validUntilBig = BigInt(params.validUntil);
+      const nowSec = BigInt(Math.floor(Date.now() / 1000));
+      if (validUntilBig < nowSec - 30n) {
+        throw new Error('This Stellar ZK proof has already expired before submission.');
+      }
+      if (validUntilBig > nowSec + 3600n) {
+        throw new Error('Stellar ZK proof validUntil deadline cannot exceed 1 hour from now.');
+      }
+    }
 
     const server = this.getServer(network);
     const relayerAcc = await server.getAccount(relayer.publicKey());
     const vault = new Contract(vaultContractId);
+    const withdrawOp =
+      useV2 && validUntilBig !== null
+        ? vault.call(
+            'withdraw_with_proof',
+            Address.fromString(tokenContractId).toScVal(),
+            Address.fromString(params.recipientAddress).toScVal(),
+            nativeToScVal(params.amountBaseUnits, { type: 'i128' }),
+            nativeToScVal(nonceBuf, { type: 'bytes' }),
+            nativeToScVal(validUntilBig, { type: 'u64' }),
+            nativeToScVal(proofABuf, { type: 'bytes' }),
+            nativeToScVal(proofBBuf, { type: 'bytes' }),
+            nativeToScVal(proofCBuf, { type: 'bytes' })
+          )
+        : vault.call(
+            'withdraw_with_proof',
+            Address.fromString(tokenContractId).toScVal(),
+            Address.fromString(params.recipientAddress).toScVal(),
+            nativeToScVal(params.amountBaseUnits, { type: 'i128' }),
+            nativeToScVal(nonceBuf, { type: 'bytes' }),
+            nativeToScVal(proofABuf, { type: 'bytes' }),
+            nativeToScVal(proofBBuf, { type: 'bytes' }),
+            nativeToScVal(proofCBuf, { type: 'bytes' })
+          );
+
     const rawTx = new TransactionBuilder(relayerAcc, {
       fee: BASE_FEE,
       networkPassphrase: envCfg.networkPassphrase,
     })
-      .addOperation(
-        vault.call(
-          'withdraw_with_proof',
-          Address.fromString(tokenContractId).toScVal(),
-          Address.fromString(params.recipientAddress).toScVal(),
-          nativeToScVal(params.amountBaseUnits, { type: 'i128' }),
-          nativeToScVal(nonceBuf, { type: 'bytes' }),
-          nativeToScVal(proofABuf, { type: 'bytes' }),
-          nativeToScVal(proofBBuf, { type: 'bytes' }),
-          nativeToScVal(proofCBuf, { type: 'bytes' })
-        )
-      )
+      .addOperation(withdrawOp)
       .setTimeout(120)
       .build();
 
@@ -1415,6 +1666,13 @@ export class StellarVaultService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(decodeVaultErrorFromMessage(msg));
+    }
+
+    const maxFeeStroops = getStellarMaxFeeBumpStroops(network);
+    if (Number(prepared.fee || 0) > maxFeeStroops) {
+      throw new Error(
+        `FEE_CAP_EXCEEDED: Prepared Stellar ZK withdrawal fee (${prepared.fee} stroops) exceeds relayer ceiling (${maxFeeStroops} stroops).`
+      );
     }
 
     prepared.sign(relayer);
@@ -1430,6 +1688,8 @@ export class StellarVaultService {
       nonce: nonceBuf,
       amountBaseUnits: params.amountBaseUnits,
       recipientAddress: params.recipientAddress,
+      validUntil: useV2 ? validUntilBig : undefined,
+      domainTag: getStellarIntentDomainTag(network, useV2 ? 'v2' : 'v1'),
     });
 
     const feeTreasury = getStellarFeeTreasuryAddress(network, relayer.publicKey());
@@ -1627,7 +1887,9 @@ export class StellarVaultService {
       vaultContractId: vaultContractId || null,
       explorerVaultUrl:
         vaultContractId && explorerBase ? `${explorerBase}/contract/${vaultContractId}` : null,
-      explorerOwnerUrl: explorerBase ? `${explorerBase}/account/${ownerAddress}` : null,
+      explorerOwnerUrl: explorerBase
+        ? `${explorerBase}/${isValidStellarContractId(ownerAddress) ? 'contract' : 'account'}/${ownerAddress}`
+        : null,
       transactions,
       vaultEvents,
       totalCount: transactions.length + vaultEvents.length,

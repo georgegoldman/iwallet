@@ -93,6 +93,7 @@ export interface PendingZkBundleProofRequestClient {
   amountHuman: string;
   recipient: string;
   suinsRecipient?: string | null;
+  intentCoinKey?: string | null;
   nonceHex: string;
   intentHashHex: string;
 }
@@ -124,6 +125,7 @@ export interface PendingZkIntentClient {
   amountHuman: string;
   recipient: string;
   suinsRecipient?: string | null;
+  intentCoinKey?: string | null;
   nonceHex: string;
   intentHashHex: string;
   actionPayload: Record<string, any>;
@@ -399,18 +401,39 @@ export async function saveMigratedLocalZkSecret(params: {
   return record;
 }
 
+export function canonicalMoveCoinKeyClient(coinType: string): string {
+  const trimmed = String(coinType || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(
+    /(^|[<,]\s*)(?:0x)?([0-9a-fA-F]{1,64})::/g,
+    (_match, prefix: string, hex: string) => {
+      return `${prefix}${hex.toLowerCase().padStart(64, '0')}::`;
+    }
+  );
+}
+
 export function computeIntentHashClient(
   nonce: Uint8Array,
   amount: bigint,
-  recipient: string
+  recipient: string,
+  coinTypeOrKey?: string | null
 ): Uint8Array {
   const amountBytes = bcs.u64().serialize(amount).toBytes();
   const recipientBytes = bcs.Address.serialize(recipient).toBytes();
+  const coinKeyBytes =
+    coinTypeOrKey && coinTypeOrKey.trim()
+      ? new TextEncoder().encode(canonicalMoveCoinKeyClient(coinTypeOrKey))
+      : new Uint8Array(0);
 
-  const buf = new Uint8Array(nonce.length + amountBytes.length + recipientBytes.length);
+  const buf = new Uint8Array(
+    nonce.length + amountBytes.length + recipientBytes.length + coinKeyBytes.length
+  );
   buf.set(nonce, 0);
   buf.set(amountBytes, nonce.length);
   buf.set(recipientBytes, nonce.length + amountBytes.length);
+  if (coinKeyBytes.length > 0) {
+    buf.set(coinKeyBytes, nonce.length + amountBytes.length + recipientBytes.length);
+  }
 
   const h = keccak_256(buf);
   h[0] = h[0] & 0x1f;
@@ -751,6 +774,70 @@ export async function syncBrowserKeyToMachineVault(params: {
   return { identityHashHex: secret.identityHashHex, vaultDir: res.vaultDir };
 }
 
+/**
+ * Exports ALL ZK secrets currently stored in this browser origin's IndexedDB vault into the
+ * local loopback Machine Signer (`127.0.0.1:4789` -> `~/.iwallet/zk-keys/`). Useful when an
+ * older domain now lands on onboarding/re-claim so users can still rescue existing ZK keys.
+ */
+export async function syncAllBrowserKeysToMachineVault(): Promise<{
+  syncedCommitments: string[];
+  vaultDir: string | null;
+}> {
+  if (typeof window === 'undefined') {
+    return { syncedCommitments: [], vaultDir: null };
+  }
+  const db = await openVaultDb().catch(() => null);
+  if (!db) {
+    throw new Error('Browser IndexedDB vault is not accessible in this window.');
+  }
+  const uniqueByHash = new Map<string, LocalZkSecretRecord>();
+  try {
+    const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+    if (!key) {
+      throw new Error('No browser ZK keys were found on this website origin.');
+    }
+    const allEnvelopes = await idbGetAll<StoredEncryptedRecord>(db, STORE_VAULTS).catch(() => []);
+    for (const env of allEnvelopes) {
+      const parsed = await decryptVaultEnvelope(key, env);
+      if (parsed?.identityHashHex && !uniqueByHash.has(parsed.identityHashHex)) {
+        uniqueByHash.set(parsed.identityHashHex, parsed);
+      }
+    }
+  } finally {
+    db.close();
+  }
+
+  if (uniqueByHash.size === 0) {
+    throw new Error('No decryptable browser ZK keys were found on this website origin.');
+  }
+
+  const syncedCommitments: string[] = [];
+  let vaultDir: string | null = null;
+  for (const secret of uniqueByHash.values()) {
+    const res = await storeSecretInLocalMachineSigner({
+      format: 'iwallet-zk-secret-v1',
+      zk_secret: secret.zk_secret,
+      salt: secret.salt,
+      w: secret.w,
+      identityHashHex: secret.identityHashHex,
+      identityHashLeHex: secret.identityHashLeHex,
+      identityHashDec: secret.identityHashDec,
+      passkeyAddress: secret.passkeyAddress || undefined,
+      identityId: secret.identityId || null,
+      exportedAt: new Date().toISOString(),
+    });
+    if (!res.stored) {
+      throw new Error(
+        'Local machine signer (127.0.0.1:4789) is not reachable. Start it on this computer with `./scripts/dev-local.sh`.'
+      );
+    }
+    syncedCommitments.push(secret.identityHashHex);
+    if (res.vaultDir) vaultDir = res.vaultDir;
+  }
+
+  return { syncedCommitments, vaultDir };
+}
+
 export async function bindLocalZkSecretToIdentityId(params: {
   identityHashHex: string;
   passkeyAddress: string;
@@ -999,11 +1086,20 @@ export async function provePendingZkIntentOnDevice(params: {
   }
 
   const amountBase = BigInt(intent.amountBase);
-  const computedIntentHash = computeIntentHashClient(nonce, amountBase, intent.recipient);
+  const intentCoinKey =
+    typeof intent.intentCoinKey === 'string' && intent.intentCoinKey.trim()
+      ? intent.intentCoinKey.trim()
+      : null;
+  const computedIntentHash = computeIntentHashClient(
+    nonce,
+    amountBase,
+    intent.recipient,
+    intentCoinKey
+  );
   const computedIntentHex = '0x' + bytesToHex(computedIntentHash);
   if (computedIntentHex.toLowerCase() !== intent.intentHashHex.toLowerCase()) {
     throw new Error(
-      `Security check failed: Server intentHash (${intent.intentHashHex}) does not match local keccak256(nonce || amount || recipient) (${computedIntentHex}).`
+      `Security check failed: Server intentHash (${intent.intentHashHex}) does not match local intent hash (${computedIntentHex}).`
     );
   }
 
@@ -1022,6 +1118,7 @@ export async function provePendingZkIntentOnDevice(params: {
       amountBase: intent.amountBase,
       recipient: intent.recipient,
       intentHashHex: intent.intentHashHex,
+      ...(intentCoinKey ? { intentCoinKey } : {}),
     });
     return {
       intentToken: machineProof.intentToken,
@@ -1162,6 +1259,7 @@ export async function provePendingZkBundleOnDevice(params: {
       amountHuman: req.amountHuman,
       recipient: req.recipient,
       suinsRecipient: req.suinsRecipient,
+      ...(req.intentCoinKey ? { intentCoinKey: req.intentCoinKey } : {}),
       nonceHex: req.nonceHex,
       intentHashHex: req.intentHashHex,
       actionPayload: {},

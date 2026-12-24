@@ -213,8 +213,8 @@ async function loadOnChainSubdomainCandidatesFromGraphQL(): Promise<string[]> {
     }
     if (!parentNftId || !parentNftId.startsWith('0x')) return [];
 
-    const gqlUrl =
-      (process.env.SUI_GRAPHQL_URL || '').trim() || 'https://graphql.testnet.sui.io/graphql';
+    const { getSuiGraphqlUrl } = await import('./utils/constants.js');
+    const gqlUrl = getSuiGraphqlUrl();
     const res = await fetch(gqlUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

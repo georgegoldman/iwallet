@@ -8,12 +8,14 @@ import {
 } from '../db.js';
 import { getUserRecordByAddressOrEmail } from '../user_data.js';
 import {
+  autoMigrateReservedTestnetUserToMainnet,
   fetchOnChainIWalletForAddress,
   getAgentCustodyMode,
   isPasskeyManagedCustodyMode,
   isVerifiedPasskeyBinding,
   verifyAgentAuthProof,
 } from '../iwallet_zk.js';
+import { SUI_NETWORK } from '../utils/constants.js';
 import { gasStationAddress } from '../gas-station/gas-station.service.js';
 import { verifyGoogleIdToken } from './google-jwt.js';
 import { getBackendHmacSecret } from './hmac-secret.js';
@@ -481,6 +483,25 @@ export class AuthService {
           address: onChainOwner,
           agentId: verifiedId,
           agentName: onChain.name,
+        };
+      }
+    }
+
+    // Zero-friction Testnet -> Mainnet auto-migration for reserved early users:
+    // if no Mainnet vault exists in DB yet, automatically adopt or provision their reserved
+    // Mainnet Vault + <subname>.iwallet.sui using their existing Passkey + public Poseidon commitment.
+    if (SUI_NETWORK === 'mainnet' && cleanGmail) {
+      const migrated = await autoMigrateReservedTestnetUserToMainnet({
+        gmail: cleanGmail,
+      }).catch((err) => {
+        console.warn('[auth] Reserved Mainnet auto-migration skipped:', err);
+        return null;
+      });
+      if (migrated?.identityId && migrated?.passkeyAddress) {
+        return {
+          address: migrated.passkeyAddress,
+          agentId: migrated.identityId,
+          agentName: migrated.agentName,
         };
       }
     }

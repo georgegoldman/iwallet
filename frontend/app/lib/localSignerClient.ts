@@ -161,6 +161,7 @@ export async function proveIntentWithLocalMachineSigner(
     amountBase: string;
     recipient: string;
     intentHashHex: string;
+    intentCoinKey?: string | null;
   },
   signerUrl: string = DEFAULT_LOCAL_SIGNER_URL
 ): Promise<LocalSignerProofResult> {

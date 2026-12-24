@@ -1,0 +1,18 @@
+[package]
+name = "iwallet-stellar-passkey-account"
+version = "0.1.0"
+edition = "2021"
+description = "Non-custodial WebAuthn P-256 (secp256r1 / CAP-0051) Custom Account contract on Stellar Soroban for iWallet Vault guardrails"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+iwallet-stellar-vault = { path = "../vault" }
+p256 = { version = "0.13", features = ["ecdsa"] }
+ed25519-dalek = "2"
+sha2 = "0.10"

@@ -12,6 +12,8 @@ const ENoAccess: u64 = 1;
 const ENotAdmin: u64 = 2;
 const EPolicyPaused: u64 = 3;
 const EPolicyExpired: u64 = 4;
+const EInvalidAddress: u64 = 5;
+const EInvalidExpiry: u64 = 6;
 
 public struct VaultPolicy has key {
     id: UID,
@@ -39,6 +41,7 @@ entry fun create_entry(approved: vector<address>, ctx: &mut TxContext) {
 
 public fun add_approved(policy: &mut VaultPolicy, who: address, ctx: &TxContext) {
     assert!(ctx.sender() == policy.admin, ENotAdmin);
+    assert!(who != @0x0, EInvalidAddress);
     if (!policy.approved.contains(&who)) policy.approved.push_back(who);
 }
 
@@ -96,6 +99,8 @@ public fun create_autopilot_policy(
     expires_at_ms: u64,
     ctx: &mut TxContext,
 ) {
+    assert!(keeper != @0x0, EInvalidAddress);
+    assert!(expires_at_ms > 0, EInvalidExpiry);
     let owner = ctx.sender();
     let policy = AutopilotPolicy {
         id: object::new(ctx),
@@ -126,6 +131,7 @@ public fun extend_autopilot_expiry(
     ctx: &TxContext,
 ) {
     assert!(ctx.sender() == policy.owner, ENotAdmin);
+    assert!(new_expires_at_ms > 0, EInvalidExpiry);
     policy.expires_at_ms = new_expires_at_ms;
 }
 

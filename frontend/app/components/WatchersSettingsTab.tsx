@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { backendFetch } from '../lib/backendFetch';
 import { getBackendBaseUrl } from '../lib/googleAuth';
 import { useStudioTheme } from '../providers';
 import { ShimmerChipRow, ShimmerToggleRows } from './ShimmerSkeleton';
@@ -221,7 +222,7 @@ export default function WatchersSettingsTab({
   const handleToggleAll = async () => {
     setBusyKey('all');
     try {
-      const res = await fetch(`${apiPrefix}/watchers/toggle`, {
+      const res = await backendFetch(`${apiPrefix}/watchers/toggle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !watchersAnyActive }),
@@ -240,7 +241,7 @@ export default function WatchersSettingsTab({
   ) => {
     setBusyKey(which);
     try {
-      const res = await fetch(`${apiPrefix}/watchers/toggle`, {
+      const res = await backendFetch(`${apiPrefix}/watchers/toggle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ [which]: nextEnabled }),
@@ -264,7 +265,7 @@ export default function WatchersSettingsTab({
         .split(/[\s,]+/)
         .map((t) => t.trim().replace(/^\$/, ''))
         .filter(Boolean);
-      const res = await fetch(`${apiPrefix}/watchers/watchlist/add`, {
+      const res = await backendFetch(`${apiPrefix}/watchers/watchlist/add`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tokens }),
@@ -296,7 +297,7 @@ export default function WatchersSettingsTab({
   const handleRemoveToken = async (token: string) => {
     setBusyKey(`tok:${token}`);
     try {
-      const res = await fetch(`${apiPrefix}/watchers/watchlist/remove`, {
+      const res = await backendFetch(`${apiPrefix}/watchers/watchlist/remove`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token }),
@@ -319,7 +320,7 @@ export default function WatchersSettingsTab({
   const handleDisconnectChannel = async (channel: 'discord' | 'telegram') => {
     setBusyKey(`ch:${channel}`);
     try {
-      const res = await fetch(`${apiPrefix}/scout/config`, {
+      const res = await backendFetch(`${apiPrefix}/scout/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(

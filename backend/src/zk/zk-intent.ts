@@ -38,6 +38,8 @@ export interface PendingZkBundleProofRequest {
   amountHuman: string;
   recipient: string;
   suinsRecipient?: string | null;
+  /** Canonical Move coin key bound into `intentHashHex` for `iwallet::vault` coin withdrawals (omitted on legacy `prototype` or object proofs). */
+  intentCoinKey?: string | null;
   nonceHex: string;
   intentHashHex: string;
 }
@@ -77,6 +79,8 @@ export interface PendingZkIntentPayload {
   amountHuman: string;
   recipient: string;
   suinsRecipient?: string | null;
+  /** Canonical Move coin key bound into `intentHashHex` for `iwallet::vault` coin withdrawals (omitted on legacy `prototype` or object proofs). */
+  intentCoinKey?: string | null;
   nonceHex: string;
   intentHashHex: string;
   actionPayload: Record<string, any>;

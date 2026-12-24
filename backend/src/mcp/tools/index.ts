@@ -19,6 +19,7 @@ import { MARKET_INTEL_TOOLS } from './market-intel.tool.js';
 import { MARKET_RESEARCH_TOOLS } from './market-research.tool.js';
 import { SOLANA_TOOLS } from './solana.tool.js';
 import { STELLAR_TOOLS } from './stellar.tool.js';
+import { NEAR_INTENTS_TOOLS } from './near-intents.tool.js';
 import { VISUALIZATION_TOOLS } from './visualization.tool.js';
 import { COINGECKO_MCP_TOOLS } from './coingecko-mcp.tool.js';
 import { SUI_GUARD_TOOLS } from './sui-guard.tool.js';
@@ -48,6 +49,7 @@ export {
   MARKET_RESEARCH_TOOLS,
   SOLANA_TOOLS,
   STELLAR_TOOLS,
+  NEAR_INTENTS_TOOLS,
   VISUALIZATION_TOOLS,
   COINGECKO_MCP_TOOLS,
   SUI_GUARD_TOOLS,
@@ -82,6 +84,7 @@ export const MCP_TOOLS: McpToolDefinition<any>[] = [
   ...MARKET_RESEARCH_TOOLS,
   ...SOLANA_TOOLS,
   ...STELLAR_TOOLS,
+  ...NEAR_INTENTS_TOOLS,
   ...VISUALIZATION_TOOLS,
   ...COINGECKO_MCP_TOOLS,
   ...SUI_GUARD_TOOLS,

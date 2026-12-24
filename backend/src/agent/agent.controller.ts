@@ -10,6 +10,10 @@ import { sanitizeUserFacingReply } from '../agent/user-error-sanitizer.js';
 import { sanitizeA2UIActionEnvelope } from '../a2ui/a2ui.types.js';
 import { bindSolanaOwnerForUser } from '../solana/solana-vault.service.js';
 import { bindStellarOwnerForUser } from '../stellar/stellar-vault.service.js';
+import {
+  bindSolanaVaultForAuthenticatedUser,
+  bindStellarVaultForAuthenticatedUser,
+} from '../cross-chain/cross-chain-directory.js';
 import { isValidStellarAccountId } from '../utils/constants.js';
 
 function resolveTurnPersistence(body: Record<string, any> | null | undefined): 'client-owned' | undefined {
@@ -175,19 +179,29 @@ export class AgentController {
         typeof solanaOwnerAddress === 'string' &&
         /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(solanaOwnerAddress.trim())
       ) {
+        const cleanSolOwner = solanaOwnerAddress.trim();
         bindSolanaOwnerForUser(
           [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
-          solanaOwnerAddress.trim()
+          cleanSolOwner
         );
+        void bindSolanaVaultForAuthenticatedUser({
+          ownerAddress: cleanSolOwner,
+          user: { ...ctx.user, vaultId: ctx.vaultId },
+        }).catch(() => {});
       }
       if (
         typeof stellarOwnerAddress === 'string' &&
         isValidStellarAccountId(stellarOwnerAddress.trim())
       ) {
+        const cleanStellarOwner = stellarOwnerAddress.trim();
         bindStellarOwnerForUser(
           [ctx.user.gmail, ctx.user.address, ctx.user.agentId, ctx.user.sub, ctx.vaultId],
-          stellarOwnerAddress.trim()
+          cleanStellarOwner
         );
+        void bindStellarVaultForAuthenticatedUser({
+          ownerAddress: cleanStellarOwner,
+          user: { ...ctx.user, vaultId: ctx.vaultId },
+        }).catch(() => {});
       }
       console.log(`\n🎙️ [Voice/Web User (${ctx.userId.slice(0, 12)}/${ctx.sessionId.slice(0, 10)})]: ${message}`);
       const result = await this.agent.runTurn(ctx, String(message), {

@@ -14,19 +14,25 @@ import {
   isValidStellarContractId,
   normalizeStellarNetwork,
 } from '../../utils/constants.js';
+import {
+  lookupCrossChainBindingForUser,
+  resolveCrossChainRecipient,
+} from '../../cross-chain/cross-chain-directory.js';
 import { asError, asText, defineTool, type McpToolDefinition } from './types.js';
 
-function resolveActiveUserStellarOwner(): string | null {
+async function resolveActiveUserStellarOwnerAsync(networkOverride?: string): Promise<string | null> {
   const ctx = currentExecutionContext();
   const user = ctx?.user;
   if (!user) return null;
-  return resolveBoundStellarOwnerForUser([
-    user.gmail,
-    user.address,
-    user.agentId,
-    user.sub,
-    ctx.vaultId,
-  ]);
+  const keys = [user.gmail, user.address, user.agentId, user.sub, ctx.vaultId];
+  const syncHit = resolveBoundStellarOwnerForUser(keys);
+  if (syncHit) return syncHit;
+  const d1Row = await lookupCrossChainBindingForUser({
+    chain: 'stellar',
+    network: networkOverride || getStellarNetwork(),
+    keys,
+  }).catch(() => null);
+  return d1Row?.owner_address || null;
 }
 
 let cachedStellarService: StellarVaultService | null = null;
@@ -63,7 +69,13 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (args) => {
       try {
-        const owner = String(args.ownerAddress || '').trim() || resolveActiveUserStellarOwner() || '';
+        const network = args.network
+          ? normalizeStellarNetwork(args.network, getStellarNetwork())
+          : getStellarNetwork();
+        const owner =
+          String(args.ownerAddress || '').trim() ||
+          (await resolveActiveUserStellarOwnerAsync(network)) ||
+          '';
         if (!owner || !isValidStellarAccountId(owner)) {
           return asText({
             exists: false,
@@ -71,9 +83,6 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
               'Your Stellar Soroban ZK Vault is not bound to this device yet. Open Settings -> Balances & Limits -> Stellar once to activate your 0-gas non-custodial Stellar ZK Vault, then ask me again.',
           });
         }
-        const network = args.network
-          ? normalizeStellarNetwork(args.network, getStellarNetwork())
-          : getStellarNetwork();
         const svc = getStellarService();
         const data = await svc.getVaultByOwner(owner, network);
         return asText(data);
@@ -102,7 +111,10 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (args) => {
       try {
-        const owner = String(args.ownerAddress || '').trim() || resolveActiveUserStellarOwner() || '';
+        const owner =
+          String(args.ownerAddress || '').trim() ||
+          (await resolveActiveUserStellarOwnerAsync(args.network)) ||
+          '';
         if (!owner || !isValidStellarAccountId(owner)) {
           return asText({
             ok: false,
@@ -129,11 +141,13 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
     risk: 'F',
     readOnly: false,
     description:
-      'Prepares and pre-validates a zero-gas autonomous Stellar transfer (XLM SAC, USDC SAC, or SEP-41 contract token) from the user isolated Soroban BN254 Groth16 ZK Vault. Pre-checks vault existence, pause kill-switch, per-tx cap, rolling 24h daily cap, and live balance on-chain, then returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally (zero private keys leave device) and settles via the 0-gas relayer.',
+      'Prepares and pre-validates a zero-gas autonomous Stellar transfer (XLM SAC, USDC SAC, or SEP-41 contract token) from the user isolated Soroban BN254 Groth16 ZK Vault to any @username (e.g. @david or david.iwallet.sui — automatically mapped to their Stellar Vault C... address), Stellar G... account, or C... contract. Pre-checks vault existence, pause kill-switch, per-tx cap, rolling 24h daily cap, and live balance on-chain, then returns REQUIRES_CLIENT_STELLAR_ZK_PROOF so the user browser generates the BN254 Groth16 proof locally (zero private keys leave device) and settles via the 0-gas relayer.',
     schema: {
       recipientAddress: z
         .string()
-        .describe('Destination Stellar G... account or C... contract address'),
+        .describe(
+          'Destination @username (e.g. @david or david.iwallet.sui), saved contact alias, Stellar G... account, or C... contract address'
+        ),
       amount: z.number().positive().describe('Amount to send in human units (e.g. 1.5 for 1.5 XLM)'),
       asset: z
         .string()
@@ -143,24 +157,36 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (args) => {
       try {
-        const owner = resolveActiveUserStellarOwner();
+        const network = args.network
+          ? normalizeStellarNetwork(args.network, getStellarNetwork())
+          : getStellarNetwork();
+        const owner = await resolveActiveUserStellarOwnerAsync(network);
         if (!owner || !isValidStellarAccountId(owner)) {
           return asError(
             'Stellar ZK Vault not bound on this device',
             'Open Settings -> Balances & Limits -> Stellar once to activate your non-custodial Stellar ZK Vault.'
           );
         }
-        const recipient = String(args.recipientAddress || '').trim();
-        if (!isValidStellarAccountId(recipient) && !isValidStellarContractId(recipient)) {
+
+        const ctx = currentExecutionContext();
+        const resolvedRecipient = await resolveCrossChainRecipient({
+          rawRecipient: String(args.recipientAddress || '').trim(),
+          chain: 'stellar',
+          network,
+          user: ctx?.user || null,
+        });
+        if (resolvedRecipient.status !== 'resolved' && resolvedRecipient.status !== 'raw_address') {
           return asError(
-            'Invalid Stellar recipient address',
-            'Recipient must be a valid Stellar public key (G...) or Soroban contract ID (C...).'
+            `Could not resolve Stellar recipient "${args.recipientAddress}"`,
+            resolvedRecipient.message
           );
         }
-
-        const network = args.network
-          ? normalizeStellarNetwork(args.network, getStellarNetwork())
-          : getStellarNetwork();
+        const recipient = resolvedRecipient.targetAddress;
+        const recipientHandle =
+          resolvedRecipient.status === 'resolved' ? resolvedRecipient.handle : null;
+        const recipientDomain =
+          resolvedRecipient.status === 'resolved' ? resolvedRecipient.domain : null;
+        const shortRecipient = resolvedRecipient.displayLabel;
         const envCfg = getStellarEnvironmentConfig(network);
         if (!envCfg.configured) {
           return asError(
@@ -244,7 +270,6 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
         }
 
         const amountBaseUnits = BigInt(Math.max(1, Math.round(amountUi * STELLAR_STROOPS_PER_XLM)));
-        const shortRecipient = `${recipient.slice(0, 6)}…${recipient.slice(-6)}`;
         const pendingStellarZkIntent = {
           intentId: `stellar-zk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           ownerAddress: owner,
@@ -253,10 +278,13 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
           symbol,
           decimals,
           recipientAddress: recipient,
+          ...(recipientHandle ? { recipientHandle } : {}),
+          ...(recipientDomain ? { recipientDomain } : {}),
           shortRecipient,
           amountUi,
           amountBaseUnits: amountBaseUnits.toString(),
           network,
+          vaultVersion: snap.vaultVersion || (network === 'mainnet' ? 'v2' : 'v1'),
           explorerVaultUrl: snap.explorerVaultUrl,
           createdAt: Date.now(),
         };
@@ -318,7 +346,7 @@ export const STELLAR_TOOLS: McpToolDefinition<any>[] = [
     },
     handler: async (args) => {
       try {
-        const owner = resolveActiveUserStellarOwner();
+        const owner = await resolveActiveUserStellarOwnerAsync('testnet');
         if (!owner || !isValidStellarAccountId(owner)) {
           return asError(
             'Stellar ZK Vault not bound on this device',
