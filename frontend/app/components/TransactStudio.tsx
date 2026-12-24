@@ -186,6 +186,7 @@ import {
   deriveUnifiedSuiNSLabel,
   executeAccountAssetSweep,
   executeOwnerDirectSend,
+  executePasskeyRebindOwnerSweepApi,
   executePasskeyRebindZkSweepApi,
   executePendingZkBundle,
   executePendingZkIntent,
@@ -210,6 +211,7 @@ import {
   PreparedTrustedRecipientUpdate,
   prepareAccountAssetSweep,
   prepareOwnerDirectSend,
+  preparePasskeyRebindOwnerSweepApi,
   preparePasskeyRebindZkSweepApi,
   preparePolicyBudgetUpdate,
   prepareTrustedRecipientUpdate,
@@ -2522,6 +2524,12 @@ export default function TransactStudio({
     fullDomain: string;
     callName: string;
     pronunciation: string;
+  } | null>(null);
+  const [legacyMainnetVaultHint, setLegacyMainnetVaultHint] = useState<{
+    vaultId: string;
+    ownerAddress: string;
+    suinsName: string;
+    holdings: Array<{ symbol: string; coinType: string; formattedBalance: string; rawAmount: string }>;
   } | null>(null);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState<string | null>(null);
@@ -6965,8 +6973,14 @@ export default function TransactStudio({
             setAgentPronunciationInput(rPron);
           } else {
             setReservedSubnameHint(null);
+            setLegacyMainnetVaultHint(null);
             setAgentCallNameInput('');
             setAgentPronunciationInput('');
+          }
+          if (data.legacyMainnetVault?.vaultId && Array.isArray(data.legacyMainnetVault.holdings) && data.legacyMainnetVault.holdings.length > 0) {
+            setLegacyMainnetVaultHint(data.legacyMainnetVault);
+          } else {
+            setLegacyMainnetVaultHint(null);
           }
           setAuthSession((prev) => {
             const base = prev || stored;
@@ -8840,6 +8854,81 @@ export default function TransactStudio({
       } else {
         setPasskeyRebindError(msg);
       }
+    } finally {
+      setZkSweepBusy(false);
+      setZkSweepStage(null);
+    }
+  }
+
+  async function handleOwnerPasskeySweepOldVaultBalance(overrideVaultId?: string, overrideOwnerAddr?: string) {
+    const dest = zkSweepDestination.trim();
+    if (!dest) {
+      setPasskeyRebindError(
+        'Enter a destination Sui address (0x...) or @username (e.g. @goldman) to sweep your balance to.'
+      );
+      return;
+    }
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname.trim().toLowerCase() : '';
+    setZkSweepBusy(true);
+    setPasskeyRebindError(null);
+    setPasskeyRebindSuccess(null);
+    setZkSweepTxUrl(null);
+    setZkSweepStage('1/3 Preparing 0-gas Passkey owner_withdraw sweep…');
+    try {
+      const prepared = await preparePasskeyRebindOwnerSweepApi({
+        destinationAddress: dest,
+        oldVaultId: overrideVaultId || passkeyRebindStatus?.oldVaultId || undefined,
+      });
+
+      const expectedOwner = (overrideOwnerAddr || prepared.ownerAddress || '').trim().toLowerCase();
+      let pubkeyToSign =
+        authSession?.passkeyPublicKey &&
+        authSession?.passkeyAddress?.trim().toLowerCase() === expectedOwner
+          ? authSession.passkeyPublicKey
+          : '';
+
+      if (!pubkeyToSign) {
+        setZkSweepStage(
+          `2/3 Select your original Passkey (${shortAddr(expectedOwner)}) on "${currentHost}" to verify owner…`
+        );
+        const recovered = await recoverPasskeyUserProfile(null, {
+          expectedPasskeyAddress: expectedOwner,
+          rpIdOverride: currentHost,
+        });
+        pubkeyToSign = recovered.passkeyPublicKey;
+      }
+
+      setZkSweepStage(`2/3 Confirm your Passkey on "${currentHost}" to sign the 0-gas sweep…`);
+      const passkeySignature = await signSponsoredSweepTransaction(
+        prepared.txBytesBase64,
+        pubkeyToSign,
+        currentHost
+      );
+
+      setZkSweepStage('3/3 Co-signing with Gas Station & submitting on Sui Mainnet…');
+      const executed = await executePasskeyRebindOwnerSweepApi({
+        ownerSweepTicket: prepared.ownerSweepTicket,
+        txBytesBase64: prepared.txBytesBase64,
+        passkeySignature,
+      });
+
+      const summary = executed.sweptHoldings
+        .map((h) =>
+          h.formattedBalance.toUpperCase().endsWith(` ${h.symbol.toUpperCase()}`)
+            ? h.formattedBalance
+            : `${h.formattedBalance} ${h.symbol}`
+        )
+        .join(', ');
+      setZkSweepTxUrl(executed.suiscanUrl);
+      setPasskeyRebindSuccess(
+        `✓ Swept ${summary} to ${shortAddr(executed.destinationAddress)} via Original Passkey (0 gas, no ZK key needed)!`
+      );
+      setLegacyMainnetVaultHint(null);
+      setAcknowledgeOldVaultBalance(false);
+      void refreshPasskeyRebindStatus();
+      void refreshProfileVaultData(chainNetworksRef.current.sui);
+    } catch (err) {
+      setPasskeyRebindError(err instanceof Error ? err.message : String(err));
     } finally {
       setZkSweepBusy(false);
       setZkSweepStage(null);
@@ -20905,6 +20994,32 @@ export default function TransactStudio({
                                   ? 'Sweeping Balance…'
                                   : '⚡ Recover Balance via ZK (0 Gas)'}
                               </button>
+                              <button
+                                type="button"
+                                disabled={zkSweepBusy || passkeyRebindBusy || !zkSweepDestination.trim()}
+                                onClick={() => void handleOwnerPasskeySweepOldVaultBalance()}
+                                style={{
+                                  background:
+                                    zkSweepBusy || !zkSweepDestination.trim()
+                                      ? 'rgba(255, 255, 255, 0.08)'
+                                      : 'rgba(59, 130, 246, 0.22)',
+                                  border: '1px solid rgba(96, 165, 250, 0.5)',
+                                  color: '#93c5fd',
+                                  borderRadius: 9,
+                                  padding: '7px 12px',
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  cursor:
+                                    zkSweepBusy || !zkSweepDestination.trim()
+                                      ? 'not-allowed'
+                                      : 'pointer',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {zkSweepBusy
+                                  ? 'Sweeping…'
+                                  : '🔑 Sweep via Passkey (0 Gas, No ZK Key)'}
+                              </button>
                             </div>
                             {zkSweepStage && (
                               <div style={{ fontSize: 11, color: '#a7f3d0' }}>{zkSweepStage}</div>
@@ -23742,6 +23857,101 @@ export default function TransactStudio({
                     }}
                   >
                     ✓ Reserved from Testnet: {reservedSubnameHint.fullDomain}
+                  </div>
+                )}
+                {!authSession.iwalletSuinsName && legacyMainnetVaultHint && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      border: '1px solid rgba(251, 191, 36, 0.45)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      fontSize: 11.5,
+                      color: '#fde68a',
+                    }}
+                  >
+                    <div>
+                      <strong>Existing Mainnet Vault Balance Detected:</strong>{' '}
+                      {legacyMainnetVaultHint.holdings
+                        .map((h) =>
+                          h.formattedBalance.toUpperCase().endsWith(` ${h.symbol.toUpperCase()}`)
+                            ? h.formattedBalance
+                            : `${h.formattedBalance} ${h.symbol}`
+                        )
+                        .join(', ')}{' '}
+                      in <code>{shortAddr(legacyMainnetVaultHint.vaultId)}</code>. Sweep it out with your original Passkey on this domain (0 gas, no ZK key needed) before creating a new Passkey!
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      <input
+                        type="text"
+                        value={zkSweepDestination}
+                        onChange={(e) => setZkSweepDestination(e.target.value)}
+                        placeholder="Destination Sui address (0x...) or @goldman"
+                        disabled={zkSweepBusy}
+                        style={{
+                          flex: '1 1 180px',
+                          background: 'rgba(0, 0, 0, 0.35)',
+                          border: '1px solid rgba(251, 191, 36, 0.45)',
+                          borderRadius: 8,
+                          padding: '6px 9px',
+                          color: '#fff7ed',
+                          fontSize: 11.5,
+                          outline: 'none',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={zkSweepBusy || !zkSweepDestination.trim()}
+                        onClick={() =>
+                          void handleOwnerPasskeySweepOldVaultBalance(
+                            legacyMainnetVaultHint.vaultId,
+                            legacyMainnetVaultHint.ownerAddress
+                          )
+                        }
+                        style={{
+                          background:
+                            zkSweepBusy || !zkSweepDestination.trim()
+                              ? 'rgba(255, 255, 255, 0.08)'
+                              : 'rgba(59, 130, 246, 0.25)',
+                          border: '1px solid rgba(96, 165, 250, 0.55)',
+                          color: '#93c5fd',
+                          borderRadius: 8,
+                          padding: '6px 10px',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor:
+                            zkSweepBusy || !zkSweepDestination.trim() ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        {zkSweepBusy ? 'Sweeping…' : '🔑 Sweep with Original Passkey (0 Gas)'}
+                      </button>
+                    </div>
+                    {zkSweepStage && <div style={{ color: '#a7f3d0', fontSize: 11 }}>{zkSweepStage}</div>}
+                    {passkeyRebindError && (
+                      <div style={{ color: '#fda4af', fontSize: 11 }}>{passkeyRebindError}</div>
+                    )}
+                    {passkeyRebindSuccess && (
+                      <div style={{ color: '#6ee7b7', fontSize: 11 }}>
+                        {passkeyRebindSuccess}
+                        {zkSweepTxUrl && (
+                          <>
+                            {' '}
+                            <a
+                              href={zkSweepTxUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: '#ff8d69', textDecoration: 'underline' }}
+                            >
+                              Suiscan ↗
+                            </a>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

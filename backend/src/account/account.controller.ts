@@ -99,7 +99,12 @@ import {
 import { AuthService, USER_SESSION_SECONDS } from '../auth/auth.service.js';
 import { buildSessionCookieHeader, isSecureRequest } from '../auth/auth.controller.js';
 import { currentUser, getAuthPrincipalKey, requireUser } from '../auth/user-context.js';
-import { gasStationAddress, sponsorAndSignTransaction } from '../gas-station/gas-station.service.js';
+import {
+  buildUserSponsoredTransaction,
+  gasStationAddress,
+  sponsorAndSignTransaction,
+  submitUserSponsoredTransaction,
+} from '../gas-station/gas-station.service.js';
 import { bindUnassignedMemoriesToOnboardedAgent } from '../memory/memory.store.js';
 import { type ExecutionReceipt } from '../agent/receipts.js';
 import { settlementBus } from '../orchestrator/settlement-bus.js';
@@ -343,6 +348,47 @@ export class AccountController {
             }).catch(() => null)
           : null;
 
+      let legacyMainnetVault: {
+        vaultId: string;
+        ownerAddress: string;
+        suinsName: string;
+        holdings: Array<{
+          symbol: string;
+          coinType: string;
+          formattedBalance: string;
+          rawAmount: string;
+        }>;
+      } | null = null;
+      if (reservedRow?.subname) {
+        const fullDom = `${reservedRow.subname}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+        const resolved = await resolveSuiNSName(fullDom).catch(() => null);
+        if (resolved?.found && resolved.targetAddress && /^0x[0-9a-fA-F]{16,}$/.test(resolved.targetAddress)) {
+          const liveChain = await fetchOnChainIWalletForAddress(resolved.targetAddress, undefined, {
+            requireSpendCredentials: false,
+          }).catch(() => null);
+          if (liveChain?.identityId && liveChain.owner) {
+            const liveHoldings = await getLiveVaultNonZeroHoldings(
+              liveChain.identityId,
+              liveChain.stagedBagId,
+              liveChain.stagedBagSize ?? -1
+            ).catch(() => []);
+            if (liveHoldings.length > 0) {
+              legacyMainnetVault = {
+                vaultId: liveChain.identityId,
+                ownerAddress: liveChain.owner,
+                suinsName: fullDom,
+                holdings: liveHoldings.map((h) => ({
+                  symbol: h.symbol,
+                  coinType: h.coinType,
+                  formattedBalance: h.formattedBalance,
+                  rawAmount: h.totalRaw,
+                })),
+              };
+            }
+          }
+        }
+      }
+
       return {
         ok: true,
         exists: false,
@@ -361,6 +407,7 @@ export class AccountController {
               },
             }
           : {}),
+        ...(legacyMainnetVault ? { legacyMainnetVault } : {}),
       };
     } catch (err) {
       if (err instanceof HttpException) throw err;
@@ -2613,6 +2660,230 @@ export class AccountController {
           formattedBalance: l.formattedBalance,
           amountBase: l.amountBase,
         })),
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Prepares a Gas-Station-sponsored `iwallet::vault::owner_withdraw` sweep out of the caller's
+   * existing Mainnet Vault (resolved via `user_records` or their reserved `.iwallet.sui` leaf)
+   * signed directly by the vault's on-chain Passkey owner — ZERO ZK key required!
+   */
+  @Post('account/passkey-rebind/prepare-owner-sweep')
+  @HttpCode(200)
+  async preparePasskeyRebindOwnerSweep(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      if (!user.gmail || user.method !== 'google') {
+        throw new Error('Google sign-in is required to prepare a Passkey owner balance sweep.');
+      }
+      const cleanGmail = user.gmail.trim().toLowerCase();
+      const rawDest = String(body?.destinationAddress || body?.recipient || '').trim();
+      if (!rawDest) {
+        throw new Error('Enter a destination Sui address (0x...) or @username to receive the balance.');
+      }
+
+      let destinationAddress = rawDest.toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(destinationAddress)) {
+        const cleanedHandle = rawDest.replace(/^@/, '').trim().toLowerCase();
+        const domain = cleanedHandle.includes('.')
+          ? cleanedHandle
+          : `${cleanedHandle}.${PLATFORM_SUINS_PARENT_DOMAIN}`;
+        const resolved = await resolveSuiNSName(domain).catch(() => null);
+        if (resolved?.found && resolved.targetAddress && /^0x[0-9a-fA-F]{64}$/.test(resolved.targetAddress)) {
+          destinationAddress = resolved.targetAddress.toLowerCase();
+        } else {
+          throw new Error(
+            `Could not resolve destination "${rawDest}". Enter a valid 66-character Sui address (0x...) or active @username.`
+          );
+        }
+      }
+
+      const userRec = await getUserRecordByAddressOrEmail(cleanGmail);
+      const latestAgent = await getLatestIWalletAgentForUser(cleanGmail).catch(() => null);
+      const reserved = await getReservedSuinsSubnameForUser({
+        gmail: cleanGmail,
+        includeClaimed: true,
+      }).catch(() => null);
+
+      const allowedVaultIds = new Set(
+        [
+          latestAgent?.identity_id,
+          userRec?.iwallet_identity_id,
+          user.agentId,
+          reserved?.mainnet_target_address,
+        ]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter((v) => /^0x[0-9a-f]{16,}$/.test(v))
+      );
+
+      if (reserved?.subname) {
+        const subRes = await resolveSuiNSName(
+          `${reserved.subname}.${PLATFORM_SUINS_PARENT_DOMAIN}`
+        ).catch(() => null);
+        if (subRes?.found && subRes.targetAddress && /^0x[0-9a-fA-F]{16,}$/.test(subRes.targetAddress)) {
+          allowedVaultIds.add(subRes.targetAddress.toLowerCase());
+        }
+      }
+
+      const requestedVaultId = String(body?.oldVaultId || '').trim().toLowerCase();
+      const oldVaultId = requestedVaultId
+        ? allowedVaultIds.has(requestedVaultId)
+          ? requestedVaultId
+          : (() => {
+              throw new Error('Requested vault does not belong to your signed-in Google account.');
+            })()
+        : Array.from(allowedVaultIds)[0] || '';
+
+      if (!oldVaultId) {
+        throw new Error('No existing Sui vault was found for your Google account.');
+      }
+      if (oldVaultId === destinationAddress) {
+        throw new Error('Destination address cannot be the same vault being swept.');
+      }
+
+      const oldChain = await fetchOnChainIWalletForAddress(oldVaultId, undefined, {
+        requireSpendCredentials: false,
+      });
+      if (!oldChain?.identityId || !oldChain.owner) {
+        throw new Error(`Could not inspect on-chain Vault ${oldVaultId} on Sui.`);
+      }
+
+      const holdings = await getLiveVaultNonZeroHoldings(
+        oldVaultId,
+        oldChain.stagedBagId,
+        oldChain.stagedBagSize ?? -1
+      );
+      if (holdings.length === 0) {
+        throw new Error('No non-zero coin balances were found in this vault — nothing to sweep.');
+      }
+
+      const tx = new Transaction();
+      const coinsToTransfer: any[] = [];
+      const useCleanAbi = isCleanVaultAbi();
+
+      for (const h of holdings) {
+        appendStageAssetCalls(tx, {
+          identityId: oldVaultId,
+          coinType: h.coinType,
+          bagKey: h.bagKey,
+          coinObjects: h.receivingCoins,
+          addressBalanceMist: BigInt(h.addressBalanceRaw || '0'),
+        });
+
+        const [withdrawnCoin] = tx.moveCall(
+          useCleanAbi
+            ? {
+                target: `${IWALLET_PACKAGE_ID}::vault::owner_withdraw`,
+                typeArguments: [h.coinType],
+                arguments: [tx.object(oldVaultId), tx.pure.u64(BigInt(h.totalRaw))],
+              }
+            : {
+                target: `${IWALLET_PACKAGE_ID}::prototype::owner_withdraw_v2`,
+                typeArguments: [h.coinType],
+                arguments: [
+                  tx.object(oldVaultId),
+                  tx.pure.u64(BigInt(h.totalRaw)),
+                  tx.pure.string(h.bagKey),
+                ],
+              }
+        );
+        coinsToTransfer.push(withdrawnCoin);
+      }
+
+      tx.transferObjects(coinsToTransfer, tx.pure.address(destinationAddress));
+
+      const txBytes = await buildUserSponsoredTransaction(tx, oldChain.owner, 60_000_000n);
+      const txBytesBase64 = Buffer.from(txBytes).toString('base64');
+      const txHashHex = crypto.createHash('sha256').update(txBytes).digest('hex');
+      const exp = Date.now() + 5 * 60_000;
+
+      const ownerSweepTicket = this.signRebindTicket({
+        purpose: 'domain_passkey_owner_sweep',
+        gmail: cleanGmail,
+        oldVaultId,
+        ownerAddress: oldChain.owner,
+        destinationAddress,
+        txHashHex,
+        holdings: holdings.map((h) => ({
+          symbol: h.symbol,
+          coinType: h.coinType,
+          formattedBalance: h.formattedBalance,
+          amountBase: h.totalRaw,
+        })),
+        exp,
+      });
+
+      return {
+        ok: true,
+        ownerSweepTicket,
+        oldVaultId,
+        ownerAddress: oldChain.owner,
+        destinationAddress,
+        txBytesBase64,
+        expiresAt: new Date(exp).toISOString(),
+        holdings: holdings.map((h) => ({
+          symbol: h.symbol,
+          coinType: h.coinType,
+          formattedBalance: h.formattedBalance,
+          amountBase: h.totalRaw,
+        })),
+      };
+    } catch (err) {
+      this.toBadRequest(err);
+    }
+  }
+
+  /**
+   * Co-signs a Passkey-owner-signed `owner_withdraw` sweep PTB with the Gas Station (0 gas)
+   * and executes it on Sui Mainnet — works on whichever domain created the vault's Passkey.
+   */
+  @Post('account/passkey-rebind/execute-owner-sweep')
+  @HttpCode(200)
+  async executePasskeyRebindOwnerSweep(@Body() body: Record<string, any>) {
+    try {
+      const user = requireUser();
+      if (!user.gmail || user.method !== 'google') {
+        throw new Error('Google sign-in is required to execute a Passkey owner balance sweep.');
+      }
+      const cleanGmail = user.gmail.trim().toLowerCase();
+      const ownerSweepTicket = String(body?.ownerSweepTicket || '').trim();
+      const txBytesBase64 = String(body?.txBytesBase64 || '').trim();
+      const passkeySignature = String(body?.passkeySignature || '').trim();
+      if (!ownerSweepTicket || !txBytesBase64 || !passkeySignature) {
+        throw new Error('ownerSweepTicket, txBytesBase64, and passkeySignature are required.');
+      }
+
+      const ticket = this.verifyRebindTicket(ownerSweepTicket);
+      if (ticket.purpose !== 'domain_passkey_owner_sweep' || ticket.gmail !== cleanGmail) {
+        throw new Error('Owner sweep ticket does not belong to your signed-in Google account.');
+      }
+
+      const txBytes = new Uint8Array(Buffer.from(txBytesBase64, 'base64'));
+      const txHashHex = crypto.createHash('sha256').update(txBytes).digest('hex');
+      if (txHashHex !== String(ticket.txHashHex || '')) {
+        throw new Error('Transaction bytes do not match the prepared sweep ticket.');
+      }
+
+      const execRes = await submitUserSponsoredTransaction(txBytes, passkeySignature);
+      if (execRes.$kind === 'FailedTransaction') {
+        throw new Error(
+          `Passkey owner sweep failed on-chain: ${execRes.FailedTransaction.status.error?.message || 'Unknown Move abort'}`
+        );
+      }
+      await suiClient.waitForTransaction({ result: execRes });
+      const digest = execRes.Transaction.digest;
+      const suiscanUrl = `${SUI_EXPLORER_BASE_URL}/tx/${digest}`;
+
+      return {
+        ok: true,
+        digest,
+        suiscanUrl,
+        oldVaultId: String(ticket.oldVaultId),
+        destinationAddress: String(ticket.destinationAddress),
+        sweptHoldings: Array.isArray(ticket.holdings) ? ticket.holdings : [],
       };
     } catch (err) {
       this.toBadRequest(err);

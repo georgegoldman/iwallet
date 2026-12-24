@@ -702,7 +702,7 @@ function formatWebAuthnError(err: unknown, mode: 'create' | 'recover' | 'sign'):
   return err instanceof Error ? err : new Error(msg || 'WebAuthn Passkey operation failed.');
 }
 
-function createPasskeySigner(passkeyPublicKey: string): PasskeyKeypair {
+function createPasskeySigner(passkeyPublicKey: string, rpIdOverride?: string): PasskeyKeypair {
   if (typeof window === 'undefined' || !window.PublicKeyCredential) {
     throw new Error('WebAuthn Passkeys are not supported in this browser.');
   }
@@ -714,7 +714,7 @@ function createPasskeySigner(passkeyPublicKey: string): PasskeyKeypair {
   const provider = new BrowserPasskeyProvider('iWallet', {
     rp: {
       name: 'iWallet',
-      id: resolveWebAuthnRpId(),
+      id: (rpIdOverride || resolveWebAuthnRpId()).trim(),
     },
     timeout: 180_000,
     authenticatorSelection: {
@@ -747,10 +747,11 @@ export async function signAccountPasskeyChallenge(
  */
 export async function signSponsoredPasskeyTransaction(
   txBytesBase64: string,
-  passkeyPublicKey: string
+  passkeyPublicKey: string,
+  rpIdOverride?: string
 ): Promise<string> {
   try {
-    const signer = createPasskeySigner(passkeyPublicKey);
+    const signer = createPasskeySigner(passkeyPublicKey, rpIdOverride);
     const binary = atob(txBytesBase64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
@@ -769,9 +770,10 @@ export async function signSponsoredPasskeyTransaction(
  */
 export async function signSponsoredSweepTransaction(
   txBytesBase64: string,
-  passkeyPublicKey: string
+  passkeyPublicKey: string,
+  rpIdOverride?: string
 ): Promise<string> {
-  return signSponsoredPasskeyTransaction(txBytesBase64, passkeyPublicKey);
+  return signSponsoredPasskeyTransaction(txBytesBase64, passkeyPublicKey, rpIdOverride);
 }
 
 /**
@@ -853,7 +855,8 @@ export async function createPasskeyUserProfile(
  * (`navigator.credentials.get`) so returning users can re-bind a previously created device Passkey.
  */
 export async function recoverPasskeyUserProfile(
-  expectedPasskeyPublicKey?: string | null
+  expectedPasskeyPublicKey?: string | null,
+  options?: { expectedPasskeyAddress?: string | null; rpIdOverride?: string | null }
 ): Promise<{
   passkeyAddress: string;
   passkeyPublicKey: string;
@@ -869,7 +872,7 @@ export async function recoverPasskeyUserProfile(
   const rawProvider = new BrowserPasskeyProvider('iWallet', {
     rp: {
       name: 'iWallet',
-      id: resolveWebAuthnRpId(),
+      id: (options?.rpIdOverride || resolveWebAuthnRpId()).trim(),
     },
     timeout: 180_000,
     authenticatorSelection: {
@@ -898,6 +901,15 @@ export async function recoverPasskeyUserProfile(
       if (!recoveredPk) {
         throw new Error(
           'Selected Passkey does not match the Passkey public key registered for this account.'
+        );
+      }
+    } else if (options?.expectedPasskeyAddress?.trim()) {
+      const targetAddr = options.expectedPasskeyAddress.trim().toLowerCase();
+      recoveredPk =
+        candidates1.find((pk) => pk.toSuiAddress().toLowerCase() === targetAddr) || null;
+      if (!recoveredPk) {
+        throw new Error(
+          `Selected Passkey does not match vault owner ${targetAddr.slice(0, 10)}…. Make sure you select the Passkey originally created for this vault on "${options.rpIdOverride || resolveWebAuthnRpId()}".`
         );
       }
     } else {
@@ -2555,6 +2567,53 @@ export async function executePasskeyRebindZkSweepApi(params: {
     body: JSON.stringify(params),
   });
   const data = await parseApiJsonResponse(res, 'execute ZK balance recovery sweep');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function preparePasskeyRebindOwnerSweepApi(params: {
+  destinationAddress: string;
+  oldVaultId?: string;
+}): Promise<{
+  ownerSweepTicket: string;
+  oldVaultId: string;
+  ownerAddress: string;
+  destinationAddress: string;
+  txBytesBase64: string;
+  expiresAt: string;
+  holdings: Array<{ symbol: string; coinType: string; formattedBalance: string; amountBase: string }>;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/prepare-owner-sweep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'prepare Passkey owner balance sweep');
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function executePasskeyRebindOwnerSweepApi(params: {
+  ownerSweepTicket: string;
+  txBytesBase64: string;
+  passkeySignature: string;
+}): Promise<{
+  digest: string;
+  suiscanUrl: string;
+  oldVaultId: string;
+  destinationAddress: string;
+  sweptHoldings: Array<{ symbol: string; coinType: string; formattedBalance: string; amountBase: string }>;
+}> {
+  const res = await backendFetch(`${getBackendBaseUrl()}/api/account/passkey-rebind/execute-owner-sweep`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJsonResponse(res, 'execute Passkey owner balance sweep');
   if (!res.ok || !data?.ok) {
     throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
   }
