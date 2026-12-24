@@ -1764,12 +1764,17 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
               </div>
 
               <div id="passkeys" className="doc-panel">
-                <div className="doc-panel-label">Quick Tip on Passkeys</div>
-                <h3 className="doc-panel-heading">Use the same web address for Face ID settings</h3>
+                <div className="doc-panel-label">Passkeys &amp; Domain Recovery</div>
+                <h3 className="doc-panel-heading">Always use iwallet.finance — or recover in 1 click</h3>
                 <p className="doc-panel-copy">
-                  For your protection, browsers tie Face ID / Touch ID Passkeys to the exact website
-                  where you created them. Always adjust spending limits on the same URL you signed
-                  up with.
+                  For your protection, browsers tie Face ID / Touch ID Passkeys to the exact domain
+                  where you created them. On <strong>iwallet.finance</strong>, Passkeys are pinned
+                  to the root domain so they work across <code>iwallet.finance</code>,{' '}
+                  <code>www.iwallet.finance</code>, and <code>app.iwallet.finance</code>. If you
+                  ever switch domains from an older preview URL, open{' '}
+                  <strong>Settings → Security → Passkey &amp; Domain Recovery</strong> to sweep any
+                  balance and re-bind a fresh Passkey with <strong>0 gas</strong> while keeping your{' '}
+                  <code>.iwallet.sui</code> handle.
                 </p>
               </div>
             </div>
@@ -1785,13 +1790,76 @@ export default function DocLandingView({ isHome = true }: { isHome?: boolean }) 
               <div className="doc-faq-list">
                 <details className="doc-faq-item" open>
                   <summary>
-                    <span>Is iWallet free to try right now?</span>
+                    <span>Which networks are live on iWallet right now?</span>
                     <span className="doc-faq-plus">+</span>
                   </summary>
                   <p>
-                    Yes! iWallet currently runs on <strong>Sui Testnet</strong> with sponsored
-                    network fees so you can test sending, group payouts, token swaps, NFT drops,
-                    and Auto-Earn freely with zero real-money risk.
+                    <strong>Sui Mainnet</strong> and <strong>Stellar Mainnet (V2)</strong> are live
+                    with sponsored 0-gas onboarding, unified <code>@username</code>{' '}
+                    (<code>&lt;name&gt;.iwallet.sui</code>) cross-chain transfers, and{' '}
+                    <strong>NEAR Intents 1Click</strong> cross-chain swaps. Chains still in testing
+                    (such as Solana Mainnet) are clearly labeled <strong>Coming Soon</strong> and
+                    excluded from your Mainnet total balance.
+                  </p>
+                </details>
+                <details className="doc-faq-item">
+                  <summary>
+                    <span>My Passkey stopped working after moving to iwallet.finance — what do I do?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    Browsers lock WebAuthn Passkeys to the exact domain where they were created. If
+                    your old-domain vault holds a balance, open that exact old URL directly on the
+                    device that holds your old Passkey (check iPhone Passwords or Google Password
+                    Manager for <code>iwallet</code>) and tap{' '}
+                    <strong>Sweep with Original Passkey (0 Gas)</strong> — or sweep on any domain
+                    using your <strong>0-Gas ZK Sweep</strong> if your{' '}
+                    <span className="doc-code">.iwallet-key.json</span> is synced. Then sign in at{' '}
+                    <strong>www.iwallet.finance</strong> (or open{' '}
+                    <strong>Settings → Security → Re-bind Passkey</strong>) to create your permanent{' '}
+                    <code>iwallet.finance</code> Passkey while keeping your reserved{' '}
+                    <code>@username</code>.
+                  </p>
+                </details>
+                <details className="doc-faq-item">
+                  <summary>
+                    <span>Will my vault balance be lost if I re-bind my Passkey?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    No. Re-binding never deletes or burns your previous Vault on-chain. iWallet
+                    checks your live balance first and gives you both{' '}
+                    <strong>Sweep via Original Passkey (0 Gas, no ZK key needed)</strong> and{' '}
+                    <strong>Recover Balance via ZK (0 Gas)</strong> so you can move 100% of your
+                    funds before switching your <code>.iwallet.sui</code> handle to your new Vault.
+                  </p>
+                </details>
+                <details className="doc-faq-item">
+                  <summary>
+                    <span>How are my Stellar Vault spending limits protected on-chain?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    In <strong>Settings → Security</strong>, tap{' '}
+                    <strong>Enable On-Chain Stellar Passkey Guardrail (0 Gas)</strong> to deploy
+                    your Soroban <strong>CAP-0051 P-256 Passkey Smart-Account</strong>. Every XLM
+                    and USDC limit update, pause, and owner withdrawal is verified natively inside
+                    Soroban via <code>secp256r1_verify</code> — and includes a scoped recovery
+                    signer so adding a Passkey on a new domain keeps the{' '}
+                    <strong>exact same Stellar Vault and balance</strong>.
+                  </p>
+                </details>
+                <details className="doc-faq-item">
+                  <summary>
+                    <span>How do I swap assets across Sui, Stellar, and other chains?</span>
+                    <span className="doc-faq-plus">+</span>
+                  </summary>
+                  <p>
+                    Open <strong>Portfolio → Swap</strong> or ask by chat/voice (e.g.{' '}
+                    <em>&ldquo;swap 10 SUI to XLM&rdquo;</em> or{' '}
+                    <em>&ldquo;bridge 5 USDC from Sui to Stellar&rdquo;</em>). iWallet routes
+                    non-custodially through <strong>NEAR Intents 1Click</strong> with automatic
+                    Stellar <code>MEMO</code> handling and USDC trustline verification.
                   </p>
                 </details>
                 <details className="doc-faq-item">
