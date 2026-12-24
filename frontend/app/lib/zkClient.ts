@@ -838,6 +838,42 @@ export async function syncAllBrowserKeysToMachineVault(): Promise<{
   return { syncedCommitments, vaultDir };
 }
 
+/**
+ * Exports all decryptable ZK secrets currently in this browser origin's IndexedDB vault as
+ * downloadable `DirectZkSecretExportFile` objects (works even without the local loopback signer).
+ */
+export async function exportAllBrowserZkSecrets(): Promise<DirectZkSecretExportFile[]> {
+  if (typeof window === 'undefined') return [];
+  const db = await openVaultDb().catch(() => null);
+  if (!db) return [];
+  const uniqueByHash = new Map<string, LocalZkSecretRecord>();
+  try {
+    const key = await idbGet<CryptoKey>(db, STORE_KEYS, DEVICE_KEY_ID);
+    if (!key) return [];
+    const allEnvelopes = await idbGetAll<StoredEncryptedRecord>(db, STORE_VAULTS).catch(() => []);
+    for (const env of allEnvelopes) {
+      const parsed = await decryptVaultEnvelope(key, env);
+      if (parsed?.identityHashHex && !uniqueByHash.has(parsed.identityHashHex)) {
+        uniqueByHash.set(parsed.identityHashHex, parsed);
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return Array.from(uniqueByHash.values()).map((secret) => ({
+    format: 'iwallet-zk-secret-v1' as const,
+    zk_secret: secret.zk_secret,
+    salt: secret.salt,
+    w: secret.w,
+    identityHashHex: secret.identityHashHex,
+    identityHashLeHex: secret.identityHashLeHex,
+    identityHashDec: secret.identityHashDec,
+    passkeyAddress: secret.passkeyAddress,
+    identityId: secret.identityId || null,
+    exportedAt: new Date().toISOString(),
+  }));
+}
+
 export async function bindLocalZkSecretToIdentityId(params: {
   identityHashHex: string;
   passkeyAddress: string;

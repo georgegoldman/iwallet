@@ -235,6 +235,7 @@ import {
 import {
   DirectZkSecretExportFile,
   EncryptedZkBackupFile,
+  exportAllBrowserZkSecrets,
   exportDirectZkSecret,
   generateClientPoseidonIdentity,
   importDirectZkSecret,
@@ -7962,14 +7963,25 @@ export default function TransactStudio({
           ? overrides.passkeyAddress
           : verifiedPasskeyOwner || authSession?.passkeyAddress || null;
       if (!idObj && !ownerAddr) {
-        setLocalZkSecretStatus((prev) => ({
-          ...prev,
-          checked: false,
-          hasLocalSecret: false,
-          identityHashHex: null,
-          activeSource: 'none',
-        }));
-        return null;
+        try {
+          const insp = await inspectLocalZkVault({});
+          applyLocalVaultInspection({
+            ...insp,
+            hasLocalSecret: false,
+            identityHashHex: null,
+            activeSource: 'none',
+          });
+          return insp;
+        } catch {
+          setLocalZkSecretStatus((prev) => ({
+            ...prev,
+            checked: true,
+            hasLocalSecret: false,
+            identityHashHex: null,
+            activeSource: 'none',
+          }));
+          return null;
+        }
       }
       try {
         const insp = await inspectLocalZkVault({
@@ -8000,6 +8012,14 @@ export default function TransactStudio({
       verifiedPasskeyOwner,
     ]
   );
+
+  // Inspect existing browser IndexedDB ZK keys & local Machine Signer even on onboarding/re-claim modal
+  // so users visiting an older origin (e.g. iwalletfi.vercel.app) can rescue prior ZK keys in 1 click.
+  useEffect(() => {
+    if (authSession?.gmail && !authSession.iwalletIdentityId) {
+      void refreshLocalZkVaultStatus();
+    }
+  }, [authSession?.gmail, authSession?.iwalletIdentityId, refreshLocalZkVaultStatus]);
 
   async function handleSyncBrowserKeyToMachineVault() {
     setSyncingToMachineVault(true);
@@ -24128,40 +24148,88 @@ export default function TransactStudio({
                   >
                     Already created a Passkey on this domain? Recover existing Passkey
                   </button>
-                  {localZkSecretStatus.browserKeyCount > 0 && localZkSecretStatus.machineSignerReachable && (
-                    <button
-                      type="button"
-                      disabled={syncingToMachineVault}
-                      onClick={async () => {
-                        setSyncingToMachineVault(true);
-                        setMachineSyncMsg(null);
-                        try {
-                          const synced = await syncAllBrowserKeysToMachineVault();
-                          await refreshLocalZkVaultStatus();
-                          setMachineSyncMsg(
-                            `✓ Synced ${synced.syncedCommitments.length} ZK key(s) (${synced.syncedCommitments.map((h) => h.slice(0, 10) + '…').join(', ')}) to ${synced.vaultDir || '~/.iwallet/zk-keys'}`
-                          );
-                        } catch (err) {
-                          setMachineSyncMsg(err instanceof Error ? err.message : String(err));
-                        } finally {
-                          setSyncingToMachineVault(false);
-                        }
-                      }}
-                      style={{
-                        background: 'rgba(16, 185, 129, 0.16)',
-                        border: '1px solid rgba(52, 211, 153, 0.45)',
-                        color: '#6ee7b7',
-                        borderRadius: 9,
-                        padding: '6px 11px',
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: syncingToMachineVault ? 'wait' : 'pointer',
-                      }}
-                    >
-                      {syncingToMachineVault
-                        ? 'Syncing Browser ZK Keys…'
-                        : `💾 Sync ${localZkSecretStatus.browserKeyCount} Existing Browser ZK Key${localZkSecretStatus.browserKeyCount === 1 ? '' : 's'} to Machine Vault (~/.iwallet/zk-keys/)`}
-                    </button>
+                  {localZkSecretStatus.browserKeyCount > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
+                      {localZkSecretStatus.machineSignerReachable && (
+                        <button
+                          type="button"
+                          disabled={syncingToMachineVault}
+                          onClick={async () => {
+                            setSyncingToMachineVault(true);
+                            setMachineSyncMsg(null);
+                            try {
+                              const synced = await syncAllBrowserKeysToMachineVault();
+                              await refreshLocalZkVaultStatus();
+                              setMachineSyncMsg(
+                                `✓ Synced ${synced.syncedCommitments.length} ZK key(s) (${synced.syncedCommitments.map((h) => h.slice(0, 10) + '…').join(', ')}) to ${synced.vaultDir || '~/.iwallet/zk-keys'}`
+                              );
+                            } catch (err) {
+                              setMachineSyncMsg(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setSyncingToMachineVault(false);
+                            }
+                          }}
+                          style={{
+                            background: 'rgba(16, 185, 129, 0.16)',
+                            border: '1px solid rgba(52, 211, 153, 0.45)',
+                            color: '#6ee7b7',
+                            borderRadius: 9,
+                            padding: '6px 11px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: syncingToMachineVault ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {syncingToMachineVault
+                            ? 'Syncing Browser ZK Keys…'
+                            : `💾 Sync ${localZkSecretStatus.browserKeyCount} Browser ZK Key${localZkSecretStatus.browserKeyCount === 1 ? '' : 's'} to Machine Vault`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={syncingToMachineVault}
+                        onClick={async () => {
+                          setMachineSyncMsg(null);
+                          try {
+                            const files = await exportAllBrowserZkSecrets();
+                            if (files.length === 0) {
+                              throw new Error('No decryptable ZK keys found in this browser origin.');
+                            }
+                            for (const f of files) {
+                              const blob = new Blob([JSON.stringify(f, null, 2)], {
+                                type: 'application/json',
+                              });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `iwallet-zk-${(f.identityHashHex || 'key').slice(0, 10)}.iwallet-key.json`;
+                              document.body.appendChild(a);
+                              a.click();
+                              a.remove();
+                              URL.revokeObjectURL(url);
+                            }
+                            setMachineSyncMsg(
+                              `✓ Downloaded ${files.length} ZK key file(s) (${files.map((f) => (f.identityHashHex || 'key').slice(0, 10) + '…').join(', ')}). Import on localhost or iwallet.finance → Settings → Security.`
+                            );
+                          } catch (err) {
+                            setMachineSyncMsg(err instanceof Error ? err.message : String(err));
+                          }
+                        }}
+                        style={{
+                          background: 'rgba(59, 130, 246, 0.16)',
+                          border: '1px solid rgba(96, 165, 250, 0.45)',
+                          color: '#93c5fd',
+                          borderRadius: 9,
+                          padding: '6px 11px',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ⬇ Download {localZkSecretStatus.browserKeyCount} Browser ZK Key
+                        {localZkSecretStatus.browserKeyCount === 1 ? '' : 's'} (.json)
+                      </button>
+                    </div>
                   )}
                   {machineSyncMsg && (
                     <div
