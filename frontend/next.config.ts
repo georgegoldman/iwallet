@@ -55,6 +55,14 @@ export default function createNextConfig(phase: string): NextConfig {
             { key: 'Cache-Control', value: 'public, max-age=3600, must-revalidate' },
           ],
         },
+        {
+          source: '/.well-known/webauthn',
+          headers: [
+            { key: 'Content-Type', value: 'application/json; charset=utf-8' },
+            { key: 'Cache-Control', value: 'public, max-age=3600, must-revalidate' },
+            { key: 'Access-Control-Allow-Origin', value: '*' },
+          ],
+        },
       ];
     },
     async rewrites() {

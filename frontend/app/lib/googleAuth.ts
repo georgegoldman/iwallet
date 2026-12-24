@@ -655,7 +655,18 @@ export function clearGoogleSession(): void {
 }
 
 export function resolveWebAuthnRpId(): string {
-  return (process.env.NEXT_PUBLIC_WEBAUTHN_RP_ID || window.location.hostname).trim();
+  const host = typeof window !== 'undefined' ? window.location.hostname.trim().toLowerCase() : '';
+  if (host === 'localhost' || host === '127.0.0.1') {
+    return host;
+  }
+  const configured = (process.env.NEXT_PUBLIC_WEBAUTHN_RP_ID || '').trim().toLowerCase();
+  if (configured) {
+    return configured;
+  }
+  if (host === 'iwallet.finance' || host.endsWith('.iwallet.finance')) {
+    return 'iwallet.finance';
+  }
+  return host;
 }
 
 function formatWebAuthnError(err: unknown, mode: 'create' | 'recover' | 'sign'): Error {

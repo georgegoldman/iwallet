@@ -2,7 +2,7 @@ import React from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Providers } from './providers';
 
-const SITE_URL = 'https://iwalletfi.vercel.app';
+const SITE_URL = 'https://iwallet.finance';
 
 export const viewport: Viewport = {
   width: 'device-width',

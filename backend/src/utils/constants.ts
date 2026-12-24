@@ -143,10 +143,21 @@ export function parseSolanaPublicKeyWithFallback(
 
 export const PORT = readEnvNumber('PORT', 3001);
 export const NODE_ENV = readEnv('NODE_ENV', 'development');
-export const CORS_ORIGINS = readEnvList('CORS_ORIGINS', [
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-]).map((origin) => origin.replace(/\/$/, ''));
+const BUILTIN_PRODUCTION_CORS_ORIGINS = [
+  'https://iwallet.finance',
+  'https://www.iwallet.finance',
+  'https://app.iwallet.finance',
+  'https://iwalletfi.vercel.app',
+];
+export const CORS_ORIGINS = Array.from(
+  new Set([
+    ...readEnvList('CORS_ORIGINS', [
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+    ]).map((origin) => origin.replace(/\/$/, '')),
+    ...BUILTIN_PRODUCTION_CORS_ORIGINS,
+  ])
+);
 export const CORS_ORIGIN_SUFFIXES = readEnvList('CORS_ORIGIN_SUFFIXES').map((s) =>
   s.toLowerCase()
 );
